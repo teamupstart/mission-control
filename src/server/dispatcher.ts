@@ -2525,9 +2525,13 @@ export class Dispatcher {
     // nothing could honour.
     // `missionTools`, not the machine-wide `mcp` registration: Gemini on agy has no such
     // registration and still takes Mission's server per session (`carriesMissionMcp`).
-    const mcp = carriesMissionMcp(task.agent)
+    const scopedMcp = capabilitiesFor(task.agent).scopedMissionMcp !== undefined;
+    const mcp = carriesMissionMcp(task.agent) || scopedMcp
       ? await (this.deps.missionMcpDescriptor ?? missionMcpDescriptor)(wt.path, stateHome)
       : null;
+    if (scopedMcp && !mcp) {
+      throw new Error("Mission Control's MCP server is not built, so this session cannot register its tools - run: npm run build");
+    }
     // Installed-extension harnesses already passed missionToolsAvailability before
     // provisioning. Pi's inspectMissionMcpTools handshake requires every MISSION_MCP_TOOLS
     // entry, including plan/scout tools, so this covers every kind without an MCP descriptor.

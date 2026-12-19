@@ -92,10 +92,25 @@ async function fixture(t: TestContext) {
     return body;
   }
   /** The same call straight at the daemon route as the same signed session, for the HTTP status the tool's text drops. */
-  async function route(operation: string, input: Record<string, unknown>): Promise<{ status: number; body: Reply }> {
+  async function route(operation: string, input: Record<string, unknown>, whileReading?: () => void): Promise<{ status: number; body: Reply }> {
     const credential = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(caller.id)}`), "utf8").trim();
-    const response = await app.request("/mcp/workflow-library", { method: "POST", body: JSON.stringify({ operation, input }),
+    const text = JSON.stringify({ operation, input });
+    // `whileReading` runs as the route reads the body: after its first checks, before its second.
+    const half = Math.floor(text.length / 2);
+    let pulls = 0;
+    const body = whileReading
+      ? new ReadableStream<Uint8Array>({ pull(controller) {
+        // The second chunk is pulled only once the route reads the body, after its first checks.
+        if (pulls++ === 0) return controller.enqueue(new TextEncoder().encode(text.slice(0, half)));
+        whileReading();
+        controller.enqueue(new TextEncoder().encode(text.slice(half)));
+        controller.close();
+      } })
+      : text;
+    const response = await app.request("/mcp/workflow-library", { method: "POST", body, ...(whileReading ? { duplex: "half" } : {}),
       headers: { host: `127.0.0.1:${port}`, "content-type": "application/json", "x-harness-token": ensureToken(),
+        // A declared length, as the MCP server's string body has: the body limit then leaves the read to the route.
+        "content-length": String(Buffer.byteLength(text)),
         [SCOUT_SUBMISSION_CREDENTIAL_HEADER]: credential } });
     return { status: response.status, body: await response.json() as Reply };
   }
@@ -557,6 +572,16 @@ test("restore, effort, revision, name and resident refusals return their codes a
     "workflow.unarchive", "persona.create", "persona.edit", "persona.edit", "persona.create",
     "library.action_edit", "library.action_create", "persona.edit",
   ]);
+});
+
+test("a write is refused as flag_disabled when the preview is turned off while its body is read", async (t) => {
+  const setFlag = overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  const f = await fixture(t);
+  const name = `Raced ${randomUUID().slice(0, 6)}`;
+  const raced = await f.route("create_workflow", { name }, () => setFlag(false));
+  assert.deepEqual([raced.status, raced.body.code], [403, "flag_disabled"]);
+  assert.equal(f.workflows.store.listWorkflows(true).some((workflow) => workflow.name === name), false, "nothing was written");
+  assert.deepEqual(f.audits(), [], "a call refused before it dispatches is not a write");
 });
 
 test("every write is refused as flag_disabled while the preview is off, and writes nothing", async (t) => {

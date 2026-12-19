@@ -11,7 +11,10 @@ import { randomUUID } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { z } from "zod";
+import { COPILOT_WAKE_CANNOT_ACT } from "@shared/copilot-show.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
+import { MISSION_MCP_TOOL_HEADER, missionMcpCallTag } from "@shared/mission-mcp-calls.ts";
 import { CreateWorkflowSchema, NEW_WORKFLOW_DRAFT, UpdateWorkflowSchema } from "@shared/protocol.ts";
 import { TASK_KIND_INFO, kindsDefaultingToWorkflow, type HarnessLaunchedTaskKind } from "@shared/task.ts";
 import {
@@ -59,6 +62,8 @@ import {
   type WorkflowLibraryTargetKind,
   type WorkflowLibraryWriteOperation,
 } from "@shared/workflow-library-mcp.ts";
+import { missionMcpCredential, systemResidentCredential } from "../copilot/caller.ts";
+import { COPILOT_TOOL_NOT_ALLOWED, copilotWakeTurn } from "../copilot/tool-gate.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import type { Registry } from "../registry.ts";
@@ -880,6 +885,34 @@ function libraryCaller(c: Context, registry: Registry): { caller: string; respon
 
 const WRITE_OPERATIONS: ReadonlySet<string> = new Set(Object.keys(WORKFLOW_LIBRARY_ACTIONS));
 
+/** 403 `flag_disabled` while the preview is off, read when called. */
+function authoringOff(c: Context): Response | null {
+  if (featureEnabled(WORKFLOW_MCP_AUTHORING_FLAG_ID)) return null;
+  return c.json(workflowLibraryFailure("flag_disabled", "Workflow authoring through MCP is off.", {
+    hint: "Only the operator can turn on the Workflow authoring through MCP preview, in Settings > Advanced.",
+  }), 403);
+}
+
+/**
+ * Copilot's write check at the route, as other Copilot write routes make it. The tool gate decides
+ * on the call's tag before the body is read, and this route dispatches on the body's operation, so
+ * a system resident's write must carry the tag of that same operation. Its turn is read again here
+ * because it can change while the body is read. Every other caller passes untouched.
+ */
+function copilotWriteRefusal(c: Context, registry: Registry, operation: string): Response | null {
+  // Either header may name the caller: `libraryCaller` reads the submission header, the gate the MCP one.
+  const credentials = [c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER), missionMcpCredential(c)];
+  if (!credentials.some((credential) => systemResidentCredential(registry, credential))) return null;
+  const tag = missionMcpCallTag("workflow_library", { operation });
+  if (c.req.header(MISSION_MCP_TOOL_HEADER) !== tag) {
+    return c.json({ code: COPILOT_TOOL_NOT_ALLOWED, error: `Copilot must call \`${tag}\` to make this write.`, tool: tag }, 403);
+  }
+  if (copilotWakeTurn(c, registry)) {
+    return c.json({ code: COPILOT_WAKE_CANNOT_ACT, error: `Copilot may not call \`${tag}\` on a wake turn: a wake only suggests.`, tool: tag }, 403);
+  }
+  return null;
+}
+
 /**
  * Run one write and account for it: the `workflow_library_write` audit event (C7) under the
  * caller's session, and one telemetry action (C9), whether the write applied or was refused.
@@ -919,19 +952,19 @@ export function registerWorkflowLibraryMcpRoute(app: Hono, deps: WorkflowLibrary
   }), async (c) => {
     const refused = libraryCaller(c, deps.registry);
     if (refused.response) return refused.response;
-    if (!featureEnabled(WORKFLOW_MCP_AUTHORING_FLAG_ID)) {
-      return c.json(workflowLibraryFailure("flag_disabled", "Workflow authoring through MCP is off.", {
-        hint: "Only the operator can turn on the Workflow authoring through MCP preview, in Settings > Advanced.",
-      }), 403);
-    }
+    const off = authoringOff(c);
+    if (off) return off;
     const parsed = await parseBody(c, WorkflowLibraryToolInputSchema, { strict: true });
     if (!parsed.ok) {
       return c.json(workflowLibraryFailure("invalid_input", parsed.error,
         parsed.issues ? { issues: workflowLibraryIssues(parsed.issues as readonly z.core.$ZodIssue[], "") } : {}), 400);
     }
-    // Reading the body yields: check the signed caller again before reading any state.
+    // Reading the body yields: check the signed caller and the flag again before reading any state.
+    // Nothing below awaits, so these hold when the operation dispatches.
     const current = libraryCaller(c, deps.registry);
     if (current.response) return current.response;
+    const offNow = authoringOff(c);
+    if (offNow) return offNow;
     const operation = workflowLibraryOperation(parsed.data.operation);
     if (!operation) {
       return c.json(workflowLibraryFailure("invalid_input", `There is no operation named ${parsed.data.operation}.`, {
@@ -944,6 +977,10 @@ export function registerWorkflowLibraryMcpRoute(app: Hono, deps: WorkflowLibrary
         issues: workflowLibraryIssues(input.error.issues),
         hint: `Call describe with input {"operation": "${operation.name}"} for its schema.`,
       }), 400);
+    }
+    if (WRITE_OPERATIONS.has(operation.name)) {
+      const copilotRefusal = copilotWriteRefusal(c, deps.registry, operation.name);
+      if (copilotRefusal) return copilotRefusal;
     }
     const reply = WRITE_OPERATIONS.has(operation.name)
       ? runWrite(writes[operation.name as WorkflowLibraryWriteOperation] as (value: unknown) => WriteReply,

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
+import { initRepoNeedingSetup } from "./helpers/fixture-git-env.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 
 // The repository setup routes (docs/repo-setup.md): `GET`/`POST /api/repos/setup`,
@@ -52,9 +52,7 @@ let counter = 0;
 function needsSetup(): string {
   const dir = join(home, `repo-${++counter}`);
   mkdirSync(dir);
-  execFileSync("git", ["init", "-q", "-b", "main", dir]);
-  execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "seed"]);
-  return dir;
+  return initRepoNeedingSetup(dir);
 }
 
 const view = (repo: string) => app.request(`/api/repos/setup?repo=${encodeURIComponent(repo)}`, { headers: loopback });

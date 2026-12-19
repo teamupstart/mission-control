@@ -6,7 +6,7 @@ import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
-import { FIXTURE_GIT_ENV } from "./helpers/fixture-git-env.ts";
+import { FIXTURE_GIT_ENV, initRepoNeedingSetup } from "./helpers/fixture-git-env.ts";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
 const home = realpathSync(tempDir("mission-home-dispatch-sessions-"));
@@ -594,9 +594,7 @@ const setRepoSetup = (enabled: boolean) =>
 function needsSetup(name: string): string {
   const dir = join(home, name);
   mkdirSync(dir);
-  execFileSync("git", ["init", "-q", "-b", "main", dir], { env: FIXTURE_GIT_ENV });
-  execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "seed"], { env: FIXTURE_GIT_ENV });
-  return dir;
+  return initRepoNeedingSetup(dir);
 }
 
 test("the repoSetup block rides only a created, interactive startup registration before its first prompt", async () => {

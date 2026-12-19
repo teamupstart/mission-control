@@ -13,6 +13,9 @@ declare module "claude-code" {
             health: "healthy";
             counts: { running: number; needsYou: number; backlog: number };
             kinds: { ship: number; scout: number; plan: number; bugfix: number; document: number; resident: number; pipeline: number } | null;
+            // Keyed by the daemon's session kinds, which the contract does not restate: the build inlines only
+            // plain shapes and `test/task-kinds.test.ts` refuses a hand-written copy of the kind set.
+            sessions: { total: number; kinds: Record<string, number> } | null;
             foreman: "running" | "stopped" | "off" | null;
             daemonUrl: string;
           }

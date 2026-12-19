@@ -66,9 +66,10 @@ test("a call holds spoken replies silently, the held list shows the call and aft
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     const replies = page.getByRole("region", { name: "Spoken replies" });
-    const hold = replies.getByRole("group", { name: "During a call" }).getByRole("checkbox", { name: "Hold spoken replies during calls" });
-    await expect(hold).toBeChecked();
-    await expect(replies.getByRole("group", { name: "During a call" })).toContainText("Nothing is spoken while a call is detected.");
+    const during = replies.getByRole("group", { name: "During a call" });
+    await expect(during.getByRole("checkbox", { name: "Mute spoken replies during calls" })).toBeChecked();
+    await expect(during.getByRole("checkbox", { name: "Hold muted replies for after the call" })).toBeChecked();
+    await expect(during).toContainText("Nothing is spoken while a call is detected.");
     await downloadSpeakerVoices(page);
     const steve = await runningAgent(page, daemon, "Steve");
 
@@ -165,7 +166,8 @@ test("Push-to-talk shows held replies across Voice tabs without a tray and repla
     await expect.poll(async () => (await state()).callHold, { timeout: 30_000 }).toMatchObject({ active: true, unread: 1 });
     const during = await api<CallHoldList>(daemon, "/api/voice/held");
     expect(during.lines.map(line => line.text)).toEqual([EXTENDED_PROBE_ANSWER]);
-    expect((await state()).callHold).toEqual(during.summary);
+    // The voice state's summary adds what only it knows: a call is detected and it mutes.
+    expect((await state()).callHold).toEqual({ ...during.summary, call: true, muting: true });
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     const link = page.getByRole("status", { name: "Voice mode" }).getByRole("button", { name: /Held replies/ });
     await expect(link).toContainText("1 held");

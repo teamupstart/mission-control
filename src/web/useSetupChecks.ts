@@ -49,6 +49,16 @@ export function setupFlagsRefresh(
 }
 
 /**
+ * Whether the shaping config moving from `previous` to `next` is a reason to read Setup again
+ * (`shapingSetupKey`). Only a change between two keys is: the first key seen came with the read
+ * that was already made, and a key that appears or goes with the flags is the flag stamp's to
+ * answer (`setupFlagsRefresh`), so neither reads the whole machine a second time.
+ */
+export function shapingKeyRefresh(previous: string | null, next: string | null): boolean {
+  return previous !== null && next !== null && previous !== next;
+}
+
+/**
  * Mount-time and operator-requested reads only. Machine setup has no polling side effects.
  *
  * `flagsKey` is the live stamp of the preview flags Setup reads (`setupReadingFlags`, "" for
@@ -56,7 +66,12 @@ export function setupFlagsRefresh(
  * key (`setupFlagsRefresh`), so a family that follows a flag appears with its rows and a row about
  * flags reads the switch just made - including a switch between the mount read and the snapshot.
  */
-export function useSetupChecks(enabled: boolean, flagsKey: string | null = null): SetupChecksState {
+export function useSetupChecks(
+  enabled: boolean,
+  flagsKey: string | null = null,
+  /** What in the shaping config decides the Sign-ins row (`shapingSetupKey`); a change reads Setup again. */
+  shapingKey: string | null = null,
+): SetupChecksState {
   const [view, setView] = useState<SetupChecksSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -99,5 +114,13 @@ export function useSetupChecks(enabled: boolean, flagsKey: string | null = null)
     settledFlags.current = next.settled;
     if (next.refresh) void refresh();
   }, [flagsKey, enabled, view, loading, refresh]);
+  // A shaper switched on or off, or replaced, changes which sign-ins Setup lists: read it again
+  // when the config frame says so. The first key seen is the mount read's own, so it reads nothing.
+  const seenShapingKey = useRef<string | null>(shapingKey);
+  useEffect(() => {
+    const refreshNow = shapingKeyRefresh(seenShapingKey.current, shapingKey);
+    seenShapingKey.current = shapingKey;
+    if (refreshNow && enabled && viewRef.current !== null) void refresh();
+  }, [shapingKey, enabled, refresh]);
   return { view, loading, error, refresh, dismissBanner };
 }

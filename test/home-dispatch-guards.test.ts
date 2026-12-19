@@ -291,8 +291,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
   // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
+  // The Sign-ins Setup family follows `task-shaping` and `shaper-sign-in`, so both join
+  // SETUP_FLAG_INPUTS and GET /api/setup/checks' `flagsKey` gains two characters; GET /api/ui/config's
+  // default body gains `shapingSignInReminders: {}` (no new route).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0b963e3511b2a1f4df0cde54ec4d378fcc1871329abd05057b8619be334120c7");
+    "06c02d9b180b03ba981659914fd12facbe74e94bc9dce6862acee34aeed44371");
 });
 
 function sourceFiles(dir: string): string[] {

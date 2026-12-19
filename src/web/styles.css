@@ -4068,6 +4068,42 @@ body {
   border-color: color-mix(in oklab, var(--attention) 42%, var(--border));
   background: color-mix(in oklab, var(--attention) 9%, var(--panel));
 }
+/* Task shaping's sign-in lapse banner: Setup's amber, one line for each connection. */
+.app-banner-sign-in {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  border-color: color-mix(in oklab, var(--attention) 42%, var(--border));
+  background: color-mix(in oklab, var(--attention) 9%, var(--panel));
+}
+.app-banner-sign-in-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.app-banner-sign-in-line + .app-banner-sign-in-line {
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in oklab, var(--attention) 22%, var(--border));
+}
+.app-banner-sign-in-line .app-banner-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+}
+/* The shared controls bring their own wrapper and refusal line; here they sit inline with the
+   banner's own button, so the refusal drops under the line instead of squeezing the buttons. */
+.app-banner-sign-in-line .shaping-sign-in-actions { flex-wrap: nowrap; }
+.app-banner-sign-in-line [role="alert"] { margin: 0; flex-basis: 100%; font-size: 12px; color: var(--attention); text-align: right; }
+@media (max-width: 640px) {
+  .app-banner-sign-in-line {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .app-banner-sign-in-line .app-banner-actions { justify-content: flex-start; }
+  .app-banner-sign-in-line [role="alert"] { text-align: left; }
+}
 .app-banner-organization {
   border-color: color-mix(in oklab, var(--select) 42%, var(--border));
   background: color-mix(in oklab, var(--select) 8%, var(--panel));
@@ -45039,6 +45075,27 @@ body.foreman-sidecar-open .modal-backdrop {
   padding-top: 2px;
   text-align: right;
 }
+
+/* Sign-ins sub-rows sit in the aside slot but are content, not a trailing control: they take the
+   row's free width, read left to right, and stack under the copy when the pane is narrow. */
+.setup-row-aside.setup-sign-ins {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  text-align: left;
+}
+.setup-sign-in-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.setup-sign-in-name strong { color: var(--fg); font-weight: 600; }
 
 .setup-row-aside .launch-head {
   display: block;

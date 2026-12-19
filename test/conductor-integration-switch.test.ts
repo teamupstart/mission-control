@@ -104,7 +104,8 @@ test("Setup hides the ai-conductor row and the Pipelines family it empties, and 
   assert.equal(setupFamilyAvailable("pipelines", false), false);
   assert.deepEqual(
     visibleSetupFamilyIds([], false),
-    SETUP_FAMILY_IDS.filter((family) => family !== "pipelines"),
+    // Pipelines is hidden with its integration, and Sign-ins draws only through a row.
+    SETUP_FAMILY_IDS.filter((family) => family !== "pipelines" && family !== "sign-ins"),
   );
   // Repositories has no catalog dependency at all; hiding must not take it with it.
   assert.ok(visibleSetupFamilyIds([], false).includes("repositories"));
@@ -118,7 +119,9 @@ test("Setup hides the ai-conductor row and the Pipelines family it empties, and 
 
   // Flipped back on, everything but a retired id returns.
   assert.deepEqual(availableSetupDependencyIds(true), [...ACTIVE_SETUP_DEPENDENCY_IDS]);
-  assert.deepEqual(visibleSetupFamilyIds([], true), [...SETUP_FAMILY_IDS]);
+  // Sign-ins opts in to hiding while it has no rows, so only a row brings it back.
+  assert.deepEqual(visibleSetupFamilyIds([], true), SETUP_FAMILY_IDS.filter((family) => family !== "sign-ins"));
+  assert.deepEqual(visibleSetupFamilyIds([{ family: "sign-ins" }], true), [...SETUP_FAMILY_IDS]);
 });
 
 test("the Setup rail cannot be deep-linked into the hidden Pipelines family", SHIPPED_HIDDEN, () => {

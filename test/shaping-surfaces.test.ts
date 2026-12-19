@@ -9,7 +9,7 @@ import {
 import type { Session, TaskSummary, TranscriptMessage } from "../src/shared/types.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import {
-  RoutedSkills, ShapingHeadMark, ShapingViewer, ShapingRailMark, ShapingTileFlag, afterWorkPromptWords, deliveredState, reviewIsOpen, shapingLaunchKey,
+  RoutedSkills, ShapingHeadMark, ShapingViewer, ShapingRailMark, ShapingTileFlag, afterWorkPromptWords, deliveredState, reviewIsOpen, shapingLaunchKey, shapingRevealKey,
 } from "../src/web/components/ShapingChip.tsx";
 import {
   pendingRevealAction, shapedTurnFor, ShapingTurnCard, ShapingTurnCardView, shapingTurnLine, useDeliveredShaping, type ShapedTurn,
@@ -163,11 +163,11 @@ test("the teaser says who answered and what came back, from the record alone", (
   const one = shaped([shaper("ctx", "Shared context (sign-in)", "v0.3.0", 4)]);
   const teaser = shapingTeaser(one);
   assert.deepEqual({ ...teaser, text: undefined }, {
-    lead: "Shared context (sign-in) v0.3.0", counts: "added 4 entries", size: "3.2 KiB", duration: "900 ms", truncated: false, text: undefined,
+    reason: null, who: "Shared context (sign-in) v0.3.0", verb: "added", counts: "4 entries", size: "3.2 KiB", duration: "900 ms", truncated: false, text: undefined,
   });
   assert.equal(teaser.text, "Shared context (sign-in) v0.3.0 added 4 entries · 3.2 KiB · 900 ms");
   // The version is as written: never prefixed, and a shaper with none is just its label.
-  assert.equal(shapingTeaser(shaped([shaper("a", "Acme", "0.3.0", 1)])).lead, "Acme 0.3.0");
+  assert.equal(shapingTeaser(shaped([shaper("a", "Acme", "0.3.0", 1)])).who, "Acme 0.3.0");
   assert.equal(shapingTeaser(shaped([shaper("a", "Acme", null, 1)])).text, "Acme added 1 entry · 3.2 KiB · 900 ms");
   assert.equal(shapingTeaser(shaped([shaper("a", "Acme", "v1", 4)], { durationMs: 1234 })).duration, "1.2 s");
   assert.equal(shapingTeaser({ ...one, truncated: true }).text, "Shared context (sign-in) v0.3.0 added 4 entries · 3.2 KiB · 900 ms · truncated");
@@ -178,15 +178,15 @@ test("the teaser names at most two shapers that kept entries, then how many more
   const b = shaper("b", "Beta", "v2", 1);
   const c = shaper("c", "Gamma", "v3", 3);
   const none = shaper("n", "Silent", "v9", 0);
-  assert.equal(shapingTeaser(shaped([a, none, b])).lead, "Alpha v1 and Beta v2", "a shaper that kept nothing is not named");
-  assert.equal(shapingTeaser(shaped([a, b, c])).lead, "Alpha v1, Beta v2 and 1 more");
-  assert.equal(shapingTeaser(shaped([a, b, c, shaper("d", "Delta", null, 1)])).lead, "Alpha v1, Beta v2 and 2 more");
-  assert.equal(shapingTeaser(shaped([a, b, c])).counts, "added 6 entries");
+  assert.equal(shapingTeaser(shaped([a, none, b])).who, "Alpha v1 and Beta v2", "a shaper that kept nothing is not named");
+  assert.equal(shapingTeaser(shaped([a, b, c])).who, "Alpha v1, Beta v2 and 1 more");
+  assert.equal(shapingTeaser(shaped([a, b, c, shaper("d", "Delta", null, 1)])).who, "Alpha v1, Beta v2 and 2 more");
+  assert.equal(shapingTeaser(shaped([a, b, c])).counts, "6 entries");
 });
 
 test("long labels and versions are clipped so one free-text value cannot take over the line", () => {
-  const lead = shapingTeaser(shaped([shaper("a", "L".repeat(80), "v".repeat(80), 1)])).lead;
-  assert.equal(lead, `${"L".repeat(47)}… ${"v".repeat(31)}…`);
+  const who = shapingTeaser(shaped([shaper("a", "L".repeat(80), "v".repeat(80), 1)])).who;
+  assert.equal(who, `${"L".repeat(47)}… ${"v".repeat(31)}…`);
 });
 
 test("the teaser names announced skills, and a skills-only launch is led by its router", () => {
@@ -196,19 +196,21 @@ test("the teaser names announced skills, and a skills-only launch is led by its 
   assert.equal(shapingTeaser(shaped([ctx, router], { skills })).text,
     "Shared context v1 added 2 entries, 2 skills (ship, retro) · 3.2 KiB · 900 ms");
   const only = shapingTeaser(shaped([router], { skills, entries: 0 }));
-  assert.equal(only.lead, "Skill router");
-  assert.equal(only.counts, "routed 2 skills (ship, retro)");
+  assert.equal(only.who, "Skill router");
+  assert.equal(only.verb, "routed");
+  assert.equal(only.counts, "2 skills (ship, retro)");
   assert.equal(only.text, "Skill router routed 2 skills (ship, retro) · 3.2 KiB · 900 ms");
   // A router the record no longer lists is named by its id rather than dropped.
-  assert.equal(shapingTeaser(shaped([], { skills, entries: 0 })).lead, "router");
+  assert.equal(shapingTeaser(shaped([], { skills, entries: 0 })).who, "router");
   // A skill that was dropped or unsupported was never delivered, so it is not claimed.
-  assert.equal(shapingTeaser(shaped([ctx], { skills: [skill("odd", "dropped")] })).counts, "added 2 entries");
+  assert.equal(shapingTeaser(shaped([ctx], { skills: [skill("odd", "dropped")] })).counts, "2 entries");
 });
 
 test("a degraded teaser leads with the reason, then the shapers that still added entries", () => {
   const failed = shaper("bad", "Acme guidance", null, 0, { outcome: "timed_out", reason: "Timed out after 5 s." });
   const nothing = shapingTeaser({ ...record("s1", "degraded", 0), shapers: [failed], bytes: 0 });
-  assert.equal(nothing.lead, "Acme guidance: Timed out after 5 s.");
+  assert.equal(nothing.reason, "Acme guidance: Timed out after 5 s.");
+  assert.deepEqual([nothing.who, nothing.verb, nothing.counts], [null, null, null], "nothing added: no clause");
   assert.equal(nothing.text, "Acme guidance: Timed out after 5 s.", "no size or time for a launch that added nothing");
   const partial = shapingTeaser({ ...record("s1", "degraded", 2), shapers: [failed, shaper("ok", "Shared context", "v1", 2)], bytes: 3277, durationMs: 900 });
   assert.equal(partial.text, "Acme guidance: Timed out after 5 s. · Shared context v1 added 2 entries · 3.2 KiB · 900 ms");
@@ -350,6 +352,18 @@ test("the conversation card draws its review only for the launch it was opened u
   })).find((el) => el.type === "button" && el.props.className === "task-context-turn-details");
   (button!.props.onClick as () => void)();
   assert.deepEqual(opened, [key]);
+});
+
+test("the key a reveal is bound to is one value, whoever builds it, and is not the mark's own scoped key", () => {
+  const degraded = record("s1", "degraded");
+  // The mark, the detail across a tab switch and the panel waiting on the text all build it from
+  // the record and its task, so a click made for one launch is recognised as that launch everywhere.
+  assert.equal(shapingRevealKey(degraded, "t1"), shapingRevealKey({ ...degraded }, "t1"));
+  assert.notEqual(shapingRevealKey(degraded, "t1"), shapingRevealKey(degraded, "t2"), "another task");
+  assert.notEqual(shapingRevealKey(degraded, "t1"), shapingRevealKey({ ...degraded, at: 2 }, "t1"), "another launch");
+  assert.equal(pendingRevealAction(shapingRevealKey(degraded, "t1"), shapingRevealKey(degraded, "t1"), false), "run");
+  // The mark's own open state is scoped by the session as well, and must not be what a reveal carries.
+  assert.notEqual(shapingRevealKey(degraded, "t1"), shapingLaunchKey(degraded, "s1", "t1"));
 });
 
 test("a reveal that waited for the text belongs to the launch whose mark was clicked", () => {

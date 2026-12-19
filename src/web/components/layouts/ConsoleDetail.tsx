@@ -23,7 +23,7 @@ import { ActionBar } from "../ActionBar.tsx";
 import { Keycap } from "../Keycap.tsx";
 import { ModePicker } from "../ModePicker.tsx";
 import { StandingInstructionsChip } from "../StandingInstructionsChip.tsx";
-import { sessionShaping, ShapingHeadMark, shapingLaunchKey } from "../ShapingChip.tsx";
+import { sessionShaping, ShapingHeadMark, shapingRevealKey } from "../ShapingChip.tsx";
 import { pendingRevealAction } from "../ShapingTurnCard.tsx";
 import { SessionScoutsPane } from "../scouts/SessionScoutsPane.tsx";
 import { IntentView } from "../IntentView.tsx";
@@ -486,7 +486,7 @@ export function ConsoleDetail({
     // The click was for one launch's mark. If the session took another launch (or lost its
     // record) while the tab switched, the click is dropped rather than shown for the new one.
     const record = sessionShaping(session);
-    const current = record && session.task ? shapingLaunchKey(record, session.task.id) : null;
+    const current = record && session.task ? shapingRevealKey(record, session.task.id) : null;
     if (pendingRevealAction(launchKey, current, false) !== "run") return;
     if (!transcriptRef.current?.revealTaskContext(openDialog)) openDialog();
   }, [tab, session]);

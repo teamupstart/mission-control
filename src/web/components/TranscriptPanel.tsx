@@ -113,7 +113,7 @@ import { Tooltip } from "./Tooltip.tsx";
 import { ConversationArtifacts } from "./ConversationArtifacts.tsx";
 import { AdvisorNote } from "./AdvisorNote.tsx";
 import { pendingRevealAction, shapedTurnFor, ShapingTurnCard, useDeliveredShaping, type ShapedTurn } from "./ShapingTurnCard.tsx";
-import { shapingLaunchKey } from "./ShapingChip.tsx";
+import { shapingRevealKey } from "./ShapingChip.tsx";
 import { InProgressRow } from "./InProgressRow.tsx";
 import { useDisplayChoice, useDisplayItems } from "../lib/board-card.ts";
 import { hasSubagents } from "@shared/subagents.ts";
@@ -707,7 +707,7 @@ export function TranscriptPanel({
   }, [visible, deliveredShaping, revealNonce]);
   // What the handle reads, because it is built once and must see the draw it is called after.
   // The launch the card is for: a reveal is asked for one launch's card, never for whichever comes next.
-  const launchKey = deliveredShaping ? shapingLaunchKey(deliveredShaping.record, deliveredShaping.taskId) : null;
+  const launchKey = deliveredShaping ? shapingRevealKey(deliveredShaping.record, deliveredShaping.taskId) : null;
   const shapedRef = useRef({ turn: shapedTurn, loading: deliveredShaping?.delivered.kind === "loading", launchKey });
   shapedRef.current = { turn: shapedTurn, loading: deliveredShaping?.delivered.kind === "loading", launchKey };
   const pendingReveal = useRef<{ launchKey: string; onUnavailable?: () => void } | null>(null);

@@ -95,7 +95,7 @@ export function shapingTurnLine(record: TaskShaping): string {
 
 /**
  * What to do with a reveal that waited for the card's text to load, given the launch it was
- * asked for (`pendingKey`, a `shapingLaunchKey`) and the launch the conversation shows now
+ * asked for (`pendingKey`, a `shapingRevealKey`) and the launch the conversation shows now
  * (`currentKey`, null when none). A reveal belongs to the launch whose mark was clicked: if the
  * session has since taken another launch, or the record went away, the click is dropped rather
  * than opening a card the reader never asked about.

@@ -50,6 +50,16 @@ export function shapingLaunchKey(record: Pick<TaskShaping, "at" | "sessionId">, 
   return [...scope, record.sessionId ?? "", record.at].join(" ");
 }
 
+/**
+ * The key a reveal is bound to: the launch whose mark was clicked, as the conversation knows it
+ * (the record and its task, not the session the mark is drawn in). The mark that asks, the detail
+ * that waits across a tab switch and the panel that waits on the text all build it here, so they
+ * cannot disagree about which launch a click was for.
+ */
+export function shapingRevealKey(record: Pick<TaskShaping, "at" | "sessionId">, taskId: string): string {
+  return shapingLaunchKey(record, taskId);
+}
+
 /** Whether a review opened for `openedFor` is still the one to show for the launch keyed `current`. */
 export function reviewIsOpen(openedFor: string | null, current: string | null): boolean {
   return openedFor !== null && openedFor === current;
@@ -69,8 +79,7 @@ const ORIGIN_WORDS: Record<ShapingShaperSummary["origin"], string> = {
  *
  * A click asks `reveal` to show the card in the conversation. `reveal` gets the way to open the
  * review dialog directly, to call when there is no card to show so the mark always leads
- * somewhere, and the key of the launch that was clicked (a `shapingLaunchKey` of the record and
- * task), so a reveal that has to wait can tell whether that launch is still the one shown.
+ * somewhere, and the key of the launch that was clicked (`shapingRevealKey`), so a reveal that has to wait can tell whether that launch is still the one shown.
  */
 export function ShapingHeadMark({
   session,
@@ -103,7 +112,7 @@ export function ShapingHeadMark({
           aria-label="Context degraded"
           onClick={(event) => {
             event.stopPropagation();
-            reveal(() => setOpenedFor(shownKey), shapingLaunchKey(record, taskId));
+            reveal(() => setOpenedFor(shownKey), shapingRevealKey(record, taskId));
           }}
         >
           ◬

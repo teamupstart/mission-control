@@ -62,7 +62,11 @@ const NO_REPOSITORY_ARGV = new Set([
   '["auth", "status", "--hostname", host]',
   '["api", "user", "--jq", ".login"]',
   // The clone service's viewer: the token's own organizations, read beside its login.
-  '["api", "user/orgs", "--paginate", "--jq", ".[].login"]',
+  '["api", "user/orgs?per_page=100", "--jq", ".[].login"]',
+  // The picker's GitHub group: GitHub's own rate-limit figure, and the signed-in account's own
+  // repositories (`viewer.repositories`) or a name search scoped by `user:` and `org:` qualifiers.
+  '["api", "rate_limit"]',
+  '["api", "graphql", ...args]',
   // `scripts/install-app.mjs`: `authProbe: () => ["api", "user", "--jq", ".login"]`.
   "GH_ARGS.authProbe()",
 ]);
@@ -80,6 +84,10 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
   "src/main/updater.ts": [
     { fn: "latestMainCommit", argv: "UPDATE_GH_ARGS.mainCommit()", how: "explicit", why: "`repos/${CANONICAL_REPO}/commits/main`, through `runGh`" },
   ],
+  "src/server/repo-clone/github-list.ts": [
+    { fn: "readBudget", argv: '["api", "rate_limit"]', how: "none", why: "GitHub's own GraphQL budget for the token, read free of charge" },
+    { fn: "graphql", argv: '["api", "graphql", ...args]', how: "none", why: "the token's own recent repositories, or a name search scoped to the token's own login and organizations" },
+  ],
   "src/server/repo-clone/jobs.ts": [
     { fn: "RepoCloneJobs.clone", argv: '["repo", "clone", `${resolution.owner}/${resolution.name}`, hidden, "--", "--progress", "--config", "protocol.file.allow=never"]', how: "explicit", why: "owner and name resolved by `gh repo view` from a reference `parseGitHubRepositoryReference` accepted, always on github.com" },
   ],
@@ -89,7 +97,7 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
   "src/server/repo-clone/viewer.ts": [
     { fn: "readViewer", argv: '["--version"]', how: "none", why: "the installed gh's own version" },
     { fn: "readViewer", argv: '["api", "user", "--jq", ".login"]', how: "none", why: "the token's own login" },
-    { fn: "readViewer", argv: '["api", "user/orgs", "--paginate", "--jq", ".[].login"]', how: "none", why: "the token's own organizations" },
+    { fn: "readViewer", argv: '["api", "user/orgs?per_page=100", "--jq", ".[].login"]', how: "none", why: "the token's own organizations, one page of at most a hundred" },
   ],
   "src/server/github/branch-update.ts": [
     { fn: "readBranchSnapshot", argv: '["api", "graphql", "-f", `query=${QUERY}`, "-F", `owner=${pr.owner}`, "-F", `name=${pr.repo}`, "-F", `number=${pr.number}`]', how: "explicit", why: "owner and name parsed from the PR URL" },

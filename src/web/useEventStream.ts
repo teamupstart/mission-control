@@ -15,7 +15,7 @@ import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { receiveAchievementsEvent, syncAchievements } from "./achievements/store.ts";
 import { syncTourSignal } from "./achievements/tour-signal.ts";
 import type { ShapingConfigView, ShapingSignInView } from "@shared/shaping.ts";
-import { receiveVoiceCard, receiveVoiceCountdown, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention, type VoiceClockSample } from "./lib/voice-card-clock.ts";
+import { receiveVoiceCard, receiveVoiceCountdown, streamClockSample, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention, type VoiceClockSample } from "./lib/voice-card-clock.ts";
 import { voiceCardCanExpire, type VoiceCard } from "@shared/voice-routing.ts";
 import type { VoiceState } from "@shared/voice.ts";
 import type { SessionTransferPage, SessionTransferSummary } from "@shared/session-transfer.ts";
@@ -670,9 +670,7 @@ export function useEventStream(): MissionState {
           if (msg.changed) setLatestSessionTransfer(msg.changed);
           break;
         case "snapshot":
-          setDaemonClockSample(msg.daemonMonotonicTime === undefined ? undefined : {
-            sent: connectionStartedAt, received: performance.now(), stamp: msg.daemonMonotonicTime,
-          });
+          setDaemonClockSample(streamClockSample(connectionStartedAt, performance.now(), msg.daemonMonotonicTime));
           const reconnecting = windowId !== undefined;
           windowId = msg.windowId;
           setVoiceWindowId(windowId);

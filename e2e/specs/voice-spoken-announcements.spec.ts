@@ -1276,6 +1276,73 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
   await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
 }
 
+type HeldSnapshot = Window & { releaseSnapshot?(): void; snapshotReleased?: boolean };
+
+// Hold the first `/events` snapshot of the next load until the test releases it.
+async function holdFirstSnapshot(page: Page) {
+  await page.addInitScript(() => {
+    const win = window as HeldSnapshot;
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        if (String(url) !== "/events") return;
+        let held: MessageEvent[] | undefined;
+        this.addEventListener("message", event => {
+          if (win.snapshotReleased) return;
+          event.stopImmediatePropagation();
+          if (held) return void held.push(event);
+          held = [event];
+          win.releaseSnapshot = () => {
+            win.snapshotReleased = true;
+            for (const frame of held!.splice(0)) this.onmessage?.(frame);
+          };
+        });
+      }
+    };
+  });
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => !!(window as HeldSnapshot).releaseSnapshot)).toBe(true);
+}
+
+// `pausePlaybackClock` also lands on the stream's own handshake: the page opens `/events` at its
+// real age, and on a loaded runner the snapshot can be read just after the clock is installed,
+// when `performance` has restarted near zero. Reproduce that every time: reload holding the
+// snapshot, install the clock, and only then deliver it, so it is read earlier than the
+// connection opened.
+async function pausePlaybackClockAcrossSnapshot(page: Page) {
+  await holdFirstSnapshot(page);
+  const { origin, age } = await page.evaluate(() => ({ origin: performance.timeOrigin, age: performance.now() }));
+  await page.clock.install({ time: new Date(origin) });
+  const read = await page.evaluate(() => {
+    (window as HeldSnapshot).releaseSnapshot!();
+    return performance.now();
+  });
+  // The snapshot was read on the restarted clock, earlier than the connection opened.
+  expect(read).toBeLessThan(age);
+  await page.clock.pauseAt(new Date());
+  await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
+}
+
+// The overlay's clock probes also run on the paused clock: `performance.now()` is held while the
+// daemon's time moves on, so a probe reads the same time when sent and when answered, yet the
+// daemon stamped it later. Reproduce that every time: reload holding the snapshot, pause the
+// clock, release the snapshot so the overlay probes at once, and hold each probe 600 ms before
+// it reaches the daemon.
+async function pausePlaybackClockBeforeProbe(page: Page) {
+  await holdFirstSnapshot(page);
+  await page.route(url => url.pathname === "/api/voice/config", async route => {
+    if (route.request().method() !== "HEAD") return route.fallback();
+    // Answer late but inside the overlay probe's 500 ms abort, so the daemon stamps the probe after the paused
+    // page clock stopped and the guard has to drop it. A longer hold would only abort the probe.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await route.continue().catch(() => {});
+  });
+  await page.clock.install({ time: new Date(await page.evaluate(() => performance.timeOrigin)) });
+  await page.clock.pauseAt(new Date());
+  await page.evaluate(() => (window as HeldSnapshot).releaseSnapshot!());
+  await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
+}
+
 const playbackWait = "**/api/voice/mute?whileSpeaking=*";
 
 test("speaker overlay waits for the reconnect snapshot before showing a speaker", async ({ dashboard: page, daemon }) => {
@@ -1723,11 +1790,32 @@ test("speaker overlay retries a failed playback wait after progress succeeds and
   await checkPlaybackWaitFinish(page, daemon, true);
 });
 
-async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFirst: boolean) {
+test("speaker overlay fades on the playback wait when the stream snapshot was read across the clock install", async ({ dashboard: page, daemon }) => {
+  await checkPlaybackWaitFinish(page, daemon, false, { pause: pausePlaybackClockAcrossSnapshot, label: "wait-finished-across-snapshot",
+    // The handshake gave no sample, so the hold runs from receipt and the 400 ms of transit is not deducted.
+    expectDelay: delay => expect(delay).toBe(SPEAKER_HOLD_MS) });
+});
+
+test("speaker overlay fades on the playback wait when its clock probes were stamped late on the paused clock", async ({ dashboard: page, daemon }) => {
+  await checkPlaybackWaitFinish(page, daemon, false, { pause: pausePlaybackClockBeforeProbe, label: "wait-finished-late-probe",
+    // Only the late probes are dropped. The handshake sample still calibrates, by however much transit the
+    // runner's timing lets it deduct, so the fade is under way with hold left, never already expired.
+    expectDelay: delay => {
+      expect(delay).toBeGreaterThan(0);
+      expect(delay).toBeLessThanOrEqual(SPEAKER_HOLD_MS);
+    } });
+});
+
+// Each scenario states how it pauses the clock and what hold the fade is left with once the stop arrives.
+type FinishScenario = { pause: (page: Page) => Promise<void>; label: string; expectDelay: (delay: number) => void };
+const calibratedFinish: FinishScenario = { pause: pausePlaybackClock, label: "wait-finished",
+  expectDelay: delay => expect(delay).toBeLessThan(500) };
+
+async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFirst: boolean, scenario = calibratedFinish) {
   await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
     const overlay = page.getByRole("complementary", { name: "Current speaker" });
     const line = overlay.locator("p");
-    await pausePlaybackClock(page);
+    await scenario.pause(page);
     const fail = Promise.withResolvers<void>();
     let waits = 0;
     await page.route(playbackWait, async route => {
@@ -1764,8 +1852,8 @@ async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFir
     await expect(line).toHaveText(part.text, { timeout: 1500 });
     await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
     const delay = await overlay.evaluate(el => parseFloat(getComputedStyle(el).animationDelay) * 1000);
-    expect(delay).toBeLessThan(500);
-    await capture(overlay, failFirst ? "wait-retry-finished" : "wait-finished");
+    scenario.expectDelay(delay);
+    await capture(overlay, failFirst ? "wait-retry-finished" : scenario.label);
     await page.clock.runFor(Math.ceil(delay + 200) - 1);
     await expect(line).toHaveText(part.text);
     await page.clock.runFor(1);

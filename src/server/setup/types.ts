@@ -13,6 +13,7 @@ import type { CmuxControl } from "../terminal/cmux.ts";
 import type { HerdrProbe } from "../terminal/herdr-client.ts";
 import type { InstalledPluginsRead } from "../plugins/installed-plugins.ts";
 import type { RunResult } from "../util/exec.ts";
+import type { SetupShaperSignIns } from "./shaper-sign-ins.ts";
 
 /**
  * What one probe established, and the repair that reading specifically needs.
@@ -98,6 +99,11 @@ export interface SetupDeps {
   /** The repository index this daemon walks: how many checkouts it found, and where it looked. */
   repositoryIndex(): Promise<SetupRepositoryIndexRead>;
   environmentChecks(deps: EnvironmentDeps): Promise<EnvironmentCheckView[]>;
+  /**
+   * Shaper sign-in's state, for the `shaper-sign-ins` row. Absent in a fixture, which then has no
+   * Sign-ins row; the daemon's defaults read the live service and the shapers folder.
+   */
+  shaperSignIns?: SetupShaperSignIns;
   readBannerDismissal(): SetupBannerDismissal;
   writeBannerDismissal(dismissal: SetupBannerDismissal): void;
 }

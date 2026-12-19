@@ -28,6 +28,9 @@ export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
 export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 
+/** The one owner of the task shaping preview's id. Every shaping surface rides it. */
+export const TASK_SHAPING_FLAG_ID = "task-shaping" as const;
+
 /**
  * The one owner of the shaper sign-in preview's id. A remote shaper whose server carries the
  * `auth` marker is called only while it is on and signed in. See `docs/task-shaping.md`.
@@ -472,7 +475,7 @@ export const FEATURE_FLAGS = [
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
   },
   {
-    id: "task-shaping",
+    id: TASK_SHAPING_FLAG_ID,
     label: "Task shaping",
     description: "Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.",
     stage: "preview",

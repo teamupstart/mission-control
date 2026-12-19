@@ -103,8 +103,14 @@ test("the nav-bar search matches a card's repository, agent name and backlog fac
   await filter.fill(costChip);
   await expect(tiles).toHaveCount(1);
   await expect(backlogCards).toHaveCount(0);
-  await filter.fill(await tiles.locator(".tile-seen").innerText());
-  await expect(tiles).toHaveCount(1);
+  // The last-seen cell ticks ("26s ago" becomes "27s ago"), so a value read once can be stale by the
+  // time the filter applies it on a slow runner. Read it fresh and try again until one lands.
+  await expect(async () => {
+    await filter.fill("");
+    await expect(tiles).toHaveCount(1);
+    await filter.fill(await tiles.locator(".tile-seen").innerText());
+    await expect(tiles).toHaveCount(1, { timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
   await filter.fill(daemon.repo);
   await expect(tiles).toHaveCount(1);
 

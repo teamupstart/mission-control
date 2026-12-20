@@ -348,8 +348,8 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   const qaBanner = inbox.getByRole("region", { name: "Requested worktree detail" });
   await expect(qaBanner).toBeVisible();
   await expect(qaBanner).toContainText("What is in notes.md and scratch.txt?");
-  await expect(qaBanner).toContainText("notes.md");
-  await expect(qaBanner).toContainText("scratch.txt");
+  await expect(qaBanner).toContainText("Found untracked notes.md in the inspected worktree (read-only preview verified).");
+  await expect(qaBanner).toContainText("No files were modified, deleted, or pushed during this read-only inspection.");
   await expect(inbox).toContainText("Updated with your requested detail");
 
   // Saved checkbox selections restored cleanly (completed + orphan checked; registered + unknown unchecked)
@@ -361,6 +361,18 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   await expect(questionInput).toHaveValue("");
   await expect(cardAlert).toHaveCount(0);
   await shoot(dashboard, "03-qa-resurfaced");
+
+  // Switching away to another inbox row and returning keeps post-answer checkbox edits intact.
+  await orphanBox.uncheck();
+  await expect(orphanBox).not.toBeChecked();
+  await inbox.getByRole("option").filter({ hasText: "Release Bot" }).click();
+  await expect(table).toHaveCount(0);
+  await resurfacedRow.click();
+  await expect(table).toBeVisible();
+  await expect(completedBox).toBeChecked();
+  await expect(orphanBox).not.toBeChecked();
+  await orphanBox.check();
+  await expect(inbox.getByRole("button", { name: "Clean up selected (2)" })).toBeEnabled();
 
   // 7. Drive cleanup failure and partial-failure feedback through the real card button before real cleanup:
   // 1) HTTP error renders role="alert" without removing any rows.

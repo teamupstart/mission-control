@@ -162,6 +162,12 @@ export interface WorktreeCleanupInboxCardProps {
   now?: number;
 }
 
+let persistedSelection: {
+  selected: ReadonlySet<string>;
+  knownIds: ReadonlySet<string>;
+  resurfaceRevision: number;
+} | null = null;
+
 export function WorktreeCleanupInboxCard({
   state,
   dismissButton,
@@ -174,17 +180,37 @@ export function WorktreeCleanupInboxCard({
   const questionInputId = `${baseId}-question`;
   const askButtonId = `${baseId}-ask-submit`;
 
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => initialWorktreeSelection(state));
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() =>
+    persistedSelection
+      ? reconcileWorktreeSelection(
+          persistedSelection.selected,
+          persistedSelection.knownIds,
+          persistedSelection.resurfaceRevision,
+          state,
+        )
+      : initialWorktreeSelection(state),
+  );
   const knownIdsRef = useRef<ReadonlySet<string>>(new Set(state.issues.map((issue) => issue.id)));
   const resurfaceRef = useRef<number>(state.resurfaceRevision);
 
   useEffect(() => {
-    setSelected((prev) =>
-      reconcileWorktreeSelection(prev, knownIdsRef.current, resurfaceRef.current, state),
-    );
-    knownIdsRef.current = new Set(state.issues.map((issue) => issue.id));
+    const previousKnownIds = knownIdsRef.current;
+    const previousResurfaceRevision = resurfaceRef.current;
+    const nextKnownIds = new Set(state.issues.map((issue) => issue.id));
+    knownIdsRef.current = nextKnownIds;
     resurfaceRef.current = state.resurfaceRevision;
+    setSelected((prev) =>
+      reconcileWorktreeSelection(prev, previousKnownIds, previousResurfaceRevision, state),
+    );
   }, [state]);
+
+  useEffect(() => {
+    persistedSelection = {
+      selected: new Set(selected),
+      knownIds: new Set(state.issues.map((issue) => issue.id)),
+      resurfaceRevision: state.resurfaceRevision,
+    };
+  }, [selected, state]);
 
   const [question, setQuestion] = useState(initialQuestion);
   const [busy, setBusy] = useState<"cleaning" | "asking" | null>(null);

@@ -19,6 +19,11 @@ export const INBOX_READY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** A failed or cancelled task stays `failed` for this long (7.7). */
 export const INBOX_FAILED_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+/** A separate workflow row has controls for the run but no task transcript. */
+const WORKFLOW_ITEM_PREFIX = "workflow-run:";
+export const workflowItemId = (runId: string): string => WORKFLOW_ITEM_PREFIX + runId;
+export const isWorkflowItemId = (id: string): boolean => id.startsWith(WORKFLOW_ITEM_PREFIX);
+
 /** The run statuses a run cannot leave. Anything else is still on its way. */
 const ENDED_RUN_STATUSES: readonly WorkflowRunSummary["status"][] = ["completed", "cancelled", "failed"];
 
@@ -64,7 +69,7 @@ export function inboxStateFor(facts: InboxStateFacts): InboxState | null {
   const { taskStatus, run } = facts;
   const runBlocked = run !== null && workflowRunWaitsOnOperator(run);
   const runOpen = run !== null && !ENDED_RUN_STATUSES.includes(run.status);
-  if (runBlocked && run?.attention !== undefined && !facts.hasPending) return "blocked";
+  if (run?.attention && !facts.hasPending) return "blocked";
   switch (taskStatus) {
     case "backlog":
       return facts.enabled ? "queued" : "shelved";

@@ -9,7 +9,7 @@ import {
   type HomeDispatchInboxItem,
   type InboxState,
 } from "@shared/home-dispatch.ts";
-import { inboxStateFor, needsYouOrder, runBlockedReason, workflowSlug } from "@shared/home-dispatch-inbox.ts";
+import { inboxStateFor, needsYouOrder, runBlockedReason, workflowItemId, workflowSlug } from "@shared/home-dispatch-inbox.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
 import { retroOfferReasons, retroReasonWords } from "@shared/retro-offer-rule.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
@@ -360,8 +360,6 @@ function pendingItemFor(review: ReviewItem, task: Task, resident: boolean, retro
 
 /** The id prefix of an item that stands for a pending review no task can be named for. */
 export const UNATTRIBUTED_ITEM_PREFIX = "review:";
-/** Separate row for a workflow that cannot occupy the main task row. */
-export const workflowItemId = (runId: string): string => `workflow-run:${runId}`;
 
 export function workflowTask(deps: Pick<HomeDispatchDeps, "registry">, sessionId: string, startedAt?: number): Task | undefined {
   const owner = taskOwningSession(deps, sessionId, startedAt);

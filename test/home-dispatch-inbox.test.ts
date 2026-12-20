@@ -138,6 +138,10 @@ test("inboxStateFor maps task facts to the seven states and drops what has aged 
   assert.equal(f({ run: run("waiting_for_pr") }), "running", "a run in any other open status is still running");
   assert.equal(f({ hasPending: true, run: run("blocked") }), "waiting", "a pending question comes first");
   assert.equal(f({ taskStatus: "backlog" }), "queued");
+  assert.equal(f({ taskStatus: "backlog", run: run("blocked", { attention: null }) }), "queued");
+  assert.equal(f({ taskStatus: "backlog", run: run("blocked", { attention: {
+    need: "hard", cause: "repair limit", since: 1, stopKey: "limit",
+  } }) }), "blocked");
   assert.equal(f({ taskStatus: "backlog", enabled: false }), "shelved");
   assert.equal(f({ taskStatus: "hibernated" }), "shelved", "a hibernated task is parked until the operator resumes it");
   assert.equal(f({ taskStatus: "hibernated", hasPending: true }), "waiting");

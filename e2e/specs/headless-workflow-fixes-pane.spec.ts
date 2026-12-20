@@ -141,6 +141,7 @@ test("an owed review lists its moves and Cancel and open PR detaches and hands o
   ctl.selectTab("needs-you");
   const pane = page.getByLabel("Mission Control inbox");
   await expect(pane.getByText(/waiting for resubmission/)).toBeVisible();
+  await expect(pane.getByRole("button", { name: "Hold a Session for the Workflow Fixes Spec, needs you" })).toBeVisible();
   await expect(pane.getByRole("button", { name: "Continue" })).toBeVisible();
   await expect(pane.getByRole("button", { name: "Tell it to push" })).toBeVisible();
   const cancel = pane.getByRole("button", { name: "Cancel and open PR" });

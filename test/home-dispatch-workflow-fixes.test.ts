@@ -29,7 +29,7 @@ const { HomeDispatchFixResultSchema, HomeDispatchInboxItemSchema } = await impor
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 const { phraseRefusal, fixOfferSource } = await import("../src/server/home-dispatch/fixes.ts");
 const { fixesFor } = await import("../src/server/home-dispatch/fix-offer.ts");
-const { workflowItemId } = await import("../src/server/home-dispatch/inbox.ts");
+const { workflowItemId } = await import("../src/shared/home-dispatch-inbox.ts");
 
 const registry = new Registry();
 const workflows = new WorkflowManager(registry);
@@ -651,6 +651,52 @@ test("a taskless workflow row authorizes fixes against its binding repository", 
       fixId: grant.id, taskId, rounds: 1, move: grant.id, result: { status: result.status, phase: result.phase },
     }]);
   });
+});
+
+test("Continue and Tell it to push each queue one message and replay one headless recovery_move", async t => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const { unexpectedActiveSdkDelivery } = await import("./helpers/pending-turn-sender.ts");
+  const { listPendingTurns } = await import("../src/server/db.ts");
+  const { INBOX_MESSAGES } = await import("../src/shared/inbox.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  const h = await homeIn("preview-messages");
+  const owner = registry.registerSdkSession({ id: `sdk:${randomUUID()}`, name: "Review", agent: "claude",
+    agentSessionId: randomUUID(), cwd: h.repo, repoRoot: h.repo, gitRoot: h.repo });
+  const runId = stoppedSessionRun("preview-messages", h.repo, owner.id, { block: false });
+  store.setRunState(runId, "waiting_for_session", "persona_feedback", null);
+  const manager = new WorkflowManager(registry, store);
+  t.after(() => manager.stop());
+  // Hold delivery so both the original queue entry and any duplicate remain observable.
+  const pendingTurns = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, holdsDelivery: () => true, sendWhenIdle: async () => null,
+  });
+  pendingTurns.start();
+  t.after(() => pendingTurns.stop());
+  const routes = buildApp({ registry, workflows: manager, pendingTurns, reviews: new ReviewManager(registry),
+    tasks: new TaskManager(registry), queues: new QueueManager(registry) });
+  const taskId = workflowItemId(runId);
+  const row = HomeDispatchInboxItemSchema.parse((await inbox(h, routes)).items.find(item => item.taskId === taskId));
+  const messages = [];
+  const moves = [];
+  for (const move of ["continue", "push"] as const) {
+    const fix = row.run?.fixes?.find(f => f.id === move);
+    assert.ok(fix?.runnable && fix.requestId, move);
+    const request = { taskId, runId, fixId: move, requestId: fix.requestId };
+    const first = await runFix(h, request, routes);
+    assert.equal(first.status, 200, await first.clone().text());
+    const result = HomeDispatchFixResultSchema.parse(await first.json());
+    assert.equal(result.idempotent, false);
+    const replay = await runFix(h, request, routes);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), { ...result, idempotent: true });
+    messages.push(INBOX_MESSAGES[move]);
+    assert.deepEqual(listPendingTurns(noteKeyFor(owner)).map(turn => turn.text), messages);
+    moves.push({ actor: "operator", surface: "headless", sessionId: h.sessionId, requestId: fix.requestId,
+      taskId, fixId: move, move, result: { status: result.status, phase: result.phase } });
+    assert.deepEqual(store.listEvents(runId).filter(e => e.kind === "recovery_move").map(e => e.payload), moves);
+  }
+  assert.deepEqual(headlessEvents(runId), []);
 });
 
 test("owed, stalled, failed and hard offers preserve builder order, inputs and labels and post only the offered target", async t => {

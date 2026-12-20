@@ -591,6 +591,8 @@
   "POST /mcp/pull-request-writing": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/questions/:id/withdraw": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/questions/list": "401 {\"error\":\"unauthorized\"}",
+  "POST /mcp/remote-inbox/answer": "401 {\"error\":\"unauthorized\"}",
+  "POST /mcp/remote-inbox/list": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/reports": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/retros/no-change": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/retros/outcome": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"outcome-ledger\"}",

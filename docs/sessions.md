@@ -3023,6 +3023,59 @@ the dashboard's session list and event stream carry it; an agent, a script or an
 gets the state without it. See
 [security](security.md#remote-control).
 
+#### Working through the inbox from the phone
+
+With Remote Control on, you can ask the session from the phone to go through your Mission
+Control inbox ("anything waiting for me?"). The agent lists cards with `remote_inbox_list`,
+shows them one at a time and records each answer you give with `remote_inbox_answer`. A task
+session sees and answers only the cards it filed. A resident sees the whole inbox. Every kind of
+card can be answered: questions, plan decisions, reviews, goal changes and intent cards.
+
+The answer is recorded as yours, as if you had clicked it on the dashboard: the asking agent,
+workflows, managed-plan approval and Foreman all read it as the operator's. The answered card
+shows **Answered via Remote Control (Android)**, naming the device once the turn ends, followed
+by the phone message that answered it.
+
+Mission Control accepts a phone answer only when all of these hold, and otherwise the tool
+returns one sentence saying why:
+
+- the `remote-control` preview is on and Remote Control is on for the session;
+- the call is made inside a turn you typed through Remote Control, and Mission Control has
+  that turn's text;
+- the card is still waiting, and the session may answer it;
+- the card was shown in a Remote Control turn of this session, either by a list call or because
+  it was filed in one.
+
+The last rule means an agent cannot answer a card you never saw: it has to list the card first.
+
+**Questions while Remote Control is on.** A question the session files with `request_input`,
+`request_plan_decisions` or `request_review` while Remote Control is on does not hold the turn.
+The tool answers at once that the question is filed, not answered, so the phone turn can end and
+show it to you, and your answer arrives later as a message. A question answered from inside the
+asking session's own phone turn is delivered by that tool call, so no second message follows.
+Tools that act on your answer within the same call, such as proposing an intent change, still
+wait for it. A call that was already waiting when Remote Control came on keeps waiting; answer
+it on the dashboard or from the phone, and the waiting call receives the answer.
+
+**Approvals.** In a turn you typed on the phone, a tool call that would otherwise stop and ask
+for permission (in Manual, Accept edits or Plan mode) is declined at once instead of holding the
+phone turn. Mission Control files an **Allow Bash?** card (named for the tool) showing your phone
+message and the exact call, and the agent tells you what it wants to run and why. If you agree,
+the agent answers the card with **Allow once** and makes the same call again, which runs. The
+allow covers that one session, tool and input (in any key order), once, within 10 minutes; a
+second identical call is declined again. If you say no, the agent answers the card with **Deny**.
+**Deny**, or no answer, stores nothing. Repeating the same call before the card is answered
+points at the same card rather than filing another. You can also
+answer the card on the dashboard; the agent is then told whether to make the call again. Only
+your answer allows the call: an approval by Foreman or by another session stores nothing. An
+unanswered card leaves the session waiting on your answer, like any question it filed. A
+daemon restart drops any allow not yet used. Turns started from the dashboard keep holding their
+approvals in the conversation as before, and the `AskUserQuestion` tool is never relayed.
+
+The two tools are pre-approved, and the agent is given a short "Remote Control" section of
+instructions, on Claude Agent SDK sessions launched while the preview is on. A session launched
+before the preview was turned on gets them at its next launch; Copilot never does.
+
 #### Checking Remote Control by hand
 
 Real Remote Control cannot run in CI. `scripts/manual/remote-control-check.ts` drives the Agent
@@ -3034,6 +3087,12 @@ and reattaches, then disables, writing the link only to its own log. Then check 
 - **Step 2.** From the phone, send "reply with pong". The conversation shows it tagged
   **via Remote Control (Android)**, the card works and then idles, and Goal and Foreman show it as
   your instruction.
+- **Step 3.** Have the session file a `request_input` card from a dashboard turn, then ask from
+  the phone "anything waiting for me?" and answer it. The card shows **Answered via Remote
+  Control (Android)** with your message, and the agent continues with your answer.
+- **Step 4.** In Manual mode, ask from the phone for a shell command (for example "run `ls`").
+  It is declined, an **Allow Bash?** card appears, and the agent asks you on the phone. Say yes;
+  the command runs once. Ask for it again and it is declined again.
 - **Step 5.** Send a phone message while a dashboard turn runs; record what happens.
 - **Step 6.** Send a dashboard message; record whether it shows on the phone.
 - **Step 7.** Restart the daemon; the same phone session keeps working.
@@ -3048,7 +3107,7 @@ and reattaches, then disables, writing the link only to its own log. Then check 
 
 The script logs each phone message as the daemon parses it (`remote turn ...` lines), and walks
 steps 2, 5 and 6 at the SDK level before you check them in the app, and step 8 with
-`--resident-relaunch`. Steps 3 and 4 arrive with the phone inbox.
+`--resident-relaunch`.
 
 ### Let a session steer other sessions
 

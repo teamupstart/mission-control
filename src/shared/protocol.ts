@@ -1213,6 +1213,21 @@ export const ResolveReviewSchema = z.object({
 export type ResolveReview = z.infer<typeof ResolveReviewSchema>;
 
 /**
+ * The phone inbox's two MCP routes (`/mcp/remote-inbox/list` and `/answer`, Phase 5 of
+ * docs/plans/remote-control-sdk-sessions). The caller is found from `env`, `sessionId` and `cwd` as
+ * every MCP route finds it; who is answering is never in the body: the daemon records the operator,
+ * via Remote Control, only under its acceptance rule (`src/server/remote-inbox.ts`).
+ */
+export const RemoteInboxListSchema = DetachReviewWaitSchema;
+export const RemoteInboxAnswerSchema = DetachReviewWaitSchema.extend({
+  id: z.string().trim().min(1).max(200),
+  action: z.enum(["approve", "reject", "answer", "dismiss"]),
+  response: z.string().max(20_000).nullable().optional(),
+  selections: z.array(PlanDecisionAnswerSchema).max(MAX_PLAN_DECISIONS_WITH_APPROVAL).nullable().optional(),
+});
+export type RemoteInboxAnswerInput = z.infer<typeof RemoteInboxAnswerSchema>;
+
+/**
  * "Remind me later" on a `request_input` question, from the dashboard.
  *
  * `delay` is an id, never a duration or a timestamp: the daemon owns the clock and adds the

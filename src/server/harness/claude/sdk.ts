@@ -20,11 +20,13 @@ import type {
 } from "@shared/types.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
 import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
+import { REMOTE_INBOX_TOOLS, remoteApprovalRelay } from "@shared/remote-inbox.ts";
 import type {
   SdkEvent,
   ResidentMcpEntry,
   SdkLaunchOptions,
   LaunchedSdkSession,
+  RemoteApprovalGate,
   SdkRemoteControlResult,
   SdkRemoteTurn,
   SdkSessionHandle,
@@ -79,7 +81,7 @@ import { withWorkUnit } from "../../agent-work-unit.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { CLAUDE_PROJECTS_DIR } from "./project-dir.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
-import { sdkAskChannel } from "../../ask-channel-prompt.ts";
+import { remoteControlGuidance, sdkAskChannel } from "../../ask-channel-prompt.ts";
 import { SubagentEmitter } from "../../sdk/subagent-emitter.ts";
 import {
   claudeSubagentSummary,
@@ -432,6 +434,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private readonly prPending = new Set<string>();
   /** Asked before every tool call (`SdkLaunchOptions.refuseToolCall`); set once at launch. */
   refuseToolCall: ((toolName: string) => string | null) | null = null;
+  /** The phone inbox's approval gate (`SdkLaunchOptions.remoteApprovals`); set once at launch. */
+  remoteApprovals: RemoteApprovalGate | null = null;
   /** Armed by `clearContext`, spent by the next `bind` - see both for why it must exist. */
   private clearing = false;
   /**
@@ -1372,6 +1376,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
   ): Promise<ClaudeSdkPermissionResult> => {
     const id = options.requestId || randomUUID();
     const request = this.projectRequest(id, toolName, input, options);
+    // Decline-and-relay (D22): a call the operator already allowed once runs, and one asked in a
+    // Remote Control turn is filed as an inbox card and declined at once, so the phone turn is
+    // never held on a prompt only the dashboard could see. Anything else is held as before.
+    const relay = toolName === ASK_USER_QUESTION || options.signal.aborted ? null : this.remoteApprovals?.decide({
+      toolName, input, prompt: request.prompt, remoteTurn: this.remoteTurns.current,
+    }) ?? null;
+    if (relay?.kind === "allow") return Promise.resolve({ behavior: "allow", updatedInput: input });
+    if (relay?.kind === "relayed") return Promise.resolve({ behavior: "deny", message: remoteApprovalRelay(relay.cardId) });
     return new Promise<ClaudeSdkPermissionResult>((resolve) => {
       /**
        * Give up on this ask - and RESOLVE it, which is the part that is not optional.
@@ -2619,7 +2631,13 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // REFUSED rather than started: keeping the built-in would let the session ask a
       // decision with no room for its context, and removing it with no replacement would
       // leave the agent no way to ask at all. Checked before anything is started.
-      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null, opts.preapprovedMissionTools ?? []);
+      // A launch given the phone inbox's approval gate (Remote Control preview on) pre-approves
+      // its two tools: were they asked about in a phone turn, the answer tool itself would be
+      // declined and relayed, and the phone could never answer anything.
+      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null, [
+        ...(opts.preapprovedMissionTools ?? []),
+        ...(opts.remoteApprovals ? REMOTE_INBOX_TOOLS : []),
+      ]);
       if (!askChannel) {
         throw new Error(
           "Claude sessions on the Agent SDK runtime ask every decision through Mission Control's " +
@@ -2629,6 +2647,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       }
       const session = new ClaudeSdkSession(opts.cwd, opts.resume, authTiming);
       if (opts.refuseToolCall) session.refuseToolCall = opts.refuseToolCall;
+      if (opts.remoteApprovals) session.remoteApprovals = opts.remoteApprovals;
       if (deps.remoteControlTimeoutMs !== undefined) session.remoteControlTimeoutMs = deps.remoteControlTimeoutMs;
       if (opts.remoteControl) session.restoreRemoteControl(opts.remoteControl);
       // Turn one is queued before the query is constructed, so the first thing the CLI
@@ -2645,7 +2664,8 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       const permissionMode = sdkPermissionMode(opts.permissionMode);
       // The ask redirect leads and the operator's standing instructions follow, the order the
       // terminal launch joins them in (`systemPromptAppendArgs`).
-      const systemPromptAppend = [askChannel.redirect, opts.standingInstructions]
+      const remoteSection = opts.remoteApprovals && opts.mcp?.serverName ? remoteControlGuidance(opts.mcp.serverName) : null;
+      const systemPromptAppend = [askChannel.redirect, remoteSection, opts.standingInstructions]
         .filter((part): part is string => !!part)
         .join("\n\n");
       // A voice practice task runs the scripted player instead of `claude`; every other launch

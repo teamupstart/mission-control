@@ -1,6 +1,7 @@
 import { DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
 import { EXTERNAL_LINK_RULE } from "@shared/inbox-link-guidance.ts";
 import { SESSION_AWAITING_LIMITS } from "@shared/types.ts";
+import { REMOTE_INBOX_TOOLS } from "@shared/remote-inbox.ts";
 import { PLAN_DECISIONS_TOOL } from "./plans/tools.ts";
 
 // Keep this module independent of state and configuration so harness drivers can import it
@@ -50,6 +51,19 @@ Give a one-line \`what\`, the \`wakeSource\` that will resume you (\`command\`, 
 ## Waiting for local commands
 
 For a long-running local command, prefer a completion notification or a wait that returns when the command exits. If you need to poll, do independent work first. Schedule the first check near the expected finish, using a longer wait or interruptible sleep if the harness supports it. If the command is still running, back off between checks within the tool's limits. Check sooner if the command needs input or an error needs attention.`;
+}
+
+/**
+ * The system-prompt section a Claude SDK session launched with the Remote Control preview on
+ * carries (step 7 of Phase 5, docs/plans/remote-control-sdk-sessions). Worded for a turn that
+ * arrives through Remote Control, because the prompt is fixed when the query starts and Remote
+ * Control is turned on later, on the running session.
+ */
+export function remoteControlGuidance(serverName: string): string {
+  const [list, answer] = REMOTE_INBOX_TOOLS.map((tool) => askChannelToolName(serverName, tool));
+  return `## Remote Control
+
+A turn the operator types through Remote Control (the Claude app or claude.ai/code) is the operator's own instruction. When they ask, work through Mission Control inbox cards with \`${list}\`: show one card at a time, and record each answer they give with \`${answer}\`. Never answer a card they did not decide. If a tool call is declined with "Approval requested in Mission Control as card", tell them what you want to run and why; if they agree, answer that card with allow, then make the same call again; if they decline, answer it with deny.`;
 }
 
 export function askChannelRedirect(serverName: string): string {

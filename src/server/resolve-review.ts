@@ -6,7 +6,7 @@ import { approvesFinalBundle } from "@shared/managed-plans.ts";
 import { assertStandingApprovalGrantable, grantStandingBundleApproval, isStandingFollowUp, STANDING_FOLLOW_UP_NOTE } from "./plans/publication.ts";
 import { PlanStoreError } from "./plans/files.ts";
 import type { Registry } from "./registry.ts";
-import { ReviewResolutionError, type ReviewManager } from "./reviews.ts";
+import { ReviewResolutionError, type RemoteAnswer, type ReviewManager } from "./reviews.ts";
 import type { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { AuthoringProposals } from "./workflows/authoring-proposals.ts";
 
@@ -22,8 +22,14 @@ function planFailure(error: unknown): Result {
 export function createReviewResolver(registry: Registry, reviews: ReviewManager, residentInstructions: ResidentInstructionChanges | null,
   refuse: (session: Session, by: ReviewActor) => Refusal | null, authoring: AuthoringProposals | null = null) {
   return (id: string, resolution: ResolveReview, by: ReviewActor,
-    { desktopConfirmed = false, workflowDecisionVerified = false, intent = { operator: false, surface: "browser" } }:
-      { desktopConfirmed?: boolean; workflowDecisionVerified?: boolean | "recovery"; intent?: IntentAnswerer } = {}): Result => {
+    { desktopConfirmed = false, workflowDecisionVerified = false, intent = { operator: false, surface: "browser" }, remote }:
+      {
+        desktopConfirmed?: boolean;
+        workflowDecisionVerified?: boolean | "recovery";
+        intent?: IntentAnswerer;
+        /** An answer from a Remote Control turn (`remote_inbox_answer`): recorded `via` on the review. */
+        remote?: RemoteAnswer;
+      } = {}): Result => {
     // The fourth Foreman-marked write, and the one the phase plan left as a judgment call
     // on whether its session could be resolved cheaply. It can: a review record names its
     // `sessionId`, so this is two map lookups and no I/O.
@@ -38,11 +44,20 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
     if (refusal) {
       return { kind: "refused", error: refusal.error, status: refusal.status };
     }
+    // A Goal amendment and an intent card settle through their own functions, which know nothing
+    // of Remote Control; the channel is recorded on the settled review afterwards.
+    const withVia = (result: Result): Result => {
+      if (result.kind === "committed" && remote?.via) {
+        const recorded = reviews.recordVia(id, remote.via);
+        if (recorded) return { ...result, review: recorded };
+      }
+      return result;
+    };
     const amendment = resolveGoalAmendment(registry, reviews, id, resolution, by, desktopConfirmed);
-    if (amendment) return amendment;
+    if (amendment) return withVia(amendment);
     // An intent card is answered only through its own function (docs/plans/editable-intent).
     const intentAnswer = resolveIntentProposal(registry, reviews, id, resolution, by, intent);
-    if (intentAnswer) return intentAnswer;
+    if (intentAnswer) return withVia(intentAnswer);
     // "Approve all future bundles for this task" is the operator's standing grant. Checked
     // before resolving, so a grant that cannot be kept leaves the question open to retry.
     // Only an answer that approves this bundle grants it: "Needs revision" with the box ticked
@@ -105,6 +120,8 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
           ? () => grantStandingBundleApproval(id)
           : change?.persist,
         workflowDecisionVerified,
+        undefined,
+        remote,
       );
       if (!updated) return { kind: "missing", error: "no such review", status: 404 };
       change?.publish();

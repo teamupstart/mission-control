@@ -32,6 +32,14 @@ export interface SessionRemoteControl {
   movedAt?: string;
 }
 
+/**
+ * Whether Remote Control is on for a session right now: connected, with a link. Connecting and
+ * error are not on; nothing the phone could do reaches the session then.
+ */
+export function remoteControlOn(session: { remoteControl?: SessionRemoteControl }): boolean {
+  return session.remoteControl?.state === "on";
+}
+
 /** How long one enable may take before the session reports an error. */
 export const REMOTE_CONTROL_TIMEOUT_MS = 60_000;
 

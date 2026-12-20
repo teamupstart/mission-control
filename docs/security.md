@@ -507,6 +507,32 @@ running Claude session to anyone signed in to the operator's claude.ai account, 
   never read as the phone's. This reads the transcript the way every other operator turn is read:
   a process that can write the session's transcript file can already write rows that read as the
   operator, and Remote Control does not widen that.
+- **Phone inbox answers.** `POST /mcp/remote-inbox/list` and `/mcp/remote-inbox/answer` serve
+  the session's own MCP child: they need the machine token and find the calling session from the
+  environment the MCP child reports, as the MCP review channel does. An answer is recorded as `human`
+  only when every condition holds: the flag and the session's Remote Control are on; the call
+  falls inside a Remote Control turn the driver is tracking now (Phase 4's proof: a turn the CLI
+  started for a command Mission Control did not send), and that turn's text is known; the card
+  is pending and in scope (a task session's own cards, or any card for a resident); and the card
+  was shown in a Remote Control turn of this session, by a list call or by being filed there.
+  The last rule stops an agent answering a card the operator never saw. Each refusal is one
+  sentence the agent relays. The answer goes through the review manager, never through
+  `POST /api/reviews/:id/resolve`, whose caller rules are unchanged, and `control_session`
+  answers stay `session:<id>`. Because the phone answer is the operator's, it counts as
+  verified for workflow decisions (on an eligible question answered with text), it confirms a
+  goal amendment as a dashboard click does, and an intent card records it with the surface
+  `remote`. `reviews.via` records the turn (command id, prompt text and device) beside the
+  answer.
+- **Relayed approvals.** In a Remote Control turn, a tool call that would hold for permission is
+  denied at once and filed as an approval card (the same call repeated while its card is open
+  points at that card). An approving answer recorded as `human`, from the phone or the
+  dashboard, stores a one-time allow; a Foreman or `session:<id>` approval stores nothing. The allow is
+  keyed by session, tool name and the input as canonical JSON
+  (keys sorted at every depth). A later call that matches it exactly is allowed once and the
+  allow is removed; it lapses after 10 minutes. A deny or no answer stores nothing, a different
+  input or tool does not match, and the allows live only in the daemon's memory, so a restart
+  drops them (fails closed). Dashboard-started turns keep the held approval, and Copilot and
+  sessions launched with the preview off get no gate at all.
 
 ## Inbox card answers
 

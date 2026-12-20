@@ -124,6 +124,13 @@ did not confirm as the session ended clears the link and the want but keeps the 
 A fresh database declares them in its `CREATE TABLE`; an older one gains them with `addColumn` and
 no backfill, so it opens with every row off.
 
+`reviews.via` (schema 175) records how an answer reached Mission Control when it did not come
+from the dashboard: JSON naming the Remote Control turn that answered it (session, command id,
+the phone prompt and, once the turn's transcript row is read, the device). The daemon writes it in
+the same transaction as the resolution and fills in the device later. It is nullable with no
+backfill, so every older answer reads as answered from the dashboard. See
+[the phone inbox](sessions.md#working-through-the-inbox-from-the-phone).
+
 `reviews.workflow_decision_verified` (schema 107) records whether the desktop verified
 the operator's answer. The daemon writes it with the review resolution. Existing answers
 have no verified attribution under this mechanism.

@@ -46,14 +46,20 @@ export type ReviewWaitMode = "call" | "message";
  *   never says so and keeps long-polling.
  * - `messageable`: the session can receive the answer as a message (`canMessage`). A Pipeline
  *   engine session or a terminal session with no writable pane could never hear it.
+ * - `remote`: the session has Remote Control on (D14 in docs/plans/remote-control-sdk-sessions).
+ *   Then every kind a receipt-capable child asks is `message`, `request_review` included, so no
+ *   question holds the agent while the operator is on the phone and could answer it from there.
+ *   A call that was already blocked when Remote Control came on stays blocked (D29).
  */
 export function decideWaitMode(input: {
   kind: ReviewKind;
   snoozable: boolean;
   asyncCapable: boolean;
   messageable: boolean;
+  remote?: boolean;
 }): ReviewWaitMode {
   if (!input.asyncCapable || !input.messageable) return "call";
+  if (input.remote === true) return "message";
   if (input.kind === "input" && input.snoozable) return "message";
   return input.kind === "plan-decisions" ? "message" : "call";
 }
@@ -73,6 +79,28 @@ export function asyncInputReceipt(review: Pick<ReviewItem, "id">): string {
     "Keep working. Do every part of your task that does not depend on the answer. Where your work does depend on it, proceed only on a choice that is easy to reverse (the recommended option, if you offered one) and say which assumption you made. Hold anything irreversible or outward-facing until the answer arrives.",
     `Do not ask this question again and do not poll for it. The answer arrives as a message in this conversation; reconcile your work with it then. Use list_open_questions to inspect your outstanding questions, or withdraw_question with id ${review.id} and a reason when this question is no longer needed. Do not use listing to poll for answers.`,
     "If nothing else remains, say what is waiting on this question and end your turn. Mission Control shows this session as waiting on the operator and wakes it with the answer.",
+  ].join("\n\n");
+}
+
+/**
+ * The tool result a message-mode `request_review` returns at once (Remote Control on, D14). The
+ * diff is a gate as a plan form is: nothing it changes leaves the checkout until the answer.
+ */
+export function filedDiffReceipt(review: Pick<ReviewItem, "id">): string {
+  return [
+    `Filed, not answered: your diff is in the operator's Mission Control inbox (review ${review.id}), and this call does not wait for the verdict.`,
+    "Do not commit, push or otherwise publish the change until the verdict arrives. Work that does not depend on it can continue.",
+    "Do not request this review again and do not poll for it. The verdict arrives as a message in this conversation.",
+    "If nothing else remains, say what is waiting on this review and end your turn.",
+  ].join("\n\n");
+}
+
+/** The message a filed diff review's verdict reaches its agent as: the verdict, never the diff again. */
+export function filedDiffAnswer(review: ReviewItem): string {
+  return [
+    `Mission Control verdict on your diff review ${review.id} ("${review.title}"):`,
+    reviewToolResult(review).text,
+    "Resume anything this message interrupted.",
   ].join("\n\n");
 }
 

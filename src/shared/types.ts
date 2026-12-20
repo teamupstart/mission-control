@@ -3566,8 +3566,29 @@ export interface ReviewItem {
    * ever carried from the earlier form.
    */
   revision?: ReviewRevision;
+  /**
+   * How the operator's answer reached Mission Control when it was not the dashboard: from a turn
+   * typed through Remote Control (`remote_inbox_answer`). `resolvedBy` is still `human`, so every
+   * reader that counts the operator's answer counts this one. Persisted (`reviews.via`, JSON);
+   * absent on every other row.
+   */
+  via?: ReviewVia | null;
   createdAt: number; // epoch ms
   resolvedAt: number | null;
+}
+
+/**
+ * The Remote Control turn an answer came from (`ReviewItem.via`). `clientPlatform` is filled in
+ * once the turn's transcript row confirms the device, which is after the answer itself.
+ */
+export interface ReviewVia {
+  channel: "remote-control";
+  /** The session whose Remote Control turn answered: the asker's own, or a resident's. */
+  sessionId: string;
+  commandUuid: string;
+  /** The words the operator typed on the phone for that turn. */
+  promptText: string;
+  clientPlatform: string | null;
 }
 
 /** Where a revised plan form sits in its chain (`ReviewItem.revision`). */

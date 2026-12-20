@@ -40723,6 +40723,28 @@ body.foreman-sidecar-open .modal-backdrop {
   flex-direction: column;
   gap: 10px;
 }
+/* An answer given from a turn the operator typed through Remote Control (picked mock-up view 6):
+   the byline stays "you answered", and this line names the channel in the Remote Control cyan,
+   followed by the words typed on the phone. */
+.review-answer-via {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  margin: 0;
+  font: 500 11px/1.4 var(--mono);
+  color: var(--dim);
+}
+.review-answer-via b {
+  flex: none;
+  color: var(--remote);
+  font-weight: 600;
+}
+.review-answer-via-prompt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 /* Mirrors `.decision`, which is the fieldset this replays. */
 .review-answer-decision {
   display: flex;

@@ -274,9 +274,36 @@ test("an operator disable that lands while a reattach is in flight wins", async 
   for (let i = 0; i < 20 && starts[0]!.remoteCalls.length === 0; i++) await settle();
   await handle.setRemoteControl!(false, "Nova");
   release(opened(2));
-  await settle();
-  const events = await remoteEvents(handle.events, (event) => event.state === "off");
+  for (let i = 0; i < 5; i++) await settle();
+  await handle.stop();
+  // Every event through the late answer and the stop, so a trailing `on` cannot hide after `off`.
+  const events = await remoteEvents(handle.events, () => false);
   assert.deepEqual(events.map((event) => event.state), ["connecting", "off"], "the late answer is dropped");
+});
+
+test("an enable the CLI answers after it timed out is closed, never left open unseen", async () => {
+  let release: (value: ClaudeSdkRemoteControlResponse) => void = () => {};
+  const { spec, starts } = harness((call) => (call.enabled ? new Promise((resolve) => { release = resolve; }) : Promise.resolve({})), { remoteControlTimeoutMs: 30 });
+  const handle = await spec.launch(launchOptions());
+  await assert.rejects(handle.setRemoteControl!(true, "Nova"), { message: REMOTE_CONTROL_TIMEOUT_MESSAGE });
+  release(opened(8));
+  for (let i = 0; i < 20 && starts[0]!.remoteCalls.length < 2; i++) await settle();
+  assert.deepEqual(starts[0]!.remoteCalls.map((call) => call.enabled), [true, false], "the late remote session is turned off");
+  await handle.stop();
+  const events = await remoteEvents(handle.events, () => false);
+  assert.ok(events.every((event) => event.state !== "on"), "the operator was told it failed, and it never reads as on");
+});
+
+test("a re-enable that answers after it timed out is adopted while it is still wanted", async () => {
+  let release: (value: ClaudeSdkRemoteControlResponse) => void = () => {};
+  const { spec, starts } = harness((call) => (call.enabled ? new Promise((resolve) => { release = resolve; }) : Promise.resolve({})), { remoteControlTimeoutMs: 30 });
+  const handle = await spec.launch(launchOptions({ prompt: "", resume: "c", remoteControl: { wanted: true, bridgeId: "cse_9" } }));
+  const failed = await remoteEvents(handle.events, (event) => event.state === "error");
+  assert.equal(failed.at(-1)!.error, REMOTE_CONTROL_TIMEOUT_MESSAGE);
+  release(opened(9));
+  const adopted = await remoteEvents(handle.events, (event) => event.state === "on");
+  assert.deepEqual([adopted.at(-1)!.bridgeId, adopted.at(-1)!.url], ["cse_9", LINK(9)]);
+  assert.deepEqual(starts[0]!.remoteCalls.map((call) => call.enabled), [true], "nothing turns the wanted session off");
   await handle.stop();
 });
 

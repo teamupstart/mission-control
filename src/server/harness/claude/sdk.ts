@@ -996,12 +996,17 @@ class ClaudeSdkSession implements SdkSessionHandle {
     return this.remoteUncertain || this.remote.url !== null || this.remote.bridgeId !== null;
   }
 
-  /** One control request, bounded: a CLI that never answers must not hold the caller forever. */
+  /**
+   * One control request, bounded: a CLI that never answers must not hold the caller forever. The
+   * SDK takes no abort signal, so a request that timed out is still pending; `onLate` is handed
+   * its answer if one ever arrives.
+   */
   private async callRemoteControl(
     query: ClaudeSdkQuery,
     enabled: boolean,
     name?: string,
     opts?: { reattachSessionId?: string; keepSessionOnExit?: boolean },
+    onLate?: (answer: ClaudeSdkRemoteControlResponse) => void,
   ): Promise<ClaudeSdkRemoteControlResponse> {
     const call = query.enableRemoteControl;
     if (typeof call !== "function") throw new Error(REMOTE_CONTROL_SDK_MISSING);
@@ -1014,7 +1019,13 @@ class ClaudeSdkSession implements SdkSessionHandle {
       // Positional: an absent name with opts must still hold the name slot, or opts would be read as the name.
       const args: [boolean, string?, { reattachSessionId?: string; keepSessionOnExit?: boolean }?] =
         opts ? [enabled, name, opts] : name === undefined ? [enabled] : [enabled, name];
-      const answer = await Promise.race([call.call(query, ...args), timeout]);
+      const pending = Promise.resolve(call.call(query, ...args));
+      const answer = await Promise.race([pending, timeout]).catch((error: unknown) => {
+        if (error instanceof RemoteControlTimeout && onLate) {
+          pending.then((late) => onLate(late && typeof late === "object" ? late : {}), () => {});
+        }
+        throw error;
+      });
       return answer && typeof answer === "object" ? answer : {};
     } finally {
       if (timer) clearTimeout(timer);
@@ -1031,6 +1042,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
     const stale = () => this.stopped || this.query !== query || generation !== this.remoteGeneration || !this.remote.wanted;
     const reattach = this.remote.bridgeId;
     const name = this.remote.name || undefined;
+    const late = (answer: ClaudeSdkRemoteControlResponse) => this.settleLateEnable(query, generation, answer);
     this.out.emit({ kind: "remote_control", state: "connecting" });
     try {
       let answer: ClaudeSdkRemoteControlResponse;
@@ -1038,11 +1050,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
         answer = await this.callRemoteControl(query, true, name, {
           keepSessionOnExit: true,
           ...(reattach ? { reattachSessionId: reattach } : {}),
-        });
+        }, late);
       } catch (error) {
         if (!reattach || error instanceof RemoteControlTimeout || stale()) throw error;
         console.warn(`[claude-sdk] Remote Control could not reattach for ${this.agentSessionId ?? "a new session"}; starting a new remote session`);
-        answer = await this.callRemoteControl(query, true, name, { keepSessionOnExit: true });
+        answer = await this.callRemoteControl(query, true, name, { keepSessionOnExit: true }, late);
       }
       const url = typeof answer.session_url === "string" && answer.session_url ? answer.session_url : null;
       const bridgeId = typeof answer.bridge_session_id === "string" && answer.bridge_session_id ? answer.bridge_session_id : null;
@@ -1065,6 +1077,31 @@ class ClaudeSdkSession implements SdkSessionHandle {
       if (!stale()) this.out.emit({ kind: "remote_control", state: "error", error: remoteControlError(error) });
       throw error;
     }
+  }
+
+  /**
+   * An enable the CLI answered after this object stopped waiting for it. A remote session it opened
+   * must never stay open unknown to Mission Control: while that same request is still what is
+   * wanted it is adopted (and reported, so the supervisor keeps it); otherwise it is closed. With
+   * the query gone there is nothing left to tell, so the next disable asks the CLI.
+   */
+  private settleLateEnable(query: ClaudeSdkQuery, generation: number, answer: ClaudeSdkRemoteControlResponse): void {
+    const url = typeof answer.session_url === "string" && answer.session_url ? answer.session_url : null;
+    const bridgeId = typeof answer.bridge_session_id === "string" && answer.bridge_session_id ? answer.bridge_session_id : null;
+    if (!url && !bridgeId) return;
+    if (this.stopped || this.query !== query) {
+      this.remoteUncertain = true;
+      return;
+    }
+    if (generation === this.remoteGeneration && this.remote.wanted) {
+      this.remote = { ...this.remote, bridgeId, url };
+      this.remoteUncertain = false;
+      this.out.emit({ kind: "remote_control", state: "on", ...(url ? { url } : {}), ...(bridgeId ? { bridgeId } : {}) });
+      return;
+    }
+    if (this.remote.wanted) return; // A newer enable owns the remote session now.
+    console.warn(`[claude-sdk] Remote Control answered after it timed out for ${this.agentSessionId ?? "a new session"}; turning it off`);
+    this.callRemoteControl(query, false).catch(() => { this.remoteUncertain = true; });
   }
 
   /** Re-enable on a query this object just attached, when the operator wants Remote Control on. */

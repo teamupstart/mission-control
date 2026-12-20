@@ -325,9 +325,11 @@ export function WorktreeCleanupInboxCard({
           </div>
           {priorQa.length > 0 && (
             <details className="wt-inbox-qa-prior">
-              <summary>
-                Previous {priorQa.length === 1 ? "question" : `questions (${priorQa.length})`}
-              </summary>
+              <Tooltip label="Show or hide earlier questions and answers for this cleanup card">
+                <summary>
+                  Previous {priorQa.length === 1 ? "question" : `questions (${priorQa.length})`}
+                </summary>
+              </Tooltip>
               <div className="wt-inbox-qa-prior-list">
                 {priorQa.map((exchange) => (
                   <div key={exchange.id} className="wt-inbox-qa-prior-item">
@@ -349,30 +351,36 @@ export function WorktreeCleanupInboxCard({
       <div className="wt-inbox-toolbar">
         <div className="wt-inbox-quick-select" role="group" aria-label="Quick select worktrees">
           <span className="dim wt-inbox-quick-label">Select:</span>
-          <button
-            type="button"
-            className="btn btn-ghost wt-inbox-quick-btn"
-            disabled={busy !== null || completedIds.length === 0}
-            onClick={() => setSelected(new Set(completedIds))}
-          >
-            Completed ({completedIds.length})
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost wt-inbox-quick-btn"
-            disabled={busy !== null || cleanableIds.length === 0}
-            onClick={() => setSelected(new Set(cleanableIds))}
-          >
-            All removable ({cleanableIds.length})
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost wt-inbox-quick-btn"
-            disabled={busy !== null || selectedCleanableIds.length === 0}
-            onClick={() => setSelected(new Set())}
-          >
-            None
-          </button>
+          <Tooltip label="Select only completed tasks for cleanup">
+            <button
+              type="button"
+              className="btn btn-ghost wt-inbox-quick-btn"
+              disabled={busy !== null || completedIds.length === 0}
+              onClick={() => setSelected(new Set(completedIds))}
+            >
+              Completed ({completedIds.length})
+            </button>
+          </Tooltip>
+          <Tooltip label="Select every removable worktree listed below">
+            <button
+              type="button"
+              className="btn btn-ghost wt-inbox-quick-btn"
+              disabled={busy !== null || cleanableIds.length === 0}
+              onClick={() => setSelected(new Set(cleanableIds))}
+            >
+              All removable ({cleanableIds.length})
+            </button>
+          </Tooltip>
+          <Tooltip label="Clear all worktree selections">
+            <button
+              type="button"
+              className="btn btn-ghost wt-inbox-quick-btn"
+              disabled={busy !== null || selectedCleanableIds.length === 0}
+              onClick={() => setSelected(new Set())}
+            >
+              None
+            </button>
+          </Tooltip>
         </div>
         <div className="wt-inbox-toolbar-stats">
           <span>
@@ -413,17 +421,25 @@ export function WorktreeCleanupInboxCard({
               return (
                 <tr key={issue.id} className={`wt-inbox-row is-${tone}${checked ? " is-selected" : ""}`}>
                   <td className="wt-inbox-col-sel">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={!cleanable || busy !== null}
-                      aria-label={
+                    <Tooltip
+                      label={
                         cleanable
-                          ? `Select ${issue.label} for cleanup`
-                          : `Cannot select ${issue.label} (${status.label})`
+                          ? `Select ${issue.label} for permanent cleanup`
+                          : `${status.label} tasks cannot be cleaned up from the inbox`
                       }
-                      onChange={(event) => toggleIssue(issue.id, event.target.checked)}
-                    />
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={!cleanable || busy !== null}
+                        aria-label={
+                          cleanable
+                            ? `Select ${issue.label} for cleanup`
+                            : `Cannot select ${issue.label} (${status.label})`
+                        }
+                        onChange={(event) => toggleIssue(issue.id, event.target.checked)}
+                      />
+                    </Tooltip>
                   </td>
                   <td className="wt-inbox-col-worktree">
                     <div className="wt-inbox-label">{issue.label}</div>
@@ -433,21 +449,25 @@ export function WorktreeCleanupInboxCard({
                     {!cleanable && (
                       <div className="wt-inbox-row-actions">
                         {taskOwnership?.sessionId && onOpenSession ? (
-                          <button
-                            type="button"
-                            className="wt-inbox-inline-link"
-                            onClick={() => onOpenSession(taskOwnership.sessionId!)}
-                          >
-                            Open session
-                          </button>
+                          <Tooltip label="Open this active task's session">
+                            <button
+                              type="button"
+                              className="wt-inbox-inline-link"
+                              onClick={() => onOpenSession(taskOwnership.sessionId!)}
+                            >
+                              Open session
+                            </button>
+                          </Tooltip>
                         ) : onOpenWorktreeSettings ? (
-                          <button
-                            type="button"
-                            className="wt-inbox-inline-link"
-                            onClick={onOpenWorktreeSettings}
-                          >
-                            Settings &gt; Worktrees
-                          </button>
+                          <Tooltip label="Open Settings > Worktrees to inspect this worktree">
+                            <button
+                              type="button"
+                              className="wt-inbox-inline-link"
+                              onClick={onOpenWorktreeSettings}
+                            >
+                              Settings &gt; Worktrees
+                            </button>
+                          </Tooltip>
                         ) : null}
                       </div>
                     )}
@@ -457,15 +477,17 @@ export function WorktreeCleanupInboxCard({
                       <span className={`wt-inbox-status is-${status.tone}`}>{status.label}</span>
                       {taskOwnership && (taskOwnership.prState || taskOwnership.prNumber !== null) && (
                         taskOwnership.prUrl ? (
-                          <a
-                            className={`wt-inbox-pr is-${taskOwnership.prState ?? "open"}`}
-                            href={taskOwnership.prUrl}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                          >
-                            PR {taskOwnership.prNumber !== null ? `#${taskOwnership.prNumber} ` : ""}
-                            {prStateLabel(taskOwnership.prState)}
-                          </a>
+                          <Tooltip label="Open pull request on GitHub">
+                            <a
+                              className={`wt-inbox-pr is-${taskOwnership.prState ?? "open"}`}
+                              href={taskOwnership.prUrl}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                            >
+                              PR {taskOwnership.prNumber !== null ? `#${taskOwnership.prNumber} ` : ""}
+                              {prStateLabel(taskOwnership.prState)}
+                            </a>
+                          </Tooltip>
                         ) : (
                           <span className={`wt-inbox-pr is-${taskOwnership.prState ?? "open"}`}>
                             PR {taskOwnership.prNumber !== null ? `#${taskOwnership.prNumber} ` : ""}
@@ -479,7 +501,9 @@ export function WorktreeCleanupInboxCard({
                     <div className="wt-inbox-reason">{issue.reason}</div>
                     {riskNote && <div className="wt-inbox-risk-callout">{riskNote}</div>}
                     <details className="wt-inbox-details">
-                      <summary className="wt-inbox-details-summary">{detailsSummaryLabel(issue)}</summary>
+                      <Tooltip label="Show blocking files, unpushed commits, and worktree path">
+                        <summary className="wt-inbox-details-summary">{detailsSummaryLabel(issue)}</summary>
+                      </Tooltip>
                       <div className="wt-inbox-details-body">
                         {issue.blockingFiles.length > 0 && (
                           <div className="wt-inbox-detail-group">

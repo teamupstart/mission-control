@@ -500,6 +500,13 @@ running Claude session to anyone signed in to the operator's claude.ai account, 
   reader, and the session-control read, gets the session with the link removed. Opening it
   needs the operator's own claude.ai sign-in, and the dashboard's **Open** opens only a
   `https://claude.ai/` address.
+- **Phone messages.** A message typed on the phone counts as the operator's steering for Goal
+  and Foreman, because Claude Code records it on the conversation's own row as typed by a person
+  on another device signed in to the operator's account (`origin.kind: "human"` with a
+  `clientPlatform`). Mission Control's own messages carry ids the driver remembers, so they are
+  never read as the phone's. This reads the transcript the way every other operator turn is read:
+  a process that can write the session's transcript file can already write rows that read as the
+  operator, and Remote Control does not widen that.
 
 ## Inbox card answers
 
@@ -546,6 +553,37 @@ caller is the signed session that asked, never a profile or Persona id in the re
 Like every review, the answer arrives on the dashboard's loopback route. That is the same
 single-user local trust boundary described above: it keeps Mission Control's own agents and
 delegated sessions from approving a change, not arbitrary shell code running as the operator.
+
+## Workflow library authoring approvals
+
+A session that edits the workflow library through the `workflow_library` MCP tool (preview
+flag **Workflow authoring through MCP**) writes a draft, a new Persona or a custom Session
+Action directly. Four writes reach live consumers, so the tool only asks for them:
+
+- publishing a workflow version (`request_publish`), optionally moving the caller's own binding
+  to it;
+- changing a built-in workflow's repair round limits (`request_round_limit`);
+- editing, archiving or changing the repository access of a Persona that a resident or open task
+  uses;
+- editing or resetting Grill, the one editable built-in Session Action.
+
+Each raises an Inbox card that the daemon words itself from the stored request. Session-written
+text appears only as a clipped, single-line name or inside a fenced, bounded quote, so a session
+cannot frame the question. The daemon applies the write only when the answer's actor is `human`,
+inside the transaction that records the answer, and only to the state the card showed: a changed
+draft, snapshot fingerprint, version number, Persona or Grill revision, or round limit settles the
+card `stale` and writes nothing. Foreman, a standing approval, `mctl`, a home session and a
+session acting through **Control other sessions** are refused before the answer settles, and the
+refusal is audited. A home session cannot answer a card at all; it is answered in the dashboard.
+Any actor that may dismiss a review may dismiss a card, because a dismissal writes nothing.
+
+The caller is the signed session that asked. A card outlives that session: it is exempt from
+orphaning, so the operator can still approve it after the session ends, and the write still
+applies. A rebind it asked for is then skipped, because the session it would move is gone. Every
+request and outcome leaves a `workflow_library_write` event under the requesting session's id.
+
+The answer arrives on the same loopback route as every review answer, inside the same
+single-user local trust boundary described above.
 
 ## Agent reports
 

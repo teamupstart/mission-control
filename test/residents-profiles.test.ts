@@ -131,9 +131,10 @@ test("a revision fills every later section with its defaults and round-trips unc
     authority: { controlOtherSessions: false },
     mcp: { nativeSources: "pinned", inheritDefaults: true, selected: [] },
     schedule: { enabled: false, days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00", timeZone: null },
+    remoteControl: { onWhileRunning: false },
   });
   assert.deepEqual(ResidentProfileRevisionSchema.parse(JSON.parse(JSON.stringify(parsed))), parsed);
-  assert.deepEqual(RESIDENT_PROFILE_SECTION_IDS, ["identity", "persona", "instructions", "execution", "workspace", "board", "authority", "loop", "mcp", "schedule"]);
+  assert.deepEqual(RESIDENT_PROFILE_SECTION_IDS, ["identity", "persona", "instructions", "execution", "workspace", "board", "authority", "loop", "mcp", "schedule", "remoteControl"]);
   // A stored revision from a newer build, carrying a section this build does not know, still reads.
   assert.equal(ResidentProfileRevisionSchema.safeParse({ ...parsed, marker: { color: "cyan" } }).success, true);
   // A request body may not smuggle one in.
@@ -200,6 +201,35 @@ test("editing a stored revision that predates MCP source modes keeps it pinned",
   const saved = await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 1, settings });
   assert.equal(saved.status, 200);
   assert.equal((saved.json as unknown as ResidentProfile).settings.mcp.nativeSources, "pinned");
+});
+
+test("only the dashboard may turn Remote Control on while running; keeping or clearing it is any save", async () => {
+  const on = { remoteControl: { onWhileRunning: true } };
+  const refused = await request("POST", "/api/residents/profiles", { settings: body("Phone resident", on) });
+  assert.equal(refused.status, 403, "a tool, an agent or a page from elsewhere cannot expose a resident");
+  assert.equal(refused.json.error, "Only the operator can turn Remote Control on for a resident.");
+
+  const dashboard = async (method: string, path: string, payload: unknown) => {
+    const response = await app.request(path, { method, headers: { ...headers, "sec-fetch-site": "same-origin" }, body: JSON.stringify(payload) });
+    return { status: response.status, json: await response.json() as Record<string, unknown> };
+  };
+  const created = await dashboard("POST", "/api/residents/profiles", { settings: body("Phone resident", on) });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  const profile = created.json as unknown as ResidentProfile;
+  assert.equal(profile.settings.remoteControl.onWhileRunning, true);
+
+  // Another edit that keeps it on, and one that turns it off, need no dashboard.
+  const kept = await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 1, settings: body("Phone resident", { ...on, instructions: { markdown: "Watch CI" } }) });
+  assert.equal(kept.status, 200, JSON.stringify(kept.json));
+  const cleared = await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 2, settings: body("Phone resident") });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.json));
+  assert.equal((cleared.json as unknown as ResidentProfile).settings.remoteControl.onWhileRunning, false);
+  const again = await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 3, settings: body("Phone resident", on) });
+  assert.equal(again.status, 403);
+
+  // On a harness with no Remote Control the save is refused whoever sends it.
+  const codex = await dashboard("POST", "/api/residents/profiles", { settings: body("Codex phone", { ...on, execution: { agent: "codex" } }) });
+  assert.equal(codex.status, 400);
 });
 
 test("profile creation falls back to pinned when the selected harness lacks all-native MCP support", (t) => {

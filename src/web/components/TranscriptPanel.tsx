@@ -25,6 +25,7 @@ import { withAttachments } from "@shared/attachments.ts";
 import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { pipelineDrivenSentence } from "@shared/pipeline.ts";
 import { liveActivity } from "@shared/session.ts";
+import { remoteTurnTag } from "@shared/remote-control.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import { api, fetchSubagentLaunch, fetchTranscriptBefore } from "../lib/api.ts";
 import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
@@ -2377,7 +2378,7 @@ function Turn({
     // moving between them is told nothing about which is which. The name is the byline
     // already drawn below, so it repeats one word rather than the message.
     <article
-      className={`turn turn-${m.origin ?? m.role}${flashed ? " is-flashed" : ""}${receivedBy ? " is-received" : ""}`}
+      className={`turn turn-${m.origin === "remote" ? "user turn-remote" : m.origin ?? m.role}${flashed ? " is-flashed" : ""}${receivedBy ? " is-received" : ""}`}
       aria-label={who}
       data-turn-id={m.id}
     >
@@ -2385,6 +2386,7 @@ function Turn({
           "you" would match the label above every message the human ever sent. */}
       <div className="turn-role">
         {m.origin === "session" && m.originSession ? <DelegatedByline source={m.originSession} /> : who}
+        {m.origin === "remote" && <span className="turn-remote-tag">{remoteTurnTag(m.clientPlatform)}</span>}
         {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
         {receivedBy && <span className="turn-received" role="status">✓ received by {receivedBy}</span>}
         <ConversationTimestamp at={m.ts} className="turn-time" />
@@ -2602,13 +2604,15 @@ function TerminalTurn({
   if (m.role === "user") {
     const foreman = m.origin === "foreman";
     const delegated = m.origin === "session";
-    // A delegated turn's shell host is the sending session, on the `session` host.
+    const remote = m.origin === "remote";
+    // A delegated turn's shell host is the sending session, on the `session` host; a Remote
+    // Control turn is the operator on claude.ai (picked mock-up view 6).
     const host = delegated && m.originSession
       ? `${m.originSession.name.replace(/\s+/g, "-")}@session`
-      : `${who.replace(/\s+/g, "-")}@mission`;
+      : `${who.replace(/\s+/g, "-")}@${remote ? "claude.ai" : "mission"}`;
     return (
       <article
-        className={`pty-entry pty-user${foreman ? " pty-foreman" : ""}${delegated ? " pty-session" : ""}${flashed ? " is-flashed" : ""}`}
+        className={`pty-entry pty-user${foreman ? " pty-foreman" : ""}${delegated ? " pty-session" : ""}${remote ? " pty-remote" : ""}${flashed ? " is-flashed" : ""}`}
         aria-label={who}
         data-turn-id={m.id}
       >
@@ -2645,6 +2649,7 @@ function TerminalTurn({
               )}
             </span>
           )}
+          {remote && <span className="pty-remote-tag">{remoteTurnTag(m.clientPlatform)}</span>}
           {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
           {!foreman && <ConversationTimestamp at={m.ts} className="pty-time" />}
         </p>

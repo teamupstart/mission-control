@@ -49,6 +49,9 @@ test("a phone prompt's row reads as the operator's Remote Control turn, with its
   assert.equal(remoteTurnTag(phone?.clientPlatform), "via Remote Control (Android)");
   assert.equal(remoteTurnTag("ios"), "via Remote Control (iOS)");
   assert.equal(remoteTurnTag(undefined), "via Remote Control");
+  // Only the lookup's own names: an inherited key reads as the platform's own word, capitalized.
+  assert.equal(remoteTurnTag("__proto__"), "via Remote Control (__proto__)");
+  assert.equal(remoteTurnTag("constructor"), "via Remote Control (Constructor)");
 
   // Mission Control's own sends carry a `turnAttributionKey` too: that alone says nothing.
   const host = toMessage(HOST_ROW("cmd-2", "do the thing"));
@@ -191,6 +194,34 @@ test("a second phone message started before the first turn ended takes over, and
   assert.ok(ended.some((event) => event.commandUuid === "cmd-b"), "reset emits the ending synchronously");
 });
 
+test("endings leave in the order the turns started, even when the later row is read first", async () => {
+  const dir = tempDir("remote-turn-");
+  const file = join(dir, "conv.jsonl");
+  const events: RemoteTurnEvent[] = [];
+  const remote = new RemoteTurnTracker({ emit: (event) => events.push(event), transcriptPath: () => file, confirmDelaysMs: [0, 25] });
+  // Only the second message's row is written at first: its read finishes before the first's.
+  writeFileSync(file, `${JSON.stringify(PHONE_ROW("cmd-late", "second words"))}\n`);
+  remote.observe(lifecycle("cmd-early", "started"));
+  remote.observe(lifecycle("cmd-late", "started"));
+  remote.end();
+  writeFileSync(file, `${JSON.stringify(PHONE_ROW("cmd-late", "second words"))}\n${JSON.stringify(PHONE_ROW("cmd-early", "first words"))}\n`);
+  await settleConfirm();
+  await settleConfirm();
+  assert.deepEqual(events.filter((event) => event.endedAt !== undefined).map((event) => [event.commandUuid, event.text]),
+    [["cmd-early", "first words"], ["cmd-late", "second words"]]);
+});
+
+test("reset emits a turn still being confirmed, once", async () => {
+  const { remote, events } = tracker(null);
+  remote.observe(lifecycle("cmd-c", "started"));
+  remote.promptSubmitted({ prompt: "hook words", prompt_id: "p-c" });
+  remote.end();
+  remote.reset();
+  await settleConfirm();
+  assert.deepEqual(events.filter((event) => event.endedAt !== undefined).map((event) => [event.commandUuid, event.text]),
+    [["cmd-c", "hook words"]], "the stop ends it with the hook's text, and the read that finishes later adds nothing");
+});
+
 // ---- the driver ------------------------------------------------------------------------------
 
 /** A hand-driven query that records its turns and the launch options (for the hooks). */
@@ -321,6 +352,42 @@ test("the driver: a phone message during a running dashboard turn is the current
   await handle.stop();
 });
 
+test("the driver: stopping during a phone turn, or while its row is read, still emits its ending before exited", async () => {
+  for (const ended of [false, true]) {
+    const starts: PhoneQuery[] = [];
+    let hooks: Record<string, Array<{ hooks: Array<(input: Record<string, unknown>) => Promise<unknown>> }>> = {};
+    const deps: ClaudeSdkDeps = {
+      executable: async () => "/fake/bin/claude",
+      env: () => ({ PATH: "/usr/bin" }),
+      query: async ({ prompt, options }) => {
+        hooks = (options as { hooks: typeof hooks }).hooks;
+        const query = new PhoneQuery();
+        starts.push(query);
+        void (async () => { for await (const turn of prompt) query.turns.push(turn); query.end(); })();
+        return query as never;
+      },
+    };
+    const handle = await claudeSdkSpec(deps).launch(launchOptions());
+    const seen: SdkEvent[] = [];
+    const drained = (async () => { for await (const event of handle.events) seen.push(event); })();
+    const query = starts[0]!;
+    query.emit({ type: "system", subtype: "init", session_id: "conv-stop", model: "claude-opus-5-5" });
+    query.emit({ type: "result", subtype: "success", session_id: "conv-stop" });
+    query.emit(lifecycle("phone-stop", "started"));
+    await tick();
+    await hooks.UserPromptSubmit![0]!.hooks[0]!({ hook_event_name: "UserPromptSubmit", prompt: "stop words", prompt_id: "p-stop" });
+    // `result` starts the row read; the stop lands before it finishes.
+    if (ended) query.emit({ type: "result", subtype: "success", session_id: "conv-stop" });
+    await tick();
+    await handle.stop();
+    await drained;
+    const endings = seen.filter((event): event is RemoteTurnEvent => event.kind === "remote_turn" && event.endedAt !== undefined);
+    assert.deepEqual(endings.map((event) => [event.commandUuid, event.text]), [["phone-stop", "stop words"]], ended ? "while confirming" : "while running");
+    const exited = seen.findIndex((event) => event.kind === "exited");
+    assert.ok(exited === -1 || seen.indexOf(endings[0]!) < exited, "the ending precedes exited");
+  }
+});
+
 // ---- the registry ----------------------------------------------------------------------------
 
 async function registryWithSdkSession(id: string, agentSessionId: string) {
@@ -358,6 +425,8 @@ test("the registry keeps the current remote turn from its start to its own endin
   const goal = registry.getGoal(id);
   assert.equal(goal?.promptRevision, 1, "captured exactly once");
   assert.equal(goal?.prompt, "row words", "the transcript's words win for Goal");
+  assert.equal(goal?.latestPromptAcceptedAt, 5, "accepted when the phone message started, so its reply context is found");
+  assert.equal(goal?.pendingPrompts.at(-1)?.acceptedAt, 5);
 });
 
 test("the settings hook that captured a phone prompt first is not followed by a second capture; an old bridge without prompt_id is deduped by text", async () => {

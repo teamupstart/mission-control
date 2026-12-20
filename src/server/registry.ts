@@ -4767,7 +4767,8 @@ export class Registry extends EventEmitter {
         // The same exited-then-linger-then-`session_remove` sequence a vanished pane gets.
         // `reason` and `resumable` are the supervisor's to act on (a resumable exit is what
         // a restart relaunches from); the card only ever needed to know it is over.
-        this.forgetRemoteTurns(id);
+        // The running remote turn ends with the session; its prompt ids go with the row (`remove`).
+        this.remoteTurns.delete(id);
         this.beginEviction(s, "runtime_departed");
         return;
     }
@@ -9151,6 +9152,7 @@ export class Registry extends EventEmitter {
       if (key.startsWith(repoPrTargetKey(id, ""))) this.livePrs.delete(key);
     }
     this.announcedPrs.delete(id);
+    this.forgetRemoteTurns(id);
     this.hookSubagents.delete(id);
     this.discoveredIdentity.delete(id);
     this.checkedWarningHomes.delete(id);
@@ -12863,7 +12865,10 @@ export class Registry extends EventEmitter {
     // The operator's own prompt hook may have captured these words first (an older bridge, or a
     // hook that beat the driver's pairing); then they are in Goal already.
     if (turn.promptId && this.hookCapturedPromptIds.get(s.id)?.includes(turn.promptId)) return;
-    this.captureAcceptedPrompt(s.id, turn.text, noteKeyFor(s), now);
+    // Accepted when it started, not when it ended: the agent reply it answers sits before the
+    // phone's row, which is written at submission. Endings arrive in start order (the driver's
+    // tracker), so an earlier phone message never lands after a later one.
+    this.captureAcceptedPrompt(s.id, turn.text, noteKeyFor(s), now, turn.startedAt);
   }
 
   /**
@@ -12897,6 +12902,11 @@ export class Registry extends EventEmitter {
     prompt: string,
     expectedNoteKey: string,
     now = Date.now(),
+    /**
+     * When the instruction was submitted, if earlier than its capture: a Remote Control turn is
+     * captured when it ends, but its reply context and order are those of its submission.
+     */
+    acceptedAt = now,
   ): SessionGoal | null {
     const s = this.sessions.get(id);
     if (!s || noteKeyFor(s) !== expectedNoteKey) return null;
@@ -12922,8 +12932,8 @@ export class Registry extends EventEmitter {
       : null;
     const patch: GoalPatch = {
       ...(releasesHandoff ? { handoffReleasedAt: now } : {}),
-      latestPromptAcceptedAt: now,
-      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt: now }),
+      latestPromptAcceptedAt: acceptedAt,
+      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt }),
       prompt: raw,
       focus: goalLine(raw),
       relationship: null,
@@ -12935,7 +12945,7 @@ export class Registry extends EventEmitter {
       ...(unclearHead ? { resolvedPromptRevision: unclearHead.revision - 1 } : {}),
       pendingPrompts: [
         ...(unclearHead ? [unclearHead] : prev?.pendingPrompts ?? []),
-        { revision, prompt: raw, acceptedAt: now },
+        { revision, prompt: raw, acceptedAt },
       ],
       ...(firstObjective
         ? {

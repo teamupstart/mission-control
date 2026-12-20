@@ -16,7 +16,8 @@ import { toMessage } from "./transcript.ts";
  *    over the hook's for the transcript and Goal.
  * 5. Each step is one `remote_turn` event: at `started` (no text), when the hook pairs the text,
  *    and once confirmed with `endedAt`. The last one is always emitted, confirmed or not, so the
- *    registry's current remote turn can never stay set past the turn.
+ *    registry's current remote turn can never stay set past the turn. Endings leave in the order
+ *    the turns started, and `reset()` emits any still being read, so a stop never drops one.
  *
  * Measured on Claude Code 2.1.353 (plan 1.2): `queued` and `started` arrive before the hook, and
  * `completed` arrives after the turn's `result`, so `result` is what ends the turn here.
@@ -24,9 +25,6 @@ import { toMessage } from "./transcript.ts";
 
 /** How many of the driver's own frame ids to remember: far more than one session sends in flight. */
 const SENT_IDS_KEPT = 512;
-
-/** How many remote commands may wait queued at once before the oldest is forgotten. */
-const QUEUED_KEPT = 64;
 
 /** How far back the confirming read looks. A turn's own row is near the end of the file. */
 const CONFIRM_TAIL_BYTES = 1024 * 1024;
@@ -54,7 +52,6 @@ class RecentIds {
     if (this.ids.size > this.limit) this.ids.delete(this.ids.values().next().value!);
   }
   has(id: string): boolean { return this.ids.has(id); }
-  delete(id: string): boolean { return this.ids.delete(id); }
 }
 
 /** What the confirming read found for a remote command's row. */
@@ -96,8 +93,14 @@ export function readCommandRow(path: string, commandUuid: string): RowConfirmati
 
 export class RemoteTurnTracker {
   private readonly sent = new RecentIds(SENT_IDS_KEPT);
-  private readonly queued = new RecentIds(QUEUED_KEPT);
   private turn: SdkRemoteTurn | null = null;
+  /**
+   * Turns that ended and are waiting on their row, oldest first. `reset()` emits their endings at
+   * once, so a session that stops mid-read never loses one.
+   */
+  private readonly confirming = new Map<string, SdkRemoteTurn>();
+  /** Endings leave in the order their turns started, whichever row read finishes first. */
+  private settled: Promise<void> = Promise.resolve();
   private readonly now: () => number;
   private readonly delays: readonly number[];
 
@@ -123,25 +126,14 @@ export class RemoteTurnTracker {
   observe(message: ClaudeSdkMessage): boolean {
     const commandUuid = typeof message.command_uuid === "string" ? message.command_uuid : null;
     if (!commandUuid || this.sent.has(commandUuid)) return false;
-    switch (message.state) {
-      case "queued":
-        this.queued.add(commandUuid);
-        return false;
-      case "started": {
-        this.queued.delete(commandUuid);
-        if (this.turn?.commandUuid === commandUuid) return false;
-        // A second phone message the CLI starts before the first one's turn ended: the first is
-        // over as far as gating goes, and the newer one is the turn now running.
-        if (this.turn) this.end();
-        this.turn = { commandUuid, promptId: null, text: null, clientPlatform: null, startedAt: this.now() };
-        this.options.emit({ kind: "remote_turn", ...this.turn });
-        return true;
-      }
-      default:
-        // `completed` follows the turn's `result`, which already ended it.
-        this.queued.delete(commandUuid);
-        return false;
-    }
+    // `queued` says nothing yet, and `completed` follows the turn's `result`, which ended it.
+    if (message.state !== "started" || this.turn?.commandUuid === commandUuid) return false;
+    // A second phone message the CLI starts before the first one's turn ended: the first is
+    // over as far as gating goes, and the newer one is the turn now running.
+    if (this.turn) this.end();
+    this.turn = { commandUuid, promptId: null, text: null, clientPlatform: null, startedAt: this.now() };
+    this.options.emit({ kind: "remote_turn", ...this.turn });
+    return true;
   }
 
   /**
@@ -166,7 +158,12 @@ export class RemoteTurnTracker {
     const turn = this.turn;
     if (!turn) return;
     this.turn = null;
-    void this.confirm(turn);
+    this.confirming.set(turn.commandUuid, turn);
+    const row = this.readRow(turn);
+    // One ending that fails to emit must not hold back the ones after it.
+    this.settled = this.settled.then(async () => this.settle(turn, await row)).catch((error: unknown) => {
+      console.warn(`[claude-sdk] remote command ${turn.commandUuid}: its ending was not emitted: ${String(error)}`);
+    });
   }
 
   /**
@@ -174,33 +171,44 @@ export class RemoteTurnTracker {
    * ending is emitted before the driver's last event.
    */
   reset(): void {
+    // Turns still waiting on their row end first, unconfirmed with the hook's text: they started
+    // before the running one, and nothing will be read for them after this.
+    const waiting = [...this.confirming.values()];
+    this.confirming.clear();
     const turn = this.turn;
-    if (!turn) return;
     this.turn = null;
-    this.options.emit({ kind: "remote_turn", ...turn, endedAt: this.now() });
+    for (const ended of turn ? [...waiting, turn] : waiting) {
+      this.options.emit({ kind: "remote_turn", ...ended, endedAt: this.now() });
+    }
   }
 
-  private async confirm(turn: SdkRemoteTurn): Promise<void> {
-    let row: RowConfirmation | null = null;
+  /** The turn's row, read a few times while Claude Code writes it. Null when it never appears. */
+  private async readRow(turn: SdkRemoteTurn): Promise<RowConfirmation | null> {
     try {
       for (const delay of this.delays) {
         if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+        if (!this.confirming.has(turn.commandUuid)) return null;
         const path = this.options.transcriptPath();
-        row = path ? readCommandRow(path, turn.commandUuid) : null;
-        if (row) break;
+        const row = path ? readCommandRow(path, turn.commandUuid) : null;
+        if (row) return row;
       }
     } catch {
-      row = null;
-    } finally {
-      // The row's own words win for the transcript and Goal; a row that says the host typed it
-      // was never a phone prompt, so it carries no text to capture. No row: the hook's text.
-      const ended = row
-        ? { ...turn, text: row.remote ? row.text ?? turn.text : null, clientPlatform: row.clientPlatform }
-        : turn;
-      if (row?.remote && row.text !== null && turn.text !== null && row.text.trim() !== turn.text.trim()) {
-        console.warn(`[claude-sdk] remote command ${turn.commandUuid}: the transcript's text differs from the prompt hook's; the transcript's is kept`);
-      }
-      this.options.emit({ kind: "remote_turn", ...ended, endedAt: this.now() });
+      // Unreadable: the ending carries the hook's text.
     }
+    return null;
+  }
+
+  /** Emit one confirmed ending, unless `reset()` already ended the turn. */
+  private settle(turn: SdkRemoteTurn, row: RowConfirmation | null): void {
+    if (!this.confirming.delete(turn.commandUuid)) return;
+    // The row's own words win for the transcript and Goal; a row that says the host typed it
+    // was never a phone prompt, so it carries no text to capture. No row: the hook's text.
+    const ended = row
+      ? { ...turn, text: row.remote ? row.text ?? turn.text : null, clientPlatform: row.clientPlatform }
+      : turn;
+    if (row?.remote && row.text !== null && turn.text !== null && row.text.trim() !== turn.text.trim()) {
+      console.warn(`[claude-sdk] remote command ${turn.commandUuid}: the transcript's text differs from the prompt hook's; the transcript's is kept`);
+    }
+    this.options.emit({ kind: "remote_turn", ...ended, endedAt: this.now() });
   }
 }

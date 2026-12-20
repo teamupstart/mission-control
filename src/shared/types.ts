@@ -5014,7 +5014,16 @@ export type DeliveredTurnOrigin = Exclude<TurnOrigin, "remote">;
  * is added here rather than at each reader.
  */
 export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved">): boolean {
-  return message.role === "user" && (message.origin === undefined || message.origin === "remote") && !message.originUnresolved;
+  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved;
+}
+
+/**
+ * Whether a turn's origin is the operator's own: none attributed, or typed through Remote Control.
+ * `operatorTurn` and every reader that looks at an origin alone use it, so a new operator channel
+ * is added here once.
+ */
+export function operatorOrigin(origin: TurnOrigin | undefined): origin is undefined | "remote" {
+  return origin === undefined || origin === "remote";
 }
 
 /** The session that typed a delegated turn: its id, and its name when the turn was sent. */

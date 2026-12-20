@@ -1217,6 +1217,9 @@ class ClaudeSdkSession implements SdkSessionHandle {
       this.finish("Mission Control stopped this session.");
       return;
     }
+    // A Remote Control turn's ending, and any still being confirmed, must leave before `stopped`
+    // silences the driver's events.
+    this.remoteTurns.reset();
     this.stopped = true;
     // Deny what is still parked BEFORE closing the input, or the CLI shuts down with a
     // control request it will never get an answer to and the subprocess hangs on exit.

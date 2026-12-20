@@ -2660,7 +2660,9 @@ async function phonePrompt(text, platform) {
 
 if (PHONE_PROMPT_SIGNAL) {
   setInterval(() => {
-    if (phoneTurnRunning || remoteBridge === null || !existsSync(PHONE_PROMPT_SIGNAL)) return;
+    // The real CLI queues a phone message behind a running turn and starts it after that turn's
+    // result, so it never ends the dashboard's turn early: wait for it the same way.
+    if (phoneTurnRunning || openTurn !== null || remoteBridge === null || !existsSync(PHONE_PROMPT_SIGNAL)) return;
     let prompt;
     try {
       prompt = JSON.parse(readFileSync(PHONE_PROMPT_SIGNAL, "utf8"));

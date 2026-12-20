@@ -1,4 +1,4 @@
-import type { ToolCall, TranscriptMessage, TurnOrigin } from "@shared/types.ts";
+import { operatorOrigin, type ToolCall, type TranscriptMessage, type TurnOrigin } from "@shared/types.ts";
 import type { ConversationRow } from "./episodes.ts";
 import { buildMatcher, matchesIn, type FindOptions } from "./documentFind.ts";
 import { toolChip, toolLineTarget } from "@shared/transcript-tools.ts";
@@ -104,8 +104,7 @@ export function turnAuthor(m: TranscriptMessage): TurnAuthor {
   if (m.role === "assistant") return "agent";
   // A Remote Control turn is the operator typing on their phone: theirs, and in "Yours". Its
   // byline still says where it came from (`remoteTurnTag`), beside "you".
-  if (m.origin === "remote") return "operator";
-  return m.origin ?? "operator";
+  return operatorOrigin(m.origin) ? "operator" : m.origin;
 }
 
 /**

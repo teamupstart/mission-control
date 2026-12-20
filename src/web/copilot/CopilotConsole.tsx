@@ -21,7 +21,7 @@ import { canMessage } from "@shared/pane.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { modelLabel } from "@shared/model.ts";
 import { RESIDENT_OPENING_TURN, type ResidentRunSummary } from "@shared/residents.ts";
-import type { Session, SessionContextNotice, TranscriptMessage } from "@shared/types.ts";
+import { operatorOrigin, type Session, type SessionContextNotice, type TranscriptMessage } from "@shared/types.ts";
 import { api, fetchTranscriptTail } from "../lib/api.ts";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
@@ -80,7 +80,7 @@ const STATIC_WINDOW_WIDTH = 1400;
 
 /** A user turn a person typed: not the opening turn, not a wake, not another agent's. */
 export function humanTurn(message: Pick<TranscriptMessage, "role" | "text" | "origin">): boolean {
-  if (message.role !== "user" || (message.origin !== undefined && message.origin !== "remote")) return false;
+  if (message.role !== "user" || !operatorOrigin(message.origin)) return false;
   const text = message.text.trim();
   return text.length > 0 && !text.startsWith("[mission-resident:") && !text.includes(RESIDENT_OPENING_TURN);
 }

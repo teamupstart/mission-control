@@ -103,7 +103,11 @@ const CLIENT_PLATFORM_WORDS: Record<string, string> = { android: "Android", ios:
 export function clientPlatformWord(platform: string | null | undefined): string | null {
   const value = platform?.trim();
   if (!value) return null;
-  return CLIENT_PLATFORM_WORDS[value.toLowerCase()] ?? `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
+  const key = value.toLowerCase();
+  // Own keys only: "__proto__" or "constructor" must reach the capitalized fallback.
+  return Object.hasOwn(CLIENT_PLATFORM_WORDS, key)
+    ? CLIENT_PLATFORM_WORDS[key]!
+    : `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
 }
 
 /**

@@ -1,0 +1,470 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "@playwright/test";
+import { artifactsDir } from "../fixtures/artifacts.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expect, test } from "../fixtures/test.ts";
+
+const EVIDENCE = artifactsDir("inbox-worktree-cleanup");
+const SWEEP_MS = 150_000;
+
+async function shoot(page: Page, name: string): Promise<void> {
+  if (process.env.MC_E2E_EVIDENCE !== "1") return;
+  mkdirSync(EVIDENCE, { recursive: true });
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: `${EVIDENCE}${name}.png`, animations: "disabled" });
+  console.log(`CAPTURED e2e/.artifacts/inbox-worktree-cleanup/${name}.png`);
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], {
+    stdio: "pipe",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "e2e",
+      GIT_AUTHOR_EMAIL: "e2e@example.com",
+      GIT_COMMITTER_NAME: "e2e",
+      GIT_COMMITTER_EMAIL: "e2e@example.com",
+    },
+  }).toString().trim();
+}
+
+function settle(path: string): void {
+  const hourAgo = Date.now() / 1000 - 3600;
+  utimesSync(path, hourAgo, hourAgo);
+}
+
+test("live worktree cleanup inbox card triages, answers questions read-only, cleans up, toggles category, and auto-withdraws", async ({ dashboard, daemon }) => {
+  test.setTimeout(6 * 60_000);
+
+  // Ensure inbox-title-bar is on (fixture seeds it off for legacy topbar specs) so both the
+  // title-bar Inbox mark and Settings > Inbox category toggles are active.
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "inbox-title-bar", enabled: true },
+  })).ok()).toBe(true);
+
+  // 1. Register daemon.repo in the native pool and acquire one slot to stand in for a running task's quarantined slot.
+  const acquired = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
+    data: { repositoryPath: daemon.repo, label: "inbox cleanup fixture" },
+  });
+  expect(acquired.status()).toBe(201);
+  const lease = (await acquired.json()) as { leaseId: string; path: string };
+
+  // 2. Create real worktrees on disk across four distinct operator-blocking classes.
+  const tasksRoot = join(daemon.home, "worktrees");
+  mkdirSync(tasksRoot, { recursive: true });
+
+  // (a) Completed task checkout with untracked notes.md + unpushed commit.
+  const completedWt = join(tasksRoot, "task-done-dirty");
+  git(daemon.repo, "worktree", "add", "-b", "feat/billing-hooks", completedWt);
+  writeFileSync(join(completedWt, "billing.ts"), "export const webhook = true;\n");
+  git(completedWt, "add", "billing.ts");
+  git(completedWt, "commit", "-qm", "WIP billing retry");
+  writeFileSync(join(completedWt, "notes.md"), "scratch notes for billing webhook\n");
+  settle(completedWt);
+
+  // (b) Ownerless leftover (unregistered orphan) holding uncommitted local files.
+  const orphanWt = join(tasksRoot, "orphan-local");
+  git(daemon.repo, "worktree", "add", "--detach", orphanWt);
+  rmSync(join(git(daemon.repo, "rev-parse", "--absolute-git-dir"), "worktrees", "orphan-local"), {
+    recursive: true,
+    force: true,
+  });
+  writeFileSync(join(orphanWt, "draft-local.txt"), "unfinished orphan note\n");
+  settle(orphanWt);
+
+  // (c) Ownerless registered leftover with an unpushed local commit.
+  const registeredWt = join(tasksRoot, "registered-dirty");
+  git(daemon.repo, "worktree", "add", "-b", "feat/stale-check", registeredWt);
+  writeFileSync(join(registeredWt, "local-check.txt"), "local commit content\n");
+  git(registeredWt, "add", "local-check.txt");
+  git(registeredWt, "commit", "-qm", "local checkpoint");
+  settle(registeredWt);
+
+  // (d) Unknown-repository folder pointing to a git repo outside Mission Control's workspace.
+  const foreignRepo = join(daemon.home, "foreign-repo");
+  mkdirSync(foreignRepo, { recursive: true });
+  git(foreignRepo, "init", "-q");
+  writeFileSync(join(foreignRepo, "README.md"), "# foreign\n");
+  git(foreignRepo, "add", "README.md");
+  git(foreignRepo, "commit", "-qm", "initial foreign commit");
+  const unknownWt = join(tasksRoot, "mystery-folder");
+  git(foreignRepo, "worktree", "add", "--detach", unknownWt);
+  writeFileSync(join(unknownWt, "scratch.txt"), "unknown repo scratch file\n");
+  // Remove the foreign clone so mystery-folder's .git link dangles to an unknown repository.
+  rmSync(foreignRepo, { recursive: true, force: true });
+  settle(unknownWt);
+
+  // 3. Seed legacy unread static notice + an unrelated unread report + completed/active task rows before restart.
+  const now = Date.now();
+  const past = now - 40 * 24 * 60 * 60 * 1000;
+  await daemon.shutdown();
+  const slotId = withDaemonDb(daemon, (db) => {
+    // Legacy static notice that startup must mark read automatically so it never duplicates the live card.
+    db.prepare(
+      `INSERT INTO reports (
+         id, session_id, task_id, repository, author_key, author_name, author_resident_profile_id,
+         title, body, url, document_name, document_kind, root_id, version, superseded_by,
+         created_at, root_created_at, opened_at, read_at, read_by, follow_up_task_id,
+         announced_as, announced_at, published_archive_key
+       ) VALUES (?, ?, NULL, NULL, ?, ?, NULL, ?, ?, NULL, NULL, NULL, ?, 1, NULL, ?, ?, NULL, NULL, NULL, NULL, 'back', ?, NULL)`,
+    ).run(
+      "r-legacy-cleanup",
+      "mission-control:notice",
+      "mission-control",
+      "Mission Control",
+      "Worktree cleanup needs you",
+      "- 2 x checkout has uncommitted changes",
+      "r-legacy-cleanup",
+      now - 60_000,
+      now - 60_000,
+      now - 60_000,
+    );
+
+    // Unrelated unread report so InboxSplitView has a second item to advance to when a question is asked.
+    db.prepare(
+      `INSERT INTO reports (
+         id, session_id, task_id, repository, author_key, author_name, author_resident_profile_id,
+         title, body, url, document_name, document_kind, root_id, version, superseded_by,
+         created_at, root_created_at, opened_at, read_at, read_by, follow_up_task_id,
+         announced_as, announced_at, published_archive_key
+       ) VALUES (?, ?, NULL, ?, ?, ?, NULL, ?, ?, NULL, NULL, NULL, ?, 1, NULL, ?, ?, NULL, NULL, NULL, NULL, 'back', ?, NULL)`,
+    ).run(
+      "r-sibling-report",
+      "sess-report-author",
+      daemon.repo,
+      "session:sess-report-author",
+      "Release Bot",
+      "Nightly build summary",
+      "All checks completed cleanly.",
+      "r-sibling-report",
+      now - 30_000,
+      now - 30_000,
+      now - 30_000,
+    );
+
+    // Completed task owning completedWt.
+    db.prepare(
+      `INSERT INTO tasks (
+         id, title, intent, kind, agent, repo_root, worktree_path, branch, provider,
+         status, created_at, updated_at, completed_at
+       ) VALUES (?, ?, ?, 'ship', 'claude', ?, ?, 'feat/billing-hooks', 'git', 'done', ?, ?, ?)`,
+    ).run("task-done-dirty", "Ship billing webhooks", "Ship billing webhooks", daemon.repo, completedWt, past, past, past);
+
+    // Non-terminal task (backlog) owning the quarantined pool slot (survives restart untouched).
+    db.prepare(
+      `INSERT INTO tasks (
+         id, title, intent, kind, agent, repo_root, worktree_path, branch, provider,
+         worktree_lease_id, status, created_at, updated_at
+       ) VALUES (?, ?, ?, 'ship', 'claude', ?, ?, 'feat/live-build', 'mission', ?, 'backlog', ?, ?)`,
+    ).run("task-active-1", "Investigate live build", "Investigate live build", daemon.repo, lease.path, lease.leaseId, now - 10_000, now - 10_000);
+
+    const slotRow = db
+      .prepare("SELECT id FROM worktree_slots WHERE active_lease_id = ?")
+      .get(lease.leaseId) as { id: string } | undefined;
+    expect(slotRow?.id).toBeTruthy();
+
+    db.prepare(
+      `UPDATE worktree_slots
+          SET state = 'quarantined',
+              quarantine_category = 'state',
+              quarantine_reason = 'dirty active checkout',
+              quarantined_at = ?,
+              active_owner_kind = 'task',
+              active_owner_key = 'task-active-1:0',
+              active_lease_id = ?
+        WHERE id = ?`,
+    ).run(now - 5_000, lease.leaseId, slotRow!.id);
+    return slotRow!.id;
+  });
+
+  // Restart daemon: startup marks legacy "Worktree cleanup needs you" read automatically.
+  await daemon.restart();
+
+  // Verify the legacy static notice was marked read on startup (history preserved, not unread).
+  const legacyRead = withDaemonDb(daemon, (db) =>
+    db.prepare("SELECT read_at AS readAt, read_by AS readBy FROM reports WHERE id = 'r-legacy-cleanup'")
+      .get() as { readAt: number | null; readBy: string | null } | undefined,
+  );
+  expect(legacyRead?.readAt).not.toBeNull();
+  expect(legacyRead?.readBy).toBe("mark-read");
+
+  // Wait for the daemon's boot retention observation AND its boot sweep to finish so that
+  // task-done-dirty has its real resource generation/fingerprint and the subsequent manual sweep
+  // runs fresh instead of joining the in-flight boot sweep.
+  await expect
+    .poll(
+      async () => {
+        const hasRow = withDaemonDb(daemon, (db) =>
+          Boolean(
+            db.prepare("SELECT 1 FROM task_worktree_retention WHERE task_id = 'task-done-dirty'").get(),
+          ),
+        );
+        if (!hasRow) return false;
+        const res = await dashboard.request.get(`${daemon.baseURL}/api/worktrees`);
+        if (!res.ok()) return false;
+        const inv = (await res.json()) as { automaticCleanup?: { running?: boolean; last?: unknown } };
+        return inv.automaticCleanup?.running === false && inv.automaticCleanup?.last !== null;
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+
+  withDaemonDb(daemon, (db) => {
+    db.prepare(
+      `UPDATE task_worktree_retention
+          SET last_changed_at = ?,
+              observed_at = ?,
+              cleanup_due_at = ?,
+              unowned_since = ?,
+              cleanup_state = 'blocked',
+              last_error = ?,
+              updated_at = ?
+        WHERE task_id = 'task-done-dirty'`,
+    ).run(
+      past,
+      now,
+      past,
+      past,
+      "checkout has untracked files and unpushed commits",
+      now,
+    );
+  });
+
+  // 4. Trigger automatic cleanup sweep via production route so WorktreeSweep projects all 5 live issues.
+  const sweepRes = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/automatic-cleanup/run`, { data: {} });
+  expect(sweepRes.ok()).toBe(true);
+
+  // 5. Open dashboard and verify Inbox badge counts 1 to answer (and 1 unread sibling report, never the retired legacy notice).
+  await dashboard.setViewportSize({ width: 1400, height: 960 });
+  await dashboard.goto(`${daemon.baseURL}/#/fleet`);
+  const inboxMark = dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ });
+  await expect(inboxMark).toBeVisible({ timeout: SWEEP_MS });
+  await expect(inboxMark).toHaveAccessibleName(/1 unread report|1 item to read/);
+
+  // Open the Attention Inbox and verify the Compact Triage Table.
+  await inboxMark.click();
+  const inbox = dashboard.getByRole("dialog", { name: "Attention inbox" });
+  await expect(inbox).toBeVisible();
+  await expect(inbox.getByText("Worktree cleanup needs you")).toHaveCount(0);
+
+  const table = inbox.getByRole("table", { name: "Flagged worktrees" });
+  await expect(table).toBeVisible();
+
+  // Completed task is pre-checked; leftover, registered leftover, and unknown repo are unchecked; active task is disabled.
+  const completedBox = inbox.getByRole("checkbox", { name: "Select Ship billing webhooks for cleanup" });
+  const orphanBox = inbox.getByRole("checkbox", { name: "Select orphan-local for cleanup" });
+  const registeredBox = inbox.getByRole("checkbox", { name: "Select registered-dirty for cleanup" });
+  const unknownBox = inbox.getByRole("checkbox", { name: "Select mystery-folder for cleanup" });
+  const activeBox = inbox.getByRole("checkbox", { name: "Cannot select Investigate live build (Backlog)" });
+
+  await expect(completedBox).toBeChecked();
+  await expect(orphanBox).not.toBeChecked();
+  await expect(registeredBox).not.toBeChecked();
+  await expect(unknownBox).not.toBeChecked();
+  await expect(activeBox).toBeDisabled();
+  await expect(activeBox).not.toBeChecked();
+
+  // Inline red warning and snapshot-bound counts (4 removable items, excluding active task).
+  await expect(inbox.getByRole("note")).toContainText("Immediate permanent removal:");
+  await expect(inbox.getByRole("note")).toContainText("4 removable items shown above (skips active tasks)");
+  await expect(inbox.getByRole("button", { name: "Clean up selected (1)" })).toBeEnabled();
+  await expect(inbox.getByRole("button", { name: "Clean up all flagged (4)" })).toBeEnabled();
+
+  // Expand row details on Ship billing webhooks: shows untracked file, unpushed commit, and worktree path (zero LLM tokens).
+  const completedRow = table.getByRole("row").filter({ hasText: "Ship billing webhooks" });
+  await completedRow.getByText(/Details \(/).click();
+  await expect(completedRow).toContainText("notes.md");
+  await expect(completedRow).toContainText("WIP billing retry");
+  await expect(completedRow).toContainText(completedWt);
+  await shoot(dashboard, "01-triage-table");
+
+  // 6. Respond with question: muted while empty, illuminates + binds Cmd+Enter when typed,
+  // advances out of To answer while investigating, then resurfaces with answer & saved selections.
+  const askButton = inbox.getByRole("button", { name: "Respond with question" });
+  await expect(askButton).toBeDisabled();
+
+  // Check orphan-local too so we prove manual checkbox selection survives the Q&A round-trip.
+  await orphanBox.check();
+  await expect(inbox.getByRole("button", { name: "Clean up selected (2)" })).toBeEnabled();
+
+  // Hold fake Claude while we verify the card left To answer and advanced to the sibling report.
+  writeFileSync(join(daemon.recordDir, "worktree-qa-hold"), "hold");
+  const questionInput = inbox.getByLabel("Ask a question about these worktrees (optional)");
+  await questionInput.fill("What is in notes.md and scratch.txt?");
+  await expect(askButton).toBeEnabled();
+  await expect(askButton).toHaveAttribute("data-dialog-default", "true");
+  await shoot(dashboard, "02-question-illuminated");
+
+  // Submit error paths first through the real card composer before running the real daemon Q&A:
+  // 1) HTTP error preserves the typed question and renders role="alert".
+  const cardAlert = inbox.getByRole("alert");
+  await dashboard.route(
+    "**/api/worktrees/inbox-cleanup/question",
+    (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "A worktree inspection is already in flight." }),
+      }),
+    { times: 1 },
+  );
+  await askButton.click();
+  await expect(cardAlert).toBeVisible();
+  await expect(cardAlert).toContainText("A worktree inspection is already in flight.");
+  await expect(questionInput).toHaveValue("What is in notes.md and scratch.txt?");
+
+  // 2) Network failure also preserves the typed question and renders role="alert".
+  await dashboard.route(
+    "**/api/worktrees/inbox-cleanup/question",
+    (route) => route.abort("failed"),
+    { times: 1 },
+  );
+  await askButton.click();
+  await expect(cardAlert).toBeVisible();
+  await expect(cardAlert).not.toContainText("A worktree inspection is already in flight.");
+  await expect(questionInput).toHaveValue("What is in notes.md and scratch.txt?");
+
+  // Now submit via Cmd+Enter inside the textarea against the real daemon.
+  await questionInput.press("ControlOrMeta+Enter");
+
+  // Card leaves To answer immediately and InboxSplitView advances to the sibling report.
+  await expect(table).toHaveCount(0);
+  await expect(inbox).toContainText("Nightly build summary");
+
+  // Wait for the daemon's real read-only Git/FS inspector to reach the fake LLM, then release it.
+  await expect
+    .poll(() => existsSync(join(daemon.recordDir, "worktree-qa-started")), { timeout: 30_000 })
+    .toBe(true);
+  writeFileSync(join(daemon.recordDir, "worktree-qa-release"), "release");
+
+  // Card resurfaces in To answer; select it (or it appears in the list) and verify the Q&A banner & preserved selections.
+  const resurfacedRow = inbox.getByRole("option").filter({ hasText: "Worktree cleanup" });
+  await expect(resurfacedRow).toBeVisible({ timeout: 30_000 });
+  await resurfacedRow.click();
+  await expect(table).toBeVisible();
+
+  const qaBanner = inbox.getByRole("region", { name: "Requested worktree detail" });
+  await expect(qaBanner).toBeVisible();
+  await expect(qaBanner).toContainText("What is in notes.md and scratch.txt?");
+  await expect(qaBanner).toContainText("notes.md");
+  await expect(qaBanner).toContainText("scratch.txt");
+  await expect(inbox).toContainText("Updated with your requested detail");
+
+  // Saved checkbox selections restored cleanly (completed + orphan checked; registered + unknown unchecked)
+  // and the successful submission cleared both the composer text and the previous error alert.
+  await expect(completedBox).toBeChecked();
+  await expect(orphanBox).toBeChecked();
+  await expect(registeredBox).not.toBeChecked();
+  await expect(unknownBox).not.toBeChecked();
+  await expect(questionInput).toHaveValue("");
+  await expect(cardAlert).toHaveCount(0);
+  await shoot(dashboard, "03-qa-resurfaced");
+
+  // 7. Drive cleanup failure and partial-failure feedback through the real card button before real cleanup:
+  // 1) HTTP error renders role="alert" without removing any rows.
+  await dashboard.route(
+    "**/api/worktrees/inbox-cleanup",
+    (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Worktree daemon is busy." }),
+      }),
+    { times: 1 },
+  );
+  await inbox.getByRole("button", { name: "Clean up selected (2)" }).click();
+  await expect(cardAlert).toBeVisible();
+  await expect(cardAlert).toContainText("Worktree daemon is busy.");
+  await expect(table.getByRole("row").filter({ hasText: "Ship billing webhooks" })).toHaveCount(1);
+
+  // 2) Partial failure renders cleaned count and the per-item failed label + error in role="alert".
+  await dashboard.route(
+    "**/api/worktrees/inbox-cleanup",
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          cleaned: [{ id: "task:ship-billing", label: "Ship billing webhooks", freedBytes: 4096 }],
+          failed: [
+            {
+              id: "leftover:orphan-local",
+              label: "orphan-local",
+              code: "occupied",
+              error: "A terminal session is still inside this worktree.",
+            },
+          ],
+          state: {
+            issues: [],
+            pendingQuestion: null,
+            qaHistory: [],
+            savedSelectedIds: null,
+            resurfaceRevision: 1,
+            lastSweepAt: Date.now(),
+          },
+        }),
+      }),
+    { times: 1 },
+  );
+  await inbox.getByRole("button", { name: "Clean up selected (2)" }).click();
+  await expect(cardAlert).toBeVisible();
+  await expect(cardAlert).toContainText("Cleaned 1 worktree; 1 worktree could not be removed:");
+  await expect(cardAlert).toContainText("orphan-local: A terminal session is still inside this worktree.");
+
+  // 3) Single-click "Clean up selected (2)" against the real daemon clears the alert and removes both worktrees on disk.
+  await inbox.getByRole("button", { name: "Clean up selected (2)" }).click();
+  await expect(cardAlert).toHaveCount(0, { timeout: 30_000 });
+  await expect(table.getByRole("row").filter({ hasText: "Ship billing webhooks" })).toHaveCount(0, { timeout: 30_000 });
+  await expect(table.getByRole("row").filter({ hasText: "orphan-local" })).toHaveCount(0, { timeout: 30_000 });
+  expect(existsSync(completedWt)).toBe(false);
+  expect(existsSync(orphanWt)).toBe(false);
+  // Remaining removable items: registered-dirty + mystery-folder (2). Active task stays locked.
+  await expect(inbox.getByRole("button", { name: "Clean up all flagged (2)" })).toBeEnabled();
+
+  // 8. Settings > Inbox category toggle hides and restores the worktree_cleanup item and asks count.
+  await inbox.getByRole("button", { name: "Close (esc)" }).click();
+  await expect(inbox).toHaveCount(0);
+  await dashboard.goto(`${daemon.baseURL}/#/settings/inbox`);
+  const categoryToggle = dashboard.getByRole("checkbox", { name: "Worktree cleanup" });
+  await expect(categoryToggle).toBeChecked();
+  await categoryToggle.uncheck();
+  await expect(dashboard.getByRole("button", { name: /^Inbox, 0 to answer/ })).toBeVisible();
+  await categoryToggle.check();
+  await expect(dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ })).toBeVisible();
+
+  // 9. Re-open Inbox and click snapshot-bound "Clean up all flagged (2)":
+  // removes registered-dirty and mystery-folder, leaves active task untouched on disk.
+  await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  await expect(table).toBeVisible();
+  await inbox.getByRole("button", { name: "Clean up all flagged (2)" }).click();
+  await expect(table.getByRole("row").filter({ hasText: "registered-dirty" })).toHaveCount(0, { timeout: 30_000 });
+  await expect(table.getByRole("row").filter({ hasText: "mystery-folder" })).toHaveCount(0, { timeout: 30_000 });
+  expect(existsSync(registeredWt)).toBe(false);
+  expect(existsSync(unknownWt)).toBe(false);
+  expect(existsSync(lease.path)).toBe(true);
+  await expect(activeBox).toBeDisabled();
+  await expect(inbox.getByRole("button", { name: "Clean up all flagged (0)" })).toBeDisabled();
+  await shoot(dashboard, "04-after-cleanup");
+
+  // 10. Resolving the final active slot outside the Inbox auto-withdraws the card.
+  withDaemonDb(daemon, (db) => {
+    db.prepare(
+      `UPDATE worktree_slots
+          SET state = 'ready',
+              quarantine_category = NULL,
+              quarantine_reason = NULL,
+              quarantined_at = NULL,
+              active_owner_kind = NULL,
+              active_owner_key = NULL,
+              active_lease_id = NULL
+        WHERE id = ?`,
+    ).run(slotId);
+  });
+  // Trigger a sweep/re-validation via Settings > Worktrees' production endpoint so the daemon observes the resolved slot.
+  const finalSweep = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/automatic-cleanup/run`, { data: {} });
+  expect(finalSweep.ok()).toBe(true);
+  await expect(table).toHaveCount(0, { timeout: 30_000 });
+  await expect(dashboard.getByRole("button", { name: /^Inbox, 0 to answer/ })).toBeVisible();
+});

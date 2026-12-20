@@ -61,6 +61,7 @@ import {
 } from "../lib/inbox-split.ts";
 import { StuckCard } from "./StuckCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
+import { WorktreeCleanupInboxCard } from "./WorktreeCleanupInboxCard.tsx";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { fullTaskTitle } from "@shared/title.ts";
 import {
@@ -116,6 +117,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   session_stuck: "Stuck",
   session_context: "Did not fit",
   parked_finalization: "Stuck finalizations",
+  worktree_cleanup: "Worktree cleanup",
   launch_failure: "Did not start",
   voice_replies: "Replies",
   agent_reports: "Reports",
@@ -186,6 +188,7 @@ export function AttentionInbox({
   onDismiss,
   onOpenEnsemble,
   onOpenSession,
+  onOpenWorktreeSettings,
   onOpenPipelineCommission = () => undefined,
   onShowLaunchFailure,
   reports,
@@ -237,6 +240,8 @@ export function AttentionInbox({
   onOpenEnsemble: (runId: string) => void;
   /** Open the session in its usual dashboard surface. */
   onOpenSession: (sessionId: string) => void;
+  /** Open Settings > Worktrees from a worktree cleanup card. */
+  onOpenWorktreeSettings?: () => void;
   onOpenPipelineCommission?: (commissionId: string) => void;
   /** Show a Did not start row's failure where the fleet draws it. The inbox closes first. */
   onShowLaunchFailure?: (taskId: string) => void;
@@ -463,6 +468,7 @@ export function AttentionInbox({
         dismissButton={<DismissButton item={item} onDismiss={dismiss(item)} />}
         onOpenEnsemble={(runId) => leave(() => onOpenEnsemble(runId))()}
         onOpenSession={(sessionId) => leave(() => onOpenSession(sessionId))()}
+        onOpenWorktreeSettings={onOpenWorktreeSettings && (() => leave(onOpenWorktreeSettings)())}
         onOpenPipelineCommission={(commissionId) => leave(() => onOpenPipelineCommission(commissionId))()}
         onShowLaunchFailure={onShowLaunchFailure && ((taskId) => leave(() => onShowLaunchFailure(taskId))())}
         onOpenRun={(runId) => leave(() => onOpenRun(runId))()}
@@ -540,8 +546,8 @@ export function AttentionInbox({
               you less than it has. */}
           <span className="dim">
             {replies
-              ? " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, replies and reports"
-              : " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations and reports"}
+              ? " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup, replies and reports"
+              : " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
           {focusedInbox && replyDeliveryFailures.length > 0 && (
@@ -788,6 +794,7 @@ const KIND_GLYPHS: Partial<Record<AttentionItem["kind"], string>> = {
   pipeline_halt: "⇶",
   ensemble_decision: "⧉",
   parked_finalization: "⧉",
+  worktree_cleanup: "⑂",
   launch_failure: "⊘",
 };
 
@@ -903,6 +910,8 @@ function inboxSubject(item: AttentionItem): string {
     case "ensemble_decision":
     case "parked_finalization":
       return item.summary.title;
+    case "worktree_cleanup":
+      return "Worktree cleanup";
     case "pipeline_halt":
       return item.run.slug;
     case "agent_reports":
@@ -968,6 +977,7 @@ function InboxItem({
   dismissButton,
   onOpenEnsemble,
   onOpenSession,
+  onOpenWorktreeSettings,
   onOpenPipelineCommission,
   onShowLaunchFailure,
   onOpenRun,
@@ -994,6 +1004,7 @@ function InboxItem({
   dismissButton: React.ReactNode;
   onOpenEnsemble: (runId: string) => void;
   onOpenSession: (sessionId: string) => void;
+  onOpenWorktreeSettings?: () => void;
   onOpenPipelineCommission: (commissionId: string) => void;
   onShowLaunchFailure?: (taskId: string) => void;
   onOpenRun: (runId: string) => void;
@@ -1272,6 +1283,15 @@ function InboxItem({
           />
           <p className="inbox-line inbox-error">{item.error}</p>
         </section>
+      );
+    case "worktree_cleanup":
+      return (
+        <WorktreeCleanupInboxCard
+          state={item.state}
+          dismissButton={dismissButton}
+          onOpenSession={onOpenSession}
+          onOpenWorktreeSettings={onOpenWorktreeSettings}
+        />
       );
     case "launch_failure":
       // Draws the launch failure's own actions, Dismiss included, so dismissing here dismisses

@@ -201,6 +201,7 @@ function claimedSessions(item: AttentionItem): readonly string[] {
     case "ensemble_decision":
     case "pipeline_halt":
     case "parked_finalization":
+    case "worktree_cleanup":
     case "launch_failure":
     case "voice_replies":
     case "agent_reports":
@@ -259,6 +260,7 @@ const CATEGORY_GAP_PHRASE: Record<Exclude<InboxCategory, "reports" | "replies">,
   pipelines: "waiting on a pipeline",
   stuck: "stuck",
   waitingOnYou: "waiting on you",
+  worktreeCleanup: "waiting on worktree cleanup",
 };
 
 /** What the `need you` tooltip says about a held Inbox, in place of the per-session causes. */

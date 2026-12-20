@@ -659,3 +659,136 @@ test("a Stuck snooze the sweep clears, and a question it wakes, raise the figure
     flag(false);
   }
 });
+
+test("worktree cleanup attention counts 1 in daemon asks parity, updates via worktree_cleanup_changed, and hides when category or flag is off", async () => {
+  clearStores();
+  flag(true);
+  const { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const prevAutoFlag = featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: true }).ok);
+
+  const sampleAttention = {
+    issues: [
+      {
+        id: "task:wt-1",
+        targetKind: "task-checkout" as const,
+        sweepClass: "task-checkout" as const,
+        ownership: {
+          kind: "task" as const,
+          taskId: "wt-1",
+          taskTitle: "Add metrics",
+          taskStatus: "done" as const,
+          completed: true,
+          active: false,
+          terminal: true,
+          sessionId: null,
+          prUrl: null,
+          prNumber: null,
+          prState: null,
+        },
+        label: "Add metrics",
+        repoName: "app",
+        repoRoot: "/repo/app",
+        branch: "feat/metrics",
+        path: "/tmp/wt-1",
+        slotOrdinal: null,
+        checkoutCount: 1,
+        diskBytes: 2048,
+        reason: "checkout has untracked files",
+        risks: ["local-changes" as const],
+        blockingFiles: [],
+        blockingFilesTotal: 0,
+        unpushedCommits: [],
+        unpushedCommitsTotal: 0,
+        cleanable: true,
+        defaultSelected: true,
+        detectedAt: T,
+      },
+    ],
+    pendingQuestion: null,
+    qaHistory: [],
+    savedSelectedIds: null,
+    resurfaceRevision: 0,
+    lastSweepAt: T,
+  };
+
+  try {
+    // Pure assembler parity: counts +1 ask (blocking), 0 session shares, respects category toggle and pendingQuestion.
+    const f = fixture();
+    const withoutCleanup = computeInboxFigures(daemonInputs(f));
+    const withCleanup = computeInboxFigures(daemonInputs(f, { worktreeCleanupAttention: sampleAttention }));
+    assert.equal(withCleanup.asks, withoutCleanup.asks + 1);
+    assert.equal(withCleanup.blocking, withoutCleanup.blocking + 1);
+    assert.equal(withCleanup.unreadReports, withoutCleanup.unreadReports);
+
+    const whileAsking = computeInboxFigures(daemonInputs(f, {
+      worktreeCleanupAttention: {
+        ...sampleAttention,
+        pendingQuestion: { id: "q-1", question: "Safe?", askedAt: T + 1 },
+      },
+    }));
+    assert.equal(whileAsking.asks, withoutCleanup.asks, "pendingQuestion hides the item from asks");
+
+    const categoryOff = computeInboxFigures(daemonInputs(f, {
+      worktreeCleanupAttention: sampleAttention,
+      ui: {
+        ...f.ui,
+        inbox: { ...f.ui.inbox, categories: { ...f.ui.inbox.categories, worktreeCleanup: false } },
+      },
+    }));
+    assert.equal(categoryOff.asks, withoutCleanup.asks, "turning worktreeCleanup category off decrements asks");
+
+    // Live Registry counts & invalidation:
+    assert.equal(invalidatesReportCounts({ type: "worktree_cleanup_changed", state: sampleAttention }), true);
+    const registry = new Registry();
+    let liveState: import("../src/shared/worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState = sampleAttention;
+    registry.setWorktreeCleanupAttentionReader(() => liveState);
+    assert.equal(registry.reportCountsNow().inbox?.asks, 1);
+
+    // Turning automatic-worktree-cleanup off drops the live count immediately.
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: false }).ok);
+    registry.invalidateReportCounts();
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
+
+    // Turning it back on restores it, and resolving clears it via emitWorktreeCleanupChanged.
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: true }).ok);
+    registry.invalidateReportCounts();
+    assert.equal(registry.reportCountsNow().inbox?.asks, 1);
+    liveState = EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE;
+    registry.emitWorktreeCleanupChanged(liveState);
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: prevAutoFlag });
+    flag(false);
+  }
+});
+
+test("ReportManager.markLegacyWorktreeCleanupNoticesRead marks unread legacy cleanup notices read without deleting history", async () => {
+  const { ReportManager, LEGACY_WORKTREE_CLEANUP_NOTICE_TITLE } = await import("../src/server/reports.ts");
+  const registry = new Registry();
+  const reports = new ReportManager(registry, { now: () => T });
+  try {
+    const legacy = reports.postNotice({
+      title: LEGACY_WORKTREE_CLEANUP_NOTICE_TITLE,
+      body: "- 2 × checkout has uncommitted changes",
+    });
+    const unrelated = reports.postNotice({
+      title: "Disk space is running low",
+      body: "Free up space.",
+    });
+    assert.equal(reports.get(legacy.id)?.readAt, null);
+    assert.equal(reports.get(unrelated.id)?.readAt, null);
+
+    const marked = reports.markLegacyWorktreeCleanupNoticesRead();
+    assert.equal(marked, 1);
+    const afterLegacy = reports.get(legacy.id);
+    assert.ok(afterLegacy, "history row is preserved");
+    assert.equal(afterLegacy.readAt, T);
+    assert.equal(afterLegacy.readBy, "mark-read");
+    assert.equal(reports.get(unrelated.id)?.readAt, null, "unrelated Mission Control notices stay unread");
+    assert.equal(reports.markLegacyWorktreeCleanupNoticesRead(), 0, "idempotent on subsequent startups");
+  } finally {
+    reports.stop();
+  }
+});

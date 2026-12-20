@@ -306,8 +306,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
+  // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0d7253cd6afb5b174ffaeec520e73b8c5b3814ee1bca99014e5be6825f679a62");
+    "408afdff859ba0d53948eaf00d0a1a57dda9b00402fd5c4ab2a852f653f38107");
 });
 
 function sourceFiles(dir: string): string[] {

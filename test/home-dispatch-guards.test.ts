@@ -314,8 +314,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
   // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup (403 without trusted loopback JSON).
   // Remote Control's two session routes answer 404 with `remote-control` off.
+  // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "7b281e861ccad218436c4c799f71feb722b5baaab29014d385712e935eae53ea");
+    "f8a6fbb74ed0a7148e1243b978dbf82c1d14233fab7f9f602d4677546c165d94");
 });
 
 function sourceFiles(dir: string): string[] {

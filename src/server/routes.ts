@@ -28,7 +28,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -41,7 +41,7 @@ import { setIntentStopAsking } from "./intent/stop-asking.ts";
 import { fileIntentMismatch, readIntentMismatch } from "./intent/mismatch.ts";
 import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
-import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
+import { isForemanCaller, isIntentOperator, reviewOperatorActor, reviewResolveRefusal } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -6987,6 +6987,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         binding.submissionDigest === inboxDigest(parsed.data.response, parsed.data.selections, parsed.data.approveFutureBundles === true))
       : undefined;
     if (voiceClaim !== undefined && !native) return c.json({ error: "This voice answer is no longer available." }, 409);
+    // Who may be recorded as answering: the dashboard for `human`, the token for `foreman`
+    // (plan 8.3). Later phases must not add a bypass here; the phone has its own guarded route.
+    const callerRefusal = reviewResolveRefusal(c, by, !!native);
+    if (callerRefusal) return c.json({ error: callerRefusal }, 403);
     if (parsed.data.voiceSubmitId) {
       const review = registry.getReview(id);
       if (!featureEnabled(VOICE_FLAG) || !getVoiceConfig().planFormsByVoice || by !== "human" ||
@@ -10352,6 +10356,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.voice?.placements !== undefined) {
       const placementDisabled = disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
       if (placementDisabled) return placementDisabled;
+    }
+    if (parsed.data.inbox?.workflowRuns !== undefined) {
+      if (operatorRefusal(c)) return c.json({ error: "Only the operator can change the workflow stall threshold." }, 403);
+      const disabled = disabledFeatureResponse(c, WORKFLOW_INBOX_CARDS_FLAG_ID);
+      if (disabled) return disabled;
     }
     // `ui.inbox.writtenDetail` shapes future agents' Report guidance, so only the operator can
     // write it, and only while `focused-inbox` is enabled.

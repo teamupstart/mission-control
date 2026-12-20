@@ -6459,18 +6459,39 @@ export class WorkflowStore {
       typeof row.latest_submission_id === "string" ? [row.latest_submission_id] : []);
     const { attemptsBySubmission, corruptSubmissionIds } =
       this.summaryAttemptsForSubmissions(submissionIds);
-    return rows.flatMap((row) => {
+    const backoffs = new Map<string, WorkflowRunSummary[]>();
+    const summaries = rows.flatMap((row) => {
       const submissionId = typeof row.latest_submission_id === "string"
         ? row.latest_submission_id
         : null;
       if (submissionId && corruptSubmissionIds.has(submissionId)) return [];
-      const summary = this.runSummaryFromRow(
+      const result = this.runSummaryFromRow(
         row,
         submissionId ? attemptsBySubmission.get(submissionId) ?? [] : [],
         externalDecisionRefresh,
       );
-      return summary ? [summary] : [];
+      if (!result) return [];
+      const { summary, backoffKey } = result;
+      if (backoffKey) {
+        const waiting = backoffs.get(backoffKey) ?? [];
+        waiting.push(summary);
+        backoffs.set(backoffKey, waiting);
+      }
+      return [summary];
     });
+    // Use the decoded gates so nested gate records and bare gates share one lookup.
+    if (backoffs.size) {
+      const deadlines = this.db.prepare(`SELECT key, next_attempt_at FROM inspector_prs
+        WHERE key IN (SELECT value FROM json_each(?)) AND next_attempt_at IS NOT NULL`)
+        .all(JSON.stringify([...backoffs.keys()]));
+      for (const { key, next_attempt_at: deadline } of deadlines) {
+        if (typeof deadline !== "number") continue;
+        for (const run of backoffs.get(String(key)) ?? []) {
+          if (deadline > (run.wakeAt ?? 0)) run.wakeAt = deadline;
+        }
+      }
+    }
+    return summaries;
   }
 
   private summaryAttemptsForSubmissions(submissionIds: string[]): {
@@ -6520,7 +6541,7 @@ export class WorkflowStore {
     row: Record<string, unknown>,
     submissionAttempts: WorkflowNodeAttempt[],
     externalDecisionRefresh: boolean,
-  ): WorkflowRunSummary | null {
+  ): { summary: WorkflowRunSummary; backoffKey: string | null } | null {
     try {
       const run = parseRunMetadata(row);
       const claim = externalSourceFromRow(row);
@@ -6538,6 +6559,12 @@ export class WorkflowStore {
       const activeSessionActionAttempts = attempts.filter((attempt) =>
         attempt.sessionAction && attempt.state === "waiting");
       const gateState = inspectorGateState(run);
+      const mapping = workflowPreparationRecovery(runLifecycleRecord(run));
+      const backoffKey = run.currentPhase === "inspector_review_backoff" ? gateState?.prKey ?? null : null;
+      const wakeAt = Math.max(
+        mapping?.kind === "mapping" && mapping.state === "pending" ? mapping.retryAt ?? 0 : 0,
+        ...attempts.map(attempt => attempt.state === "retry_wait" ? attempt.retryAt ?? 0 : 0),
+      );
       const gatePrNumber = gateState?.prKey
         ? Number(gateState.prKey.match(/#(\d+)$/)?.[1] ?? NaN)
         : NaN;
@@ -6561,7 +6588,7 @@ export class WorkflowStore {
           diagnose(error);
         }
       }
-      return {
+      const summary: WorkflowRunSummary = {
         id: run.id,
         bindingId: run.bindingId,
         workflowId: typeof row.workflow_id === "string"
@@ -6593,6 +6620,8 @@ export class WorkflowStore {
           : {}),
         status: run.status,
         phase: run.currentPhase,
+        bindingState: recoveryBinding.state,
+        wakeAt: wakeAt || null,
         recovery: projectWorkflowRecovery({
           captureRetryAvailable: repositoryCaptureRetryAvailable(run),
           status: run.status,
@@ -6695,6 +6724,7 @@ export class WorkflowStore {
         startedAt: run.startedAt,
         updatedAt: run.updatedAt,
       };
+      return { summary, backoffKey };
     } catch (error) {
       diagnose(error);
       return null;

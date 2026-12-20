@@ -36,7 +36,7 @@ import { voiceStateOff, type VoiceState } from "../../src/shared/voice.ts";
 test.describe.configure({ timeout: 150_000 });
 
 const EVIDENCE = artifactsDir("achievements-celebrations");
-const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk"] as const;
+const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk", "orca-dark", "orca-light"] as const;
 
 async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
   const response = await fetch(`${daemon.baseURL}${path}`, {

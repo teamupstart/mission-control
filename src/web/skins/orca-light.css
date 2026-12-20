@@ -1,0 +1,132 @@
+/* Orca Light: pure achromatic light chrome, after Orca IDE's light theme.
+
+   Token overrides only, no decoration. Every value a skin does not restate falls through to
+   `:root` in `styles.css`, so a token named here is one Default's dark value would paint wrong on
+   a light background. The state tones are darkened so each still clears 4.5:1 on every surface
+   (`test/skins.test.ts` measures it), and shadows are cast in a translucent ink so the dark-theme
+   strengths soften without restating a rule. The two backdrop glows are set to --bg, so the shell
+   paints flat through the shared `body` rule.
+
+   The values follow the approved reference, `docs/plans/orca-restyle/mockups/console-light.html`;
+   --muted keeps the contrast-checked #525252 so the text ramp stays ordered above --dim.
+   The swatches in `src/shared/skins.ts` must equal the values here. */
+
+:root[data-skin="orca-light"] {
+  color-scheme: light;
+
+  /* Surfaces, lines and the text ramp: frame, secondary, canvas and raised control. */
+  --bg: #f5f5f5;
+  --bg-2: #fafafa;
+  --panel: #ffffff;
+  --panel-2: #f0f0f0;
+  --border: #e5e5e5;
+  --border-soft: #ededed;
+  --border-strong: #d4d4d4;
+  --fg: #0a0a0a;
+  --fg-strong: #000000;
+  --muted: #525252;
+  --dim: #5e5e5e;
+
+  /* Session states and the tones that ride on them. */
+  --voice-listening: #147638;
+  --voice-muted: #5e5e5e;
+  --voice-call: #b84208;
+  --voice-talk: #0969da;
+
+  --working: #0969da;
+  --idle: #147638;
+  --attention: #b84208;
+  --danger: #cf1322;
+  --exited: #737373;
+  --paused: #4c6283;
+  --hibernated: #4d58a8;
+  --neutral: #6b6b6b;
+  --select: #147638;
+  --find: #d4a72c;
+  /* Remote Control's teal, darkened as Daylight's is to clear 4.5:1 on every surface. */
+  --remote: #0b7480;
+  /* Gold words on a light page, darkened to clear 4.5:1 on every surface. */
+  --achievement-ink: #7a5400;
+  --purple: #6d39d1;
+  --delegated: #b8317f;
+  --syntax-type: #b4532a;
+  --pr-open: #1a7f37;
+
+  /* Resident markers: the same eight hues, deepened to read as chip text on white. */
+  --resident-cyan: #0b7c85;
+  --resident-violet: #7d4fd0;
+  --resident-amber: #8a5a00;
+  --resident-rose: #c0306a;
+  --resident-lime: #4a7a0c;
+  --resident-blue: #0a5fc4;
+  --resident-orange: #b04a00;
+  --resident-teal: #0b7a68;
+
+  --radius: 8px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.08);
+
+  /* Inks. Shadows and scrims mix these with `transparent` at dark-theme strengths, so a
+     translucent ink is what lightens all of them at once. */
+  --shadow-ink: rgba(0, 0, 0, 0.3);
+  --scrim-ink: rgba(0, 0, 0, 0.47);
+  --highlight-ink: #ffffff;
+
+  /* Text on solid fills. The amber, green and blue fills are dark here, so white reads. */
+  --on-accent: #ffffff;
+  --on-attention: #ffffff;
+  --on-wait: #ffffff;
+  --on-find: #1f1600;
+  --on-select: #ffffff;
+  --working-deep: #053d7d;
+  --attention-deep: #5c2604;
+
+  /* The failure family, re-stepped darker so error text clears contrast on white. */
+  --danger-soft: #b42318;
+  --danger-muted: #cf1322;
+  --danger-text: #b91c27;
+  --danger-bright: #d1242f;
+  --danger-fill: #e40014;
+  --danger-fill-hover: #b80010;
+  --approve-fill: #1f883d;
+  --approve-fill-hover: #1a7f37;
+  --diff-del: #cf222e;
+  --diff-del-count: #b91c27;
+
+  --wf-action: #6d39d1;
+  --wf-success: #1a7f37;
+
+  /* A flat canvas: both glows are the canvas itself. */
+  --backdrop-glow-right: #f5f5f5;
+  --backdrop-glow-left: #f5f5f5;
+  --panel-deep: #fafafa;
+
+  /* The dropdown chevron, restated in this skin's --muted (#525252). */
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23525252' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+
+  /* The workflow canvas, in neutral greys on the light page. */
+  --canvas-dot: #bdbdbd;
+  --canvas-edge: #8f8f8f;
+  --canvas-edge-selected: #404040;
+  --canvas-chip: #ffffff;
+  --canvas-handle: #404040;
+  --canvas-selection: #0969da;
+  --canvas-minimap-mask: rgba(229, 229, 229, 0.6);
+  --canvas-minimap-node: #5e5e5e;
+  --canvas-minimap-fail: #cf1322;
+
+  /* Shared chrome roles, at the reference's values. */
+  --shell-frame: #f5f5f5;
+  --surface-hover: rgb(0 0 0 / 0.045);
+  --surface-active: rgb(0 0 0 / 0.075);
+  --surface-active-border: rgb(0 0 0 / 0.1);
+  --control-surface: #ffffff;
+  --control-lift: 0 1px 2px rgb(0 0 0 / 0.04);
+  --focus-ring: #858585;
+  --primary-fill: #171717;
+  --primary-ink: #fafafa;
+  --primary-fill-hover: #2d2d2d;
+  --dialog-surface: #ffffff;
+  --dialog-border: #d4d4d4;
+  --dialog-rim: rgb(255 255 255 / 0);
+  --elevation-floating: 0 20px 60px rgb(0 0 0 / 0.16);
+}

@@ -129,6 +129,8 @@ function fixture(
   const app = buildApp({ registry, reviews, queues, tasks, sdkSessions: sdk, pendingTurns: pending, authorizeSessionControl });
   const headers = { host: "localhost", "content-type": "application/json" };
   const agentHeaders = { ...headers, "x-harness-token": ensureToken(), "x-mission-scout-credential": credential };
+  /** The operator's dashboard, which the browser marks same-origin: what answers a card as `human`. */
+  const dashboard = { ...headers, "sec-fetch-site": "same-origin" };
   const request = (path: string, body: unknown, auth: Record<string, string> = agentHeaders, method = "POST") => app.request(path, { method, headers: auth, body: JSON.stringify(body) });
   const grant = (enabled: boolean) => {
     const requestId = randomUUID(); clicks.set(requestId, { sessionId: caller.id, enabled });
@@ -136,7 +138,7 @@ function fixture(
   };
   const act = (command: SessionControlAction, sessionId = target.id) => request("/mcp/session-control/act", { sessionId, command });
   const refuseStops = () => { stopAccepted = false; };
-  return { registry, caller, target, other, credential, messages, interrupts, modes, models, efforts, answers, stops, events, refuseStops, sdk, reviews, pending, request, grant, act, headers, agentHeaders, clicks };
+  return { registry, caller, target, other, credential, messages, interrupts, modes, models, efforts, answers, stops, events, refuseStops, sdk, reviews, pending, request, grant, act, headers, dashboard, agentHeaders, clicks };
 }
 
 test("read-only grant permits session inspection but refuses mutations and can be revoked", async () => {
@@ -643,7 +645,7 @@ test("direct answer routes cannot claim delegated attribution, even with an enab
   assert.equal(f.registry.getReview(review.id)?.status, "pending");
   assert.deepEqual(f.answers, []);
   assert.deepEqual(loadConversationResolvedReviews(f.target.id), []);
-  assert.equal((await f.request(`/api/reviews/${review.id}/resolve`, { action: "answer", response: "Human answer" }, f.headers)).status, 200);
+  assert.equal((await f.request(`/api/reviews/${review.id}/resolve`, { action: "answer", response: "Human answer" }, f.dashboard)).status, 200);
   assert.equal(loadHumanResolvedReviews(f.target.id).find((item) => item.id === review.id)?.resolvedBy, "human");
 });
 
@@ -653,7 +655,7 @@ test("verified delegation sets the actor without attributing concurrent direct a
   const direct = f.reviews.create(f.target.id, "input", "Human", "Choose a path");
   const responses = await Promise.all([
     f.act({ action: "resolve_review", reviewId: delegated.id, resolution: { action: "answer", response: "Delegated", selections: null, by: "foreman" } }),
-    f.request(`/api/reviews/${direct.id}/resolve`, { action: "answer", response: "Direct" }, f.headers),
+    f.request(`/api/reviews/${direct.id}/resolve`, { action: "answer", response: "Direct" }, f.dashboard),
   ]);
   assert.deepEqual(responses.map((response) => response.status), [200, 200]);
   assert.equal(f.registry.getReview(delegated.id)?.resolvedBy, `session:${f.caller.id}`);
@@ -1901,7 +1903,7 @@ async function amendmentFixture(t: import("node:test").TestContext) {
   };
   const answer = (id: string, selected: string[], token?: string) => f.request(`/api/reviews/${id}/resolve`, {
     action: "answer", goalAmendmentClick: token, selections: [{ decisionId: GOAL_AMENDMENT_DECISION, selected, other: null }],
-  }, f.headers);
+  }, f.dashboard);
   return { ...f, flag, task, seed, original, propose, file, click, answer };
 }
 
@@ -2059,7 +2061,7 @@ test("relayed Goal review rejects invalid choices and records Keep current Goal 
     const invalid = await f.request(`/api/reviews/${id}/resolve`, {
       action: "answer", goalAmendmentClick: f.click(id),
       selections: [{ decisionId: GOAL_AMENDMENT_DECISION, ...selection }],
-    }, f.headers);
+    }, f.dashboard);
     assert.equal(invalid.status, 400, JSON.stringify(selection));
     assert.match((await invalid.json()).error, /Choose whether to confirm/);
     assert.equal(loadReview(id)?.status, "pending");
@@ -2083,7 +2085,7 @@ test("operator dismissal of a pending relayed Goal amendment preserves the Goal 
   assert.equal(loadReview(id)?.status, "pending");
   assert.equal(f.registry.completionHeldByQuestion(f.target), true);
 
-  const response = await f.request(`/api/reviews/${id}/resolve`, { action: "dismiss" }, f.headers);
+  const response = await f.request(`/api/reviews/${id}/resolve`, { action: "dismiss" }, f.dashboard);
   assert.equal(response.status, 200);
   const review = loadReview(id);
   assert.ok(review);

@@ -368,9 +368,11 @@ test("Foreman's own resolution is not shown as yours", async ({ dashboard, daemo
   // answered, so a regression that stopped honouring the actor would make this entry appear
   // and fail the test. An assertion over a review that was never resolved would pass either
   // way (see the standing rule in e2e/README.md).
+  // The route records `foreman` only with the machine token, which the worker sends on this request.
   const res = await fetch(`${daemon.baseURL}/api/reviews/${review.id}/resolve`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-mission-operation-actor": "foreman",
+      "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
     body: JSON.stringify({ action: "answer", response: "yes, retry once", by: "foreman" }),
   });
   expect(res.status).toBe(200);

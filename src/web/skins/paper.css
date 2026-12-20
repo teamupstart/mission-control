@@ -111,4 +111,7 @@
   --canvas-minimap-mask: rgba(235, 226, 209, 0.6);
   --canvas-minimap-node: #6c5f4a;
   --canvas-minimap-fail: #ad2a1f;
+  /* Controls sit as paper fields with a sepia hairline lift. */
+  --control-surface: #fbf7ef;
+  --control-lift: 0 1px 2px rgba(60, 42, 18, 0.06);
 }

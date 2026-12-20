@@ -8,6 +8,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Independent voice surface placement](voice.md#independent-voice-surface-placement-preview) (`voice-surface-placement`, opt-in),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
+[Workflow attention](workflows.md#workflow-attention-preview) (`workflow-inbox-cards`),
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
 [Background service](background-service.md#the-preview-flag) (`background-service`) and

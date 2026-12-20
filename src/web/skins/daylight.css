@@ -110,4 +110,7 @@
   --canvas-minimap-mask: rgba(225, 230, 237, 0.6);
   --canvas-minimap-node: #5b6676;
   --canvas-minimap-fail: #cf222e;
+  /* Controls sit as white fields with a hairline lift on the grey canvas. */
+  --control-surface: #ffffff;
+  --control-lift: 0 1px 2px rgb(15 23 42 / 0.05);
 }

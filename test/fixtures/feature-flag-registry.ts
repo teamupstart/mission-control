@@ -41,6 +41,7 @@ export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
+export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
 

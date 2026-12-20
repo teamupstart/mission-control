@@ -185,6 +185,14 @@ A spec about the first enable's backfill seeds its history through `startOnHisto
 `fixtures/achievements.ts`. Guided tours in Setup is not seeded: a spec that starts a tour from
 the sidebar's Help & tours links calls `pinSidebarTourLinks` in `fixtures/tours.ts`.
 
+A timed live run's window counts from process start, so a restarted fixture daemon on a loaded
+runner can spend most of a short window booting. In two failing CI jobs the timed restart took
+7.5 to 9.5 seconds to listen, and a 12-second window expired before the Pi session that should
+hold it open had launched; the daemon drained with nothing in flight and exited. A spec that
+needs a drain while work is running opens a long window with `fixtures/daemon-uptime-step.mjs`
+in `NODE_OPTIONS`, waits for the work, checks the run is still `live`, and then writes a step
+in milliseconds to `step-daemon-uptime` in the daemon home to move its uptime past the deadline.
+
 The native-probe fixture test asserts the production one-second probe request separately from
 its bounded child execution budget. It verifies JavaScript refusal and status classification,
 including a stalled test worker, without making host scheduling part of that contract.

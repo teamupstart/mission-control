@@ -30,8 +30,10 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
   };
   // A voice focus ("focus Steve") shares only the word: its request routes are voice routes, gated
   // by the `voice` flag, and the digest below records them. They are not the terminal Focus feature.
+  // Send /remote-control (`POST /api/sessions/:id/remote-control/terminal`) shares only the word
+  // too: it types a command into a terminal session, and the digest below records it.
   const current = Object.fromEntries(Object.entries(oracle).filter(([key]) => /focus|terminal/i.test(key) && !key.includes("/dispatch/")
-    && !key.includes("/api/voice/focus-requests/")));
+    && !key.includes("/api/voice/focus-requests/") && !key.includes("/remote-control/")));
   assert.deepEqual(current, recorded);
 });
 
@@ -275,7 +277,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // which answer 404 with `repo-setup` off.
   // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup, which refuses a
   // request that is not a trusted loopback JSON request with 403.
-  assert.equal(others.length, 643);
+  // Remote Control adds POST /api/sessions/:id/remote-control and /remote-control/terminal, which
+  // answer 404 with `remote-control` off (and 403 without the dashboard's own origin once it is on).
+  assert.equal(others.length, 645);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -310,9 +314,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
   // GET /api/instructions includes the saved resident instructions in the shared document.
   // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup (403 without trusted loopback JSON).
+  // Remote Control's two session routes answer 404 with `remote-control` off.
   // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "840d33e17155addd93c73800806bd4f3118267417369a9f401d3bec85ca7933f");
+    "718939abb70d2e0fc848a739add6342cff4183674bec3d30b15291177edc9617");
 });
 
 function sourceFiles(dir: string): string[] {

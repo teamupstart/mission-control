@@ -43,6 +43,8 @@
   --neutral: #6b6b6b;
   --select: #147638;
   --find: #d4a72c;
+  /* Remote Control's teal, darkened as Daylight's is to clear 4.5:1 on every surface. */
+  --remote: #0b7480;
   /* Gold words on a light page, darkened to clear 4.5:1 on every surface. */
   --achievement-ink: #7a5400;
   --purple: #6d39d1;

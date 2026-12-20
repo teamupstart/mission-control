@@ -106,7 +106,9 @@ import { StackAwaitReplacementSchema, type ForemanConfig } from "@shared/protoco
 import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
 import {
   isOperatorDashboardRequest, registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
+  withoutRemoteControlLink,
 } from "./session-control.ts";
+import { registerRemoteControlRoutes } from "./remote-control-routes.ts";
 import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
 import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
@@ -2668,7 +2670,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       : undefined,
   });
 
-  app.get("/api/sessions", (c) => c.json(registry.sessionList()));
+  // An agent caller (a session's shell or MCP server) gets every session without its Remote Control
+  // link, which is the operator's alone (`SessionRemoteControl.url`).
+  // The Remote Control link reaches only the operator's dashboard; every other reader gets the state.
+  app.get("/api/sessions", (c) => c.json(isOperatorDashboardRequest(c) ? registry.sessionList() : registry.sessionList().map(withoutRemoteControlLink)));
 
   // --- Pausing sessions: one session, Pause all, and the priority session ---
   registerPauseRoutes(app, pauses);
@@ -8097,6 +8102,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(r, r.ok ? 200 : 409);
   });
+
+  // Remote Control (`remote-control` preview): the operator's switch on an Agent SDK session, and
+  // Send /remote-control for a terminal one.
+  registerRemoteControlRoutes(app, { registry, sdkSessions });
 
   app.post("/api/sessions/:id/model", async (c) => {
     const parsed = await parseBody(c, SetSessionModelSchema);

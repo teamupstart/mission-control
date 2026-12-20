@@ -599,6 +599,36 @@ test("review answers preserve delegation, ownership, structured choices and cont
   assert.equal((await f.act(command)).status, 409);
 });
 
+test("a delegated answer sent as selections alone reaches the asker as the chosen options, not '(no answer given)'", async () => {
+  const f = fixture(); await f.grant(true);
+  const decisions = [
+    { id: "path", question: "Path?", options: [{ id: "safe", label: "Safe" }, { id: "fast", label: "Fast" }] },
+    { id: "when", question: "When?", options: [{ id: "now", label: "Now" }, { id: "later", label: "Later" }] },
+  ];
+  const review = f.reviews.create(f.target.id, "plan-decisions", "Pick", "Choose a path", decisions);
+  f.reviews.detachWait(review.id, f.target.id);
+  const selections = [
+    { decisionId: "path", selected: ["fast"], other: null, note: "Tests already cover it" },
+    { decisionId: "when", selected: ["now"], other: null },
+  ];
+  assert.equal((await f.act({ action: "resolve_review", reviewId: review.id, resolution: { action: "answer", response: null, selections, by: "human" } })).status, 200);
+  const saved = loadConversationResolvedReviews(f.target.id).find((r) => r.id === review.id)!;
+  assert.equal(saved.resolvedBy, `session:${f.caller.id}`);
+  assert.deepEqual(saved.selections, selections, "the structured answer is kept as sent");
+  const delivered = reviewToolResult(saved).text;
+  assert.doesNotMatch(delivered, /no (answer|selections) given/);
+  assert.equal(
+    delivered,
+    `Delegated response from session ${f.caller.id}:\nPlan decisions submitted:\n\n• Path?\n  → Fast\n  Note: Tests already cover it\n\n• When?\n  → Now`,
+  );
+
+  // Text the controller wrote is delivered as written, never replaced by the formatted form.
+  const written = f.reviews.create(f.target.id, "input", "Pick", "Choose a path", [{ id: "path", question: "Path?", options: [{ id: "safe", label: "Safe" }] }]);
+  f.reviews.detachWait(written.id, f.target.id);
+  assert.equal((await f.act({ action: "resolve_review", reviewId: written.id, resolution: { action: "answer", response: "Safe, because it is reversible", selections: [{ decisionId: "path", selected: ["safe"], other: null }], by: "human" } })).status, 200);
+  assert.equal(f.registry.getReview(written.id)?.response, "Safe, because it is reversible");
+});
+
 for (const [action, status] of [["approve", "approved"], ["reject", "rejected"], ["dismiss", "dismissed"]] as const) {
   test(`delegated review ${action} persists ${status} with controller attribution outside human history`, async () => {
     const f = fixture(); await f.grant(true);

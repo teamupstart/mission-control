@@ -62,6 +62,11 @@
  * card that says what went wrong, which is also reachable from the conversation: a fixed 14px
  * that costs the deepest row the same width on every session that carries it.
  *
+ * Remote Control's switch (`.rc-switch`, at "Remote") and Send /remote-control (`.rc-send`, at its
+ * glyph) are kept for the bind chip's reason: the console detail is the only surface that turns
+ * Remote Control on, so hiding them would remove the control rather than move it. Each is a fixed
+ * width at this rung, and a session draws at most one of them.
+ *
  * Why measured rather than `@container`: the general reason is `measuredLadder.ts`'s - a rung
  * fires on the width the row HAS while whether it needs to fire depends on the width its
  * content NEEDS. This row makes that especially plain, because almost everything on it is

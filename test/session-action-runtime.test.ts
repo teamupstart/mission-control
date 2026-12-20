@@ -1510,7 +1510,7 @@ async function verifySessionActionRetryAnswer(t: TestContext, h: Harness, runId:
   const selections = [{ decisionId: decision.id, selected: [option.id], other: null }];
   const response = formatResponse(form.decisions!, selections, decisionLead("input"));
   const resolved = await app.request(`/api/reviews/${review.id}/resolve`, {
-    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     body: JSON.stringify({ action: "answer", by: "human", selections, response,
       workflowDecisionRequestId: "f2345678-1234-4234-8234-123456789abc" }),
   });

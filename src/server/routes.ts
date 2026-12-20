@@ -40,7 +40,7 @@ import { setIntentStopAsking } from "./intent/stop-asking.ts";
 import { fileIntentMismatch, readIntentMismatch } from "./intent/mismatch.ts";
 import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
-import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
+import { isForemanCaller, isIntentOperator, reviewOperatorActor, reviewResolveRefusal } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -6962,6 +6962,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         binding.submissionDigest === inboxDigest(parsed.data.response, parsed.data.selections, parsed.data.approveFutureBundles === true))
       : undefined;
     if (voiceClaim !== undefined && !native) return c.json({ error: "This voice answer is no longer available." }, 409);
+    // Who may be recorded as answering: the dashboard for `human`, the token for `foreman`
+    // (plan 8.3). Later phases must not add a bypass here; the phone has its own guarded route.
+    const callerRefusal = reviewResolveRefusal(c, by, !!native);
+    if (callerRefusal) return c.json({ error: callerRefusal }, 403);
     if (parsed.data.voiceSubmitId) {
       const review = registry.getReview(id);
       if (!featureEnabled(VOICE_FLAG) || !getVoiceConfig().planFormsByVoice || by !== "human" ||

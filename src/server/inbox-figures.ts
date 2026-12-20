@@ -7,8 +7,8 @@
 // Pure over its injected inputs, so a test can feed it a fixture and compare it with the
 // browser's assembly of the same fixture (`test/inbox-figures.test.ts`).
 
+import { titleBarBubbles, workflowNeedYou } from "@shared/inbox/figures.ts";
 import {
-  boardColumnCounts,
   foldAttention,
   foldWhileDismissalsUnknown,
   inboxFigures,
@@ -124,15 +124,15 @@ export function computeInboxFigures(inputs: InboxFiguresInputs): DaemonInboxFigu
   const { fold, held, orderInputs } = foldInbox(inputs);
   const figures = inboxFigures(fold);
   // Whole-fleet columns, drawer residents included, as the title bar's bubbles count them.
-  const columns = boardColumnCounts(inputs.sessions, orderInputs);
+  const bubbles = titleBarBubbles(inputs.sessions, orderInputs);
   return {
     asks: figures.asks,
     blocking: figures.blocking,
     stillWorking: figures.stillWorking,
     unreadReports: figures.unreadReports,
     held,
-    needYou: columns.attention.sessions,
-    working: columns.working.sessions,
+    needYou: workflowNeedYou(fold, bubbles.needYouIds),
+    working: bubbles.working,
   };
 }
 
@@ -195,6 +195,7 @@ function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boo
     const stalledDrawn = stalledInOrder(orderBoard(placedFleet(sessions, residents, ui.residentPlacement), orderInputs).groups);
     fold = foldAttention({
       sessions,
+      workflowRuns: inputs.workflowRuns,
       reviews: inputs.reviews,
       residentRuns: inputs.residentRuns,
       ensembles: inputs.ensembles,

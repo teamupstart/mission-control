@@ -565,6 +565,79 @@ test("a dry run refuses an unknown shaper, a missing repository and a malformed 
   assert.equal((await dryRun({})).status, 400);
 });
 
+test("a dry run over several repositories runs the shaper for each and records what the task would keep", async () => {
+  await put({ kind: "settings", limits: { deadlineMs: 60_000 } });
+  await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") });
+  const second = join(home, "repos", "ledger");
+  mkdirSync(second, { recursive: true });
+  execFileSync("git", ["init", "-q", second]);
+  const response = await dryRun({ id: "per-repo", repository, additionalRepositories: [second], prompt: "Rename the shared field" });
+  assert.equal(response.status, 200);
+  const run = await response.json() as {
+    entries: Array<{ repo: string; id: string; body: string }>;
+    summary: { overlap?: { repositories: string[]; kept: number; leftOut: number } };
+  };
+  // The fixture answers the same id for every repository, in words naming the repository.
+  assert.deepEqual(run.entries.map((entry) => [entry.repo, entry.id, entry.body]), [
+    ["billing-api", "select/one", "first entry for billing-api"], ["ledger", "select/one", "first entry for ledger"],
+  ]);
+  assert.deepEqual(run.summary.overlap, {
+    repositories: ["billing-api", "ledger"], kept: 1, leftOut: 0, left: [],
+    scopes: [{ repositories: ["billing-api", "ledger"], kept: 1, leftOut: 0 }], uncounted: [],
+  });
+  // With one repository, the record carries no comparison, as it never did.
+  const single = await (await dryRun({ id: "per-repo", repository })).json() as { summary: Record<string, unknown> };
+  assert.equal("overlap" in single.summary, false);
+});
+
+test("a dry run does not count one checkout twice, and still accepts a distinct linked worktree", async () => {
+  await put({ kind: "settings", limits: { deadlineMs: 60_000 } });
+  await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") });
+  const twin = join(home, "repos", "twin");
+  mkdirSync(join(twin, "src"), { recursive: true });
+  execFileSync("git", ["init", "-q", twin]);
+  // Independent of the machine's Git config: no signing and no hooks for a fixture commit.
+  execFileSync("git", ["-C", twin, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgSign=false",
+    "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "--allow-empty", "-m", "init"]);
+  const link = join(home, "repos", "twin-link");
+  rmSync(link, { force: true });
+  symlinkSync(twin, link);
+  const linked = join(home, "repos", "twin-linked");
+  execFileSync("git", ["-C", twin, "worktree", "add", "-q", "--detach", linked]);
+  // The same checkout again: spelled with a link, a trailing slash, or as a subdirectory of itself.
+  for (const again of [link, `${twin}/`, join(twin, "src"), twin]) {
+    const refused = await dryRun({ id: "per-repo", repository: twin, additionalRepositories: [again] });
+    assert.equal(refused.status, 400, again);
+    const body = await refused.json() as { error: string; reason: string };
+    assert.equal(body.error, "duplicate_repository");
+    assert.ok(body.reason.startsWith(`${again}: This is the same working tree as ${twin}.`), body.reason);
+  }
+  // Twice among the additional ones, too.
+  const other = join(home, "repos", "other");
+  mkdirSync(other, { recursive: true });
+  execFileSync("git", ["init", "-q", other]);
+  assert.equal((await dryRun({ id: "per-repo", repository: twin, additionalRepositories: [other, other] })).status, 400);
+  // A distinct linked worktree is a different working tree: two repositories, agreeing on the entry.
+  const accepted = await dryRun({ id: "per-repo", repository: twin, additionalRepositories: [linked] });
+  assert.equal(accepted.status, 200);
+  const run = await accepted.json() as { summary: { overlap?: { repositories: string[]; kept: number } } };
+  assert.deepEqual(run.summary.overlap?.repositories, ["twin (repo-01)", "twin (repo-02)"]);
+  assert.equal(run.summary.overlap?.kept, 1);
+});
+
+test("a dry run names an additional repository it cannot use, and runs nothing", async () => {
+  await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") });
+  const missing = await dryRun({ id: "per-repo", repository, additionalRepositories: [join(home, "missing")] });
+  assert.equal(missing.status, 400);
+  assert.deepEqual(await missing.json(), { error: "unknown_repository", reason: `${join(home, "missing")}: The repository is not a directory on this machine.` });
+  const plain = await dryRun({ id: "per-repo", repository, additionalRepositories: [plainFolder] });
+  assert.equal(plain.status, 400);
+  assert.deepEqual(await plain.json(), { error: "unknown_repository", reason: `${plainFolder}: The path is not inside a Git checkout.` });
+  assert.equal((await dryRun({ id: "per-repo", repository, additionalRepositories: ["relative/path"] })).status, 400);
+  const tooMany = Array.from({ length: SHAPING_LIMITS.repositories }, () => repository);
+  assert.equal((await dryRun({ id: "per-repo", repository, additionalRepositories: tooMany })).status, 400, "a task carries at most the protocol's repositories");
+});
+
 test("a literal credential is refused, so a settings snapshot holds only the reference", async () => {
   const remote = (authorization: string) => ({ kind: "upsert", shaper: { id: "remote", label: "Remote", stage: "select",
     transport: { type: "http", url: "https://context.example/shape", headers: { authorization } } } });
@@ -1144,6 +1217,66 @@ test("move places a shaper against the stored order, so moves from two windows i
   const wrong = await put({ kind: "move", id: "g1", after: "s1" });
   assert.equal(wrong.status, 400);
   assert.equal(((await wrong.json()) as { error: string }).error, "unknown_shaper");
+});
+
+test("a dry run tells apart two checkouts whose names differ only by trailing whitespace", async () => {
+  await put({ kind: "settings", limits: { deadlineMs: 60_000 } });
+  await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") });
+  const parent = join(home, "repos", "spaced");
+  const plain = join(parent, "repo");
+  const spaced = join(parent, "repo ");
+  for (const path of [plain, spaced]) {
+    mkdirSync(path, { recursive: true });
+    execFileSync("git", ["init", "-q", path]);
+  }
+  const response = await dryRun({ id: "per-repo", repository: plain, additionalRepositories: [spaced] });
+  assert.equal(response.status, 200, "two checkouts, whatever their names end in");
+  const run = await response.json() as { summary: { overlap?: { repositories: string[] } } };
+  assert.equal(run.summary.overlap?.repositories.length, 2);
+  // The whitespace-bearing checkout as the primary, as the Settings dialog sends it.
+  assert.equal((await dryRun({ id: "per-repo", repository: spaced, additionalRepositories: [plain] })).status, 200);
+  // A directory whose name ends in a carriage return: Git's own newline is the only terminator removed.
+  const returned = join(parent, "repo\r");
+  mkdirSync(returned, { recursive: true });
+  execFileSync("git", ["init", "-q", returned]);
+  const three = await dryRun({ id: "per-repo", repository: plain, additionalRepositories: [spaced, returned] });
+  assert.equal(three.status, 200, "three checkouts that differ only by what their names end in");
+  assert.equal(((await three.json()) as { summary: { overlap?: { repositories: string[] } } }).summary.overlap?.repositories.length, 3);
+  // The same checkout is still the same checkout.
+  const again = await dryRun({ id: "per-repo", repository: spaced, additionalRepositories: [`${spaced}/`] });
+  assert.equal(again.status, 400);
+  assert.equal(((await again.json()) as { error: string }).error, "duplicate_repository");
+});
+
+test("a dry run over several repositories is refused to be retried when Git cannot say which working tree a path is in", async () => {
+  const { Hono } = await import("hono");
+  const { registerShapingRoutes } = await import("../src/server/shaping/routes.ts");
+  const { resolveRepoRoot, insideWorkTree, workTreeRoot } = await import("../src/server/repos.ts");
+  assert.equal((await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") })).status, 200);
+  const twin = join(home, "repos", "twin-unanswered");
+  mkdirSync(join(twin, "src"), { recursive: true });
+  execFileSync("git", ["init", "-q", twin]);
+  let asked = 0;
+  const routes = new Hono();
+  registerShapingRoutes(routes, {
+    checkoutProbes: {
+      resolveRepoRoot, insideWorkTree,
+      // Git answers for the root and not for the subdirectory of it, as a timeout would.
+      workTreeRoot: async (path) => { asked += 1; return path.endsWith("src") ? null : workTreeRoot(path); },
+    },
+  });
+  const send = (body: unknown) => routes.request("/api/shaping/test", { method: "POST", headers, body: JSON.stringify(body) });
+  const refused = await send({ id: "per-repo", repository: twin, additionalRepositories: [join(twin, "src")] });
+  assert.equal(refused.status, 503, "no shaper ran on a guess that the subdirectory is its own repository");
+  assert.deepEqual(await refused.json(), {
+    error: "repository_check_failed",
+    reason: `${join(twin, "src")}: Git did not answer which working tree this path is in, so it cannot be told apart from the other repositories. Try again.`,
+  });
+  // A single repository has nothing to tell apart, so the probe is not asked and the run is as it was.
+  const before = asked;
+  const single = await send({ id: "per-repo", repository: join(twin, "src") });
+  assert.equal(single.status, 200);
+  assert.equal(asked, before, "a single-repository dry run never asks which working tree it is");
 });
 
 test("a replacement written while the dry run resolves its checkout is not what runs", async () => {

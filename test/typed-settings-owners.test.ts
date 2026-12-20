@@ -112,6 +112,10 @@ test("workflow stall minutes are preview-only, session readable and operator wri
   const get = () => dispatchSetting({ operation: "get", key }, catalog, () => null);
   assert.deepEqual(get(), settingsFailure("unknown_key"));
   applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-cards", enabled: true });
+  const visibility = "inbox.categories.workflowRuns";
+  const current = dispatchSetting({ operation: "get", key: visibility }, catalog, () => null);
+  assert.ok(current.ok && current.operation === "get" && current.value === true);
+  assert.deepEqual(dispatchSetting({ operation: "set", key: visibility, value: false }, catalog, () => null), settingsFailure("read_only"));
   const result = get();
   assert.ok(result.ok && result.operation === "get");
   assert.equal(result.value, 15);

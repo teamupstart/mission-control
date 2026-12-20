@@ -324,6 +324,12 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   inspector_reviewed_tree_changed: ["waiting_for_session"],
 };
 
+export const BLOCKED_PHASE_SETTINGS: Partial<Record<WorkflowRunPhase, { label: string; link: string }>> = {
+  inspector_disabled: { label: "Open Trust settings", link: "#/settings/trust" },
+  provider_token_exhausted: { label: "Open model settings", link: "#/settings/models" },
+  command_action_required: { label: "Open workflow settings", link: "#/settings/workflows" },
+};
+
 /**
  * Why a stopped run stopped, as a short clause to hang off its status word.
  *

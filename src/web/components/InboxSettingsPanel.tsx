@@ -9,6 +9,8 @@ import { INBOX_CATEGORY_COPY, inboxCategoryAvailable } from "@shared/settings-co
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
+import { WorkflowStallMinutesSchema } from "@shared/protocol.ts";
+import { useUiConfig, updateUiConfig } from "../lib/uiConfig.ts";
 import { useAlertSettings } from "../lib/alertSettings.ts";
 import { useInboxAutomaticSummaries, useInboxCategories, useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
@@ -23,6 +25,39 @@ const WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
 };
 
 const VOLUME_CATEGORIES: readonly InboxCategory[] = ["replies", "reports"];
+
+function WorkflowThreshold(): React.JSX.Element {
+  const minutes = useUiConfig().inbox.workflowRuns.stallMinutes;
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    if (draft === null) return;
+    const parsed = WorkflowStallMinutesSchema.safeParse(Number(draft));
+    if (!parsed.success) {
+      setError("Enter a whole number from 5 to 240.");
+      return;
+    }
+    setDraft(null);
+    setError(null);
+    if (minutes !== parsed.data && !await updateUiConfig({ inbox: { workflowRuns: { stallMinutes: parsed.data } } })) {
+      setError("Could not save the workflow stall threshold.");
+    }
+  };
+  return (
+    <div data-anchor="inbox/workflow-stall">
+      <label className="settings-toggle">
+        <input type="number" min={5} max={240} step={1} aria-label="Workflow stall threshold in minutes"
+          value={draft ?? minutes} onChange={event => setDraft(event.target.value)}
+          onBlur={() => void save()} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+        <span className="settings-toggle-text">
+          <span className="settings-toggle-label">Workflow stall threshold (minutes)</span>
+          <span className="settings-toggle-desc">Show a waiting run after 5 to 240 minutes without progress. Hard blocks appear immediately.</span>
+        </span>
+      </label>
+      {error && <p className="settings-error" role="alert">{error}</p>}
+    </div>
+  );
+}
 
 function CategoryToggle({
   category,
@@ -147,6 +182,7 @@ export function InboxSettingsPanel({
             onChange={(checked) => handleCategoryChange(category, checked)}
           />
         ))}
+        {visibleCategories.includes("workflowRuns") && <WorkflowThreshold />}
       </section>
     );
   }
@@ -437,6 +473,7 @@ export function InboxSettingsPanel({
               onChange={(checked) => handleCategoryChange(category, checked)}
             />
           ))}
+          {otherCategories.includes("workflowRuns") && <WorkflowThreshold />}
         </section>
       )}
     </section>

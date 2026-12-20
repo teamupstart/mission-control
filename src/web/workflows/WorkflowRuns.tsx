@@ -205,8 +205,7 @@ import { createWorkflowLoadCommitBarrier } from "./workflow-load-commit.ts";
 import { moveWorkflowRunSelection } from "./run-navigation.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 
-/** The durable audit sentence recorded by the dashboard's one-click readiness override. */
-const READINESS_OVERRIDE_REASON = "Proceed to review with unresolved evidence readiness gaps.";
+import { READINESS_OVERRIDE_REASON } from "@shared/workflow-recovery-moves.ts";
 
 /**
  * Watching a run.

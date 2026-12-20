@@ -452,6 +452,33 @@ test("the card has a record only with the flag on and for this session's current
   assert.equal(deliveredFor(on, session(undefined)), "<i>none</i>");
 });
 
+test("a comparison with no text to match goes on the launch this delivery produced, never on an earlier one", () => {
+  const overlap = { repositories: ["billing-api", "ledger"], kept: 0, leftOut: 2, left: [], scopes: [{ repositories: ["billing-api", "ledger"], kept: 0, leftOut: 2 }], uncounted: [] };
+  const compared = { ...record("s1", "ok", 0), at: 5_000, overlap };
+  const none = { taskId: "t1", record: compared, delivered: { kind: "none" } as const };
+  const launched = (id: string, ts: number) => ({ ...userTurn(id, "Rename the field.", { kind: "launch", displayText: "Rename the field." }), ts });
+  // A launch typed before shaping began is an earlier delivery's, so the card is not drawn on it.
+  assert.equal(shapedTurnFor([launched("earlier", 1_000)], none), null);
+  assert.equal(shapedTurnFor([launched("current", 6_000)], none)?.id, "current");
+  // Both, in order: it is the one typed after shaping began.
+  assert.equal(shapedTurnFor([launched("earlier", 1_000), launched("current", 6_000)], none)?.id, "current");
+  // A turn the transcript did not time is still this launch's: nothing says otherwise.
+  assert.equal(shapedTurnFor([launched("untimed", 0)], none)?.id, "untimed");
+  // A comparison that left nothing out, with nothing delivered, says no more than a launch that added nothing: no card.
+  const nothingLeftOut = { ...compared, overlap: { ...overlap, leftOut: 0, left: [], scopes: [{ repositories: ["billing-api", "ledger"], kept: 0, leftOut: 0 }] } };
+  assert.equal(shapedTurnFor([launched("current", 6_000)], { taskId: "t1", record: nothingLeftOut, delivered: { kind: "none" } as const }), null);
+  // A skill left out is enough to have something to say.
+  const skillLeftOut = { ...nothingLeftOut, overlap: { ...nothingLeftOut.overlap, skills: { kept: 0, leftOut: 1, left: [{ name: "lint-fix", routedFor: ["billing-api"] }] } } };
+  assert.equal(shapedTurnFor([launched("current", 6_000)], { taskId: "t1", record: skillLeftOut, delivered: { kind: "none" } as const })?.id, "current");
+  // Drawn open only when something was left out, so the comparison is seen rather than folded away.
+  const drawn = (record: TaskShaping) => card({ id: "current", split: null, taskId: "t1", record, delivered: { kind: "none" } });
+  assert.match(drawn(compared), /<details[^>]* open=""/);
+  assert.doesNotMatch(drawn({ ...nothingLeftOut, state: "degraded" }), /<details[^>]* open=""/, "a degraded launch with nothing left out stays folded");
+  // Text that is delivered still places by the text, whatever a launch's time.
+  const text = { taskId: "t1", record: compared, delivered: { kind: "text", text: DELIVERED } as const };
+  assert.equal(shapedTurnFor([launched("earlier", 1_000)], text)?.id, "earlier", "unchanged: the launch fallback for delivered text");
+});
+
 test("the card goes on the handover turn that carried the text exactly, else on the launch turn", () => {
   const shaping = (delivered: ShapedTurn["delivered"] | { kind: "loading" }, state: TaskShaping["state"] = "ok") =>
     ({ taskId: "t1", record: record("s1", state), delivered });

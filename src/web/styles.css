@@ -47575,6 +47575,13 @@ body.foreman-sidecar-open .modal-backdrop {
   color: var(--muted);
   font-size: 12px;
 }
+.task-context-left-out {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .task-context-shapers {
   display: flex;
   flex-direction: column;
@@ -50927,3 +50934,17 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 .rc-mark.connecting { color: var(--attention); }
 .rc-mark.error { color: var(--danger); }
+
+.inbox-workflow .workflow-move {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.inbox-workflow .workflow-move input {
+  width: 4.5em;
+}
+.workflow-inbox-evidence {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}

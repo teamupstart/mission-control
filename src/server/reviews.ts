@@ -60,7 +60,8 @@ import {
 import { unref } from "./util/timers.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { isRewordedRetry } from "./review-retry.ts";
-import { forgetSessionAttention, releaseAttentionSnoozes, snoozeSweepIntervalMs } from "./attention-snoozes.ts";
+import { workflowRunIsOpen } from "@shared/workflow.ts";
+import { forgetWorkflowAttention, forgetSessionAttention, releaseAttentionSnoozes, snoozeSweepIntervalMs } from "./attention-snoozes.ts";
 
 /**
  * How often the daemon looks for snoozed questions that are due. A sweep rather than one timer
@@ -229,12 +230,26 @@ export class ReviewManager {
     // eviction timer. Keying on `state === "exited"` instead would settle a live agent's
     // question on one hiccuping sweep, and there is no way back from a terminal status.
     this.registry.subscribe((e) => {
+      // Failed runs can still need a person. An archived binding ends that obligation.
+      if (e.type === "workflow_run_remove" || (e.type === "workflow_run_upsert"
+          && (e.run.bindingState === "archived" || e.run.bindingState === "orphaned" || (!workflowRunIsOpen(e.run.status) && e.run.status !== "failed")))) {
+        try {
+          forgetWorkflowAttention(e.type === "workflow_run_remove" ? e.id : e.run.id,
+            () => this.registry.emitAttentionDismissalsChanged());
+        } catch (error) {
+          console.error("Failed to forget workflow attention", error);
+        }
+      }
       if (e.type === "session_remove") {
         this.orphanReviewsFor(e.id);
         // What the operator set aside for this session in the inbox goes with it: its Stuck
         // snooze and its rule-scoped Stuck dismissals.
         try {
-          forgetSessionAttention(e.id, () => this.registry.emitAttentionDismissalsChanged());
+          const announce = () => this.registry.emitAttentionDismissalsChanged();
+          forgetSessionAttention(e.id, announce);
+          for (const run of this.registry.workflowRunSummaries()) {
+            if (run.sessionId === e.id) forgetWorkflowAttention(run.id, announce);
+          }
         } catch (error) {
           console.error(`Failed to forget the inbox rules of evicted session ${e.id}:`, error);
         }

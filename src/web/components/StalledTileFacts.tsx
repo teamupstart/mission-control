@@ -8,9 +8,18 @@ import { Tooltip } from "./Tooltip.tsx";
 import { InboxActionButton } from "./AgentName.tsx";
 import { parkedStep, STUCK_RULE_LABELS, useStallActions } from "../lib/stall-actions.ts";
 
+export function WorkflowInboxLink({ onOpen }: { onOpen: () => void }): React.JSX.Element {
+  return (
+    <Tooltip label="Open this workflow’s recovery actions in the Inbox">
+      <button type="button" className="btn" onClick={onOpen}>In your Inbox</button>
+    </Tooltip>
+  );
+}
+
 type StalledFactsProps = {
   session: Session;
   stall: Stall;
+  onOpenWorkflowInbox?: () => void;
   onMessage?: () => void;
   onOpenQueue?: () => void;
   /** Open the session's Complete dialog. Absent where nothing can host it, and Mark done is not drawn. */
@@ -35,9 +44,12 @@ type StalledFactsProps = {
  * Clicks stop at this panel: the tile's own click opens the session, and a fix pressed on a card
  * must not also drill into it.
  */
-export function StalledTileFacts(props: StalledFactsProps): React.JSX.Element | null {
-  const { session, stall } = props;
-  const { actions, feedback } = useStalledFixes(props);
+export function StalledTileFacts(props: StalledFactsProps | {
+  session: Session;
+  stall?: never;
+  onOpenWorkflowInbox: () => void;
+}): React.JSX.Element {
+  const { session } = props;
   const name = session.name || "this session";
 
   return (
@@ -48,10 +60,21 @@ export function StalledTileFacts(props: StalledFactsProps): React.JSX.Element | 
       aria-label={`Why ${name} stalled`}
       onClick={(event) => event.stopPropagation()}
     >
-      <StalledFactList rows={stalledFactRows(session, stall)} />
+      {props.stall
+        ? <StallDetails {...props} />
+        : <WorkflowInboxLink onOpen={props.onOpenWorkflowInbox} />}
+    </div>
+  );
+}
+
+function StallDetails(props: StalledFactsProps) {
+  const { actions, feedback } = useStalledFixes(props);
+  return (
+    <>
+      <StalledFactList rows={stalledFactRows(props.session, props.stall)} />
       {actions}
       {feedback}
-    </div>
+    </>
   );
 }
 
@@ -77,6 +100,7 @@ function useStalledFixes({
   session,
   stall,
   onOpenRun,
+  onOpenWorkflowInbox,
   onMessage,
   onOpenQueue,
   onComplete,
@@ -102,6 +126,7 @@ function useStalledFixes({
 
   const actions = (
     <div className="stalled-actions">
+      {onOpenWorkflowInbox && <WorkflowInboxLink onOpen={onOpenWorkflowInbox} />}
       {stall.kind === "unfinished-work" && messageable && (
         <InboxActionButton
           action="nudge"

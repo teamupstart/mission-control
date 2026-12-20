@@ -5976,3 +5976,20 @@ test("a session end with an enable still waiting turns it off and never stores t
   const ended = getSdkSessionRemoteControl(id);
   assert.deepEqual([ended?.wanted, ended?.bridgeId], [false, null], "the late enable is not stored");
 });
+
+test("a remote session an earlier run left unclosed keeps its id through a reopened driver's off and end (D17)", async (t) => {
+  const { getSdkSessionRemoteControl, setSdkSessionRemoteControl, markSdkSessionRemoteControlUnclosed } = await import("../src/server/sdk/store.ts");
+  const calls: boolean[] = [];
+  const { supervisor, id } = await remoteSupervisor(t, remoteHandle(calls));
+  // What an ending stop whose close never confirmed leaves behind.
+  setSdkSessionRemoteControl(id, { wanted: true, bridgeId: "cse_old", url: "https://claude.ai/code/session_old" });
+  markSdkSessionRemoteControlUnclosed(id);
+  // This driver never held cse_old: its off is not a confirmed close of it.
+  assert.deepEqual(await supervisor.setRemoteControl(id, false), { state: "off" });
+  const afterOff = getSdkSessionRemoteControl(id);
+  assert.deepEqual([afterOff?.wanted, afterOff?.bridgeId, afterOff?.url], [false, "cse_old", null]);
+  await supervisor.stop(id, { endRemoteControl: true });
+  const ended = getSdkSessionRemoteControl(id);
+  assert.deepEqual([ended?.wanted, ended?.bridgeId], [false, "cse_old"], "the record of the open remote session survives");
+  assert.deepEqual(calls, [false], "the end asks this driver nothing about a remote session it never held");
+});

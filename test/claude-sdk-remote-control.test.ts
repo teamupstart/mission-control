@@ -304,6 +304,23 @@ test("a re-enable that answers after it timed out is adopted while it is still w
   const adopted = await remoteEvents(handle.events, (event) => event.state === "on");
   assert.deepEqual([adopted.at(-1)!.bridgeId, adopted.at(-1)!.url], ["cse_9", LINK(9)]);
   assert.deepEqual(starts[0]!.remoteCalls.map((call) => call.enabled), [true], "nothing turns the wanted session off");
+  assert.equal(adopted.at(-1)!.moved, undefined, "the same remote session came back");
+  await handle.stop();
+});
+
+test("a fallback after a refused reattach that answers after it timed out is adopted as moved (D16)", async () => {
+  let release: (value: ClaudeSdkRemoteControlResponse) => void = () => {};
+  const { spec, starts } = harness((call) => {
+    if (call.opts?.reattachSessionId) return Promise.reject(new Error("Remote session cse_10 cannot be reattached"));
+    return new Promise((resolve) => { release = resolve; });
+  }, { remoteControlTimeoutMs: 30 });
+  const handle = await spec.launch(launchOptions({ prompt: "", resume: "c", remoteControl: { wanted: true, bridgeId: "cse_10" } }));
+  const failed = await remoteEvents(handle.events, (event) => event.state === "error");
+  assert.equal(failed.at(-1)!.error, REMOTE_CONTROL_TIMEOUT_MESSAGE);
+  assert.equal(starts[0]!.remoteCalls.length, 2, "the reattach was refused and the fallback sent");
+  release(opened(11));
+  const adopted = await remoteEvents(handle.events, (event) => event.state === "on");
+  assert.deepEqual([adopted.at(-1)!.bridgeId, adopted.at(-1)!.moved], ["cse_11", true]);
   await handle.stop();
 });
 

@@ -309,6 +309,11 @@ interface TurnAcceptance {
 // ticks, so a driver's own start can read up to a second after the moment it was observed.
 const PROCESS_START_SLACK_MS = 2_000;
 
+/** A stored remote session that an earlier run could not confirm closed: off, with its id kept. */
+function isUnclosedRemoteControl(stored: { wanted: boolean; bridgeId: string | null } | null | undefined): boolean {
+  return !!stored && !stored.wanted && stored.bridgeId !== null;
+}
+
 /** How long a session's end waits for its driver to close Remote Control before stopping anyway. */
 const REMOTE_CONTROL_END_MS = 5_000;
 
@@ -1325,11 +1330,14 @@ export class SdkSupervisor {
       if (enabled && overtaken()) return { state: "off" };
       const session = this.registry.getSession(id);
       const name = session ? remoteControlNameForSession(session) : remoteControlSessionName({ sessionName: id });
+      // A remote session an earlier run could not confirm closed (`markSdkSessionRemoteControlUnclosed`)
+      // belongs to no live driver: this driver's off does not reach it, so its id is kept.
+      const unclosed = isUnclosedRemoteControl(getSdkSessionRemoteControl(id));
       const result = await handle.setRemoteControl(enabled, name);
       if (!overtaken()) {
-        setSdkSessionRemoteControl(id, result.state === "on"
-          ? { wanted: true, bridgeId: result.bridgeId, url: result.url }
-          : { wanted: false, bridgeId: null, url: null });
+        if (result.state === "on") setSdkSessionRemoteControl(id, { wanted: true, bridgeId: result.bridgeId, url: result.url });
+        else if (unclosed) markSdkSessionRemoteControlUnclosed(id);
+        else setSdkSessionRemoteControl(id, { wanted: false, bridgeId: null, url: null });
       }
       return result;
     };
@@ -1378,8 +1386,8 @@ export class SdkSupervisor {
    * (the callers that pass `endRemoteControl`; docs/sessions.md#remote-control). Asks the driver to
    * close the remote session, bounded: a driver that does not answer must not hold the stop. The
    * stored value is cleared only once the driver confirms. A close that fails or does not answer in
-   * time turns it off but keeps the remote session id, so nothing re-enables it and a later ending
-   * stop can ask again. A second ending stop awaits the close in flight. The end counts as the
+   * time turns it off but keeps the remote session id, so nothing re-enables it and the record of a
+   * remote session that may still be open is not lost. A second ending stop awaits the close in flight. The end counts as the
    * newest disable, so an enable still waiting neither turns it on nor is stored. Null when Remote
    * Control was never on and no enable is waiting, which keeps every ordinary stop exactly as
    * synchronous as it was.
@@ -1389,8 +1397,10 @@ export class SdkSupervisor {
     if (inFlight) return inFlight;
     const stored = getSdkSessionRemoteControl(id);
     // An enable still queued or waiting on claude.ai counts: the row says off until it answers.
+    // A remote session an earlier run left unclosed does not: this driver cannot reach it, and its
+    // id stays recorded.
     const enabling = this.remoteEnabling.has(id);
-    if (!stored?.wanted && !stored?.bridgeId && !enabling) return null;
+    if (!stored?.wanted && !enabling) return null;
     // The end is the newest request: an enable that answers after it neither runs nor is stored.
     this.noteRemoteRequest(id, false);
     const handle = this.handles.get(id);
@@ -1404,7 +1414,9 @@ export class SdkSupervisor {
     let settled = false;
     const closing = handle.setRemoteControl(false, name).then(() => {
       settled = true;
-      setSdkSessionRemoteControl(id, { wanted: false, bridgeId: null, url: null });
+      // Only a remote session this driver held is confirmed closed; an earlier unclosed one stays.
+      if (stored?.wanted || !isUnclosedRemoteControl(stored)) setSdkSessionRemoteControl(id, { wanted: false, bridgeId: null, url: null });
+      else markSdkSessionRemoteControlUnclosed(id);
       console.log(`[sdk] Remote Control off for ${id}: the session ended`);
     }, (error: unknown) => {
       settled = true;

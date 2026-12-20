@@ -1042,7 +1042,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
     const stale = () => this.stopped || this.query !== query || generation !== this.remoteGeneration || !this.remote.wanted;
     const reattach = this.remote.bridgeId;
     const name = this.remote.name || undefined;
-    const late = (answer: ClaudeSdkRemoteControlResponse) => this.settleLateEnable(query, generation, answer);
+    const late = (answer: ClaudeSdkRemoteControlResponse) => this.settleLateEnable(query, generation, reattach, answer);
     this.out.emit({ kind: "remote_control", state: "connecting" });
     try {
       let answer: ClaudeSdkRemoteControlResponse;
@@ -1085,7 +1085,12 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * wanted it is adopted (and reported, so the supervisor keeps it); otherwise it is closed. With
    * the query gone there is nothing left to tell, so the next disable asks the CLI.
    */
-  private settleLateEnable(query: ClaudeSdkQuery, generation: number, answer: ClaudeSdkRemoteControlResponse): void {
+  private settleLateEnable(
+    query: ClaudeSdkQuery,
+    generation: number,
+    reattach: string | null,
+    answer: ClaudeSdkRemoteControlResponse,
+  ): void {
     const url = typeof answer.session_url === "string" && answer.session_url ? answer.session_url : null;
     const bridgeId = typeof answer.bridge_session_id === "string" && answer.bridge_session_id ? answer.bridge_session_id : null;
     if (!url && !bridgeId) return;
@@ -1094,9 +1099,17 @@ class ClaudeSdkSession implements SdkSessionHandle {
       return;
     }
     if (generation === this.remoteGeneration && this.remote.wanted) {
+      // The same comparison as an answer in time: a fallback after a refused reattach moved it (D16).
+      const moved = reattach !== null && bridgeId !== reattach;
       this.remote = { ...this.remote, bridgeId, url };
       this.remoteUncertain = false;
-      this.out.emit({ kind: "remote_control", state: "on", ...(url ? { url } : {}), ...(bridgeId ? { bridgeId } : {}) });
+      this.out.emit({
+        kind: "remote_control",
+        state: "on",
+        ...(url ? { url } : {}),
+        ...(bridgeId ? { bridgeId } : {}),
+        ...(moved ? { moved: true as const } : {}),
+      });
       return;
     }
     if (this.remote.wanted) return; // A newer enable owns the remote session now.

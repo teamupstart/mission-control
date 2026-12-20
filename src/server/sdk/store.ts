@@ -642,8 +642,8 @@ export function setSdkSessionRemoteControl(
 
 /**
  * The session ended but its remote session was not confirmed closed: nothing may re-enable it
- * (`wanted` off, the link gone), and the remote session id stays so a later ending stop can ask
- * the CLI to close it again.
+ * (`wanted` off, the link gone), and the remote session id stays as the record of a remote
+ * session that may still be open. A later driver's off does not reach it, so it never clears it.
  */
 export function markSdkSessionRemoteControlUnclosed(id: string, now = new Date()): void {
   openDb()

@@ -127,7 +127,7 @@ export function TaskShapingView({
   // Each of these is bound to the revision of the entry the operator was shown: when another
   // window replaces that shaper, the confirmation or dialog no longer applies to what is stored,
   // and the daemon refuses any intent still carrying the old revision.
-  const [testing, setTesting] = useState<{ id: string; label: string; revision: string | null } | null>(null);
+  const [testing, setTesting] = useState<{ id: string; label: string; stage: string | null; revision: string | null } | null>(null);
   const [removing, setRemoving] = useState<{ id: string; revision: string | null; folder: boolean | null } | null>(null);
   const confirmRemoval = (entry: ShapingListRow): void => {
     setRemoving({ id: entry.id, revision: entry.revision, folder: null });
@@ -256,7 +256,7 @@ export function TaskShapingView({
                 {/* Only with the daemon's revision: an optimistic import has none yet, and a dry run
                     sent without one could run a replacement written before its frame arrives. */}
                 <button type="button" className="btn btn-ghost" aria-label={`Dry-run ${entry.label}`} disabled={!ready || unbound}
-                  onClick={() => setTesting({ id: entry.id, label: entry.label, revision: entry.revision })}>Dry run</button>
+                  onClick={() => setTesting({ id: entry.id, label: entry.label, stage: entry.shaper?.stage ?? null, revision: entry.revision })}>Dry run</button>
               </Tooltip>
             </>
           )}
@@ -406,7 +406,7 @@ export function TaskShapingView({
           }} />
       )}
       {testing && (
-        <ShapingTestDialog id={testing.id} label={testing.label} revision={testing.revision}
+        <ShapingTestDialog id={testing.id} label={testing.label} stage={testing.stage} revision={testing.revision}
           current={groups.flatMap((group) => group.rows).find((entry) => entry.id === testing.id && !entry.duplicate)?.revision ?? null}
           waiting={awaitingRevision.has(`row:${testing.id}`)}
           repositories={repositories} onTest={onTest} onClose={() => setTesting(null)} />

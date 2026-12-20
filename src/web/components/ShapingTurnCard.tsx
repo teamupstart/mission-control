@@ -11,7 +11,7 @@ import {
 import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { fetchTaskShaping, type TaskShapingView } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { deliveredState, sessionShaping, ShapingViewer } from "./ShapingChip.tsx";
+import { deliveredState, OverlapNote, sessionShaping, ShapingViewer } from "./ShapingChip.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -79,8 +79,13 @@ export function shapedTurnFor(messages: readonly TranscriptMessage[], shaping: D
       if (split) return { ...shaping, delivered, id: message.id, split };
     }
   }
-  if (delivered.kind === "none" && shaping.record.state !== "degraded") return null;
-  const launch = messages.find((message) => message.presentation?.kind === "launch");
+  // A launch that added nothing still has something to say when it compared several repositories and
+  // left every entry out, so that comparison is never hidden just because no text was delivered.
+  if (delivered.kind === "none" && shaping.record.state !== "degraded" && !shaping.record.overlap) return null;
+  // With no text to match, the turn is the launch this delivery produced: one typed after shaping
+  // began. A session's earlier launch is not it, and the card is not drawn on that instead.
+  const launch = messages.find((message) => message.presentation?.kind === "launch"
+    && (delivered.kind !== "none" || message.ts === 0 || message.ts >= shaping.record.at));
   return launch ? { ...shaping, delivered, id: launch.id, split: null } : null;
 }
 
@@ -94,12 +99,31 @@ export function shapingTurnLine(record: TaskShaping): string {
 export function ShapingTurnCard({ shaped }: { shaped: ShapedTurn }): React.JSX.Element {
   const { record, delivered, taskId } = shaped;
   const [viewing, setViewing] = useState(false);
-  // `shapedTurnFor` places a launch that delivered nothing only when it was degraded, such as the
-  // Pi fallback, and there is nothing to open.
-  if (delivered.kind === "none") {
-    return <p className="task-context-turn is-degraded" role="note">Task context degraded · nothing was added to this turn</p>;
-  }
   const degraded = record.state === "degraded" ? " is-degraded" : "";
+  // `shapedTurnFor` places a launch that delivered nothing only when it was degraded, such as the Pi
+  // fallback, or when it compared several repositories. There is no text to open, so a comparison is
+  // shown as it is, beside the line that says nothing was added.
+  if (delivered.kind === "none") {
+    if (!record.overlap) {
+      return <p className="task-context-turn is-degraded" role="note">Task context degraded · nothing was added to this turn</p>;
+    }
+    return (
+      <>
+        <div className={`task-context-turn${degraded}`} role="group" aria-label="Task context">
+          <p className="task-context-turn-line">{record.state === "degraded" ? "Task context degraded" : "Task context"} · nothing was added to this turn</p>
+          <div className="task-context-turn-body">
+            <OverlapNote record={record} />
+            <Tooltip label="See each shaper's answer and the full record of the context this session received">
+              <button type="button" className="task-context-turn-open" onClick={() => setViewing(true)}>
+                Open details
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+        {viewing && <ShapingViewer taskId={taskId} record={record} onClose={() => setViewing(false)} />}
+      </>
+    );
+  }
   const skills = announcedSkills(record).map((skill) => skill.name);
   return (
     <>
@@ -114,6 +138,7 @@ export function ShapingTurnCard({ shaped }: { shaped: ShapedTurn }): React.JSX.E
               Cut to fit: some context did not fit and was cut or left out{record.limit ? ` (${record.limit.reason})` : ""}.
             </p>
           )}
+          <OverlapNote record={record} />
           {delivered.kind === "text" ? (
             <div className="task-context-delivered-text" role="region" aria-label="Task context as delivered" tabIndex={0}>
               {delivered.text}

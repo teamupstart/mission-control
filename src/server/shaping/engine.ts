@@ -55,6 +55,7 @@ import {
 } from "./transports/index.ts";
 import { carriedWorkUnitId } from "./transports/carriers.ts";
 import { resolveRoutedSkill, type RoutedSkillResolver } from "./skills.ts";
+import { deliveredOverlap, planOverlap, type OverlapPlan } from "./overlap.ts";
 
 /**
  * `shapeTask`: the only caller of the transports. It decides nothing about which shapers exist
@@ -298,6 +299,24 @@ async function runShaping(
   // The selected guidance per repository slot, set once the selectors have settled (D13).
   let guidanceBySlot: Map<string, Array<{ shaper: string; id: string }>> | null = null;
 
+  /**
+   * What the calls so far come to when the task's repositories are compared (`planOverlap`): the
+   * intersection of what each repository's selector chose, and of the skills each router named.
+   * Pure over `results`, so it is asked again whenever more has settled. Null for a task with one
+   * repository or none, which delivers every call's entries exactly as it always did.
+   */
+  const overlapPlan = (): OverlapPlan | null => !multiRepo ? null : planOverlap({
+    repositories: repositories.map((repo, position) => ({
+      slot: repo.slot, name: repo.name,
+      // Facts only: a summary is text about the repository, not something a selector can tell two repositories apart by.
+      hasFacts: Object.keys(facts[position] ?? {}).length > 0,
+    })),
+    calls: results.flatMap((call, index) => call.stage === "select" || call.stage === "route" ? [{
+      index, stage: call.stage, shaperId: call.resolved.shaper.id, slot: call.repo.slot, outcome: call.result.record.outcome,
+      entries: call.result.entries, skills: call.result.skills.map((skill) => skill.name),
+    }] : []),
+  });
+
   const contextFor = (local: boolean, target: string, stage: ShapingStage): ShapingContext => ({
     ...input.context,
     repositories: repositories.map((repo) => ({
@@ -482,24 +501,36 @@ async function runShaping(
    * run, to tell them what was selected, and the section is built from the same answer.
    */
   function allocateEntries() {
+    const plan = overlapPlan();
     // Candidates in pipeline order. The allocator de-duplicates them by their keys as it keeps them.
     const candidates: Array<{
       group: string; groupBytes: number; body: string; overhead: number; keys: string[];
+      share?: { key: string; part: string; overheadFor: (parts: readonly string[]) => number };
       entry: Omit<ShapingInjectedEntry, "body" | "truncated" | "omittedBytes">; slot: string; sourceTruncated: boolean;
     }> = [];
-    for (const { resolved: shaper, repo, result } of results) {
-      for (const item of result.entries) {
+    // What an entry's heading and record name: a repository's own name, or every repository an entry
+    // that all of them chose in the same words speaks for.
+    const nameBySlot = new Map(repositories.map((repo) => [repo.slot, repo.name]));
+    const scopeOf = (slots: readonly string[]): string =>
+      slots.length === 1 ? nameBySlot.get(slots[0]!) ?? slots[0]! : slots.map((slot) => plan?.labels.get(slot) ?? slot).join(", ");
+    results.forEach(({ stage, resolved: shaper, repo, result }, index) => {
+      // A compared selector delivers only what every repository chose, in its own reply's order;
+      // any other call delivers every entry it returned, for its own repository.
+      const planned = stage === "select" ? plan?.entries.get(index) : undefined;
+      const delivered = planned ? planned.map((at) => result.entries[at]!) : result.entries;
+      for (const item of delivered) {
         const entry = {
           shaperId: shaper.shaper.id, label: shaper.shaper.label, stage: shaper.shaper.stage, repo: repo.name,
           id: item.id, title: item.title, path: item.path,
         };
-        const heading = shapingEntryHeading({ label: entry.label, title: entry.title ?? undefined, id: entry.id, repo: entry.repo }, multiRepo);
+        // "\n\n" before the heading and "\n" after it, as `composeShapingSection` joins them.
+        const overheadFor = (named: readonly string[]) =>
+          utf8Length(shapingEntryHeading({ label: entry.label, title: entry.title ?? undefined, id: entry.id, repo: scopeOf(named) }, multiRepo)) + 3;
         candidates.push({
           group: shaper.shaper.id,
           groupBytes: shaper.shaper.maxBytes ?? config.limits.maxBytes,
           body: item.body,
-          // "\n\n" before the heading and "\n" after it, as `composeShapingSection` joins them.
-          overhead: utf8Length(heading) + 3,
+          overhead: overheadFor([repo.slot]),
           entry,
           slot: repo.slot,
           sourceTruncated: item.truncated,
@@ -508,14 +539,22 @@ async function runShaping(
           // repository. Two repositories whose entries share an id both reach the section.
           // Keyed by slot, not name: two attached worktrees of one repository are separate here.
           keys: [`id\u0000${repo.slot}\u0000${shaper.shaper.id}\u0000${item.id}`, `body\u0000${repo.slot}\u0000${item.body}`],
+          // The same entry in the same words for another repository joins the one already kept, so it
+          // is said once for both, and costs only the longer heading. Each repository's copy is
+          // allocated where its own reply puts it, so each reply's priorities hold under a tight budget.
+          ...(planned ? { share: { key: `${shaper.shaper.id}\u0000${item.id}\u0000${item.body}`, part: repo.slot, overheadFor } } : {}),
         });
       }
-    }
+    });
     const budget = allocateBudget(candidates, Math.max(0, totalBytes - reserve - utf8Length(SHAPING_SECTION_PREAMBLE)));
-    const kept: Array<ShapingInjectedEntry & { slot: string }> = budget.kept.map((slot) => ({
-      ...slot.item.entry, slot: slot.item.slot,
-      body: slot.body, truncated: slot.truncated || slot.item.sourceTruncated, omittedBytes: slot.omittedBytes,
-    }));
+    const kept: Array<ShapingInjectedEntry & { slot: string; slots: string[] }> = budget.kept.map((slot) => {
+      // The repositories that really got this entry: its own, and those whose identical copy joined it.
+      const slots = slot.parts ?? [slot.item.slot];
+      return {
+        ...slot.item.entry, repo: scopeOf(slots), slot: slots[0]!, slots,
+        body: slot.body, truncated: slot.truncated || slot.item.sourceTruncated, omittedBytes: slot.omittedBytes,
+      };
+    });
     return { budget, entries: kept };
   }
 
@@ -544,9 +583,12 @@ async function runShaping(
         guidanceBySlot = new Map();
         for (const kept of allocated.entries) {
           if (kept.stage !== "select") continue;
-          const list = guidanceBySlot.get(kept.slot) ?? [];
-          list.push({ shaper: kept.shaperId, id: kept.id });
-          guidanceBySlot.set(kept.slot, list);
+          // An entry that speaks for several repositories is told to each router once per repository.
+          for (const slot of kept.slots) {
+            const list = guidanceBySlot.get(slot) ?? [];
+            list.push({ shaper: kept.shaperId, id: kept.id });
+            guidanceBySlot.set(slot, list);
+          }
         }
       }
       // At most `concurrentCalls` in flight. Results keep the call order whatever finishes first,
@@ -576,7 +618,7 @@ async function runShaping(
   }
 
   const allocation = allocated ?? allocateEntries();
-  const entries = allocation.entries.map(({ slot: _slot, ...entry }) => entry);
+  const entries = allocation.entries.map(({ slot: _slot, slots: _slots, ...entry }) => entry);
   const contextSection = composeShapingSection(entries.map((entry) => ({
     label: entry.label, title: entry.title ?? undefined, id: entry.id, repo: entry.repo, body: entry.body,
   })), multiRepo);
@@ -593,16 +635,27 @@ async function runShaping(
     ...results.filter(({ result }) => result.truncated || result.entries.some((entry) => entry.truncated))
       .map(({ resolved: shaper }) => shaper.shaper.id),
   ]);
+  // The comparison once every stage has settled: its record, and the calls it could not count.
+  const comparison = overlapPlan();
+  const announcedNames = routed.skills.filter((skill) => skill.state === "announced").map((skill) => skill.name);
   const summary = summariseShaping({
-    calls: results.map(({ result }) => result.record),
+    // A call that answered but could not be counted is degraded, naming why, so the run says so.
+    calls: results.map(({ result }, index) => {
+      const note = comparison?.degraded.get(index);
+      return note && result.record.outcome === "ok" ? { ...result.record, outcome: "degraded" as const, reason: bounded(note) } : result.record;
+    }),
     kept: allocation.budget.kept.map((slot) => ({ shaperId: slot.item.group, bytes: slot.bytes, truncated: slot.truncated })),
     truncatedShapers,
     at: startedAt,
     durationMs: Math.round(performance.now() - startedMono),
     multiRepo,
   });
+  const overlap = comparison ? deliveredOverlap(comparison, allocation.entries, announcedNames) : null;
   return {
-    summary: summary && { ...summary, bytes: utf8Length(section), ...(routerApplies ? { skills: routed.skills } : {}) },
+    summary: summary && {
+      ...summary, bytes: utf8Length(section), ...(routerApplies ? { skills: routed.skills } : {}),
+      ...(overlap ? { overlap } : {}),
+    },
     section,
     entries,
     skills: routed.skills,
@@ -613,7 +666,14 @@ async function runShaping(
    * total. The words of each line are Mission Control's; a router supplies only a validated name.
    */
   function routeSkills(): { skills: ShapingSkillSummary[]; section: string } {
-    const routeCalls = results.filter((call) => call.stage === "route");
+    const comparison = overlapPlan();
+    // A router's skills as far as the repositories agree: a skill only some of them routed is left
+    // out, and so is whatever a repository that could not be counted named. Uncompared calls are whole.
+    const routeCalls = results.flatMap((call, index) => {
+      if (call.stage !== "route") return [];
+      const allowed = comparison?.skills.get(index);
+      return [{ ...call, result: { ...call.result, skills: allowed ? call.result.skills.filter((skill) => allowed.has(skill.name)) : call.result.skills } }];
+    });
     const replies = routeCalls.map(({ resolved: shaper, repo, result }) => ({ shaper: shaper.shaper.id, repo: repo.name, skills: result.skills }));
     const skills = mergeRoutedSkills(replies);
     const agent = skillAgent(input);

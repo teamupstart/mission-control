@@ -46777,6 +46777,13 @@ body.foreman-sidecar-open .modal-backdrop {
   color: var(--muted);
   font-size: 12px;
 }
+.task-context-left-out {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .task-context-shapers {
   display: flex;
   flex-direction: column;
@@ -46880,8 +46887,12 @@ body.foreman-sidecar-open .modal-backdrop {
   color: var(--fg);
 }
 .task-context-turn.is-degraded > summary,
+.task-context-turn.is-degraded > .task-context-turn-line,
 p.task-context-turn.is-degraded {
   color: color-mix(in oklab, var(--attention) 84%, var(--fg));
+}
+.task-context-turn-line {
+  margin: 0;
 }
 .task-context-turn-body {
   display: flex;

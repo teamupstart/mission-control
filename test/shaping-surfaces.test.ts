@@ -290,6 +290,23 @@ test("the card has a record only with the flag on and for this session's current
   assert.equal(deliveredFor(on, session(undefined)), "<i>none</i>");
 });
 
+test("a comparison with no text to match goes on the launch this delivery produced, never on an earlier one", () => {
+  const overlap = { repositories: ["billing-api", "ledger"], kept: 0, leftOut: 2, left: [], scopes: [{ repositories: ["billing-api", "ledger"], kept: 0, leftOut: 2 }], uncounted: [] };
+  const compared = { ...record("s1", "ok", 0), at: 5_000, overlap };
+  const none = { taskId: "t1", record: compared, delivered: { kind: "none" } as const };
+  const launched = (id: string, ts: number) => ({ ...userTurn(id, "Rename the field.", { kind: "launch", displayText: "Rename the field." }), ts });
+  // A launch typed before shaping began is an earlier delivery's, so the card is not drawn on it.
+  assert.equal(shapedTurnFor([launched("earlier", 1_000)], none), null);
+  assert.equal(shapedTurnFor([launched("current", 6_000)], none)?.id, "current");
+  // Both, in order: it is the one typed after shaping began.
+  assert.equal(shapedTurnFor([launched("earlier", 1_000), launched("current", 6_000)], none)?.id, "current");
+  // A turn the transcript did not time is still this launch's: nothing says otherwise.
+  assert.equal(shapedTurnFor([launched("untimed", 0)], none)?.id, "untimed");
+  // Text that is delivered still places by the text, whatever a launch's time.
+  const text = { taskId: "t1", record: compared, delivered: { kind: "text", text: DELIVERED } as const };
+  assert.equal(shapedTurnFor([launched("earlier", 1_000)], text)?.id, "earlier", "unchanged: the launch fallback for delivered text");
+});
+
 test("the card goes on the handover turn that carried the text exactly, else on the launch turn", () => {
   const shaping = (delivered: ShapedTurn["delivered"] | { kind: "loading" }, state: TaskShaping["state"] = "ok") =>
     ({ taskId: "t1", record: record("s1", state), delivered });

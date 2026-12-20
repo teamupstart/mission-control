@@ -27,6 +27,8 @@ export function AttachedRepoChips({
   disabled = false,
   className = "",
   attachLabel = "Attach this repo to the task",
+  addLabel = "Work across several repos in one session - each changed repo gets its own PR",
+  exact = false,
 }: {
   primary: string;
   attached: readonly string[];
@@ -37,10 +39,14 @@ export function AttachedRepoChips({
   className?: string;
   /** The Attach button's tooltip: what the attachment is attached to. */
   attachLabel?: string;
+  /** The add button's tooltip: what several repositories mean on this surface. */
+  addLabel?: string;
+  /** Keep the path exactly as chosen. A surface that compares checkouts needs `repo ` kept apart from `repo`. */
+  exact?: boolean;
 }): React.JSX.Element {
   const [adding, setAdding] = useState(false);
   const [value, setValue] = useState("");
-  const candidate = value.trim();
+  const candidate = exact ? value : value.trim();
   // The same bound every request surface enforces: a ninth attachment would only be refused on
   // save or launch. Detach stays available, so a full set can always be changed.
   const full = attached.length >= MAX_TASK_EXTRA_REPOS;
@@ -89,8 +95,8 @@ export function AttachedRepoChips({
               disabled={
                 disabled
                 || full
-                || !candidate
-                || candidate === primary.trim()
+                || !value.trim()
+                || candidate === (exact ? primary : primary.trim())
                 || attached.includes(candidate)
               }
               onClick={() => {
@@ -104,7 +110,7 @@ export function AttachedRepoChips({
           </Tooltip>
         </div>
       ) : (
-        <Tooltip label={full ? fullLabel : "Work across several repos in one session - each changed repo gets its own PR"}>
+        <Tooltip label={full ? fullLabel : addLabel}>
           <button
             type="button"
             className="dep-add"

@@ -996,6 +996,26 @@ export async function insideWorkTree(
 /** A git call that never answered (`runUnanswered`): nothing it printed says anything about the path. */
 const unanswered = runUnanswered;
 
+/**
+ * The root of the working tree `p` is in, with every link resolved, or null when Git does not name
+ * one. Unlike `resolveRepoRoot` it names a linked worktree itself, not its owner, so two linked
+ * worktrees of one repository are two roots, and one checkout reached through a symlink, a
+ * trailing slash or a subdirectory is one.
+ */
+export async function workTreeRoot(p: string): Promise<string | null> {
+  const r = await run("git", ["-C", p, "rev-parse", "--show-toplevel"], { timeoutMs: REPO_ROOT_TIMEOUT_MS });
+  // Only Git's own line terminator goes: a directory named `repo ` is not the one named `repo`, and
+  // one named `repo` followed by a carriage return is not either.
+  const top = r.stdout.replace(/\n$/, "");
+  if (unanswered(r) || r.code !== 0 || !top) return null;
+  try {
+    return realpathSync(top);
+  } catch {
+    // The path Git named could not be resolved, so no identity was established: the caller says so.
+    return null;
+  }
+}
+
 export async function resolveRepoRoot(p: string): Promise<string | null> {
   const probed = await probeRepoRoot(p);
   return probed.kind === "repo" ? probed.repoRoot : null;

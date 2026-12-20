@@ -190,7 +190,7 @@ decides.
 | A setup task for the repository is open | 200 `existing` with that task, nothing filed |
 | `origin` is missing or not on GitHub | 503 `unavailable`: "Agent setup needs a GitHub origin to check for an earlier setup pull request" |
 | An earlier setup run's pull request is open on GitHub | 409 `open-pr` with its URL |
-| `gh` fails or times out, or lists 1000 open pull requests with no match | 503 `unavailable` |
+| `gh` fails or times out, lists 1000 open pull requests with no match, or cuts one pull request's file list (GitHub returns at most 100 files) with no match | 503 `unavailable` |
 | The setup skill cannot run for the harness, or the workflow cannot be armed | 503 `unavailable` with the fix |
 | The task cannot be created | 503 `unavailable`, no `task` |
 
@@ -205,7 +205,9 @@ Control recorded for a setup task, its description carries the `mission-control-
 marker, its head branch starts with `harness/set-up-agent-context-in-`, or it changes a setup
 file (`AGENTS.md` or `CLAUDE.md` at any depth, `.agents/repo-facts.json`, or anything under
 `.agents/memory/`). A recorded URL alone never refuses, because the record reads a pull request
-closed unmerged as open.
+closed unmerged as open. A pull request whose listed files fall short of its `changedFiles` count
+may hide a setup file past GitHub's first 100, so with no other match it makes the list
+unreadable (`list-cut`), never clear.
 
 **Filing.** The `repo_setup_tasks` row is written first, under a new task id, and the task is then
 created under that id as a backlog task, so no setup task exists without its row. Its workflow is
@@ -215,7 +217,9 @@ holds (the launch hold, the setup skill gate) leaves the task in the backlog, an
 answers 200 `filed` with a receipt naming the hold.
 
 **The launch recheck.** Before anything is provisioned, every launch of a setup task asks again,
-under the lock: the setup skill gate, then the same lookup with the task's own open status left
+under the lock: the setup skill gate, that the task's repository is still the one it was filed
+for (a backlog edit that moved it is refused, so the lock, the open-task exclusion and the lookup
+always name one repository), then the same lookup with the task's own open status left
 out and its own recorded pull request kept as a candidate. Another open setup task, a matching
 pull request, or a lookup that cannot answer lands the task in `failed` with the reason on its
 card and no worktree. Otherwise turn one carries a block with the same lookup as one `gh` command,
@@ -227,12 +231,15 @@ and the task's first step runs it and stops with `report_blocker` if it prints a
 - fails before any push when `origin` is no longer on GitHub ("Agent setup opens its draft pull
   request on GitHub only; the changes are on the task branch");
 - fails before any push when the branch it would name is origin's advertised HEAD branch or the
-  local default branch, and fails closed when origin cannot be asked;
+  local default branch, and fails closed when origin cannot be asked. The check runs when the
+  packet is prepared and again when a held packet is sent later (after a pause, a restart or a
+  retry), so a stored push instruction is never typed after origin changed;
 - asks for a draft and names only the task's branch, whatever the workflow and `alwaysDraftPr`
   (the pull request policy reader answers `alwaysDraftPr: true` for a setup task's session);
 - when it publishes a pull request, completes only on a draft ("Agent setup pull request must be
   a draft"; the no-change case below completes with none); while
-  GitHub does not say whether it is one, the stage asks again, and fails after 10 minutes;
+  GitHub does not say whether it is one, the stage asks again, and fails after 10 minutes,
+  counted from that first unanswered read;
 - fails, beside that draft or as unchanged, when setup work reached origin's default branch
   outside a pull request. This is read by content, not by the task's commit ids, which a
   cherry-pick or rebase changes: every commit on the default branch since the task's base that

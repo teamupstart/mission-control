@@ -205,3 +205,63 @@ test("a setup task reset back to its base after a direct push to the default bra
     assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes("setup files changed on the default branch outside this task's pull requests")));
   } finally { await h.stop(); }
 });
+
+for (const sendTime of ["origin moved off GitHub", "still on GitHub"] as const) {
+  test(`a setup Pull Request packet sent later checks the push again at send time: ${sendTime}`, async () => {
+    // Preview delivery prepares the packet and leaves it unsent, as a pause or a restart would.
+    const h = await harness(`repo-setup-send-time-${sendTime.length}`, { pullRequest: true, deliveryMode: "preview" });
+    try {
+      const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+      const asked: string[] = [];
+      options.repoSetupPrePush = async () => {
+        asked.push(asked.length === 0 ? "prepare" : "send");
+        return asked.length === 1 || sendTime === "still on GitHub" ? null : REPO_SETUP_STAGE_NO_GITHUB;
+      };
+      const taskId = `repo-setup-send-time-task-${sendTime.length}`;
+      openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+      h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo" }));
+      const runId = await runToAction(h);
+      await waitFor(() => h.store.listDeliveries(runId).some((d) => d.kind === "session_action" && d.state === "prepared"), "the packet was not prepared");
+      const packet = h.store.listDeliveries(runId).find((d) => d.kind === "session_action")!;
+      assert.deepEqual(asked, ["prepare"]);
+      assert.equal(h.injected.length, 0, "a preview packet is not typed");
+      await (h.manager as unknown as { deliverPrepared(id: string, retry: boolean): Promise<void> }).deliverPrepared(packet.id, false);
+      assert.deepEqual(asked, ["prepare", "send"], "the later send asks again");
+      if (sendTime === "origin moved off GitHub") {
+        assert.notEqual(h.store.getDelivery(packet.id)?.state, "delivered");
+        assert.equal(h.injected.filter((payload) => payload.includes("## Agent setup pull request")).length, 0, "no push was asked for");
+        assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes(REPO_SETUP_STAGE_NO_GITHUB)));
+      } else {
+        assert.equal(h.store.getDelivery(packet.id)?.state, "delivered");
+      }
+    } finally { await h.stop(); }
+  });
+}
+
+test("a setup draft read's window opens at its first unanswered read, not at an older wait for the pull request", async () => {
+  const h = await harness("repo-setup-fresh-window", { pullRequest: true });
+  try {
+    const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+    options.repoSetupPrePush = async () => null;
+    options.repoSetupPrIsDraft = async () => null;
+    options.repoSetupReachedDefault = async () => "clear";
+    const taskId = "repo-setup-fresh-window-task";
+    openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+    h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo" }));
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "action not sent");
+    h.runActionTurn();
+    // The ordinary wait for the pull request runs long before the pull request appears.
+    const first = SETTLED();
+    await h.manager.sweepSessionActions(first);
+    assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
+    h.adoptPr();
+    const later = first + 3 * REPO_SETUP_DRAFT_READ_WINDOW_MS;
+    await h.manager.sweepSessionActions(later);
+    assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request", "the first unanswered read waits for a full window");
+    assert.ok(!h.store.listEvents(runId).some((e) => JSON.stringify(e).includes("GitHub did not say whether")), "not failed at once");
+    await h.manager.sweepSessionActions(later + REPO_SETUP_DRAFT_READ_WINDOW_MS);
+    await h.settle();
+    assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes("GitHub did not say whether")), "fails once its own window passes");
+  } finally { await h.stop(); }
+});

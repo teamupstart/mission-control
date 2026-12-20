@@ -60,7 +60,14 @@ const run = async (bin: string, args: string[], options: { cwd: string; timeoutM
   if (bin === "gh") {
     gh.push(args);
     if (args[0] === "pr" && args[1] === "list") return ok("[]");
-    if (args[0] === "pr" && args[1] === "view") return ok(JSON.stringify({ isDraft: true }));
+    // A created pull request answers with its URL; the view reports whether it was created as a draft.
+    if (args[0] === "pr" && args[1] === "create") return ok("https://github.com/acme/widgets/pull/1\n");
+    if (args[0] === "pr" && args[1] === "view") {
+      const create = gh.find((call) => call[0] === "pr" && call[1] === "create");
+      return ok(JSON.stringify({ isDraft: create?.includes("--draft") === true }));
+    }
+    // Every other gh call is unexpected here: refused, never sent to the real gh.
+    return { code: 1, stdout: "", stderr: `fake gh: unexpected ${args.join(" ")}`, outcomeUnknown: false, overflowed: false };
   }
   return realRun(bin, args, options);
 };
@@ -152,7 +159,10 @@ test("one Start files a setup task that runs the setup skill and ends in a draft
 
   // 5. The fake worker follows the packet: pushes only its branch and opens a draft.
   gitIn(worktree, "push", "-q", "origin", branch);
-  await run("gh", ["pr", "create", "--draft", "--head", branch, "--title", answer.task!.title, "--body", contract.REPO_SETUP_PR_MARKER_LINES.join("\n")], { cwd: worktree, timeoutMs: 1000 });
+  const createResult = await run("gh", ["pr", "create", "--draft", "--head", branch, "--title", answer.task!.title, "--body", contract.REPO_SETUP_PR_MARKER_LINES.join("\n")], { cwd: worktree, timeoutMs: 1000 });
+  assert.equal(createResult.code, 0, "the fake GitHub created the pull request");
+  const prUrl = createResult.stdout.trim();
+  assert.equal(prUrl, "https://github.com/acme/widgets/pull/1");
   const created = gh.find((args) => args[0] === "pr" && args[1] === "create")!;
   assert.ok(created.includes("--draft"), "created as a draft");
   assert.ok(created.join(" ").includes(contract.REPO_SETUP_PR_MARKER), "with the marker lines");
@@ -160,7 +170,7 @@ test("one Start files a setup task that runs the setup skill and ends in a draft
   assert.equal(gitIn(origin, "rev-parse", "main").trim(), gitIn(repo, "rev-parse", "main").trim(), "the default branch is untouched");
 
   // 6. After publication: a draft, and no setup work on the default branch, so the stage completes.
-  assert.equal(await guards.repoSetupPrIsDraft("https://github.com/acme/widgets/pull/1", worktree, { run: run as never }), true);
+  assert.equal(await guards.repoSetupPrIsDraft(prUrl, worktree, { run: run as never }), true, "the created pull request reads back as a draft");
   assert.equal(await guards.repoSetupReachedDefault({ task: launched, checkout: worktree }, { run: run as never, githubRepository: async () => "acme/widgets" }), "clear");
 
   // 7. A second Start answers the open task instead of filing another.

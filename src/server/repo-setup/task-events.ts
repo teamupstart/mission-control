@@ -1,6 +1,6 @@
 import type { ServerEvent, Task, TaskStatus } from "@shared/types.ts";
 import type { Registry } from "../registry.ts";
-import { repoSetupTaskRepoKey } from "./guards.ts";
+import { repoSetupTaskRepoKey } from "./state.ts";
 
 /**
  * Every status change of an agent setup task, announced as `repo_setup_changed { repoRoot }` for

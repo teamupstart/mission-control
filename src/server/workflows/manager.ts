@@ -23,6 +23,7 @@ import { canonicalWorktreePath } from "../worktrees/path.ts";
 import type { readUnchangedRepository } from "./unchanged-repository.ts";
 import {
   REPO_SETUP_DRAFT_READ_WINDOW_MS,
+  REPO_SETUP_PACKET_HEADING,
   REPO_SETUP_STAGE_DEFAULT_BRANCH,
   REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED,
   REPO_SETUP_STAGE_NOT_DRAFT,
@@ -9773,6 +9774,7 @@ export class WorkflowManager {
     // still be on GitHub and the branch the action names must not be a default branch; then the
     // packet asks for a draft and names only that branch, whatever the workflow and
     // `alwaysDraftPr`. Every other task's packet is unchanged.
+    let repoSetupCheckedNow = false;
     if (snapshot.completion.kind === "pull_request" && reviewedPullRequest?.kind !== "unchanged") {
       const setupTask = this.registry.taskForSession(session.id, session.cwd);
       if (setupTask && isRepoSetupTask(setupTask.id)) {
@@ -9789,6 +9791,7 @@ export class WorkflowManager {
           return;
         }
         stackInstruction = [stackInstruction, repoSetupPacketInstruction(branch)].filter(Boolean).join("\n\n");
+        repoSetupCheckedNow = true;
       }
     }
 
@@ -9869,6 +9872,9 @@ export class WorkflowManager {
       deliveryId: prepared.delivery.id,
       action: snapshot.name,
     }, now);
+    // The setup pre-push check just passed for this packet; the send that follows at once need
+    // not ask again, while a later send (after a pause, a restart or a retry) does.
+    if (repoSetupCheckedNow && binding.deliveryMode === "live") this.repoSetupPrePushChecked.add(prepared.delivery.id);
     this.publishRun(run.id);
     if (binding.deliveryMode === "live") await this.deliverPrepared(prepared.delivery.id, false);
   }
@@ -10253,6 +10259,7 @@ export class WorkflowManager {
           draft = await (this.options.repoSetupPrIsDraft ?? repoSetupPrIsDraft)(settled.pullRequestUrl, checkout).catch(() => null);
           if (!currentObservation()) return;
           if (draft === false) {
+            this.repoSetupUnansweredSince.delete(attempt.id);
             this.blockSessionAction(attempt.id, "expectation_unmet", `${REPO_SETUP_STAGE_NOT_DRAFT}: ${settled.pullRequestUrl}`, now);
             return;
           }
@@ -10264,26 +10271,32 @@ export class WorkflowManager {
           : "unknown";
         if (!currentObservation()) return;
         if (reached === "reached") {
+          this.repoSetupUnansweredSince.delete(attempt.id);
           this.blockSessionAction(attempt.id, "expectation_unmet", settled.kind === "pull_request"
             ? `${REPO_SETUP_STAGE_DEFAULT_BRANCH}: setup files changed on the default branch outside ${settled.pullRequestUrl}`
             : `${REPO_SETUP_STAGE_DEFAULT_BRANCH}: setup files changed on the default branch outside this task's pull requests`, now);
           return;
         }
         if (draft === null || reached === "unknown") {
-          // GitHub or git did not say: asked again on later passes, from the first unanswered
-          // read, and failed once neither has answered for REPO_SETUP_DRAFT_READ_WINDOW_MS.
+          // GitHub or git did not say: asked again on later passes, and failed once neither has
+          // answered for REPO_SETUP_DRAFT_READ_WINDOW_MS. The window opens at the first
+          // unanswered setup read itself, never at the ordinary wait for the pull request, which
+          // may already be old; a restart opens it again, which only extends it.
           const waiting = settled.kind === "pull_request" ? "awaiting_pull_request" as const : "awaiting_proof" as const;
-          const since = state.wait === waiting ? state.settledAt ?? now : now;
+          const since = this.repoSetupUnansweredSince.get(attempt.id) ?? now;
+          this.repoSetupUnansweredSince.set(attempt.id, since);
           if (now - since >= REPO_SETUP_DRAFT_READ_WINDOW_MS) {
+            this.repoSetupUnansweredSince.delete(attempt.id);
             this.blockSessionAction(attempt.id, "expectation_unmet",
               draft === null && settled.kind === "pull_request"
                 ? `${REPO_SETUP_STAGE_NOT_DRAFT}, and GitHub did not say whether ${settled.pullRequestUrl} is one`
                 : `${REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED}: whether setup files changed on the default branch could not be read`, now);
             return;
           }
-          this.setSessionActionWait(attempt.id, waiting, { pickedUpAt, settledAt: since }, now);
+          this.setSessionActionWait(attempt.id, waiting, { pickedUpAt, settledAt: now }, now);
           return;
         }
+        this.repoSetupUnansweredSince.delete(attempt.id);
       }
     }
     const publication = decision.continuationExpectation;
@@ -11029,6 +11042,30 @@ export class WorkflowManager {
       && (gate.observedHeadSha === null || gate.observedHeadSha === gate.failedHeadSha));
   }
 
+  /** When each setup Pull Request stage's draft or default-branch read first went unanswered. */
+  private readonly repoSetupUnansweredSince = new Map<string, number>();
+
+  /** Setup Pull Request packets whose pre-push check passed when they were just prepared. */
+  private readonly repoSetupPrePushChecked = new Set<string>();
+
+  /**
+   * Why an agent setup task's Pull Request packet must not be sent now, or null: the same
+   * pre-push check its preparation ran, against the checkout as it stands at send time. Null for
+   * any other packet, and for a setup packet that asks for no push (an unchanged checkout).
+   */
+  private async repoSetupSendProblem(sessionId: string, attemptId: string, payload: string): Promise<string | null> {
+    const resolved = this.resolveSessionAction(attemptId);
+    if (!resolved || resolved.snapshot.completion.kind !== "pull_request" || !payload.includes(REPO_SETUP_PACKET_HEADING)) return null;
+    const session = this.registry.getSession(sessionId);
+    const setupTask = session ? this.registry.taskForSession(session.id, session.cwd) : undefined;
+    if (!session || !setupTask || !isRepoSetupTask(setupTask.id)) return null;
+    const checkout = workflowCheckoutPath(resolved.binding, session) ?? session.cwd;
+    if (!checkout) return REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED;
+    const head = await (this.options.readRepositoryHead ?? readWorkflowRepositoryHead)(checkout).catch(() => null);
+    return (this.options.repoSetupPrePush ?? repoSetupPrePushProblem)({ checkout, branch: head?.branch ?? null })
+      .catch(() => REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED);
+  }
+
   private async deliverPrepared(deliveryId: string, explicitRetry: boolean): Promise<void> {
     const delivery = this.store.getDelivery(deliveryId);
     if (!delivery || transferForNote(delivery.noteKey)) return;
@@ -11085,6 +11122,21 @@ export class WorkflowManager {
       return;
     }
     const actionAttemptId = delivery.kind === "session_action" ? delivery.nodeAttemptId : null;
+    // An agent setup task's Pull Request packet asks for a push. Unless its pre-push check passed
+    // for this very send, `origin` and the branch it names are checked again before it is typed:
+    // a packet held by a pause or a restart must not ask for a push the stage would now refuse.
+    // Every other packet is untouched and never waits here.
+    if (actionAttemptId && delivery.payload.includes(REPO_SETUP_PACKET_HEADING) && !this.repoSetupPrePushChecked.delete(delivery.id)) {
+      const problem = await this.repoSetupSendProblem(delivery.sessionId, actionAttemptId, delivery.payload);
+      const still = this.store.getDelivery(delivery.id);
+      if (!still || (still.state !== "prepared" && !(explicitRetry && still.state === "refused"))) return;
+      if (problem) {
+        if (this.store.refuseDeliveryBeforeSend(delivery.id, problem, explicitRetry)) {
+          this.blockSessionAction(actionAttemptId, "expectation_unmet", problem);
+        }
+        return;
+      }
+    }
     const readDeliveryDecisionError = () => {
       const action = actionAttemptId ? this.resolveSessionAction(actionAttemptId) : null;
       if (action) return this.sessionActionDecisionError(action);

@@ -362,7 +362,7 @@ export const REPO_SETUP_LIST_CUT = "list-cut";
  * repository, which in a fork with an `upstream` remote is the parent, not origin.
  */
 export function repoSetupPrListArgs(repository: string): string[] {
-  return ["pr", "list", "--repo", repository, "--state", "open", "--limit", String(REPO_SETUP_PR_LIST_LIMIT), "--json", "url,headRefName,body,files"];
+  return ["pr", "list", "--repo", repository, "--state", "open", "--limit", String(REPO_SETUP_PR_LIST_LIMIT), "--json", "url,headRefName,body,files,changedFiles"];
 }
 
 /** The reason a setup task cannot be filed or launched without a GitHub `origin` (D8). */
@@ -383,6 +383,8 @@ export interface RepoSetupListedPr {
   headRefName?: string | null;
   body?: string | null;
   files?: Array<{ path?: string | null }> | null;
+  /** How many files the pull request changes. `files` holds at most GitHub's first 100 of them. */
+  changedFiles?: number | null;
 }
 
 /** Which signal marked an open pull request as a previous setup run. */
@@ -467,6 +469,17 @@ function ruleJq(rule: RepoSetupPrSignalRule, candidates: readonly string[]): str
   }
 }
 
+/**
+ * Whether GitHub returned only part of a pull request's changed files: `gh pr list --json files`
+ * lists at most the first 100, so a setup file past them is not seen. Such a pull request, with
+ * no signal among what was returned, makes the list unreadable (`list-cut`), never clear. Both
+ * forms, side by side like the rules: the daemon's, and the agent's jq test on one element.
+ */
+export function repoSetupPrFilesCut(pr: RepoSetupListedPr): boolean {
+  return (pr.files ?? []).length < (pr.changedFiles ?? 0);
+}
+const filesCutJq = `(((.files // []) | length) < (.changedFiles // 0))`;
+
 /** The first signal an open pull request matches, or null: the daemon's form of the rules. */
 export function repoSetupPrSignal(pr: RepoSetupListedPr, candidates: readonly string[]): RepoSetupPrSignal | null {
   const normalized = candidates.map(repoSetupCandidateUrl);
@@ -475,14 +488,16 @@ export function repoSetupPrSignal(pr: RepoSetupListedPr, candidates: readonly st
 
 /**
  * The jq filter over `gh pr list --json url,headRefName,body,files` that prints each previous
- * setup run's pull request URL, or `list-cut` for a full page with no match: the agent's form of
+ * setup run's pull request URL, or `list-cut` for a full page, or a page with a pull request whose files were cut, with no match: the agent's form of
  * the same rules (`REPO_SETUP_PR_SIGNAL_RULES`).
  */
 export function repoSetupPrJqFilter(candidates: readonly string[]): string {
   const normalized = candidates.map(repoSetupCandidateUrl);
   const signal = REPO_SETUP_PR_SIGNAL_RULES.map((rule) => `(${ruleJq(rule, normalized)})`).join(" or ");
   return `. as $prs | [$prs[] | select(${signal}) | .url] as $m`
-    + ` | if ($m | length) > 0 then $m[] elif ($prs | length) >= ${REPO_SETUP_PR_LIST_LIMIT} then ${jqLiteral(REPO_SETUP_LIST_CUT)} else empty end`;
+    + ` | if ($m | length) > 0 then $m[]`
+    + ` elif ($prs | length) >= ${REPO_SETUP_PR_LIST_LIMIT} or ($prs | any(.[]; ${filesCutJq})) then ${jqLiteral(REPO_SETUP_LIST_CUT)}`
+    + " else empty end";
 }
 
 /**

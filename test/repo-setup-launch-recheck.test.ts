@@ -24,6 +24,7 @@ const { MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
 // A complete tool bundle, so a launch that passes the recheck is not refused for an unrelated reason.
 process.env.MISSION_MCP_SERVER = writeMcpFixture(join(home, "server.mjs"), [...MISSION_MCP_TOOLS]);
 const { repoSetupLaunchRecheck } = await import("../src/server/repo-setup/guards.ts");
+const { repoSetupKey } = await import("../src/server/repo-setup/state.ts");
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 
 after(() => {
@@ -79,7 +80,8 @@ function githubRepo(): string {
 
 const intent = contract.repoSetupTaskIntent({ repoName: "repo", invocation: "/setup" });
 function setupTask(registry: InstanceType<typeof Registry>, repo: string, id: string, status: "dispatching" | "backlog" | "running" = "dispatching") {
-  openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(id, repo, Date.now() + counter);
+  // The record names the repository's canonical key, as the filer writes it.
+  openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(id, repoSetupKey(repo), Date.now() + counter);
   registry.upsertTask(mkTask({ id, status, repoRoot: repo, agent: "claude", kind: "ship", title: "Set up agent context in repo", intent }));
 }
 
@@ -167,4 +169,20 @@ test("a task that is not a setup task makes no lookup", async () => {
   const { task } = await launch(registry, "plain-ship");
   assert.equal(ghCalls, 0);
   assert.ok(!(task.error ?? "").includes("agent setup"));
+});
+
+test("a setup task moved to another repository after filing is refused at launch, never run under the old repository's exclusion", async () => {
+  const registry = new Registry();
+  const filedFor = githubRepo();
+  const movedTo = githubRepo();
+  setupTask(registry, filedFor, "setup-moved");
+  // A backlog edit moved the task's repository; its record still names the one it was filed for.
+  registry.upsertTask({ ...registry.getTask("setup-moved")!, repoRoot: movedTo });
+  ghCalls = 0;
+  const { supervisor, task } = await launch(registry, "setup-moved");
+  assert.equal(supervisor.starts.length, 0);
+  assert.equal(task.status, "failed");
+  assert.match(task.error ?? "", /was filed for .*but its repository is now/);
+  assert.equal(task.worktreePath, null);
+  assert.equal(ghCalls, 0, "no lookup ran against either repository");
 });

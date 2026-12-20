@@ -34,6 +34,18 @@ export const REPO_SETUP_PR_LIST_ROWS: PrListRow[] = [
   { name: ".agents/repo-facts.json", prs: [onlyFile(8, ".agents/repo-facts.json")], candidates: [], expected: unrelated(8).url },
   { name: "a file under .agents/memory/", prs: [onlyFile(9, ".agents/memory/MEMORY.md")], candidates: [], expected: unrelated(9).url },
   { name: "an unrelated pull request", prs: [unrelated(10), onlyFile(11, "docs/.agents/repo-facts.json")], candidates: [RECORDED_URL], expected: null },
+  {
+    name: "a pull request whose changed files GitHub cut at 100, with no signal among them",
+    prs: [unrelated(20), { ...unrelated(21), files: Array.from({ length: 100 }, (_, i) => ({ path: `src/big-${i}.ts` })), changedFiles: 140 }],
+    candidates: [],
+    expected: "list-cut",
+  },
+  {
+    name: "the same cut pull request, carrying the marker",
+    prs: [{ ...unrelated(22), body: "mission-control-agent-setup", files: Array.from({ length: 100 }, (_, i) => ({ path: `src/big-${i}.ts` })), changedFiles: 140 }],
+    candidates: [],
+    expected: unrelated(22).url,
+  },
   { name: "999 with no match, one short of the cutoff", prs: Array.from({ length: 999 }, (_, i) => unrelated(5000 + i)), candidates: [], expected: null },
   { name: "1000 with no match", prs: Array.from({ length: 1000 }, (_, i) => unrelated(100 + i)), candidates: [], expected: "list-cut" },
   {

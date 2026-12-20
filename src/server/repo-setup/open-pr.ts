@@ -4,6 +4,7 @@ import {
   repoSetupPrListArgs,
   REPO_SETUP_PR_LIST_LIMIT,
   repoSetupCandidateUrl,
+  repoSetupPrFilesCut,
   repoSetupPrSignal,
   type RepoSetupListedPr,
   type RepoSetupPrSignal,
@@ -58,6 +59,10 @@ export function matchPreviousSetupRun(
   }
   if (listed >= REPO_SETUP_PR_LIST_LIMIT) {
     return { kind: "unknown", reason: `GitHub listed ${REPO_SETUP_PR_LIST_LIMIT} open pull requests, so an earlier agent setup pull request may be beyond the list` };
+  }
+  const cut = prs.find(repoSetupPrFilesCut);
+  if (cut) {
+    return { kind: "unknown", reason: `GitHub listed only part of the changed files of ${cut.url}, so a setup file may be among those not listed` };
   }
   return { kind: "none", candidates: [...new Set(candidates.map(repoSetupCandidateUrl))] };
 }

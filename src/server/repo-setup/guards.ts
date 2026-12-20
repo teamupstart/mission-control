@@ -8,13 +8,14 @@ import {
   repoSetupGitPathspecs,
 } from "@shared/repo-setup.ts";
 import type { AgentType, Task } from "@shared/types.ts";
-import { openDb } from "../db.ts";
 import { sourceRef } from "../diff.ts";
 import { advertisedRemoteDefault } from "../git/remote-default.ts";
 import { skillInvocationForAgent, type RequiredSkillCommand } from "../skills/invoke.ts";
 import { run, type RunResult } from "../util/exec.ts";
 import { findPreviousSetupRun, repoSetupGitHubOrigin, type FindPreviousSetupRunOptions } from "./open-pr.ts";
-import { isRepoSetupTask } from "./state.ts";
+import { isRepoSetupTask, repoSetupMergeCommits, repoSetupTaskRepoKey, resolveRepoSetupRepoAsync } from "./state.ts";
+
+export { repoSetupTaskRepoKey } from "./state.ts";
 
 /**
  * What core code calls for a setup task (`docs/repo-setup.md`, "The setup task"): the one
@@ -43,12 +44,6 @@ export function withRepoSetupLock<T>(repoKey: string, operation: () => Promise<T
   lockQueues.set(repoKey, settled);
   void settled.then(() => { if (lockQueues.get(repoKey) === settled) lockQueues.delete(repoKey); });
   return result;
-}
-
-/** The repository a setup task was filed for (its row's `repo_root`), or null for any other task. */
-export function repoSetupTaskRepoKey(taskId: string): string | null {
-  const row = openDb().prepare("SELECT repo_root FROM repo_setup_tasks WHERE task_id = ?").get(taskId) as { repo_root: string } | undefined;
-  return row?.repo_root ?? null;
 }
 
 /**
@@ -125,6 +120,13 @@ export async function repoSetupLaunchRecheck(
   if (!key) return null;
   const gate = repoSetupDispatchBlock(task, deps.resolveSkill);
   if (gate) throw new Error(gate);
+  // The lock, the open-task exclusion and the pull request lookup all name the repository the
+  // task was filed for. A backlog edit that moved the task to another repository would split them,
+  // so such a task is refused rather than launched under the old repository's exclusion.
+  const current = await resolveRepoSetupRepoAsync(task.repoRoot);
+  if (current.key !== key) {
+    throw new Error(`This agent setup task was filed for ${basename(key) || key}, but its repository is now ${current.name}. Cancel it and start agent setup for ${current.name} instead.`);
+  }
   return withRepoSetupLock(key, async () => {
     const answer = await findPreviousSetupRun(
       { key, name: basename(key) || key, path: task.repoRoot },
@@ -190,6 +192,9 @@ export async function repoSetupPrePushProblem(
   return protectedBranches.has(input.branch) ? REPO_SETUP_STAGE_DEFAULT_BRANCH : null;
 }
 
+/** The heading of the lines a setup task's Pull Request packet carries, which ask for a push. */
+export const REPO_SETUP_PACKET_HEADING = "## Agent setup pull request";
+
 /**
  * The lines a setup task's Pull Request action packet carries, whatever the workflow and
  * `alwaysDraftPr`: a draft pull request, the marker lines, and only the task's own branch pushed.
@@ -197,7 +202,7 @@ export async function repoSetupPrePushProblem(
 export function repoSetupPacketInstruction(branch: string | null): string {
   const [hidden, visible] = REPO_SETUP_PR_MARKER_LINES;
   return [
-    "## Agent setup pull request",
+    REPO_SETUP_PACKET_HEADING,
     "This is an agent setup task. Create its pull request as a draft (`gh pr create --draft`, or `-F draft=true` through the API), whatever `alwaysDraftPr` says.",
     `Put these two lines in its description: \`${hidden}\` and \`${visible}\`.`,
     branch
@@ -359,17 +364,4 @@ async function mergedPullRequestCommits(execute: Runner, checkout: string, repos
   } catch {
     return null;
   }
-}
-
-/**
- * The merge commit of every merged pull request recorded for a task, current and historical
- * bindings both, or null for a merge GitHub reported without one.
- */
-function repoSetupMergeCommits(taskId: string): Array<string | null> {
-  const rows = openDb().prepare(
-    `SELECT merge_commit_sha FROM task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL AND merged_at IS NOT NULL
-     UNION ALL
-     SELECT merge_commit_sha FROM historical_task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL AND merged_at IS NOT NULL`,
-  ).all(taskId, taskId) as Array<{ merge_commit_sha: string | null }>;
-  return [...new Set(rows.map((row) => row.merge_commit_sha ?? null))];
 }

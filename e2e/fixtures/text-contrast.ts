@@ -1,7 +1,7 @@
 import type { Locator } from "@playwright/test";
 
 /** Every skin the dashboard ships, light and dark. `default` is the stylesheet's own `:root`. */
-export const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk"] as const;
+export const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk", "orca-dark", "orca-light"] as const;
 
 /**
  * WCAG contrast of an element's text against the backgrounds behind it, composited from the first

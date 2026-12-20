@@ -842,7 +842,7 @@ function BackupsTab({
         )}
       </div>
 
-      <div className="storage-primary-action">
+      <div className="storage-primary-action storage-settle">
         <Tooltip label="Take a manual copy of the database now">
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void actions.backUpNow()}>
             {state.backingUp ? "Backing up…" : "Back up now"}
@@ -1136,7 +1136,7 @@ function CleanupTab({
           </ul>
         </details>
       )}
-      <div className="storage-preview-foot">
+      <div className="storage-preview-foot storage-settle">
         <span>Owner, processes, Git state and task retention are checked again before each removal.</span>
         <Tooltip label="Build the Worktrees safety preview for exactly these slots">
           <button
@@ -1271,7 +1271,7 @@ function WarningsTab({
       {draft && !patch.success && (
         <p className="settings-error">Limits must be at least 0.25 GiB, and the warning 50 to 100% of the limit.</p>
       )}
-      <div className="storage-primary-action">
+      <div className="storage-primary-action storage-settle">
         <Tooltip label="Save the limits and warning channels. Saving removes nothing">
           <button
             type="button"
@@ -1327,8 +1327,10 @@ export function StorageSettingsPanelView({
     if (focus) tabRefs.current.get(next)?.focus();
   };
   // A problem's link names the control that settles it ("Open backups" is where Back up now
-  // lives), so it lands on that control rather than on the top of a tab whose tables and cards
-  // can push it below the fold. Once, in the render the chosen tab is drawn.
+  // lives, "Open cleanup" where Preview removal does), so it lands on that control rather than
+  // on the top of a tab whose tables and cards can push it below the fold. Each tab marks its
+  // settling row `.storage-settle`, a marker with no style of its own. Once, in the render the
+  // chosen tab is drawn.
   const panelRef = useRef<HTMLDivElement>(null);
   const landing = useRef<StorageTabId | null>(null);
   const openProblem = (next: StorageTabId) => {
@@ -1338,7 +1340,7 @@ export function StorageSettingsPanelView({
   useEffect(() => {
     if (landing.current === null || landing.current !== tab) return;
     landing.current = null;
-    panelRef.current?.querySelector(".storage-primary-action")?.scrollIntoView({ block: "nearest" });
+    panelRef.current?.querySelector(".storage-settle")?.scrollIntoView({ block: "nearest" });
   });
   const onTabKey = (event: React.KeyboardEvent) => {
     const index = STORAGE_TABS.findIndex((entry) => entry.id === tab);

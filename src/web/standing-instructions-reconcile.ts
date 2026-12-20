@@ -32,6 +32,12 @@ export const DEFAULT_CARD = "";
 /** Repository keys in the editor are canonical absolute paths. */
 export const RESIDENTS_CARD = "residents";
 
+/** The machine-wide fields and their editor order. Other card keys are repository paths. */
+export const MACHINE_WIDE_FIELDS: ReadonlyMap<string, "default" | "residents"> = new Map([
+  [DEFAULT_CARD, "default"],
+  [RESIDENTS_CARD, "residents"],
+]);
+
 export interface StandingInstructionsConflict {
   /** The newer document the daemon holds. */
   view: StandingInstructionsView;
@@ -56,8 +62,8 @@ export interface StandingInstructionsDraftState {
 
 /** The stored value for a card: a string, or `null` for "absent, so inherit". */
 export function storedValue(view: StandingInstructionsView, card: string): string | null {
-  if (card === DEFAULT_CARD) return view.default;
-  if (card === RESIDENTS_CARD) return view.residents;
+  const field = MACHINE_WIDE_FIELDS.get(card);
+  if (field) return view[field];
   return Object.hasOwn(view.repositories, card) ? view.repositories[card]! : null;
 }
 
@@ -87,7 +93,7 @@ export function isDirty(state: StandingInstructionsDraftState, card: string): bo
 
 /** Whether this card has a saved repository entry, including an empty one. */
 export function hasRepositoryEntry(view: StandingInstructionsView, card: string): boolean {
-  return card !== DEFAULT_CARD && card !== RESIDENTS_CARD && storedValue(view, card) !== null;
+  return !MACHINE_WIDE_FIELDS.has(card) && Object.hasOwn(view.repositories, card);
 }
 
 /** Every card to draw, in stored order with staged repositories appended. */

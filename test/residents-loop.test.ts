@@ -91,6 +91,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
   execution?: object;
   returnToPrimary?: ConstructorParameters<typeof ResidentLoop>[0]["returnToPrimary"];
   wakeAt?: (run: ResidentRun, dueAt: number, now: number) => number | undefined;
+  sharedInstructions?: string;
 } = {}) {
   let now = start;
   const profileId = "settings" in options ? options.id : "profile";
@@ -98,7 +99,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
   if ("settings" in options) store.reconcileBuiltinResidentProfiles([options], now);
   else store.createResidentProfile({ id: profileId, settings, at: now });
   store.reserveResidentRun({ id: "run", profileId, profileRevision: 1, taskId: "task", launchRequestId: "request",
-    launchInput: { version: 1, repoRoot: "/repo", additionalRepoRoots: [], instructions: "" }, repoSpelling: "/repo", persona: { personaId: "p", name: "Observer", guidanceMarkdown: "Observe" }, runInstructions: "", at: now });
+    launchInput: { version: 1, repoRoot: "/repo", additionalRepoRoots: [], instructions: "" }, repoSpelling: "/repo", persona: { personaId: "p", name: "Observer", guidanceMarkdown: "Observe" }, runInstructions: "", sharedInstructions: extra.sharedInstructions, at: now });
   if (launched) store.markResidentRunLaunched("run", null, now);
   let session = mkSession({ id: "sdk:resident", runtime: "sdk", state: "idle", terminals: [], task: mkTaskSummary({ id: "task", kind: "resident" }),
     workCycle: { logicalKey: "native", generation: 1, active: false, completedAt: now, updatedAt: now }, meta: meta({ contextPct: 5 }) });
@@ -1403,15 +1404,18 @@ test("the stall bound reads its override and keeps a ten-minute default", () => 
 });
 
 test("the first wake after a compaction restates the standing task verbatim, once, after a mission-preserving /compact", async () => {
-  const f = fixture({ compactionFocus: "Keep the release list." }); const loop = f.loop(); await flush();
+  const sharedInstructions = "Keep the operator's launch-time priorities in view.";
+  const f = fixture({ compactionFocus: "Keep the release list." }, true, undefined, undefined, { sharedInstructions });
+  const loop = f.loop(); await flush();
   f.patch({ meta: meta({ contextPct: 80 }) });
   await loop.runNow("run");
   assert.deepEqual(f.focuses, [`${RESIDENT_COMPACTION_FOCUS} Keep the release list.`], "the built-in focus leads, the profile's follows");
   assert.equal(f.calls[0], "compact");
   const restated = f.calls[1]!;
-  assert.equal(restated, state.residentWakeTurn("run", 2, f.settings.loop.prompt, residentStandingRestatement(f.run())));
+  assert.equal(restated, state.residentWakeTurn("run", 2, f.settings.loop.prompt, residentStandingRestatement(f.run(), undefined, sharedInstructions)));
   assert.ok(restated.startsWith(`${residentWakeMarker("run", 2)}\n${RESIDENT_RESTATEMENT_HEADING}\n\n`));
-  assert.ok(restated.includes(residentStandingSection(f.run())), "the run's whole resident section, not a summary of it");
+  assert.ok(restated.includes(residentStandingSection(f.run(), sharedInstructions)), "the run's whole resident section, not a summary of it");
+  assert.ok(restated.includes(`## Standing instructions for residents\n\n${sharedInstructions}`));
   assert.ok(restated.includes("## Resident role: Observer\n\nObserve"), "read from the run's pinned Persona snapshot");
   assert.ok(restated.endsWith(`\n\n---\n\n${f.settings.loop.prompt}`), "the loop prompt still closes the wake");
   assert.equal(f.rows()[1]!.wake_text, restated, "the exact text is recorded for confirmation and presentation");

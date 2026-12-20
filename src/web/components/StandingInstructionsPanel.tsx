@@ -5,7 +5,7 @@ import { STANDING_INSTRUCTIONS_MAX_LENGTH } from "@shared/standing-instructions.
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { fetchRepos } from "../lib/api.ts";
 import { REACH_EXCLUSIONS, reachPairs } from "../lib/standing-instructions-view.ts";
-import { DEFAULT_CARD, RESIDENTS_CARD } from "../standing-instructions-reconcile.ts";
+import { DEFAULT_CARD, MACHINE_WIDE_FIELDS, RESIDENTS_CARD } from "../standing-instructions-reconcile.ts";
 import type {
   StandingInstructionsCard,
   StandingInstructionsState,
@@ -202,13 +202,7 @@ function ResidentInstructions({ card, state }: RepositoryCardProps): React.JSX.E
   const excess = card.value.length - STANDING_INSTRUCTIONS_MAX_LENGTH;
   const inConflict = state.conflictCards.includes(RESIDENTS_CARD);
   return (
-    <section className="si-group" aria-labelledby="si-residents" data-anchor="standing-instructions/residents">
-      <div className="settings-section-head">
-        <div>
-          <h4 id="si-residents">Every Resident</h4>
-          <p className="settings-hint">Sent after repository instructions and before each resident’s role.</p>
-        </div>
-      </div>
+    <>
       <label className="sr-only" htmlFor="si-text-residents">Standing instructions for residents</label>
       <textarea
         id="si-text-residents"
@@ -235,25 +229,29 @@ function ResidentInstructions({ card, state }: RepositoryCardProps): React.JSX.E
         />
       )}
       <div className="si-actions si-resident-actions">
-        <button
-          type="button"
-          className="btn"
-          disabled={!card.dirty || state.saving !== null || inConflict || excess > 0}
-          onClick={() => void state.save(RESIDENTS_CARD).then(setSaved)}
-        >
-          {state.saving === RESIDENTS_CARD ? "Saving…" : "Save"}
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={!card.dirty}
-          onClick={() => {
-            setSaved(false);
-            state.revert(RESIDENTS_CARD);
-          }}
-        >
-          Revert
-        </button>
+        <Tooltip label="Save the standing instructions for residents">
+          <button
+            type="button"
+            className="btn"
+            disabled={!card.dirty || state.saving !== null || inConflict || excess > 0}
+            onClick={() => void state.save(RESIDENTS_CARD).then(setSaved)}
+          >
+            {state.saving === RESIDENTS_CARD ? "Saving…" : "Save"}
+          </button>
+        </Tooltip>
+        <Tooltip label="Throw away the unsaved text and show what is stored">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={!card.dirty}
+            onClick={() => {
+              setSaved(false);
+              state.revert(RESIDENTS_CARD);
+            }}
+          >
+            Revert
+          </button>
+        </Tooltip>
         {excess > 0
           ? <span id="si-residents-limit" className="si-counter-over">Remove {excess.toLocaleString()} {excess === 1 ? "character" : "characters"} to save.</span>
           : card.dirty
@@ -268,7 +266,7 @@ function ResidentInstructions({ card, state }: RepositoryCardProps): React.JSX.E
           <li><span className="si-reach-no" aria-hidden="true">◷</span> Applies at launch. Restart a running resident from Resident controls to apply changes.</li>
         </ul>
       </div>
-    </section>
+    </>
   );
 }
 
@@ -292,7 +290,7 @@ export function StandingInstructionsPanel({
   }, []);
   const defaultCard = state.cards.find((c) => c.key === DEFAULT_CARD);
   const residentCard = state.cards.find((c) => c.key === RESIDENTS_CARD);
-  const repoCards = state.cards.filter((c) => c.key !== DEFAULT_CARD && c.key !== RESIDENTS_CARD);
+  const repoCards = state.cards.filter((c) => !MACHINE_WIDE_FIELDS.has(c.key));
 
   const answered = state.view !== null;
 
@@ -364,7 +362,24 @@ export function StandingInstructionsPanel({
         )}
       </section>
 
-      {residentsEnabled && residentCard && <ResidentInstructions card={residentCard} state={state} />}
+      {residentsEnabled && (
+        <section className="si-group" aria-labelledby="si-residents" data-anchor="standing-instructions/residents">
+          <div className="settings-section-head">
+            <div>
+              <h4 id="si-residents">Every Resident</h4>
+              <p className="settings-hint">Sent after repository instructions and before each resident’s role.</p>
+            </div>
+          </div>
+          {residentCard && <ResidentInstructions card={residentCard} state={state} />}
+        </section>
+      )}
+      {!residentsEnabled && residentCard && state.conflictCards.includes(RESIDENTS_CARD) && (
+        <StandingInstructionsConflict
+          state={state}
+          message="Resident instructions changed in another window. The editor is disabled, but your draft is still here. Resolve this conflict to save other instructions."
+          theirs={residentCard.theirs || "(no resident instructions)"}
+        />
+      )}
 
       <section className="si-group" data-anchor="standing-instructions/repositories">
         <div className="settings-section-head">

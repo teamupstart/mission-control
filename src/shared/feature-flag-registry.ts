@@ -468,6 +468,14 @@ export const FEATURE_FLAGS = [
     keywords: ["resident", "loop", "active hours", "wake interval", "schedule"],
   },
   {
+    id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+    label: "Resident standing instructions",
+    description: "Write shared launch instructions for residents in Settings > Standing instructions.",
+    stage: "preview",
+    sessionSetting: "Controls whether operator-written instructions reach resident launches.",
+    keywords: ["resident", "standing instructions", "prompt"],
+  },
+  {
     id: HEADLESS_MODE_FLAG_ID,
     label: "Headless mode",
     description: "Dispatch work to Mission Control from a Claude Code terminal session.",
@@ -482,14 +490,6 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Allows configured executables and remote shapers to run at dispatch.",
     keywords: ["shaping", "shaper", "context", "guidance", "prompt"],
-  },
-  {
-    id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
-    label: "Resident standing instructions",
-    description: "Write shared launch instructions for residents in Settings > Standing instructions.",
-    stage: "preview",
-    sessionSetting: "Controls whether operator-written instructions reach resident launches.",
-    keywords: ["resident", "standing instructions", "prompt"],
   },
   {
     id: SHAPER_SIGN_IN_FLAG_ID,

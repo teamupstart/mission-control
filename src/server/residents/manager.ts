@@ -260,6 +260,10 @@ export interface ResidentManagerDeps {
 
 /** How the launch route vouches for its caller. */
 export interface ResidentLaunchOptions {
+  /** A restart must still be launching the current revision the operator approved. */
+  expectedRevision?: number;
+  /** A restart ends the previous run only after the replacement has passed launch validation. */
+  beforeReserve?: () => void;
   /**
    * Whether this request may consume a desktop Launch click: never for a tool, an agent or a
    * foreign origin (`sessionControlCallerRefusal`). Off by default.
@@ -795,7 +799,7 @@ export class ResidentManager {
         error: "this resident would start on its fallback model, and a launch on the fallback cannot be granted session control. Start it again when its primary is available, or without --control-sessions",
       };
     }
-    const target = this.launchTarget(profileId, execution, request.additionalRepoRoots.length);
+    const target = this.launchTarget(profileId, execution, request.additionalRepoRoots.length, options.expectedRevision);
     if (!target.ok) return target;
     const { profile, revision, settings } = target;
     const system = isSystemResident(profile);
@@ -824,6 +828,7 @@ export class ResidentManager {
 
     const runId = randomUUID();
     const taskId = randomUUID();
+    options.beforeReserve?.();
     const reservation = reserveResidentRun({
       id: runId,
       profileId: profile.id,
@@ -841,6 +846,8 @@ export class ResidentManager {
       workspaceDir: request.repoRoot === null ? residentWorkspaceDir(runId) : null,
       persona: source ? source.run.persona : snapshot,
       runInstructions: normalizeRunInstructions(input.instructions),
+      sharedInstructions: featureEnabled(RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID)
+        ? standingInstructionsConfig().residents : "",
       at: this.now(),
       move,
       systemLiveSlot: system && !move ? profile.id : null,
@@ -899,7 +906,7 @@ export class ResidentManager {
   }
 
   /** The profile, pinned revision and settings a launch on `execution` runs, or why it cannot. */
-  private launchTarget(profileId: string, execution: ResidentLaunchExecution, additionalRepoCount: number):
+  private launchTarget(profileId: string, execution: ResidentLaunchExecution, additionalRepoCount: number, expectedRevision?: number):
     | { ok: true; profile: ResidentProfile; revision: number; settings: ResidentProfileRevision }
     | Extract<ResidentLaunchOutcome, { code: string }> {
     const profile = getAvailableResidentProfile(profileId);
@@ -910,6 +917,12 @@ export class ResidentManager {
     // A move between executions pins the revision the replaced run pinned, and a launch-time
     // fallback the revision its probe read.
     const revision = execution.revision ?? profile.revision;
+    if (expectedRevision !== undefined && profile.revision !== expectedRevision) {
+      return { ok: false, status: 409, code: "conflict", error: `The profile is now at revision ${profile.revision}, not the revision ${expectedRevision} this restart was for. Restart from its card to launch the current revision.` };
+    }
+    if (expectedRevision !== undefined && revision !== expectedRevision) {
+      return { ok: false, status: 409, code: "conflict", error: "The profile changed while planning the restart. Restart from its card to launch the current revision." };
+    }
     const pinned = revision === profile.revision ? profile.settings : residentProfileRevision(profile.id, revision);
     if (!pinned) return { ok: false, status: 409, code: "conflict", error: `revision ${revision} of this profile cannot be read` };
     if (execution.slot === "fallback" && !pinned.execution.fallback) {
@@ -1356,10 +1369,8 @@ export class ResidentManager {
     if (!taskHasRepository(task) && stored.run.workspaceDir !== task.repoRoot) {
       throw new Error("resident task does not own its workspace");
     }
-    const residentInstructions = featureEnabled(RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID)
-      ? standingInstructionsConfig().residents : "";
     return composeResidentLaunch(
-      { run: stored.run, agent: task.agent, runtime, residentInstructions }, repository,
+      { run: stored.run, agent: task.agent, runtime, residentInstructions: stored.sharedInstructions }, repository,
     ).standing;
   }
 

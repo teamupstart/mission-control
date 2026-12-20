@@ -139,17 +139,19 @@ export function registerResidentLoopRoutes(app: Hono, deps: {
           }
           const problem = deps.residents.settingsProblem(profile.settings);
           if (problem) throw new ResidentLoopRefusal(problem);
-          if (!endedByRestart) {
-            // The old run stops waking, but its task and session stay open: the operator is
-            // offered Complete on the replaced session rather than having it closed for them.
-            deps.loop.pause(id, RESIDENT_RESTART_PAUSE_REASON);
-            deps.residents.endRun(id);
-            deps.registry.refreshTaskResidentRestart(task.id);
-          }
           // Settled or not, the replacement's run is reserved by now, so the replaced session's
           // record can name it. A launch that threw leaves the offer to complete in place.
           const result = await deps.residents.launch(profile.id, request, {
             mayConsumeControlClick: sessionControlCallerRefusal(c) === null,
+            expectedRevision: profile.revision,
+            beforeReserve: endedByRestart ? undefined : () => {
+              // Stop wakes only after the replacement is ready to reserve. Keep the previous
+              // task and session open so the operator can choose whether to complete them.
+              liveRun(id);
+              deps.loop.pause(id, RESIDENT_RESTART_PAUSE_REASON);
+              deps.residents.endRun(id);
+              deps.registry.refreshTaskResidentRestart(task.id);
+            },
           })
             .finally(() => deps.registry.refreshTaskResidentRestart(task.id));
           return "result" in result ? c.json(result.result, result.status) : c.json({ error: result.error }, result.status);

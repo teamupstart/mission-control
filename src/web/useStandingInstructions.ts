@@ -7,8 +7,7 @@ import {
 } from "./lib/api.ts";
 import { readIsCurrent } from "./harnesses-reconcile.ts";
 import {
-  DEFAULT_CARD,
-  RESIDENTS_CARD,
+  MACHINE_WIDE_FIELDS,
   cardsOf,
   dirtyCards,
   draftValue,
@@ -170,10 +169,10 @@ export function useStandingInstructions(active: boolean): StandingInstructionsSt
       const before = stateRef.current;
       if (!before) return false;
       const expectedEtag = before.loaded.etag;
-      const update: StandingInstructionsUpdate =
-        card === DEFAULT_CARD ? { expectedEtag, default: value ?? "" }
-          : card === RESIDENTS_CARD ? { expectedEtag, residents: value ?? "" }
-            : { expectedEtag, repositories: { [card]: value } };
+      const field = MACHINE_WIDE_FIELDS.get(card);
+      const update: StandingInstructionsUpdate = field
+        ? { expectedEtag, [field]: value ?? "" }
+        : { expectedEtag, repositories: { [card]: value } };
       const submitted = { [card]: value };
 
       setSaving(card);
@@ -224,7 +223,7 @@ export function useStandingInstructions(active: boolean): StandingInstructionsSt
 
   const removeRepository = useCallback(
     async (card: string): Promise<boolean> => {
-      if (card === DEFAULT_CARD || card === RESIDENTS_CARD) return false;
+      if (MACHINE_WIDE_FIELDS.has(card)) return false;
       // `null` removes the key; an empty string retains it with no repository addition.
       // Both keep the default, but removal can reveal a shorter matching repository key.
       return submit(card, null);
@@ -258,7 +257,7 @@ export function useStandingInstructions(active: boolean): StandingInstructionsSt
   );
 
   const cards: StandingInstructionsCard[] = state
-    ? [DEFAULT_CARD, RESIDENTS_CARD, ...cardsOf(state)].map((key) => ({
+    ? [...MACHINE_WIDE_FIELDS.keys(), ...cardsOf(state)].map((key) => ({
       key,
       value: draftValue(state, key),
       dirty: isDirty(state, key),

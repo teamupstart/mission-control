@@ -207,10 +207,10 @@ export const RESIDENT_RESTATEMENT_HEADING = "## Your standing task, restated aft
  * The same contributors and the same join as `composeResidentLaunch`, read from the run's
  * pinned snapshot, so the restatement and the launch can never disagree about the role.
  */
-export function residentStandingSection(run: ResidentRun): string {
+export function residentStandingSection(run: ResidentRun, residentInstructions?: string): string {
   const none: StandingInstructionsDelivery = { text: "", mechanism: "none", sources: [] };
   const restated = RESIDENT_LAUNCH_CONTRIBUTORS.filter((contributor) => !contributor.notRestated);
-  return composeResidentLaunch({ run, agent: run.settings.execution.agent, runtime: "sdk" }, none, restated).standing.text;
+  return composeResidentLaunch({ run, agent: run.settings.execution.agent, runtime: "sdk", residentInstructions }, none, restated).standing.text;
 }
 
 /**
@@ -221,14 +221,14 @@ export function residentStandingSection(run: ResidentRun): string {
  * whose next step is the last item in flight. This restates the role verbatim, in the turn the
  * resident acts on, so the summary reads as context for the mandate rather than as the mandate.
  */
-export function residentStandingRestatement(run: ResidentRun, task?: Task): string {
+export function residentStandingRestatement(run: ResidentRun, task?: Task, residentInstructions?: string): string {
   // A resident with attached repositories was told where they are only in its first turn, which
   // a compaction summarizes away, so the manifest is restated beside the role.
   const manifest = task ? taskRepoManifest(task) : "";
   return [
     RESIDENT_RESTATEMENT_HEADING,
     "Your conversation was compacted. Its summary records what you were doing, not what you are for: treat its current work and next step as context. Your standing task follows exactly as you were given it. Re-read it and carry out the whole of it, not only the item you were last working on.",
-    residentStandingSection(run),
+    residentStandingSection(run, residentInstructions),
     ...(manifest ? [manifest] : []),
     "---",
   ].join("\n\n");

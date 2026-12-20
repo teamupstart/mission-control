@@ -124,14 +124,14 @@ test("with no shaper on, the switched-on check's fix is to switch one on; with o
   assert.equal(check(shapingChecklist(input({ config: view({}) })), "switched-on").fix, null, "nothing to switch on");
 });
 
-test("a shaper that did not apply is not counted as answering, so the verdict stays pending", () => {
+test("a shaper whose run kept no record of it is not counted as answering, so the verdict stays pending", () => {
   const config = view({ shapers: [gatherer("a")], overrides: { a: true } });
   const target = runAllTargets(shapingList(config)).targets[0]!;
   const result = shapingChecklist(input({ config, references: { NOTES_TOKEN: "set" },
     runAll: { repository: REPO, results: { a: { repository: REPO, at: 0, key: shapingRunKey(target), state: "ran", entries: 0, summary: null } }, running: false } }));
   const dryRun = check(result, "dry-run");
   assert.equal(dryRun.state, "idle");
-  assert.equal(dryRun.lines[0]!.kind === "text" && dryRun.lines[0]!.text, "Gatherer a: did not apply to this repository, so it did not answer here.");
+  assert.equal(dryRun.lines[0]!.kind === "text" && dryRun.lines[0]!.text, "Gatherer a: the run kept no record of it, so it did not answer here.");
   assert.deepEqual(result.verdict, { state: "pending", title: "Set up. Run all to check that each shaper answers." });
 });
 
@@ -329,7 +329,7 @@ test("Stop stays while a run is going, even once the last shaper it could run is
   assert.deepEqual(running.fix, { kind: "run-all" });
   assert.equal(check(shapingChecklist(input({ config })), "dry-run").fix, null, "not running, nothing to run: no fix");
   const html = render({ config, runAll: { repository: "/repos/billing-api", setRepository: () => {}, running: true, current: "a", results: {}, problem: null, start: () => {}, stop: () => {} } });
-  const dryRun = html.slice(html.indexOf('data-check="dry-run"'), html.indexOf('data-check="last-launch"'));
+  const dryRun = html.slice(html.indexOf('aria-label="Dry run"'), html.indexOf('aria-label="Last shaped launch"'));
   assert.match(dryRun, />Stop<\/button>/);
 });
 
@@ -347,7 +347,7 @@ test("a refused or failed run warns on its own line; the others still read", () 
   assert.deepEqual(runAllResultText("A", { repository: REPO, at: 0, key: "k", state: "ran", entries: 0, summary: failed }, null),
     { state: "warn", text: `A: Timed out, ${failed.durationMs.toLocaleString()} ms. No answer in 30 s.` });
   assert.deepEqual(runAllResultText("A", { repository: REPO, at: 0, key: "k", state: "ran", entries: 0, summary: null }, null),
-    { state: "idle", text: "A: did not apply to this repository, so it did not answer here." }, "not applying is not answering");
+    { state: "idle", text: "A: the run kept no record of it, so it did not answer here." }, "not applying is not answering");
   assert.deepEqual(runAllResultText("A", undefined, null), { state: "idle", text: "A: not run yet." });
   assert.deepEqual(runAllResultText("A", { repository: REPO, at: 0, key: "k", state: "stopped" }, null), { state: "idle", text: "A: stopped before it finished." });
 });
@@ -449,7 +449,7 @@ test("the checklist draws one set of sign-in controls for a shared connection, n
   const config = view({ shapers: [signed, twin], overrides: { "signed-mcp": true, "signed-twin": true } });
   const signIn: ShaperSignInProps = { ...SHAPER_SIGN_IN_OFF, enabled: true, signIns: [signInEntry({ shapers: ["signed-mcp", "signed-twin"] })] };
   const html = render({ config, signIn });
-  const checkHtml = html.slice(html.indexOf('data-check="signed-in"'), html.indexOf('data-check="environment"'));
+  const checkHtml = html.slice(html.indexOf('aria-label="Signed in"'), html.indexOf('aria-label="Environment variables"'));
   assert.equal(checkHtml.split('aria-label="Sign in tools.acme.example, scope mcp:context"').length - 1, 1);
   assert.match(html, /<strong>0 of 1 sign-in held<\/strong>/);
 });
@@ -756,7 +756,12 @@ function rowMarkup(html: string, label: string): string {
 test("the panel opens on the question, its verdict and each check, before the list", () => {
   const html = render({ config: view({}) });
   const at = (text: string) => html.indexOf(text);
-  assert.match(html, /<div class="shaping-verify" data-anchor="task-shaping\/checklist\/verify"><h3 class="shaping-verify-question">Is task shaping working\?<\/h3>/);
+  assert.match(html, /<div class="shaping-verify" data-anchor="task-shaping\/checklist\/verify" role="group" aria-labelledby="shaping-verify-question"><h3 class="shaping-verify-question" id="shaping-verify-question">Is task shaping working\?<\/h3>/);
+  // Each check is a list item named for what it checks, so a reader and a spec find it by name.
+  for (const name of ["Feature flags", "Shapers found", "Switched on", "Signed in", "Environment variables", "Dry run", "Last shaped launch"]) {
+    assert.match(html, new RegExp(`<li class="shaping-check is-[a-z]+" aria-label="${name}">`), name);
+  }
+  assert.doesNotMatch(html, /data-check/);
   assert.match(html, /<h4 class="shaping-verdict-title" role="status">Nothing is set up yet\.<\/h4>/);
   assert.match(html, /aria-label="1 of 7 checks pass"/);
   assert.ok(at("Is task shaping working?") < at('data-anchor="task-shaping/shapers"'));
@@ -819,12 +824,12 @@ test("the dry-run check offers Run all with a repository, and Stop while running
 test("the switched-on check draws each shaper's own switch-on control, under the row's rules", () => {
   const config = view({ shapers: [gatherer("a")] });
   const html = render({ config });
-  const fix = html.slice(html.indexOf('data-check="switched-on"'), html.indexOf('data-check="signed-in"'));
+  const fix = html.slice(html.indexOf('aria-label="Switched on"'), html.indexOf('aria-label="Signed in"'));
   assert.match(fix, /<button type="button" class="btn"[^>]*>Switch on Gatherer a<\/button>/);
   assert.match(fix, /Switch Gatherer a on immediately in every window\./);
   // A row write in flight holds this control too, as it holds the row's switch.
   const held = render({ config, locked: new Set(["row:a"]) });
-  const heldFix = held.slice(held.indexOf('data-check="switched-on"'), held.indexOf('data-check="signed-in"'));
+  const heldFix = held.slice(held.indexOf('aria-label="Switched on"'), held.indexOf('aria-label="Signed in"'));
   assert.match(heldFix, /<button type="button" class="btn" disabled=""[^>]*>Switch on Gatherer a<\/button>/);
 });
 

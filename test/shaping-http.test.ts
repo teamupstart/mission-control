@@ -158,6 +158,16 @@ test("a folder shaper's dry run is bound to the manifest shown: a match runs, a 
   }
 });
 
+test("a dry run runs a shaper whatever its kinds and repositories, so Run all can always hear it answer", async () => {
+  // Scoped away from both the default kind and the repository the dry run is pointed at.
+  assert.equal((await put({ kind: "upsert", shaper: fixture("scoped", "select", "ok", { kinds: ["bugfix"], repositories: ["some-other-repo"] }) })).status, 200);
+  const response = await dryRun({ id: "scoped", repository });
+  assert.equal(response.status, 200);
+  const run = await response.json() as { summary: { shapers: Array<{ id: string; outcome: string }> } | null; entries: unknown[] };
+  assert.deepEqual(run.summary?.shapers.map((entry) => [entry.id, entry.outcome]), [["scoped", "ok"]]);
+  assert.ok(run.entries.length > 0, "it answered with entries");
+});
+
 test("a dry run that sends no manifest behaves as before: a folder shaper runs as the folder holds it", async () => {
   try {
     await dropFolderFixture("folder-plain", "ok");

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -6,6 +6,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { openShaperDetails } from "../fixtures/shaping-details.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { startFakeOAuthServer, type FakeOAuthServer } from "../../test/fixtures/fake-oauth-server.mjs";
 
@@ -64,9 +65,18 @@ function dropShaperFolder(daemon: DaemonHandle, id: string, label: string, mode:
 }
 
 const panel = (page: Page): Locator => page.getByRole("region", { name: "Task shaping" });
-const checklist = (page: Page): Locator => panel(page).locator(".shaping-verify");
-const verdict = (page: Page): Locator => checklist(page).locator(".shaping-verdict-title");
-const check = (page: Page, id: string): Locator => checklist(page).locator(`[data-check="${id}"]`);
+const checklist = (page: Page): Locator => panel(page).getByRole("group", { name: "Is task shaping working?", exact: true });
+/** The verdict, announced as the checklist's one live status. */
+const verdict = (page: Page): Locator => checklist(page).getByRole("status");
+/** Each check is a list item named for what it checks. */
+const CHECK_NAMES = {
+  flags: "Feature flags", found: "Shapers found", "switched-on": "Switched on", "signed-in": "Signed in",
+  environment: "Environment variables", "dry-run": "Dry run", "last-launch": "Last shaped launch",
+} as const;
+const check = (page: Page, id: keyof typeof CHECK_NAMES): Locator =>
+  checklist(page).getByRole("list", { name: "Checks" }).getByRole("listitem", { name: CHECK_NAMES[id], exact: true });
+/** The lines under a check, such as each shaper's dry run. */
+const checkLines = (page: Page, id: keyof typeof CHECK_NAMES): Locator => check(page, id).getByRole("listitem");
 
 test("with nothing set up, the checklist says so and its Import opens the import dialog", async ({ dashboard: page, daemon }) => {
   await flag(daemon, "task-shaping", true);
@@ -129,7 +139,7 @@ test("Run all dry-runs a registered and a folder shaper, then refuses a folder m
     if (request.method() === "POST" && new URL(request.url()).pathname === "/api/shaping/test") tests.push(request.postDataJSON());
   });
   await check(page, "dry-run").getByRole("button", { name: "Run all" }).click();
-  const lines = check(page, "dry-run").locator(".shaping-check-lines > li");
+  const lines = checkLines(page, "dry-run");
   await expect(lines.filter({ hasText: "Acme guidance" })).toContainText(/Acme guidance: Answered, 2 entries, [\d,]+ ms\./, { timeout: 30_000 });
   await expect(lines.filter({ hasText: "Folder notes" })).toContainText(/Folder notes: Reported degraded, [\d,]+ ms\./, { timeout: 30_000 });
   await expect(check(page, "dry-run")).toContainText("Dry run results");
@@ -184,7 +194,7 @@ test("a Run all that cannot read the shapers says so and runs nothing, and the n
 
   await page.unroute("**/api/shaping");
   await check(page, "dry-run").getByRole("button", { name: "Run all" }).click();
-  const line = check(page, "dry-run").locator(".shaping-check-lines > li").filter({ hasText: "Acme guidance" });
+  const line = checkLines(page, "dry-run").filter({ hasText: "Acme guidance" });
   await expect(line).toContainText("Acme guidance: Answered", { timeout: 30_000 });
   await expect(check(page, "dry-run")).not.toContainText("Run all could not start");
   await expect(verdict(page)).toHaveText("Task shaping is working.");
@@ -236,7 +246,7 @@ test("a folder shaper replaced on disk after it answered no longer counts once t
   await repository.fill(daemon.repo);
   await page.keyboard.press("Escape");
   await check(page, "dry-run").getByRole("button", { name: "Run all" }).click();
-  const line = check(page, "dry-run").locator(".shaping-check-lines > li").filter({ hasText: "IT notes" });
+  const line = checkLines(page, "dry-run").filter({ hasText: "IT notes" });
   // It answered, and once the folder is read after the run it counts.
   await expect(line).toContainText(/IT notes: Answered, 2 entries, [\d,]+ ms\./, { timeout: 30_000 });
   await expect(verdict(page)).toHaveText("Task shaping is working.");
@@ -259,7 +269,7 @@ test("a folder shaper's answer stops counting while the folder cannot be read, a
   await repository.fill(daemon.repo);
   await page.keyboard.press("Escape");
   await check(page, "dry-run").getByRole("button", { name: "Run all" }).click();
-  const line = check(page, "dry-run").locator(".shaping-check-lines > li").filter({ hasText: "IT notes" });
+  const line = checkLines(page, "dry-run").filter({ hasText: "IT notes" });
   await expect(line).toContainText("IT notes: Answered", { timeout: 30_000 });
   await expect(verdict(page)).toHaveText("Task shaping is working.");
 
@@ -320,7 +330,7 @@ test("Run all with a registered and an IT-installed folder shaper that both answ
   await repository.fill(daemon.repo);
   await page.keyboard.press("Escape");
   await check(page, "dry-run").getByRole("button", { name: "Run all" }).click();
-  const lines = check(page, "dry-run").locator(".shaping-check-lines > li");
+  const lines = checkLines(page, "dry-run");
   await expect(lines.filter({ hasText: "Acme guidance" })).toContainText(/Acme guidance: Answered, 2 entries, [\d,]+ ms\./, { timeout: 30_000 });
   await expect(lines.filter({ hasText: "IT notes" })).toContainText(/IT notes: Answered, 2 entries, [\d,]+ ms\./, { timeout: 30_000 });
   await expect(check(page, "dry-run")).toContainText("Dry run results");
@@ -328,6 +338,56 @@ test("Run all with a registered and an IT-installed folder shaper that both answ
   await expect(verdict(page)).toHaveText("Task shaping is working.");
   await page.mouse.move(0, 0);
   await shoot(page, "2a-run-all-both-answered", checklist(page));
+});
+
+test("a folder shaper's own Dry run is bound to its manifest, and a manifest changed or gone while the dialog is open is not run", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(90_000);
+  await flag(daemon, "task-shaping", true);
+  dropShaperFolder(daemon, "it-notes", "IT notes", "ok");
+  await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "IT notes");
+  const sent: Array<{ id: string; manifest?: string; expect?: string }> = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/shaping/test") sent.push(request.postDataJSON());
+  });
+  await page.getByRole("button", { name: "Dry-run IT notes" }).click();
+  const dialog = page.getByRole("dialog", { name: "Dry-run IT notes" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Repository").fill(daemon.repo);
+  await dialog.getByLabel("Prompt (optional)").click();
+  const run = dialog.getByRole("button", { name: "Run", exact: true });
+
+  // The run carries the hash of the manifest the row showed, never a revision, and answers.
+  await run.click();
+  await expect(dialog.getByRole("region", { name: "Dry-run result" })).toContainText("2 entries would be added", { timeout: 30_000 });
+  const shown = (await api<{ discovered: Array<{ id: string; sha256: string }> }>(daemon, "/api/shaping")).discovered.find((entry) => entry.id === "it-notes")!.sha256;
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.manifest).toBe(shown);
+  expect(sent[0]!.expect).toBeUndefined();
+
+  // IT replaces the manifest while the dialog is open. Before the panel reads the folder again,
+  // Run still names the manifest shown, and the daemon refuses it rather than run the new one.
+  dropShaperFolder(daemon, "it-notes", "IT notes", "degraded");
+  await run.click();
+  await expect(dialog.getByRole("alert").filter({ hasText: "\"it-notes\" changed in the shapers folder since it was shown here, so it was not run." }))
+    .toBeVisible({ timeout: 30_000 });
+  expect(sent[1]!.manifest).toBe(shown);
+  await expect(dialog.getByRole("region", { name: "Dry-run result" })).toHaveCount(0);
+
+  // Once the folder is read again the dialog says so itself, and offers no Run.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(dialog.getByRole("alert").filter({ hasText: "IT notes changed in the shapers folder since this dialog opened. Close it and dry-run it again from its row." }))
+    .toBeVisible({ timeout: 15_000 });
+  await expect(run).toBeDisabled();
+
+  // The folder goes altogether: the dialog says it can no longer be read.
+  rmSync(join(daemon.home, "shapers", "it-notes"), { recursive: true, force: true });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(dialog.getByRole("alert").filter({ hasText: "IT notes is no longer readable in the shapers folder, so it cannot be dry-run." }))
+    .toBeVisible({ timeout: 15_000 });
+  await expect(run).toBeDisabled();
+  expect(sent).toHaveLength(2);
+  await shoot(page, "9-folder-dry-run-gone", dialog);
 });
 
 let fake: FakeOAuthServer;
@@ -355,7 +415,7 @@ test("a switched-on shaper that signs in is not being called until it is signed 
   await flag(daemon, "shaper-sign-in", true);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
   const host = new URL(fake.resourceUrl).host;
-  const line = check(page, "signed-in").locator(".shaping-check-sign-in");
+  const line = checkLines(page, "signed-in");
   await expect(check(page, "signed-in")).toContainText("0 of 1 sign-in held");
   await expect(line).toContainText(`${host}, scope mcp:context Not signed in.`);
   await expect(verdict(page)).toHaveText("One shaper is not being called.");

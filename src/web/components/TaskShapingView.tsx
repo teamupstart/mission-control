@@ -9,8 +9,10 @@ import {
   type ShapingReferenceStatus,
 } from "@shared/shaping.ts";
 import {
+  FOLDER_STATE_LABEL,
   moveIntent,
   runAllTargets,
+  SHAPING_CHECK_NAMES,
   shaperEnvironmentStatus,
   shaperReach,
   shaperSignInRow,
@@ -31,7 +33,7 @@ import {
 } from "../lib/shaping-settings.ts";
 import { EarlierOutcomes, ShapingImportDialog, ShapingTestDialog, type ShapingTestRunner } from "./TaskShapingDialogs.tsx";
 import { SHAPER_SIGN_IN_OFF, type ShaperSignInProps } from "../useShaperSignIn.ts";
-import type { ShapingRunAll } from "../useShapingRunAll.ts";
+import { RUN_ALL_IDLE, type ShapingRunAll } from "../useShapingRunAll.ts";
 import { RepoCombobox } from "./RepoCombobox.tsx";
 import { SignInControls } from "./SignInControls.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -52,7 +54,6 @@ const STAGE_COPY: Record<NonNullable<ShapingListGroup["stage"]> | "unsupported" 
 /** The stages in run order, for the explainer line above the list. */
 const STAGE_ORDER = ["gather", "select", "route"] as const;
 
-const FOLDER_STATE_LABEL = { ok: "Found on disk", invalid: "Invalid", refused: "Refused", shadowed: "Shadowed" } as const;
 const NO_DISCOVERED: readonly DiscoveredShaper[] = [];
 
 const NO_LOCKS: ReadonlySet<string> = new Set();
@@ -64,10 +65,6 @@ const SIGN_IN_BADGE = {
   signed_in: "Signed in", signed_out: "Not signed in", pending: "Waiting for sign-in", renewing: "Renewing sign-in",
 } as const;
 
-/** Run all as a window without its provider holds it: nothing to run, nothing run. */
-export const RUN_ALL_IDLE: ShapingRunAll = {
-  repository: "", setRepository: () => {}, running: false, current: null, results: {}, problem: null, start: () => {}, stop: () => {},
-};
 
 /**
  * Settings > Task shaping, drawn from props alone so a static render can show any state. The
@@ -565,8 +562,8 @@ function ShapingChecklist({ checks, verdict, signIn, runAll, runnable, repositor
   const glyph = verdict.state === "ready" ? "✓" : verdict.state === "attention" ? "!" : verdict.state === "pending" ? "?" : "…";
   return (
     // A shaper id or folder name never holds a "/", so no row's `task-shaping/<id>` can be this.
-    <div className="shaping-verify" data-anchor="task-shaping/checklist/verify">
-      <h3 className="shaping-verify-question">Is task shaping working?</h3>
+    <div className="shaping-verify" data-anchor="task-shaping/checklist/verify" role="group" aria-labelledby="shaping-verify-question">
+      <h3 className="shaping-verify-question" id="shaping-verify-question">Is task shaping working?</h3>
       <header className="setup-verdict shaping-verdict">
         <div className={`setup-verdict-mark is-${mark}`} aria-hidden>
           {glyph}
@@ -583,7 +580,7 @@ function ShapingChecklist({ checks, verdict, signIn, runAll, runnable, repositor
       </header>
       <ol className="shaping-checks" aria-label="Checks">
         {checks.map((check) => (
-          <li key={check.id} className={`shaping-check is-${check.state}`} data-check={check.id}>
+          <li key={check.id} className={`shaping-check is-${check.state}`} aria-label={SHAPING_CHECK_NAMES[check.id]}>
             <span className={`shaping-check-mark is-${check.state}`} aria-hidden>{CHECK_MARK[check.state]}</span>
             <div className="shaping-check-copy">
               <strong>{check.title}</strong>

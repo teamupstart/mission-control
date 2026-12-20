@@ -1381,9 +1381,9 @@ export function runAllResultText(label: string, result: ShapingRunAllResult | un
     case "stopped": return { state: "idle", text: `${label}: stopped before it finished.` };
     case "ran": {
       const summary = result.summary;
-      // It did not answer: a shaper limited to other repositories or task kinds is not wrong, but
-      // it is not evidence that this one answers either.
-      if (!summary) return { state: "idle", text: `${label}: did not apply to this repository, so it did not answer here.` };
+      // A dry run runs the shaper whatever its kinds and repositories (`resolveShaperById`), so a
+      // run with no record of it is not a scope; it is no evidence that it answers either.
+      if (!summary) return { state: "idle", text: `${label}: the run kept no record of it, so it did not answer here.` };
       const outcome = SHAPER_OUTCOME_WORDS[summary.outcome];
       const added = `${result.entries} ${result.entries === 1 ? "entry" : "entries"}`;
       const time = `${summary.durationMs.toLocaleString()} ms`;
@@ -1556,7 +1556,7 @@ export function shapingChecklist(input: ShapingChecklistInput): { verdict: Shapi
       ...(input.folderReadFailed ? [{ kind: "text" as const, key: "found:folder-unread", state: "idle" as const, text: FOLDER_UNREAD_TEXT }] : []),
       ...problems.map(({ row }) => ({
         kind: "text" as const, key: `found:${row.id}`, state: "warn" as const,
-        text: `${row.label}: ${row.origin === "discovered" && row.folderState ? `${FOLDER_STATE_WORDS[row.folderState]}. ` : ""}${row.problem}`,
+        text: `${row.label}: ${row.origin === "discovered" && row.folderState ? `${FOLDER_STATE_LABEL[row.folderState]}. ` : ""}${row.problem}`,
       })),
     ],
     fix: config !== null && total === 0 ? { kind: "import" } : null,
@@ -1698,7 +1698,19 @@ export const FOLDER_FIRST_READ_VERDICT = "Reading the shapers folder before sayi
 /** The verdict while the shapers folder cannot be read. */
 export const FOLDER_UNREAD_VERDICT = "Waiting to read the shapers folder again before saying every shaper answers.";
 
-const FOLDER_STATE_WORDS = { ok: "Found on disk", invalid: "Invalid", refused: "Refused", shadowed: "Shadowed" } as const;
+/** What a folder entry's scan state is called, on its row's chip and in the shapers-found check alike. */
+export const FOLDER_STATE_LABEL = { ok: "Found on disk", invalid: "Invalid", refused: "Refused", shadowed: "Shadowed" } as const;
+
+/** Each check's fixed name, which its list item carries for assistive technology and for specs. */
+export const SHAPING_CHECK_NAMES: Readonly<Record<ShapingCheckId, string>> = {
+  flags: "Feature flags",
+  found: "Shapers found",
+  "switched-on": "Switched on",
+  "signed-in": "Signed in",
+  environment: "Environment variables",
+  "dry-run": "Dry run",
+  "last-launch": "Last shaped launch",
+};
 
 function shapingVerdict(
   config: ShapingConfigView | null, total: number, on: number, notSignedIn: number, checks: readonly ShapingCheck[], folderReadFailed: boolean,

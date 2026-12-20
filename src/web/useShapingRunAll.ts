@@ -30,7 +30,8 @@ export interface ShapingRunAll {
   stop: () => void;
 }
 
-const IDLE: ShapingRunAll = {
+/** Run all as a window without its provider holds it: nothing to run, nothing run. */
+export const RUN_ALL_IDLE: ShapingRunAll = {
   repository: "", setRepository: () => {}, running: false, current: null, results: {}, problem: null, start: () => {}, stop: () => {},
 };
 
@@ -144,7 +145,7 @@ export function useShapingRunAllState(): ShapingRunAll {
     [repository, running, current, results, problem, start, stop]);
 }
 
-const ShapingRunAllContext = createContext<ShapingRunAll>(IDLE);
+const ShapingRunAllContext = createContext<ShapingRunAll>(RUN_ALL_IDLE);
 
 /** Holds this window's one Run all, beside the window's sign-in state. */
 export function ShapingRunAllProvider({ children }: { children: React.ReactNode }): React.JSX.Element {

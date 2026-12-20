@@ -10,13 +10,15 @@ import {
 import { disabledFeatureResponse } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import { answerRepoSetupChoice } from "../repo-setup/choice.ts";
+import { repoSetupFilerDeps } from "../repo-setup/routes.ts";
 import { requireHomeSession } from "./sessions.ts";
 import type { HomeDispatchHandler } from "./stub.ts";
 
 // Owner: repository setup, phase 1 (`docs/repo-setup.md`). `POST /dispatch/repo-setup` answers a
 // choice pressed on the Claude Code row: the repository is always the stored session's
 // (`requireHomeSession`), never the body's, and the choice runs the same state change as the
-// dashboard's `POST /api/repos/setup`. `reset` is the dashboard's alone. Behind `repo-setup` as
+// dashboard's `POST /api/repos/setup`, Start included (one filer, `fileRepoSetupTask`, stamping
+// the task `home-session`). `reset` is the dashboard's alone. Behind `repo-setup` as
 // well as `headless-mode`: 404 `{ feature: "repo-setup" }` while it is off.
 
 /** `POST /dispatch/repo-setup` `{ sessionId, choice }`. */
@@ -36,7 +38,10 @@ export const repoSetupChoiceHandler: HomeDispatchHandler = (deps): Handler => as
     };
     return c.json(refusal, 409);
   }
-  const result = await answerRepoSetupChoice(repoRoot, parsed.data.choice, (root) => deps.registry.emitRepoSetupChanged(root));
+  const result = await answerRepoSetupChoice(repoRoot, parsed.data.choice, (root) => deps.registry.emitRepoSetupChanged(root), undefined, {
+    deps: repoSetupFilerDeps(deps),
+    origin: { surface: "home-session", repoRoot: home.session.repoRoot, sessionId: home.session.sessionId },
+  });
   if (result.status !== 200) return c.json(result.body, result.status);
   const { outcome, receipt, task } = result.body;
   const answer: HomeRepoSetupAnswer = { choice: parsed.data.choice, outcome, receipt, ...(task ? { task } : {}) };

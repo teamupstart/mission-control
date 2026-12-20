@@ -24,9 +24,11 @@ import type { readUnchangedRepository } from "./unchanged-repository.ts";
 import {
   REPO_SETUP_DRAFT_READ_WINDOW_MS,
   REPO_SETUP_PACKET_HEADING,
+  REPO_SETUP_STAGE_BRANCH_MOVED,
   REPO_SETUP_STAGE_DEFAULT_BRANCH,
   REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED,
   REPO_SETUP_STAGE_NOT_DRAFT,
+  repoSetupPacketBranch,
   repoSetupPacketInstruction,
   repoSetupPrIsDraft,
   repoSetupPrePushProblem,
@@ -11061,8 +11063,12 @@ export class WorkflowManager {
     if (!session || !setupTask || !isRepoSetupTask(setupTask.id)) return null;
     const checkout = workflowCheckoutPath(resolved.binding, session) ?? session.cwd;
     if (!checkout) return REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED;
+    // The branch the stored packet names is what the agent will be told to push, so that is the
+    // branch checked. A checkout that has since moved to another branch makes the packet stale.
+    const named = repoSetupPacketBranch(payload) ?? null;
     const head = await (this.options.readRepositoryHead ?? readWorkflowRepositoryHead)(checkout).catch(() => null);
-    return (this.options.repoSetupPrePush ?? repoSetupPrePushProblem)({ checkout, branch: head?.branch ?? null })
+    if (named !== null && head?.branch !== named) return REPO_SETUP_STAGE_BRANCH_MOVED;
+    return (this.options.repoSetupPrePush ?? repoSetupPrePushProblem)({ checkout, branch: named ?? head?.branch ?? null })
       .catch(() => REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED);
   }
 

@@ -19,22 +19,29 @@ const { run: realRun } = await import("../src/server/util/exec.ts");
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
 let counter = 0;
-/** A checkout whose origin fetches from GitHub and pushes to a local bare repository. */
-function checkout(): { repo: string; bare: string } {
+/** A checkout whose origin fetches from and pushes to its GitHub repository, beside a local bare repository. */
+function checkout(): { repo: string; bare: string; github: string } {
   const repo = join(home, `repo-${++counter}`);
   const bare = join(home, `bare-${counter}.git`);
+  const github = `https://github.com/acme/repo-${counter}.git`;
   seedGitRepo(repo, { branch: "main", files: { "file.txt": "base\n" } });
   gitIn(home, "init", "-q", "--bare", bare);
-  gitIn(repo, "remote", "add", "origin", `https://github.com/acme/repo-${counter}.git`);
-  gitIn(repo, "remote", "set-url", "--push", "origin", bare);
-  return { repo, bare };
+  gitIn(repo, "remote", "add", "origin", github);
+  return { repo, bare, github };
 }
+/** Real git, except that origin's push URLs read as `github`: lets a test push to a local bare repository. */
+const pushUrlReadsAs = (github: string) => (bin: string, args: string[], options: { cwd: string; timeoutMs: number }) =>
+  bin === "git" && args.join(" ") === "remote get-url --push --all origin"
+    ? Promise.resolve({ code: 0, stdout: `${github}\n`, stderr: "", outcomeUnknown: false, overflowed: false })
+    : realRun(bin, args, options);
 const advertises = (branch: string) => async () => ({ ok: true as const, branch });
 const unreachable = async () => ({ ok: false as const, reason: "ls-remote timed out" });
 
 test("an action that would name the default branch fails before any push; the task branch proceeds and pushes only itself", async () => {
-  const { repo, bare } = checkout();
-  const deps = { advertisedDefaultBranch: advertises("main"), localDefaultBranch: async () => "main" };
+  const { repo, bare, github } = checkout();
+  // The fake worker below pushes to a local bare repository standing in for GitHub.
+  gitIn(repo, "remote", "set-url", "--push", "origin", bare);
+  const deps = { advertisedDefaultBranch: advertises("main"), localDefaultBranch: async () => "main", run: pushUrlReadsAs(github) as never };
   assert.equal(await guards.repoSetupPrePushProblem({ checkout: repo, branch: "main" }, deps), guards.REPO_SETUP_STAGE_DEFAULT_BRANCH);
   gitIn(repo, "switch", "-q", "-c", "harness/set-up-agent-context-in-repo-abc123");
   assert.equal(await guards.repoSetupPrePushProblem({ checkout: repo, branch: "harness/set-up-agent-context-in-repo-abc123" }, deps), null);
@@ -345,4 +352,33 @@ test("reached-default: a setup change pushed straight to the default branch, the
   // GitHub lists the pull request for the pushed commit, but git shows the merge did not bring it.
   const pulls = new Map<string, unknown[]>([[pushed, [pr]]]);
   assert.equal(await guards.repoSetupReachedDefault({ task: { id: "setup-pushed-then-pr", baseSha: base }, checkout: repo }, withGitHub(pulls)), "reached");
+});
+
+test("origin's push destination must be its own GitHub repository: a push URL elsewhere, or one of several elsewhere, is refused", async () => {
+  const { repo, bare, github } = checkout();
+  const deps = { advertisedDefaultBranch: advertises("main"), localDefaultBranch: async () => "main" };
+  const branch = "harness/set-up-agent-context-in-repo-push";
+  assert.equal(await guards.repoSetupPrePushProblem({ checkout: repo, branch }, deps), null, "no push URL: pushes where it fetches, GitHub");
+  // A separate push URL to another server.
+  gitIn(repo, "remote", "set-url", "--push", "origin", bare);
+  assert.equal(await guards.repoSetupPrePushProblem({ checkout: repo, branch }, deps), guards.REPO_SETUP_STAGE_PUSH_ELSEWHERE);
+  // Several push URLs, one of them elsewhere.
+  gitIn(repo, "remote", "set-url", "--push", "origin", github);
+  gitIn(repo, "remote", "set-url", "--add", "--push", "origin", "https://gitlab.com/acme/mirror.git");
+  assert.equal(await guards.repoSetupPrePushProblem({ checkout: repo, branch }, deps), guards.REPO_SETUP_STAGE_PUSH_ELSEWHERE);
+  // A GitHub push URL for another repository.
+  gitIn(repo, "config", "--unset-all", "remote.origin.pushurl");
+  gitIn(repo, "remote", "set-url", "--push", "origin", "https://github.com/someone-else/fork.git");
+  assert.equal(await guards.repoSetupPrePushProblem({ checkout: repo, branch }, deps), guards.REPO_SETUP_STAGE_PUSH_ELSEWHERE);
+  // Its own GitHub repository, spelled as SSH: accepted.
+  gitIn(repo, "config", "--unset-all", "remote.origin.pushurl");
+  gitIn(repo, "remote", "set-url", "--push", "origin", github.replace("https://github.com/", "git@github.com:"));
+  assert.equal(await guards.repoSetupPrePushProblem({ checkout: repo, branch }, deps), null);
+});
+
+test("the branch a setup packet names is read back from the packet itself", () => {
+  assert.equal(guards.repoSetupPacketBranch(guards.repoSetupPacketInstruction("harness/set-up-agent-context-in-r-1")), "harness/set-up-agent-context-in-r-1");
+  assert.equal(guards.repoSetupPacketBranch(guards.repoSetupPacketInstruction("odd`name")), "odd`name");
+  assert.equal(guards.repoSetupPacketBranch(guards.repoSetupPacketInstruction(null)), null, "a detached checkout's packet names no branch");
+  assert.equal(guards.repoSetupPacketBranch("Mission Control session action: Pull Request"), undefined, "not a setup packet");
 });

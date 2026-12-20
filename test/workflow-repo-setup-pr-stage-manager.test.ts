@@ -10,7 +10,7 @@ import { harness, runToAction, SETTLED, waitFor, waitingAttempt } from "./helper
 // the base. A task that is not a setup task is unaffected. Every git read is the harness's fake.
 
 const { openDb } = await import("../src/server/db.ts");
-const { REPO_SETUP_DRAFT_READ_WINDOW_MS, REPO_SETUP_STAGE_DEFAULT_BRANCH, REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED, REPO_SETUP_STAGE_NO_GITHUB } = await import("../src/server/repo-setup/guards.ts");
+const { REPO_SETUP_DRAFT_READ_WINDOW_MS, REPO_SETUP_STAGE_BRANCH_MOVED, REPO_SETUP_STAGE_DEFAULT_BRANCH, REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED, REPO_SETUP_STAGE_NO_GITHUB } = await import("../src/server/repo-setup/guards.ts");
 
 const HEAD = "1".repeat(40);
 
@@ -293,3 +293,40 @@ test("a setup Pull Request packet whose immediate send a pause deferred checks t
     assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes(REPO_SETUP_STAGE_NO_GITHUB)));
   } finally { await h.stop(); }
 });
+
+for (const change of ["the checkout moved to another branch", "the branch it names became origin's default"] as const) {
+  test(`a held setup packet is checked against the branch it names, not the checkout's: ${change}`, async () => {
+    const h = await harness(`repo-setup-named-branch-${change.length}`, { pullRequest: true, deliveryMode: "preview" });
+    try {
+      const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+      const named = "harness/set-up-agent-context-in-repo-aaaaaa";
+      let defaultBranch = "main";
+      const checked: Array<string | null> = [];
+      options.repoSetupPrePush = async (input: { branch: string | null }) => {
+        checked.push(input.branch);
+        return input.branch === defaultBranch ? REPO_SETUP_STAGE_DEFAULT_BRANCH : null;
+      };
+      h.repository.branch = named;
+      const taskId = `repo-setup-named-branch-task-${change.length}`;
+      openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+      h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo" }));
+      const runId = await runToAction(h);
+      await waitFor(() => h.store.listDeliveries(runId).some((d) => d.kind === "session_action" && d.state === "prepared"), "the packet was not prepared");
+      const packet = h.store.listDeliveries(runId).find((d) => d.kind === "session_action")!;
+      assert.ok(h.store.getDelivery(packet.id)!.payload.includes(`Push only this task's branch \`${named}\``));
+      assert.deepEqual(checked, [named], "checked at preparation against the branch it names");
+      if (change === "the checkout moved to another branch") h.repository.branch = "harness/set-up-agent-context-in-repo-bbbbbb";
+      else defaultBranch = named;
+      await (h.manager as unknown as { deliverPrepared(id: string, retry: boolean): Promise<void> }).deliverPrepared(packet.id, false);
+      assert.notEqual(h.store.getDelivery(packet.id)?.state, "delivered", "the stale packet is not sent");
+      assert.equal(h.injected.filter((payload) => payload.includes("## Agent setup pull request")).length, 0, "no push was asked for");
+      if (change === "the checkout moved to another branch") {
+        assert.deepEqual(checked, [named], "a moved checkout refuses before validating any other branch");
+        assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes(REPO_SETUP_STAGE_BRANCH_MOVED)));
+      } else {
+        assert.deepEqual(checked, [named, named], "the send-time check validates the packet's own branch");
+        assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes(REPO_SETUP_STAGE_DEFAULT_BRANCH)));
+      }
+    } finally { await h.stop(); }
+  });
+}

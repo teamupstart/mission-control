@@ -231,10 +231,15 @@ and the task's first step runs it and stops with `report_blocker` if it prints a
 
 - fails before any push when `origin` is no longer on GitHub ("Agent setup opens its draft pull
   request on GitHub only; the changes are on the task branch");
+- fails before any push when origin's push destination is not its own GitHub repository: every
+  URL `git remote get-url --push --all origin` reports (separate push URLs included) must name
+  it;
 - fails before any push when the branch it would name is origin's advertised HEAD branch or the
   local default branch, and fails closed when origin cannot be asked. The check runs when the
   packet is prepared and again when a held packet is sent later (after a pause, a restart or a
-  retry), so a stored push instruction is never typed after origin changed;
+  retry), so a stored push instruction is never typed after origin changed. The later check
+  validates the branch the stored packet names, read back from the packet, and refuses the
+  packet when the checkout is no longer on that branch;
 - asks for a draft and names only the task's branch, whatever the workflow and `alwaysDraftPr`
   (the pull request policy reader answers `alwaysDraftPr: true` for a setup task's session);
 - when it publishes a pull request, completes only on a draft ("Agent setup pull request must be

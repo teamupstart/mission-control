@@ -57,6 +57,8 @@ const gh: string[][] = [];
 const run = async (bin: string, args: string[], options: { cwd: string; timeoutMs: number }) => {
   const ok = (stdout: string) => ({ code: 0, stdout, stderr: "", outcomeUnknown: false, overflowed: false });
   if (bin === "git" && args.join(" ") === "remote get-url origin") return ok("https://github.com/acme/widgets.git\n");
+  // Origin pushes where it fetches, its GitHub repository; the bare repository stands in for it.
+  if (bin === "git" && args.join(" ") === "remote get-url --push --all origin") return ok("https://github.com/acme/widgets.git\n");
   if (bin === "gh") {
     gh.push(args);
     if (args[0] === "pr" && args[1] === "list") return ok("[]");

@@ -142,6 +142,8 @@ export async function repoSetupLaunchRecheck(
 export const REPO_SETUP_STAGE_NO_GITHUB = "Agent setup opens its draft pull request on GitHub only; the changes are on the task branch";
 export const REPO_SETUP_STAGE_DEFAULT_BRANCH = "Agent setup work reached the default branch without a pull request";
 export const REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED = "Agent setup could not confirm the repository's default branch, so no push was asked for";
+export const REPO_SETUP_STAGE_PUSH_ELSEWHERE = "Agent setup pushes only to origin's GitHub repository, but origin's push URL names somewhere else, so no push was asked for";
+export const REPO_SETUP_STAGE_BRANCH_MOVED = "Agent setup's Pull Request action named a branch the checkout is no longer on, so no push was asked for; run the workflow again to prepare a fresh action";
 export const REPO_SETUP_STAGE_NOT_DRAFT = "Agent setup pull request must be a draft";
 /** How long the stage keeps asking GitHub whether a setup pull request is a draft before it fails. */
 export const REPO_SETUP_DRAFT_READ_WINDOW_MS = 10 * 60_000;
@@ -171,6 +173,23 @@ async function localBranch(checkout: string): Promise<string | null> {
 }
 
 /**
+ * Why origin's push destination is not `repository` on GitHub, or null: every URL
+ * `git remote get-url --push --all origin` reports (the push URLs when set, else the fetch URL)
+ * must be that same GitHub repository. Unreadable fails closed.
+ */
+async function pushDestinationProblem(checkout: string, repository: string, execute: Runner): Promise<string | null> {
+  const result = await execute("git", ["remote", "get-url", "--push", "--all", "origin"], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });
+  if (result.code !== 0 || result.outcomeUnknown) return REPO_SETUP_STAGE_PUSH_ELSEWHERE;
+  const urls = result.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (urls.length === 0) return REPO_SETUP_STAGE_PUSH_ELSEWHERE;
+  const elsewhere = urls.some((url) => {
+    const identity = parseGitHubRemoteUrl(url);
+    return !identity || `${identity.owner}/${identity.repo}`.toLowerCase() !== repository.toLowerCase();
+  });
+  return elsewhere ? REPO_SETUP_STAGE_PUSH_ELSEWHERE : null;
+}
+
+/**
  * The checks before a setup task's Pull Request action is sent, in the order plan 4.3 states
  * them: an `origin` still on GitHub, then the branch the action will name (`branch`, the
  * checkout's own; null on a detached head, which names none) must be neither origin's advertised
@@ -184,6 +203,10 @@ export async function repoSetupPrePushProblem(
   const execute = deps.run ?? run;
   const origin = await repoSetupGitHubOrigin(input.checkout, { run: execute });
   if (!origin.ok) return REPO_SETUP_STAGE_NO_GITHUB;
+  // Where a push actually goes: git lets origin push somewhere other than it fetches from, and
+  // may push to several URLs. Every one must be origin's own GitHub repository.
+  const pushProblem = await pushDestinationProblem(input.checkout, origin.repository, execute);
+  if (pushProblem) return pushProblem;
   const advertised = await (deps.advertisedDefaultBranch ?? ((checkout) => advertisedBranch(checkout, execute)))(input.checkout);
   if (!advertised.ok) return REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED;
   if (!input.branch) return null;
@@ -218,6 +241,18 @@ export function repoSetupPacketInstruction(branch: string | null): string {
  */
 export function repoSetupPullRequestPolicy<T extends { alwaysDraftPr: boolean }>(policy: T, taskId: string | null | undefined): T {
   return taskId && isRepoSetupTask(taskId) ? { ...policy, alwaysDraftPr: true } : policy;
+}
+
+/**
+ * The branch a prepared setup Pull Request packet tells the agent to push, read back from the
+ * packet itself (the line `repoSetupPacketInstruction` writes), so the send-time check validates
+ * exactly what the agent will receive. Null when the packet names no branch (a detached
+ * checkout, told to push a new one), undefined when it is not a setup packet.
+ */
+export function repoSetupPacketBranch(payload: string): string | null | undefined {
+  if (!payload.includes(REPO_SETUP_PACKET_HEADING)) return undefined;
+  const named = /Push only this task's branch `(.+?)`\. Never push the default branch\./.exec(payload);
+  return named ? named[1]! : null;
 }
 
 /** Whether a published setup pull request is a draft, by `gh pr view --json isDraft`. */

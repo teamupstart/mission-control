@@ -50137,6 +50137,37 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   font-size: 12px;
 }
 
+.voice-reply-summary-disclosure {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-reply-summary-disclosure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voice-reply-ai-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voice-reply-local-why {
+  font-size: 12px;
+}
+
+.voice-reply-local-why > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.voice-reply-local-why > p {
+  margin: 4px 0 0;
+}
+
 .inbox-delivery-failures,
 .inbox-preserved-drafts {
   display: flex;

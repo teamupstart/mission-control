@@ -188,6 +188,7 @@ import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderMode
 import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
 import { ReplyManager } from "./voice-replies.ts";
+import { InboxSummaryScheduler } from "./inbox-summary-scheduler.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
 import {
@@ -506,6 +507,7 @@ const replies = new ReplyManager(registry, {
   speechParts: () => voiceStateStore.speechParts(),
   callHolds: () => voiceStateStore.callHolds,
 });
+const inboxSummaries = new InboxSummaryScheduler(registry, replies);
 // Voice intake connects its coordinator when the routes are built below.
 const conversation = () => voiceStateStore.conversation;
 const directAnswerScan = setInterval(() => {
@@ -1731,6 +1733,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  inboxSummaries.stop();
   replies.stop();
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.

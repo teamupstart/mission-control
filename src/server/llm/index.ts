@@ -83,7 +83,8 @@ export function observedRunner(runner: LlmRunner): LlmRunner {
         ...opts, signal: opts?.signal ? AbortSignal.any([opts.signal, signal]) : signal,
       } : opts));
     } catch (error) {
-      if (!(error instanceof LiveRunDraining)) observeLlmFailure(error);
+      // Isolated calls must never surface raw provider stderr, prompts, or outputs into failure logs.
+      if (!(error instanceof LiveRunDraining) && !opts?.isolated) observeLlmFailure(error);
       throw error;
     }
   };

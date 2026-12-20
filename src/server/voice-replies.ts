@@ -58,6 +58,11 @@ import type { VoiceSpeechJob } from "@shared/voice-speech.ts";
 import { openDb } from "./db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { FollowUps, type FollowUpOwner, type FollowUpRun, type FollowUpStanding, type FollowUpTaskPort } from "./follow-ups.ts";
+import { harnessFor } from "./harness/index.ts";
+import { configuredAgentEnvNames } from "./agent-environment.ts";
+import { resolveSessionReplyProvider } from "./harness/reply-provider.ts";
+import { geminiTransportChoice } from "./llm/config.ts";
+import type { LlmRunnerId } from "@shared/llm.ts";
 import type { Registry } from "./registry.ts";
 import {
   listVisibleVerifiedReportsForRequest,
@@ -66,7 +71,7 @@ import {
   type ResolvedReportRequest,
   type SubmitOperatorTurn,
 } from "./reports.ts";
-import { getUiConfig } from "./ui-config.ts";
+import { getUiConfig, onUiConfigChanged } from "./ui-config.ts";
 import { unref } from "./util/timers.ts";
 import { resolveSpeaker } from "./voice/announcements.ts";
 import { heldRenderFingerprint, type CallHoldQueue, type HeldLineProof } from "./voice/call-holds.ts";
@@ -170,6 +175,9 @@ interface Row {
   coverage_complete: number | null;
   delivery_reason: string | null;
   held_line_id: string | null;
+  summary_epoch: number | null;
+  provider_provenance: string | null;
+  provider_runner: string | null;
 }
 
 interface PendingHeldFiling {
@@ -330,6 +338,74 @@ export function voiceRepliesEnabled(): boolean {
 /** Whether the Focused Inbox preview is live. */
 export function focusedInboxEnabled(): boolean {
   return featureEnabled(FOCUSED_INBOX_FLAG_ID);
+}
+
+/** Whether automatic Inbox summaries are currently active (`focused-inbox` ON and opt-out not set). */
+export function automaticSummariesActive(): boolean {
+  if (!focusedInboxEnabled()) return false;
+  return getUiConfig(false).inbox.automaticSummaries === true;
+}
+
+export interface SummaryActivationState {
+  activeEpoch: number;
+  recordingActive: boolean;
+}
+
+/** Read the current durable automatic-summary activation boundary without modifying it. */
+export function readSummaryActivationState(): SummaryActivationState {
+  const row = openDb()
+    .prepare("SELECT active_epoch, recording_active FROM inbox_summary_state WHERE id = 1")
+    .get() as { active_epoch: number; recording_active: number } | undefined;
+  if (!row) return { activeEpoch: 0, recordingActive: false };
+  return { activeEpoch: Number(row.active_epoch), recordingActive: Number(row.recording_active) === 1 };
+}
+
+/**
+ * Synchronize the durable activation boundary (`inbox_summary_state`) with current flags and
+ * `ui.inbox.automaticSummaries`.
+ *
+ * - Turning recording ON (initial enable or re-enable after opt-out/rollback) mints a fresh
+ *   `active_epoch = active_epoch + 1`, so pre-activation and pre-opt-out Replies are never
+ *   sent retroactively or combined with later filings.
+ * - Staying ON across a daemon restart preserves `active_epoch` (still without backfilling).
+ * - Turning recording OFF marks `recording_active = 0` so the next re-enable gets a fresh epoch.
+ */
+export function syncSummaryActivationState(now = Date.now()): SummaryActivationState {
+  const active = automaticSummariesActive();
+  const d = openDb();
+  const row = d
+    .prepare("SELECT active_epoch, recording_active FROM inbox_summary_state WHERE id = 1")
+    .get() as { active_epoch: number; recording_active: number } | undefined;
+  if (active) {
+    if (!row) {
+      d.prepare("INSERT INTO inbox_summary_state (id, active_epoch, recording_active, updated_at) VALUES (1, 1, 1, ?)")
+        .run(now);
+      return { activeEpoch: 1, recordingActive: true };
+    }
+    if (Number(row.recording_active) !== 1 || Number(row.active_epoch) < 1) {
+      const nextEpoch = Math.max(0, Number(row.active_epoch)) + 1;
+      d.prepare("UPDATE inbox_summary_state SET active_epoch = ?, recording_active = 1, updated_at = ? WHERE id = 1")
+        .run(nextEpoch, now);
+      return { activeEpoch: nextEpoch, recordingActive: true };
+    }
+    return { activeEpoch: Number(row.active_epoch), recordingActive: true };
+  }
+  if (!row) {
+    return { activeEpoch: 0, recordingActive: false };
+  }
+  if (Number(row.recording_active) === 1) {
+    d.prepare("UPDATE inbox_summary_state SET recording_active = 0, updated_at = ? WHERE id = 1")
+      .run(now);
+  }
+  return { activeEpoch: Number(row.active_epoch), recordingActive: false };
+}
+
+/** Server-only per-Reply eligibility metadata used by the Phase 5 automatic summary scheduler. */
+export interface ReplySummaryMetadata {
+  requestId: string;
+  summaryEpoch: number | null;
+  providerProvenance: string | null;
+  providerRunner: LlmRunnerId | null;
 }
 
 function settings(): VoiceConfig["spokenReplies"] {
@@ -621,6 +697,8 @@ export class ReplyManager {
   /** Start a follow-up task, on the state machine Replies share with reports. */
   private readonly followUps: FollowUps<Row>;
   private readonly stopTasks: () => void;
+  private readonly stopUiConfig: () => void;
+  private readonly replyFiledListeners = new Set<(reply: VoiceReplyItem) => void>();
 
   constructor(private readonly registry: Registry, private readonly options: ReplyManagerOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -634,6 +712,7 @@ export class ReplyManager {
     // outcome when the daemon stopped was not fully spoken, so it files. A checkpoint still pending
     // or blocked when the last daemon stopped is lost with it, so one is always scheduled here.
     this.guard("startup", () => {
+      syncSummaryActivationState(this.now());
       this.sweep();
       if (this.wasEnabled) {
         const deferred = this.wasFocusedInbox ? this.reconcileVerifiedHeldAtStartup() : new Set<string>();
@@ -648,6 +727,9 @@ export class ReplyManager {
       onProofRemoved: heldLineIds => this.clearHeldLinks(heldLineIds),
     });
     this.stopFlags = onFeatureFlagsChanged(() => this.flagsChanged());
+    this.stopUiConfig = onUiConfigChanged(() => {
+      this.guard("summary-epoch-sync", () => { syncSummaryActivationState(this.now()); });
+    });
     this.stopConfig = onVoiceConfigChanged(config => {
       const days = config.spokenReplies.replyRetentionDays;
       if (days === this.retentionDays) return;
@@ -665,8 +747,10 @@ export class ReplyManager {
   stop(): void {
     this.options.callHolds?.().setReplyHooks(null);
     this.stopFlags();
+    this.stopUiConfig();
     this.stopConfig();
     this.stopTasks();
+    this.replyFiledListeners.clear();
     this.timers.clear(this.sweepTimer);
     if (this.walTimer !== undefined) this.timers.clear(this.walTimer);
     this.walTimer = undefined;
@@ -869,22 +953,41 @@ export class ReplyManager {
       who.residentProfileId !== null,
     );
     const originalPolicy: ReplyFilingMode = settings().replyFiling;
+    const summaryActivation = syncSummaryActivationState(now);
+    const verifiedProvider = summaryActivation.recordingActive
+      ? resolveSessionReplyProvider(
+          harnessFor(session.agent).replyProvider,
+          session,
+          final.generation ?? null,
+          final.mixedProviders === true,
+          process.env,
+          geminiTransportChoice(),
+          configuredAgentEnvNames(),
+        )
+      : null;
+    const summaryEpoch = summaryActivation.recordingActive ? summaryActivation.activeEpoch : null;
+    const providerProvenance = verifiedProvider?.provenanceKey ?? null;
+    const providerRunner = verifiedProvider?.runner ?? null;
     const stored = d.prepare(`INSERT INTO voice_replies (request_id, session_id, caller_identity, speaker_key, voice_id,
         author_name, author_spoken_name, author_is_reference_name, author_resident_profile_id, task_id, repository, channel,
-        written_text, truncated, state, confirmed_at, conversation_key, filing_policy)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', ?, ?, ?)
+        written_text, truncated, state, confirmed_at, conversation_key, filing_policy,
+        summary_epoch, provider_provenance, provider_runner)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO UPDATE SET caller_identity = excluded.caller_identity, speaker_key = excluded.speaker_key,
         voice_id = excluded.voice_id, author_name = excluded.author_name, author_spoken_name = excluded.author_spoken_name,
         author_is_reference_name = excluded.author_is_reference_name, author_resident_profile_id = excluded.author_resident_profile_id,
         task_id = excluded.task_id, repository = excluded.repository, channel = excluded.channel,
         written_text = excluded.written_text, truncated = excluded.truncated, confirmed_at = excluded.confirmed_at,
-        conversation_key = excluded.conversation_key, filing_policy = excluded.filing_policy
+        conversation_key = excluded.conversation_key, filing_policy = excluded.filing_policy,
+        summary_epoch = excluded.summary_epoch, provider_provenance = excluded.provider_provenance,
+        provider_runner = excluded.provider_runner
       WHERE voice_replies.state = 'staged' AND voice_replies.confirmed_at IS NULL AND voice_replies.session_id = excluded.session_id
       RETURNING takeaway, spoken_answer, spoken_level, covers`)
       .get(requestId, sessionId, callerIdentity, speaker.sourceKey, speaker.voiceId,
         who.labels?.fallback ?? who.name, who.labels?.spoken ?? null, Number(who.referenceNameActive !== undefined),
         who.residentProfileId, session.task?.id ?? null, session.repoRoot ?? null, delivery.channel,
-        written.text, Number(written.truncated), now, conversationKey, originalPolicy) as
+        written.text, Number(written.truncated), now, conversationKey, originalPolicy,
+        summaryEpoch, providerProvenance, providerRunner) as
         { takeaway: string | null; spoken_answer: string | null; spoken_level: string | null; covers: number } | undefined;
     // Confirmed once already (a retried notification) or past staging: the first decision stands.
     if (!stored) return { kind: "dropped" };
@@ -1280,6 +1383,46 @@ export class ReplyManager {
     return !!parent && this.inScope(parent.request_id, parent.channel, parent.speaker_key, depth + 1);
   }
 
+  /**
+   * Subscribe to newly filed Replies (never fires on startup restore, restart recovery, unmute,
+   * or feature-flag re-enable). Used by the Phase 5 automatic summary scheduler.
+   */
+  onReplyFiled(listener: (reply: VoiceReplyItem) => void): () => void {
+    this.replyFiledListeners.add(listener);
+    return () => { this.replyFiledListeners.delete(listener); };
+  }
+
+  /**
+   * Read server-only summary eligibility metadata (`summary_epoch`, opaque `provider_provenance`,
+   * `provider_runner`) for a bounded set of Reply request IDs. Never sent to the browser.
+   */
+  replySummaryMetadata(requestIds: readonly string[]): Map<string, ReplySummaryMetadata> {
+    const out = new Map<string, ReplySummaryMetadata>();
+    if (!requestIds.length) return out;
+    const placeholders = requestIds.map(() => "?").join(", ");
+    const rows = openDb().prepare(
+      `SELECT request_id, summary_epoch, provider_provenance, provider_runner
+       FROM voice_replies WHERE request_id IN (${placeholders})`,
+    ).all(...requestIds) as Array<{
+      request_id: string;
+      summary_epoch: number | null;
+      provider_provenance: string | null;
+      provider_runner: string | null;
+    }>;
+    for (const row of rows) {
+      const runner = row.provider_runner === "claude" || row.provider_runner === "codex" || row.provider_runner === "gemini"
+        ? row.provider_runner
+        : null;
+      out.set(row.request_id, {
+        requestId: row.request_id,
+        summaryEpoch: row.summary_epoch === null ? null : Number(row.summary_epoch),
+        providerProvenance: row.provider_provenance,
+        providerRunner: runner,
+      });
+    }
+    return out;
+  }
+
   /** File a confirmed row, or discard it when it is out of scope or (with Focused Inbox off) a report stands in. */
   private fileRow(
     requestId: string,
@@ -1288,6 +1431,7 @@ export class ReplyManager {
       filingPolicy?: ReplyFilingMode;
       coverageComplete?: boolean;
       heldLineId?: string | null;
+      triggerSummary?: boolean;
     } = {},
   ): void {
     const row = readRow(requestId);
@@ -1324,8 +1468,15 @@ export class ReplyManager {
       this.clearFailurePersistRetry(requestId);
       clearPendingSaveFailureFence(requestId);
       this.registry.removeVoiceReplyFailure(requestId);
-      this.registry.upsertVoiceReply(item(filed));
+      const published = item(filed);
+      this.registry.upsertVoiceReply(published);
       recordDiagnostic(requestId, heldLineId ? "filed-held" : "filed", now);
+      if (meta.triggerSummary !== false && reason !== "restart-recovery") {
+        for (const listener of this.replyFiledListeners) {
+          try { listener(published); }
+          catch (error) { console.warn("[voice-replies] replyFiled listener failed:", error instanceof Error ? error.message : String(error)); }
+        }
+      }
     }
   }
 
@@ -1932,6 +2083,7 @@ export class ReplyManager {
           ...(filingPolicy !== undefined ? { filingPolicy } : {}),
           ...(coverageComplete !== undefined ? { coverageComplete } : {}),
           ...(heldLineId !== undefined ? { heldLineId } : {}),
+          triggerSummary: false,
         });
       } catch (error) {
         console.warn("[voice-replies] startup file failed:", error instanceof Error ? error.message : String(error));
@@ -1969,6 +2121,7 @@ export class ReplyManager {
               ...(filingPolicy !== undefined ? { filingPolicy } : {}),
               ...(coverageComplete !== undefined ? { coverageComplete } : {}),
               ...(heldFiling ? { heldLineId: liveHeldLineId } : {}),
+              triggerSummary: false,
             });
             return true;
           },
@@ -3042,6 +3195,7 @@ export class ReplyManager {
     if (!enabledChanged && !focusedChanged) return;
     this.wasEnabled = enabled;
     this.wasFocusedInbox = focused;
+    this.guard("summary-epoch-sync", () => { syncSummaryActivationState(this.now()); });
     if (!enabled) {
       this.generation++;
       this.proofGeneration++;

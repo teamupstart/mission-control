@@ -1394,7 +1394,7 @@ async function repoCloneRequest<T>(
   }
 }
 
-/** The clone folder, its suggestion and whether the index is managed by the environment (`repository-clone` preview). */
+/** The clone folder, its suggestion and whether the index is managed by the environment (`repository-clone` flag). */
 export const fetchCloneConfig = () => repoCloneRequest<RepoCloneConfigView>("GET", "/api/repos/clone/config");
 /** Save the clone folder. Operator only: a request from an agent or the CLI is refused. */
 export const saveCloneDirectory = (directory: string) =>
@@ -2764,6 +2764,15 @@ export const api = {
     ),
   setModel: (id: string, model: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/model`, { model }),
+  /** Turn Remote Control on or off for a live Agent SDK session (`remote-control` preview). */
+  setRemoteControl: (id: string, enabled: boolean) =>
+    post<ActionResult & { state?: "on" | "off"; url?: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/remote-control`,
+      { enabled },
+    ),
+  /** Type the harness's `/remote-control` into a terminal session at its prompt. */
+  sendRemoteControlCommand: (id: string) =>
+    post<ActionResult & { message?: string }>(`/api/sessions/${encodeURIComponent(id)}/remote-control/terminal`),
   reset: (id: string, clear = true) =>
     post(`/api/sessions/${encodeURIComponent(id)}/reset`, { clear }),
   /**
@@ -3411,8 +3420,8 @@ export const api = {
       "DELETE", `/api/voice/decision-key?provider=${encodeURIComponent(provider)}`, undefined, keyWriteRequest(options)),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
-  getShaping: () =>
-    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping"),
+  getShaping: (signal?: AbortSignal) =>
+    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping", undefined, { signal }),
   /**
    * Start a sign-in for a shaper that carries the `auth` marker (404 while `shaper-sign-in` is
    * off). The reply's `authorizationUrl` is the one place the link appears: the sign-in list

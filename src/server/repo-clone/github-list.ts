@@ -1,5 +1,5 @@
 // The GitHub group in Dispatch's Repo picker: `GET /api/github/repositories`, behind the
-// `repository-clone` preview. It never indexes, mirrors or pages through GitHub (plan section 7.1):
+// `repository-clone` flag. It never indexes, mirrors or pages through GitHub (plan section 7.1):
 // it asks the operator's `gh` for one small answer on demand and remembers it.
 //
 //   no `q`      the signed-in account's 30 most recently pushed repositories (owner, collaborator,

@@ -265,6 +265,7 @@ const awayFields = {
 
 const standingFields = {
   default: "setting",
+  residents: "setting",
   repositories: "setting",
 } satisfies Record<keyof StandingInstructionsConfig, AppConfigValueClass>;
 

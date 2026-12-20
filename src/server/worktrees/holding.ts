@@ -35,6 +35,8 @@ import { HELD_KINDS, SWEEP_CLASSES, type HeldCheckoutView, type HeldKind, type S
 
 const MANIFEST = "manifest.json";
 const CONTENT = "content";
+/** Valid holding-area entry identifier: `<epochMs>-<8 hex chars>`. */
+const HOLDING_ENTRY_ID = /^[0-9]+-[0-9a-f]{8}$/;
 /** The private name Leftover checkouts sets a folder aside under before it is removed. */
 const SET_ASIDE = /^\.(.+)\.leftover-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -56,9 +58,11 @@ const ManifestSchema = z.object({
 }).strict();
 type Manifest = z.infer<typeof ManifestSchema>;
 
+export type HoldingRefusalCode = "not-found" | "not-stuck" | "occupied" | "fs-error";
+
 export class HoldingRefusal extends Error {
   /** True when the item already left the holding area (a restore Git did not finish), so it is no longer held. */
-  constructor(message: string, readonly moved = false) {
+  constructor(message: string, readonly moved = false, readonly code: HoldingRefusalCode = "fs-error") {
     super(message);
   }
 }
@@ -380,8 +384,76 @@ export class WorktreeHolding {
     return this.serialized(() => this.restoreNow(id));
   }
 
+  /**
+   * Operator force-purge for one stuck entry (`moving`, `restoring`, or `purging`).
+   * Refuses missing entries and plain `held` entries (those go through Restore or normal expiry).
+   * Persists `state: "purging"` before any destructive step so a partial failure can never be
+   * reclassified as `held`, runs best-effort Git unlock/remove, unconditionally removes
+   * `<entry>/content` via the symlink-safe remover, prunes Git only after content is confirmed
+   * gone, and drops the manifest once content is absent.
+   *
+   * Optional `withContentGuard` wraps the destructive steps whenever `<entry>/content` exists so
+   * callers can hold a cleanup reservation and verify zero occupancy without hard-coding the
+   * holding area's on-disk layout.
+   */
+  forcePurge(
+    id: string,
+    withContentGuard?: (contentPath: string, proceed: () => Promise<void>) => Promise<void>,
+  ): Promise<StuckHoldingEntry> {
+    return this.serialized(() => this.forcePurgeNow(id, withContentGuard));
+  }
+
+  private async forcePurgeNow(
+    id: string,
+    withContentGuard?: (contentPath: string, proceed: () => Promise<void>) => Promise<void>,
+  ): Promise<StuckHoldingEntry> {
+    if (!HOLDING_ENTRY_ID.test(id)) throw new HoldingRefusal("no stuck holding entry has that id", false, "not-found");
+    const entry = join(this.deps.root, id);
+    const manifest = await this.readManifest(entry);
+    if (!manifest) throw new HoldingRefusal("no stuck holding entry has that id", false, "not-found");
+    if (manifest.state === "held") throw new HoldingRefusal("holding entry is held, not stuck", false, "not-stuck");
+    const content = join(entry, CONTENT);
+    const executePurge = async (): Promise<void> => {
+      // Journal `purging` before any destructive step so a partial removal failure on a `moving`
+      // or `restoring` entry is retried as a purge rather than turned back into `held`.
+      if (manifest.state !== "purging") {
+        await this.writeManifest(entry, { ...manifest, state: "purging" });
+      }
+      if (manifest.kind === "checkout" && manifest.repoRoot && this.deps.git && await present(content)) {
+        await this.deps.git(manifest.repoRoot, ["worktree", "unlock", content]).catch(() => null);
+        await this.deps.git(manifest.repoRoot, ["worktree", "remove", "--force", content]).catch(() => null);
+      }
+      if (await present(content)) {
+        await this.deps.remove(content);
+      }
+      if (await present(content)) {
+        throw new HoldingRefusal("the stuck holding entry's files could not be removed");
+      }
+      // Prune only after content is positively gone so Git drops stale admin metadata.
+      if (manifest.kind === "checkout" && manifest.repoRoot && this.deps.git) {
+        await this.deps.git(manifest.repoRoot, ["worktree", "prune"]).catch(() => null);
+      }
+      await this.drop(entry);
+    };
+    if (withContentGuard && await present(content)) {
+      await withContentGuard(content, executePurge);
+    } else {
+      await executePurge();
+    }
+    return {
+      id: manifest.id,
+      kind: manifest.kind,
+      class: manifest.class,
+      originalPath: manifest.originalPath,
+      contentPath: content,
+      repoRoot: manifest.repoRoot,
+      bytes: manifest.bytes,
+      state: manifest.state,
+    };
+  }
+
   private async restoreNow(id: string): Promise<HeldCheckoutView> {
-    if (!/^[0-9]+-[0-9a-f]{8}$/.test(id)) throw new HoldingRefusal("no held checkout has that id");
+    if (!HOLDING_ENTRY_ID.test(id)) throw new HoldingRefusal("no held checkout has that id", false, "not-found");
     const entry = join(this.deps.root, id);
     const manifest = await this.readManifest(entry);
     if (!manifest || manifest.state !== "held") throw new HoldingRefusal("no held checkout has that id");

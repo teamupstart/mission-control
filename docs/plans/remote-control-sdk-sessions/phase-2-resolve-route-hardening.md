@@ -46,6 +46,12 @@ them in the PR as follow-ups if found unguarded the same way).
      card." A caller that already proves the operator another way (the headless client, if it
      exists) keeps working through its existing proof; do not widen the check for it.
    - `by === "foreman"`: requires `checkToken(c.req.header("x-harness-token"))`; otherwise 403.
+   - `by` starting with `session:`: allowed unchanged. Only `/mcp/session-control/act` sets it,
+     on its own in-process request, after checking the caller's **Control other sessions**
+     grant. Guard on the computed `by` (after `sessionControlActor`), never on
+     `parsed.data.by`: the delegated request's body says `human`, so a guard on the body would
+     refuse every `control_session` answer. The operator relies on this path for residents
+     answering inbox cards (`docs/plans/resident-inbox-answers/plan.md`).
 3. Keep the voice, workflow-decision and managed-plan branches unchanged after the guard.
 4. Update `docs/security.md` with the rule and its limit (a local process that forges browser
    headers is not stopped; source plan 8.3).
@@ -60,7 +66,12 @@ by design; the PR names any such caller found in step 1 and how it was moved.
 - New `test/review-resolve-caller.test.ts` (in-process HTTP, `node:test`): dashboard request
   (same-origin `Sec-Fetch-Site`) answers; bare request without browser headers is 403; request
   with `x-harness-token` as `human` is 403; `foreman` with the token answers; `foreman` without it
-  is 403; a voice-claimed answer still answers.
+  is 403; a voice-claimed answer still answers; a delegated `control_session` answer
+  (`session:<id>`) still answers.
+- The delegated-answer tests in `test/session-control.test.ts` pass unchanged, in particular
+  "review answers preserve delegation, ownership, structured choices and continuation delivery"
+  and "a delegated answer sent as selections alone reaches the asker as the chosen options, not
+  '(no answer given)'". Do not edit them to fit the guard.
 - Run the existing review and inbox unit tests that touch the route, by file. Run the inbox e2e
   specs that answer cards (`e2e/specs/inbox-decision-forms.spec.ts` and any spec that resolves a
   card) after `npm run build`.
@@ -72,9 +83,11 @@ every caller and its outcome.
 
 ## 9. Downstream handoff
 
-Phase 5 relies on: `POST /api/reviews/:id/resolve` refusing agent and bare callers, so the only
-way a session can answer a card is Phase 5's token-guarded remote-inbox route with its
-acceptance rule. Later phases must not add a bypass to this guard.
+Phase 5 relies on: `POST /api/reviews/:id/resolve` refusing agent and bare callers that claim
+`human` or `foreman`. A session can then answer a card only two ways: Phase 5's token-guarded
+remote-inbox route with its acceptance rule (recorded as the operator), or `control_session` with
+a **Control other sessions** grant (recorded as `session:<id>`, never as the operator). Later
+phases must not add a bypass to this guard, and must not remove the second path.
 
 ## 10. Cross-phase audit
 

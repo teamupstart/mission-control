@@ -1826,6 +1826,10 @@ export type SetSessionEffortInput = z.infer<typeof SetSessionEffortSchema>;
 export const SetSessionModelSchema = z.object({ model: ModelIdSchema });
 export type SetSessionModelInput = z.infer<typeof SetSessionModelSchema>;
 
+/** Turn Remote Control on or off for a live Agent SDK session: `POST /api/sessions/:id/remote-control`. */
+export const SetRemoteControlSchema = z.object({ enabled: z.boolean() }).strict();
+export type SetRemoteControlInput = z.infer<typeof SetRemoteControlSchema>;
+
 /**
  * Turn the Keep Awake mode on or off: `PUT /api/keep-awake`.
  *
@@ -3158,6 +3162,7 @@ const StandingInstructionsTextSchema = z.string().max(STANDING_INSTRUCTIONS_MAX_
 export const StandingInstructionsConfigSchema = z
   .object({
     default: StandingInstructionsTextSchema.default(""),
+    residents: StandingInstructionsTextSchema.default(""),
     repositories: z
       .record(StandingInstructionsRepositoryKeySchema, StandingInstructionsTextSchema)
       .prefault({}),
@@ -3177,6 +3182,7 @@ export const StandingInstructionsConfigSchema = z
 export const StandingInstructionsViewSchema = z
   .object({
     default: z.string(),
+    residents: z.string(),
     repositories: z.record(z.string(), z.string()),
     etag: z.string().min(1),
   })
@@ -3198,6 +3204,7 @@ export const StandingInstructionsUpdateSchema = z
   .object({
     expectedEtag: z.string().min(1),
     default: StandingInstructionsTextSchema.optional(),
+    residents: StandingInstructionsTextSchema.optional(),
     // Counted before any entry is parsed, so an oversized patch is one issue, not one per key.
     repositories: boundedRecord(
       StandingInstructionsRepositoryKeySchema,
@@ -3208,7 +3215,7 @@ export const StandingInstructionsUpdateSchema = z
   })
   .strict()
   .refine(
-    (value) => value.default !== undefined || value.repositories !== undefined,
+    (value) => value.default !== undefined || value.residents !== undefined || value.repositories !== undefined,
     "standing instructions update must change at least one field",
   );
 export type StandingInstructionsUpdate = z.infer<typeof StandingInstructionsUpdateSchema>;
@@ -5012,6 +5019,7 @@ export const UI_CONFIG_DEFAULTS = {
    */
   inbox: {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+    workflowRuns: { stallMinutes: 15 },
     writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
     automaticSummaries: DEFAULT_INBOX_AUTOMATIC_SUMMARIES as boolean,
   },
@@ -5146,6 +5154,8 @@ export const UI_CONFIG_DEFAULTS = {
  */
 export const UI_CONFIG_LIST_MAX = 1_000;
 
+export const WorkflowStallMinutesSchema = z.number().int().min(5).max(240);
+
 export const UiConfigSchema = z.object({
   layout: LayoutModeSchema.default(UI_CONFIG_DEFAULTS.layout),
   /** Where residents live: the drawer, or the Board and Console beside every other session. */
@@ -5263,6 +5273,9 @@ export const UiConfigSchema = z.object({
           z.ZodDefault<z.ZodBoolean>
         >)
         .prefault({}),
+      workflowRuns: z.object({
+        stallMinutes: WorkflowStallMinutesSchema.catch(UI_CONFIG_DEFAULTS.inbox.workflowRuns.stallMinutes),
+      }).prefault(UI_CONFIG_DEFAULTS.inbox.workflowRuns),
       writtenDetail: InboxWrittenDetailSchema
         .default(UI_CONFIG_DEFAULTS.inbox.writtenDetail)
         .catch(UI_CONFIG_DEFAULTS.inbox.writtenDetail),
@@ -5551,6 +5564,7 @@ export const UiConfigPatchSchema = z.preprocess(
           )
           .strict()
           .optional(),
+        workflowRuns: z.object({ stallMinutes: WorkflowStallMinutesSchema }).strict().optional(),
         writtenDetail: InboxWrittenDetailSchema.optional(),
         automaticSummaries: z.boolean().optional(),
       })
@@ -5559,7 +5573,8 @@ export const UiConfigPatchSchema = z.preprocess(
         (o) =>
           (o.categories !== undefined && Object.keys(o.categories).length > 0)
           || o.writtenDetail !== undefined
-          || o.automaticSummaries !== undefined,
+          || o.automaticSummaries !== undefined
+          || o.workflowRuns !== undefined,
         { message: "empty inbox config update" },
       )
       .optional(),

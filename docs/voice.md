@@ -3257,10 +3257,11 @@ normally be addressed by voice. When every safe name is taken, the fallback belo
 task without one. Assignment happens whether or not Voice is on, so the name is already settled
 when Voice is turned on. A call sign you typed, or one set through `create_task` or `update_task`, is
 always kept. The name is drawn from `AUTO_CALL_SIGN_DICTIONARY` in `src/shared/voice-call-signs.ts`:
-a few dozen two-syllable everyday nouns such as Badger, Juniper and Topaz, each of which passes
+100 everyday nouns of two syllables or more such as Badger, Juniper and Topaz, each of which passes
 `validateSpokenName` on its own, and no two of which sound alike. A test holds both rules for every
-entry. No voice practice name is in it, and `chooseAutoCallSign` skips one even in a dictionary it is
-handed. When a reserved name is the only one left, the task launches without a call sign.
+entry. The dictionary excludes voice practice call signs and voice inbox command names, and
+`chooseAutoCallSign` skips both even in a dictionary it is handed. When a reserved name is the
+only one left, the task launches without a call sign.
 
 The choice (`chooseAutoCallSign`) skips any name that draws a `validateSpokenName` warning
 against a name already spoken for: a resident's name or reference name, the call sign of every

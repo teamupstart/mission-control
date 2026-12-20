@@ -1,0 +1,17 @@
+/* The dashboard's own typeface, bundled so it renders offline with no network request.
+
+   Geist (Vercel and basement.studio, SIL Open Font License 1.1; the licence ships beside the
+   file as `assets/fonts/Geist-OFL.txt`). One variable file carries every weight the stylesheet
+   asks for, 100 to 900. Vite hashes it into `dist/web/assets/`, so the daemon, the dev server
+   and the Electron shell all serve it from the dashboard's own origin.
+
+   `--sans` in `styles.css` names it first; `font-display: swap` paints the system fallback in
+   that stack until the file is decoded rather than holding text invisible. Imported before
+   `styles.css` in `main.tsx`, so the face is declared before any rule uses it. */
+@font-face {
+  font-family: "Geist";
+  src: url("./assets/fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}

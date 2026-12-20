@@ -18,11 +18,12 @@ import {
   type WorktreeLeftoversView,
 } from "@shared/worktrees.ts";
 import type { CheckoutPreservation } from "../archives/manager.ts";
+import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
 import { worktreeRepositoryIdentity } from "../util/git.ts";
 import { removeTree } from "../util/remove-tree.ts";
 import type { WorktreeOccupancy } from "./occupancy.ts";
-import { describeWorktreeOccupants } from "./occupancy.ts";
+import { describeWorktreeOccupants, worktreeOccupancyBlocker } from "./occupancy.ts";
 import { observeWorktreeLink } from "./orphan.ts";
 import {
   answered,
@@ -37,6 +38,7 @@ import {
 } from "./orphaned-task-checkout.ts";
 import { canonicalWorktreePath } from "./path.ts";
 import type { WorktreePoolRow, WorktreeSlotRow } from "./store.ts";
+import { reserveWorktreeCleanup } from "./use-reservation.ts";
 
 // Leftover checkouts: what the four kinds of worktree residue nothing cleans up look like, and
 // the only way they are removed.
@@ -93,6 +95,30 @@ export interface LeftoverArchives {
   withCheckoutFilesHeld<T>(input: CheckoutPreservation, removal: () => Promise<T>): Promise<T>;
 }
 
+/** One `git -C <cwd> <args>` run for direct registered leftover removal. */
+export type DirectLeftoverGit = (
+  cwd: string,
+  args: readonly string[],
+) => Promise<{ ok: boolean; stdout: string; detail: string }>;
+
+/** Outcome of one domain-owned direct leftover removal. */
+export type DirectLeftoverRemovalResult =
+  | { ok: true; path: string }
+  | { ok: false; code: "occupied" | "not-found" | "git-error" | "fs-error"; error: string };
+
+async function defaultLeftoverGit(
+  cwd: string,
+  args: readonly string[],
+): Promise<{ ok: boolean; stdout: string; detail: string }> {
+  const result = await run("git", ["-C", cwd, ...args], {
+    env: isolatedGitEnvironment(),
+    timeoutMs: 60_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  const ok = result.code === 0 && !result.outcomeUnknown && !result.overflowed;
+  return { ok, stdout: result.stdout, detail: ok ? "" : result.stderr.trim() || `exit ${String(result.code)}` };
+}
+
 export interface LeftoverDeps {
   roots: Record<LeftoverCheckoutRoot, string>;
   tasks: () => readonly Task[];
@@ -110,6 +136,8 @@ export interface LeftoverDeps {
   notifyChanged: () => void;
   /** The recursive delete. A seam so a test can make it fail after the rename. */
   remove: (path: string) => Promise<void>;
+  /** Git runner for direct registered leftover removal. Defaults to `git -C` with isolated env. */
+  git?: DirectLeftoverGit;
 }
 
 /** One ownerless directory, with the facts a preview binds itself to. */
@@ -338,6 +366,30 @@ async function readOrphan(path: string, commonDir: string): Promise<Content> {
   return { kind: "read", digest: compared.digest, files: compared.localOnly, commit: head };
 }
 
+/**
+ * Extract the canonical common Git directory from a worktree admin path
+ * (`<common>/worktrees/<name>`), or null when the path does not name one.
+ */
+function worktreeCommonDirFromGitDir(gitDir: string): string | null {
+  const adminParent = dirname(resolve(gitDir));
+  if (basename(adminParent) !== "worktrees") return null;
+  return canonicalWorktreePath(dirname(adminParent));
+}
+
+/**
+ * Resolve a dangling worktree `.git` link against Mission Control's known repositories.
+ * Shared by inventory classification (`classify`) and direct Inbox removers so both agree
+ * on known-repository orphans vs `unknown-repository` leftovers.
+ */
+function resolveDanglingLinkRepo(
+  gitDir: string,
+  known: ReadonlyMap<string, string>,
+): { commonDir: string; repository: string } | null {
+  const commonDir = worktreeCommonDirFromGitDir(gitDir);
+  const repository = commonDir ? known.get(commonDir) ?? null : null;
+  return commonDir && repository ? { commonDir, repository } : null;
+}
+
 async function readGitdirFile(path: string): Promise<string | null> {
   const handle = await open(path, "r");
   try {
@@ -401,7 +453,7 @@ async function registeredByAny(commonDirs: Iterable<string>, folder: string): Pr
 }
 
 export class WorktreeLeftovers {
-  private readonly deps: LeftoverDeps;
+  private readonly deps: LeftoverDeps & { git: DirectLeftoverGit };
   private readonly sizes = new Map<string, { bytes: number | null; at: number }>();
   private measuring: Promise<void> | null = null;
 
@@ -410,6 +462,7 @@ export class WorktreeLeftovers {
       now: Date.now,
       notifyChanged: () => {},
       remove: (path) => removeTree(path, { allowMissing: false }),
+      git: defaultLeftoverGit,
       ...deps,
     };
   }
@@ -596,18 +649,15 @@ export class WorktreeLeftovers {
     }
     // A dangling link names `<common>/worktrees/<name>`. Only a known repository's own
     // administrative directory makes this an orphan Mission Control may clean.
-    const adminParent = dirname(resolve(link.gitDir));
-    const common = basename(adminParent) === "worktrees" ? dirname(adminParent) : null;
-    const commonDir = common ? canonicalWorktreePath(common) : null;
-    const repository = commonDir ? known.get(commonDir) ?? null : null;
-    if (!repository || !commonDir) {
+    const matched = resolveDanglingLinkRepo(link.gitDir, known);
+    if (!matched) {
       return settle(make("unknown-repository", false,
         "Its repository is not one Mission Control knows about, such as a renamed old clone, so it is not cleaned here."));
     }
     const entry = make("orphaned", true,
       "Its Git registration is gone, usually because the main checkout was re-cloned. Files that differ from the repository's HEAD are archived before removal.",
-      { commonDir });
-    entry.view.repository = repository;
+      { commonDir: matched.commonDir });
+    entry.view.repository = matched.repository;
     return settle(entry);
   }
 
@@ -956,9 +1006,8 @@ export class WorktreeLeftovers {
     const { path } = entry.view;
     const link = await observeWorktreeLink(at);
     if (entry.view.kind === "orphaned") {
-      const adminParent = link?.kind === "dangling-link" ? dirname(resolve(link.gitDir)) : null;
-      if (!adminParent || basename(adminParent) !== "worktrees" ||
-        canonicalWorktreePath(dirname(adminParent)) !== entry.commonDir) {
+      const commonDir = link?.kind === "dangling-link" ? worktreeCommonDirFromGitDir(link.gitDir) : null;
+      if (!commonDir || commonDir !== entry.commonDir) {
         return `the Git link of ${path} changed after its preview`;
       }
     } else if (link?.kind !== "no-link") {
@@ -989,15 +1038,8 @@ export class WorktreeLeftovers {
     return entry.view.kind === "orphaned" ? readOrphan(path, entry.commonDir!) : readResidue(path);
   }
 
-  private async occupied(path: string): Promise<string | null> {
-    let seen: WorktreeOccupancy | undefined;
-    try {
-      seen = (await this.deps.occupancy([path])).get(path);
-    } catch {
-      seen = undefined;
-    }
-    if (!seen || seen.status === "unknown") return `process occupancy of ${path} is unknown`;
-    return seen.occupants.length > 0 ? `${path} is in use by ${seen.occupants.length} process(es)` : null;
+  private occupied(path: string): Promise<string | null> {
+    return worktreeOccupancyBlocker((paths) => this.deps.occupancy(paths), [path]);
   }
 
   /**
@@ -1108,6 +1150,243 @@ export class WorktreeLeftovers {
     if (!finished) return restore(`${path} was not removed`);
     if (await absent(aside) !== true) return restore(`removal of ${path} could not be verified`);
     this.sizes.delete(path);
+  }
+
+  // ------------------------------------------------------------------ direct inbox removal
+
+  /**
+   * Validate a direct child directory strictly inside `roots[root]`, verify it is not a symlink,
+   * verify nothing durable owns it, reserve it against concurrent launches/cleanups, and verify
+   * zero live process occupancy. Caller disposes the returned reservation.
+   */
+  private async resolveDirectTarget(
+    root: LeftoverCheckoutRoot,
+    name: string,
+  ): Promise<
+    | { ok: true; targetPath: string; reservation: Disposable }
+    | { ok: false; code: "occupied" | "not-found" | "fs-error"; error: string }
+  > {
+    if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\") || name.includes("\0")) {
+      return { ok: false, code: "fs-error", error: "target path escapes its worktree root" };
+    }
+    if (!parseLeftoverCheckoutId(leftoverCheckoutId(root, name))) {
+      return { ok: false, code: "fs-error", error: "invalid leftover folder identifier" };
+    }
+    const rootPath = this.deps.roots[root];
+    const rootInfo = await lstat(rootPath).catch(() => null);
+    if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+      return { ok: false, code: "not-found", error: "worktree root folder does not exist" };
+    }
+    const physicalRoot = await realpath(rootPath).catch(() => null);
+    if (!physicalRoot) return { ok: false, code: "fs-error", error: "worktree root folder could not be resolved" };
+    const targetPath = join(physicalRoot, name);
+    if (dirname(targetPath) !== physicalRoot || basename(targetPath) !== name) {
+      return { ok: false, code: "fs-error", error: "target path escapes its worktree root" };
+    }
+    let info: Awaited<ReturnType<typeof lstat>>;
+    try {
+      info = await lstat(targetPath);
+    } catch (error) {
+      return missing(error)
+        ? { ok: false, code: "not-found", error: "leftover folder no longer exists" }
+        : { ok: false, code: "fs-error", error: "leftover folder could not be read" };
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      return { ok: false, code: "fs-error", error: "target is a symbolic link or not a plain directory" };
+    }
+    const physicalTarget = await realpath(targetPath).catch(() => null);
+    if (!physicalTarget || physicalTarget !== targetPath || dirname(physicalTarget) !== physicalRoot) {
+      return { ok: false, code: "fs-error", error: "target path resolves outside its worktree root" };
+    }
+    if (this.ownedPaths([targetPath]).has(canonicalWorktreePath(targetPath))) {
+      return { ok: false, code: "fs-error", error: "folder is owned by a task, check, slot, or managed session" };
+    }
+    const reservation = reserveWorktreeCleanup([targetPath]);
+    if (!reservation) {
+      return { ok: false, code: "occupied", error: "a launch, resume, dispatch, or cleanup has reserved this folder" };
+    }
+    const busy = await this.occupied(targetPath);
+    if (busy) {
+      reservation[Symbol.dispose]();
+      return { ok: false, code: "occupied", error: busy };
+    }
+    return { ok: true, targetPath, reservation };
+  }
+
+  /** Re-verify ownership and occupancy immediately before a destructive mutation. */
+  private async recheckDirectGuard(targetPath: string): Promise<{ code: "occupied" | "fs-error"; error: string } | null> {
+    if (this.ownedPaths([targetPath]).has(canonicalWorktreePath(targetPath))) {
+      return { code: "fs-error", error: "folder is now owned by a task, check, slot, or managed session" };
+    }
+    const busy = await this.occupied(targetPath);
+    if (busy) return { code: "occupied", error: busy };
+    return null;
+  }
+
+  /** Re-check guards, remove `targetPath` without following symlinks, verify absence, and clear cached size. */
+  private async removeVerified(targetPath: string, label: string): Promise<DirectLeftoverRemovalResult> {
+    const guard = await this.recheckDirectGuard(targetPath);
+    if (guard) return { ok: false, ...guard };
+    try {
+      await this.deps.remove(targetPath);
+    } catch (error) {
+      return { ok: false, code: "fs-error", error: error instanceof Error ? error.message : String(error) };
+    }
+    if ((await absent(targetPath)) !== true) {
+      return { ok: false, code: "fs-error", error: `removal of ${label} could not be verified` };
+    }
+    this.sizes.delete(targetPath);
+    return { ok: true, path: targetPath };
+  }
+
+  /** Remove a plain ownerless leftover (`empty`, `residue`, or known-repo `orphaned`) directly without archiving. */
+  async removeDirectLeftover(root: LeftoverCheckoutRoot, name: string): Promise<DirectLeftoverRemovalResult> {
+    const resolved = await this.resolveDirectTarget(root, name);
+    if (!resolved.ok) return resolved;
+    using _reservation = resolved.reservation;
+    const { targetPath } = resolved;
+    const link = await observeWorktreeLink(targetPath);
+    if (link?.kind === "absent") return { ok: false, code: "not-found", error: "leftover folder no longer exists" };
+    if (!link) return { ok: false, code: "git-error", error: "folder is registered as a Git worktree or holds a repository" };
+    const known = this.knownRepositories();
+    if (link.kind === "no-link") {
+      const registered = await registeredByAny(known.keys(), targetPath);
+      if (registered !== false) {
+        return {
+          ok: false,
+          code: "git-error",
+          error: registered
+            ? "a known repository still registers this folder as a worktree"
+            : "whether a known repository registers this folder could not be verified",
+        };
+      }
+    } else if (!resolveDanglingLinkRepo(link.gitDir, known)) {
+      return { ok: false, code: "fs-error", error: "folder belongs to an unknown repository" };
+    }
+    return await this.removeVerified(targetPath, "leftover folder");
+  }
+
+  /**
+   * Remove an ownerless leftover that Git still registers (including dirty, unpushed, or locked
+   * worktrees). Unlocks if locked, runs `git -C <repoRoot> worktree remove --force <path>`, and
+   * falls back to containment-verified `removeTree` + `git worktree prune` only when admin
+   * metadata is broken.
+   */
+  async removeRegisteredLeftover(root: LeftoverCheckoutRoot, name: string): Promise<DirectLeftoverRemovalResult> {
+    const resolved = await this.resolveDirectTarget(root, name);
+    if (!resolved.ok) return resolved;
+    using _reservation = resolved.reservation;
+    const { targetPath } = resolved;
+    const gitEntry = await lstat(join(targetPath, ".git")).catch(() => null);
+    if (gitEntry?.isDirectory()) {
+      return { ok: false, code: "fs-error", error: "folder holds a standalone repository, not a registered worktree" };
+    }
+    if (gitEntry?.isSymbolicLink()) {
+      return { ok: false, code: "fs-error", error: "folder .git entry is a symbolic link" };
+    }
+    const { repoRoot, locked, brokenMetadata } = await this.locateRegisteredRepo(targetPath, Boolean(gitEntry?.isFile()));
+    if (!repoRoot) {
+      return { ok: false, code: "git-error", error: "could not determine the Git repository registering this worktree" };
+    }
+    const guard = await this.recheckDirectGuard(targetPath);
+    if (guard) return { ok: false, ...guard };
+
+    if (locked || brokenMetadata) {
+      await this.deps.git(repoRoot, ["worktree", "unlock", targetPath]).catch(() => null);
+    }
+    let removed = await this.deps.git(repoRoot, ["worktree", "remove", "--force", targetPath]);
+    if (!removed.ok && !locked && /locked/i.test(removed.detail)) {
+      // Registration became locked between inspection and remove: unlock once and retry.
+      await this.deps.git(repoRoot, ["worktree", "unlock", targetPath]).catch(() => null);
+      removed = await this.deps.git(repoRoot, ["worktree", "remove", "--force", targetPath]);
+    }
+    if (removed.ok && (await absent(targetPath)) === true) {
+      this.sizes.delete(targetPath);
+      return { ok: true, path: targetPath };
+    }
+
+    const adminBroken = brokenMetadata || !gitEntry?.isFile() ||
+      /not a working tree|not a git repository|validation failed|bad gitdir|does not exist|not a valid|missing/i.test(removed.detail);
+    if (!adminBroken) {
+      return { ok: false, code: "git-error", error: removed.detail || "git worktree remove failed" };
+    }
+    const fallback = await this.removeVerified(targetPath, "registered leftover");
+    if (!fallback.ok) return fallback;
+    await this.deps.git(repoRoot, ["worktree", "prune"]).catch(() => null);
+    return fallback;
+  }
+
+  /** Remove an ownerless `unknown-repository` folder directly inside a worktree root via symlink-safe `removeTree`. */
+  async removeUnknownRepositoryLeftover(root: LeftoverCheckoutRoot, name: string): Promise<DirectLeftoverRemovalResult> {
+    const resolved = await this.resolveDirectTarget(root, name);
+    if (!resolved.ok) return resolved;
+    using _reservation = resolved.reservation;
+    const { targetPath } = resolved;
+    const link = await observeWorktreeLink(targetPath);
+    if (link?.kind === "absent") return { ok: false, code: "not-found", error: "leftover folder no longer exists" };
+    if (link?.kind !== "dangling-link") {
+      return { ok: false, code: "fs-error", error: "folder is not an unknown-repository leftover" };
+    }
+    const known = this.knownRepositories();
+    if (resolveDanglingLinkRepo(link.gitDir, known)) {
+      return { ok: false, code: "fs-error", error: "folder belongs to a known repository" };
+    }
+    const registered = await registeredByAny(known.keys(), targetPath);
+    if (registered !== false) {
+      return {
+        ok: false,
+        code: "git-error",
+        error: registered
+          ? "a known repository still registers this folder as a worktree"
+          : "whether a known repository registers this folder could not be verified",
+      };
+    }
+    return await this.removeVerified(targetPath, "unknown-repository folder");
+  }
+
+  /** Locate the main repository root that registers `targetPath`, plus lock/broken-metadata signals. */
+  private async locateRegisteredRepo(
+    targetPath: string,
+    hasGitFile: boolean,
+  ): Promise<{ repoRoot: string | null; locked: boolean; brokenMetadata: boolean }> {
+    const canonicalTarget = canonicalWorktreePath(targetPath);
+    if (hasGitFile) {
+      const listed = await this.deps.git(targetPath, ["worktree", "list", "--porcelain"]);
+      if (listed.ok) {
+        const blocks = listed.stdout.split("\n\n").map((block) => block.split("\n").filter(Boolean));
+        const main = blocks[0]?.find((line) => line.startsWith("worktree "))?.slice("worktree ".length) ?? null;
+        const own = blocks.find((block) => block.some((line) =>
+          line.startsWith("worktree ") && canonicalWorktreePath(line.slice("worktree ".length)) === canonicalTarget));
+        if (main && own) {
+          const locked = own.some((line) => line === "locked" || line.startsWith("locked "));
+          return { repoRoot: main, locked, brokenMetadata: false };
+        }
+      }
+      // Admin metadata may be broken while `.git` still points under `<commonDir>/worktrees/<name>`.
+      const text = await readGitdirFile(join(targetPath, ".git")).catch(() => null);
+      const match = text ? /^gitdir:\s*(.+)$/i.exec(text) : null;
+      if (match) {
+        const gitDir = resolve(targetPath, match[1]!.trim());
+        const commonDir = worktreeCommonDirFromGitDir(gitDir);
+        if (commonDir) {
+          const known = this.knownRepositories();
+          const fromKnown = known.get(commonDir) ?? null;
+          if (fromKnown) return { repoRoot: fromKnown, locked: true, brokenMetadata: true };
+          const identity = (() => {
+            try { return worktreeRepositoryIdentity(commonDir); } catch { return null; }
+          })();
+          if (identity) return { repoRoot: identity.mainCheckoutRoot, locked: true, brokenMetadata: true };
+        }
+      }
+    }
+    // `.git` file missing or unreadable: check whether any known repository still registers this path.
+    const known = this.knownRepositories();
+    for (const [commonDir, repoRoot] of known) {
+      if (await registersWithin(commonDir, targetPath) === true) {
+        return { repoRoot, locked: true, brokenMetadata: true };
+      }
+    }
+    return { repoRoot: null, locked: false, brokenMetadata: true };
   }
 }
 

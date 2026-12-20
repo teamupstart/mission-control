@@ -13,6 +13,7 @@ import {
   TASK_KIND_HEADER_STYLES,
   UI_CONFIG_DEFAULTS,
   OperatorNameSchema,
+  WorkflowStallMinutesSchema,
 } from "@shared/protocol.ts";
 import { isSkinId, type SkinId } from "@shared/skins.ts";
 import { VOICE_UI_DEFAULTS, VoiceUiConfigSchema } from "@shared/voice.ts";
@@ -253,6 +254,10 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     // category existed reads it on, exactly as the daemon's schema does.
     inbox: {
       categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, ...booleansOf(raw?.inbox?.categories) },
+      workflowRuns: {
+        stallMinutes: WorkflowStallMinutesSchema.safeParse(raw?.inbox?.workflowRuns?.stallMinutes).data
+          ?? UI_CONFIG_DEFAULTS.inbox.workflowRuns.stallMinutes,
+      },
       writtenDetail: isInboxWrittenDetail(raw?.inbox?.writtenDetail)
         ? raw.inbox.writtenDetail
         : UI_CONFIG_DEFAULTS.inbox.writtenDetail,

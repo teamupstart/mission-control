@@ -4,14 +4,16 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Bug Fix Inspector](residents.md#built-in-residents),
 **Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
+[Resident standing instructions](skills-and-settings.md#standing-instructions) (`resident-standing-instructions`),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Independent voice surface placement](voice.md#independent-voice-surface-placement-preview) (`voice-surface-placement`, opt-in),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
+[Workflow attention](workflows.md#workflow-attention-preview) (`workflow-inbox-cards`),
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
 [Background service](background-service.md#the-preview-flag) (`background-service`) and
-[Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) (`repository-clone`) as previews.
+[Remote Control](sessions.md#remote-control) (`remote-control`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
@@ -27,7 +29,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Pull request writing instructions](skills-and-settings.md#edit-the-pull-request-skill) (`pull-request-writing`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback) (`resident-model-fallback`),
-[Resident loop settings](residents.md#resident-loop-settings) (`resident-loop-settings`) and
+[Resident loop settings](residents.md#resident-loop-settings) (`resident-loop-settings`),
+[Clone repositories from GitHub](configuration.md#clone-repositories-from-github) (`repository-clone`) and
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
 The voice flags [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
@@ -97,6 +100,16 @@ leave it off until chosen individually. Turning it off hides independent placeme
 returns rendering to the single **Confirmation card** (`ui.voice.confirmation`) setting while
 preserving saved independent placements in SQLite for when it is re-enabled. See
 [Independent voice surface placement](voice.md#independent-voice-surface-placement-preview).
+
+**Clone repositories from GitHub** (`repository-clone`) is on by default, the second of its
+[three pull requests](#three-pull-requests-per-flag); the third retires the flag after a release
+ships this stage. An installation that never switched it gets the first-run card (while no
+repository is indexed), the Repo field's clone row, the **On GitHub** group in the Repo picker,
+Setup's **Sign in with gh** and **Clone folder** row, and `mctl clone`. A stored Off choice stays
+off, including after an upgrade, until you switch it on or choose **Turn them on too** under Enable all.
+Switch it under **Settings > Feature flags > Advanced**. Nothing is cloned, saved or trusted until
+someone presses a button. See [Clone repositories from GitHub](configuration.md#clone-repositories-from-github)
+and [Your first repository](setup.md#your-first-repository).
 
 **Direct decision answers** (`inbox-direct-answers`) is on by default. Turn it off under
 **Settings > Feature flags > Advanced** to return to the legacy option-only controls. While it is
@@ -687,8 +700,9 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `voice-answer-length` | default-on | The Brief, Detailed and Extended answer lengths, "in detail" for one message, and sentence-by-sentence playback that the talk key stops. Needs `voice` and `voice-spoken-replies` | [Spoken answer length](voice.md#spoken-answer-length-preview) |
 | `editable-intent` | default-on | Session Intent tab, proposals and their completion holds, Foreman mismatch cards and change list, workflow adoption and task carry-over. An explicit off disables these features while keeping history and prior adoptions. | [Upgrade behavior](#editable-intent-on-upgrade), [The Intent tab](sessions.md#the-intent-tab) |
 | `gemini-integration` | default-on | Exposes Gemini on Google's Antigravity CLI across Setup (`agy-cli` and `agy-auth` for the Antigravity CLI's install, version and sign-in, plus `agy-mcp-trust` under Agent extensions to allow `mcp(mission-control/*)` in `~/.gemini/antigravity-cli/settings.json`), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new Gemini sessions on `agy acp --disable-telemetry`, its only runtime. On, it also offers Gemini as an Ensemble candidate and as a Resident harness (with agy's `mcp_config.json` servers in the Resident catalog), and delivers enabled skills to sessions, with optional global links in `~/.gemini/skills`. Nothing is registered machine-wide: each session receives Mission Control's MCP server at launch. Off, Gemini is hidden from new-selection controls, `agy-mcp-trust` is hidden and refused with 404, Gemini is refused at dispatch and refused when a Resident profile is saved or launched while stored choices remain retained and readable, and Mission Control's skill links are taken back out of `~/.gemini/skills` | [Configuration](configuration.md) |
-| `repository-clone` | preview | The clone routes (`/api/repos/clone/config`, `/api/repos/clone/resolve`, `/api/repos/clone`, `/api/repos/clones` and `/api/repos/clones/:id/cancel`), the `repoClone.directory` clone folder (its **Clone folder** row in Setup > Repositories, and its search entry), the first-run clone card, shown in Dispatch's Repo step and in Setup > Repositories and reached from the empty fleet, the Repo field's clone row with **Clone and dispatch** and **Clone and add to backlog**, Setup's one-click **Sign in with gh** on the `gh-auth` row, and the `repo_clone_changed` event. Off, every route answers 404 and nothing is cloned. On, a repository is cloned by `owner/name` through your `gh` into the clone folder as a job that can be cancelled or retried, indexed, and trusted only as you choose; an agent or CLI caller may clone without trust only | [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) |
+| `repository-clone` | default-on | The clone routes (`/api/repos/clone/config`, `/api/repos/clone/resolve`, `/api/repos/clone`, `/api/repos/clones` and `/api/repos/clones/:id/cancel`), the `repoClone.directory` clone folder (its **Clone folder** row in Setup > Repositories, and its search entry), the first-run clone card, shown in Dispatch's Repo step and in Setup > Repositories and reached from the empty fleet, the Repo field's clone row with **Clone and dispatch** and **Clone and add to backlog**, Setup's one-click **Sign in with gh** on the `gh-auth` row, and the `repo_clone_changed` event. Off (a stored choice, since it is on by default), every route answers 404, nothing is cloned and each surface draws what it drew before: the empty-index and GitHub-name notes, the flat Repo list, the guide link on the `gh-auth` row. On, a repository is cloned by `owner/name` through your `gh` into the clone folder as a job that can be cancelled or retried, indexed, and trusted only as you choose; an agent or CLI caller may clone without trust only | [Clone repositories from GitHub](configuration.md#clone-repositories-from-github) |
 | `foreman-workflow-auto-submit` | preview | The inbox **Stuck** row for a session whose bound Foreman Complete workflow has not started after finished work, with **Submit now** or **Accept intent and start workflow**, the same cause on the binding chip, one `stuck` alert per intent episode, Foreman's one continuation and automatic start after a countdown with **Hold** (under the **Auto-submit idle bound workflows** setting), and `GET /api/workflow-unstarted` and `POST /api/sessions/:id/workflow-unstarted/submit`, `/accept-and-start`, `/hold` and `/claim`. Off, no row, chip cause, continuation or automatic start happens and the routes answer 404. Not gated: the `workflow_auto_submit` column, and the `bindingPending` mark Foreman records on an artifact-only retire | [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started) |
+| `remote-control` | preview | Remote Control for running Claude sessions: the Agent SDK session header's **Remote Control** switch, its confirmation and band, the board card's **Remote** mark, the terminal session's **Send /remote-control**, `POST /api/sessions/:id/remote-control` and `/remote-control/terminal`, and re-enabling on every relaunch. Off, no control is drawn, both routes answer 404, and a stored Remote Control is inert on relaunch. Not gated: the four `sdk_sessions.remote_control_*` columns | [Remote Control](sessions.md#remote-control) |
 | `display-settings-hub` | default-on | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
 
 `test/feature-flags.test.ts` checks every shipped definition against the id rules.

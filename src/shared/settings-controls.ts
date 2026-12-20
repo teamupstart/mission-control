@@ -1,5 +1,5 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -724,6 +724,19 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("workflow-policy"),
   },
   {
+    // Derived status: the checklist reads the config, the sign-ins and the tasks, and Run all
+    // keeps its results in the window only, so there is nothing of its own to back up.
+    id: "task-shaping-verify",
+    label: "Is task shaping working?",
+    description: "A checklist of the flags, the shapers found and switched on, sign-ins, environment variables, a dry run of every switched-on shaper and the last shaped launch, each with its fix.",
+    category: "task-shaping",
+    // Not `task-shaping/verify`: a shaper may have the id `verify`, and its row anchors there.
+    anchor: "task-shaping/checklist/verify",
+    keywords: ["verify", "check", "checklist", "working", "status", "run all", "dry run", "sign in", "health", "troubleshoot"],
+    kind: "jump",
+    backup: backupNotApplicable("derived-status"),
+  },
+  {
     id: "task-shaping-shapers",
     label: "Shapers",
     description: "Registered shapers and those found on disk in the shapers folder, in run order: switch one on or off, move it, dry-run it, or remove it.",
@@ -1163,6 +1176,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["instruction", "prompt", "default", "global", "preamble", "always"],
     kind: "jump",
     backup: backupDomains("standing-instructions"),
+  },
+  {
+    id: "standing-instructions-residents",
+    label: "Standing instructions for residents",
+    description: "Shared instructions sent when Mission Control launches a resident.",
+    category: "standing-instructions",
+    anchor: "standing-instructions/residents",
+    keywords: ["resident", "instruction", "prompt", "every resident", "restart"],
+    kind: "jump",
+    backup: backupDomains("standing-instructions"),
+    featureFlag: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
   },
   {
     id: "standing-instructions-repositories",

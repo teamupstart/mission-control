@@ -199,7 +199,6 @@ test("the Repositories family holds the required check and the directory editor 
   assert.match(html, /None of the 4 indexed directories holds a git repository/);
   for (const anchor of Object.values(SETUP_REPOSITORY_ANCHORS)) {
     if (anchor === SETUP_REPOSITORY_ANCHORS.add) continue; // only once the index is read
-    if (anchor === SETUP_REPOSITORY_ANCHORS.cloneFolder) continue; // only while repository-clone is on
     assert.match(html, new RegExp(`data-anchor="${anchor}"`), anchor);
   }
   // The verdict counts it like any required gap: setup does not pass without a repository.
@@ -208,11 +207,12 @@ test("the Repositories family holds the required check and the directory editor 
   assert.doesNotMatch(render([CLAUDE, NO_REPOSITORIES], "setup/family-agents"), /data-anchor="setup\/repositories-directories"/);
 });
 
-test("the Clone folder row is drawn only while repository-clone is on", () => {
-  const off = render([CLAUDE, NO_REPOSITORIES], "setup/family-repositories");
+test("the Clone folder row is drawn unless repository-clone is switched off", () => {
+  const off = render([CLAUDE, NO_REPOSITORIES], "setup/family-repositories", { enableAll: false, overrides: { "repository-clone": false } });
   assert.doesNotMatch(off, /setup\/repositories-clone-folder/);
   assert.doesNotMatch(off, /Clone your first repository/);
-  const on = render([CLAUDE, NO_REPOSITORIES], "setup/family-repositories", { enableAll: false, overrides: { "repository-clone": true } });
+  // Default flags: nothing is enabled first, and the row is there.
+  const on = render([CLAUDE, NO_REPOSITORIES], "setup/family-repositories");
   assert.match(on, new RegExp(`data-anchor="${SETUP_REPOSITORY_ANCHORS.cloneFolder}"`));
   assert.match(on, /<h3>Clone folder<\/h3>/);
 });

@@ -258,7 +258,8 @@ test.describe("with the indexed directories editable in Settings", () => {
     await expect(list.getByRole("option", { name: /second-repo/ })).toHaveCount(0);
     // It asked again, and the index now holds nothing.
     await expect(dialog.getByText("0 repos found", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("No repositories on this machine yet.")).toBeVisible();
+    // Cloning is on by default, so the empty index shows the first-run card, not the note.
+    await expect(dialog.getByRole("heading", { name: "Clone your first repository" })).toBeVisible();
     await shoot(dashboard, "open-form-dropped-removed-directory");
   });
 

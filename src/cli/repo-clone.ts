@@ -57,7 +57,7 @@ const CALL_MS = 30_000;
 const LOST_CONTACT_AFTER = 5;
 
 export const CLONE_FLAG_OFF_MESSAGE =
-  'cloning is a preview and is turned off. Turn on "Clone repositories from GitHub" in Mission Control under Settings > Feature flags, then try again';
+  'cloning is turned off. Turn on "Clone repositories from GitHub" in Mission Control under Settings > Feature flags > Advanced, then try again';
 const UNSUPPORTED_MESSAGE = "this Mission Control does not have the clone routes; update it and try again";
 const UNPARSEABLE_MESSAGE = "that is not a github.com repository. Use owner/name or paste a https://github.com/owner/name address";
 

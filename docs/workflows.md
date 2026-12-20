@@ -3401,8 +3401,9 @@ outcome and offers **Tell it to open a PR** instead. Use
 `summary.publishable`, refreshed on the maintenance sweep with a 60-second cache. The server
 checks the worktree and local Git refs again on every new request. It queues the PR stage
 packet with the session's own PR skill only when it finds dirty work or unpushed commits and
-the conversation can receive messages. **Cancel run** still detaches when there is no work or
-the session cannot take messages. The existing `cancel` action keeps its binding.
+the conversation can receive messages. When there is no work or the session cannot take
+messages, the action reads **Cancel run** for an active run or **Detach workflow** for a
+failed run. Both detach the binding. The existing `cancel` action keeps its binding.
 
 The response reports `outcome`, `published` and `reason`. Published means the outbox accepted
 the packet, not that GitHub has a PR. A pending handoff survives restart and retries every

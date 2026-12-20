@@ -613,9 +613,11 @@ share one session. If the session was already in Needs you, its first run takes 
 
 Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
 a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches
-this repository's workflow and asks the session to publish. When the checkout has nothing to
-publish or the session cannot receive messages, the label reads **Cancel run**. The daemon
-checks again when you click. These actions have no confirmation dialog.
+this repository's workflow and asks the session to publish. On a failed run, this action reads
+**Tell it to open a PR**. If the checkout has nothing to publish or the session cannot receive
+messages, the label reads **Cancel run** for an active run or **Detach workflow** for a failed
+run. Detaching preserves the failed outcome. The daemon checks again when you click. These
+actions have no confirmation dialog.
 
 **Dismiss** hides just this stop. **Remind me later** moves it to Snoozed, where **Show now**
 brings it back. When anyone moves the run, the card disappears or updates to the next stop.

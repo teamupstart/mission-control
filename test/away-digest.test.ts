@@ -5,7 +5,7 @@ import { mkSession } from "./helpers/session-fixture.ts";
 import { LADDER_SUMMARY } from "./helpers/workflow-ladder.ts";
 import { buildDigest } from "../src/server/away/digest.ts";
 import { closeBuffer, emptyBuffer, foldAlerts, mergeBuffers } from "../src/shared/away-buffer.ts";
-import type { Alert } from "../src/shared/alerts.ts";
+import { detectAlerts, type Alert } from "../src/shared/alerts.ts";
 
 // The digest's two tiers. Only the deterministic one is exercised here
 // (`narrative: false`): the model tier spawns a real `claude -p`, which a unit test
@@ -169,4 +169,17 @@ test("open workflow cards appear once even in quiet windows and replace buffered
   assert.deepEqual((await buildDigest(newer, 20, { ...NO_MODEL, workflowCards })).lines,
     ["Review (June): waiting for resubmission", "Another run stalled - waiting for progress"]);
   assert.equal(waiting.events.length, 1);
+});
+
+test("the open Inspector card replaces its enablement alert but keeps unrelated history", async () => {
+  const run = { ...LADDER_SUMMARY, status: "blocked" as const, phase: "inspector_disabled",
+    attention: { need: "hard" as const, stopKey: "inspector", since: 1, cause: "Inspector disabled" } };
+  const session = mkSession({ id: "session", name: "June" });
+  const { workflowRows: workflowCards } = workflowInboxRows({ workflowRuns: [run] }, new Map([[session.id, session]]));
+  const scope = { sessions: [session], tasks: [], stalls: [] };
+  const alerts = detectAlerts({ ...scope, workflowRuns: [LADDER_SUMMARY] }, { ...scope, workflowRuns: [run] });
+  assert.equal(alerts[0]?.id, "workflow:run:inspector-enablement");
+  const buf = foldAlerts(emptyBuffer(0), [...alerts, mkAlert()], 12);
+  const digest = await buildDigest(buf, 20, { ...NO_MODEL, workflowCards });
+  assert.deepEqual(digest.lines, [`${run.workflowName} (June): Inspector disabled`, "auth went idle - idle"]);
 });

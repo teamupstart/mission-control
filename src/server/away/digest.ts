@@ -118,7 +118,10 @@ export async function buildDigest(
   // Replace only the matching stop. Earlier waits and waits with no visible card
   // remain part of the window's history even when the preview has since been disabled.
   const covered = new Set(cards.flatMap(({ run, attention }) => [
-    `workflow:${run.id}:${run.status}`, `workflow-attention:${attention.stopKey}`,
+    `workflow-attention:${attention.stopKey}`,
+    run.status === "blocked" && run.phase === "inspector_disabled"
+      ? `workflow:${run.id}:inspector-enablement`
+      : `workflow:${run.id}:${run.status}`,
   ]));
   const buf = withoutAchievements({
     ...rawBuf,

@@ -186,7 +186,7 @@ export function TaskShapingView({
   // Each of these is bound to the definition the operator was shown: when another window
   // replaces that shaper, the confirmation or dialog no longer applies to what is stored, and
   // the daemon refuses any intent still carrying the old revision or manifest.
-  const [testing, setTesting] = useState<{ id: string; label: string; binding: ShapingDryRunBinding } | null>(null);
+  const [testing, setTesting] = useState<{ id: string; label: string; stage: string | null; binding: ShapingDryRunBinding } | null>(null);
   const [removing, setRemoving] = useState<{ id: string; revision: string | null; folder: boolean | null } | null>(null);
   // Which rows' Details the operator has open. A search jump to a row opens it in the same
   // render, before the page looks for the anchor to flash, so the jump lands on what it names.
@@ -353,7 +353,7 @@ export function TaskShapingView({
                       optimistic import has none yet, and a dry run sent without one could run a
                       replacement written before its frame arrives. */}
                   <button type="button" className="btn btn-ghost" aria-label={`Dry-run ${entry.label}`} disabled={!ready || controls.dryRun === null}
-                    onClick={() => { if (controls.dryRun) setTesting({ id: entry.id, label: entry.label, binding: controls.dryRun }); }}>Dry run</button>
+                    onClick={() => { if (controls.dryRun) setTesting({ id: entry.id, label: entry.label, stage: entry.shaper?.stage ?? null, binding: controls.dryRun }); }}>Dry run</button>
                 </Tooltip>
               )}
               {!controls.removable ? null : confirmRemove ? (
@@ -515,7 +515,7 @@ export function TaskShapingView({
           }} />
       )}
       {testing && (
-        <ShapingTestDialog id={testing.id} label={testing.label}
+        <ShapingTestDialog id={testing.id} label={testing.label} stage={testing.stage}
           revision={"expect" in testing.binding ? testing.binding.expect : null}
           manifest={"manifest" in testing.binding ? testing.binding.manifest : null}
           current={"manifest" in testing.binding ? testingRow?.manifest ?? null : testingRow?.revision ?? null}

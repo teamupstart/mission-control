@@ -295,7 +295,9 @@ export function TaskShapingView({
         <EarlierOutcomes messages={earlier[key]} />
         <details className="shaping-row-details" open={open}
           onToggle={(event) => setDetailsOpen(entry.id, event.currentTarget.open)}>
-          <summary>Details</summary>
+          <Tooltip label="Show or hide the rest of this shaper's row">
+            <summary>Details</summary>
+          </Tooltip>
           <div className="shaping-row-body">
             <div className="shaping-row-copy">
               {found && entry.path && (

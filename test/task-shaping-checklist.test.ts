@@ -730,7 +730,7 @@ test("a compact line holds the stage badge, label, chips and switch; Details hol
   assert.match(line, /<span class="shaping-chip">Command<\/span>/);
   assert.match(line, /aria-label="Gatherer a: on" aria-pressed="true"/);
   assert.doesNotMatch(line, /Remove|Dry-run|Move /, "the rest is under Details");
-  assert.match(row, /<details class="shaping-row-details"><summary>Details<\/summary>/);
+  assert.match(row, /<details class="shaping-row-details"><summary[^>]*>Details<\/summary>/);
   assert.match(row.slice(row.indexOf("<details")), /aria-label="Dry-run Gatherer a"/);
   // The signed shaper's badge says its state; its controls are in Details, and the checklist's
   // controls name the connection, so no two buttons share a name.

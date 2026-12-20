@@ -1077,8 +1077,10 @@ test("unborn branch without HEAD includes both staged and unstaged changes", asy
   });
   const checkout = evidence.inspected[0]?.checkouts[0];
   assert.equal(checkout?.mode, "git");
-  assert.ok(checkout?.diffSnippet.includes("export const stage = 1;"), "includes staged diff");
-  assert.ok(checkout?.diffSnippet.includes("export const unstaged = 2;"), "includes unstaged diff");
+  const [stagedSection = "", unstagedSection = ""] = (checkout?.diffSnippet ?? "").split("# Unstaged");
+  assert.ok(stagedSection.includes("# Staged"), "includes staged diff section");
+  assert.ok(stagedSection.includes("+export const stage = 1;"), "includes staged addition");
+  assert.ok(unstagedSection.includes("+export const unstaged = 2;"), "includes unstaged addition");
 });
 
 test("read-only QA inspection refuses checkouts with active Git clean filters without executing the filter", async (t) => {

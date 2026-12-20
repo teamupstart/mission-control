@@ -13,6 +13,7 @@ import {
   TASK_KIND_HEADER_STYLES,
   UI_CONFIG_DEFAULTS,
   OperatorNameSchema,
+  WorkflowStallMinutesSchema,
 } from "@shared/protocol.ts";
 import { isSkinId, type SkinId } from "@shared/skins.ts";
 import { VOICE_UI_DEFAULTS, VoiceUiConfigSchema } from "@shared/voice.ts";
@@ -188,6 +189,14 @@ function parseCachedCopilot(raw: unknown): UiConfig["copilot"] {
   return parsed.success ? parsed.data : { ...COPILOT_CONSOLE_DEFAULTS };
 }
 
+/** Only the finite, non-negative entries of a cached reminders record, a fresh object each time. */
+function parseCachedReminders(raw: unknown): UiConfig["shapingSignInReminders"] {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(([, until]) => typeof until === "number" && Number.isFinite(until) && until >= 0),
+  ) as UiConfig["shapingSignInReminders"];
+}
+
 function parseCachedVoice(raw: unknown): UiConfig["voice"] {
   const parsed = VoiceUiConfigSchema.safeParse(raw ?? {});
   return parsed.success ? parsed.data : { ...VOICE_UI_DEFAULTS, indicators: [...VOICE_UI_DEFAULTS.indicators] };
@@ -245,6 +254,10 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     // category existed reads it on, exactly as the daemon's schema does.
     inbox: {
       categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, ...booleansOf(raw?.inbox?.categories) },
+      workflowRuns: {
+        stallMinutes: WorkflowStallMinutesSchema.safeParse(raw?.inbox?.workflowRuns?.stallMinutes).data
+          ?? UI_CONFIG_DEFAULTS.inbox.workflowRuns.stallMinutes,
+      },
       writtenDetail: isInboxWrittenDetail(raw?.inbox?.writtenDetail)
         ? raw.inbox.writtenDetail
         : UI_CONFIG_DEFAULTS.inbox.writtenDetail,
@@ -267,6 +280,7 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     // A fresh array either way: the default is a shared frozen literal, and the cache must
     // hand back something the Trust panel can build its next patch from without mutating it.
     trustStaged: raw?.trustStaged ? [...raw.trustStaged] : [],
+    shapingSignInReminders: parseCachedReminders(raw?.shapingSignInReminders),
     // A fresh array for the same reason `trustStaged` above is one: the Board card panel
     // builds its next patch by adding to or removing from what it reads here, and the
     // default is a shared frozen literal. Unlike `trustStaged` the default is NOT empty

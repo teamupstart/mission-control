@@ -28,7 +28,7 @@ export async function runPrimaryOwnerFixture(repo: string) {
   let sequence = 0;
   const request = async (path: string, body: unknown, method = "POST") => {
     const response = await app.request(path, { method,
-      headers: { host: "127.0.0.1", "content-type": "application/json", "x-mission-operation-id": String(++sequence).padStart(16, "0"), "x-mission-operation-surface": "board", "x-mission-operation-actor": "human" },
+      headers: { host: "127.0.0.1", "content-type": "application/json", "sec-fetch-site": "same-origin", "x-mission-operation-id": String(++sequence).padStart(16, "0"), "x-mission-operation-surface": "board", "x-mission-operation-actor": "human" },
       body: JSON.stringify(body) });
     const result = await response.json() as Record<string, unknown>;
     assert.ok(response.ok, `${path}: ${response.status} ${JSON.stringify(result)}`);

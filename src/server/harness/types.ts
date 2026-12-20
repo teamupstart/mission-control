@@ -1056,6 +1056,14 @@ export interface SdkLaunchOptions {
    */
   refuseToolCall?: (toolName: string) => string | null;
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
+  /**
+   * Remote Control this session should have (`remote-control` preview): set by every relaunch of a
+   * session whose operator turned it on (`resume`, `wake`, `reopenAfterExit`), and by Phase 6's
+   * resident launch. The driver re-enables as soon as its query exists, reattaching `bridgeId`
+   * when one is known; a refused reattach starts a new remote session (D16). Absent: off.
+   * `name` is the remote session's name (`remoteControlSessionName`).
+   */
+  remoteControl?: { wanted: boolean; bridgeId?: string; name?: string };
   cwd: string;
   /** Disposable Mission Control state home shared by this session's agent and MCP children. */
   stateHome: string;
@@ -1303,6 +1311,32 @@ export interface SdkSessionHandle {
   withModelChange?<T>(change: (select: SdkModelSelector) => Promise<T>): Promise<T>;
   clearContext: (() => Promise<void>) | null;
   compact?: (focus: string) => Promise<import("./compaction.ts").CompactionResult>;
+  /**
+   * Turn Remote Control on or off on this session's live query (`remote-control` preview).
+   * Absent on a driver that has no Remote Control at all. Resolves with the link and the bridge
+   * session id once the CLI answers; rejects with the CLI's own message, the 60-second timeout, or
+   * `REMOTE_CONTROL_SDK_MISSING`. Emits `remote_control` for every state it passes through, and the
+   * driver keeps what it was asked for so each later query of the session re-enables on its own.
+   */
+  setRemoteControl?(enabled: boolean, name: string): Promise<SdkRemoteControlResult>;
+  /**
+   * Forget this session's remote session without asking the CLI to close it: a resident's
+   * replacement run has reattached it (Phase 6). Emits `remote_control` off. `bridgeId` names that
+   * remote session: an enable of this session's that answers late on it leaves it open, since it
+   * is the replacement's now. Absent on a driver with no Remote Control.
+   */
+  releaseRemoteControl?(bridgeId: string): void;
+  /**
+   * Whether the live query offers Remote Control right now: false when the installed SDK lacks the
+   * method. Read by the route before it asks; absent reads as available.
+   */
+  readonly remoteControlAvailable?: boolean;
+  /**
+   * The Remote Control turn running right now (`SdkRemoteTurn`), or null: what a tool-approval
+   * callback asks to know whether the call came from a phone prompt. Absent on a driver that
+   * cannot tell.
+   */
+  readonly currentRemoteTurn?: SdkRemoteTurn | null;
   /** Stop the session's driver. Graceful; the handle must then emit `exited`. */
   stop(): Promise<void>;
   /**
@@ -1453,6 +1487,25 @@ export type SdkTurnFailure =
  * claim about a process we read separately; a driver event comes from the handle the
  * supervisor owns, whether or not that handle has a separate subprocess.
  */
+/** What `SdkSessionHandle.setRemoteControl` settled on. */
+export type SdkRemoteControlResult =
+  | { state: "on"; url: string | null; bridgeId: string | null }
+  | { state: "off" };
+
+/**
+ * A turn a prompt typed through Remote Control started (plan section 4): on the phone app or
+ * claude.ai/code, never Mission Control. `text` is the `UserPromptSubmit` hook's, null until the
+ * hook fires (or forever, on a CLI that has no such hook); `clientPlatform` is null until the
+ * turn's transcript row confirms it.
+ */
+export interface SdkRemoteTurn {
+  commandUuid: string;
+  promptId: string | null;
+  text: string | null;
+  clientPlatform: string | null;
+  startedAt: number;
+}
+
 export type SdkEvent =
   | {
       /** Identity, as soon as the harness mints it. This is what keeps the READ path working. */
@@ -1507,6 +1560,27 @@ export type SdkEvent =
    * leaves the fleet runway blank until an interactive session happens to render.
    */
   | { kind: "rate_limits"; rateLimits: import("@shared/types.ts").RateLimits }
+  /**
+   * Remote Control changed state on this session's live query: asked for, connected, lost, or
+   * refused. `bridgeId` is for the supervisor's row only and never reaches the wire; `url` is the
+   * operator's private link (`SessionRemoteControl`). `moved` marks an enable whose reattach the CLI
+   * refused, so it started a new remote session with a new link (D16).
+   */
+  | {
+      kind: "remote_control";
+      state: import("@shared/remote-control.ts").RemoteControlState;
+      url?: string;
+      bridgeId?: string;
+      error?: string;
+      moved?: true;
+    }
+  /**
+   * A Remote Control turn (`SdkRemoteTurn`), emitted three times: when the CLI starts it, when the
+   * prompt hook pairs its text, and once it ended (`endedAt`), after its transcript row was read.
+   * On the ending, `text` is the row's own words (the hook's when no row was found, null when the
+   * row shows the host typed it) and is what Goal captures.
+   */
+  | ({ kind: "remote_turn"; endedAt?: number } & SdkRemoteTurn)
   | { kind: "request"; request: SessionRequest }
   | { kind: "request_resolved"; requestId: string }
   /**

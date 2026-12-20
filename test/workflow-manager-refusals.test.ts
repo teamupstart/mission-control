@@ -2,12 +2,15 @@
 // `src/server/workflows/authoring-rules.ts` and are called by the managers (C6 in
 // docs/plans/mcp-workflow-authoring/phased-plan.md). This pins each check on its own, the reason
 // each manager returns, and that every `/api` route still answers with the status and body it
-// returned before the move. Phase 3 adds the library tool's half of the comparison.
+// returned before the move. Phase 3 adds the library tool's half of the comparison: the same
+// request refused through `workflow_library`, with the tool's own error code.
 import assert from "node:assert/strict";
 import { after, test, type TestContext } from "node:test";
 import { rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tempDir } from "./temp-root.mjs";
-import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "../src/shared/builtin-workflow.ts";
 import { CreateWorkflowSchema } from "../src/shared/protocol.ts";
 
@@ -23,7 +26,12 @@ const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { kindDefaultRule, repositoryAccessRule } = await import("../src/server/workflows/authoring-rules.ts");
 const { getWorkflowPolicy, patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { buildApp } = await import("../src/server/routes.ts");
+const { ensureToken } = await import("../src/server/auth.ts");
+const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
+const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
+const { SCOUT_SUBMISSION_CREDENTIAL_HEADER, sessionScoutCredentialDirectory, sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
 const db = openDb();
+after(() => rmSync(sessionScoutCredentialDirectory(), { recursive: true, force: true }));
 after(() => {
   closeDb();
   rmSync(home, { recursive: true, force: true });
@@ -45,12 +53,24 @@ function fixture(options: ConstructorParameters<typeof WorkflowManager>[2] = {})
       headers: { host: "127.0.0.1:7317", "content-type": "application/json" } });
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   };
+  /** One `workflow_library` call straight at its route, as a signed session (C2). */
+  const library = async (t: TestContext, operation: string, input: Record<string, unknown>) => {
+    const release = maintainScoutSessionCredentials(registry);
+    t.after(release);
+    const caller = registry.registerSdkSession({ id: `sdk:refusals-${randomUUID()}`, agent: "claude", name: "Refusals",
+      cwd: home, agentSessionId: `native-${randomUUID()}` });
+    const credential = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(caller.id)}`), "utf8").trim();
+    const response = await app.request("/mcp/workflow-library", { method: "POST", body: JSON.stringify({ operation, input }),
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "x-harness-token": ensureToken(),
+        [SCOUT_SUBMISSION_CREDENTIAL_HEADER]: credential } });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
   const draft = () => {
     const created = workflows.create(CreateWorkflowSchema.parse({ name: `Draft ${Math.random().toString(36).slice(2, 8)}` }));
     assert.ok(created.ok);
     return created.workflow;
   };
-  return { registry, store, personas, workflows, request, events, draft };
+  return { registry, store, personas, workflows, request, library, events, draft };
 }
 
 /** Point the ship and bugfix dispatch defaults at `workflowId` for one test. */
@@ -164,4 +184,43 @@ test("/api Persona repository-access writes return today's 403 while the preview
   const nowMissing = await f.request("/api/personas/missing/repository-access", "PATCH", { expectedAccessRevision: 1, repositoryAccess: "read" });
   assert.equal(nowMissing.status, 404);
   assert.equal(nowMissing.body.code, "persona_not_found");
+});
+
+test("the library tool refuses the same kind-default and repository-access requests with its own codes", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  const setAccess = overrideFeatureFlag(t, PERSONA_REPOSITORY_ACCESS_FLAG_ID, false);
+  const f = fixture();
+  const workflow = f.draft();
+  defaultFor(t, workflow.id);
+  const revision = { workflowId: workflow.id, expectedDraftRevision: workflow.draftRevision };
+  for (const [path, method, operation] of [
+    [`/api/workflows/${workflow.id}`, "DELETE", "archive_workflow"],
+    [`/api/workflows/${workflow.id}/delete`, "POST", "delete_workflow"],
+  ] as const) {
+    const api = await f.request(path, method, { expectedDraftRevision: workflow.draftRevision });
+    assert.equal(api.status, 409);
+    assert.equal(api.body.code, undefined, "/api keeps today's body, which has no code");
+    const mcp = await f.library(t, operation, revision);
+    assert.equal(mcp.status, 409, operation);
+    assert.equal(mcp.body.code, "kind_default", operation);
+    assert.deepEqual((mcp.body.current as { kinds: string[] }).kinds, ["ship", "bugfix"]);
+  }
+  assert.ok(f.store.getWorkflow(workflow.id), "neither surface archived or deleted it");
+
+  // Repository access while its preview is off: 403 through both, each in its own words.
+  const apiCreate = await f.request("/api/personas", "POST", { name: "Reader", guidanceMarkdown: "# Read", repositoryAccess: "read" });
+  assert.deepEqual(apiCreate, { status: 403, body: REPOSITORY_ACCESS_OFF });
+  const mcpCreate = await f.library(t, "create_persona", { name: "Reader", guidanceMarkdown: "# Read", repositoryAccess: "read" });
+  assert.equal(mcpCreate.status, 403);
+  assert.equal(mcpCreate.body.code, "flag_disabled");
+  const plain = f.personas.create({ name: "Plain", description: "", guidanceMarkdown: "# Read", runner: null, model: null, repositoryAccess: "none" });
+  assert.ok(plain.ok);
+  const access = { expectedAccessRevision: plain.persona.repositoryAccessRevision ?? 1, repositoryAccess: "read" };
+  assert.deepEqual(await f.request(`/api/personas/${plain.persona.id}/repository-access`, "PATCH", access), { status: 403, body: REPOSITORY_ACCESS_OFF });
+  const mcpSet = await f.library(t, "set_persona_repository_access", { personaId: plain.persona.id, ...access });
+  assert.equal(mcpSet.status, 403);
+  assert.equal(mcpSet.body.code, "flag_disabled");
+  setAccess(true);
+  const allowed = await f.library(t, "set_persona_repository_access", { personaId: plain.persona.id, ...access });
+  assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
 });

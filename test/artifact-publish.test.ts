@@ -17,16 +17,102 @@ function session(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test("a Claude session is asked to publish the exact file, unchanged, with the Artifact tool", () => {
+test("a Claude session is asked to create a Claude artifact from the exact file, unchanged, without naming a tool", () => {
   const state = artifactPublishState(session(), REPORT, false);
   assert.equal(state.ok, true);
   if (!state.ok) return;
   assert.equal(state.label, "Claude artifact");
   assert.match(state.prompt, /^Publish docs\/reports\/auth-flow\/report\.html as a Claude artifact\./);
-  assert.match(state.prompt, /Artifact tool with file_path set to exactly that file/);
+  // The exact file, from its path: the property to look for, not a tool to call.
+  assert.match(state.prompt, /from the file at exactly that path/);
+  assert.match(state.prompt, /reads the file from its path, not one that takes the page's text as an argument/);
+  assert.match(state.prompt, /never create the artifact by pasting, retyping or copying the file's content/);
+  // Unchanged.
   assert.match(state.prompt, /do not edit, rewrite, reformat, regenerate or copy it first/);
-  assert.match(state.prompt, /If the Artifact tool is not available in this session, say so and stop/);
-  assert.match(state.prompt, /Reply with the artifact's claude\.ai link\./);
+  assert.match(state.prompt, /do not add or change any content/);
+  // The stop rule applies only to a session with no way at all to create a Claude artifact.
+  assert.match(
+    state.prompt,
+    /If this session has no way at all to create a Claude artifact, say so and stop without publishing anything else/,
+  );
+  assert.match(state.prompt, /Reply with the artifact's claude\.ai link\.$/);
+});
+
+/**
+ * Every word the Claude publish prompt uses. A tool can be named in any shape, including a
+ * plain lowercase word such as "upload", so the prompt is held to a closed vocabulary rather
+ * than to patterns: a word that is not listed fails until someone adds it here, which is the
+ * moment to ask whether it names a tool. The words are compared lowercased, with surrounding
+ * punctuation stripped.
+ */
+const PROMPT_VOCABULARY = new Set(
+  (
+    "publish as a claude artifact create the from file at exactly that path using whichever of " +
+    "your available tools creates local choose tool reads its not one takes page's text an " +
+    "argument and never by pasting retyping or copying file's content it is do edit rewrite " +
+    "reformat regenerate copy first add change any if this session has no way all to say so " +
+    "stop without publishing anything else reply with artifact's claude.ai link"
+  ).split(" "),
+);
+
+/** The words of a prompt, minus its file path, that are not in PROMPT_VOCABULARY. */
+function unknownWords(prompt: string, path: string): string[] {
+  return prompt
+    .split(path)
+    .join(" ")
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => word.replace(/^[,.:;]+|[,.:;]+$/g, ""))
+    .filter((word) => word !== "" && !PROMPT_VOCABULARY.has(word));
+}
+
+test("the Claude publish prompt names no tool, so an equivalent under another name is not 'unavailable'", () => {
+  // 2026-12-18: a session with an artifacts MCP server's publish-from-file tool read "the
+  // Artifact tool is not available" literally, stopped and published nothing.
+  const state = artifactPublishState(session(), REPORT, false);
+  assert.equal(state.ok, true);
+  if (!state.ok) return;
+  assert.deepEqual(unknownWords(state.prompt, REPORT), []);
+  // The first line is part of that: a path that looks like an identifier is not a tool name.
+  const oddPath = "docs/reports/My_Report.v2/reportFinal.html";
+  const odd = artifactPublishState(session(), oddPath, false);
+  assert.equal(odd.ok, true);
+  if (odd.ok) assert.deepEqual(unknownWords(odd.prompt, oddPath), []);
+  assert.doesNotMatch(state.prompt, /\bArtifact tool\b|file_path|publish_files|publish_version/);
+  // The stop rule is no longer conditional on a tool by name.
+  assert.doesNotMatch(state.prompt, /is not available/);
+});
+
+test("a word outside the prompt's vocabulary, such as a plain lowercase tool name, is caught", () => {
+  // "Call upload." leaves every other prompt assertion passing. Each mutation below edits the
+  // generated prompt itself, so the check is shown to reject the real text.
+  const state = artifactPublishState(session(), REPORT, false);
+  assert.equal(state.ok, true);
+  if (!state.ok) return;
+  const closing = "\n\nReply with the artifact's claude.ai link.";
+  assert.ok(state.prompt.endsWith(closing));
+  const cases: [string, string, string[]][] = [
+    ["a new instruction before the closing reply", state.prompt.replace(closing, `\n\nCall upload.${closing}`), ["call", "upload"]],
+    [
+      "a name appended to an existing sentence",
+      state.prompt.replace("from a local file.", "from a local file via upload."),
+      ["via", "upload"],
+    ],
+    [
+      "a name on the first line",
+      state.prompt.replace("as a Claude artifact.", "as a Claude artifact with share."),
+      ["share"],
+    ],
+    [
+      "an instruction on the first line made of listed words, caught by its verb",
+      state.prompt.replace("as a Claude artifact.", "as a Claude artifact. Use the publish tool."),
+      ["use"],
+    ],
+  ];
+  for (const [label, mutated, added] of cases) {
+    assert.notEqual(mutated, state.prompt, `${label} changed the prompt`);
+    assert.deepEqual(unknownWords(mutated, REPORT), added, label);
+  }
 });
 
 test("Markdown and .htm sources publish; other files say which types can", () => {

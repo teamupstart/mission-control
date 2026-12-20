@@ -1003,6 +1003,52 @@ When a sweep in On skips something only the operator can resolve, such as local 
 finished task, a state quarantine or a lease whose task was deleted, it posts one Mission
 Control notice to the inbox's Reports. It posts again only when that set changes.
 
+#### Operator attention
+
+Beside that notice, each sweep in On or Dry run keeps one structured record per thing only the
+operator can resolve, so later Inbox work can name and act on it. The daemon's `WorktreeSweep`
+holds the one copy, persisted as `attention` in the `worktreeSweep` app config entry, at most
+128 records. A record names its target by a deterministic id:
+
+| Id | Target |
+| --- | --- |
+| `task:<taskId>` | A task's checkouts that retention refused for local work or unpublished commits. All of a multi-repository task's checkouts are one record. |
+| `slot:<slotId>` | A pool slot in an operator quarantine, or leased to a deleted task. |
+| `leftover:<root>/<name>` | An ownerless folder with files no commit holds. |
+| `registered:<root>/<name>` | An ownerless checkout Git still registers, refused by its proofs. |
+| `unknown:<root>/<name>` | An orphaned folder of a repository Mission Control does not know. |
+| `holding:<id>` | A holding-area entry stuck mid-move, mid-restore or mid-purge. |
+
+Each record carries its owner (the task's title, status, session and pull request, a deleted
+task, or no owner), the repository, branch, path and size, the skip reason without absolute
+paths, and a read-only preview: at most 10 blocking files, relative to the checkout, and at most
+5 commits that `HEAD --not --remotes=origin` names, with totals. The previews run Git with
+`--no-optional-locks` and `core.fsmonitor=false`, five seconds per command, and read as nothing
+found on any failure, including a checkout whose `git status` fails or times out. Only a folder
+with no `.git` lists its top-level entries instead. A record is cleanable only when it has no task or its task is `done`,
+`failed` or `cancelled` (`isInboxCleanableTaskStatus`), and only a `done` task's record is
+selected by default.
+
+Between sweeps, a task change or removal, or a worktree change the sweep did not make, re-validates
+the records within two seconds without Git: a record whose task was returned or proved, whose slot
+left its quarantine, whose folder is gone or whose holding entry is no longer stuck leaves, and a
+task's status and pull request are refreshed. A record leaves only on a read that proves it
+resolved: a leftover whose proof threw or could not read process occupancy, a leftover under a root the inventory listed only in part
+or could not read, and a holding entry while the holding area or its manifest cannot be read all
+keep the record they already had. When the last record leaves, any question about
+them, its answers and the saved selection go with it. While anything is still flagged, a pending
+question stays pending and the saved selection keeps only the records that are still cleanable.
+An answer re-validates the records first. It is dropped when nothing is flagged any more or its
+question is no longer the pending one; otherwise it keeps only the records that are still there.
+A question still pending when the daemon starts is cleared, because the daemon that was answering
+it is gone.
+
+The registry reads the records live into the SSE snapshot as `worktreeCleanupAttention` and
+broadcasts every change as `worktree_cleanup_changed`, carrying the whole state. A sweep that
+moves only `lastSweepAt` is stored without a broadcast; the next snapshot carries it. Both carry the
+empty state while `automatic-worktree-cleanup` is off. The dashboard keeps the latest copy as
+`useEventStream().worktreeCleanupAttention`; no surface renders it yet.
+
 The settings MCP reads and sets `worktrees.automaticCleanup.mode`,
 `worktrees.automaticCleanup.holdDays` and `worktrees.automaticCleanup.pauseRetention`. It reads `worktrees.automaticCleanup.summary`, which is
 read-only and path-free: the last sweep and the last 24 hours. `GET /api/worktrees` carries the

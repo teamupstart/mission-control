@@ -20,14 +20,16 @@ import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environm
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
 import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
+import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
-import { HELD_PAGE_SIZE, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
+import { HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -40,7 +42,7 @@ import { setIntentStopAsking } from "./intent/stop-asking.ts";
 import { fileIntentMismatch, readIntentMismatch } from "./intent/mismatch.ts";
 import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
-import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
+import { isForemanCaller, isIntentOperator, reviewOperatorActor, reviewResolveRefusal } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -86,6 +88,7 @@ import { redeemResidentMcpTicket } from "./residents/mcp-launch.ts";
 import { registerResidentInstructionRoutes, registerResidentLoopRoutes } from "./residents/routes.ts";
 import { createReviewResolver } from "./resolve-review.ts";
 import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
+import { AuthoringProposals } from "./workflows/authoring-proposals.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
 import { residentTurnOrigin } from "./residents/loop-store.ts";
 import type { CopilotSupervisor } from "./copilot/supervisor.ts";
@@ -105,7 +108,9 @@ import { StackAwaitReplacementSchema, type ForemanConfig } from "@shared/protoco
 import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
 import {
   isOperatorDashboardRequest, registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
+  withoutRemoteControlLink,
 } from "./session-control.ts";
+import { registerRemoteControlRoutes, residentRemoteControlSaveRefusal } from "./remote-control-routes.ts";
 import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
 import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
@@ -170,6 +175,7 @@ import {
   recordLaunchFailureReport,
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
+import { registerRepoSetupRoutes } from "./repo-setup/routes.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
@@ -200,7 +206,7 @@ import { settingsRefreshDomain } from "@shared/session-settings-metadata.ts";
 import { typedSettings, type SettingsOwners } from "./session-settings-owners.ts";
 import { InvalidSettingValue } from "./settings-dispatcher.ts";
 import { registerSessionSettingsRoutes } from "./session-settings.ts";
-import { residentLoopSettings } from "./residents/settings.ts";
+import { residentLoopSettings, residentRemoteControlSettings } from "./residents/settings.ts";
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { TypeOf, ZodTypeAny } from "zod";
@@ -988,7 +994,7 @@ const FOREMAN_INSTRUCTIONS_BODY_MAX_BYTES =
  *
  * `StandingInstructionsUpdateSchema` permits up to `STANDING_INSTRUCTIONS_MAX_REPOSITORIES`
  * keys in one request, each a key of up to `STANDING_INSTRUCTIONS_MAX_KEY_LENGTH` and a box
- * of up to `STANDING_INSTRUCTIONS_MAX_LENGTH`, plus the machine-wide default. Budgeting for
+ * of up to `STANDING_INSTRUCTIONS_MAX_LENGTH`, plus the default and resident boxes. Budgeting for
  * a single box and a single key made a bulk write - eleven full repositories is enough - a
  * 413 BEFORE the schema it satisfies was ever consulted, which is the worst kind of refusal:
  * the API says yes and the transport says no, with no way for a caller to tell which limit it
@@ -1002,7 +1008,7 @@ const STANDING_INSTRUCTIONS_BODY_MAX_BYTES =
   (STANDING_INSTRUCTIONS_MAX_LENGTH + STANDING_INSTRUCTIONS_MAX_KEY_LENGTH) *
     STANDING_INSTRUCTIONS_MAX_REPOSITORIES *
     6 +
-  STANDING_INSTRUCTIONS_MAX_LENGTH * 6 +
+  STANDING_INSTRUCTIONS_MAX_LENGTH * 2 * 6 +
   16 * 1024;
 /**
  * The same ×6 headroom as a Persona's, and derived from the prompt ceiling rather than
@@ -1622,6 +1628,10 @@ export interface RouteDeps {
   worktreeOperations?: WorktreeOperationsService;
   /** Automatic worktree cleanup. Its status and actions answer 503 without it. */
   worktreeSweep?: WorktreeSweep;
+  /** Snapshot-bound direct cleanup for the Attention Inbox. */
+  worktreeInboxCleanup?: WorktreeInboxCleanup;
+  /** Read-only Q&A inspector for flagged worktrees in the Attention Inbox. */
+  worktreeCleanupQa?: WorktreeCleanupQaService;
   /** Daemon-owned model discovery/cache service. */
   modelCatalogs?: HarnessModelCatalogService;
   /** Daemon-owned public issue writer. */
@@ -1724,6 +1734,8 @@ export const ROUTE_DEP_NAMES = [
   "worktrees",
   "worktreeOperations",
   "worktreeSweep",
+  "worktreeInboxCleanup",
+  "worktreeCleanupQa",
   "modelCatalogs",
   "productIssues",
   "fileComments",
@@ -2074,6 +2086,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     worktrees,
     worktreeOperations,
     worktreeSweep,
+    worktreeInboxCleanup,
+    worktreeCleanupQa,
     modelCatalogs,
     productIssues,
     fileComments,
@@ -2147,6 +2161,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }
   // A filed plan form's answer names the managed plan and revision it approved or did not.
   reviews?.addContinuationAddendum?.(filedPlanIdentityNote);
+  // A session's carded workflow library writes (docs/plans/mcp-workflow-authoring/, Phase 4): the
+  // card is an ordinary review the daemon words itself, and a person's answer to it is applied by
+  // the resolve route below, inside the transaction that records the answer. Guarded like
+  // `residentInstructions` above: route tests pass a null or stub `reviews`.
+  const authoringProposals = reviews && typeof reviews.onAgentWithdrawal === "function"
+    ? new AuthoringProposals({
+      registry,
+      reviews,
+      workflows: () => workflows ?? null,
+      personas: () => personas ?? null,
+      sessionActions: () => sessionActions ?? null,
+    })
+    : null;
+  // The requester learns what its approved, declined or stale request did in the answer message.
+  if (authoringProposals) {
+    reviews?.addContinuationAddendum?.((review) => authoringProposals.continuationNote(review.id));
+  }
 
   // The daemon binds to loopback, but that alone doesn't stop a web page the user
   // visits from reaching here via DNS-rebinding (the browser sends the *attacker's*
@@ -2472,6 +2503,36 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   });
 
+  // Snapshot-bound direct cleanup for the Attention Inbox: acts strictly on fixed itemIds[]
+  // currently flagged by automatic worktree cleanup, never accepting a wildcard.
+  app.post("/api/worktrees/inbox-cleanup", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    const cleanup = worktreeInboxCleanup ?? (worktreeSweep && worktreeOperations
+      ? createDaemonWorktreeInboxCleanup({ registry, tasks, operations: worktreeOperations, sweep: worktreeSweep })
+      : null);
+    if (!cleanup) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const parsed = await parseBody(c, InboxWorktreeCleanupRequestSchema);
+    if (!parsed.ok) return parsed.res;
+    return c.json(await cleanup.run(parsed.data.itemIds));
+  });
+
+  // Strictly read-only worktree Q&A investigation from the Attention Inbox: saves checked rows,
+  // advances the card out of To answer immediately, inspects flagged worktrees read-only, and
+  // resurfaces the card with the answer or deterministic Git/FS fallback findings.
+  app.post("/api/worktrees/inbox-cleanup/question", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeCleanupQa) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const parsed = await parseBody(c, InboxWorktreeQuestionRequestSchema);
+    if (!parsed.ok) return parsed.res;
+    const outcome = worktreeCleanupQa.ask(parsed.data);
+    if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+    return c.json(outcome.accepted, 202);
+  });
+
   // Leftover checkouts alone, for Settings > Storage's overview: no native pool observation.
   app.get("/api/worktrees/leftovers", async (c) => {
     if (!worktreeOperations) return c.json({ error: "worktree operations unavailable" }, 503);
@@ -2647,7 +2708,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       : undefined,
   });
 
-  app.get("/api/sessions", (c) => c.json(registry.sessionList()));
+  // An agent caller (a session's shell or MCP server) gets every session without its Remote Control
+  // link, which is the operator's alone (`SessionRemoteControl.url`).
+  // The Remote Control link reaches only the operator's dashboard; every other reader gets the state.
+  app.get("/api/sessions", (c) => c.json(isOperatorDashboardRequest(c) ? registry.sessionList() : registry.sessionList().map(withoutRemoteControlLink)));
 
   // --- Pausing sessions: one session, Pause all, and the priority session ---
   registerPauseRoutes(app, pauses);
@@ -2722,6 +2786,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews);
   registerWorkflowLibraryMcpRoute(app, {
     registry, workflows: workflowManager, personas: personaManager, sessionActions: () => sessionActions ?? null,
+    proposals: () => authoringProposals,
   });
   const localPlans = workflows ? workflows.localPlanPublication(tasks) : null;
   app.use("/api/*", workflowActionTelemetry(() => workflowManager()?.store ?? null));
@@ -3461,7 +3526,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, PublishWorkflowSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.publish(c.req.param("id"), parsed.data.expectedDraftRevision, undefined, parsed.data.requestId);
+    const result = manager.publish(c.req.param("id"), parsed.data.expectedDraftRevision, undefined, parsed.data.requestId,
+      { source: "library" });
     if (!result.ok && result.reason === "validation") {
       return c.json({ error: "workflow validation failed", code: "workflow_validation", diagnostics: result.diagnostics ?? [] }, 422);
     }
@@ -5069,6 +5135,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(await repoIndexView());
   });
 
+  // Agent setup for a repository (`docs/repo-setup.md`), behind the `repo-setup` preview.
+  registerRepoSetupRoutes(app, registry);
   // Resolve a typed path to its canonical git repo root, so the Foreman allowlist
   // picker stores what the server actually gates on (a realpath'd top-level) and
   // rejects a non-repo path instead of letting a typo sit inertly on the list.
@@ -5469,6 +5537,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     async (c) => {
       const parsed = await parseBody(c, StandingInstructionsUpdateSchema);
       if (!parsed.ok) return parsed.res;
+      if (parsed.data.residents !== undefined) {
+        if (sessionControlCallerRefusal(c) !== null) {
+          return c.json({ error: "Only the operator can edit resident standing instructions." }, 403);
+        }
+        const disabled = disabledFeatureResponse(c, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID);
+        if (disabled) return disabled;
+      }
 
       // Every repository key is canonicalized HERE, on the way in, and the stored key is
       // `.path` and never `.repoRoot`. The two differ in exactly the way that breaks this
@@ -5494,6 +5569,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const result = updateStandingInstructions({
         expectedEtag: parsed.data.expectedEtag,
         ...(parsed.data.default !== undefined ? { default: parsed.data.default } : {}),
+        ...(parsed.data.residents !== undefined ? { residents: parsed.data.residents } : {}),
         ...(parsed.data.repositories !== undefined ? { repositories } : {}),
       });
       if (result.ok) return c.json(result.view);
@@ -6943,7 +7019,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   const resolveReview = createReviewResolver(registry, reviews, residentInstructions,
-    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true));
+    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true), authoringProposals);
   app.post("/api/reviews/:id/resolve", async (c) => {
     const parsed = await parseBody(c, ResolveReviewSchema);
     if (!parsed.ok) return parsed.res;
@@ -6959,6 +7035,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         binding.submissionDigest === inboxDigest(parsed.data.response, parsed.data.selections, parsed.data.approveFutureBundles === true))
       : undefined;
     if (voiceClaim !== undefined && !native) return c.json({ error: "This voice answer is no longer available." }, 409);
+    // Who may be recorded as answering: the dashboard for `human`, the token for `foreman`
+    // (plan 8.3). Later phases must not add a bypass here; the phone has its own guarded route.
+    const callerRefusal = reviewResolveRefusal(c, by, !!native);
+    if (callerRefusal) return c.json({ error: callerRefusal }, 403);
     if (parsed.data.voiceSubmitId) {
       const review = registry.getReview(id);
       if (!featureEnabled(VOICE_FLAG) || !getVoiceConfig().planFormsByVoice || by !== "human" ||
@@ -8062,6 +8142,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(r, r.ok ? 200 : 409);
   });
+
+  // Remote Control (`remote-control` preview): the operator's switch on an Agent SDK session, and
+  // Send /remote-control for a terminal one.
+  registerRemoteControlRoutes(app, { registry, sdkSessions });
 
   app.post("/api/sessions/:id/model", async (c) => {
     const parsed = await parseBody(c, SetSessionModelSchema);
@@ -10321,6 +10405,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const placementDisabled = disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
       if (placementDisabled) return placementDisabled;
     }
+    if (parsed.data.inbox?.workflowRuns !== undefined) {
+      if (operatorRefusal(c)) return c.json({ error: "Only the operator can change the workflow stall threshold." }, 403);
+      const disabled = disabledFeatureResponse(c, WORKFLOW_INBOX_CARDS_FLAG_ID);
+      if (disabled) return disabled;
+    }
     // `ui.inbox.writtenDetail` shapes future agents' Report guidance, so only the operator can
     // write it, and only while `focused-inbox` is enabled.
     if (parsed.data.inbox?.writtenDetail !== undefined) {
@@ -10793,6 +10882,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
         // A task keeps its call sign when redispatched under a new session author.
         const sameTask = (taskId: string | null) => target.kind === "session" && target.taskId !== null && target.taskId === taskId;
+        const focused = featureEnabled(FOCUSED_INBOX_FLAG_ID);
+        const visibleOpenReports = (authorKey: string) => {
+          const all = reports ? reports.openReportsBy(authorKey).filter(reportToRead) : [];
+          return focused && reports ? reports.filterVisibleInInbox(all) : all;
+        };
         if (open?.kind === "reply") {
           const reply = replies?.get(open.id);
           return reply && replies?.isListedVisible(reply) && (reply.author.key === key || sameTask(reply.taskId)) ? open : undefined;
@@ -10803,17 +10897,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           return report.author.key === key || sameTask(report.taskId) ? open : undefined;
         }
         if (!key) return undefined;
-        // The agent's only unread item, counting its listed Replies with its reports.
-        const report = reports ? resolveMarkReadTarget(key, reports.openReportsBy(key), null) : null;
-        const reportCount = reports ? reports.openReportsBy(key).filter(reportToRead).length : 0;
+        // The agent's only unread item, counting its listed Replies with its visible reports.
+        // A paired Report + Reply still has two distinct unread sources (so singular voice
+        // commands never implicitly clear both without opening the card).
+        const openReports = visibleOpenReports(key);
+        const report = resolveMarkReadTarget(key, openReports, null);
         const listed = replies?.listedFor(key) ?? [];
-        if (reportCount + listed.length !== 1) return undefined;
+        if (openReports.length + listed.length !== 1) return undefined;
         return report ? { kind: "report", id: report.id } : { kind: "reply", id: listed[0]!.id };
       },
       unreadKind: target => {
         const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
         if (!key) return undefined;
-        if (reports?.openReportsBy(key).some(reportToRead)) return "report";
+        const openReports = reports ? reports.openReportsBy(key).filter(reportToRead) : [];
+        const visibleReports = featureEnabled(FOCUSED_INBOX_FLAG_ID) && reports
+          ? reports.filterVisibleInInbox(openReports)
+          : openReports;
+        if (visibleReports.length > 0) return "report";
         return replies?.listedFor(key).length ? "reply" : undefined;
       },
       markUndrawnRead: async read => read.kind === "reply"
@@ -10934,6 +11034,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     ...getTypedSettings(), ...specialized, ...workflowDefaults, pipelineRuntime,
     ...taskSourceSettings({ read: getTaskSourcesConfig, apply: applyTaskSourceSettings, changed: settingsChanged }),
     ...(residents ? residentLoopSettings(residents, registry, caller) : []),
+    ...(residents ? residentRemoteControlSettings() : []),
   ]);
 
   app.get("/api/storage/reconciles", (c) => {
@@ -11368,7 +11469,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   };
   registerTrustedFolderRoutes(app, trustedFolderDeps);
   // Clone a GitHub repository by owner/name through the operator's gh, behind the
-  // `repository-clone` preview. Trust on success goes through the same writers, and the same
+  // `repository-clone` flag. Trust on success goes through the same writers, and the same
   // post-save effects, as the trust routes above.
   registerRepoCloneRoutes(app, {
     changed: id => registry.emitRepoCloneChanged(id),
@@ -11842,6 +11943,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, CreateResidentProfileSchema);
     if (!parsed.ok) return parsed.res;
+    const remoteRefused = residentRemoteControlSaveRefusal(c, null, parsed.data.settings);
+    if (remoteRefused) return remoteRefused;
     const result = residents.createProfile(parsed.data.settings);
     return result.ok
       ? c.json(result.profile, 201)
@@ -11852,6 +11955,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, UpdateResidentProfileSchema);
     if (!parsed.ok) return parsed.res;
+    const current = registry.listResidentProfiles().find((profile) => profile.id === c.req.param("id"));
+    const remoteRefused = residentRemoteControlSaveRefusal(c, current?.settings, parsed.data.settings);
+    if (remoteRefused) return remoteRefused;
     const result = residents.updateProfile(
       c.req.param("id"),
       parsed.data.expectedRevision,

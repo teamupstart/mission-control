@@ -494,7 +494,7 @@ for (const [producer, provenance] of [
     });
     const unverified = await standalone.request(`/api/reviews/${unverifiedReview.id}/resolve`, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({
         action: "answer", by: "human", response: "Yes, disable it everywhere.", workflowDecisionRequestId: requestId,
       }),
@@ -504,20 +504,20 @@ for (const [producer, provenance] of [
     assert.equal(loadReview(unverifiedReview.id)?.status, "pending");
     const ordinary = await standalone.request(`/api/reviews/${unverifiedReview.id}/resolve`, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({ action: "answer", response: "Yes, disable it everywhere." }),
     });
     assert.equal(ordinary.status, 200);
     const tampered = await app.request(`/api/reviews/${reviewId}/resolve`, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({ action: "answer", response: "Disable all recovery.", workflowDecisionRequestId: requestId }),
     });
     assert.equal(tampered.status, 403);
     assert.equal(loadReview(reviewId)?.status, "pending");
     const resolved = await app.request(`/api/reviews/${reviewId}/resolve`, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({ action: "answer", by: "human", response, workflowDecisionRequestId: requestId }),
     });
     assert.equal(resolved.status, 200);
@@ -620,7 +620,7 @@ for (const boundary of ["upstream check", "queued Persona", "running Persona", "
       : checkRuns === 1 || personaQueued || prompts.length === 1, `${boundary} did not start`);
 
     const answer = "Allow manual recovery only for pre-upgrade non-empty remnants. Keep automatic recovery for new leases.";
-    const headers = { host: "127.0.0.1:7317", "content-type": "application/json" };
+    const headers = { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" };
     if (upstreamCheck) {
       const review = reviews.create(sessionId, "input", "Which hand-back recovery policy applies?", "", null,
         { workflowDecisionEligible: true });
@@ -1030,7 +1030,7 @@ test("a repair and Foreman read the same late operator answers without rewriting
   assert.equal(loadReview(reminderOnlyId)?.workflowDecisionEligible, false);
   const reminderAnswer = await app.request(`/api/reviews/${reminderOnlyId}/resolve`, {
     method: "POST",
-    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     body: JSON.stringify({ action: "answer", by: "human", response: "Yes." }),
   });
   assert.equal(reminderAnswer.status, 200);
@@ -3192,7 +3192,7 @@ for (const { label, note, edited, eligible, leaveBlocked = false } of [
     const selections = [{ decisionId: decision.id, selected: [option.id], other: note || null }];
     const response = formatResponse(form.decisions!, selections, decisionLead("input"));
     const resolved = await app.request(`/api/reviews/${review.id}/resolve`, {
-      method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({ action: "answer", by: "human", selections, response,
         workflowDecisionRequestId: "f2345678-1234-4234-8234-123456789abc" }),
     });

@@ -52,7 +52,7 @@ function useOverlayOffset(connection?: VoiceClockSample) {
     if (!initial.uncertain) return;
     const controller = new AbortController();
     void refineVoiceCardClock(clock,
-      () => probeVoiceCardClock(signal => fetchVoiceCardTime(signal, VOICE_MONOTONIC_TIME_HEADER), controller.signal),
+      () => probeVoiceCardClock(signal => fetchVoiceCardTime(signal, VOICE_MONOTONIC_TIME_HEADER), controller.signal, true),
       estimate => setOffset(estimate.offset), controller.signal, [0, 100]);
     return () => controller.abort();
   }, [connection]);

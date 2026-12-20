@@ -2312,10 +2312,12 @@ test("cancelling implementation preserves the successful Engineer commission", a
   const stopped = new Promise<void>((resolve) => {
     releaseStop = resolve;
   });
+  const stopOptions: unknown[] = [];
   const supervisor = {
     handleFor: () => ({}),
     taskLiveness: () => null,
-    stop: async () => {
+    stop: async (_id: string, options?: unknown) => {
+      stopOptions.push(options);
       markStopStarted();
       await stopped;
     },
@@ -2341,6 +2343,8 @@ test("cancelling implementation preserves the successful Engineer commission", a
   const preserved = registry.pipelineCommission(commission.id);
   assert.deepEqual(preserved, commission);
   assert.equal(pipelineCommissionLine(preserved!), "Awaiting spec merge");
+  // A cancel ends the session, and with it Remote Control (D17).
+  assert.deepEqual(stopOptions, [{ endRemoteControl: true }]);
 });
 
 test("cancellation during SDK start stops the newly created Engineer host", async () => {

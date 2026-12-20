@@ -85,7 +85,7 @@ function scanAge(scannedAt: number): string {
 }
 
 /**
- * The Clone folder row (`repository-clone` preview): where repositories cloned from GitHub land.
+ * The Clone folder row (`repository-clone` flag): where repositories cloned from GitHub land.
  * Drawn whatever the index holds, because this is where the folder is changed after the first
  * run (D3). Until the operator confirms one it shows the suggestion, marked as not saved.
  */

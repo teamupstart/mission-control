@@ -22,8 +22,18 @@ import { useUnstartedWorkflow } from "../../lib/workflow-unstarted.ts";
 import { ActionBar } from "../ActionBar.tsx";
 import { Keycap } from "../Keycap.tsx";
 import { ModePicker } from "../ModePicker.tsx";
+import {
+  RemoteControlBand,
+  RemoteControlConfirm,
+  RemoteControlMovedNotice,
+  RemoteControlSwitch,
+  RemoteControlTerminalButton,
+  RemoteControlToast,
+  useRemoteControl,
+} from "../RemoteControl.tsx";
 import { StandingInstructionsChip } from "../StandingInstructionsChip.tsx";
-import { ShapingChip } from "../ShapingChip.tsx";
+import { sessionShaping, ShapingHeadMark, shapingRevealKey } from "../ShapingChip.tsx";
+import { pendingRevealAction } from "../ShapingTurnCard.tsx";
 import { SessionScoutsPane } from "../scouts/SessionScoutsPane.tsx";
 import { IntentView } from "../IntentView.tsx";
 import { isIntentProposalReview } from "@shared/intent.ts";
@@ -464,6 +474,32 @@ export function ConsoleDetail({
     }
   }
 
+  /**
+   * Show the task context card for the header's degraded mark, switching to the Conversation tab
+   * first when another is up. Like `focusPending`, the reveal waits for that tab to mount. When no
+   * card is drawn there, `openDialog` is the fallback, so the mark always leads somewhere.
+   */
+  const revealPending = useRef<{ launchKey: string; openDialog: () => void } | null>(null);
+  function revealTaskContext(openDialog: () => void, launchKey: string): void {
+    if (tab === "conversation") {
+      if (!transcriptRef.current?.revealTaskContext(openDialog)) openDialog();
+      return;
+    }
+    revealPending.current = { launchKey, openDialog };
+    setTab("conversation");
+  }
+  useEffect(() => {
+    if (tab !== "conversation" || !revealPending.current) return;
+    const { launchKey, openDialog } = revealPending.current;
+    revealPending.current = null;
+    // The click was for one launch's mark. If the session took another launch (or lost its
+    // record) while the tab switched, the click is dropped rather than shown for the new one.
+    const record = sessionShaping(session);
+    const current = record && session.task ? shapingRevealKey(record, session.task.id) : null;
+    if (pendingRevealAction(launchKey, current, false) !== "run") return;
+    if (!transcriptRef.current?.revealTaskContext(openDialog)) openDialog();
+  }, [tab, session]);
+
   useEffect(() => {
     if (tab !== "conversation" || !focusPending.current) return;
     const { report } = focusPending.current;
@@ -504,6 +540,7 @@ export function ConsoleDetail({
     runtimeState,
   );
   const live = session.state !== "exited" && session.state !== "stopping";
+  const remoteControl = useRemoteControl(session, live);
   const canSend = canMessage(session);
   const canRename = canRenameSession(session);
   const dialog = activePaneDialog(session);
@@ -665,7 +702,8 @@ export function ConsoleDetail({
             chip that re-resolved would quote it text it never saw the moment the operator
             edits the rule, which is exactly when they are most likely to be reading it. */}
         <StandingInstructionsChip sessionId={session.id} />
-        <ShapingChip session={session} />
+        {/* Only while this session's launch was degraded: an amber mark that shows the card in the conversation. */}
+        <ShapingHeadMark session={session} reveal={revealTaskContext} />
         {/* One chip per review: a multi-repo task's session
             names each repository, a single-repo one is unchanged. */}
         <WorkflowChips runs={workflowRuns} onOpen={view.onOpenWorkflowRun} />
@@ -760,12 +798,23 @@ export function ConsoleDetail({
 
             A sibling of `RuntimeMetaRow` rather than a child: that row returns null for a
             session with no model, thinking level or context, and the mode chip must not
-            disappear with it. */}
+            disappear with it.
+
+            Remote Control sits just before it, beside the mode it is read against (picked
+            mock-up view 1); a terminal session gets Send /remote-control there instead (view 7).
+            Both are kept at every rung of the header ladder, since this is the only surface
+            that offers them. */}
+        <RemoteControlSwitch rc={remoteControl} />
+        <RemoteControlTerminalButton session={session} rc={remoteControl} />
         <ModePicker session={session} />
         <RuntimeMetaRow meta={session.meta} session={session} />
         <CostChip cost={session.cost} />
       </header>
       <PrBranchUpdateDetails session={session} />
+      <RemoteControlBand session={session} rc={remoteControl} />
+      {remoteControl.confirmOpen && (
+        <RemoteControlConfirm session={session} onConfirm={remoteControl.confirm} onClose={remoteControl.cancel} />
+      )}
 
       {/* Paused, or the priority session: a band of its own under the header, the way the
           resident and blocker bands sit, with the way back in it. Part of the State badge
@@ -1166,6 +1215,8 @@ export function ConsoleDetail({
       </div>
 
       {live && <div ref={actionFeedbackRef} />}
+      <RemoteControlMovedNotice session={session} rc={remoteControl} />
+      <RemoteControlToast rc={remoteControl} />
       <footer className="detail-foot">
         {/* No ModePicker here: it leads the header cluster now. Keeping a copy in both
             places would be exactly the duplication this band was tightened to remove. */}

@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure } from "@shared/voice-replies.ts";
+import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { dismissPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
 import { PreviewLinksContext } from "./Markdown.tsx";
 import { InboxFilePreview, type InboxFile } from "./InboxFilePreview.tsx";
@@ -109,6 +109,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   ensemble_decision: "Decisions",
   session_control_request: "Session control requests",
   session_reviews: "Questions from agents",
+  authoring_card: "Workflow library approvals",
   session_dialog: "Parked on a menu",
   pipeline_halt: "Pipeline halts",
   pipeline_commission: "Pipeline lifecycle",
@@ -147,6 +148,8 @@ export interface InboxReportControls extends ReportEntryControls {
   publishStateFor: (report: ReportItem) => ReportPublishState;
   /** Go to its published archive. */
   onOpenArchive: (report: ReportItem) => void;
+  /** Explicitly labeled transactional joint read for a visible Report + paired Reply. */
+  onMarkReadWithReply?: (report: ReportItem, reply: VoiceReplyItem) => Promise<string | null>;
 }
 
 /**
@@ -910,6 +913,8 @@ function inboxSubject(item: AttentionItem): string {
       const latest = latestLaunchFailure(item.group);
       return fullTaskTitle(latest.title, latest.intent);
     }
+    case "authoring_card":
+      return item.requester?.name || "A session that has ended";
     case "session_control_request":
     case "session_reviews":
     case "session_dialog":
@@ -1107,6 +1112,27 @@ function InboxItem({
             questionTitleRef={questionTitleRef}
             files={files}
             onOpenPath={onOpenPath}
+          />
+        </section>
+      );
+    case "authoring_card":
+      // The requester is settling or gone, so there is no session to open: the card is answered
+      // here, and an approved change still applies (`docs/workflows.md`).
+      return (
+        <section className="inbox-item inbox-reviews">
+          <InboxHead
+            subject={subject}
+            facts={[relativeTime(item.review.createdAt), kind]}
+            actions={dismissButton}
+          />
+          <p className="inbox-line">
+            The session that asked for this has ended. Approving it still makes the change.
+          </p>
+          <ReviewCard
+            review={item.review}
+            namesAsker={false}
+            titleRef={item.review.id === initialQuestionId ? questionTitleRef : undefined}
+            session={item.requester}
           />
         </section>
       );
@@ -1322,6 +1348,10 @@ function InboxItem({
               error={readRefused.get(report.id) ?? null}
               onDismiss={onDismissReport?.(report)}
               mutesNotifyOnly={rules !== undefined}
+              pairedReply={focusedInbox ? item.pairedReplies?.[report.id] ?? null : null}
+              replyControls={replies}
+              onMarkReadWithReply={reports.onMarkReadWithReply}
+              deepLinkReplyId={deepLinkReplyId}
             />
           ))}
         </section>

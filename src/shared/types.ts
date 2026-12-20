@@ -1,4 +1,5 @@
 import type { WhatsNewCard } from "./whats-new.ts";
+import type { RepoSetupChangedEvent } from "./repo-setup.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
 import type { ManagedPlanPolicy, TaskPlanInput, PlanIdentity } from "./managed-plans.ts";
@@ -919,6 +920,12 @@ export interface Session {
    * any refused turn's notice for as long as the start lasts.
    */
   connectorsNotice?: SessionContextNotice;
+  /**
+   * Remote Control on an Agent SDK session (`remote-control` preview): off, connecting, on with
+   * its claude.ai link, or the CLI's error. Absent for a session that never had it turned on and
+   * for every terminal session. The link is the operator's alone; see `SessionRemoteControl`.
+   */
+  remoteControl?: import("./remote-control.ts").SessionRemoteControl;
   /**
    * Every terminal pane this session is reachable through, in naming-priority order and at
    * most one per backend. Empty for an unintegrated terminal or an SDK runtime.
@@ -4480,6 +4487,12 @@ export type ServerEvent =
        */
       storageHealth?: import("./storage-health.ts").StorageHealth | null;
       /**
+       * Worktrees automatic cleanup left for the operator, read live from the daemon's sweep.
+       * The empty state while `automatic-worktree-cleanup` is off. Optional so a snapshot from
+       * an older daemon still parses; absent reads as nothing flagged.
+       */
+      worktreeCleanupAttention?: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState;
+      /**
        * The latest committed restore marker, or null when this daemon has restored nothing.
        * Bounded to the same three public scalars as the incremental event. A fresh browser
        * baselines it; a reconnect compares it with the marker seen before the stream gap.
@@ -4734,6 +4747,12 @@ export type ServerEvent =
    */
   | { type: "worktrees_changed"; source?: "automatic_cleanup" }
   /**
+   * What automatic worktree cleanup has flagged for the operator changed: a sweep finished, a
+   * flagged worktree was resolved elsewhere, or a question about them was asked or answered.
+   * Carries the whole bounded state (at most 128 records), replaced whole by the receiver.
+   */
+  | { type: "worktree_cleanup_changed"; state: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState }
+  /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing
    * leaves the aggregate unchanged and publishes no frame.
@@ -4754,6 +4773,8 @@ export type ServerEvent =
    * A clone that lands also moves the repository index, announced by `repo_index_changed`.
    */
   | { type: "repo_clone_changed"; id: string }
+  /** A repository's agent setup state changed; the shape is the setup contract's (`src/shared/repo-setup.ts`). */
+  | RepoSetupChangedEvent
   /**
    * The operator dismissed attention-inbox rows. An invalidation signal: each open dashboard
    * re-reads `GET /api/attention/dismissals`, so a row dismissed in one window leaves the
@@ -4885,6 +4906,11 @@ export interface TranscriptMessage {
    */
   originSession?: TurnOriginSession;
   /**
+   * The device a Remote Control turn (`origin: "remote"`) was typed on, as Claude Code recorded it
+   * on the turn's row (`clientPlatform`: `android`, `ios`, `web`). Present only beside that origin.
+   */
+  clientPlatform?: string;
+  /**
    * True when this user turn may be a delegated message whose sender could not be established
    * (its words raced another send, or the send boundary was unknown). It carries no `origin`,
    * so it reads unlabelled; readers that count the operator's own words must skip it.
@@ -4969,8 +4995,36 @@ export type TranscriptPresentation =
  * The transcript file records all of them exactly as it records a person's typing, so without this the log credits the human
  * with instructions they never wrote - and hides the machinery doing its job. `intent` is the
  * notice the daemon sends when a session's intent changes (`src/server/intent/notice.ts`).
+ *
+ * `remote` is the one origin that IS the operator: a message typed into a Remote Control session
+ * from the Claude app or claude.ai/code, which Claude Code records on its own row
+ * (`origin.kind: "human"` with a `clientPlatform`). It is labelled so the dashboard can say where
+ * it came from, and counted as the operator's own steering everywhere else (`operatorTurn`).
+ * Appended last: the values are append-only.
  */
-export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent";
+export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent" | "remote";
+
+/** The origins Mission Control itself delivers a turn under; `remote` is typed on another device. */
+export type DeliveredTurnOrigin = Exclude<TurnOrigin, "remote">;
+
+/**
+ * Whether a user turn is the operator's own words: no other sender attributed, or typed by the
+ * operator through Remote Control. The ONE rule every reader that counts the operator's steering
+ * (Goal, Foreman, workflows, retros, the dashboard's "Yours") applies, so a new operator channel
+ * is added here rather than at each reader.
+ */
+export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved">): boolean {
+  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved;
+}
+
+/**
+ * Whether a turn's origin is the operator's own: none attributed, or typed through Remote Control.
+ * `operatorTurn` and every reader that looks at an origin alone use it, so a new operator channel
+ * is added here once.
+ */
+export function operatorOrigin(origin: TurnOrigin | undefined): origin is undefined | "remote" {
+  return origin === undefined || origin === "remote";
+}
 
 /** The session that typed a delegated turn: its id, and its name when the turn was sent. */
 export interface TurnOriginSession {

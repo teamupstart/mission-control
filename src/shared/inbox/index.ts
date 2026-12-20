@@ -25,8 +25,20 @@ export {
   type InboxWrittenPreview,
 } from "./preview.ts";
 export {
+  comparePairedReplyToReport,
+  conversationsShareContinuity,
+  projectReportReplyPairs,
+  reportMatchesReplyIdentity,
+  reportPairSnapshotToken,
+  standaloneReplyMembershipRevision,
+  type ConversationIdentityEndpoint,
+  type PairedReplyComparison,
+  type ReportReplyPairProjection,
+} from "./report-pairs.ts";
+export {
   buildReplyGroupLocalSummary,
   chunkReplyBatch,
+  filterVisibleReplies,
   isVerifiedReplyConversationKey,
   projectVisibleReplyGroups,
   replyBatchSnapshotToken,
@@ -86,9 +98,11 @@ export {
   INBOX_CATEGORY_OF_KIND,
   INBOX_SECTION_ORDER,
   isReportDismissed,
+  isReportVisibleInInbox,
   isReviewDismissed,
   launchFailureItemId,
   isStallDismissed,
+  type ReportInboxVisibilityContext,
   legacyStallDismissalUpgrade,
   pipelineSessionDisplay,
   questionOccurrence,

@@ -23,7 +23,7 @@ const MANIFEST_INPUT_MAX_CHARS = 4 * SHAPING_LIMITS.entryJsonBytes;
 
 /** Runs one dry run for the dialog. A failed request, as opposed to a failed shaper, is `ok: false`. */
 export type ShapingTestRunner = (
-  request: { id: string; repository: string; prompt: string; expect?: string },
+  request: { id: string; repository: string; prompt: string; expect?: string; manifest?: string },
   signal: AbortSignal,
 ) => Promise<{ ok: true; run: ShapingRun } | { ok: false; aborted: boolean; reason: string }>;
 
@@ -261,12 +261,17 @@ const OUTCOME_LABEL: Record<string, string> = {
  * Dry-run one shaper against a repository Mission Control knows: whatever its stored choice,
  * nothing is saved, and closing the dialog stops the run.
  */
-export function ShapingTestDialog({ id, label, revision, current, waiting = false, repositories, onTest, onClose }: {
+export function ShapingTestDialog({ id, label, revision, manifest = null, current, waiting = false, repositories, onTest, onClose }: {
   id: string;
   label: string;
-  /** The daemon's revision of the definition the operator chose to dry-run. Sent with the run. */
+  /** The daemon's revision of the registered definition the operator chose to dry-run. Sent with the run. */
   revision: string | null;
-  /** The revision stored for this id now, or null once it is gone. */
+  /**
+   * For a shaper found in the shapers folder, the hash of the manifest the operator chose to
+   * dry-run, sent in place of a revision. The daemon refuses the run once the folder holds another.
+   */
+  manifest?: string | null;
+  /** What this id is bound to now, of the same kind: its revision, or a folder shaper's manifest hash. Null once it is gone. */
   current: string | null;
   /**
    * A write to this shaper was accepted, but the revision it made has not reached the view: `current`
@@ -303,15 +308,17 @@ export function ShapingTestDialog({ id, label, revision, current, waiting = fals
     setResult(null);
     // Bound to the definition this dialog was opened for: the daemon refuses the run if it has
     // been replaced since, so a replacement is never run under this name.
-    const answer = await onTest({ id, repository: repository.trim(), prompt, ...(revision ? { expect: revision } : {}) }, abort.signal);
+    const binding = manifest ? { manifest } : revision ? { expect: revision } : {};
+    const answer = await onTest({ id, repository: repository.trim(), prompt, ...binding }, abort.signal);
     if (abort.signal.aborted) return;
     setRunning(false);
     if (answer.ok) setResult(answer.run);
     else setError(answer.reason);
   };
   const summary = result?.summary?.shapers.find((entry) => entry.id === id) ?? result?.summary?.shapers[0] ?? null;
-  // Another window replaced or removed this shaper while the dialog was open.
-  const replaced = current !== revision;
+  // Another window replaced or removed this shaper while the dialog was open, or its folder now
+  // holds another manifest.
+  const replaced = current !== (manifest ?? revision);
   return (
     <Overlay id={OVERLAY_IDS.shapingTest} className="modal shaping-dialog" role="dialog" ariaModal ariaLabel={`Dry-run ${label}`}
       onClose={onClose}>
@@ -334,8 +341,12 @@ export function ShapingTestDialog({ id, label, revision, current, waiting = fals
         {replaced && (
           <p role="alert" className="shaping-refusal">
             {current === null
-              ? `${label} was removed in another window, so it cannot be dry-run.`
-              : `${label} was replaced in another window since this dialog opened. Close it and dry-run the new definition from its row.`}
+              ? manifest
+                ? `${label} is no longer readable in the shapers folder, so it cannot be dry-run.`
+                : `${label} was removed in another window, so it cannot be dry-run.`
+              : manifest
+                ? `${label} changed in the shapers folder since this dialog opened. Close it and dry-run it again from its row.`
+                : `${label} was replaced in another window since this dialog opened. Close it and dry-run the new definition from its row.`}
           </p>
         )}
         {error && <p role="alert" className="shaping-refusal">{error}</p>}

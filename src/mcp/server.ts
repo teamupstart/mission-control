@@ -3,7 +3,7 @@ import {
 } from "@shared/pull-request-writing.ts";
 import { LAUNCH_CONTEXT_PARTS } from "@shared/home-dispatch.ts";
 import { launchContextAnswerText } from "@shared/launch-context-view.ts";
-import { finalReceiptLine, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
+import { finalReceiptLine, RequestIdSchema, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
 import { resolve } from "node:path";
 import {
   SettingsRequestSchema, SettingsToolInputSchema, isBoundedSettingsValue, settingsFailure, type SettingsResult,
@@ -1653,6 +1653,8 @@ server.registerTool(
         .describe("An http(s) link to go with the report, e.g. a pull request"),
       replaces: z.string().trim().regex(REPORT_ID_PATTERN, "must be a report id such as r-12").optional()
         .describe("The id of one of your earlier reports, still unread, that this one replaces"),
+      requestId: RequestIdSchema.optional()
+        .describe("Optional originating request id from a [mission-control:...] request marker when this report answers a specific operator request"),
     },
   },
   async (input) => {

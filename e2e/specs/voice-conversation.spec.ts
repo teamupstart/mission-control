@@ -7,6 +7,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
+import { routeOnce } from "../fixtures/route-once.ts";
 import { beSpeaker, beVoiceShortcut, voiceToken } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { capture, heard, test } from "../fixtures/voice-replies.ts";
@@ -510,11 +511,13 @@ for (const mutedOnLoad of [true, false]) {
           session_id: finch.id, final_record_id: expect.any(String), final_evidence: expect.stringMatching(/^(exact-prose|receipt)$/),
         }]);
 
-        // Mute after the operator clicks, before the daemon receives the switch.
-        await page.route(api("voice/conversation"), async route => {
+        // Mute after the operator clicks, before the daemon receives the switch. The mute reaches
+        // the page as a stream event while this handler runs, and the page reads the speaker again
+        // at once. `times: 1` would turn interception off under that read and leave it pending.
+        await routeOnce(page, api("voice/conversation"), async route => {
           await setLunaMuted(true);
           await route.continue();
-        }, { times: 1 });
+        });
         expect(await switchToLuna()).toBe(409);
         await expect(muteAlert).toBeVisible();
         await expect(toggle).toBeDisabled();

@@ -562,7 +562,20 @@ let checkpointer: WalCheckpointer | undefined;
 // 168: the unstarted-workflow safety net's nullable `foreman_queues.workflow_auto_submit` record.
 // 169: `session_retro_starts.retro_task_id`, nullable: the retro task filed or dispatched for the session,
 //      written once the task is filed and its launch has answered. An existing start keeps null and is found by its intent, as before.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 169;
+// 170: Focused Inbox Phase 4 verified Report-to-request correlation provenance: nullable
+//      `reports.request_link_source` and `reports.request_conversation_key` beside upgrades,
+//      with no backfill so pre-upgrade candidate `request_id` rows are never treated as proof.
+// 171: repository setup (`repo_setup_prompts`, and the append-only `repo_setup_tasks` and
+//      `repo_setup_prs`), three new empty tables written only while the `repo-setup` flag is on,
+//      except that `deleteTask` saves a setup task's unmerged pull request URLs whatever the flag.
+// 172: Remote Control on Agent SDK sessions: `sdk_sessions.remote_control_wanted` (default 0),
+//      `remote_control_bridge_id`, `remote_control_url` and `remote_control_changed_at`, all nullable
+//      with no backfill. Every older row reads as never turned on.
+// 173: the shared standing instructions pinned to each resident run for launch and compaction.
+// 174: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
+//      published each workflow version (`workflow_versions.published_by_json`), nullable with
+//      no backfill: a version published before it existed shows no attribution.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 174;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1885,6 +1898,27 @@ function createSchemaObjects(d: DatabaseSync): void {
       version_id TEXT NOT NULL REFERENCES workflow_versions(id),
       PRIMARY KEY(workflow_id, request_id)
     );
+    -- A session's request for a human-approved workflow library write (schema 174,
+    -- src/server/workflows/authoring-proposals.ts), bound to the review card that shows it. The
+    -- card is what the operator answers; this row is what the answer applies. outcome_json and
+    -- settled_at are written once, in the transaction that settles the card. The partial unique
+    -- index keeps one open request per target: a newer one supersedes it in the same transaction.
+    -- Created here rather than in migrate(), so a fresh database gains it inside the one schema
+    -- transaction instead of in commits of its own.
+    CREATE TABLE IF NOT EXISTS workflow_authoring_proposals (
+      review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_revision INTEGER,
+      payload_json TEXT NOT NULL,
+      expected_fingerprint TEXT,
+      outcome_json TEXT,
+      created_at INTEGER NOT NULL,
+      settled_at INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_authoring_proposals_open
+      ON workflow_authoring_proposals(kind, target_id) WHERE settled_at IS NULL;
 
     -- repo_root is WHICH CHECKOUT this binding reviews, and the second column of the
     -- active-binding key. Empty string means "the session's own checkout" - every row ever
@@ -2946,7 +2980,14 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- Declared here so a fresh database needs no ALTER for it; upgrades add it in migrate().
       context_fixed_tokens INTEGER,
       -- 1 once a turn of the conversation was answered, so its transcript records a request.
-      context_request_recorded INTEGER
+      context_request_recorded INTEGER,
+      -- Remote Control (schema 172). Declared here so a fresh database needs no ALTER for them;
+      -- upgrades add them in migrate(). Whether the operator turned it on, the remote session a
+      -- relaunch reattaches, the operator's private link, and when it last changed.
+      remote_control_wanted     INTEGER NOT NULL DEFAULT 0,
+      remote_control_bridge_id  TEXT,
+      remote_control_url        TEXT,
+      remote_control_changed_at TEXT
     );
 
     -- Human turns the daemon still owns. Unlike a harness's internal queue, rows here have
@@ -5039,6 +5080,9 @@ function migrate(d: DatabaseSync): void {
   d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
   addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
+  // Who published a version (schema 174): `{source: "library"}` or an approved session request.
+  // Nullable with no backfill: an older version has no attribution and shows none.
+  addColumn(d, "workflow_versions", "published_by_json", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
     WHERE source_snapshot_fingerprint IS NULL AND id > ? ORDER BY id LIMIT 32`);
   const setFingerprint = d.prepare("UPDATE workflow_versions SET source_snapshot_fingerprint=? WHERE id=?");
@@ -5081,6 +5125,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "tasks", "workspace_kind", "TEXT");
   addColumn(d, "tasks", "hibernation", "TEXT");
   addColumn(d, "resident_runs", "workspace_dir", "TEXT");
+  addColumn(d, "resident_runs", "shared_instructions", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "resident_runs", "launch_repo_spelling", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "resident_runs", "launch_extra_repo_spellings", "TEXT NOT NULL DEFAULT '[]'");
   addColumn(d, "resident_runs", "loop_state", "TEXT NOT NULL DEFAULT 'waiting'");
@@ -5308,6 +5353,13 @@ function migrate(d: DatabaseSync): void {
   // every older row, which is what they all were.
   addColumn(d, "sdk_sessions", "resume_deferrals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "sdk_sessions", "extra_dirs_json", "TEXT");
+  // Remote Control (`remote-control` preview): whether the operator turned it on, the remote
+  // session a later relaunch reattaches, the operator's private link, and when it last changed.
+  // Every older row is off, which is what it was.
+  addColumn(d, "sdk_sessions", "remote_control_wanted", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "sdk_sessions", "remote_control_bridge_id", "TEXT");
+  addColumn(d, "sdk_sessions", "remote_control_url", "TEXT");
+  addColumn(d, "sdk_sessions", "remote_control_changed_at", "TEXT");
   migrateSdkUnexpectedEnds(d);
 
   // Phase 3 pins the compatibility facts used by explicit reattachment and records the
@@ -7168,6 +7220,7 @@ function migrate(d: DatabaseSync): void {
   // its task by id rather than by reading the task's intent. Null for a retro typed into the session and
   // for a start recorded before the column existed.
   addColumn(d, "session_retro_starts", "retro_task_id", "TEXT");
+  migrateRepoSetup(d);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -7289,6 +7342,10 @@ function migrate(d: DatabaseSync): void {
   d.exec("BEGIN IMMEDIATE;");
   try {
     addColumn(d, "reports", "request_id", "TEXT");
+    // Schema 170: Focused Inbox Phase 4 verified correlation provenance. Nullable with no backfill:
+    // pre-upgrade `request_id` values keep `request_link_source IS NULL` and are never treated as proof.
+    addColumn(d, "reports", "request_link_source", "TEXT");
+    addColumn(d, "reports", "request_conversation_key", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
@@ -7525,6 +7582,58 @@ function migrateIntentProposals(d: DatabaseSync): void {
         review_id   TEXT,
         granted_at  INTEGER NOT NULL
       );
+    `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
+}
+
+/**
+ * Repository setup (schema 171, `src/server/repo-setup/state.ts`, `docs/repo-setup.md`).
+ *
+ * `repo_setup_prompts` is one row per repository, keyed by its main checkout root: the 7-day Not
+ * now (`quiet_until`, the daemon's clock; an expired one is ignored when read, so nothing sweeps
+ * it) and the first Never (`never_at`). `repo_setup_tasks` is one row per setup task Mission
+ * Control files, written before the task under the id it reserves, and is a setup task's one
+ * durable identity. `repo_setup_prs` keeps a setup task's unmerged pull request URLs once
+ * `deleteTask` removes its bindings. Both are append-only, enforced by triggers: a row is never
+ * updated or deleted, so a removed task is still known as a setup task.
+ */
+function migrateRepoSetup(d: DatabaseSync): void {
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS repo_setup_prompts (
+        repo_root    TEXT NOT NULL PRIMARY KEY,
+        quiet_until  INTEGER,
+        never_at     INTEGER,
+        updated_at   INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_repo_setup_prompts_never ON repo_setup_prompts(never_at) WHERE never_at IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS repo_setup_tasks (
+        task_id    TEXT NOT NULL PRIMARY KEY,
+        repo_root  TEXT NOT NULL,
+        filed_at   INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_repo_setup_tasks_repo ON repo_setup_tasks(repo_root, filed_at);
+      CREATE TABLE IF NOT EXISTS repo_setup_prs (
+        task_id      TEXT NOT NULL,
+        pr_url       TEXT NOT NULL,
+        recorded_at  INTEGER NOT NULL,
+        PRIMARY KEY (task_id, pr_url)
+      );
+      CREATE TRIGGER IF NOT EXISTS repo_setup_tasks_no_update BEFORE UPDATE ON repo_setup_tasks
+        BEGIN SELECT RAISE(ABORT, 'repo_setup_tasks is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS repo_setup_tasks_no_delete BEFORE DELETE ON repo_setup_tasks
+        BEGIN SELECT RAISE(ABORT, 'repo_setup_tasks is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS repo_setup_prs_no_update BEFORE UPDATE ON repo_setup_prs
+        BEGIN SELECT RAISE(ABORT, 'repo_setup_prs is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS repo_setup_prs_no_delete BEFORE DELETE ON repo_setup_prs
+        BEGIN SELECT RAISE(ABORT, 'repo_setup_prs is append-only'); END;
     `);
     d.exec("COMMIT;");
   } catch (error) {
@@ -12490,6 +12599,60 @@ export function invalidateTaskWorkEpisodeBindings(sessionId: string): string[] {
   }
 }
 
+/**
+ * The pull request URLs on a task's current and historical bindings that no binding records as
+ * merged. One binding merged and another open keeps the open URL (`primaryRepoPrForTask` would
+ * report only the merged one).
+ */
+function unmergedBindingPrUrls(d: DatabaseSync, taskId: string): string[] {
+  const rows = d.prepare(
+    `SELECT pr_url, merged_at, bound_at FROM task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL
+     UNION ALL
+     SELECT pr_url, merged_at, bound_at FROM historical_task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL`,
+  ).all(taskId, taskId) as Array<{ pr_url: string; merged_at: number | null; bound_at: number }>;
+  // Compared by pull request identity, so a merge recorded under one spelling of a URL (owner case,
+  // a trailing path) also excludes the same pull request recorded under another.
+  const merged = new Set(rows.filter((row) => row.merged_at !== null).map((row) => pullRequestKey(row.pr_url)));
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const row of [...rows].sort((a, b) => a.bound_at - b.bound_at)) {
+    const key = pullRequestKey(row.pr_url);
+    if (merged.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    urls.push(row.pr_url);
+  }
+  return urls;
+}
+
+/** Copy a setup task's unmerged binding URLs into `repo_setup_prs`. Nothing for any other task. */
+function saveRepoSetupPrUrls(d: DatabaseSync, taskId: string): void {
+  if (!d.prepare(`SELECT 1 FROM repo_setup_tasks WHERE task_id = ?`).get(taskId)) return;
+  const insert = d.prepare(`INSERT OR IGNORE INTO repo_setup_prs (task_id, pr_url, recorded_at) VALUES (?, ?, ?)`);
+  const now = Date.now();
+  for (const url of unmergedBindingPrUrls(d, taskId)) insert.run(taskId, url, now);
+}
+
+/**
+ * Every recorded, unmerged pull request URL of a task: those on its current and historical
+ * bindings that no binding records as merged and, once the task is deleted, those `deleteTask`
+ * saved in `repo_setup_prs`. The setup task's previous-run candidates (`docs/repo-setup.md`).
+ */
+export function unmergedPrUrlsForTask(taskId: string): string[] {
+  const d = openDb();
+  const urls = unmergedBindingPrUrls(d, taskId);
+  const seen = new Set(urls.map(pullRequestKey));
+  const saved = d.prepare(`SELECT pr_url FROM repo_setup_prs WHERE task_id = ? ORDER BY recorded_at, pr_url`)
+    .all(taskId) as Array<{ pr_url: string }>;
+  for (const { pr_url } of saved) {
+    const key = pullRequestKey(pr_url);
+    if (!seen.has(key)) {
+      seen.add(key);
+      urls.push(pr_url);
+    }
+  }
+  return urls;
+}
+
 /** Delete a task and everything keyed on it. True when a task row was there to delete. */
 export function deleteTask(
   id: string,
@@ -12499,6 +12662,9 @@ export function deleteTask(
   const ownsTransaction = !d.isTransaction;
   if (ownsTransaction) d.exec("BEGIN IMMEDIATE");
   try {
+    // First, before its bindings go: a setup task's unmerged pull request URLs stay findable
+    // (schema 171), so the setup task's previous-run check still sees them once it is deleted.
+    saveRepoSetupPrUrls(d, id);
     d.prepare(
       `DELETE FROM pipeline_commission_events
        WHERE commission_id IN (SELECT id FROM pipeline_commissions WHERE task_id = ?)`,

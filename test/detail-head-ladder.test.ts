@@ -41,6 +41,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { DETAIL_HEAD_RUNGS } from "../src/web/detailHeadLadder.ts";
 import { ConsoleDetail } from "../src/web/components/layouts/ConsoleDetail.tsx";
+import { RemoteControlTerminalButton, type RemoteControlController } from "../src/web/components/RemoteControl.tsx";
 import { meta, mkSession } from "./helpers/session-fixture.ts";
 import { mkSessionView } from "./helpers/session-view.ts";
 
@@ -420,6 +421,9 @@ test("the deepest rung is an allowlist, so a chip added later cannot reopen the 
     ["badge", "the REVIEW BUTTON, which no rung may ever hide"],
     ["workflow-bind-chip", "the bind offer, which no other surface in the app makes"],
     ["si-session-chip", "the standing-instructions mark, a fixed 14px"],
+    ["shaping-head-mark", "the degraded task-shaping mark, a fixed 14px that is the header's way to the card"],
+    ["rc-switch", "the Remote Control switch at \"Remote\", the only surface that turns it on"],
+    ["rc-send", "Send /remote-control at its glyph, the only surface that types the command"],
     ["detail-head-spacer", "the zero-width spacer that holds the cluster's edge"],
     [
       "tt-desc",
@@ -442,6 +446,9 @@ test("the deepest rung is an allowlist, so a chip added later cannot reopen the 
       "badge",
       "detail-head-spacer",
       "detail-title",
+      "rc-send",
+      "rc-switch",
+      "shaping-head-mark",
       "si-session-chip",
       "tk-tile",
       "workflow-bind-chip",
@@ -449,6 +456,19 @@ test("the deepest rung is an allowlist, so a chip added later cannot reopen the 
     "the allowlist grew an entry. Anything kept here is width the deepest header carries on " +
       "some sessions and not others, which is what this rung exists to remove.",
   );
+});
+
+test("the deepest rung keeps a busy terminal's disabled Send /remote-control, and no other Tooltip anchor", () => {
+  // A disabled trigger is not a direct child: `Tooltip` wraps it in a `.tt-anchor`, which the
+  // `:not(.rc-send)` entry never reaches.
+  const busy = mkSession({ id: "t1", agent: "claude", runtime: "terminal", state: "working" });
+  const rc = { terminalCommand: "/remote-control" } as RemoteControlController;
+  const html = renderToStaticMarkup(createElement(RemoteControlTerminalButton, { session: busy, rc }));
+  assert.match(html, /^<span class="tt-anchor"[^>]*><button[^>]*class="btn rc-send"[^>]*disabled=""/, html);
+  const hiding = (LADDER.get(DETAIL_HEAD_RUNGS) ?? []).filter(([, body]) => /display:\s*none/.test(body));
+  const selector = hiding[0]?.[0] ?? "";
+  const anchors = [...selector.matchAll(/:not\(\.tt-anchor([^)]*\)?)\)/g)].map((m) => m[1]);
+  assert.deepEqual(anchors, [":has(> .rc-send)"], `rung ${DETAIL_HEAD_RUNGS} keeps exactly the anchor that holds Send: ${selector}`);
 });
 
 test("the pickers only go once the readouts have, and they go last", () => {

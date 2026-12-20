@@ -22,10 +22,12 @@ and never past a ceiling you set on how many agents may be running at once.
 Three knobs, all in the Foreman popover beside the work-queue knobs:
 
 - **Auto-schedule the backlog** (`autoBacklog`, default off).
-- **Max agents** (`maxSessions`, default 3, range 1-20). The ceiling autopilot will
+- **Max agents** (`maxSessions`, default 3, range 1-64, `FOREMAN_MAX_SESSIONS_LIMITS`). The ceiling autopilot will
   not launch past. It counts **every live agent session on the machine**, not just the
   ones Mission launched - "max agents" is a statement about the machine's load, and a
   count that ignored the six sessions you started by hand would not be one.
+  The worktree pool's per-repository slot limit (default 16) does not cap autopilot first: a
+  full pool makes a launch fall back to a throwaway git worktree rather than refuse it.
 - **Open PRs keep an idle agent off the backlog** (`backlogRespectOpenPrs`, default
   on). An idle agent whose branch still carries an *open* PR is not free; a merged PR
   never blocks. Autopilot only - a human's drag onto that agent still works. The why

@@ -15,7 +15,7 @@ const CLONE_LATER = "clone one with `mctl clone owner/name`";
  * same Workflows trust prompt). Anything else only reports: the dashboard's setup run has no one
  * to ask, and a machine that already has repositories is left alone.
  *
- * Behind the `repository-clone` preview: with it off the step is hidden and does nothing. A step
+ * Behind the `repository-clone` flag: with it off the step is hidden and does nothing. A step
  * that cannot read the index is skipped, never failed: the daemon step already reports a daemon that
  * is down, and a missing repository is not a setup failure.
  */

@@ -1464,16 +1464,21 @@ or refusal belongs to the file and session it was sent from: it is shown only wh
 file is open and stays with it until dismissed or published again, so a request still in
 flight when you move on, or publish a second file, never replaces another file's result.
 
-- **Claude Code publishes a Claude artifact.** The prompt tells Claude to call its
-  `Artifact` tool with `file_path` set to the open file, and not to edit, rewrite,
-  reformat or copy it first. That tool reads its content only from `file_path`, so the page
-  on claude.ai is the file on disk. A new artifact is private to you until you share it
-  from its page header. Artifacts need a Pro, Max, Team or Enterprise plan, a claude.ai
-  sign-in rather than an API key, and the Anthropic API rather than Bedrock or Vertex. The
-  Agent SDK has them off by default, so Mission Control launches embedded sessions with
-  `CLAUDE_CODE_ARTIFACT=1` unless you set that variable yourself; `enableArtifact: false`
-  in your Claude Code settings still turns the tool off. When the tool is not available,
-  the prompt asks Claude to say so and stop rather than publish something else.
+- **Claude Code publishes a Claude artifact.** The prompt asks Claude to create a Claude
+  artifact from the file at the open file's path, and not to edit, rewrite, reformat or
+  copy it first. It names no tool: Claude picks whichever of its available tools creates a
+  Claude artifact from a local file, which may be Claude Code's built-in `Artifact` tool or
+  an artifacts MCP server's publish-from-file tool. It asks for a tool that reads the file
+  from its path rather than one that takes the page's text as an argument, and forbids
+  pasting, retyping or copying the content, so the page on claude.ai is the file on disk.
+  A new artifact is private to you until you share it from its page header. Artifacts need
+  a Pro, Max, Team or Enterprise plan, a claude.ai sign-in rather than an API key, and the
+  Anthropic API rather than Bedrock or Vertex. The Agent SDK has the built-in tool off by
+  default, so Mission Control launches embedded sessions with `CLAUDE_CODE_ARTIFACT=1`
+  unless you set that variable yourself; `enableArtifact: false` in your Claude Code
+  settings still turns that tool off. Only when the session has no way at all to create a
+  Claude artifact does the prompt ask Claude to say so and stop rather than publish
+  something else.
 - **Codex and Pi cannot publish.** The button is drawn disabled with the reason. OpenAI's
   nearest equivalent, Sites, is managed only from ChatGPT on the web or the desktop app, and
   a Sites deploy may change a project to make it deployable.
@@ -1613,6 +1618,8 @@ when the skin was chosen in a browser tab and the desktop app has never run.
 | **Paper** | light | Warm cream and ink, tuned for long reading. Headings, card titles and the Line's stage names are set in a serif. |
 | **Blueprint** | dark | An engineering drawing: deep cobalt surfaces with a faint 20px drafting grid behind the panels, crisp light linework, and headings in upper-case monospace. |
 | **Neon Dusk** | dark | A late-night synth palette: violet surfaces on a violet-to-indigo backdrop, and a magenta glow on the board's keyboard cursor, on a session tile or Line stage that needs you, and on a focused text field. Some tiles keep what they already draw in place of it: a resident's tile its own marker glow, selected or not; an expanded workflow tile that needs you its ring; and the tile a drag is aimed at its drop highlight. The Dispatch button is a magenta-to-cyan gradient. Foreman, cost and held sessions read magenta. |
+| **Orca Dark** | dark | Quiet achromatic dark chrome after Orca IDE: near-black canvas, neutral grey panels and hairlines on a flat backdrop, and a light monochrome primary button. Colour is kept for session state. |
+| **Orca Light** | light | The same quiet chrome in light: white surfaces on a light grey frame, crisp grey hairlines, and an ink-black primary button. Its state colours are deepened so each still reads on white. |
 
 A skin is CSS only. It changes how the dashboard looks, never what it shows: no skin adds,
 hides or reorders a control, and every session-state colour keeps its meaning. A skin never
@@ -1626,6 +1633,13 @@ not followed; a skin is always an explicit choice. A skin chosen in one browser 
 another open tab on its next reload. Every skin's text and state colours meet WCAG contrast
 on the surfaces they are drawn on; [Adding a skin](agent-guides/change-contracts.md#adding-a-skin)
 states the contract.
+
+Every skin shares the same controls. Buttons, fields, dropdowns, context menus, tooltips,
+toasts and dialogs use neutral hairline borders and a neutral hover wash, and floating
+surfaces sit on one soft shadow. Each skin paints them in its own palette. The primary button
+takes its skin's primary colour: blue in Default, Daylight, Paper, Blueprint and Neon Dusk, and
+monochrome in the two Orca skins. Text is set in Geist, which ships with the dashboard, so it
+renders offline without requesting a font.
 
 ## Message formatting
 

@@ -1,7 +1,7 @@
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { transferForNote, transferHold } from "./session-transfers/store.ts";
 import { randomUUID } from "node:crypto";
-import type { MessageSendDisposition, PendingTurn, ServerEvent, Session, SdkSendDisposition, SteeredTurn, TurnOrigin } from "@shared/types.ts";
+import type { MessageSendDisposition, PendingTurn, ServerEvent, Session, SdkSendDisposition, SteeredTurn, DeliveredTurnOrigin } from "@shared/types.ts";
 import {
   AFTER_WORK_SKILLS_TURN_PREFIX, MESSAGE_INTERRUPT_WATCHDOG_MS, canSteerMessage, deliverySchedule, deliveryStage, idleOnlyTurn,
   assignSteerReceipts, supportsDeliveryAction, type MessageDeliveryAction,
@@ -272,7 +272,7 @@ interface ArmedDrain {
  * them as something the operator said. Authorship changes nothing about escalation: `nextDelivery` steers and
  * interrupts these rows on the same clock as an operator message.
  */
-export function daemonAuthorOf(turn: PendingTurn): TurnOrigin | null {
+export function daemonAuthorOf(turn: PendingTurn): DeliveredTurnOrigin | null {
   if (turn.id.startsWith(INTENT_NOTICE_TURN_PREFIX)) return "intent";
   if (turn.id.startsWith(WORKFLOW_RECOVERY_NOTE_TURN_PREFIX)) return "workflow";
   return turn.id.startsWith(SNOOZE_INSTRUCTION_TURN_PREFIX)
@@ -1805,7 +1805,7 @@ export class PendingTurnManager {
   private announceTurn(
     session: Session,
     turn: ClaimedPendingTurn,
-    author: TurnOrigin | null,
+    author: DeliveredTurnOrigin | null,
   ): { personSend: PersonDelivery | null } | null {
     try {
       if (author) {

@@ -1,5 +1,5 @@
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useEffect, useRef, useState } from "react";
 import type {
   PersonaView,
@@ -12,6 +12,7 @@ import {
   sessionActionCompletionLabel,
   sessionActionSnapshotIsOutdated,
   routingLine,
+  workflowPublishedByLabel,
 } from "@shared/workflow.ts";
 import { WorkflowCanvas } from "./WorkflowCanvas.tsx";
 import { InspectorFooter } from "./pipeline-bits.tsx";
@@ -35,6 +36,9 @@ export function WorkflowVersionDetail({
   onBindVersion?: (version: WorkflowVersion) => void;
 }): React.JSX.Element {
   const accessPreview = useFeatureFlag(PERSONA_REPOSITORY_ACCESS_FLAG_ID);
+  // Who published it, while the MCP authoring preview is on: the Library, or a session a person approved.
+  const authoring = useFeatureFlag(WORKFLOW_MCP_AUTHORING_FLAG_ID);
+  const publishedBy = authoring ? workflowPublishedByLabel(version.publishedBy) : null;
   const live = new Map(personas.map((persona) => [persona.id, persona]));
   const liveActions = new Map(sessionActions.map((action) => [action.id, action]));
   return (
@@ -58,6 +62,7 @@ export function WorkflowVersionDetail({
           with it, drawn from the same policy projection the pipeline footer reads. */}
       <InspectorFooter policy={version.completionPolicy} />
       <dl>
+        {publishedBy && <div><dt>Published by</dt><dd>{publishedBy}</dd></div>}
         <div><dt>Trigger</dt><dd>{version.bindingDefaults.triggerMode}</dd></div>
         <div><dt>Delivery</dt><dd>{version.bindingDefaults.deliveryMode}</dd></div>
         <div><dt>Maximum repair rounds</dt><dd>{version.bindingDefaults.maxRepairRounds}</dd></div>
@@ -167,6 +172,7 @@ export function WorkflowVersionHistory({
   builtin?: boolean;
   onBindVersion?: (version: WorkflowVersion) => void;
 }): React.JSX.Element {
+  const authoring = useFeatureFlag(WORKFLOW_MCP_AUTHORING_FLAG_ID);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selected, setSelected] = useState<WorkflowVersion | null>(null);
   const [loading, setLoading] = useState(false);
@@ -234,16 +240,20 @@ export function WorkflowVersionHistory({
         className="workflow-version-list"
         style={{ "--workflow-version-rows": VISIBLE_WORKFLOW_VERSION_ROWS } as React.CSSProperties}
       >
-        {versions.map((version) => (
-          <Tooltip key={version.id} label={selectedId === version.id ? `Hide version ${version.version}` : `Show what version ${version.version} contains`}>
-            <button className={selectedId === version.id ? "active" : ""} onClick={() => setSelectedId(selectedId === version.id ? null : version.id)}>
-              <strong>Version {version.version}</strong>
-              <span>{builtin
-                ? "Built-in · ships with this build"
-                : `Draft r${version.sourceDraftRevision} · ${new Date(version.publishedAt).toLocaleString()}`}</span>
-            </button>
-          </Tooltip>
-        ))}
+        {versions.map((version) => {
+          // On the meta line, before the date, so the fixed row height holds; the detail repeats it whole.
+          const publishedBy = authoring ? workflowPublishedByLabel(version.publishedBy) : null;
+          return (
+            <Tooltip key={version.id} label={selectedId === version.id ? `Hide version ${version.version}` : `Show what version ${version.version} contains`}>
+              <button className={selectedId === version.id ? "active" : ""} onClick={() => setSelectedId(selectedId === version.id ? null : version.id)}>
+                <strong>Version {version.version}</strong>
+                <span>{builtin
+                  ? "Built-in · ships with this build"
+                  : `Draft r${version.sourceDraftRevision} · ${publishedBy ? `${publishedBy} · ` : ""}${new Date(version.publishedAt).toLocaleString()}`}</span>
+              </button>
+            </Tooltip>
+          );
+        })}
       </div>
       {loading && <p>Loading version…</p>}
       {error && <p className="wf-error" role="alert">{error}</p>}

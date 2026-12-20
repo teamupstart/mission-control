@@ -97,7 +97,7 @@ const script = (daemon: DaemonHandle, over: FakeGhCloneScript): void => {
 let folders = 0;
 
 /**
- * The preview on, an index holding one empty folder, and the dashboard reading that install.
+ * An index holding one empty folder (cloning is on by default, so no flag is switched), and the dashboard reading that install.
  *
  * `folder: true` saves a clone folder of the test's own first. The daemon's suggestion in this
  * fixture is the seeded workspace inside its state directory, which a clone is rightly refused
@@ -109,7 +109,6 @@ async function startEmpty(
   over: FakeGhCloneScript = {},
   { folder = false }: { folder?: boolean } = {},
 ): Promise<string> {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: true }, "PUT");
   script(daemon, over);
   await indexDirectories(daemon, [EMPTY_CODE]);
   const chosen = join(ROOT, `clones-${++folders}`);
@@ -1132,7 +1131,6 @@ test.describe("on an install whose index MISSION_WORKSPACE_DIRS sets", () => {
   test.use({ daemonEnv: { MISSION_WORKSPACE_DIRS: ENV_CODE } });
 
   test("a clone folder inside the indexed directories clones, and one outside them is refused in a sentence", async ({ dashboard, daemon }) => {
-    await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: true }, "PUT");
     script(daemon, {});
     await dashboard.reload();
     const dialog = await openDispatch(dashboard);
@@ -1193,7 +1191,6 @@ test.describe("on an install with repositories", () => {
 
   test("the card never shows, and the Clone folder row is in Setup with a change control", async ({ dashboard, daemon }) => {
     await dashboard.setViewportSize({ width: 1280, height: 1500 });
-    await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: true }, "PUT");
     script(daemon, {});
     await dashboard.reload();
     const dialog = await openDispatch(dashboard);
@@ -1233,9 +1230,9 @@ test.describe("on an install with repositories", () => {
     await expect(row).toHaveClass(/settings-flash/);
   });
 
-  test("with the preview off there is no Clone folder row, and a signed-out gh-auth row keeps its guide link and has no sign-in button", async ({ dashboard, daemon }) => {
+  test("with cloning switched off there is no Clone folder row, and a signed-out gh-auth row keeps its guide link and has no sign-in button", async ({ dashboard, daemon }) => {
     await dashboard.setViewportSize({ width: 1440, height: 1100 });
-    // Signed out, so the row has a remedy to show; and the preview explicitly off.
+    // Signed out, so the row has a remedy to show; and cloning explicitly switched off.
     script(daemon, { signedOut: true });
     await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: false }, "PUT");
     // The page was loaded, and Setup's rows first read, before gh was scripted signed out: a hash

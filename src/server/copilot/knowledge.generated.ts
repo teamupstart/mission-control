@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44568 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44623 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1429,6 +1429,7 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`foreman-workflow-auto-submit\` | Unstarted workflow notices | preview | When a session's Foreman Complete workflow has not started after its work finished, show a Stuck row in the inbox and the same state on the bind chip, naming the workflow and the cause, with Submit now (or Accept intent and start workflow) to start it in one click. |
 | \`gemini-integration\` | Gemini via Antigravity CLI | on by default | Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers. |
 | \`headless-mode\` | Headless mode | preview | Dispatch work to Mission Control from a Claude Code terminal session. |
+| \`herdr-desktop\` | Herdr Desktop | opt-in preview | Use Herdr Desktop as a terminal backend: discover its panes, dispatch into a space you choose, and focus them. |
 | \`inbox-direct-answers\` | Direct decision answers | on by default | Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions. |
 | \`inbox-file-previews\` | Inbox file previews | on by default | Open linked checkout files over the inbox so you can return to your unfinished answer. |
 | \`inbox-launch-failures\` | Did not start in the inbox | on by default | List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next. |
@@ -1884,4 +1885,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "88d73faf1d3b69a6a9d15fbe90166767001fd877ccc2452ffbe9b6ef3411c204";
+export const COPILOT_DIGEST_HASH = "4ffa12b437e10f69469702bc18c77beed47641c4c86e66d612fd993318764c4b";

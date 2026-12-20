@@ -157,6 +157,9 @@ export function homeBackends(
     const backend = deps.multiplexers[id];
     const sessions = backend.sessions;
     if (!sessions || binUnavailableReason(backend.bin, backend.label, deps)) continue;
+    // An opt-in backend is offered only to an explicit choice, so Automatic keeps choosing
+    // exactly what it chose before the backend existed.
+    if (backend.optIn && preferredBackend !== id) continue;
     mux.push({
       id,
       label: backend.label,

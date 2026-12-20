@@ -133,6 +133,9 @@ export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
+/** Opt-in: Herdr Desktop is offered only while this flag is on, and Automatic dispatch never picks it. */
+export const HERDR_DESKTOP_FLAG_ID = "herdr-desktop" as const;
+
 /**
  * The one owner of the Gemini (Antigravity) flag's id (default-on). Persisted schemas and registries
  * accept `"gemini"` unconditionally so stored choices survive flag toggles, while new
@@ -357,6 +360,15 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Only the operator can change the lifecycle of new sessions.",
     keywords: ["session", "complete", "resume", "checkout"],
+  },
+  {
+    id: HERDR_DESKTOP_FLAG_ID,
+    label: "Herdr Desktop",
+    description: "Use Herdr Desktop as a terminal backend: discover its panes, dispatch into a space you choose, and focus them.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can add Herdr Desktop as a terminal backend.",
+    keywords: ["herdr", "desktop", "terminal", "multiplexer", "hc", "herdr-core"],
   },
   {
     id: FACTORY_DROID_PREVIEW_FLAG_ID,

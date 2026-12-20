@@ -578,6 +578,11 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     MC_E2E_WEZTERM_SOCKET: herdrEnabled ? join(home, "wez.sock") : undefined,
     GHOSTTY_BIN: join(home, "missing-ghostty"),
     ITERM_BIN: join(home, "missing-iterm"),
+    // Herdr Desktop and its core, plus the core's socket, so no spec can reach the window or
+    // terminals of a Herdr Desktop installed on the machine running it.
+    MISSION_HERDR_APP_BIN: join(home, "missing-herdr-app"),
+    MISSION_HERDR_CORE_BIN: join(home, "missing-hc"),
+    HC_SOCKET: join(home, "missing-hc.sock"),
     // The keep-awake provider, redirected at a fake that records its argv. With the
     // override present this daemon is "supported" on any platform - which is the point:
     // Linux CI drives the full manager/route/SSE path, and no test run ever places a

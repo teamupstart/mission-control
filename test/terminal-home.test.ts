@@ -232,6 +232,16 @@ test("an explicit emulator choice bypasses installed multiplexers", async () => 
   assert.deepEqual(opened, ["wezterm"]);
 });
 
+test("an opt-in multiplexer is never Automatic's pick, and is the whole answer when chosen", async () => {
+  const machine = deps(fakeMultiplexer({ sessions: sessions() }), fakeEmulator());
+  machine.multiplexers["herdr-app"] = fakeMultiplexer({
+    id: "herdr-app", label: "Herdr Desktop", optIn: true, sessions: sessions(),
+  });
+
+  assert.equal(homeBackends(machine).some((backend) => backend.id === "herdr-app"), false);
+  assert.deepEqual(homeBackends(machine, "herdr-app").map((backend) => backend.id), ["herdr-app"]);
+});
+
 test("an unavailable explicit choice fails instead of silently choosing another terminal", async () => {
   const machine = deps(
     fakeMultiplexer({ sessions: sessions() }),

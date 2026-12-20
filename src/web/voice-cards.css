@@ -69,6 +69,11 @@
   box-shadow: var(--shadow); padding: 10px 12px; font: 13px/1.4 var(--sans); overflow-wrap: anywhere;
 }
 .voice-card:is(.vc-held,.vc-not-running,.vc-unsure,.vc-multiple) { width: min(var(--voice-stack-card-max, 356px), calc(100vw - 24px)); font-size: 12.5px; }
+.voice-card-stack .vc-queued:where(:not(.vc-multiple, [data-pill])) {
+  width: max-content;
+  min-width: min(var(--voice-stack-card-max, 300px), calc(100vw - 24px));
+  max-width: min(var(--voice-stack-card-max, 356px), calc(100vw - 24px));
+}
 .voice-card-stack[data-compact="true"] .voice-card {
   padding: 6px 8px;
 }
@@ -177,6 +182,7 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .voice-pill .voice-card[data-pill]:has(~ .voice-card) .vc-pill-hint { display: none; }
 .voice-card[data-pill] .btn { padding: 1px 7px; font-size: 11px; }
 .vc-pill-message { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.vc-success .vc-pill-message { white-space: nowrap; }
 .vc-pill-hint,.voice-card[data-pill] > .spoken-hint { position: absolute; left: 50%; top: calc(100% + 2px); transform: translateX(-50%); color: var(--muted); font: 11.5px var(--sans); }
 /* A status notice dismisses on a click anywhere. Its Dismiss button spans the card for the keyboard
    and lets the pointer through, so the words stay selectable and inner links keep their clicks. */

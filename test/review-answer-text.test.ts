@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
 import { after, test } from "node:test";
-import type { PlanDecision, PlanDecisionAnswer } from "../src/shared/types.ts";
+import type { PlanDecision, PlanDecisionAnswer, ReviewItem } from "../src/shared/types.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: the feature-flag store opens the state home this file names.
@@ -48,7 +48,7 @@ test("the inbox-direct-answers flag decides whether typed text on a named-option
 test("anything that is not a selections-only answer passes through unchanged", () => {
   setDirectAnswers(true);
   const selections: PlanDecisionAnswer[] = [{ decisionId: "q", selected: ["o0"], other: null }];
-  const cases = [
+  const cases: Array<[string, Pick<ReviewItem, "kind" | "decisions">, ReturnType<typeof answer>]> = [
     ["approve", { kind: "plan", decisions: null }, answer(selections, null, "approve")],
     ["reject", { kind: "plan", decisions: null }, answer(selections, null, "reject")],
     ["dismiss", { kind: "input", decisions: positional }, answer(selections, null, "dismiss")],
@@ -57,7 +57,7 @@ test("anything that is not a selections-only answer passes through unchanged", (
     ["empty selections", { kind: "input", decisions: positional }, answer([])],
     ["no decisions", { kind: "input", decisions: null }, answer(selections)],
     ["empty decisions", { kind: "input", decisions: [] }, answer(selections)],
-  ] as const;
+  ];
   for (const [label, review, resolution] of cases) {
     assert.equal(withAnswerText(review, resolution), resolution, label);
   }

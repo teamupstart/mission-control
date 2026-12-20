@@ -9,7 +9,6 @@ import { readIsCurrent } from "./harnesses-reconcile.ts";
 import {
   MACHINE_WIDE_FIELDS,
   cardsOf,
-  dirtyCards,
   draftValue,
   isDirty,
   hasRepositoryEntry,
@@ -290,4 +289,4 @@ export function useStandingInstructions(active: boolean): StandingInstructionsSt
   };
 }
 
-export { DEFAULT_CARD, dirtyCards };
+export { DEFAULT_CARD, dirtyCards } from "./standing-instructions-reconcile.ts";

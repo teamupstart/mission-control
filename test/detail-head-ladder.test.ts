@@ -420,6 +420,7 @@ test("the deepest rung is an allowlist, so a chip added later cannot reopen the 
     ["badge", "the REVIEW BUTTON, which no rung may ever hide"],
     ["workflow-bind-chip", "the bind offer, which no other surface in the app makes"],
     ["si-session-chip", "the standing-instructions mark, a fixed 14px"],
+    ["shaping-head-mark", "the degraded task-shaping mark, a fixed 14px that is the header's way to the card"],
     ["detail-head-spacer", "the zero-width spacer that holds the cluster's edge"],
     [
       "tt-desc",
@@ -442,6 +443,7 @@ test("the deepest rung is an allowlist, so a chip added later cannot reopen the 
       "badge",
       "detail-head-spacer",
       "detail-title",
+      "shaping-head-mark",
       "si-session-chip",
       "tk-tile",
       "workflow-bind-chip",

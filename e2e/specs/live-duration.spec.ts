@@ -19,7 +19,9 @@ test("dispatch during drain explains the refusal and can still save to backlog",
   const runtime = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { sessionRuntime: { pi: "sdk" } } });
   expect(runtime.ok(), await runtime.text()).toBe(true);
   await daemon.shutdown();
-  await daemon.restart({ MISSION_LIVE_DURATION: "12s" });
+  // The deadline runs from process start, and a loaded CI runner has spent about 10 s of it
+  // before the daemon listens. Leave room for that, the dispatch and the Pi session to start.
+  await daemon.restart({ MISSION_LIVE_DURATION: "30s" });
   const active = await page.request.post(`${daemon.baseURL}/api/tasks`, {
     data: { repoRoot: daemon.repo, title: "Hold the live run open", intent: "Work SLOWLY", kind: "ship", agent: "pi", workflowId: null },
   });
@@ -28,6 +30,9 @@ test("dispatch during drain explains the refusal and can still save to backlog",
     const sessions = await page.request.get(`${daemon.baseURL}/api/sessions`);
     return (await sessions.json()).some((session: { state: string }) => session.state === "working");
   }).toBe(true);
+  // The run is still admitting work, so the drain below has a working session in flight.
+  const live = await page.request.get(`${daemon.baseURL}/api/health`);
+  expect((await live.json()).liveRun, "the live duration expired before the Pi session started working").toBe("live");
   await page.reload();
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
@@ -38,7 +43,7 @@ test("dispatch during drain explains the refusal and can still save to backlog",
   await expect.poll(async () => {
     const health = await page.request.get(`${daemon.baseURL}/api/health`);
     return (await health.json()).liveRun;
-  }, { timeout: 18_000 }).toBe("draining");
+  }, { timeout: 35_000 }).toBe("draining");
 
   const response = page.waitForResponse(result => result.request().method() === "POST" && new URL(result.url()).pathname === "/api/tasks");
   await dialog.getByRole("button", { name: "Dispatch now" }).click();

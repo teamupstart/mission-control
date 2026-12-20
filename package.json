@@ -77,7 +77,7 @@
     "publish:distribution": "node scripts/publish-distribution.mjs",
     "start": "npm run build:native && tsx src/server/index.ts",
     "foreman": "tsx src/server/foreman/worker.ts",
-    "typecheck": "node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc --noEmit",
+    "typecheck": "tsrs --noEmit --fast",
     "lint": "oxlint src hooks test scripts e2e integrations",
     "konsistent": "konsistent",
     "pretest": "node scripts/ensure-electron-framework.mjs && node scripts/ensure-electron-runtime.mjs && node scripts/build-state-lock-native.mjs && node scripts/sweep-test-temp.mjs",
@@ -180,6 +180,7 @@
     "konsistent": "1.0.0-beta.13",
     "node-gyp": "^12.4.0",
     "oxlint": "^1.76.0",
+    "tsrs": "7.1.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^6.4.6"

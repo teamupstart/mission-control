@@ -4,20 +4,20 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import {
-  announcedSkills, currentShaping, shapingCountsLabel, shapingView, taskShapingRead, withCurrentShaping, type TaskShaping,
+  currentShaping, formatShapingDuration, shapingTeaser, shapingTeaserDetail, shapingView, taskShapingRead, withCurrentShaping, type TaskShaping,
 } from "../src/shared/shaping.ts";
 import type { Session, TaskSummary, TranscriptMessage } from "../src/shared/types.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import {
-  RoutedSkills, ShapingChip, ShapingRailMark, ShapingTileFlag, afterWorkPromptWords, deliveredState, shapingChipLabel,
+  RoutedSkills, ShapingHeadMark, ShapingViewer, ShapingRailMark, ShapingTileFlag, afterWorkPromptWords, deliveredState, reviewIsOpen, shapingLaunchKey, shapingRevealKey,
 } from "../src/web/components/ShapingChip.tsx";
 import {
-  shapedTurnFor, ShapingTurnCard, shapingTurnLine, useDeliveredShaping, type ShapedTurn,
+  pendingRevealAction, shapedTurnFor, ShapingTurnCard, ShapingTurnCardView, shapingTurnLine, useDeliveredShaping, type ShapedTurn,
 } from "../src/web/components/ShapingTurnCard.tsx";
 import type { ShapingSkillSummary, TaskSkillPrompt } from "../src/shared/shaping.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
 
-// The reader rule and the session surfaces that apply it: the chip's two states, the board and
+// The reader rule and the session surfaces that apply it: the header's degraded mark, the board and
 // rail markers, and nothing at all for a record that names another session or with the flag off.
 
 const on: FeatureFlagsConfig = { enableAll: false, overrides: { "task-shaping": true } };
@@ -42,6 +42,11 @@ function bound(sessionId: string): { sessionId: string; shapingDelivery: string 
 /** A card for session `id`, its task bound under `delivery`: by default the one `record(id, ...)` describes. */
 function session(shaping: TaskShaping | undefined, id = "s1", delivery = `d-${id}`): Session {
   return mkSession({ id, task: { id: "t1", title: "Task", ...(shaping ? { shaping, shapingDelivery: delivery } : {}) } as unknown as TaskSummary });
+}
+
+/** The header mark for `card`, with a reveal that does nothing: the markup is what these tests read. */
+function headMark(flags: FeatureFlagsConfig, card: Session): string {
+  return render(flags, createElement(ShapingHeadMark, { session: card, reveal: () => {} }));
 }
 
 function render(flags: FeatureFlagsConfig, element: React.ReactElement): string {
@@ -80,34 +85,31 @@ test("task reads drop a record that names another session and keep the current o
   assert.equal(taskShapingRead({ ...bound("s1"), shaping: record("s0", "degraded") }), null);
 });
 
-test("the chip reads Context: N entries, or an amber Context degraded", () => {
-  const ok = render(on, createElement(ShapingChip, { session: session(record("s1", "ok")) }));
-  assert.match(ok, />Context: 2 entries</);
-  assert.doesNotMatch(ok, /is-degraded/);
-  const one = render(on, createElement(ShapingChip, { session: session(record("s1", "ok", 1)) }));
-  assert.match(one, />Context: 1 entry</);
-  const degraded = render(on, createElement(ShapingChip, { session: session(record("s1", "degraded")) }));
-  assert.match(degraded, />Context degraded</);
-  assert.match(degraded, /task-context-chip is-degraded/);
-  assert.match(degraded, /Timed out after 5 s\./, "the reason is in its tooltip");
+test("the header draws one amber mark for a degraded launch and nothing for an OK one", () => {
+  assert.equal(headMark(on, session(record("s1", "ok"))), "", "an OK launch draws nothing in the header");
+  assert.equal(headMark(on, session(record("s1", "ok", 0))), "", "an OK launch that added nothing draws nothing either");
+  const degraded = headMark(on, session(record("s1", "degraded")));
+  assert.match(degraded, /<button type="button" class="shaping-head-mark"[^>]*aria-label="Context degraded"[^>]*>◬<\/button>/);
+  assert.match(degraded, /Context degraded\. Acme guidance: Timed out after 5 s\./, "the reason is in its tooltip");
+  assert.doesNotMatch(degraded, /Context: |task-context-chip/, "the chip is gone");
 });
 
-test("a record that names another session renders no chip, no tile marker and no rail marker", () => {
+test("a record that names another session renders no header mark, no tile marker and no rail marker", () => {
   const other = session(record("s0", "degraded"), "s1");
-  assert.equal(render(on, createElement(ShapingChip, { session: other })), "");
+  assert.equal(render(on, createElement(ShapingHeadMark, { session: other, reveal: () => {} })), "");
   assert.equal(render(on, createElement(ShapingTileFlag, { session: other })), "");
   assert.equal(render(on, createElement(ShapingRailMark, { session: other })), "");
 });
 
-test("a card whose task is bound under a later delivery to the same session renders no chip, tile marker or rail marker", () => {
+test("a card whose task is bound under a later delivery to the same session renders no header mark, tile marker or rail marker", () => {
   // The record names this session, but the task's binding carries a later delivery's id.
   const stale = session(record("s1", "degraded"), "s1", "d-later");
-  assert.equal(render(on, createElement(ShapingChip, { session: stale })), "");
+  assert.equal(render(on, createElement(ShapingHeadMark, { session: stale, reveal: () => {} })), "");
   assert.equal(render(on, createElement(ShapingTileFlag, { session: stale })), "");
   assert.equal(render(on, createElement(ShapingRailMark, { session: stale })), "");
   // A card that carries no binding at all shows nothing either: the record cannot vouch for itself.
   const unbound = mkSession({ id: "s1", task: { id: "t1", title: "Task", shaping: record("s1", "degraded") } as unknown as TaskSummary });
-  assert.equal(render(on, createElement(ShapingChip, { session: unbound })), "");
+  assert.equal(render(on, createElement(ShapingHeadMark, { session: unbound, reveal: () => {} })), "");
 });
 
 test("the board and rail markers appear only for this session's degraded launch", () => {
@@ -122,7 +124,8 @@ test("the board and rail markers appear only for this session's degraded launch"
 
 test("with the flag off nothing renders, whatever the record says", () => {
   const degraded = session(record("s1", "degraded"));
-  for (const component of [ShapingChip, ShapingTileFlag, ShapingRailMark]) {
+  assert.equal(headMark(off, degraded), "");
+  for (const component of [ShapingTileFlag, ShapingRailMark]) {
     assert.equal(render(off, createElement(component, { session: degraded })), "");
   }
 });
@@ -147,17 +150,86 @@ function skill(name: string, state: ShapingSkillSummary["state"], lifecyclePoint
   return { name, lifecyclePoint, reasonId: `route/${name}`, shaper: "router", repositories: [], state, verified: false, reason: null, ...extra };
 }
 
-test("the chip counts announced skills beside entries, or reads Skills: N when only skills were added", () => {
+/** A shaper row for `record`, with a label and version of its own. */
+function shaper(id: string, label: string, version: string | null, entries: number, extra: Partial<TaskShaping["shapers"][number]> = {}): TaskShaping["shapers"][number] {
+  return { ...record("s1", "ok").shapers[0]!, id, label, version, entries, ...extra };
+}
+
+function shaped(shapers: TaskShaping["shapers"], extra: Partial<TaskShaping> = {}): TaskShaping {
+  return { ...record("s1", "ok", shapers.reduce((sum, row) => sum + row.entries, 0)), shapers, bytes: 3277, durationMs: 900, ...extra };
+}
+
+test("the teaser says who answered and what came back, from the record alone", () => {
+  const one = shaped([shaper("ctx", "Shared context (sign-in)", "v0.3.0", 4)]);
+  const teaser = shapingTeaser(one);
+  assert.deepEqual({ ...teaser, text: undefined }, {
+    reason: null, who: "Shared context (sign-in) v0.3.0", verb: "added", counts: "4 entries", size: "3.2 KiB", duration: "900 ms", truncated: false, text: undefined,
+  });
+  assert.equal(teaser.text, "Shared context (sign-in) v0.3.0 added 4 entries · 3.2 KiB · 900 ms");
+  // The version is as written: never prefixed, and a shaper with none is just its label.
+  assert.equal(shapingTeaser(shaped([shaper("a", "Acme", "0.3.0", 1)])).who, "Acme 0.3.0");
+  assert.equal(shapingTeaser(shaped([shaper("a", "Acme", null, 1)])).text, "Acme added 1 entry · 3.2 KiB · 900 ms");
+  assert.equal(shapingTeaser(shaped([shaper("a", "Acme", "v1", 4)], { durationMs: 1234 })).duration, "1.2 s");
+  assert.equal(shapingTeaser({ ...one, truncated: true }).text, "Shared context (sign-in) v0.3.0 added 4 entries · 3.2 KiB · 900 ms · truncated");
+});
+
+test("the teaser names at most two shapers that kept entries, then how many more", () => {
+  const a = shaper("a", "Alpha", "v1", 2);
+  const b = shaper("b", "Beta", "v2", 1);
+  const c = shaper("c", "Gamma", "v3", 3);
+  const none = shaper("n", "Silent", "v9", 0);
+  assert.equal(shapingTeaser(shaped([a, none, b])).who, "Alpha v1 and Beta v2", "a shaper that kept nothing is not named");
+  assert.equal(shapingTeaser(shaped([a, b, c])).who, "Alpha v1, Beta v2 and 1 more");
+  assert.equal(shapingTeaser(shaped([a, b, c, shaper("d", "Delta", null, 1)])).who, "Alpha v1, Beta v2 and 2 more");
+  assert.equal(shapingTeaser(shaped([a, b, c])).counts, "6 entries");
+});
+
+test("long labels and versions are clipped so one free-text value cannot take over the line", () => {
+  const who = shapingTeaser(shaped([shaper("a", "L".repeat(80), "v".repeat(80), 1)])).who;
+  assert.equal(who, `${"L".repeat(47)}… ${"v".repeat(31)}…`);
+});
+
+test("the teaser names announced skills, and a skills-only launch is led by its router", () => {
+  const ctx = shaper("ctx", "Shared context", "v1", 2);
+  const router = shaper("router", "Skill router", null, 0);
   const skills = [skill("ship", "announced"), skill("retro", "announced", "after-work"), skill("odd", "unsupported")];
-  assert.equal(shapingChipLabel(record("s1", "ok", 3)), "Context: 3 entries", "no router, as before");
-  assert.equal(shapingChipLabel({ ...record("s1", "ok", 3), skills }), "Context: 3 entries, 2 skills");
-  assert.equal(shapingChipLabel({ ...record("s1", "ok", 1), skills: skills.slice(0, 1) }), "Context: 1 entry, 1 skill");
-  assert.equal(shapingChipLabel({ ...record("s1", "ok", 0), skills }), "Skills: 2");
-  assert.equal(shapingChipLabel({ ...record("s1", "ok", 0), skills: [skill("odd", "dropped")] }), "Context: 0 entries");
-  const html = render(on, createElement(ShapingChip, { session: session({ ...record("s1", "ok", 0), skills }) }));
-  assert.match(html, />Skills: 2</);
-  assert.match(render(on, createElement(ShapingChip, { session: session({ ...record("s1", "degraded", 0), skills }) })), />Context degraded</,
-    "degraded wins over the counts");
+  assert.equal(shapingTeaser(shaped([ctx, router], { skills })).text,
+    "Shared context v1 added 2 entries, 2 skills (ship, retro) · 3.2 KiB · 900 ms");
+  const only = shapingTeaser(shaped([router], { skills, entries: 0 }));
+  assert.equal(only.who, "Skill router");
+  assert.equal(only.verb, "routed");
+  assert.equal(only.counts, "2 skills (ship, retro)");
+  assert.equal(only.text, "Skill router routed 2 skills (ship, retro) · 3.2 KiB · 900 ms");
+  // A router the record no longer lists is named by its id rather than dropped.
+  assert.equal(shapingTeaser(shaped([], { skills, entries: 0 })).who, "router");
+  // A skill that was dropped or unsupported was never delivered, so it is not claimed.
+  assert.equal(shapingTeaser(shaped([ctx], { skills: [skill("odd", "dropped")] })).counts, "2 entries");
+});
+
+test("a degraded teaser leads with the reason, then the shapers that still added entries", () => {
+  const failed = shaper("bad", "Acme guidance", null, 0, { outcome: "timed_out", reason: "Timed out after 5 s." });
+  const nothing = shapingTeaser({ ...record("s1", "degraded", 0), shapers: [failed], bytes: 0 });
+  assert.equal(nothing.reason, "Acme guidance: Timed out after 5 s.");
+  assert.deepEqual([nothing.who, nothing.verb, nothing.counts], [null, null, null], "nothing added: no clause");
+  assert.equal(nothing.text, "Acme guidance: Timed out after 5 s.", "no size or time for a launch that added nothing");
+  const partial = shapingTeaser({ ...record("s1", "degraded", 2), shapers: [failed, shaper("ok", "Shared context", "v1", 2)], bytes: 3277, durationMs: 900 });
+  assert.equal(partial.text, "Acme guidance: Timed out after 5 s. · Shared context v1 added 2 entries · 3.2 KiB · 900 ms");
+});
+
+test("the pane's detail is the teaser's counts then lead, without the size or time", () => {
+  const ctx = shaper("ctx", "Shared context", "v1", 2);
+  assert.equal(shapingTeaserDetail(shaped([ctx])), "2 entries · Shared context v1", "the counts lead, so a narrow dock clips the name and not the count");
+  const failed = shaper("bad", "guidance", null, 0, { outcome: "timed_out", reason: null });
+  assert.equal(shapingTeaserDetail({ ...record("s1", "degraded", 0), shapers: [failed] }), "degraded · guidance: Timed out");
+  assert.equal(shapingTeaserDetail({ ...record("s1", "degraded", 2), shapers: [failed, ctx] }), "degraded · guidance: Timed out · Shared context v1 added 2 entries");
+});
+
+test("durations read as milliseconds below a second and tenths of a second above", () => {
+  assert.equal(formatShapingDuration(812), "812 ms");
+  assert.equal(formatShapingDuration(900), "900 ms");
+  assert.equal(formatShapingDuration(999), "999 ms");
+  assert.equal(formatShapingDuration(1000), "1 s");
+  assert.equal(formatShapingDuration(1234), "1.2 s");
 });
 
 test("the viewer lists each skill with when, its reason id, its router, whether it was verified, and its state", () => {
@@ -226,24 +298,108 @@ function card(shaped: ShapedTurn): string {
   return renderToStaticMarkup(createElement(ShapingTurnCard, { shaped }));
 }
 
-test("the card's collapsed line uses the chip's counts and the section's size", () => {
-  const skills = [skill("lint-fix", "announced"), skill("wrap-notes", "announced", "after-work"), skill("odd", "dropped")];
-  assert.equal(shapingTurnLine({ ...record("s1", "ok", 4), bytes: 2048 }), "Task context added by Mission Control · 4 entries · 2.0 KiB");
-  assert.equal(shapingTurnLine({ ...record("s1", "ok", 1), skills: skills.slice(0, 1) }), "Task context added by Mission Control · 1 entry, 1 skill · 120 B");
-  assert.equal(shapingTurnLine({ ...record("s1", "ok", 0), skills: skills.slice(0, 1) }), "Task context added by Mission Control · 1 skill · 120 B");
-  assert.equal(shapingTurnLine({ ...record("s1", "ok", 2), truncated: true }), "Task context added by Mission Control · 2 entries · 120 B · truncated");
-  // The chip words the same counts, so the two cannot disagree.
-  assert.equal(shapingChipLabel(record("s1", "ok", 3)), "Context: " + shapingCountsLabel(record("s1", "ok", 3)));
-  assert.equal(shapingChipLabel({ ...record("s1", "ok", 3), skills }), "Context: " + shapingCountsLabel({ ...record("s1", "ok", 3), skills }));
-  assert.equal(shapingCountsLabel({ ...record("s1", "ok", 0), skills }), announcedSkills({ skills }).length + " skills");
+test("an open review closes when the launch record changes, and not before", () => {
+  const opened = shapingLaunchKey(record("s1", "ok"));
+  assert.equal(reviewIsOpen(opened, shapingLaunchKey(record("s1", "ok"))), true, "the same launch keeps it open");
+  assert.equal(reviewIsOpen(null, opened), false, "nothing was opened");
+  // A redispatch writes a new record time; a handover moves the record to another session.
+  assert.equal(reviewIsOpen(opened, shapingLaunchKey({ ...record("s1", "ok"), at: 2 })), false, "a later launch");
+  assert.equal(reviewIsOpen(opened, shapingLaunchKey(record("s2", "ok"))), false, "another session's record");
+  // The header mark also scopes by the session and task it was drawn for.
+  const marked = shapingLaunchKey(record("s1", "degraded"), "s1", "t1");
+  assert.equal(reviewIsOpen(marked, shapingLaunchKey(record("s1", "degraded"), "s1", "t1")), true);
+  assert.equal(reviewIsOpen(marked, shapingLaunchKey(record("s1", "degraded"), "s1", "t2")), false, "another task on the session");
+  assert.equal(reviewIsOpen(marked, shapingLaunchKey(record("s1", "degraded"), "s9", "t1")), false, "another session");
+  assert.equal(reviewIsOpen(marked, null), false, "the record went away");
+});
 
-  const html = card(shapedTurn({ ...record("s1", "ok", 2), skills }));
-  assert.match(html, /^<details class="task-context-turn" aria-label="Task context">/, "a disclosure that starts closed");
-  assert.match(html, /<summary aria-describedby="[^"]+">Task context added by Mission Control · 2 entries, 2 skills · 120 B<\/summary>/);
+/** Every element in `node`'s tree, depth first, whatever fragment or array holds it. */
+function elementsOf(node: unknown): Array<{ type: unknown; props: Record<string, unknown> }> {
+  if (Array.isArray(node)) return node.flatMap(elementsOf);
+  if (node === null || typeof node !== "object" || !("props" in node)) return [];
+  const element = node as { type: unknown; props: Record<string, unknown> };
+  return [element, ...elementsOf(element.props.children)];
+}
+
+test("the conversation card draws its review only for the launch it was opened under", () => {
+  const key = shapingLaunchKey(record("s1", "ok"));
+  const draw = (shaped: ShapedTurn, openedFor: string | null) =>
+    elementsOf(ShapingTurnCardView({ shaped, openedFor, onOpen: () => undefined, onClose: () => undefined }));
+  const viewers = (shaped: ShapedTurn, openedFor: string | null) => draw(shaped, openedFor).filter((el) => el.type === ShapingViewer);
+
+  // Not opened: no review. Opened for this launch: the review, handed the task and its record.
+  assert.equal(viewers(shapedTurn(record("s1", "ok")), null).length, 0);
+  const open = viewers(shapedTurn(record("s1", "ok")), key);
+  assert.equal(open.length, 1, "the review is drawn for the launch it was opened under");
+  assert.equal(open[0]!.props.taskId, "t1");
+  assert.deepEqual(open[0]!.props.record, record("s1", "ok"));
+  // The same launch, redrawn (a session update that left the record alone): still open.
+  assert.equal(viewers(shapedTurn({ ...record("s1", "ok") }), key).length, 1);
+
+  // The record changes under the same card: a later launch, then another session's.
+  assert.equal(viewers(shapedTurn({ ...record("s1", "ok"), at: 2 }), key).length, 0, "a later launch closes it");
+  assert.equal(viewers(shapedTurn(record("s2", "ok")), key).length, 0, "another session's record closes it");
+  // And the same for a degraded launch that delivered nothing, which has the same details button.
+  const none = shapedTurn(record("s1", "degraded", 0), { kind: "none" });
+  const noneKey = shapingLaunchKey(none.record);
+  assert.equal(viewers(none, noneKey).length, 1);
+  assert.equal(viewers({ ...none, record: { ...none.record, at: 2 } }, noneKey).length, 0);
+
+  // The button opens it for the launch it was drawn on.
+  const opened: string[] = [];
+  const button = elementsOf(ShapingTurnCardView({
+    shaped: shapedTurn(record("s1", "ok")), openedFor: null, onOpen: (launchKey) => opened.push(launchKey), onClose: () => undefined,
+  })).find((el) => el.type === "button" && el.props.className === "task-context-turn-details");
+  (button!.props.onClick as () => void)();
+  assert.deepEqual(opened, [key]);
+});
+
+test("the key a reveal is bound to names the launch by its record and task, not by the mark's session", () => {
+  const degraded = record("s1", "degraded");
+  assert.notEqual(shapingRevealKey(degraded, "t1"), shapingRevealKey(degraded, "t2"), "another task");
+  assert.notEqual(shapingRevealKey(degraded, "t1"), shapingRevealKey({ ...degraded, at: 2 }, "t1"), "another launch");
+  assert.notEqual(shapingRevealKey(degraded, "t1"), shapingRevealKey(record("s2", "degraded"), "t1"), "another session's record");
+  // The mark's own open state is scoped by the session it is drawn in too; a reveal must not carry that key.
+  assert.notEqual(shapingRevealKey(degraded, "t1"), shapingLaunchKey(degraded, "s1", "t1"));
+  // A click is honoured only while the conversation still shows the launch it was made for.
+  assert.equal(pendingRevealAction(shapingRevealKey(degraded, "t1"), shapingRevealKey(degraded, "t1"), false), "run");
+  assert.equal(pendingRevealAction(shapingRevealKey(degraded, "t1"), shapingRevealKey({ ...degraded, at: 2 }, "t1"), false), "discard");
+});
+
+test("a reveal that waited for the text belongs to the launch whose mark was clicked", () => {
+  const a = shapingLaunchKey(record("s1", "degraded"), "t1");
+  const b = shapingLaunchKey({ ...record("s1", "degraded"), at: 2 }, "t1");
+  assert.equal(pendingRevealAction(a, a, true), "wait", "still loading the same launch's text");
+  assert.equal(pendingRevealAction(a, a, false), "run", "loaded: reveal that launch's card");
+  // The session took another launch while the read was held: the click is dropped, loading or not.
+  assert.equal(pendingRevealAction(a, b, true), "discard");
+  assert.equal(pendingRevealAction(a, b, false), "discard", "never reveals the new launch's card");
+  assert.equal(pendingRevealAction(a, shapingLaunchKey(record("s1", "degraded"), "t2"), false), "discard", "another task on the session");
+  assert.equal(pendingRevealAction(a, null, false), "discard", "the record went away");
+});
+
+test("the card's collapsed line is the teaser, and its details button sits beside the summary", () => {
+  const skills = [skill("lint-fix", "announced"), skill("wrap-notes", "announced", "after-work"), skill("odd", "dropped")];
+  const one = shaped([shaper("ctx", "Shared context (sign-in)", "v0.3.0", 4)]);
+  assert.equal(shapingTurnLine(one), "Task context · Shared context (sign-in) v0.3.0 added 4 entries · 3.2 KiB · 900 ms");
+  assert.equal(shapingTurnLine({ ...one, truncated: true }), "Task context · Shared context (sign-in) v0.3.0 added 4 entries · 3.2 KiB · 900 ms · truncated");
+  // This fixture's failed shaper still kept entries, so the line says so after the reason.
+  assert.equal(shapingTurnLine(record("s1", "degraded")),
+    "Task context degraded · Acme guidance: Timed out after 5 s. · Acme guidance v1.4.0 added 2 entries · 120 B · 40 ms");
+  const nothingKept = { ...record("s1", "degraded", 0), bytes: 0, shapers: [{ ...record("s1", "degraded").shapers[0]!, entries: 0, bytes: 0 }] };
+  assert.equal(shapingTurnLine(nothingKept), "Task context degraded · Acme guidance: Timed out after 5 s.");
+
+  const html = card(shapedTurn({ ...one, skills }));
+  assert.match(html, /^<div class="task-context-turn-line"><details class="task-context-turn" aria-label="Task context">/, "a disclosure that starts closed");
+  assert.match(html, /<summary aria-describedby="[^"]+">Task context · Shared context \(sign-in\) v0\.3\.0 added 4 entries, 2 skills \(lint-fix, wrap-notes\) · 3\.2 KiB · 900 ms<\/summary>/,
+    "the summary's text is the teaser");
   assert.match(html, /class="tt-desc">Show the task context Mission Control added to this turn, exactly as the agent received it</, "the line says what opening it shows");
   assert.match(html, /class="task-context-turn-skills">Skills: lint-fix, wrap-notes</);
   assert.match(html, /aria-label="Task context as delivered"[^>]*>## Task context\n\n### Acme guidance: A\nbody</, "the text whole and literal");
-  assert.match(html, /<button type="button" class="task-context-turn-open" aria-describedby="[^"]+">Open details<\/button>/);
+  // The button is a sibling of the disclosure, never inside the summary, and Open details is gone.
+  assert.match(html, /<\/details><button type="button" class="task-context-turn-details" aria-describedby="[^"]+">details<\/button>(<span id="[^"]+" class="tt-desc">[^<]*<\/span>)?<\/div>/);
+  assert.doesNotMatch(html, /<summary[^>]*>(?:(?!<\/summary>)[\s\S])*<button/, "no control inside the summary");
+  assert.doesNotMatch(html, /Open details|task-context-turn-open/);
   assert.match(html, /class="tt-desc">See each shaper&#x27;s answer and the full record of the context this session received</);
   assert.doesNotMatch(card(shapedTurn(record("s1", "ok"))), /Skills:/, "no skills line without announced skills");
 });
@@ -254,12 +410,18 @@ test("a shaper body is drawn as text, never as markup or markdown", () => {
   assert.doesNotMatch(html, /<img|<strong>|<h3>/);
 });
 
-test("a degraded card says why, and a degraded launch that delivered nothing cannot be opened", () => {
+test("a degraded card says why, and a degraded launch that delivered nothing is still a card with details", () => {
   const degraded = card(shapedTurn(record("s1", "degraded")));
   assert.match(degraded, /<details class="task-context-turn is-degraded"/);
-  assert.match(degraded, /<summary aria-describedby="[^"]+">Task context degraded · Acme guidance: Timed out after 5 s\.<\/summary>/);
-  assert.equal(card(shapedTurn(record("s1", "degraded", 0), { kind: "none" })),
-    '<p class="task-context-turn is-degraded" role="note">Task context degraded · nothing was added to this turn</p>');
+  assert.match(degraded, /<summary aria-describedby="[^"]+">Task context degraded · Acme guidance: Timed out after 5 s\. · Acme guidance v1\.4\.0 added 2 entries · 120 B · 40 ms<\/summary>/);
+  // Nothing was delivered: the card is still a disclosure, so the header's mark has something to
+  // open, and its body says so beside the same details button.
+  const none = card(shapedTurn(record("s1", "degraded", 0), { kind: "none" }));
+  assert.match(none, /^<div class="task-context-turn-line"><details class="task-context-turn is-degraded" aria-label="Task context">/);
+  assert.match(none, /<summary aria-describedby="[^"]+">Task context degraded · Acme guidance: Timed out after 5 s\.[^<]* · nothing was added to this turn<\/summary>/);
+  assert.match(none, /role="note">Nothing was added to this turn\./);
+  assert.doesNotMatch(none, /task-context-delivered-text/);
+  assert.match(none, /<\/details><button type="button" class="task-context-turn-details"[^>]*>details<\/button>/);
   assert.match(card(shapedTurn(record("s1", "ok"), { kind: "unavailable" })),
     /role="note">The delivered text could not be loaded for this launch\.</);
 });

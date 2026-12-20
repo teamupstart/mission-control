@@ -1,9 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { formatBytes } from "@shared/format-bytes.ts";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   announcedSkills,
-  shapingCountsLabel,
-  shapingDegradedReason,
+  shapingTeaser,
   splitShapedTurn,
   type ShapedTurnSplit,
   type TaskShaping,
@@ -11,14 +9,15 @@ import {
 import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { fetchTaskShaping, type TaskShapingView } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { deliveredState, OverlapNote, sessionShaping, ShapingViewer } from "./ShapingChip.tsx";
+import { deliveredState, OverlapNote, reviewIsOpen, sessionShaping, shapingLaunchKey, ShapingViewer } from "./ShapingChip.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
  * The task context section in the conversation, as one collapsed line on the turn that carried
- * it. Display only: the line is worded from the session's record, the same counts the header chip
- * reads, and the body is the stored section exactly as delivered, never split into entries and
- * never parsed as markdown, because a shaper's body is untrusted and may contain any heading.
+ * it. Display only: the line is worded from the session's record alone (`shapingTeaser`: who
+ * answered and what came back), and the body is the stored section exactly as delivered, never
+ * split into entries and never parsed as markdown, because a shaper's body is untrusted and may
+ * contain any heading. A small "details" button ends the line and opens the review dialog.
  */
 
 type Delivered = Exclude<ReturnType<typeof deliveredState>, { kind: "loading" }>;
@@ -60,13 +59,18 @@ export interface ShapedTurn extends DeliveredShaping {
   /** Null on a dispatched launch turn, whose drawn text is the operator's request alone. */
   split: ShapedTurnSplit | null;
   delivered: Delivered;
+  /**
+   * Bumped by `TranscriptHandle.revealTaskContext`: a value that differs from the one the card
+   * mounted with opens the disclosure, so the header mark can show the card it points at.
+   */
+  reveal?: number;
 }
 
 /**
  * The turn that carried the section, or null while the text loads or when no turn can be named.
  * A handover records no launch marker, so its turn is the latest literal user turn that carries
  * the stored text exactly (`splitShapedTurn`). Otherwise it is the dispatched launch turn. A launch
- * that added nothing gets a card only when it was degraded, to say so.
+ * that added nothing gets a card only when it was degraded, or compared several repositories, to say so.
  */
 export function shapedTurnFor(messages: readonly TranscriptMessage[], shaping: DeliveredShaping | null): ShapedTurn | null {
   if (!shaping || shaping.delivered.kind === "loading") return null;
@@ -89,71 +93,119 @@ export function shapedTurnFor(messages: readonly TranscriptMessage[], shaping: D
   return launch ? { ...shaping, delivered, id: launch.id, split: null } : null;
 }
 
-/** The collapsed line: what was added and how much, or that it was degraded and why. */
+/** The collapsed line: who answered and what came back, or that it was degraded and why. */
 export function shapingTurnLine(record: TaskShaping): string {
-  if (record.state === "degraded") return `Task context degraded · ${shapingDegradedReason(record)}`;
-  return ["Task context added by Mission Control", shapingCountsLabel(record), formatBytes(record.bytes), ...(record.truncated ? ["truncated"] : [])]
-    .join(" · ");
+  return `${record.state === "degraded" ? "Task context degraded" : "Task context"} · ${shapingTeaser(record).text}`;
 }
 
+/**
+ * What to do with a reveal that waited for the card's text to load, given the launch it was
+ * asked for (`pendingKey`, a `shapingRevealKey`) and the launch the conversation shows now
+ * (`currentKey`, null when none). A reveal belongs to the launch whose mark was clicked: if the
+ * session has since taken another launch, or the record went away, the click is dropped rather
+ * than opening a card the reader never asked about.
+ */
+export function pendingRevealAction(pendingKey: string, currentKey: string | null, loading: boolean): "wait" | "discard" | "run" {
+  if (currentKey !== pendingKey) return "discard";
+  return loading ? "wait" : "run";
+}
+
+const DETAILS_TIP = "See each shaper's answer and the full record of the context this session received";
+
+/**
+ * The card, with the state it needs: which launch its review was opened for, and the disclosure
+ * a reveal opens. Everything it draws is `ShapingTurnCardView`, a pure function of those.
+ */
 export function ShapingTurnCard({ shaped }: { shaped: ShapedTurn }): React.JSX.Element {
+  const [openedFor, setOpenedFor] = useState<string | null>(null);
+  const disclosure = useRef<HTMLDetailsElement>(null);
+  const seen = useRef(shaped.reveal);
+  useEffect(() => {
+    if (shaped.reveal === seen.current) return;
+    seen.current = shaped.reveal;
+    if (disclosure.current) disclosure.current.open = true;
+  }, [shaped.reveal]);
+  return (
+    <ShapingTurnCardView
+      shaped={shaped}
+      openedFor={openedFor}
+      disclosure={disclosure}
+      onOpen={(launchKey) => setOpenedFor(launchKey)}
+      onClose={() => setOpenedFor(null)}
+    />
+  );
+}
+
+/**
+ * What the card draws for a record, given the launch its review was opened for (`openedFor`). A
+ * pure function with no hooks, so a test reads the tree it returns: the review is drawn only for
+ * the launch it was opened under, and a redispatch, or a record that moves to another session,
+ * closes it rather than showing the old launch's dialog over the new line.
+ */
+export function ShapingTurnCardView({
+  shaped,
+  openedFor,
+  disclosure,
+  onOpen,
+  onClose,
+}: {
+  shaped: ShapedTurn;
+  openedFor: string | null;
+  disclosure?: React.Ref<HTMLDetailsElement>;
+  onOpen: (launchKey: string) => void;
+  onClose: () => void;
+}): React.JSX.Element {
   const { record, delivered, taskId } = shaped;
-  const [viewing, setViewing] = useState(false);
+  const launchKey = shapingLaunchKey(record);
+  const viewing = reviewIsOpen(openedFor, launchKey);
+  const detailsButton = (
+    <Tooltip label={DETAILS_TIP}>
+      <button type="button" className="task-context-turn-details" onClick={() => onOpen(launchKey)}>
+        details
+      </button>
+    </Tooltip>
+  );
+  const viewer = viewing && <ShapingViewer taskId={taskId} record={record} onClose={onClose} />;
   const degraded = record.state === "degraded" ? " is-degraded" : "";
-  // `shapedTurnFor` places a launch that delivered nothing only when it was degraded, such as the Pi
-  // fallback, or when it compared several repositories. There is no text to open, so a comparison is
-  // shown as it is, beside the line that says nothing was added.
-  if (delivered.kind === "none") {
-    if (!record.overlap) {
-      return <p className="task-context-turn is-degraded" role="note">Task context degraded · nothing was added to this turn</p>;
-    }
-    return (
-      <>
-        <div className={`task-context-turn${degraded}`} role="group" aria-label="Task context">
-          <p className="task-context-turn-line">{record.state === "degraded" ? "Task context degraded" : "Task context"} · nothing was added to this turn</p>
-          <div className="task-context-turn-body">
-            <OverlapNote record={record} />
-            <Tooltip label="See each shaper's answer and the full record of the context this session received">
-              <button type="button" className="task-context-turn-open" onClick={() => setViewing(true)}>
-                Open details
-              </button>
-            </Tooltip>
-          </div>
-        </div>
-        {viewing && <ShapingViewer taskId={taskId} record={record} onClose={() => setViewing(false)} />}
-      </>
-    );
-  }
   const skills = announcedSkills(record).map((skill) => skill.name);
   return (
     <>
-      <details className={`task-context-turn${degraded}`} aria-label="Task context">
-        <Tooltip label="Show the task context Mission Control added to this turn, exactly as the agent received it">
-          <summary>{shapingTurnLine(record)}</summary>
-        </Tooltip>
-        <div className="task-context-turn-body">
-          {skills.length > 0 && <p className="task-context-turn-skills">Skills: {skills.join(", ")}</p>}
-          {record.truncated && (
-            <p className="task-context-note" role="note">
-              Cut to fit: some context did not fit and was cut or left out{record.limit ? ` (${record.limit.reason})` : ""}.
-            </p>
-          )}
-          <OverlapNote record={record} />
-          {delivered.kind === "text" ? (
-            <div className="task-context-delivered-text" role="region" aria-label="Task context as delivered" tabIndex={0}>
-              {delivered.text}
-            </div>
-          ) : (
-            <p className="task-context-empty" role="note">The delivered text could not be loaded for this launch.</p>
-          )}
-          <Tooltip label="See each shaper's answer and the full record of the context this session received">
-            <button type="button" className="task-context-turn-open" onClick={() => setViewing(true)}>
-              Open details
-            </button>
+      {/* The button is the disclosure's sibling, never inside its summary: a control nested in a
+          summary joins the summary's accessible name and takes its click. The wrapper lays them
+          on one line, and the body opens beneath the summary. */}
+      <div className="task-context-turn-line">
+        <details ref={disclosure} className={`task-context-turn${degraded}`} aria-label="Task context"
+          // A comparison that left everything out has no text to open, so it is shown rather than folded away.
+          open={delivered.kind === "none" && record.overlap !== undefined ? true : undefined}>
+          <Tooltip label="Show the task context Mission Control added to this turn, exactly as the agent received it">
+            <summary>{delivered.kind === "none" ? `${shapingTurnLine(record)} · nothing was added to this turn` : shapingTurnLine(record)}</summary>
           </Tooltip>
-        </div>
-      </details>
-      {viewing && <ShapingViewer taskId={taskId} record={record} onClose={() => setViewing(false)} />}
+          <div className="task-context-turn-body">
+            {skills.length > 0 && <p className="task-context-turn-skills">Skills: {skills.join(", ")}</p>}
+            {record.truncated && (
+              <p className="task-context-note" role="note">
+                Cut to fit: some context did not fit and was cut or left out{record.limit ? ` (${record.limit.reason})` : ""}.
+              </p>
+            )}
+            <OverlapNote record={record} />
+            {delivered.kind === "none" ? (
+              // `shapedTurnFor` places a launch that delivered nothing only when it was degraded, such
+              // as the Pi fallback. It still has a card, so the header's mark has something to open.
+              <p className="task-context-empty" role="note">
+                Nothing was added to this turn. The details button shows each shaper&apos;s answer.
+              </p>
+            ) : delivered.kind === "text" ? (
+              <div className="task-context-delivered-text" role="region" aria-label="Task context as delivered" tabIndex={0}>
+                {delivered.text}
+              </div>
+            ) : (
+              <p className="task-context-empty" role="note">The delivered text could not be loaded for this launch.</p>
+            )}
+          </div>
+        </details>
+        {detailsButton}
+      </div>
+      {viewer}
     </>
   );
 }

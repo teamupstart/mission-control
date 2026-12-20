@@ -31,26 +31,34 @@ test("every operation has a schema, a gate, a summary, an example it accepts and
   }
 });
 
-test("phase 1 offers the reads and phase 3 appends the direct writes, each with its Copilot tags", () => {
+test("phase 1 offers the reads, phase 3 appends the writes, and phase 4 appends the carded requests, each with its Copilot tags", () => {
   const reads = [
     "describe", "list_workflows", "get_workflow", "get_version", "validate",
     "list_personas", "get_persona", "list_session_actions", "get_session_action", "list_commands",
   ];
-  const writes = [
+  const direct = [
+    "create_workflow", "duplicate_workflow", "update_workflow", "delete_workflow", "archive_workflow", "restore_workflow",
+    "create_persona", "create_session_action", "archive_session_action",
+  ];
+  // Phase 4 replaces Phase 3's in-use and built-in refusals with a card on these four.
+  const directOrCarded = ["update_persona", "archive_persona", "set_persona_repository_access", "update_session_action"];
+  const carded = ["request_publish", "request_round_limit", "reset_session_action"];
+  const phase3 = [
     "create_workflow", "duplicate_workflow", "update_workflow", "delete_workflow", "archive_workflow", "restore_workflow",
     "create_persona", "update_persona", "archive_persona", "set_persona_repository_access",
     "create_session_action", "update_session_action", "archive_session_action",
   ];
-  // Append only: Phase 1's reads keep their places, and Phase 3's writes follow them.
-  assert.deepEqual(WORKFLOW_LIBRARY_OPERATIONS.map((entry) => entry.name), [...reads, ...writes]);
-  assert.deepEqual(workflowLibraryCallTags("read"), reads.map((name) => `workflow_library:${name}`));
-  assert.deepEqual(workflowLibraryCallTags("direct"), writes.map((name) => `workflow_library:${name}`));
-  assert.deepEqual(workflowLibraryCallTags("carded"), [], "Phase 4 adds the carded writes");
+  // Append only: earlier phases keep their places, and Phase 4's operations follow them.
+  assert.deepEqual(WORKFLOW_LIBRARY_OPERATIONS.map((entry) => entry.name), [...reads, ...phase3, ...carded, "get_proposal"]);
+  assert.deepEqual(workflowLibraryCallTags("read"), [...reads, "get_proposal"].map((name) => `workflow_library:${name}`));
+  assert.deepEqual(workflowLibraryCallTags("direct"), direct.map((name) => `workflow_library:${name}`));
+  assert.deepEqual(workflowLibraryCallTags("direct_or_carded"), directOrCarded.map((name) => `workflow_library:${name}`));
+  assert.deepEqual(workflowLibraryCallTags("carded"), carded.map((name) => `workflow_library:${name}`));
 });
 
-test("every direct write records one telemetry action, and no read records any (C9)", () => {
-  const direct = WORKFLOW_LIBRARY_OPERATIONS.filter((entry) => entry.gate === "direct").map((entry) => entry.name);
-  assert.deepEqual(Object.keys(WORKFLOW_LIBRARY_ACTIONS).sort(), [...direct].sort());
+test("every write records one telemetry action, and no read records any (C9)", () => {
+  const writes = WORKFLOW_LIBRARY_OPERATIONS.filter((entry) => entry.gate !== "read").map((entry) => entry.name);
+  assert.deepEqual(Object.keys(WORKFLOW_LIBRARY_ACTIONS).sort(), [...writes].sort());
   const known = new Set([...WORKFLOW_ACTION_ROUTES.map((route) => route[2]), ...PRIMARY_ACTION_IDS]);
   for (const [operation, action] of Object.entries(WORKFLOW_LIBRARY_ACTIONS)) {
     assert.ok(known.has(action), `${operation} records ${action}, an action the Library already counts`);

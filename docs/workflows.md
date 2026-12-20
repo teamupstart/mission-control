@@ -125,10 +125,11 @@ retry or fallback. To read workflow definitions, Personas, Session Actions and C
 
 The `workflow_library` MCP tool lets a session read Mission Control's workflow library through
 the MCP server alone, with no Workflow Builder involved. It is a preview behind the
-`workflow-mcp-authoring` flag in Settings > Advanced, and only the operator can turn it on. This
-release reads, validates, and writes drafts, Personas and custom Session Actions directly. Asking
-to publish, changing a built-in's round limit, and editing a Persona in use or the built-in Grill
-action need a human's approval, which comes in a later release behind the same flag.
+`workflow-mcp-authoring` flag in Settings > Advanced, and only the operator can turn it on. It
+reads, validates, and writes drafts, Personas and custom Session Actions directly. Publishing a
+version, changing a built-in's round limits, and editing a Persona in use or the built-in Grill
+action raise an Inbox card instead, and only your answer applies them; see
+[approval cards](#approval-cards).
 
 The tool takes two fields, `operation` and `input`, and its definition never grows as operations
 are added. Call `describe` with no input to list every operation with its gate and a one-line
@@ -146,6 +147,12 @@ so it cannot drift from what is enforced.
 | `list_personas`, `get_persona` | filters, or `personaId` and `includeGuidance?` | Identity, revision, routing, repository access and `inUse`; `get_persona` adds the residents and open tasks that use it, and the guidance on request |
 | `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, and the instruction on request |
 | `list_commands` | none | Each Command slot: interpreter, whether this build offers it, the default command, override repository roots and limits |
+| `get_proposal` | `reviewId` | One of your own approval requests: `pending`, or its outcome once answered. Another session's request reads as `not_found` |
+
+`get_version` also returns `publishedBy` (see [attribution](#approval-cards)) and a
+`changeSummary` against the version before it: a few bounded lines naming stages added, removed,
+reordered or changed, policies and binding defaults changed, and refreshed Persona and Action
+snapshots. `get_workflow` lists `publishedBy` on each of its recent versions.
 
 **Direct writes.** These change the library at once, through the same managers the Library's
 buttons use. A workflow written here opens in the builder exactly as one made there, and an open
@@ -160,10 +167,10 @@ the "A newer draft revision exists" banner.
 | `delete_workflow` | `workflowId`, `expectedDraftRevision` | `deletedWorkflowId`. Only a workflow never published |
 | `archive_workflow`, `restore_workflow` | `workflowId`, `expectedDraftRevision` | The workflow and its new `draftRevision` |
 | `create_persona` | `name`, `description?`, `guidanceMarkdown`, `runner?`, `model?`, `effort?`, `repositoryAccess?` | The Persona. Guidance is text: there is no import from a file path |
-| `update_persona`, `archive_persona` | `personaId`, `expectedRevision`, and the fields to change | The Persona |
-| `set_persona_repository_access` | `personaId`, `expectedAccessRevision`, `repositoryAccess` (`none` or `read`) | The Persona |
+| `update_persona`, `archive_persona` | `personaId`, `expectedRevision`, and the fields to change | The Persona, or an approval card while it is in use |
+| `set_persona_repository_access` | `personaId`, `expectedAccessRevision`, `repositoryAccess` (`none` or `read`) | The Persona, or an approval card while it is in use |
 | `create_session_action` | `name`, `description?`, `promptMarkdown`, `requiredSkillId?`, `completion?` | The Session Action |
-| `update_session_action`, `archive_session_action` | `sessionActionId`, `expectedRevision`, and the fields to change | The Session Action |
+| `update_session_action`, `archive_session_action` | `sessionActionId`, `expectedRevision`, and the fields to change | The Session Action. An edit to Grill raises an approval card |
 
 Each write is direct, with the flag as its only gate, but it is checked as the Library checks it:
 
@@ -174,13 +181,14 @@ Each write is direct, with the flag as its only gate, but it is checked as the L
 - **Retries.** Names are unique, so a create retried after it succeeded is refused with
   `name_conflict`, and `current.id` names the one it made. `duplicate_workflow` requires a name
   for the same reason.
-- **Built-ins.** A built-in workflow is refused with `builtin`; duplicate it and edit the copy.
-  Built-in Personas and Session Actions are refused the same way, the editable Grill action
-  included.
+- **Built-ins.** A built-in workflow is refused with `builtin`; duplicate it and edit the copy,
+  or ask for new repair round limits with `request_round_limit`. Built-in Personas are refused
+  the same way, and so is every built-in Session Action write except an edit or reset of Grill,
+  which raises an approval card.
 - **Personas in use.** A Persona that a resident profile names, or that a task which is not done
-  or cancelled names, is refused with `persona_in_use`, and `current.uses` lists them. The check
-  and the write run in one step, so no use can appear between them. Creating a new Persona is
-  always allowed.
+  or cancelled names, is not written at once: the edit raises an approval card listing those
+  uses. The check and the write run in one step, so no use can appear between them. Creating a
+  new Persona is always direct.
 - **Lifecycle rules.** Archiving a workflow a session is bound to is refused with
   `active_binding`, and archiving or deleting a task kind's dispatch default with `kind_default`.
   Deleting a published workflow is refused with `published`; archive it instead. Editing an
@@ -191,9 +199,58 @@ Each write is direct, with the flag as its only gate, but it is checked as the L
 **Audit and telemetry.** Every write, applied or refused after its input parsed, leaves one
 `workflow_library_write` event on the calling session, with the operation, the target's kind
 and id, the revision before and after, the outcome, the actor (`session:<id>`) and, for a
-refusal, its code. It also records one action under the Library's own action name
+refusal, its code. The write and its event are committed together: if the event cannot be
+written, the write is rolled back, the dashboard hears of no change, and the call fails with
+`unavailable`. It also records one action under the Library's own action name
 (`workflow.create`, `persona.edit`, `library.action_create` and so on), with the surface `mcp` and
 an agent as the actor. See [the action manifest](observability-action-manifest.md).
+
+### Approval cards
+
+Four writes reach work that is already running, so a session can only ask for them:
+
+| Operation | Input | What your approval does |
+| --- | --- | --- |
+| `request_publish` | `workflowId`, `expectedDraftRevision`, `rebindMyBinding?` | Publishes the draft as the next version. With `rebindMyBinding`, also moves the asking session's own binding of this workflow to it, cancelling that binding's active run |
+| `request_round_limit` | `workflowId` (a built-in), `maxRepairRounds` (null for the shipped value), `judgeRepairPolicy?` | Changes the built-in's repair round limits for new bindings, as **Built-in repair settings** does |
+| `update_persona`, `archive_persona`, `set_persona_repository_access` on a Persona in use | As above | Writes the edit to the Persona every resident and open task that uses it reads |
+| `update_session_action` on Grill, `reset_session_action` | `sessionActionId`, `expectedRevision`, and the fields to change | Changes, or puts back on what ships, the instruction every later Grill-me-first task receives |
+
+The call returns at once with `{status: "pending_approval", reviewId, superseded}` and raises a
+card in the Inbox under the asking session. The card is in Mission Control's own words: what
+changes (for a publish, a change summary against the current version, its warnings, and the task
+kinds and bindings it affects; for a Persona or Grill, each changed field's old and new value
+and a diff of the text, with a few unchanged lines around each change), with anything the session
+wrote shown only as a clipped name or inside a quoted, bounded block. A change too large to show
+whole on a card is refused with `invalid_input` rather than carded, so an approval never covers
+text the card left out. Its buttons apply or decline it, for example **Publish v3** and
+**Don't publish**.
+
+- **Only you apply it.** An answer from Foreman, a standing approval, `mctl`, a home session or a
+  session controlling another is refused and audited, and the card stays open.
+- **Against what you saw.** Approving re-checks the draft revision, the snapshot fingerprint and
+  the version number for a publish, the current limits for a round-limit card, and the revision
+  for a Persona or Grill. If any changed, the card settles `stale` and nothing is written.
+- **One open card per target.** A newer request for the same workflow, Persona or action
+  supersedes the open card; the same request again returns the open card.
+- **Outcomes.** `applied`, `declined` (declined or dismissed; a card offers no **Chat about it**),
+  `stale`, `superseded` or `withdrawn` (the session withdrew it with `withdraw_question`). An
+  operator's answer, and so `applied`, `declined` or `stale`, reaches the session as a message. A
+  card a newer request replaced settles `superseded` with no answer, so no message arrives for it:
+  `get_proposal` reads every outcome at any time. Each step leaves a `workflow_library_write`
+  event under the asking session's id.
+- **Already published.** `request_publish` on a draft revision and snapshot that are already a
+  version returns `{status: "already_published", version}` and raises no card. An unchanged
+  draft whose frozen Persona or Action has changed since is a new snapshot, so it asks for the
+  next version: that is how you refresh a version's snapshots.
+- **After the session ends.** A card outlives the session that asked. The Inbox lists it on its
+  own under **Workflow library approvals**, still answerable, and an approval still applies; a
+  rebind it asked for is skipped. This listing does not depend on the preview flag.
+
+A version published through a card records who asked: while the preview is on, the Library's
+version history shows "Requested by <session> · approved by you", and a version published with
+the Library's own **Publish** shows "Published from the Library". See
+[version attribution](library-and-line.md#version-attribution).
 
 **Compact reads.** Reads omit positions, guidance and instruction text unless asked. A draft is
 returned as the same stage list `validate` accepts: an evaluation stage is
@@ -238,7 +295,8 @@ See [the workflow builder's warnings](library-and-line.md#warnings-and-repair-re
 | `active_binding` | 409 | A session is bound to a version of the workflow being archived |
 | `kind_default` | 409 | The workflow is a task kind's dispatch default; `current.kinds` lists them |
 | `published` | 409 | A workflow with published versions cannot be deleted |
-| `persona_in_use` | 409 | A resident or open task uses the Persona; `current.uses` lists them |
+| `persona_in_use` | 409 | No longer returned: an edit to a Persona in use raises an approval card. Kept for older clients |
+| `validation` | 400 | `request_publish` on a draft with errors; `diagnostics` lists them |
 | `unsupported_effort` | 400 | The Persona's provider and model do not offer that reasoning effort |
 | `library_result_too_large` | 413 | The result would overflow the MCP client's buffer. Narrow the request |
 | `unavailable` | 503 | A manager the operation needs is not available, or the MCP server could not reach the daemon |
@@ -246,7 +304,7 @@ See [the workflow builder's warnings](library-and-line.md#warnings-and-repair-re
 Every call passes through the daemon route `POST /mcp/workflow-library`, which checks the machine
 token, then the signed caller, then the flag, then the operation and its input. Each call is
 tagged `workflow_library:<operation>`, so Copilot may make every read at any time, and may write
-only on a turn the operator started. On a wake turn the Copilot gate refuses a write with
+or ask for an approval only on a turn the operator started. On a wake turn the Copilot gate refuses a write with
 `copilot_wake_cannot_act` before it reaches the route.
 
 The **Follow the review** guided tour is the fastest orientation to the run side of
@@ -3303,6 +3361,29 @@ GitHub Inspector findings and failing CI reach the session again, while the run 
 its Shipping veto and CodeRabbit follow-up keeps waiting for it. The list is
 `WORKFLOW_FOLLOWUP_RELEASE_PHASES` in `src/shared/workflow.ts`, and it is an allowlist: every
 other blocked phase, including one added later, keeps holding the follow-through.
+
+### Workflow attention (preview)
+
+Turn on **Workflow attention** in **Settings > Feature flags** to count runs that need a
+person on the Line, in its Review drawer and in headless Needs you. A live block, a failed
+run or a wait that requires an answer or manual resubmission counts immediately. A run loses
+that count when its session exits, changes conversation or loses the active binding. The Line
+lists blocked runs without a verdict under **stalled**. A failed run leaves Review when its
+session goes away.
+
+Other open runs count under **Needs you** once they have waited longer than 15 minutes by
+default. Work by the session resets the clock. The daemon counts from the latest of the
+run update, session activity and scheduled wake, including Local Inspector retries, Inspector
+backoff and mapping retries. Pending automatic preparation repairs stay quiet. Interrupted
+capture, legacy readiness and automatic check cleanup get one stall interval to recover.
+A cleanup that explicitly requests help counts immediately.
+
+The daemon publishes `WorkflowRunSummary.attention` with the kind of need, a stable stop key,
+a start time and a cause, or null when nothing is owed. It checks runs on publication, session
+changes and the 15-second maintenance sweep. The verdict stays in memory. With the preview off
+or on an older daemon, the field is absent and `workflowRunWaitsOnOperator` uses the original
+rule. It counts blocks, operator action waits and repair rounds that cannot resume themselves.
+The original Line split puts every block under **stalled**.
 
 ### Recovery from a session
 

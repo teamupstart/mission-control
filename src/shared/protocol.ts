@@ -41,7 +41,13 @@ import {
   taskKindCreator,
   taskKindPersonaRefusal,
 } from "./task.ts";
-import { LaunchResidentSchema, NewResidentProfileSettingsSchema, ResidentProfileRevisionRequestSchema } from "./residents.ts";
+import {
+  LaunchResidentSchema,
+  NewResidentProfileSettingsSchema,
+  RESIDENT_RESTART_REQUEST_ID_REFUSAL,
+  ResidentProfileRevisionRequestSchema,
+  isResidentRestartRequestId,
+} from "./residents.ts";
 import { ResidentProfileOverridesSchema } from "./resident-overrides.ts";
 import type { HarnessLaunchedTaskKind } from "./task.ts";
 import {
@@ -218,6 +224,7 @@ import type {
   WorkflowPersonaReviewInput,
   WorkflowEvidenceRepositoryScope,
   WorkflowJson,
+  WorkflowPublishedBy,
 } from "./workflow.ts";
 import {
   ENSEMBLE_ARTIFACT_KINDS,
@@ -368,6 +375,12 @@ export const HookIngestSchema = z.object({
     checkOnly: z.literal(true).optional(),
   }).optional().catch(undefined),
   prompt: z.string().optional(),
+  /**
+   * Claude Code's id for the prompt a `UserPromptSubmit` carries (`prompt_id`). The same prompt's
+   * Remote Control turn carries it too, so the registry captures a phone prompt into Goal once
+   * whichever reports it first. Absent from a bridge installed before it was sent.
+   */
+  promptId: z.string().max(200).optional(),
   message: z.string().optional(),
   source: z.string().optional(),
   reason: z.string().optional(),
@@ -1825,6 +1838,10 @@ export type SetSessionEffortInput = z.infer<typeof SetSessionEffortSchema>;
 export const SetSessionModelSchema = z.object({ model: ModelIdSchema });
 export type SetSessionModelInput = z.infer<typeof SetSessionModelSchema>;
 
+/** Turn Remote Control on or off for a live Agent SDK session: `POST /api/sessions/:id/remote-control`. */
+export const SetRemoteControlSchema = z.object({ enabled: z.boolean() }).strict();
+export type SetRemoteControlInput = z.infer<typeof SetRemoteControlSchema>;
+
 /**
  * Turn the Keep Awake mode on or off: `PUT /api/keep-awake`.
  *
@@ -3157,6 +3174,7 @@ const StandingInstructionsTextSchema = z.string().max(STANDING_INSTRUCTIONS_MAX_
 export const StandingInstructionsConfigSchema = z
   .object({
     default: StandingInstructionsTextSchema.default(""),
+    residents: StandingInstructionsTextSchema.default(""),
     repositories: z
       .record(StandingInstructionsRepositoryKeySchema, StandingInstructionsTextSchema)
       .prefault({}),
@@ -3176,6 +3194,7 @@ export const StandingInstructionsConfigSchema = z
 export const StandingInstructionsViewSchema = z
   .object({
     default: z.string(),
+    residents: z.string(),
     repositories: z.record(z.string(), z.string()),
     etag: z.string().min(1),
   })
@@ -3197,6 +3216,7 @@ export const StandingInstructionsUpdateSchema = z
   .object({
     expectedEtag: z.string().min(1),
     default: StandingInstructionsTextSchema.optional(),
+    residents: StandingInstructionsTextSchema.optional(),
     // Counted before any entry is parsed, so an oversized patch is one issue, not one per key.
     repositories: boundedRecord(
       StandingInstructionsRepositoryKeySchema,
@@ -3207,7 +3227,7 @@ export const StandingInstructionsUpdateSchema = z
   })
   .strict()
   .refine(
-    (value) => value.default !== undefined || value.repositories !== undefined,
+    (value) => value.default !== undefined || value.residents !== undefined || value.repositories !== undefined,
     "standing instructions update must change at least one field",
   );
 export type StandingInstructionsUpdate = z.infer<typeof StandingInstructionsUpdateSchema>;
@@ -5011,6 +5031,7 @@ export const UI_CONFIG_DEFAULTS = {
    */
   inbox: {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+    workflowRuns: { stallMinutes: 15 },
     writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
   },
   /**
@@ -5144,6 +5165,8 @@ export const UI_CONFIG_DEFAULTS = {
  */
 export const UI_CONFIG_LIST_MAX = 1_000;
 
+export const WorkflowStallMinutesSchema = z.number().int().min(5).max(240);
+
 export const UiConfigSchema = z.object({
   layout: LayoutModeSchema.default(UI_CONFIG_DEFAULTS.layout),
   /** Where residents live: the drawer, or the Board and Console beside every other session. */
@@ -5261,6 +5284,9 @@ export const UiConfigSchema = z.object({
           z.ZodDefault<z.ZodBoolean>
         >)
         .prefault({}),
+      workflowRuns: z.object({
+        stallMinutes: WorkflowStallMinutesSchema.catch(UI_CONFIG_DEFAULTS.inbox.workflowRuns.stallMinutes),
+      }).prefault(UI_CONFIG_DEFAULTS.inbox.workflowRuns),
       writtenDetail: InboxWrittenDetailSchema
         .default(UI_CONFIG_DEFAULTS.inbox.writtenDetail)
         .catch(UI_CONFIG_DEFAULTS.inbox.writtenDetail),
@@ -5545,11 +5571,12 @@ export const UiConfigPatchSchema = z.preprocess(
           )
           .strict()
           .optional(),
+        workflowRuns: z.object({ stallMinutes: WorkflowStallMinutesSchema }).strict().optional(),
         writtenDetail: InboxWrittenDetailSchema.optional(),
       })
       .strict()
       .refine(
-        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined,
+        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined || o.workflowRuns !== undefined,
         { message: "empty inbox config update" },
       )
       .optional(),
@@ -7496,6 +7523,18 @@ export const WorkflowJudgeRepairPolicySchema = z.object({
   maxRounds: WorkflowRepairRoundCountSchema,
   exhaustion: z.enum(WORKFLOW_JUDGE_EXHAUSTION_ACTIONS),
 }).strict();
+
+/** A stored version attribution (`WorkflowPublishedBy`), as backups and the store read it. */
+export const WorkflowPublishedBySchema = z.union([
+  z.strictObject({ source: z.literal("library") }),
+  z.strictObject({
+    source: z.literal("session"),
+    sessionId: z.string().min(1).max(200),
+    sessionName: z.string().max(400),
+    reviewId: z.string().min(1).max(200),
+    approvedBy: z.literal("human"),
+  }),
+]) satisfies z.ZodType<WorkflowPublishedBy>;
 
 export const WorkflowBindingDefaultsSchema = z.object({
   triggerMode: z.enum(WORKFLOW_TRIGGER_MODES),
@@ -10841,8 +10880,8 @@ export type ArchiveResidentProfile = z.infer<typeof ArchiveResidentProfileSchema
 
 /** `POST /api/residents/profiles/:id/launch`. Restart IDs belong only to the restart route. */
 export const LaunchResidentRequestSchema = LaunchResidentSchema.refine(
-  (input) => !input.requestId.startsWith("resident-restart:"),
-  { message: "This request ID is reserved for profile restarts.", path: ["requestId"] },
+  (input) => !isResidentRestartRequestId(input.requestId),
+  { message: RESIDENT_RESTART_REQUEST_ID_REFUSAL, path: ["requestId"] },
 ).refine(
   (input) => !input.requestId.startsWith("copilot:"),
   { message: "This request ID is reserved for Mission Control's own Copilot launches.", path: ["requestId"] },

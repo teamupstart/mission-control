@@ -8,6 +8,7 @@ import { PlanStoreError } from "./plans/files.ts";
 import type { Registry } from "./registry.ts";
 import { ReviewResolutionError, type ReviewManager } from "./reviews.ts";
 import type { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
+import type { AuthoringProposals } from "./workflows/authoring-proposals.ts";
 
 type Refusal = { error: string; status: 400 | 403 | 404 | 409 };
 type Result = { kind: "committed"; review: ReviewItem } | ({ kind: "refused" | "missing" | "plan-failure" } & Refusal);
@@ -19,7 +20,7 @@ function planFailure(error: unknown): Result {
 
 /** Clicks and voice deadlines share a single synchronous review transaction. */
 export function createReviewResolver(registry: Registry, reviews: ReviewManager, residentInstructions: ResidentInstructionChanges | null,
-  refuse: (session: Session, by: ReviewActor) => Refusal | null) {
+  refuse: (session: Session, by: ReviewActor) => Refusal | null, authoring: AuthoringProposals | null = null) {
   return (id: string, resolution: ResolveReview, by: ReviewActor,
     { desktopConfirmed = false, workflowDecisionVerified = false, intent = { operator: false, surface: "browser" } }:
       { desktopConfirmed?: boolean; workflowDecisionVerified?: boolean | "recovery"; intent?: IntentAnswerer } = {}): Result => {
@@ -70,6 +71,22 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
     if (grant && instructionChange) {
       return { kind: "refused", error: "A plan bundle grant cannot answer a resident instruction proposal", status: 409 };
     }
+    // A workflow authoring card (a session's carded `workflow_library` request): only a person's
+    // answer applies it, inside the transaction that records the answer, and only to the state
+    // the card showed. Refused before anything settles when the answer is not the operator's.
+    const authoringChange = instructionChange ? null : authoring?.resolution(
+      id,
+      resolution.action,
+      by,
+      resolution.selections ?? null,
+    ) ?? null;
+    if (authoringChange && "refusal" in authoringChange) {
+      return { kind: "refused", error: authoringChange.refusal.error, status: authoringChange.refusal.status };
+    }
+    if (grant && authoringChange) {
+      return { kind: "refused", error: "A plan bundle grant cannot answer a workflow library card", status: 409 };
+    }
+    const change = instructionChange ?? authoringChange;
     try {
       // An answer to the questions left beside an auto-approved bundle tells the agent the
       // bundle is already approved, because this form no longer asked about it.
@@ -86,11 +103,11 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
         // Committed with the answer, so a failed grant leaves the review pending to retry.
         grant
           ? () => grantStandingBundleApproval(id)
-          : instructionChange?.persist,
+          : change?.persist,
         workflowDecisionVerified,
       );
       if (!updated) return { kind: "missing", error: "no such review", status: 404 };
-      instructionChange?.publish();
+      change?.publish();
       return { kind: "committed", review: updated };
     } catch (error) {
       if (error instanceof ReviewResolutionError) return { kind: "refused", error: error.message, status: 400 };

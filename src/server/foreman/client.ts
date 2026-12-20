@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { BASE_URL, envVar, stateDir } from "@shared/harness-runtime.mjs";
+import { BASE_URL, envVar, readToken, stateDir } from "@shared/harness-runtime.mjs";
 import { LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import {
   CLAUDE_TRANSPORT_ENV,
@@ -189,12 +189,13 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
 const UNSTARTED_VIEW_TIMEOUT_MS = 10_000;
 const UNSTARTED_CLAIM_TIMEOUT_MS = 30_000;
 
-async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+async function send(method: string, path: string, body?: unknown, signal?: AbortSignal,
+  extraHeaders: Record<string, string> = {}): Promise<Response> {
   return fetch(BASE_URL + path, {
     method,
     headers: { ...(body ? { "content-type": "application/json" } : {}),
       "x-mission-operation-id": randomUUID().replaceAll("-", ""),
-      "x-mission-operation-surface": "automation", "x-mission-operation-actor": "foreman" },
+      "x-mission-operation-surface": "automation", "x-mission-operation-actor": "foreman", ...extraHeaders },
     body: body ? JSON.stringify(body) : undefined,
     signal,
   });
@@ -1850,13 +1851,17 @@ export class ForemanClient implements ForemanActions {
    * its other caller is the dashboard, so the worker has to say who it is; without that,
    * every Foreman auto-answer would render twice in the log, once as its own episode and
    * once as a gold "you answered" card nobody clicked.
+   *
+   * The machine token is what lets the route record `foreman` at all (plan 8.3 of
+   * docs/plans/remote-control-sdk-sessions). It rides on this request alone: on the worker's
+   * other requests it would make every one an agent caller and fail `isForemanCaller`.
    */
   async resolveReview(reviewId: string, action: "answer", response: string): Promise<unknown> {
     const res = await send("POST", `/api/reviews/${enc(reviewId)}/resolve`, {
       action,
       response,
       by: "foreman",
-    });
+    }, undefined, { "x-harness-token": readToken() });
     if (!res.ok) throw new Error(`resolveReview ${reviewId} -> ${res.status}`);
     return res.json();
   }

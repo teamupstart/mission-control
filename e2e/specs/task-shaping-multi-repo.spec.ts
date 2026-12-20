@@ -8,6 +8,7 @@ import type { Locator, Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { openShaperDetails } from "../fixtures/shaping-details.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -162,7 +163,7 @@ test("a task over two repositories asks each selector with that repository's own
   const yours = detail.locator('.transcript-log article[aria-label="you"]');
   await expect(yours).toHaveCount(1, { timeout: 30_000 });
   const card = yours.getByRole("group", { name: "Task context" });
-  await expect(card.locator("summary")).toContainText("Task context added by Mission Control", { timeout: 30_000 });
+  await expect(card.locator("summary")).toContainText("Task context · ", { timeout: 30_000 });
   await card.locator("summary").click();
   await shoot(dashboard, "task-context-card-two-repositories", detail);
   console.log(`CARD LINE\n${await card.locator("summary").innerText()}`);
@@ -184,14 +185,14 @@ test("a task over two repositories asks each selector with that repository's own
   expect(section).not.toContain("Go style");
   expect(section).not.toContain("Python style");
   expect(section.match(/CI policy/g)).toHaveLength(1);
-  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 3 entries · /);
+  await expect(card.locator("summary")).toHaveText(/^Task context · .* added 3 entries · /);
   await expect(card.getByRole("note").filter({ hasText: "Kept 1 entry" })).toHaveText("Kept 1 entry that matches both repositories, left out 2.");
   await expect(card.getByRole("list", { name: "Left out because not every repository chose it" }).getByRole("listitem"))
     .toHaveText(["Go style (only demo-repo)", "Python style (only second-repo)"]);
   await expect(card.getByRole("region", { name: "Task context as delivered" })).toContainText("### Acme guidance: CI policy (demo-repo, second-repo)");
 
   // The viewer one click away says the same, beside each shaper's outcome.
-  await card.getByRole("button", { name: "Open details" }).click();
+  await yours.getByRole("button", { name: "details", exact: true }).click();
   const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
   await expect(viewer.getByRole("note").filter({ hasText: "Kept 1 entry" })).toHaveText("Kept 1 entry that matches both repositories, left out 2.");
   await expect(viewer.getByRole("list", { name: "Left out because not every repository chose it" }).getByRole("listitem"))
@@ -235,17 +236,17 @@ test("a task whose repositories share no guidance still shows the comparison on 
   await expect(yours).toHaveCount(1, { timeout: 30_000 });
   // The card is still there, with the comparison in view and no text to open.
   const card = yours.getByRole("group", { name: "Task context" });
-  await expect(card).toContainText("Task context · nothing was added to this turn", { timeout: 30_000 });
+  await expect(card.locator("summary")).toContainText("nothing was added to this turn", { timeout: 30_000 });
   // The conversation opens scrolled to the agent's reply, so bring the card into the capture.
   await card.scrollIntoViewIfNeeded();
   await shoot(dashboard, "task-context-card-nothing-shared", detail);
-  await expect(card.getByRole("note")).toHaveText("Kept 0 entries that match both repositories, left out 2.");
+  await expect(card.getByRole("note").filter({ hasText: "Kept 0 entries" })).toHaveText("Kept 0 entries that match both repositories, left out 2.");
   await expect(card.getByRole("list", { name: "Left out because not every repository chose it" }).getByRole("listitem"))
     .toHaveText(["Notes on demo-repo (only demo-repo)", "Notes on second-repo (only second-repo)"]);
   await expect(card.getByRole("region", { name: "Task context as delivered" })).toHaveCount(0);
   await expect(yours.locator(".turn-text")).toHaveText(intent);
   // The viewer, one click away, says the same.
-  await card.getByRole("button", { name: "Open details" }).click();
+  await yours.getByRole("button", { name: "details", exact: true }).click();
   const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
   await expect(viewer.getByRole("note").filter({ hasText: "Kept 0 entries" })).toHaveText("Kept 0 entries that match both repositories, left out 2.");
   await expect(viewer.getByText("No context was added to turn one.")).toBeVisible();
@@ -261,6 +262,7 @@ test("the dry run in Settings runs a shaper over several repositories and says w
     },
   }, "PUT");
   await dashboard.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(dashboard, "Acme guidance");
   await dashboard.getByRole("button", { name: "Dry-run Acme guidance" }).click();
   const dryRun = dashboard.getByRole("dialog", { name: "Dry-run Acme guidance" });
   await expect(dryRun).toBeVisible();
@@ -305,6 +307,7 @@ test("the Settings dry run keeps the exact path of a checkout whose name ends in
     },
   }, "PUT");
   await dashboard.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(dashboard, "Acme guidance");
   await dashboard.getByRole("button", { name: "Dry-run Acme guidance" }).click();
   const dryRun = dashboard.getByRole("dialog", { name: "Dry-run Acme guidance" });
   await expect(dryRun).toBeVisible();
@@ -339,6 +342,7 @@ test("a gatherer dry run over two checkouts says its entries are each repository
     },
   }, "PUT");
   await dashboard.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(dashboard, "Repository files");
   await dashboard.getByRole("button", { name: "Dry-run Repository files" }).click();
   const dryRun = dashboard.getByRole("dialog", { name: "Dry-run Repository files" });
   await expect(dryRun).toBeVisible();

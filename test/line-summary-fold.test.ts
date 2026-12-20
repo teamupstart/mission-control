@@ -691,3 +691,17 @@ test("relative times are quantised to the minute so the strip cannot emit every 
   assert.equal(a.sentence, b.sentence);
   assert.match(a.sentence, /swept just now/);
 });
+
+test("Review includes stamped failures, hard blocks and overdue waits, with a cause only for the stalled column", () => {
+  const facts = { since: NOW, cause: "waiting for review", stopKey: "key" };
+  const stage = fold({ workflowRuns: [
+    mkRun({ id: "failure", status: "failed", attention: { ...facts, need: "failed" } }),
+    mkRun({ id: "old", status: "failed", attention: null }),
+    mkRun({ id: "live", status: "blocked", phase: "round_limit", attention: { ...facts, need: "hard" } }),
+    mkRun({ id: "gone", status: "blocked", phase: "session_disappeared", attention: null }),
+    mkRun({ id: "slow", status: "running", attention: { ...facts, need: "stall" } }),
+  ] }, "review");
+  assert.equal(stage.count, 4);
+  assert.match(stage.sentence, /3 need you · 1 stalled/);
+  assert.match(stage.sentence, /session gone/);
+});

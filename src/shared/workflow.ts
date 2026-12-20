@@ -1,3 +1,4 @@
+import type { WorkflowAttention } from "./workflow-attention.ts";
 import type { PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
@@ -1736,77 +1737,52 @@ export function sessionActionWaitsOnOperator(
   return reason != null && SESSION_ACTION_OPERATOR_WAIT_REASONS.includes(reason);
 }
 
+type AttentionRun = Pick<WorkflowRunSummary,
+  "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention">;
+
 /**
- * True when this RUN is stopped on something only a person can clear.
- *
- * The Line's Review fold and the Review drawer both count these, and the drawer marks
- * exactly these rows. Stated once, here, because the two are the same claim rendered at two
- * grains: a strip that says one run needs you, above a drawer that marks none, is the
- * surface arguing with itself - and both readings would be defensible if each carried its
- * own copy of the rule.
- *
- * `blocked`, an operator-only action wait, and a parked repair round that will not resume
- * itself.
- *
- * That third arm used to be absent, on the stated grounds that `waiting_for_session` is the
- * workflow's ordinary repair loop and "the session will resubmit on its own". That is true
- * under `auto` resumption AND `live` delivery, and false under every other posture - so the
- * runs it excluded were not the ones the daemon was about to resume, they were precisely the
- * ones nothing would ever resume. A manual version or a Preview binding parks a round that
- * only a human Resubmit can clear, and this predicate is what puts it on screen; see
- * `workflowRunResumesItself` for why an ABSENT policy still reads as self-resuming.
- *
- * `waiting_for_new_head` is deliberately still absent, and it is not an oversight: that run
- * waits on a PUSHED head, which is the bound session's job and not the operator's. Nothing a
- * person can click moves it. It is not silent, though - the stall detector counts it as
- * outstanding work against the session (`workOutstanding` in `stall.ts`), which is the
- * clock-based signal a status this inert actually needs.
- *
- * This predicate is the WHOLE of "does a person owe this run anything". How that total is
- * SAID - one number, or the two `workflowRunAttentionSplit` reports - is presentation, and
- * splitting the sentence must never narrow the predicate.
+ * Immediate operator waits shared by the daemon and the legacy fallback.
+ * The bound session pushes the head, so `waiting_for_new_head` alone needs no operator
+ * action. The daemon can still flag an overdue push after the stall interval.
  */
-export function workflowRunWaitsOnOperator(
-  run: Pick<
-    WorkflowRunSummary,
-    "status" | "actionWait" | "resumptionPolicy" | "deliveryMode"
-  >,
-): boolean {
-  if (run.status === "blocked") return true;
-  if (sessionActionWaitsOnOperator(run.actionWait)) return true;
-  return run.status === "waiting_for_session" && !workflowRunResumesItself(run);
+export function workflowRunOwesAction(run: AttentionRun): boolean {
+  return sessionActionWaitsOnOperator(run.actionWait)
+    || (run.status === "waiting_for_session" && !workflowRunResumesItself(run));
 }
 
-/** The two halves of `workflowRunWaitsOnOperator`, counted so they cannot overlap. */
+/** An explicit null clears even a blocked run. Older daemons omit the verdict entirely. */
+export function workflowRunWaitsOnOperator(run: AttentionRun): boolean {
+  if (run.attention !== undefined) return run.attention !== null;
+  return run.status === "blocked" || workflowRunOwesAction(run);
+}
+
+/** A failure still owed to a person belongs on the Line alongside open runs. */
+export function workflowRunInReview(run: AttentionRun): boolean {
+  return workflowRunIsOpen(run.status) || run.attention?.need === "failed";
+}
+
+/**
+ * The Line's "stalled" column holds blocks with no attention, including every legacy block.
+ * A `need: "stall"` verdict means an overdue open run and belongs under "Needs you".
+ */
+export function workflowRunBlockedWithoutAttention(run: AttentionRun): boolean {
+  return run.status === "blocked" && run.attention == null;
+}
+
 export interface WorkflowRunAttentionSplit {
-  /** Waiting on a person, and a person's answer still moves it. */
   needsYou: number;
-  /** Stopped. No answer restarts it from here; it is dismissed, reattached, or it stays. */
   stalled: number;
 }
 
-/**
- * "1 needs you · 31 stalled" - one number for what you owe, one for what is simply dead.
- *
- * `workflowRunWaitsOnOperator` is a UNION, and a run can satisfy both of its arms at once:
- * `orphanBinding` blocks a run whose session action was already parked on `needs_operator`.
- * So the split is defined by SUBTRACTION rather than by two independent filters -
- * `needsYou + stalled` is exactly the old single total, and a run counted twice would have
- * the strip claiming more attention than the fleet owes.
- *
- * Blocked wins the overlap, and that is the truer reading rather than a tie-break: a blocked
- * run cannot act on an action wait at all, because `orphanBinding` cancelled its attempts on
- * the way past. Answering its question would move nothing.
- */
-export function workflowRunAttentionSplit(
-  runs: readonly Pick<
-    WorkflowRunSummary,
-    "status" | "actionWait" | "resumptionPolicy" | "deliveryMode"
-  >[],
-): WorkflowRunAttentionSplit {
-  const stalled = runs.filter((run) => run.status === "blocked").length;
-  const waiting = runs.filter(workflowRunWaitsOnOperator).length;
-  return { needsYou: waiting - stalled, stalled };
+export function workflowRunAttentionSplit(runs: readonly AttentionRun[]): WorkflowRunAttentionSplit {
+  let needsYou = 0;
+  let stalled = 0;
+  for (const run of runs) {
+    // A block takes precedence over a leftover action wait because answering it cannot unblock the run.
+    if (workflowRunBlockedWithoutAttention(run)) stalled++;
+    else if (workflowRunWaitsOnOperator(run)) needsYou++;
+  }
+  return { needsYou, stalled };
 }
 
 /**
@@ -4403,6 +4379,30 @@ export interface WorkflowVersion {
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
   bindingDefaults: WorkflowBindingDefaults;
   publishedAt: number;
+  /**
+   * Who published this version: the Library, or a session's request a person approved. Absent on
+   * a version published before attribution was recorded, and on a built-in's shipped versions.
+   */
+  publishedBy?: WorkflowPublishedBy;
+}
+
+/**
+ * Who published a workflow version (`workflow_versions.published_by_json`): the Library's
+ * Publish, or a session's `request_publish` that a person approved on its card.
+ */
+export type WorkflowPublishedBy =
+  | { source: "library" }
+  | { source: "session"; sessionId: string; sessionName: string; reviewId: string; approvedBy: "human" };
+
+/**
+ * A version's attribution as the Library's version history shows it, or null for a version
+ * published before attribution was recorded, which shows nothing.
+ */
+export function workflowPublishedByLabel(publishedBy: WorkflowPublishedBy | undefined): string | null {
+  if (!publishedBy) return null;
+  if (publishedBy.source === "library") return "Published from the Library";
+  const name = publishedBy.sessionName.replace(/\s+/g, " ").trim() || "a session";
+  return `Requested by ${name} · approved by you`;
 }
 
 export type WorkflowVersionMetadata = Omit<WorkflowVersion, "graph"> & { readPersonaIds?: string[] };
@@ -5531,6 +5531,11 @@ export interface WorkflowRunSummary {
    * intent rereads when it moves.
    */
   intentAdoptionSequence?: number;
+  bindingState?: WorkflowBindingState;
+  /** Latest scheduled retry, in epoch milliseconds. */
+  wakeAt?: number | null;
+  /** Absent outside the preview. Null is a daemon verdict that no person is needed. */
+  attention?: WorkflowAttention | null;
   status: WorkflowRunStatus;
   phase: string;
   /** Computed alongside every summary, including pages and SSE updates. Never persisted. */

@@ -469,6 +469,34 @@ test("a scoped router's skill is kept when the other repository's routers also n
   assert.match(failed.section, /- `\/lint-fix` - during the work: use this skill when it applies\. For billing-api\./);
 });
 
+test("a shared entry reports cut when any copy that joined it was reported cut, not only the first", async () => {
+  const reply = (cutFor: string | null) => (request: ShapingRequest) =>
+    data({ guidance: [{ id: "ci", body: "Run CI.", truncated: request.repo.name === cutFor }] });
+  const config = configWith([shaper("guidance", "select")]);
+  const second = await run(config, reply("ledger"));
+  assert.deepEqual(second.entries.map((entry) => [entry.repo, entry.truncated]), [["billing-api, ledger", true]], "only the second copy said so");
+  const first = await run(config, reply("billing-api"));
+  assert.deepEqual(first.entries.map((entry) => entry.truncated), [true]);
+  const neither = await run(config, reply(null));
+  assert.deepEqual(neither.entries.map((entry) => entry.truncated), [false]);
+});
+
+test("the record's scopes fit its schema for every configuration the engine can run: one per selector, as many as the record has shaper rows", () => {
+  // Nine repositories give 36 distinct pairs, and 33 selectors each filtered to a different pair is the case
+  // that went past the old limit of 32.
+  const repositories = Array.from({ length: 9 }, (_, at) => repo(`repo-0${at + 1}`, `r${at + 1}`));
+  const pairs: Array<[number, number]> = [];
+  for (let a = 0; a < 9; a += 1) for (let b = a + 1; b < 9; b += 1) pairs.push([a, b]);
+  const calls = pairs.slice(0, 33).flatMap(([a, b], selector) => [
+    call(selector * 2, `repo-0${a! + 1}`, { shaperId: `s${selector}` }), call(selector * 2 + 1, `repo-0${b! + 1}`, { shaperId: `s${selector}` }),
+  ]);
+  const plan = planOverlap({ repositories, calls });
+  assert.equal(plan.overlap?.scopes?.length, 33);
+  assert.doesNotThrow(() => TaskShapingSchema.shape.overlap.parse(plan.overlap));
+  const record = { state: "ok", at: 1, durationMs: 1, entries: 0, bytes: 0, truncated: false, shapers: [], overlap: plan.overlap };
+  assert.equal(TaskShapingSchema.safeParse(record).success, true, "the whole record validates, as the database write requires");
+});
+
 test("a task with one repository still announces its router's skills whole, and records no comparison", async () => {
   const result = await run(configWith([router("r")]), () => data({ skills: [skill("lint-fix"), skill("retro")] }), input(1));
   assert.deepEqual(result.skills?.map((entry) => entry.name), ["lint-fix", "retro"]);

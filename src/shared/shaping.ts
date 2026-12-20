@@ -2026,7 +2026,9 @@ export const ShapingOverlapSchema = z.object({
     repositories: z.array(z.string().max(300)).max(SHAPING_LIMITS.repositories),
     kept: z.number().int().nonnegative(),
     leftOut: z.number().int().nonnegative(),
-  })).max(SHAPING_LIMITS.shapers).optional(),
+    // One scope per distinct set of repositories a selector was compared over, so never more than the
+    // record's own shaper rows, which is `shapers * 2` (a registered limit plus the shapers folder's).
+  })).max(SHAPING_LIMITS.shapers * 2).optional(),
   /** The same comparison for routed skills. Present when a router applied to a task with several repositories. */
   skills: z.object({
     kept: z.number().int().nonnegative(),
@@ -2315,9 +2317,18 @@ function skillsClause(summary: TaskShaping): string {
   return `, ${names.length} ${names.length === 1 ? "skill" : "skills"} (${names.join(", ")})`;
 }
 
+/**
+ * How many entries and skills a comparison of the task's repositories left out. Zero for a task
+ * with one repository, and for a comparison that left nothing out, which has nothing to say that
+ * the launch's own line does not.
+ */
+export function shapingOverlapLeftOutCount(overlap: ShapingOverlap | undefined): number {
+  return overlap ? overlap.leftOut + (overlap.skills?.leftOut ?? 0) : 0;
+}
+
 /** ` (left out 2 not shared by every repository)`, or nothing when the comparison left nothing out. */
 function overlapClause(summary: TaskShaping): string {
-  const left = (summary.overlap?.leftOut ?? 0) + (summary.overlap?.skills?.leftOut ?? 0);
+  const left = shapingOverlapLeftOutCount(summary.overlap);
   return left === 0 ? "" : `, left out ${left} not shared by every repository`;
 }
 
@@ -2451,6 +2462,8 @@ export interface BudgetSlot<T extends BudgetItem> {
   omittedBytes: number;
   /** The parts the item was kept for: its own, and those that joined it. Only for an item that has `share`. */
   parts?: string[];
+  /** The later items that joined this one, so what is true of any copy (such as a truncation flag) is not lost. */
+  joined?: T[];
 }
 
 export interface BudgetAllocation<T extends BudgetItem> {
@@ -2495,6 +2508,7 @@ export function allocateBudget<T extends BudgetItem>(
       const groupSoFar = groups.get(item.group) ?? 0;
       if (used + extra <= totalBytes && groupSoFar + extra <= item.groupBytes && into.bytes + extra <= limits.entryBytes) {
         into.parts = parts;
+        into.joined = [...(into.joined ?? []), item];
         into.bytes += extra;
         used += extra;
         groups.set(item.group, groupSoFar + extra);

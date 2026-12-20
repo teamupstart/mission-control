@@ -464,6 +464,16 @@ test("a comparison with no text to match goes on the launch this delivery produc
   assert.equal(shapedTurnFor([launched("earlier", 1_000), launched("current", 6_000)], none)?.id, "current");
   // A turn the transcript did not time is still this launch's: nothing says otherwise.
   assert.equal(shapedTurnFor([launched("untimed", 0)], none)?.id, "untimed");
+  // A comparison that left nothing out, with nothing delivered, says no more than a launch that added nothing: no card.
+  const nothingLeftOut = { ...compared, overlap: { ...overlap, leftOut: 0, left: [], scopes: [{ repositories: ["billing-api", "ledger"], kept: 0, leftOut: 0 }] } };
+  assert.equal(shapedTurnFor([launched("current", 6_000)], { taskId: "t1", record: nothingLeftOut, delivered: { kind: "none" } as const }), null);
+  // A skill left out is enough to have something to say.
+  const skillLeftOut = { ...nothingLeftOut, overlap: { ...nothingLeftOut.overlap, skills: { kept: 0, leftOut: 1, left: [{ name: "lint-fix", routedFor: ["billing-api"] }] } } };
+  assert.equal(shapedTurnFor([launched("current", 6_000)], { taskId: "t1", record: skillLeftOut, delivered: { kind: "none" } as const })?.id, "current");
+  // Drawn open only when something was left out, so the comparison is seen rather than folded away.
+  const drawn = (record: TaskShaping) => card({ id: "current", split: null, taskId: "t1", record, delivered: { kind: "none" } });
+  assert.match(drawn(compared), /<details[^>]* open=""/);
+  assert.doesNotMatch(drawn({ ...nothingLeftOut, state: "degraded" }), /<details[^>]* open=""/, "a degraded launch with nothing left out stays folded");
   // Text that is delivered still places by the text, whatever a launch's time.
   const text = { taskId: "t1", record: compared, delivered: { kind: "text", text: DELIVERED } as const };
   assert.equal(shapedTurnFor([launched("earlier", 1_000)], text)?.id, "earlier", "unchanged: the launch fallback for delivered text");

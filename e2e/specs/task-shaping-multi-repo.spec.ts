@@ -252,6 +252,39 @@ test("a task whose repositories share no guidance still shows the comparison on 
   await expect(viewer.getByText("No context was added to turn one.")).toBeVisible();
 });
 
+test("a task whose selectors chose nothing leaves nothing out, so its launch draws no Task context card", async ({ dashboard, daemon }) => {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: true }, "PUT");
+  await api(daemon, "/api/shaping", { kind: "settings", limits: { deadlineMs: 60_000 } }, "PUT");
+  await api(daemon, "/api/shaping", {
+    kind: "upsert",
+    shaper: {
+      id: "acme-guidance", label: "Acme guidance", stage: "select", timeoutMs: 30_000,
+      transport: { type: "command", command: process.execPath, args: [SHAPER, "silent"] },
+    },
+  }, "PUT");
+  await api(daemon, "/api/shaping", { kind: "enable", id: "acme-guidance", enabled: true }, "PUT");
+  await api(daemon, "/api/ui/config", { layout: "console" }, "PUT");
+  await dashboard.reload();
+  await expect(dashboard.getByRole("button", { name: "Dispatch" })).toBeVisible();
+  const title = "Rename the quiet field";
+  const intent = "Rename the quiet field in both repositories.";
+  await dispatchBoth(dashboard, daemon, intent, title);
+
+  // The comparison ran and found nothing to keep and nothing to leave out.
+  const comparison = async () => (await api<Array<{ title: string; shaping?: { overlap?: { kept: number; leftOut: number } } }>>(daemon, "/api/tasks"))
+    .find((entry) => entry.title === title)?.shaping?.overlap;
+  await expect.poll(comparison, { timeout: 60_000 }).toMatchObject({ kept: 0, leftOut: 0 });
+
+  await dashboard.locator("button.rail-row", { hasText: title }).click();
+  const yours = dashboard.locator(".console-detail").locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1, { timeout: 30_000 });
+  await expect(yours.locator(".turn-text")).toHaveText(intent);
+  // Given the card's text a moment to load, there is still no card, as for any launch that adds nothing.
+  await dashboard.waitForTimeout(2_000);
+  await expect(yours.getByRole("group", { name: "Task context" })).toHaveCount(0);
+  await expect(yours.getByRole("button", { name: "details", exact: true })).toHaveCount(0);
+});
+
 test("the dry run in Settings runs a shaper over several repositories and says what a task would keep", async ({ dashboard, daemon }) => {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: true }, "PUT");
   await api(daemon, "/api/shaping", {

@@ -10,6 +10,8 @@
 //   brief     one entry named for the task it was asked about, so two tasks' sections differ
 //   facts     a selector that answers from the repository's own facts: the CI policy for every
 //             repository, plus a style entry for the language in `repo.facts.language`
+//   silent    a selector that chooses nothing for any repository, so a task over several has nothing to
+//             keep and nothing to leave out
 //   by-repo   a selector that needs no facts: the CI policy for every repository, plus one entry
 //             named for the repository it was asked about
 //   disjoint  a selector whose answer shares nothing across repositories: one entry named for the
@@ -89,6 +91,9 @@ switch (mode) {
     reply({ version: "e2e-facts-1", guidance });
     break;
   }
+  case "silent":
+    reply({ version: "e2e-silent-1", guidance: [] });
+    break;
   case "disjoint":
     reply({
       version: "e2e-disjoint-1",

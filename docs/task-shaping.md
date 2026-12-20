@@ -635,8 +635,9 @@ to the task context card, flashes the turn and opens the card. When no card is d
 turn is paged out or find is highlighting it, the click opens the review dialog directly. From
 another tab it switches to the Conversation tab first. An OK launch draws nothing in the header, and
 an OK launch that added nothing has no card and no mark, unless it compared several repositories
-and left every entry out: its card is then drawn open, with what was kept and left out under its line
-and a note that nothing was added, since there is no text to open. The review dialog is "Context this session
+and left an entry or a skill out: its card is then drawn open, with what was kept and left out under its
+line and a note that nothing was added, since there is no text to open. A comparison that left
+nothing out adds no card. The review dialog is "Context this session
 received": each shaper's stage, origin, outcome, reason, duration and version, the section exactly as
 turn one carried it, a note when the section was truncated, and a note for a shaper whose reply had a
 credential value removed, and, for a task with several repositories, what was kept and left out when

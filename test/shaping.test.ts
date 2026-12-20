@@ -1225,6 +1225,8 @@ test("items that say the same thing for different parts are one delivery, joined
   const allocation = allocateBudget([item("a"), { group: "g", groupBytes: 1_000, body: "other", overhead: 5 }, item("b")], 10_000);
   assert.deepEqual(allocation.kept.map((slot) => [slot.item.body, slot.parts]), [["words", ["a", "b"]], ["other", undefined]],
     "b's copy joined a's: said once for both, and not a second entry");
+  assert.deepEqual(allocation.kept[0]!.joined?.map((copy) => (copy as { share?: { part: string } }).share?.part), ["b"], "the copy that joined is remembered, so what is true of it is not lost");
+  assert.equal(allocation.kept[1]!.joined, undefined);
   assert.equal(allocation.kept[0]!.bytes, utf8Length("words") + heading(["a", "b"]), "charged the longer heading, not a second body");
   assert.equal(allocation.bytes, utf8Length("words") + heading(["a", "b"]) + utf8Length("other") + 5);
   // When the longer heading does not fit, the join does not happen, and the copy is allocated as any item would be.

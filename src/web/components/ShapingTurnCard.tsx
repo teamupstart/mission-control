@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   announcedSkills,
+  shapingOverlapLeftOutCount,
   shapingTeaser,
   splitShapedTurn,
   type ShapedTurnSplit,
@@ -84,8 +85,9 @@ export function shapedTurnFor(messages: readonly TranscriptMessage[], shaping: D
     }
   }
   // A launch that added nothing still has something to say when it compared several repositories and
-  // left every entry out, so that comparison is never hidden just because no text was delivered.
-  if (delivered.kind === "none" && shaping.record.state !== "degraded" && !shaping.record.overlap) return null;
+  // left an entry or a skill out, so that comparison is never hidden just because no text was
+  // delivered. One that left nothing out says nothing more than a launch that added nothing does.
+  if (delivered.kind === "none" && shaping.record.state !== "degraded" && shapingOverlapLeftOutCount(shaping.record.overlap) === 0) return null;
   // With no text to match, the turn is the launch this delivery produced: one typed after shaping
   // began. A session's earlier launch is not it, and the card is not drawn on that instead.
   const launch = messages.find((message) => message.presentation?.kind === "launch"
@@ -176,7 +178,7 @@ export function ShapingTurnCardView({
       <div className="task-context-turn-line">
         <details ref={disclosure} className={`task-context-turn${degraded}`} aria-label="Task context"
           // A comparison that left everything out has no text to open, so it is shown rather than folded away.
-          open={delivered.kind === "none" && record.overlap !== undefined ? true : undefined}>
+          open={delivered.kind === "none" && shapingOverlapLeftOutCount(record.overlap) > 0 ? true : undefined}>
           <Tooltip label="Show the task context Mission Control added to this turn, exactly as the agent received it">
             <summary>{delivered.kind === "none" ? `${shapingTurnLine(record)} · nothing was added to this turn` : shapingTurnLine(record)}</summary>
           </Tooltip>

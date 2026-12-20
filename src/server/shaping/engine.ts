@@ -552,7 +552,9 @@ async function runShaping(
       const slots = slot.parts ?? [slot.item.slot];
       return {
         ...slot.item.entry, repo: scopeOf(slots), slot: slots[0]!, slots,
-        body: slot.body, truncated: slot.truncated || slot.item.sourceTruncated, omittedBytes: slot.omittedBytes,
+        // Cut by the budget, or reported cut by the shaper for any copy: a joined copy's own flag counts too.
+        body: slot.body, truncated: slot.truncated || slot.item.sourceTruncated || (slot.joined ?? []).some((copy) => copy.sourceTruncated),
+        omittedBytes: slot.omittedBytes,
       };
     });
     return { budget, entries: kept };

@@ -203,3 +203,84 @@ test("a Send reply recalled from the outbox and sent again from the composer kee
   const row = openDb().prepare("SELECT reply_request_id FROM voice_replies WHERE request_id = 'recalled'").get() as { reply_request_id: string };
   assert.equal(row.reply_request_id, again.pendingTurn.id, "the Reply now names the request its answer will come from");
 });
+
+test("focused-inbox keeps a paired Report + Reply as two unread sources for singular voice targeting and excludes hidden Reports from markReadTarget and unreadKind", async t => {
+  const { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { FOREVER_OCCURRENCE, reportDismissalKey } = await import("../src/shared/inbox/index.ts");
+  const { UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+
+  mockCaptureClock(t);
+  enableReplies(t);
+  applyFeatureFlagIntent({ kind: "flag", id: INBOX_TITLE_BAR_FLAG_ID, enabled: true });
+  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: true });
+  t.after(() => {
+    setUiConfig({ inbox: UI_CONFIG_DEFAULTS.inbox, alerts: UI_CONFIG_DEFAULTS.alerts });
+    openDb().exec("DELETE FROM attention_dismissals; DELETE FROM report_mutes; DELETE FROM operator_request_deliveries; DELETE FROM reports;");
+    applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: false });
+    applyFeatureFlagIntent({ kind: "flag", id: INBOX_TITLE_BAR_FLAG_ID, enabled: false });
+  });
+
+  const steve = registry.getSession("sdk:Steve")!;
+  const identity = registry.operatorReplyIdentity(steve.id)!;
+  const now = Date.now();
+  const reqId = "paired-voice-req";
+  openDb().prepare(
+    `INSERT INTO operator_request_deliveries
+      (request_id, session_id, resident_run_id, channel, delivered_at, caller_identity, final_record_id, cancelled_at)
+     VALUES (?, ?, NULL, 'voice', ?, ?, NULL, NULL)`,
+  ).run(reqId, steve.id, now, identity);
+
+  const report = await reports.post(steve, { title: "Paired status", body: "All green.", requestId: reqId });
+  assert.equal(report.linkedRequestId, reqId, "report carries verified linkedRequestId under focused-inbox");
+  seed(reqId);
+
+  // 1. Paired Report + Reply counts as 2 distinct unread sources when no card is open:
+  // singular "{name}, mark read" never implicitly bulk-clears both.
+  await say("Steve, mark read");
+  assert.equal(cards.at(-1)?.detail, "Open the report first.");
+  assert.equal(reports.get(report.id)?.readAt, null, "paired report stays unread");
+  assert.ok(replies.get(reqId), "paired reply stays unread");
+
+  // 2. Hide Reports category under inbox-title-bar:
+  //    - With 2 visible Replies + 1 hidden Report, unreadKind skips the hidden Report and names "reply".
+  setUiConfig({ inbox: { ...UI_CONFIG_DEFAULTS.inbox, categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, reports: false } } });
+  seed("paired-voice-req-2");
+  await say("Steve, mark read");
+  assert.equal(cards.at(-1)?.detail, "Open the reply first.", "unreadKind ignores hidden Report under focused-inbox");
+
+  //    - With 1 visible Reply + 1 hidden Report, markReadTarget resolves the sole visible Reply and leaves the hidden Report unread.
+  assert.ok(replies.markRead("paired-voice-req-2"));
+  await say("Steve, mark read", "focused-hidden-cat-reply");
+  assert.equal((await act("focused-hidden-cat-reply", "send-now")).status, 200);
+  assert.equal(replies.get(reqId), null, "sole visible Reply marked read");
+  assert.equal(reports.get(report.id)?.readAt, null, "hidden Report stayed unread");
+  setUiConfig({ inbox: UI_CONFIG_DEFAULTS.inbox });
+
+  // 3. Forever-dismissed Report under inbox-title-bar is also excluded by markReadTarget.
+  openDb().prepare("INSERT OR REPLACE INTO attention_dismissals (item_id, occurrence, dismissed_at) VALUES (?, ?, ?)")
+    .run(reportDismissalKey(report.rootId).itemId, FOREVER_OCCURRENCE, now);
+  seed("dismissed-report-sole-reply");
+  await say("Steve, mark read", "focused-dismissed-report-reply");
+  assert.equal((await act("focused-dismissed-report-reply", "send-now")).status, 200);
+  assert.equal(replies.get("dismissed-report-sole-reply"), null, "sole visible Reply marked read past dismissed Report");
+  assert.equal(reports.get(report.id)?.readAt, null, "dismissed Report stayed unread");
+  openDb().exec("DELETE FROM attention_dismissals;");
+
+  // 4. Legacy vs focused-inbox contrast with inbox-title-bar OFF and a muted Report:
+  //    - With focused-inbox OFF, legacy markReadTarget/unreadKind still counts the muted open Report (refuses sole Reply and says "report").
+  //    - With focused-inbox ON, isReportVisibleInInbox excludes the muted Report so the sole visible Reply is targeted and cleared.
+  applyFeatureFlagIntent({ kind: "flag", id: INBOX_TITLE_BAR_FLAG_ID, enabled: false });
+  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: false });
+  reports.mute(report.author.key);
+  seed("legacy-muted-report-reply");
+  await say("Steve, mark read");
+  assert.equal(cards.at(-1)?.detail, "Open the report first.", "focused-inbox OFF keeps legacy open-report count");
+  assert.ok(replies.get("legacy-muted-report-reply"), "focused-inbox OFF leaves Reply unread beside muted Report");
+
+  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: true });
+  await say("Steve, mark read", "focused-muted-report-reply");
+  assert.equal((await act("focused-muted-report-reply", "send-now")).status, 200);
+  assert.equal(replies.get("legacy-muted-report-reply"), null, "focused-inbox ON excludes muted Report and clears sole visible Reply");
+  assert.equal(reports.get(report.id)?.readAt, null, "muted Report stayed unread");
+});

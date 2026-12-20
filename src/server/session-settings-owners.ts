@@ -33,7 +33,7 @@ import { inboxCategoryAvailable } from "@shared/settings-controls.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { COPILOT_CONSOLE_DOCKS, COPILOT_CONSOLE_SIZES } from "@shared/copilot-console.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -211,6 +211,16 @@ const uiFields = [
       throw new ProtectedSettingValue(controlMetadata("inbox-written-detail").destination);
     },
   }),
+  // Automatic Inbox summaries (`true` by default under `focused-inbox`).
+  // Sessions can find and read it; writes are reserved for the operator because enabling it
+  // transmits written Reply text to the verified original provider and can incur model usage.
+  uiField("inbox.automaticSummaries", "inbox-automatic-summaries", {
+    label: "Automatic Inbox summaries",
+    available: () => featureEnabled(FOCUSED_INBOX_FLAG_ID),
+    patch: () => {
+      throw new ProtectedSettingValue(controlMetadata("inbox-automatic-summaries").destination);
+    },
+  }),
   ...(["blockingQuestions", "filedQuestions", "reports", "stuck"] as const).map(id =>
     uiField(`alerts.notify.${id}`, "alert-preferences", {
       label: `Notifications: ${id}`,
@@ -262,7 +272,9 @@ export function typedSettings(
     ...LLM_JOB_IDS.flatMap(job => {
       const spec = LLM_JOB_SPECS[job];
       return ["models", "runners", "efforts"].filter(id =>
-        !(id === "models" && spec.fixedModels) && !(id === "efforts" && spec.fixedThinking),
+        !(id === "models" && spec.fixedModels)
+        && !(id === "efforts" && spec.fixedThinking)
+        && !(id === "runners" && spec.originalProviderOnly),
       ).map(id => field("llm", `${id}.${job}`, "llm-jobs", {
         label: `${job} ${id}`,
         available: () => !spec.previewFlag || featureEnabled(spec.previewFlag),
@@ -302,6 +314,13 @@ export function typedSettings(
   const worktrees = owners.worktrees && { schema: WorktreesConfigPatchSchema, read: getWorktreesConfig, apply: owners.worktrees };
 
   const descriptors = [
+    {
+      key: "inbox.workflowRuns.stallMinutes", label: "Workflow stall threshold in minutes",
+      keywords: ["workflow", "attention", "inbox", "stalled", "minutes"],
+      access: "read-only" as const,
+      available: () => featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID),
+      read: () => getUiConfig(false).inbox.workflowRuns.stallMinutes,
+    },
     ...bindTypedSettings({ schema: UiConfigPatchSchema, read: () => getUiConfig(false), apply: setUiConfig, changed }, uiFields),
     ...harnesses, ...llm, ...foreman, ...skills,
     ...([
@@ -313,6 +332,7 @@ export function typedSettings(
       ["backlogRespectOpenPrs", "Keep open pull requests out of autopilot"],
       ["skipScoutWrapup", "Exclude Scouts from automatic wrap-up", "foreman-skip-scout-wrapup"],
       ["skipReviewArtifactWrapup", "Exclude review artifacts from automatic wrap-up", "foreman-skip-review-artifact-wrapup"],
+      ["autoSubmitUnstartedWorkflows", "Auto-submit idle bound workflows", "foreman-auto-submit-unstarted-workflows"],
     ] as const).map(([id, label, control]) => ({
       key: `foreman.${id}`, control, label, keywords: ["automation", "Foreman"],
       access: "protected" as const, destination: "Settings > Foreman",

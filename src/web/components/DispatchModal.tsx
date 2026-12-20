@@ -163,6 +163,7 @@ import { DispatchFirstRunCard, dispatchRepoCount } from "./DispatchFirstRunCard.
 import { firstRunCardVisible } from "../lib/first-run-clone.ts";
 import { cloneSubmitRoute, repoFieldCloneReference } from "../lib/repo-field-clone.ts";
 import { CLONE_OPERATION_LABELS } from "../lib/repo-clone-copy.ts";
+import { useCloneConfig } from "../useCloneConfig.ts";
 import { useRepoFieldClone } from "../useRepoFieldClone.ts";
 import { RepoFieldCloneRow } from "./RepoFieldCloneRow.tsx";
 import { openSetupFor } from "../lib/clone-setup-link.ts";
@@ -1663,7 +1664,12 @@ function DispatchModal({
    * That persisted progress is read only where a pass applies. Edit and Ensemble forms must
    * hold the no-pass value even while the separate new-dispatch draft has saved progress.
    */
-  const pass = guidedApplies ? (guidedPass ?? startGuidedPass()) : NO_GUIDED_PASS;
+  // The first question of an untouched draft is built once per opening, not once per render. The repo-focus effect below
+  // is keyed on the pass OBJECT, so a fresh object on every render would take the caret back to the repo field whenever
+  // anything re-rendered the modal while the operator was on another field. Clear still restarts a pass: it stores a new
+  // `startGuidedPass()` through `setPass`, which changes the object this reads.
+  const untouchedPass = useMemo(() => startGuidedPass(), []);
+  const pass = guidedApplies ? (guidedPass ?? untouchedPass) : NO_GUIDED_PASS;
   const setPass = useCallback(
     (next: GuidedPass | null): void => onGuidedPassChange?.(next),
     [onGuidedPassChange],
@@ -1901,6 +1907,10 @@ function DispatchModal({
     onLanded: (job) => update({ repoRoot: job.destination }),
   });
   const cloneReadiness = repoFieldClone.readiness;
+  // The GitHub group in the Repo picker: the preview is on and this form sends what the field
+  // holds (not the tour's demo form), the same condition the field's clone row has.
+  const repoGitHubGroupOn = repositoryCloneOn && mode.kind !== "tour";
+  const githubCloneFolder = useCloneConfig(repoGitHubGroupOn).config?.directory ?? null;
   // The clone a footer button started has landed with nothing for the operator to read first, and
   // the Repo value is now its checkout: send the operation that button named, from the draft that
   // holds the checkout. A clone that carries agent configuration stops at its done row instead (G6),
@@ -3474,6 +3484,9 @@ function DispatchModal({
         onPick={() => answerGuidedRepo()}
         // And dismissing the list ENDS the pass, on the press the dialog never sees.
         onEscape={() => guidedRepoEscaped()}
+        // Under the clone preview the list gains an On GitHub group under On this machine, on
+        // this field alone: attached repositories and every other combobox stay as they were.
+        remote={repoGitHubGroupOn ? { cloneFolder: githubCloneFolder } : undefined}
       />
       {/* The door closes the form first, as "Fix in Setup" does. The daemon's refusal of a
           non-checkout stays the backstop for anything this note does not catch. */}

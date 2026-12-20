@@ -1525,13 +1525,13 @@ test("run detail carries display provenance and never the opaque idempotency key
     "activePersonaNames",
     "activeSessionActionIds",
     "bindingId",
+    // The binding state and scheduled wake travel even with Workflow attention off.
+    // Only the verdict itself is omitted until the preview is enabled.
+    "bindingState",
+    "wakeAt",
     "bypassedPersonaReview",
-    // The two fields that decide whether a parked repair round is anybody's problem, and the
-    // only pair on this list that is ALWAYS emitted rather than conditionally spread. That is
-    // the point of them: every other optional key is absent when it has nothing to say, while
-    // these are absent only when the daemon cannot say - which every reader treats as "behave
-    // as you did before this field existed". Emitting them always is what stops a run this
-    // build knows nothing will ever resume from being read as one it is about to.
+    // Delivery and resumption decide whether a parked repair round needs a person.
+    // Older daemons can omit these fields, so readers preserve the old fallback for them.
     //
     // They are paid for on the same terms `externalSource` was, and for a stronger reason:
     // without them `workflowRunWaitsOnOperator` had to assume every `waiting_for_session` run

@@ -78,7 +78,7 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   // Every Inbox category on, and the Reports seed not yet taken.
   assert.deepEqual(config.inbox.categories, {
     sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: true,
-    stuck: true, waitingOnYou: true, replies: true, reports: true,
+    stuck: true, waitingOnYou: true, worktreeCleanup: true, replies: true, reports: true,
   });
   assert.equal(config.inboxCategoriesSeeded, false);
   assert.equal(config.keybindingHints, true);
@@ -105,6 +105,15 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   assert.deepEqual(config.voice, { confirmation: "toast", indicators: ["status-line", "edge"] });
   // The Copilot console: closed, at half height, docked at the bottom, 380px when docked left.
   assert.deepEqual(config.copilot, { dock: "bottom", size: "half", open: false, leftWidth: 380, heightPercent: null });
+});
+
+test("the sign-in reminders read as none from a cache without them, and only finite times survive", () => {
+  store.set("mission-control.ui", JSON.stringify({}));
+  assert.deepEqual(readCache().shapingSignInReminders, {});
+  store.set("mission-control.ui", JSON.stringify({ shapingSignInReminders: { a: 5, b: "soon", c: -1, d: null } }));
+  assert.deepEqual(readCache().shapingSignInReminders, { a: 5 });
+  store.set("mission-control.ui", JSON.stringify({ shapingSignInReminders: ["x"] }));
+  assert.deepEqual(readCache().shapingSignInReminders, {});
 });
 
 test("a written cache round-trips", () => {
@@ -141,13 +150,15 @@ test("a written cache round-trips", () => {
       notify: { blockingQuestions: false, filedQuestions: false, reports: false, stuck: false },
       reportsInInbox: false,
     },
-    // Two categories off and writtenDetail off its default, so only a copied record round-trips them.
+    // Two categories off, writtenDetail off its default, and automaticSummaries off its default.
     inbox: {
       categories: {
         sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: false,
-        stuck: true, waitingOnYou: true, replies: true, reports: false,
+        stuck: true, waitingOnYou: true, worktreeCleanup: true, replies: true, reports: false,
       },
+      workflowRuns: { stallMinutes: 42 },
       writtenDetail: "detailed",
+      automaticSummaries: false,
     },
     // Seeded, off its default, so only a copied field round-trips it.
     inboxCategoriesSeeded: true,
@@ -161,6 +172,7 @@ test("a written cache round-trips", () => {
     // Empty, off the all-seen default, so only a copied field round-trips it.
     announcedTours: [],
     trustStaged: ["/work/staged"],
+    shapingSignInReminders: { ["a".repeat(32)]: 1_800_000_000_000 },
     hiddenDisplayItems: ["cost"],
     // Head-seeded, which is what any record this build writes looks like. That is what makes
     // the list below round-trip VERBATIM rather than gaining the ships-hidden ids: a cache
@@ -222,6 +234,7 @@ test("a written cache round-trips", () => {
   assert.equal(config.inbox.categories.reports, false);
   assert.equal(config.inbox.categories.stuck, true);
   assert.equal(config.inbox.writtenDetail, "detailed");
+  assert.equal(config.inbox.workflowRuns.stallMinutes, 42);
   assert.equal(config.inboxCategoriesSeeded, true);
   assert.equal(config.richText, false);
   assert.equal(config.keybindingHints, false);
@@ -232,6 +245,7 @@ test("a written cache round-trips", () => {
   assert.equal(config.namePromptSeen, false);
   assert.deepEqual(config.announcedTours, []);
   assert.deepEqual(config.trustStaged, ["/work/staged"]);
+  assert.deepEqual(config.shapingSignInReminders, { ["a".repeat(32)]: 1_800_000_000_000 });
   assert.deepEqual(config.hiddenDisplayItems, ["cost"]);
   assert.equal(config.groupBoardByRepo, false);
   assert.equal(config.boardSidebarAllSessions, true);

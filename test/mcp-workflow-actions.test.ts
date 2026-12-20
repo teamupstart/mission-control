@@ -762,7 +762,7 @@ test("a session inspects a repository without a Makefile, confirms its command t
   // form sends: the selections and the shared formatted response.
   const selections = [{ decisionId: decision.id, selected: ["configure"], other: null }];
   const resolved = await f.app.request(`/api/reviews/${encodeURIComponent(card.id)}/resolve`, { method: "POST",
-    headers: { host: "localhost", "content-type": "application/json" },
+    headers: { host: "localhost", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     body: JSON.stringify({ action: "answer", by: "human", selections,
       response: formatResponse(card.decisions!, selections, decisionLead(card.kind)) }) });
   assert.equal(resolved.status, 200, await resolved.clone().text());

@@ -6,6 +6,7 @@ import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
+import { FIXTURE_GIT_ENV, initRepoNeedingSetup } from "./helpers/fixture-git-env.ts";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
 const home = realpathSync(tempDir("mission-home-dispatch-sessions-"));
@@ -41,7 +42,7 @@ beforeEach(() => {
 
 const repo = join(home, "repo");
 mkdirSync(repo);
-execFileSync("git", ["init", "-q", repo]);
+execFileSync("git", ["init", "-q", repo], { env: FIXTURE_GIT_ENV });
 const plain = join(home, "plain");
 mkdirSync(plain);
 
@@ -81,7 +82,8 @@ test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule
   assert.equal(f("run this in Mission Control later"), "backlog");
   assert.equal(f("queue it in MC"), "backlog");
   assert.equal(f("park this in mission control"), "backlog");
-  assert.equal(f("schedule that in Mission Control"), "backlog");
+  assert.equal(f("schedule that in Mission Control"), "now", "a bare schedule starts now");
+  assert.equal(f("schedule that in Mission Control for tomorrow"), "backlog", "a time word after it puts it off");
   assert.equal(f("run the tests"), null, "no Mission Control");
   assert.equal(f("what is Mission Control?"), null, "no verb");
   assert.equal(f("run this in the MCP server"), null, "MC only as a whole word");
@@ -93,7 +95,7 @@ test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule
 
 test("dispatchIntentFor ignores work that is only about Mission Control", () => {
   const f = shared.dispatchIntentFor;
-  assert.equal(f("users run a retro in headless mode like in the Mission Control Electron app"), null, "too far apart");
+  assert.equal(f("users run a retro in headless mode like in the Mission Control Electron app"), null, "the app's own name, not a destination");
   assert.equal(f("Please run the tests. Mission Control is the app we are building."), null, "two unrelated sentences");
   assert.equal(f("Explain how the intent matcher interferes with my prompts in Mission Control"), null);
   assert.equal(f("```\nrun this in Mission Control\n```"), null, "fenced code");
@@ -101,10 +103,8 @@ test("dispatchIntentFor ignores work that is only about Mission Control", () => 
   assert.equal(f("the docs say `run this in Mission Control`"), null, "inline code");
   assert.equal(f("```\nx\n```\nrun this in Mission Control"), "now", "text after a fence still counts");
   assert.equal(f("Mission Control, please run this"), "now", "either order");
-  assert.equal(f("run one two three four five in Mission Control"), "now", "six words apart");
-  assert.equal(f("run one two three four five six in Mission Control"), null, "seven words apart");
-  assert.equal(f("in Mission Control one two three four five six later"), "backlog", "six words apart, schedule word");
-  assert.equal(f("in Mission Control one two three four five six seven later"), null, "seven words apart, schedule word");
+  assert.equal(f("run one two three four five six in Mission Control"), "now", "no word-gap limit");
+  assert.equal(f("run this in Mission Control one two three four five six seven later"), "backlog", "no word-gap limit for the backlog either");
   // Maintenance of the app itself is not a request to hand it work.
   assert.equal(f("Start Mission Control locally and check the logs"), null);
   assert.equal(f("Fix the Mission Control backlog view"), null);
@@ -113,7 +113,8 @@ test("dispatchIntentFor ignores work that is only about Mission Control", () => 
   assert.equal(f("Put this on Mission Control\u2019s backlog"), "backlog", "curly possessive");
   assert.equal(f("Put this on Mission Control's backlog"), "backlog", "straight possessive");
   assert.equal(f("Work on the Mission Control backlog view"), null, "on without a filing verb is app work");
-  assert.equal(f("Schedule this as a Mission Control task"), "backlog", "the task-filing phrase");
+  assert.equal(f("Schedule this as a Mission Control task"), "now", "the task-filing phrase, with no time word");
+  assert.equal(f("Schedule this as a Mission Control task for next week"), "backlog");
   assert.equal(f("Run this as a Mission Control task"), "now");
   assert.equal(f("Fix the bug as a Mission Control developer would"), null, "as a ... without task is not a filing");
   assert.equal(f("Use Mission Control to run this"), "now", "an explicit use-to hand-off");
@@ -218,7 +219,7 @@ test("a session outside a repository registers with no repoRoot and is still off
 test("re-registering from another repository updates the stored metadata and never offers the launcher again", async () => {
   const other = join(home, "other-repo");
   mkdirSync(other);
-  execFileSync("git", ["init", "-q", other]);
+  execFileSync("git", ["init", "-q", other], { env: FIXTURE_GIT_ENV });
   const first = shared.HomeSessionRegistrationAnswerSchema.parse(
     await (await register(registration({ sessionId: "moves" }))).json());
   assert.equal(first.offerLauncher, true);
@@ -582,4 +583,98 @@ test("a fresh interactive v2 session is offered the startup menu with only headl
   );
   assert.equal(answer.offerLauncher, true);
   assert.equal(answer.launcherMenu, true);
+});
+
+/* ------------------------------------------------ the agent setup block (docs/repo-setup.md) */
+
+const setRepoSetup = (enabled: boolean) =>
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "repo-setup", enabled }).ok, true);
+
+/** A checkout with one commit and neither setup file, so its view says `show`. */
+function needsSetup(name: string): string {
+  const dir = join(home, name);
+  mkdirSync(dir);
+  return initRepoNeedingSetup(dir);
+}
+
+test("the repoSetup block rides only a created, interactive startup registration before its first prompt", async () => {
+  const dir = needsSetup("needs-setup");
+  setRepoSetup(false);
+  // This test is about which registrations carry the block, not about the 500 ms budget, which
+  // the slow-git test below covers: a loaded machine must not turn the block into a timeout.
+  sessions.setRepoSetupRegistrationBudgetForTesting(30_000);
+  try {
+    const off = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-off", cwd: dir }))).json());
+    assert.equal(off.repoSetup, undefined, "flag off: no block");
+
+    setRepoSetup(true);
+    const on = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-on", cwd: dir }))).json());
+    assert.deepEqual(on.repoSetup, {
+      repoName: "needs-setup",
+      reasons: ["no-agents-md", "no-memory-index"],
+      line: "needs-setup is not set up for agents: no AGENTS.md · no memory index",
+    });
+
+    const again = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-on", cwd: dir }))).json());
+    assert.equal(again.created, false);
+    assert.equal(again.repoSetup, undefined, "a re-registration draws no second row");
+
+    for (const [id, over] of [
+      ["setup-resume", { source: "resume" }],
+      ["setup-clear", { source: "clear" }],
+      ["setup-print", { interactive: false }],
+      ["setup-prompted", { beforeFirstPrompt: false }],
+      ["setup-plain", { cwd: plain }],
+    ] as const) {
+      const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: id, cwd: dir, ...over }))).json());
+      assert.equal(answer.repoSetup, undefined, id);
+    }
+  } finally {
+    setRepoSetup(false);
+    sessions.setRepoSetupRegistrationBudgetForTesting(null);
+  }
+});
+
+test("a repository whose view is hidden carries no block", async () => {
+  const dir = needsSetup("said-never");
+  const { recordRepoSetupChoice } = await import("../src/server/repo-setup/state.ts");
+  recordRepoSetupChoice(dir, "never");
+  setRepoSetup(true);
+  try {
+    const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-never", cwd: dir }))).json());
+    assert.equal(answer.repoSetup, undefined);
+  } finally {
+    setRepoSetup(false);
+  }
+});
+
+test("a setup check slower than 500 ms omits the block, and registration still answers promptly", async () => {
+  const dir = needsSetup("slow-git");
+  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const bin = join(home, "bin-slow");
+  mkdirSync(bin);
+  const { chmodSync, writeFileSync } = await import("node:fs");
+  // Every call forwards to git, except the setup check's tree listing, which hangs for 5 s.
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *" ls-tree "*) exec sleep 5 ;; esac\nexec '${realGit}' "$@"\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  const path = process.env.PATH;
+  const override = process.env.MISSION_GIT_BIN;
+  process.env.PATH = `${bin}:${path ?? ""}`;
+  process.env.MISSION_GIT_BIN = join(bin, "git");
+  setRepoSetup(true);
+  try {
+    const started = Date.now();
+    const res = await register(registration({ sessionId: "setup-slow", cwd: dir }));
+    const elapsed = Date.now() - started;
+    assert.equal(res.status, 200);
+    const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await res.json());
+    assert.equal(answer.repoSetup, undefined, "the block is omitted");
+    assert.equal(answer.created, true, "registration itself succeeded");
+    assert.ok(elapsed < 2_500, `registration answered in ${elapsed} ms`);
+  } finally {
+    setRepoSetup(false);
+    process.env.PATH = path;
+    if (override === undefined) delete process.env.MISSION_GIT_BIN;
+    else process.env.MISSION_GIT_BIN = override;
+  }
 });

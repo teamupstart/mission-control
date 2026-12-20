@@ -47,6 +47,13 @@ export const REPORT_LIMITS = {
 export const REPORT_READ_BY = ["mark-read", "reply", "follow-up", "mark-all"] as const;
 export type ReportReadBy = (typeof REPORT_READ_BY)[number];
 
+/**
+ * How a report's originating operator request correlation was verified (`reports.request_link_source`).
+ * Append-only: pre-upgrade candidate rows have NULL and are never treated as verified proof.
+ */
+export const REPORT_REQUEST_LINK_SOURCES = ["explicit", "unique-open", "inherited"] as const;
+export type ReportRequestLinkSource = (typeof REPORT_REQUEST_LINK_SOURCES)[number];
+
 /** The operator's Mark read action, also available for a sole unread report without a drawn card. */
 export function markReportRead<T>(id: string, post: (path: string) => T): T {
   return post(`/api/reports/${encodeURIComponent(id)}/read`);
@@ -157,6 +164,17 @@ export interface ReportItem {
   countedInDigestAt: number | null;
   /** The scout archive key it was published under (a later phase writes it). */
   publishedArchiveKey: string | null;
+  /**
+   * Verified originating operator request id (`focused-inbox` Phase 4). Present only when
+   * `focused-inbox` is active, correlation was verified (never pre-upgrade unverified candidates),
+   * and this is not a Mission Control notice. Never exposes raw binding identity.
+   */
+  linkedRequestId?: string;
+  /**
+   * Opaque conversation key (`conv:<hash>` or `req:<hash>`) verified for `linkedRequestId`.
+   * Present alongside `linkedRequestId` under `focused-inbox`; never exposes raw `caller_identity`.
+   */
+  linkedConversationKey?: string;
 }
 
 export const REPORT_ID_PATTERN = /^r-[1-9][0-9]*$/;

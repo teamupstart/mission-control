@@ -22,6 +22,7 @@ import type { SessionMessages } from "../src/server/harness/index.ts";
 import type { SdkTurnFailure } from "../src/server/harness/types.ts";
 import { scheduleResidentIteration } from "../src/mcp/resident-pacing.ts";
 import { CompactionCompletion, CompactionError, compactionStallMs } from "../src/server/harness/compaction.ts";
+import { LiveRunDraining } from "../src/server/live-run.ts";
 import { RESIDENT_LOOP_SETTINGS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { dispatchSetting } from "../src/server/settings-dispatcher.ts";
@@ -90,6 +91,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
   execution?: object;
   returnToPrimary?: ConstructorParameters<typeof ResidentLoop>[0]["returnToPrimary"];
   wakeAt?: (run: ResidentRun, dueAt: number, now: number) => number | undefined;
+  sharedInstructions?: string;
 } = {}) {
   let now = start;
   const profileId = "settings" in options ? options.id : "profile";
@@ -97,7 +99,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
   if ("settings" in options) store.reconcileBuiltinResidentProfiles([options], now);
   else store.createResidentProfile({ id: profileId, settings, at: now });
   store.reserveResidentRun({ id: "run", profileId, profileRevision: 1, taskId: "task", launchRequestId: "request",
-    launchInput: { version: 1, repoRoot: "/repo", additionalRepoRoots: [], instructions: "" }, repoSpelling: "/repo", persona: { personaId: "p", name: "Observer", guidanceMarkdown: "Observe" }, runInstructions: "", at: now });
+    launchInput: { version: 1, repoRoot: "/repo", additionalRepoRoots: [], instructions: "" }, repoSpelling: "/repo", persona: { personaId: "p", name: "Observer", guidanceMarkdown: "Observe" }, runInstructions: "", sharedInstructions: extra.sharedInstructions, at: now });
   if (launched) store.markResidentRunLaunched("run", null, now);
   let session = mkSession({ id: "sdk:resident", runtime: "sdk", state: "idle", terminals: [], task: mkTaskSummary({ id: "task", kind: "resident" }),
     workCycle: { logicalKey: "native", generation: 1, active: false, completedAt: now, updatedAt: now }, meta: meta({ contextPct: 5 }) });
@@ -109,7 +111,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
   const calls: string[] = [];
   /** Every summary the loop published, as the registry received it. */
   const published: Array<NonNullable<ReturnType<typeof residentRunSummary>>> = [];
-  let send: "accept" | "null" | "gate_throw" | "driver_throw" = "accept";
+  let send: "accept" | "null" | "gate_throw" | "driver_throw" | "draining" = "accept";
   let beforeSendFailure: (() => void) | undefined;
   // A measured compaction, announced the way both drivers do: the boundary's `compacted` event
   // reaches the registry's listeners before the result that completes the operation.
@@ -153,6 +155,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
       }
       onSendWait?.();
       if (before?.() || send === "null") return null;
+      if (send === "draining") throw new LiveRunDraining();
       calls.push(turn.text);
       if (send === "driver_throw") {
         beforeSendFailure?.();
@@ -1401,15 +1404,18 @@ test("the stall bound reads its override and keeps a ten-minute default", () => 
 });
 
 test("the first wake after a compaction restates the standing task verbatim, once, after a mission-preserving /compact", async () => {
-  const f = fixture({ compactionFocus: "Keep the release list." }); const loop = f.loop(); await flush();
+  const sharedInstructions = "Keep the operator's launch-time priorities in view.";
+  const f = fixture({ compactionFocus: "Keep the release list." }, true, undefined, undefined, { sharedInstructions });
+  const loop = f.loop(); await flush();
   f.patch({ meta: meta({ contextPct: 80 }) });
   await loop.runNow("run");
   assert.deepEqual(f.focuses, [`${RESIDENT_COMPACTION_FOCUS} Keep the release list.`], "the built-in focus leads, the profile's follows");
   assert.equal(f.calls[0], "compact");
   const restated = f.calls[1]!;
-  assert.equal(restated, state.residentWakeTurn("run", 2, f.settings.loop.prompt, residentStandingRestatement(f.run())));
+  assert.equal(restated, state.residentWakeTurn("run", 2, f.settings.loop.prompt, residentStandingRestatement(f.run(), undefined, sharedInstructions)));
   assert.ok(restated.startsWith(`${residentWakeMarker("run", 2)}\n${RESIDENT_RESTATEMENT_HEADING}\n\n`));
-  assert.ok(restated.includes(residentStandingSection(f.run())), "the run's whole resident section, not a summary of it");
+  assert.ok(restated.includes(residentStandingSection(f.run(), sharedInstructions)), "the run's whole resident section, not a summary of it");
+  assert.ok(restated.includes(`## Standing instructions for residents\n\n${sharedInstructions}`));
   assert.ok(restated.includes("## Resident role: Observer\n\nObserve"), "read from the run's pinned Persona snapshot");
   assert.ok(restated.endsWith(`\n\n---\n\n${f.settings.loop.prompt}`), "the loop prompt still closes the wake");
   assert.equal(f.rows()[1]!.wake_text, restated, "the exact text is recorded for confirmation and presentation");
@@ -1698,6 +1704,97 @@ test("a window that closes while a compaction runs sends no wake after it; the w
   assert.match(f.calls.at(-1)!, /mission-resident:run:2/, "the held wake goes out when Monday's window opens");
 });
 
+test("an idle resident refuses a new Run now request during live drain", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const loop = f.loop();
+  t.mock.method(liveRun, "allowsStart", () => false);
+  await assert.rejects(loop.runNow("run"), /draining/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.run().runRequestedAt, null);
+});
+
+test("a resident turn that completes during drain still persists its next wake", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const loop = f.loop();
+  await flush();
+  await loop.runNow("run");
+  loop.schedule(f.session, { callId: "drain", delaySeconds: 1200, reason: "wait for deployment" });
+  t.mock.method(liveRun, "allowsStart", () => false);
+  f.advance(40_000);
+  f.complete();
+  await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, f.now + 1_200_000);
+  assert.equal(f.run().wakeReason, "wait for deployment");
+  assert.equal(f.calls.length, 1);
+});
+
+test("a resident send refused at the final admission check keeps the queued wake", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = fixture();
+  const loop = f.loop();
+  await flush();
+  f.setSend("draining");
+  f.onSendWait(() => { admitting = false; });
+
+  assert.equal(await loop.runNow("run"), "queued");
+  assert.equal(f.rows().at(-1)?.delivery, "released");
+  assert.notEqual(f.run().runRequestedAt, null);
+  assert.equal(f.run().pauseReason, null);
+  assert.deepEqual(f.calls, []);
+});
+
+test("drain between Run now and wake keeps the idle resident request queued", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const loop = f.loop();
+  let checks = 0;
+  t.mock.method(liveRun, "allowsStart", () => ++checks === 1);
+  assert.equal(await loop.runNow("run"), "queued");
+  assert.deepEqual(f.calls, []);
+  assert.notEqual(f.run().runRequestedAt, null);
+});
+
+test("a resident compaction refused at the live deadline remains owed without a failure or pause", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = fixture();
+  f.patch({ meta: meta({ contextPct: 95 }) });
+  f.setCompact(async () => { admitting = false; throw new LiveRunDraining(); });
+  const loop = f.loop();
+  const claims = f.rows().length;
+  await loop.runNow("run");
+  assert.equal(f.focuses.length, 1, "the resident reached the compaction boundary");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(openDb().prepare("SELECT compaction_failures FROM resident_runs WHERE id = ?").get("run")?.compaction_failures, 0);
+  assert.equal(f.run().pauseReason, null);
+  assert.equal(f.rows().length, claims, "no wake was claimed after expiry");
+  assert.notEqual(f.run().runRequestedAt, null, "the operator's Run now request remains owed");
+});
+
+test("live drain does not restore Run now after an operator pauses the resident", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = fixture();
+  f.patch({ meta: meta({ contextPct: 95 }) });
+  const loop = f.loop();
+  f.setCompact(async () => {
+    loop.pause("run", "Paused by operator");
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  await loop.runNow("run");
+  assert.equal(f.run().loopState, "paused");
+  assert.equal(f.run().runRequestedAt, null);
+  assert.equal(f.run().pauseReason, "Paused by operator");
+});
+
 // ---- on call: the loop turned off ----
 
 test("on call: the opening turn stands by, no cadence ever wakes it, and Run now and pacing are refused", async () => {
@@ -1863,4 +1960,98 @@ test("a turn refused as too long pauses the loop with its reason, and the next t
   state.pauseResident("run", RESIDENT_OPERATOR_PAUSE_REASON);
   h.endTurn(null);
   assert.equal(h.run().pauseReason, RESIDENT_OPERATOR_PAUSE_REASON);
+});
+
+/**
+ * A phone message (Remote Control, D21) reaches a resident as a turn its own CLI runs: the session
+ * goes busy and comes back idle, and no `onTurnDelivered` fires, since Mission Control sent nothing.
+ * The loop must handle it exactly as it handles a dashboard message.
+ */
+function phoneTurn(f: ReturnType<typeof fixture>): void {
+  const cycle = f.session.workCycle!;
+  f.patch({ state: "working", workCycle: { ...cycle, active: true, generation: cycle.generation + 1, completedAt: null } });
+}
+
+for (const via of ["dashboard", "phone"] as const) test(`a ${via} message to a looping resident takes precedence over its wake, and its cadence restarts when the turn ends (D21)`, async () => {
+  const f = fixture(); f.loop(); await flush();
+  assert.ok(f.run().nextWakeAt !== null, "the opening turn scheduled a wake");
+  if (via === "dashboard") f.human(); else phoneTurn(f);
+  await flush();
+  assert.equal(f.run().loopState, "working");
+  assert.equal(f.run().nextWakeAt, null, "the turn now holds the wake");
+  assert.equal(state.residentTurnOrigin("run"), "human");
+  f.advance(600_000); f.patch({}); await flush();
+  assert.deepEqual(f.calls, [], "no wake is sent into the running turn");
+  f.complete(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, f.now + 300_000, "a fresh cadence from the end of the turn");
+  assert.equal(f.run().iteration, 1, "a message is not an iteration");
+  assert.deepEqual(f.calls, []);
+});
+
+for (const via of ["dashboard", "phone"] as const) test(`on call: a ${via} message is answered and the resident stands by again, without a wake or an iteration (D21)`, async () => {
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  if (via === "dashboard") f.human(); else phoneTurn(f);
+  await flush();
+  assert.equal(f.run().loopState, "working");
+  f.complete(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.equal(f.run().iteration, 1);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.rows().length, 1, "only the launch row");
+});
+
+for (const via of ["dashboard", "phone"] as const) test(`on call: a ${via} message that ends above the threshold compacts once while idle (D21)`, async () => {
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  if (via === "dashboard") f.human(); else phoneTurn(f);
+  await flush();
+  f.patch({ meta: meta({ contextPct: 85 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "compacted, and no loop prompt followed");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.equal(f.run().iteration, 1);
+});
+
+// The branch that treats an undelivered busy turn as a phone message applies to an on-call,
+// non-system resident that is waiting, and to nothing else.
+
+test("a system resident's undelivered turn is not taken as the operator's: its origin still fails closed as a wake (D21)", async () => {
+  const copilot = BUILTIN_RESIDENTS.find(p => p.settings.identity.system === true)!;
+  const onCall = { ...copilot, settings: { ...copilot.settings, loop: { ...copilot.settings.loop, enabled: false } } };
+  const f = fixture(onCall); f.loop(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(state.residentTurnOrigin("run"), "wake");
+  phoneTurn(f); await flush();
+  assert.equal(f.run().loopState, "waiting", "not marked as a human turn");
+  assert.equal(state.residentTurnOrigin("run"), "wake");
+});
+
+test("a looping resident waiting on a held pacing request keeps it through an undelivered turn (D21)", async () => {
+  const f = fixture(); f.loop(); await flush();
+  const generation = f.run().consumedGeneration;
+  // A compaction retry left while the interrupted turn unwinds: no wake yet, the delay applied
+  // from that turn's completion (`retryResidentCompaction`).
+  openDb().prepare(`UPDATE resident_runs SET next_wake_at = NULL, wake_request_delay_s = 120,
+    wake_request_reason = 'retry', wake_request_generation = ? WHERE id = 'run'`).run(generation);
+  phoneTurn(f); await flush();
+  assert.equal(f.run().loopState, "waiting", "the on-call branch never touches a looping resident");
+  f.complete(); await flush();
+  assert.equal(f.run().nextWakeAt, f.now + 120_000, "the held request was applied, not cleared");
+});
+
+test("on call: a message's turn is recorded once, however often the busy session is observed (D21)", async () => {
+  const f = fixture({ enabled: false }); const loop = f.loop(); await flush();
+  // Re-marking a working run would publish it, which the registry echoes back as an observation,
+  // in microtasks that never yield to a timer: count across bounded microtask turns only, then
+  // stop the loop so a regression fails here instead of spinning.
+  const turns = async (n: number) => { for (let i = 0; i < n; i++) await Promise.resolve(); };
+  phoneTurn(f); await turns(100);
+  const marked = f.published.length;
+  const working = f.run().loopState;
+  f.patch({}); f.patch({}); await turns(500);
+  const after = f.published.length;
+  await loop.stop();
+  assert.equal(working, "working");
+  assert.equal(after, marked, "a working run is not re-marked on every observation");
 });

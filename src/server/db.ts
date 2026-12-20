@@ -42,6 +42,8 @@ import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
 import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlags } from "@shared/feature-flags.ts";
 import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
+  armedRecordFor,
+  episodeHeldAt,
   matchesUnstartedExpected,
   parseWorkflowAutoSubmitRecord,
   recordFor,
@@ -558,7 +560,27 @@ let checkpointer: WalCheckpointer | undefined;
 //      one, so `mctl setup` turns Live delivery on only the first time and never on an upgrade.
 // 167: rebuild fleet usage buckets and triggers so quota-only Gemini rows no longer mark fleet dollar totals unknown.
 // 168: the unstarted-workflow safety net's nullable `foreman_queues.workflow_auto_submit` record.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 168;
+// 169: `session_retro_starts.retro_task_id`, nullable: the retro task filed or dispatched for the session,
+//      written once the task is filed and its launch has answered. An existing start keeps null and is found by its intent, as before.
+// 170: Focused Inbox Phase 4 verified Report-to-request correlation provenance: nullable
+//      `reports.request_link_source` and `reports.request_conversation_key` beside upgrades,
+//      with no backfill so pre-upgrade candidate `request_id` rows are never treated as proof.
+// 171: repository setup (`repo_setup_prompts`, and the append-only `repo_setup_tasks` and
+//      `repo_setup_prs`), three new empty tables written only while the `repo-setup` flag is on,
+//      except that `deleteTask` saves a setup task's unmerged pull request URLs whatever the flag.
+// 172: Remote Control on Agent SDK sessions: `sdk_sessions.remote_control_wanted` (default 0),
+//      `remote_control_bridge_id`, `remote_control_url` and `remote_control_changed_at`, all nullable
+//      with no backfill. Every older row reads as never turned on.
+// 173: the shared standing instructions pinned to each resident run for launch and compaction.
+// 174: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
+//      published each workflow version (`workflow_versions.published_by_json`), nullable with
+//      no backfill: a version published before it existed shows no attribution.
+// 175: Focused Inbox Phase 5 automatic summaries activation boundary and verified provider
+//      provenance: `inbox_summary_state` (1-row durable activation epoch), nullable
+//      `summary_epoch`, `provider_provenance`, and `provider_runner` on `voice_replies`, and
+//      nullable `scan_generation_json` on `operator_request_deliveries`, with no retroactive
+//      backfill so pre-activation and legacy rows stay local.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 175;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1881,6 +1903,27 @@ function createSchemaObjects(d: DatabaseSync): void {
       version_id TEXT NOT NULL REFERENCES workflow_versions(id),
       PRIMARY KEY(workflow_id, request_id)
     );
+    -- A session's request for a human-approved workflow library write (schema 174,
+    -- src/server/workflows/authoring-proposals.ts), bound to the review card that shows it. The
+    -- card is what the operator answers; this row is what the answer applies. outcome_json and
+    -- settled_at are written once, in the transaction that settles the card. The partial unique
+    -- index keeps one open request per target: a newer one supersedes it in the same transaction.
+    -- Created here rather than in migrate(), so a fresh database gains it inside the one schema
+    -- transaction instead of in commits of its own.
+    CREATE TABLE IF NOT EXISTS workflow_authoring_proposals (
+      review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_revision INTEGER,
+      payload_json TEXT NOT NULL,
+      expected_fingerprint TEXT,
+      outcome_json TEXT,
+      created_at INTEGER NOT NULL,
+      settled_at INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_authoring_proposals_open
+      ON workflow_authoring_proposals(kind, target_id) WHERE settled_at IS NULL;
 
     -- repo_root is WHICH CHECKOUT this binding reviews, and the second column of the
     -- active-binding key. Empty string means "the session's own checkout" - every row ever
@@ -2942,7 +2985,14 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- Declared here so a fresh database needs no ALTER for it; upgrades add it in migrate().
       context_fixed_tokens INTEGER,
       -- 1 once a turn of the conversation was answered, so its transcript records a request.
-      context_request_recorded INTEGER
+      context_request_recorded INTEGER,
+      -- Remote Control (schema 172). Declared here so a fresh database needs no ALTER for them;
+      -- upgrades add them in migrate(). Whether the operator turned it on, the remote session a
+      -- relaunch reattaches, the operator's private link, and when it last changed.
+      remote_control_wanted     INTEGER NOT NULL DEFAULT 0,
+      remote_control_bridge_id  TEXT,
+      remote_control_url        TEXT,
+      remote_control_changed_at TEXT
     );
 
     -- Human turns the daemon still owns. Unlike a harness's internal queue, rows here have
@@ -2979,6 +3029,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       reply_kind TEXT,
       scan_file TEXT,
       scan_offset INTEGER,
+      scan_generation_json TEXT,
       staged_at INTEGER,
       final_record_id TEXT,
       UNIQUE(caller_identity, final_record_id)
@@ -3197,9 +3248,18 @@ function createSchemaObjects(d: DatabaseSync): void {
       filing_policy              TEXT,
       coverage_complete          INTEGER,
       delivery_reason            TEXT,
-      held_line_id               TEXT
+      held_line_id               TEXT,
+      summary_epoch              INTEGER,
+      provider_provenance        TEXT,
+      provider_runner            TEXT
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
+    CREATE TABLE IF NOT EXISTS inbox_summary_state (
+      id               INTEGER PRIMARY KEY CHECK (id = 1),
+      active_epoch     INTEGER NOT NULL DEFAULT 0,
+      recording_active INTEGER NOT NULL DEFAULT 0,
+      updated_at       INTEGER NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS reply_mutes (
       source_key  TEXT PRIMARY KEY NOT NULL,
       author_name TEXT NOT NULL,
@@ -5035,6 +5095,9 @@ function migrate(d: DatabaseSync): void {
   d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
   addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
+  // Who published a version (schema 174): `{source: "library"}` or an approved session request.
+  // Nullable with no backfill: an older version has no attribution and shows none.
+  addColumn(d, "workflow_versions", "published_by_json", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
     WHERE source_snapshot_fingerprint IS NULL AND id > ? ORDER BY id LIMIT 32`);
   const setFingerprint = d.prepare("UPDATE workflow_versions SET source_snapshot_fingerprint=? WHERE id=?");
@@ -5077,6 +5140,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "tasks", "workspace_kind", "TEXT");
   addColumn(d, "tasks", "hibernation", "TEXT");
   addColumn(d, "resident_runs", "workspace_dir", "TEXT");
+  addColumn(d, "resident_runs", "shared_instructions", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "resident_runs", "launch_repo_spelling", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "resident_runs", "launch_extra_repo_spellings", "TEXT NOT NULL DEFAULT '[]'");
   addColumn(d, "resident_runs", "loop_state", "TEXT NOT NULL DEFAULT 'waiting'");
@@ -5304,6 +5368,13 @@ function migrate(d: DatabaseSync): void {
   // every older row, which is what they all were.
   addColumn(d, "sdk_sessions", "resume_deferrals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "sdk_sessions", "extra_dirs_json", "TEXT");
+  // Remote Control (`remote-control` preview): whether the operator turned it on, the remote
+  // session a later relaunch reattaches, the operator's private link, and when it last changed.
+  // Every older row is off, which is what it was.
+  addColumn(d, "sdk_sessions", "remote_control_wanted", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "sdk_sessions", "remote_control_bridge_id", "TEXT");
+  addColumn(d, "sdk_sessions", "remote_control_url", "TEXT");
+  addColumn(d, "sdk_sessions", "remote_control_changed_at", "TEXT");
   migrateSdkUnexpectedEnds(d);
 
   // Phase 3 pins the compatibility facts used by explicit reattachment and records the
@@ -7160,6 +7231,11 @@ function migrate(d: DatabaseSync): void {
       started_at  INTEGER NOT NULL
     );
   `);
+  // The retro task filed or dispatched for the session (schema 169), so the retro band links a retro to
+  // its task by id rather than by reading the task's intent. Null for a retro typed into the session and
+  // for a start recorded before the column existed.
+  addColumn(d, "session_retro_starts", "retro_task_id", "TEXT");
+  migrateRepoSetup(d);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -7281,6 +7357,10 @@ function migrate(d: DatabaseSync): void {
   d.exec("BEGIN IMMEDIATE;");
   try {
     addColumn(d, "reports", "request_id", "TEXT");
+    // Schema 170: Focused Inbox Phase 4 verified correlation provenance. Nullable with no backfill:
+    // pre-upgrade `request_id` values keep `request_link_source IS NULL` and are never treated as proof.
+    addColumn(d, "reports", "request_link_source", "TEXT");
+    addColumn(d, "reports", "request_conversation_key", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
@@ -7304,6 +7384,13 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "delivery_reason", "TEXT");
     addColumn(d, "voice_replies", "held_line_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
+    // Schema 175: Focused Inbox Phase 5 durable activation epoch, opaque provider provenance,
+    // and persisted transcript scan generation continuation across polls.
+    // All nullable with no backfill so legacy and pre-activation Replies stay local.
+    addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
+    addColumn(d, "voice_replies", "provider_provenance", "TEXT");
+    addColumn(d, "voice_replies", "provider_runner", "TEXT");
+    addColumn(d, "operator_request_deliveries", "scan_generation_json", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}
@@ -7517,6 +7604,58 @@ function migrateIntentProposals(d: DatabaseSync): void {
         review_id   TEXT,
         granted_at  INTEGER NOT NULL
       );
+    `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
+}
+
+/**
+ * Repository setup (schema 171, `src/server/repo-setup/state.ts`, `docs/repo-setup.md`).
+ *
+ * `repo_setup_prompts` is one row per repository, keyed by its main checkout root: the 7-day Not
+ * now (`quiet_until`, the daemon's clock; an expired one is ignored when read, so nothing sweeps
+ * it) and the first Never (`never_at`). `repo_setup_tasks` is one row per setup task Mission
+ * Control files, written before the task under the id it reserves, and is a setup task's one
+ * durable identity. `repo_setup_prs` keeps a setup task's unmerged pull request URLs once
+ * `deleteTask` removes its bindings. Both are append-only, enforced by triggers: a row is never
+ * updated or deleted, so a removed task is still known as a setup task.
+ */
+function migrateRepoSetup(d: DatabaseSync): void {
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS repo_setup_prompts (
+        repo_root    TEXT NOT NULL PRIMARY KEY,
+        quiet_until  INTEGER,
+        never_at     INTEGER,
+        updated_at   INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_repo_setup_prompts_never ON repo_setup_prompts(never_at) WHERE never_at IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS repo_setup_tasks (
+        task_id    TEXT NOT NULL PRIMARY KEY,
+        repo_root  TEXT NOT NULL,
+        filed_at   INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_repo_setup_tasks_repo ON repo_setup_tasks(repo_root, filed_at);
+      CREATE TABLE IF NOT EXISTS repo_setup_prs (
+        task_id      TEXT NOT NULL,
+        pr_url       TEXT NOT NULL,
+        recorded_at  INTEGER NOT NULL,
+        PRIMARY KEY (task_id, pr_url)
+      );
+      CREATE TRIGGER IF NOT EXISTS repo_setup_tasks_no_update BEFORE UPDATE ON repo_setup_tasks
+        BEGIN SELECT RAISE(ABORT, 'repo_setup_tasks is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS repo_setup_tasks_no_delete BEFORE DELETE ON repo_setup_tasks
+        BEGIN SELECT RAISE(ABORT, 'repo_setup_tasks is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS repo_setup_prs_no_update BEFORE UPDATE ON repo_setup_prs
+        BEGIN SELECT RAISE(ABORT, 'repo_setup_prs is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS repo_setup_prs_no_delete BEFORE DELETE ON repo_setup_prs
+        BEGIN SELECT RAISE(ABORT, 'repo_setup_prs is append-only'); END;
     `);
     d.exec("COMMIT;");
   } catch (error) {
@@ -11123,6 +11262,54 @@ export function loadRetroStartedSessionIds(): Set<string> {
   return new Set(rows.map((row) => row.session_id));
 }
 
+/** One session's memory retro: when it was started, and the retro task filed or dispatched for it, if any. */
+export interface RetroStart {
+  startedAt: number;
+  retroTaskId: string | null;
+}
+
+/** Every memory retro start, by session, for the sessions whose row has not yet been forgotten. */
+export function loadRetroStarts(): Map<string, RetroStart> {
+  const rows = openDb()
+    .prepare(`SELECT session_id, started_at, retro_task_id FROM session_retro_starts`)
+    .all() as Array<{ session_id: string; started_at: number; retro_task_id: string | null }>;
+  return new Map(rows.map((row) => [row.session_id, { startedAt: row.started_at, retroTaskId: row.retro_task_id }]));
+}
+
+/**
+ * Link the retro task created for a session to its start, once the task is filed and its launch has answered: a start the route
+ * records later keeps this link (`recordRetroStarted` ignores a row that exists). A later task for the
+ * same session replaces the link, so the band follows the newest.
+ */
+export function recordRetroTask(sessionId: string, retroTaskId: string, at: number): void {
+  openDb()
+    .prepare(`INSERT INTO session_retro_starts (session_id, started_at, retro_task_id) VALUES (?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET retro_task_id = excluded.retro_task_id`)
+    .run(sessionId, at, retroTaskId);
+}
+
+/** The ids of every retro task the daemon knows by a record: those a start linked, and the post-merge follow-ups. One read, for a caller judging many tasks. */
+export function loadRetroTaskIds(): Set<string> {
+  const db = openDb();
+  const linked = db.prepare(`SELECT retro_task_id AS id FROM session_retro_starts WHERE retro_task_id IS NOT NULL`).all() as Array<{ id: string }>;
+  const followups = db.prepare(`SELECT retro_task_id AS id FROM retro_followups`).all() as Array<{ id: string }>;
+  return new Set([...linked, ...followups].map((row) => row.id));
+}
+
+/** The retro task last linked to this session, or null. */
+export function retroTaskIdForSession(sessionId: string): string | null {
+  const row = openDb()
+    .prepare(`SELECT retro_task_id FROM session_retro_starts WHERE session_id = ?`)
+    .get(sessionId) as { retro_task_id: string | null } | undefined;
+  return row?.retro_task_id ?? null;
+}
+
+/** The sessions whose start names this task as their retro task. */
+export function retroStartSessionsLinkedTo(retroTaskId: string): string[] {
+  const rows = openDb().prepare(`SELECT session_id FROM session_retro_starts WHERE retro_task_id = ?`).all(retroTaskId) as Array<{ session_id: string }>;
+  return rows.map((row) => row.session_id);
+}
+
 /** Drop the record when the session row itself goes. */
 export function forgetRetroStarted(sessionId: string): void {
   openDb().prepare(`DELETE FROM session_retro_starts WHERE session_id = ?`).run(sessionId);
@@ -12434,6 +12621,60 @@ export function invalidateTaskWorkEpisodeBindings(sessionId: string): string[] {
   }
 }
 
+/**
+ * The pull request URLs on a task's current and historical bindings that no binding records as
+ * merged. One binding merged and another open keeps the open URL (`primaryRepoPrForTask` would
+ * report only the merged one).
+ */
+function unmergedBindingPrUrls(d: DatabaseSync, taskId: string): string[] {
+  const rows = d.prepare(
+    `SELECT pr_url, merged_at, bound_at FROM task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL
+     UNION ALL
+     SELECT pr_url, merged_at, bound_at FROM historical_task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL`,
+  ).all(taskId, taskId) as Array<{ pr_url: string; merged_at: number | null; bound_at: number }>;
+  // Compared by pull request identity, so a merge recorded under one spelling of a URL (owner case,
+  // a trailing path) also excludes the same pull request recorded under another.
+  const merged = new Set(rows.filter((row) => row.merged_at !== null).map((row) => pullRequestKey(row.pr_url)));
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const row of [...rows].sort((a, b) => a.bound_at - b.bound_at)) {
+    const key = pullRequestKey(row.pr_url);
+    if (merged.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    urls.push(row.pr_url);
+  }
+  return urls;
+}
+
+/** Copy a setup task's unmerged binding URLs into `repo_setup_prs`. Nothing for any other task. */
+function saveRepoSetupPrUrls(d: DatabaseSync, taskId: string): void {
+  if (!d.prepare(`SELECT 1 FROM repo_setup_tasks WHERE task_id = ?`).get(taskId)) return;
+  const insert = d.prepare(`INSERT OR IGNORE INTO repo_setup_prs (task_id, pr_url, recorded_at) VALUES (?, ?, ?)`);
+  const now = Date.now();
+  for (const url of unmergedBindingPrUrls(d, taskId)) insert.run(taskId, url, now);
+}
+
+/**
+ * Every recorded, unmerged pull request URL of a task: those on its current and historical
+ * bindings that no binding records as merged and, once the task is deleted, those `deleteTask`
+ * saved in `repo_setup_prs`. The setup task's previous-run candidates (`docs/repo-setup.md`).
+ */
+export function unmergedPrUrlsForTask(taskId: string): string[] {
+  const d = openDb();
+  const urls = unmergedBindingPrUrls(d, taskId);
+  const seen = new Set(urls.map(pullRequestKey));
+  const saved = d.prepare(`SELECT pr_url FROM repo_setup_prs WHERE task_id = ? ORDER BY recorded_at, pr_url`)
+    .all(taskId) as Array<{ pr_url: string }>;
+  for (const { pr_url } of saved) {
+    const key = pullRequestKey(pr_url);
+    if (!seen.has(key)) {
+      seen.add(key);
+      urls.push(pr_url);
+    }
+  }
+  return urls;
+}
+
 /** Delete a task and everything keyed on it. True when a task row was there to delete. */
 export function deleteTask(
   id: string,
@@ -12443,6 +12684,9 @@ export function deleteTask(
   const ownsTransaction = !d.isTransaction;
   if (ownsTransaction) d.exec("BEGIN IMMEDIATE");
   try {
+    // First, before its bindings go: a setup task's unmerged pull request URLs stay findable
+    // (schema 171), so the setup task's previous-run check still sees them once it is deleted.
+    saveRepoSetupPrUrls(d, id);
     d.prepare(
       `DELETE FROM pipeline_commission_events
        WHERE commission_id IN (SELECT id FROM pipeline_commissions WHERE task_id = ?)`,
@@ -21001,7 +21245,10 @@ export interface BeginWorkflowUnstartedSubmitInput {
    * generation was unconsumed. A consumed generation stays consumed and keeps this decision.
    */
   consumedOutcome: PromptedCompletionOutcome | null;
-  /** The completion outcome this origin records. Only `operator_submitted` is written today. */
+  /**
+   * The completion outcome this origin records: `operator_submitted` for the operator, and
+   * `auto_submitted` for Foreman, which may move only an `armed` record.
+   */
   outcome: Extract<PromptedCompletionOutcome, "operator_submitted" | "auto_submitted">;
   summary: string;
   now: number;
@@ -21015,12 +21262,41 @@ export type BeginWorkflowUnstartedSubmitResult =
 const OPERATOR_SUBMITTABLE: ReadonlySet<WorkflowAutoSubmitRecord["state"]> = new Set(["armed", "held", "refused"]);
 
 /**
+ * Whether the stored record lets this submit win, compared against what the recompute read.
+ *
+ * - The operator: the record for exactly this identity, or none, on both sides, in a state an
+ *   operator may move (absent, `armed`, `held` or `refused`).
+ * - Foreman: the episode's armed record (`armedRecordFor`, this generation or an earlier one of
+ *   the same episode) on both sides, at the same generation. Every other stored state loses,
+ *   absent included: Foreman submits only what it armed.
+ */
+function unstartedSubmitWins(
+  stored: WorkflowAutoSubmitRecord | null,
+  observed: BeginWorkflowUnstartedSubmitInput["observedRecord"],
+  expected: WorkflowUnstartedExpected,
+  outcome: BeginWorkflowUnstartedSubmitInput["outcome"],
+): { ok: true; carried: WorkflowAutoSubmitRecord | null } | { ok: false } {
+  if (outcome === "auto_submitted") {
+    const armed = armedRecordFor(stored, expected);
+    const observedArmed = armedRecordFor(observed, expected);
+    if (!armed || !observedArmed || armed.generation !== observedArmed.generation) return { ok: false };
+    return { ok: true, carried: armed };
+  }
+  const storedCurrent = recordFor(stored, expected);
+  const observedCurrent = observed && matchesUnstartedExpected(observed, expected) ? observed : null;
+  if ((storedCurrent?.state ?? null) !== (observedCurrent?.state ?? null)) return { ok: false };
+  if (storedCurrent && !OPERATOR_SUBMITTABLE.has(storedCurrent.state)) return { ok: false };
+  return { ok: true, carried: storedCurrent };
+}
+
+/**
  * Win the right to submit one unstarted workflow, in one transaction.
  *
- * The compare is the stored record against what the recompute read: the same binding, version,
- * episode, generation and state, or no record (or one for another binding, version, episode or
- * generation) on both sides. The set moves it to `submitting`, from absent, `armed`, `held` or `refused`; a record
- * already `submitting` or `submitted` loses. That transition, not the generation consume, is the
+ * The compare is the stored record against what the recompute read (`unstartedSubmitWins`). For
+ * the operator: the same binding, version, episode, generation and state, or no record (or one for
+ * another binding, version, episode or generation) on both sides, moved from absent, `armed`,
+ * `held` or `refused`. For Foreman: the episode's `armed` record, and nothing else. A record
+ * already `submitting` or `submitted` always loses. That transition, not the generation consume, is the
  * single winner of any race between two clicks, two dashboards, or a click and Foreman.
  *
  * In the same transaction the generation's completion decision is settled. An unconsumed
@@ -21040,18 +21316,12 @@ export function beginWorkflowUnstartedSubmit(
       .get(input.noteKey) as unknown as (QueueRow & { workflow_auto_submit: string | null }) | undefined;
     const stored = parseWorkflowAutoSubmitRecord(row?.workflow_auto_submit);
     const { expected } = input;
-    const storedCurrent = recordFor(stored, expected);
-    const observedCurrent = input.observedRecord && matchesUnstartedExpected(input.observedRecord, expected)
-      ? input.observedRecord
-      : null;
-    if ((storedCurrent?.state ?? null) !== (observedCurrent?.state ?? null)) {
+    const wins = unstartedSubmitWins(stored, input.observedRecord, expected, input.outcome);
+    if (!wins.ok) {
       d.exec("ROLLBACK");
       return { ok: false, reason: "record_changed" };
     }
-    if (storedCurrent && !OPERATOR_SUBMITTABLE.has(storedCurrent.state)) {
-      d.exec("ROLLBACK");
-      return { ok: false, reason: "record_changed" };
-    }
+    const storedCurrent = wins.carried;
     if (input.consumedOutcome === null) {
       const consumed = consumePromptedGeneration({
         noteKey: input.noteKey,
@@ -21093,7 +21363,8 @@ export function beginWorkflowUnstartedSubmit(
       cause: input.cause,
       armedAt: storedCurrent?.armedAt ?? null,
       dueAt: storedCurrent?.dueAt ?? null,
-      heldAt: storedCurrent?.heldAt ?? null,
+      // The episode's Hold, from any generation of it: a refused start must not lift it.
+      heldAt: episodeHeldAt(stored, expected),
       state: "submitting",
       runId: null,
       refusal: null,
@@ -21152,6 +21423,146 @@ export function settleWorkflowUnstartedSubmit(
     }
     throw error;
   }
+}
+
+/** Write one record, inside the caller's transaction. */
+function writeWorkflowAutoSubmit(d: DatabaseSync, noteKey: string, record: WorkflowAutoSubmitRecord | null, now: number): void {
+  d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`)
+    .run(record ? JSON.stringify(WorkflowAutoSubmitRecordSchema.parse(record)) : null, now, noteKey);
+}
+
+/** Run `body` in one immediate transaction; a null answer rolls it back. */
+function inAutoSubmitTransaction<T>(d: DatabaseSync, body: () => T | null): T | null {
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    const result = body();
+    d.exec(result === null ? "ROLLBACK" : "COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK");
+    } catch {
+      // The transaction already ended.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Arm auto-submit for one unstarted episode, once its precondition was sent: the shepherd's
+ * `workflow_unstarted` continuation, or the first held-gap relay. `armedAt` is the claim, because a
+ * claimed send counts as delivered until its worker positively releases it; the delivery
+ * confirmation re-stamps it (`settleWorkflowUnstartedArm`).
+ *
+ * It never overrides the operator or a submit: a Hold for the episode, or a record for exactly
+ * this identity that is `submitting`, `submitted`, `refused` or `held`, leaves the row as it is and
+ * answers null. A record already armed for this identity is re-stamped. Anything else - no record,
+ * or one for an earlier generation, episode or binding - is replaced.
+ */
+export function armWorkflowUnstarted(
+  noteKey: string,
+  identity: WorkflowUnstartedExpected,
+  cause: WorkflowUnstartedCause,
+  armedAt: number,
+  dueAt: number,
+  d: DatabaseSync = openDb(),
+): WorkflowAutoSubmitRecord | null {
+  return inAutoSubmitTransaction(d, () => {
+    const stored = readWorkflowAutoSubmit(noteKey, d);
+    if (episodeHeldAt(stored, identity) !== null) return null;
+    const current = recordFor(stored, identity);
+    if (current && current.state !== "armed") return null;
+    const record: WorkflowAutoSubmitRecord = {
+      ...identity,
+      cause,
+      armedAt,
+      dueAt,
+      heldAt: null,
+      state: "armed",
+      runId: null,
+      refusal: null,
+      refusalCode: null,
+    };
+    const changed = d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`)
+      .run(JSON.stringify(WorkflowAutoSubmitRecordSchema.parse(record)), armedAt, noteKey);
+    return Number(changed.changes) === 1 ? record : null;
+  });
+}
+
+/**
+ * Follow a precondition send's delivery onto its armed record. `delivered` re-stamps `armedAt`
+ * at the confirmation and `dueAt` one quiet window after it. `confirmed_undelivered` means nothing
+ * reached the session, so the record is disarmed and the shepherd's retry of the same attempt arms
+ * it again. Only a record armed for exactly this episode and generation moves. Answers the
+ * re-stamped record, `disarmed`, or null when no armed record matched.
+ */
+export function settleWorkflowUnstartedArm(
+  noteKey: string,
+  sent: { episodeKey: string | null | undefined; generation: number },
+  delivery: "delivered" | "confirmed_undelivered",
+  now: number,
+  quietMs: number,
+  d: DatabaseSync = openDb(),
+): WorkflowAutoSubmitRecord | "disarmed" | null {
+  return inAutoSubmitTransaction(d, () => {
+    const stored = readWorkflowAutoSubmit(noteKey, d);
+    if (
+      stored?.state !== "armed"
+      || stored.episodeKey !== sent.episodeKey
+      || stored.generation !== sent.generation
+    ) {
+      return null;
+    }
+    if (delivery === "confirmed_undelivered") {
+      writeWorkflowAutoSubmit(d, noteKey, null, now);
+      return "disarmed" as const;
+    }
+    const restamped: WorkflowAutoSubmitRecord = { ...stored, armedAt: now, dueAt: now + quietMs };
+    writeWorkflowAutoSubmit(d, noteKey, restamped, now);
+    return restamped;
+  });
+}
+
+export type HoldWorkflowUnstartedResult =
+  | { ok: true; record: WorkflowAutoSubmitRecord; idempotent: boolean }
+  | { ok: false; reason: "submit_in_progress" };
+
+/**
+ * The operator's **Hold**: stop auto-submit for this episode. It records `held` with `heldAt` for
+ * this identity, keeping an armed record's `armedAt` and `dueAt` for the audit. A Hold already
+ * standing for the episode answers with it. A submit already `submitting` or `submitted` for this
+ * identity has won the race, and refuses the Hold.
+ *
+ * The Hold is scoped to `episodeKey`: a later generation of the same episode reads it as held
+ * (`episodeHeldAt`), and a new accepted human prompt opens a new episode that it does not reach.
+ */
+export function holdWorkflowUnstarted(
+  noteKey: string,
+  identity: WorkflowUnstartedExpected,
+  cause: WorkflowUnstartedCause,
+  now: number,
+  d: DatabaseSync = openDb(),
+): HoldWorkflowUnstartedResult {
+  return inAutoSubmitTransaction<HoldWorkflowUnstartedResult>(d, () => {
+    const stored = readWorkflowAutoSubmit(noteKey, d);
+    const current = recordFor(stored, identity);
+    if (current?.state === "submitting" || current?.state === "submitted") return { ok: false, reason: "submit_in_progress" };
+    if (stored && episodeHeldAt(stored, identity) !== null) return { ok: true, record: stored, idempotent: true };
+    const armed = armedRecordFor(stored, identity);
+    const record: WorkflowAutoSubmitRecord = {
+      ...identity,
+      cause,
+      armedAt: armed?.armedAt ?? null,
+      dueAt: armed?.dueAt ?? null,
+      heldAt: now,
+      state: "held",
+      runId: null,
+      refusal: null,
+      refusalCode: null,
+    };
+    writeWorkflowAutoSubmit(d, noteKey, record, now);
+    return { ok: true, record, idempotent: false };
+  }) ?? { ok: false, reason: "submit_in_progress" };
 }
 
 /** The message a start the previous daemon never settled is refused with. */

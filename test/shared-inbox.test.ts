@@ -294,6 +294,10 @@ function everyKind(): AttentionInput {
     reviews: [
       review({ id: "q-1", sessionId: "s-ask" }),
       review({ id: "q-2", sessionId: "s-ask", createdAt: 1100 }),
+      // A workflow library approval card whose requesting session has gone keeps its own row.
+      review({ id: "card-1", sessionId: "s-gone", decisions: [{ id: "workflow-authoring", question: "Publish version 1?", options: [
+        { id: "apply", label: "Publish v1" }, { id: "decline", label: "Don't publish" },
+      ] }] }),
     ],
     stalls: [stall("s-stuck")],
     ensembles: [
@@ -306,6 +310,50 @@ function everyKind(): AttentionInput {
     voiceReplies: [mkVoiceReply("req-1", "session:s-amber")],
     tasks: [failedLaunch("t-failed", 10)],
     launchFailures: true,
+    worktreeCleanupAttention: {
+      issues: [
+        {
+          id: "task:t-dirty",
+          targetKind: "task-checkout",
+          sweepClass: "task-checkout",
+          ownership: {
+            kind: "task",
+            taskId: "t-dirty",
+            taskTitle: "Dirty task",
+            taskStatus: "done",
+            completed: true,
+            active: false,
+            terminal: true,
+            sessionId: null,
+            prUrl: null,
+            prNumber: null,
+            prState: null,
+          },
+          label: "Dirty task",
+          repoName: "app",
+          repoRoot: "/repo/app",
+          branch: "feat/dirty",
+          path: "/tmp/wt/t-dirty",
+          slotOrdinal: null,
+          checkoutCount: 1,
+          diskBytes: 4096,
+          reason: "checkout has uncommitted changes",
+          risks: ["local-changes"],
+          blockingFiles: [],
+          blockingFilesTotal: 0,
+          unpushedCommits: [],
+          unpushedCommitsTotal: 0,
+          cleanable: true,
+          defaultSelected: true,
+          detectedAt: 1000,
+        },
+      ],
+      pendingQuestion: null,
+      qaHistory: [],
+      savedSelectedIds: null,
+      resurfaceRevision: 0,
+      lastSweepAt: 1000,
+    },
   });
 }
 
@@ -347,6 +395,7 @@ const OWNED_ROWS: Record<InboxCategory, { kinds: AttentionItem["kind"][]; ids: s
   pipelines: { kinds: ["pipeline_commission", "pipeline_halt"], ids: ["pipeline-commission:commission-1", `pipeline-halt:${pipelineRunKeyOf(haltedRun("halted", 5))}`] },
   stuck: { kinds: ["session_stuck"], ids: ["stuck:s-stuck"] },
   waitingOnYou: { kinds: ["session_blocked"], ids: ["blocked:s-amber"] },
+  worktreeCleanup: { kinds: ["worktree_cleanup"], ids: ["worktree-cleanup"] },
   replies: { kinds: ["voice_replies"], ids: ["voice-replies:session:s-amber"] },
   reports: { kinds: ["agent_reports"], ids: ["agent-reports:session:s-amber"] },
 };
@@ -356,6 +405,7 @@ test("the category of every row kind is the one the plan names", () => {
     for (const kind of OWNED_ROWS[category].kinds) assert.equal(INBOX_CATEGORY_OF_KIND[kind], category, kind);
   }
   assert.equal(INBOX_CATEGORY_OF_KIND.session_reviews, null);
+  assert.equal(INBOX_CATEGORY_OF_KIND.authoring_card, null);
 });
 
 for (const category of INBOX_CATEGORIES) {
@@ -397,15 +447,16 @@ test("each session-owned ask is held by its own session", () => {
     // A turn that did not fit blocks its session until someone changes what it sends.
     "s-overflow": { blocking: 1, stillWorking: 0 },
   });
-  // The ensemble gates and the halt are counted, but belong to no session.
-  assert.equal(figures.asks, 11);
+  // The ensemble gates, the halt, worktree cleanup, and a card whose requester has gone are counted,
+  // but belong to no session.
+  assert.equal(figures.asks, 13);
 });
 
-test("agents' questions, Did not fit and Did not start rows are never filtered, even with every category off", () => {
+test("agents' questions, workflow library approvals, Did not fit and Did not start rows are never filtered, even with every category off", () => {
   const none = Object.fromEntries(INBOX_CATEGORIES.map((category) => [category, false]));
   const fold = foldAttention({ ...everyKind(), categories: none });
-  assert.deepEqual(fold.items.map((item) => item.kind), ["session_reviews", "session_context", "launch_failure"]);
-  assert.equal(fold.total, 3);
+  assert.deepEqual(fold.items.map((item) => item.kind), ["session_reviews", "authoring_card", "session_context", "launch_failure"]);
+  assert.equal(fold.total, 4);
   assert.equal(fold.toRead, 0);
   assert.equal(INBOX_CATEGORY_OF_KIND.session_reviews, null);
 });

@@ -55,6 +55,7 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
 export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedStuck" | "pinned", string> = {
   ensemble_decision: "Decision",
   session_reviews: "Question",
+  authoring_card: "Approval",
   session_control_request: "Permission",
   session_dialog: "Parked on a menu",
   pipeline_commission: "Pipeline",
@@ -63,6 +64,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   session_stuck: "Stuck",
   session_context: "Did not fit",
   parked_finalization: "Stuck finalization",
+  worktree_cleanup: "Worktree cleanup",
   launch_failure: "Did not start",
   voice_replies: "Reply",
   agent_reports: "Report",
@@ -118,6 +120,7 @@ export function entrySubjectKey(entry: InboxSplitEntry): string | null {
     case "item": {
       const { item } = entry;
       if ("session" in item) return item.session.id;
+      if (item.kind === "authoring_card") return item.review.sessionId;
       if (item.kind === "agent_reports") return item.reports[0]?.sessionId ?? null;
       if (item.kind === "voice_replies") return item.replies.at(-1)?.sessionId ?? item.replies[0]?.sessionId ?? null;
       return null;
@@ -143,6 +146,8 @@ function itemTitle(item: AttentionItem): string {
       return "Every candidate has settled";
     case "session_reviews":
       return item.reviews[0]?.title ?? "Question";
+    case "authoring_card":
+      return item.review.title;
     case "session_control_request":
       return "Asks to control your other sessions";
     case "session_dialog":
@@ -159,6 +164,10 @@ function itemTitle(item: AttentionItem): string {
       return "Its last turn did not fit the model's context window";
     case "parked_finalization":
       return item.error;
+    case "worktree_cleanup": {
+      const count = item.state.issues.length;
+      return `${count} ${count === 1 ? "worktree needs" : "worktrees need"} your decision`;
+    }
     case "launch_failure":
       return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
     case "voice_replies":
@@ -171,6 +180,14 @@ function itemTitle(item: AttentionItem): string {
 function itemAt(item: AttentionItem): number | null {
   if (item.kind === "session_stuck") return item.stall.since ?? null;
   if (item.kind === "session_context") return item.notice.at;
+  if (item.kind === "worktree_cleanup") {
+    const earliestDetected = item.state.issues.reduce<number | null>(
+      (min, issue) => (min === null || issue.detectedAt < min ? issue.detectedAt : min),
+      null,
+    );
+    return item.state.qaHistory.at(-1)?.answeredAt ?? earliestDetected ?? item.state.lastSweepAt ?? null;
+  }
+  if (item.kind === "authoring_card") return item.review.createdAt;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
   return null;
 }
@@ -305,18 +322,23 @@ export function inboxSplitEntries(
     if (item.kind === "agent_reports") {
       for (const report of item.reports) {
         const preview = focusedInbox ? cachedListPreview(report, report.body, writtenDetail, report.title) : undefined;
+        const pairedReply = focusedInbox ? item.pairedReplies?.[report.id] ?? null : null;
         // Keyed by chain, so a report replaced under the operator keeps its place and selection.
         read.push({
           type: "item",
           key: `report:${report.rootId}`,
           group: "read",
-          item: { ...item, reports: [report] },
+          item: {
+            ...item,
+            reports: [report],
+            pairedReplies: pairedReply ? { [report.id]: pairedReply } : undefined,
+          },
           title: report.title,
           ...(preview ? { preview } : {}),
           at: report.createdAt,
-          position: null,
+          position: pairedReply ? "+ reply" : null,
           unread: report.readAt === null,
-          aliases: [],
+          aliases: pairedReply ? ["voice-reply:" + pairedReply.id] : [],
         });
       }
       continue;
@@ -583,11 +605,24 @@ export function initialQuestionFocusId(
   return undefined;
 }
 
-/** Whether an entry holds the voice Reply `replyId` (either standalone or inside a conversation group). */
+/** The paired Reply attached to a Report entry, if any (`focused-inbox` Phase 4). */
+export function entryPairedReply(entry: InboxSplitEntry | undefined): VoiceReplyItem | null {
+  if (!entry || entry.type !== "item" || entry.item.kind !== "agent_reports") return null;
+  const report = entry.item.reports[0];
+  if (!report) return null;
+  return entry.item.pairedReplies?.[report.id] ?? null;
+}
+
+/** Whether an entry holds the voice Reply `replyId` (standalone, in a group, or paired with a Report). */
 export function entryHoldsReply(entry: InboxSplitEntry, replyId: string): boolean {
-  return entry.type === "item"
-    && entry.item.kind === "voice_replies"
-    && entry.item.replies.some((reply) => reply.id === replyId);
+  if (entry.type !== "item") return false;
+  if (entry.item.kind === "voice_replies") {
+    return entry.item.replies.some((reply) => reply.id === replyId);
+  }
+  if (entry.item.kind === "agent_reports") {
+    return entryPairedReply(entry)?.id === replyId;
+  }
+  return false;
 }
 
 /** Extract the original Reply ID from a deep-link entry key (`voice-reply:<id>`), or null. */

@@ -1,6 +1,7 @@
 import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isGoalAmendmentReview } from "@shared/goal.ts";
+import { isWorkflowAuthoringCard } from "@shared/workflow-authoring-cards.ts";
 import { createHash } from "node:crypto";
 import { managedPlanPreview, PLAN_APPROVAL_DECISION, PLAN_APPROVAL_OPTION } from "@shared/managed-plans.ts";
 import type { HomeDispatchDecisionForm, HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
@@ -55,8 +56,8 @@ export type ReviewShape =
 /**
  * Sorts a review into the one shape the answers route and the inbox both read, so the two cannot
  * disagree about what a review accepts. A form that asks more than a home session can show, an
- * unmanaged plan-decisions form, a managed plan that asks more than its final bundle, and a
- * resident's instruction proposal are `dashboard-only` (`{n} decisions; answer this in the
+ * unmanaged plan-decisions form, a managed plan that asks more than its final bundle, a
+ * resident's instruction proposal and a workflow authoring card are `dashboard-only` (`{n} decisions; answer this in the
  * dashboard`).
  */
 export function reviewShapeOf(review: ReviewItem): ReviewShape {
@@ -76,7 +77,14 @@ export function reviewShapeOf(review: ReviewItem): ReviewShape {
   }
   // An `input` review: a free-text question, or one with a single set of discrete options.
   // An intent card is answered with text in a box: the dashboard's, or `mctl`'s own path in `answers.ts`.
-  if (isGoalAmendmentReview(review) || isInstructionProposal(review.id) || isStoredIntentCard(review)) {
+  // A workflow authoring card applies its proposal only through the review resolver's hook, which
+  // a home answer (`answers.ts`) does not run: the operator settles it in the dashboard.
+  if (
+    isGoalAmendmentReview(review) ||
+    isInstructionProposal(review.id) ||
+    isStoredIntentCard(review) ||
+    isWorkflowAuthoringCard(review)
+  ) {
     return { type: "dashboard-only", decisions: Math.max(decisions.length, 1) };
   }
   // One decision, single or multiple choice, is a question. A multi-select one is answered with

@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import {
   credentialRefusalRepair, repositoryProviderEnvironment,
 } from "./persona-workload/credentials.ts";
@@ -92,6 +93,7 @@ type ReviewInput = Pick<PersonaWorkloadRequest, "attemptId" | "submissionId" | "
     rejectUnit?: (error: unknown) => void;
     persona?: import("@shared/workflow.ts").PersonaSnapshot;
     offDiffFindings?: ReadonlyMap<string, string>;
+    queryBytes?: number;
   };
 
 export class RepositoryReview {
@@ -230,11 +232,12 @@ export class RepositoryReview {
   }
 
   private async dispatch(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentials): Promise<string> {
-    const { offDiffFindings, commitUnit, rejectUnit, authorized, ...workload } = input;
+    const { offDiffFindings, commitUnit, rejectUnit, authorized, queryBytes, ...workload } = input;
     const service = WorkflowRepositoryArtifactService.forRoot(this.store);
     const snapshot = service.activeSnapshot(input.submissionId);
     if (!snapshot) throw new Error("The submitted repository artifact is unavailable");
     const id = input.accounting.callId;
+    const unitBytes = queryBytes ?? INSPECTOR_UNIT_QUERY_BYTES;
     const request = PersonaWorkloadRequestSchema.parse({
       ...workload, version: 1, workloadId: id, idempotencyKey: id,
       requiredCapability: REPOSITORY_EVIDENCE_CAPABILITY, cancellationGeneration: 0,
@@ -242,11 +245,12 @@ export class RepositoryReview {
       policy: { version: 1, operations: REPOSITORY_OPERATION_IDS },
       budgets: input.accounting.purpose === "inspector_review"
         ? { ...REPOSITORY_DEFAULT_BUDGETS, attemptMs: Math.max(1, input.deadline - Date.now()),
-            ...(input.inspectorUnit ? { callBytes: INSPECTOR_UNIT_QUERY_BYTES, attemptBytes: INSPECTOR_UNIT_QUERY_BYTES } : {}) }
+            ...(input.inspectorUnit ? { callBytes: unitBytes, attemptBytes: unitBytes } : {}) }
         : REPOSITORY_DEFAULT_BUDGETS,
     });
     this.bindReaders(service);
     const executor = this.injected ?? await this.localExecutor(service);
+    liveRun.assertCanStart();
     if (request.inspectorUnit && (!commitUnit || executor.inspectorUnitCapability !== request.inspectorUnit.capability))
       throw new Error("Repository executor lacks Local Inspector unit capability");
     if (executor.repositoryEvidenceCapability !== request.requiredCapability) throw new Error("Repository executor capability mismatch");
@@ -352,6 +356,7 @@ export class RepositoryReview {
       if (request.accounting.purpose === "inspector_review") reportInspectorSpend(request.execution, terminal.result);
       if (terminal.result.status === "failed") {
         errorCode = terminal.result.code;
+        if (errorCode === "live_run_draining") throw new LiveRunDraining();
         const { diagnostic, capabilityReason, providerFailure } = terminal.result;
         if (providerFailure === "authentication") {
           // A credential preflight's diagnostic is already its repair; a provider's refusal needs one.

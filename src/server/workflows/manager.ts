@@ -1,3 +1,5 @@
+import { WorkflowAttentionProjector } from "./attention-projector.ts";
+import { onUiConfigChanged } from "../ui-config.ts";
 import { WorkflowReader } from "./reader.ts";
 import { PullRequestDraftPreflightUnavailable, PullRequestDraftStagingRequired, ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
 import {
@@ -83,6 +85,7 @@ import type {
   SessionActionWaitReason,
   WorkflowBinding,
   WorkflowJudgeRepairPolicy,
+  WorkflowPublishedBy,
   WorkflowNodeAttempt,
   WorkflowOperatorAnswer,
   WorkflowPersonaDirective,
@@ -357,6 +360,8 @@ import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./rete
 import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
+import { configuredKindDefaults, kindDefaultRule, type KindDefaultRefusal, type KindDefaultsOf } from "./authoring-rules.ts";
+import { afterCommit } from "./post-commit.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { resolveStackDiffBase } from "../stacking/diff-base.ts";
 import {
@@ -388,7 +393,14 @@ function evidenceReadinessOverrideRequestKey(runId: string, requestId: string): 
 
 export type WorkflowMutation =
   | { ok: true; workflow: WorkflowDefinition; summary: WorkflowSummary }
-  | Exclude<WorkflowStoreWrite, { ok: true }>;
+  | Exclude<WorkflowStoreWrite, { ok: true }>
+  | WorkflowKindDefaultRefusal;
+
+/**
+ * Archive or delete refused because the workflow is a task kind's dispatch default
+ * (`kindDefaultRule`). The route turns it back into the sentence it has always returned.
+ */
+export type WorkflowKindDefaultRefusal = KindDefaultRefusal & { ok: false; current: WorkflowDefinition };
 
 /** Evidence eligibility is a fact of the immutable version already in hand. */
 function versionSupportsWorkflowEvidence(version: WorkflowVersion): boolean {
@@ -398,7 +410,8 @@ function versionSupportsWorkflowEvidence(version: WorkflowVersion): boolean {
 /** Success carries only the id: there is no row left to summarize. */
 export type WorkflowDeleteMutation =
   | { ok: true; id: string }
-  | Exclude<WorkflowDeleteWrite, { ok: true }>;
+  | Exclude<WorkflowDeleteWrite, { ok: true }>
+  | WorkflowKindDefaultRefusal;
 
 export type WorkflowPublishMutation =
   | {
@@ -627,6 +640,11 @@ export interface WorkflowManagerOptions {
    * "no orchestrator to consult" and every session is eligible, which is the pre-Phase-6 behaviour.
    */
   canBindSessionToWorkflow?: (sessionId: string) => string | null;
+  /**
+   * Which task kinds' dispatch default names a workflow, for the rule that refuses archiving or
+   * deleting one (`kindDefaultRule`). Defaults to the daemon's configured dispatch defaults.
+   */
+  kindDefaults?: KindDefaultsOf;
   retentionIntervalMs?: number;
   runRetention?: (sweep: ReturnType<typeof resolveWorkflowRetention>) => WorkflowRetentionResult;
   /** Required-skill resolver; injectable so workflow tests never touch global skill dirs. */
@@ -1091,6 +1109,8 @@ export class WorkflowManager {
    */
   private readonly confirmInjection: typeof confirmReservedInjection;
   private readonly requireSkill: NonNullable<WorkflowManagerOptions["requireSkill"]>;
+  private readonly attention: WorkflowAttentionProjector;
+  private attentionUnsubscribe: (() => void) | null = null;
   private readonly recoveryNotifier: WorkflowRecoveryNotifier;
   private readonly schedule: ReviewScheduler;
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
@@ -1199,6 +1219,10 @@ export class WorkflowManager {
         }
         return { baseSha: verdict.baseSha };
       });
+    this.attention = new WorkflowAttentionProjector(registry, this.store, id => {
+      const result = this.run(id);
+      return result.kind === "found" ? result.detail : null;
+    });
     this.recoveryNotifier = new WorkflowRecoveryNotifier({
       registry,
       store: this.store,
@@ -1279,7 +1303,7 @@ export class WorkflowManager {
         }),
       },
     );
-    this.registry.initializeWorkflowRuns(this.runs());
+    this.registry.initializeWorkflowRuns(this.store.listRunSummaries().map(run => this.attention.stamp(run)));
     this.registry.initializeWorkflowBindings(this.bindingSummaries());
     this.registry.registerWorkflowReset((noteKey) => {
       const removed = this.store.resetForNoteKey(noteKey);
@@ -1322,7 +1346,11 @@ export class WorkflowManager {
       this.publishRun(delivery.runId);
     }
     if (!this.unsubscribe) {
+      this.attentionUnsubscribe = onUiConfigChanged(() => this.attention.tick());
       this.unsubscribe = this.registry.subscribe((event) => {
+        if (event.type === "feature_flags") this.attention.flagsChanged();
+        if (event.type === "workflow_run_remove") this.attention.forget(event.id);
+        if (event.type === "session_remove") this.attention.sessionChanged(event.id);
         if (event.type === "task_upsert") {
           this.bindDispatchedTaskWorkflow(event.task);
           return;
@@ -1353,6 +1381,7 @@ export class WorkflowManager {
           return;
         }
         if (event.type !== "session_upsert") return;
+        this.attention.sessionChanged(event.session.id);
         if (!event.session.pause && this.pausedDeliveries.size > 0) this.offerResumedDeliveries(event.session.id);
         // Pickup is recorded HERE rather than on the sweep: a turn can start and finish
         // between two fifteen-second samples, and the proof would be gone by the time the
@@ -1422,6 +1451,8 @@ export class WorkflowManager {
     this.registry.setIntentAdoptionWriter?.(this.intentAdoptionWriter, true);
     await this.localPlans?.stop();
     for (const cancel of this.transferWaiters) cancel();
+    this.attentionUnsubscribe?.();
+    this.attentionUnsubscribe = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.discoveryUnsubscribe?.();
@@ -1620,7 +1651,21 @@ export class WorkflowManager {
   }
 
   archive(id: string, expectedDraftRevision: number, now = Date.now()): WorkflowMutation {
+    const refused = this.kindDefaultRefusal(id);
+    if (refused) return refused;
     return this.finish(this.store.archiveWorkflowCas(id, expectedDraftRevision, now));
+  }
+
+  /**
+   * `kindDefaultRule`, checked before the store write and before its revision check, which is
+   * the order the route always checked it in. A built-in is left to the store: it refuses every
+   * archive and delete as `builtin`, whatever names it as a default.
+   */
+  private kindDefaultRefusal(id: string): WorkflowKindDefaultRefusal | null {
+    const current = this.store.getWorkflow(id);
+    if (!current || current.builtin) return null;
+    const refused = kindDefaultRule(id, this.options.kindDefaults ?? configuredKindDefaults);
+    return refused ? { ok: false, ...refused, current } : null;
   }
 
   unarchive(id: string, expectedDraftRevision: number, now = Date.now()): WorkflowMutation {
@@ -1637,10 +1682,13 @@ export class WorkflowManager {
    * `useEventStream` already handles for exactly that.
    */
   remove(id: string, expectedDraftRevision: number): WorkflowDeleteMutation {
+    const refused = this.kindDefaultRefusal(id);
+    if (refused) return refused;
     const result = this.store.deleteWorkflowCas(id, expectedDraftRevision);
     if (!result.ok) return result;
-    this.registry.removeWorkflow(result.workflow.id);
-    return { ok: true, id: result.workflow.id };
+    const removed = result.workflow.id;
+    afterCommit(() => this.registry.removeWorkflow(removed));
+    return { ok: true, id: removed };
   }
 
   validate(id: string, expectedDraftRevision: number): WorkflowValidationMutation {
@@ -1655,11 +1703,17 @@ export class WorkflowManager {
     return { ok: true, workflow, ...result };
   }
 
-  publish(id: string, expectedDraftRevision: number, now = Date.now(), requestId?: string): WorkflowPublishMutation {
-    const result = this.store.publishWorkflow(id, expectedDraftRevision, randomUUID(), now, requestId);
+  publish(
+    id: string,
+    expectedDraftRevision: number,
+    now = Date.now(),
+    requestId?: string,
+    publishedBy?: WorkflowPublishedBy,
+  ): WorkflowPublishMutation {
+    const result = this.store.publishWorkflow(id, expectedDraftRevision, randomUUID(), now, requestId, publishedBy);
     if (!result.ok) return result;
     const summary = this.store.summary(result.workflow);
-    this.registry.upsertWorkflow(summary);
+    afterCommit(() => this.registry.upsertWorkflow(summary));
     return { ...result, summary };
   }
 
@@ -1692,7 +1746,7 @@ export class WorkflowManager {
   }
 
   runs(): WorkflowRunSummary[] {
-    return this.store.listRunSummaries();
+    return this.store.listRunSummaries().map(run => this.attention.present(run));
   }
 
   /** Why one run was ended by something other than its own result (a rebind), or null. */
@@ -1728,7 +1782,9 @@ export class WorkflowManager {
     session?: string;
     owner?: { sessionId: string; noteKey: string };
   }): Promise<WorkflowRunPage> {
-    return this.reader.read({ kind: "page", input });
+    return this.reader.read({ kind: "page", input }).then(page => ({
+      ...page, items: page.items.map(run => this.attention.present(run)),
+    }));
   }
 
   events(runId: string, after: number, limit: number): WorkflowEventPage | null {
@@ -1825,6 +1881,7 @@ export class WorkflowManager {
     }
     detail = {
       ...detail,
+      summary: this.attention.present(detail.summary),
       evidenceRecovery: latest ? this.evidenceRecoveryFor(detail.run, latest) : null,
       intentAdoptions: this.store.listRunIntentAdoptions(detail.run.id),
       // Currency is the preview's: with it off, a run reads as it did before adoptions existed.
@@ -1921,7 +1978,9 @@ export class WorkflowManager {
         const running = this.store.activeBindingsForNote(noteKey)
           .flatMap((binding) => this.runningAttemptIdsForBinding(binding.id));
         const replaced = this.store.replaceBindingAndCancel(input.replaceBindingId, insert);
-        if (replaced) this.engine.stopCheckAttempts(running);
+        // Held until the commit when the replacement joined a caller's transaction, as an
+        // approved publish card's rebind does (`post-commit.ts`); at once otherwise.
+        if (replaced) afterCommit(() => this.engine.stopCheckAttempts(running));
         if (!replaced) return {
           ok: false,
           reason: "conflict",
@@ -1944,17 +2003,20 @@ export class WorkflowManager {
       }
       throw error;
     }
-    for (const old of archived) {
-      if (old.cancelledRunId) this.publishRun(old.cancelledRunId);
-      this.publishBinding(old.binding.id);
-    }
+    afterCommit(() => {
+      for (const old of archived) {
+        if (old.cancelledRunId) this.publishRun(old.cancelledRunId);
+        this.publishBinding(old.binding.id);
+      }
+    });
     // Every arm lands here - the dispatch one included, since `bindDispatchedTaskWorkflow`
     // creates its binding through this method. Publishing HERE rather than at each caller is
     // what makes a dispatched session show its workflow from the moment it is armed, which for
     // the `foreman_complete` trigger is the entire working life of the session before any run
     // exists to speak for it. Unguarded, like every other publish site in this file: a stream
     // failure is worth surfacing, and it must not be dressed up as a constraint violation.
-    this.publishBinding(created.id);
+    const createdId = created.id;
+    afterCommit(() => this.publishBinding(createdId));
     return { ok: true, value: created };
   }
 
@@ -13380,6 +13442,7 @@ export class WorkflowManager {
   }
 
   private startEngineAndMaintenance(): void {
+    this.attention.tick();
     this.engine.start();
     this.recoverSessionActions();
     // A run blocked as `session_lost` before this daemon started - by the restart that brought
@@ -13404,6 +13467,7 @@ export class WorkflowManager {
           // Also here rather than on a timer of its own: this asks whether provider-owned
           // cleanup for a blocked run has settled. One observer, one interval, one answer.
           this.engine.resumeClearedCheckCleanup();
+          this.attention.tick();
         },
         this.options.resumptionIntervalMs ?? WORKFLOW_RESUMPTION_INTERVAL_MS,
       );
@@ -14794,7 +14858,7 @@ export class WorkflowManager {
     }
     const summary = this.store.runSummary(runId);
     if (!summary || runIsTerminal(summary)) this.inspectorFeedbackRefreshes.delete(runId);
-    if (summary) this.registry.upsertWorkflowRun(summary);
+    if (summary) this.registry.upsertWorkflowRun(this.attention.stamp(summary));
     // After the upsert, so the dashboard has the new state before a session is told about it.
     this.recoveryNotifier.consider(runId);
   }
@@ -14810,6 +14874,7 @@ export class WorkflowManager {
    * an armed session is unarmed, which is the bug this stream exists to end.
    */
   private publishBinding(bindingId: string): void {
+    this.attention.bindingChanged(bindingId);
     const summary = this.store.bindingSummary(bindingId);
     if (!summary || summary.state === "archived") {
       this.registry.removeWorkflowBinding(bindingId);
@@ -14821,7 +14886,8 @@ export class WorkflowManager {
   private finish(result: WorkflowStoreWrite): WorkflowMutation {
     if (!result.ok) return result;
     const summary = this.store.summary(result.workflow);
-    this.registry.upsertWorkflow(summary);
+    // After the commit when the write joined a caller's transaction (`post-commit.ts`).
+    afterCommit(() => this.registry.upsertWorkflow(summary));
     return { ok: true, workflow: result.workflow, summary };
   }
 }

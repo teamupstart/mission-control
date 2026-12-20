@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { PersonaView, WorkflowDraftGraph } from "../src/shared/workflow.ts";
 import { validateWorkflowGraph } from "../src/shared/workflow-graph.ts";
-import { autoLayoutWorkflow } from "../src/web/workflows/WorkflowCanvas.tsx";
+import { autoLayoutWorkflow } from "../src/shared/workflow-layout.ts";
 import { filterPersonas } from "../src/web/workflows/PersonaLibrary.tsx";
 
 function capGraph(): { graph: WorkflowDraftGraph; personas: PersonaView[] } {

@@ -1,7 +1,7 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { isFeatureFlagReleased, resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
 // page can be told to do.
 //
@@ -63,8 +63,6 @@ export interface SettingsControl {
   backup: SettingsBackupCoverage;
   /** A preview flag the control is drawn under (a gated shortcut's row): off, search leaves it out. */
   featureFlag?: FeatureFlagId;
-  /** False while an unreleased flag's control is hidden from operators. */
-  released?: boolean;
   /** Multiple flags that must all resolve on for this control to appear in search. */
   requiredFlags?: readonly FeatureFlagId[];
   /**
@@ -129,6 +127,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
     description: "A session waiting on you that nothing else in the inbox accounts for.",
     keywords: ["waiting", "blocked", "amber", "needs you"],
   },
+  worktreeCleanup: {
+    label: "Worktree cleanup",
+    description: "Worktrees automatic cleanup skipped because they need your decision.",
+    keywords: ["worktree", "cleanup", "dirty", "unpushed", "orphan", "disk"],
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+  },
   replies: {
     label: "Replies",
     description: "Written replies to voice requests that were not fully spoken.",
@@ -183,6 +187,18 @@ const INBOX_WRITTEN_DETAIL_CONTROL: SettingsControl = {
   backup: backupDomains("ui"),
 };
 
+const INBOX_AUTOMATIC_SUMMARIES_CONTROL: SettingsControl = {
+  id: "inbox-automatic-summaries",
+  label: "Automatic Inbox summaries",
+  description: "Automatically combine 2–12 complete unread replies in one verified conversation using its verified original provider, with immediate local fallback and opt-out.",
+  category: "inbox",
+  anchor: "inbox/automatic-summaries",
+  keywords: ["inbox", "automatic", "summaries", "ai summary", "batch", "provider", "opt out", "opt-out", "local preview", "replies"],
+  featureFlag: FOCUSED_INBOX_FLAG_ID,
+  kind: "jump",
+  backup: backupDomains("ui"),
+};
+
 /**
  * The per-harness cards, derived from the harness union rather than hand-listed, so a new
  * agent's card is searchable the moment it exists - the same reason `HarnessesPanel` builds
@@ -208,7 +224,6 @@ const FEATURE_FLAG_CONTROLS: SettingsControl[] = (FEATURE_FLAGS as readonly Feat
   id: `feature-flag-${flag.id}`, label: flag.label, description: flag.description,
   category: "feature-flags", anchor: `feature-flags/${flag.id}`,
   keywords: [flag.id, ...flag.keywords], kind: "toggle", backup: backupDomains("feature-flags"),
-  ...(isFeatureFlagReleased(flag) ? {} : { released: false }),
 }));
 
 /**
@@ -715,6 +730,19 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("workflow-policy"),
   },
   {
+    // Derived status: the checklist reads the config, the sign-ins and the tasks, and Run all
+    // keeps its results in the window only, so there is nothing of its own to back up.
+    id: "task-shaping-verify",
+    label: "Is task shaping working?",
+    description: "A checklist of the flags, the shapers found and switched on, sign-ins, environment variables, a dry run of every switched-on shaper and the last shaped launch, each with its fix.",
+    category: "task-shaping",
+    // Not `task-shaping/verify`: a shaper may have the id `verify`, and its row anchors there.
+    anchor: "task-shaping/checklist/verify",
+    keywords: ["verify", "check", "checklist", "working", "status", "run all", "dry run", "sign in", "health", "troubleshoot"],
+    kind: "jump",
+    backup: backupNotApplicable("derived-status"),
+  },
+  {
     id: "task-shaping-shapers",
     label: "Shapers",
     description: "Registered shapers and those found on disk in the shapers folder, in run order: switch one on or off, move it, dry-run it, or remove it.",
@@ -941,12 +969,12 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-spoken-replies",
     label: "Spoken replies",
-    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Hold the lines a call silences to play after it. Turn playback on or off, choose a voice, and hear a sample question.",
+    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Mute spoken replies during calls, or let them play, and keep what a call mutes to play after it. Turn playback on or off, choose a voice, and hear a sample question.",
     category: "voice",
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
       "work started", "completion acknowledgment", "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice",
-      "call sign", "say call sign", "who is speaking", "speaker overlay", "live captions", "agent name", "hold during calls", "zoom", "meeting"],
+      "call sign", "say call sign", "who is speaking", "speaker overlay", "live captions", "agent name", "hold during calls", "mute during calls", "play during calls", "call", "headphones", "zoom", "meeting"],
     kind: "jump",
     backup: backupDomains("voice"),
   },
@@ -1156,6 +1184,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("standing-instructions"),
   },
   {
+    id: "standing-instructions-residents",
+    label: "Standing instructions for residents",
+    description: "Shared instructions sent when Mission Control launches a resident.",
+    category: "standing-instructions",
+    anchor: "standing-instructions/residents",
+    keywords: ["resident", "instruction", "prompt", "every resident", "restart"],
+    kind: "jump",
+    backup: backupDomains("standing-instructions"),
+    featureFlag: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+  },
+  {
     id: "standing-instructions-repositories",
     label: "Standing instructions per repository",
     description: "One box per checkout, sent to every session Mission Control opens into it.",
@@ -1188,6 +1227,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("operational-action"),
   },
   INBOX_WRITTEN_DETAIL_CONTROL,
+  INBOX_AUTOMATIC_SUMMARIES_CONTROL,
   ...INBOX_CATEGORY_CONTROLS,
   // Settings > Achievements, drawn while the `achievements` preview is on. Jumps rather than
   // toggles: the off switch shows a note during the preview, and the chime row sits beside its
@@ -1411,6 +1451,18 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "pull request",
     ],
     kind: "jump",
+    backup: backupDomains("foreman"),
+  },
+  {
+    id: "foreman-auto-submit-unstarted-workflows",
+    label: "Auto-submit idle bound workflows",
+    description:
+      "Start a bound Foreman Complete workflow that has not started once Foreman's one continuation has had the quiet window to land.",
+    category: "foreman",
+    anchor: "foreman/auto-submit-unstarted-workflows",
+    keywords: ["workflow", "auto-submit", "bound", "unstarted", "idle", "countdown", "hold", "Foreman Complete"],
+    kind: "jump",
+    featureFlag: WORKFLOW_AUTO_SUBMIT_FLAG_ID,
     backup: backupDomains("foreman"),
   },
   {
@@ -1833,8 +1885,7 @@ export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsCo
   const titleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, flags);
   return ALL_SETTINGS_CONTROLS
     .filter((control) =>
-      control.released !== false
-      && !control.withheld
+      !control.withheld
       && settingsCategoryAvailable(control.category, flags)
       && (!control.featureFlag || resolveFeatureFlag(control.featureFlag, flags))
       && (!control.requiredFlags || control.requiredFlags.every((flag) => resolveFeatureFlag(flag, flags))))
@@ -1856,5 +1907,5 @@ export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsCo
  * Whether a control can be bound is a fact about the control, so no flag changes it.
  */
 export const BINDABLE_CONTROL_IDS: readonly string[] = ALL_SETTINGS_CONTROLS.filter(
-  (c) => c.released !== false && settingsCategoryInBuild(c.category) && c.kind === "toggle" && !c.risky,
+  (c) => settingsCategoryInBuild(c.category) && c.kind === "toggle" && !c.risky,
 ).map((c) => c.id);

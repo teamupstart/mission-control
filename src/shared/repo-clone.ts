@@ -4,7 +4,7 @@
 // cancelled or retried. Every surface (the first-run card, the Repo field, the GitHub group in the
 // picker, `mctl clone`) is a client of the routes these types describe; none clones or trusts on
 // its own. Browser-safe: no `node:` imports. Later phases add fields here and never rename one.
-// See `docs/configuration.md#clone-repositories-from-github-preview`.
+// See `docs/configuration.md#clone-repositories-from-github`.
 import { z } from "zod";
 
 /**
@@ -242,6 +242,60 @@ export interface RepoCloneRequestCancelled {
 export interface RepoCloneStarted {
   job: RepoCloneJob;
   joined: boolean;
+}
+
+/** Fewest characters of a name before the picker asks GitHub to search for it. */
+export const GITHUB_SEARCH_MIN_CHARS = 2;
+/** Rows the picker's GitHub group draws; the daemon returns more, and the group says "keep typing to narrow". */
+export const GITHUB_GROUP_ROWS = 8;
+
+/**
+ * One repository in the picker's GitHub group. `onDisk` is the checkout among the indexed ones
+ * whose folder is named for the repository and whose git origin is it (a folder-name comparison
+ * only, never a pass over the index); null means "not found there", and a pick is still resolved
+ * in full by the Repo field's clone row.
+ */
+export interface GitHubRepositoryRow {
+  owner: string;
+  name: string;
+  visibility: "public" | "private" | "internal";
+  isFork: boolean;
+  archived: boolean;
+  /** ISO time of the last push, or null when GitHub has none. */
+  pushedAt: string | null;
+  diskUsageKb: number;
+  onDisk: { path: string } | null;
+}
+
+/** An organization whose repositories the signed-in token may not read until it is authorized for SAML SSO. */
+export interface GitHubSsoNote {
+  org: string | null;
+  authorizeUrl: string | null;
+}
+
+/**
+ * `GET /api/github/repositories`: the signed-in account's most recently pushed repositories
+ * (`mode: "recent"`, no `q`), or a scoped name search (`mode: "search"`). Small and capped by
+ * design: the daemon never lists everything an account can see.
+ */
+export interface GitHubRepositoriesView {
+  /** The signed-in account, for "signed in as <login>". */
+  login: string;
+  mode: "recent" | "search";
+  /** The normalized search text, for `search`. */
+  query: string | null;
+  repositories: GitHubRepositoryRow[];
+  /** GitHub holds more than these rows (a search matched more than it returned, or the recent list is full). */
+  hasMore: boolean;
+  /** Set while GitHub's rate-limit budget is nearly spent: no call is made until `until` (ISO time). */
+  paused: { until: string } | null;
+  /** Organizations that withheld repositories until the token is authorized for them. */
+  sso: GitHubSsoNote[];
+  /**
+   * Owners (the account's organizations) a search did not cover, because they do not fit in three
+   * search strings; typing `owner/name` searches one of them. Zero for the recent list.
+   */
+  omittedOwners: number;
 }
 
 function parentOf(path: string): string {

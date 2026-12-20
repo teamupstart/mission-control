@@ -43,6 +43,7 @@ const launcherChoices = { kind: "ship", kindLabel: "ship", afterWorkApplies: tru
 
 /** [schema name, a payload it accepts, a payload it refuses]. */
 const launchTask = { id: "t1", title: "Task", callSign: "Nova", kind: "ship", status: "done", repoName: null };
+const shapingRecord = { state: "ok", at: 1, entries: 0, bytes: 0, durationMs: 0, truncated: false, limit: null };
 const launchSection = {
   id: "task-skill", label: "Task skill", token: "bugfix skill", state: "absent", detail: "none", bytes: null, text: null, format: "markdown", note: null,
 };
@@ -86,6 +87,9 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchQuestionSchema", question, { ...question, id: "harness" }],
   ["HomeDispatchAgentChoiceSchema", { value: "claude", label: "Claude Code", defaultModel: "Opus 5.5" }, { value: "pi-2", label: "x", defaultModel: null }],
   ["HomeDispatchOptionsResponseSchema", { questions: [question] }, { questions: [{}] }],
+  ["HomeDispatchDecisionFormSchema",
+    { revisionHash: "h1", body: "b", decisions: [{ id: "d1", question: "q", options: [{ id: "add", label: "Add" }], allowsText: false }] },
+    { revisionHash: "h1", body: "b" }],
   ["HomeDispatchDraftCreateSchema", { sessionId: "s1", kind: "ship" }, { sessionId: "s1" }],
   ["HomeDispatchDraftUpdateSchema", { sessionId: "s1", words: "x" }, { words: "x" }],
   ["HomeDispatchDraftConfirmSchema", { sessionId: "s1", choice: "start" }, { sessionId: "s1", choice: "go" }],
@@ -107,8 +111,17 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchTaskLaunchContextQuerySchema", { task: "Quasar", cwd: "/w" }, { task: "" }],
   ["HomeDispatchLaunchContextTaskSchema", launchTask, { ...launchTask, id: "" }],
   ["HomeDispatchTaskLaunchContextSchema",
-    { task: launchTask, liveSession: false, notice: null, launch: { sessionId: "s1", bytes: 0, sections: [] } },
-    { task: launchTask, liveSession: false, notice: null }],
+    { task: launchTask, liveSession: false, notice: null, parts: ["standing"], launch: { sessionId: "s1", bytes: 0, sections: [] } },
+    { task: launchTask, liveSession: false, notice: null, launch: { sessionId: "s1", bytes: 0, sections: [] } }],
+  ["LaunchContextShapingRecordSchema", shapingRecord, { ...shapingRecord, state: "lost" }],
+  ["LaunchContextShapersPartSchema", { available: true, reason: null, record: shapingRecord, shapers: [] }, { available: true, reason: null, record: shapingRecord }],
+  ["LaunchContextSkillsPartSchema", { available: true, reason: null, skills: [] }, { available: true, reason: null }],
+  ["LaunchContextAfterWorkPartSchema", { available: true, reason: null, skills: [], prompt: null }, { available: true, reason: null, skills: [] }],
+  ["LaunchContextTextPartSchema", { available: true, reason: null, text: "t", bytes: 1, note: null }, { available: true, reason: null, text: "t", bytes: -1, note: null }],
+  ["HomeDispatchLaunchCandidateSchema", { ...launchTask, launchedAt: 1, finished: false }, { ...launchTask, launchedAt: 1 }],
+  ["HomeDispatchLaunchContextCandidatesSchema",
+    { reason: "missing", finished: false, notice: "n", candidates: [{ ...launchTask, launchedAt: null, finished: true }] },
+    { reason: "other", finished: false, notice: "n", candidates: [] }],
   ["HomeDispatchLaunchContextRefusalSchema", { error: "no task named x", code: "no_such_task" }, { code: "no_such_task" }],
   ["HomeDispatchSendRequestSchema", { sessionId: "s1", text: "hello" }, { sessionId: "s1", text: "" }],
   ["HomeDispatchSendResultSchema", { ok: true, at: 1 }, { ok: true }],
@@ -163,4 +176,14 @@ test("offsets accept zero and refuse negative and fractional values; live accept
   }
   assert.equal(contracts.HomeDispatchReadinessQuerySchema.safeParse({ live: "1" }).success, true);
   for (const live of ["0", "true", ""]) assert.equal(contracts.HomeDispatchReadinessQuerySchema.safeParse({ live }).success, false);
+});
+
+test("the registration answer's optional repoSetup block parses, and an empty reasons list is refused", () => {
+  const answer = { sessionId: "s1", repoRoot: "/repo", created: true, offerLauncher: false, counts: { running: 0, waiting: 0 }, daemonVersion: "1", minModApi: 1, dashboardUrl: "" };
+  const block = { repoName: "repo", reasons: ["no-agents-md"], line: "repo is not set up for agents: no AGENTS.md" };
+  const schema = contracts.HomeSessionRegistrationAnswerSchema;
+  assert.equal(schema.safeParse(answer).success, true, "an older daemon's answer, with no block");
+  assert.equal(schema.safeParse({ ...answer, repoSetup: block }).success, true);
+  assert.equal(schema.safeParse({ ...answer, repoSetup: { ...block, reasons: [] } }).success, false);
+  assert.equal(schema.safeParse({ ...answer, repoSetup: { ...block, reasons: ["unknown-reason"] } }).success, false);
 });

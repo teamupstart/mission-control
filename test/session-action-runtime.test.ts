@@ -1510,7 +1510,7 @@ async function verifySessionActionRetryAnswer(t: TestContext, h: Harness, runId:
   const selections = [{ decisionId: decision.id, selected: [option.id], other: null }];
   const response = formatResponse(form.decisions!, selections, decisionLead("input"));
   const resolved = await app.request(`/api/reviews/${review.id}/resolve`, {
-    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     body: JSON.stringify({ action: "answer", by: "human", selections, response,
       workflowDecisionRequestId: "f2345678-1234-4234-8234-123456789abc" }),
   });
@@ -2175,6 +2175,13 @@ test("a Code Quality Judge repair must pass before the verified pull request act
     await waitFor(
       () => h.store.getRun(runId)?.status === "waiting_for_session",
       "the Code Quality Judge failure never returned to the session",
+    );
+    // The run reaches waiting_for_session while its repair packet is still `sending`, so wait
+    // for the write to settle before asserting what was typed.
+    await waitFor(
+      () => h.store.listDeliveries(runId).some((delivery) =>
+        delivery.kind === "persona_feedback" && delivery.state === "delivered"),
+      "the Code Quality Judge repair packet was never delivered",
     );
     assert.equal(
       h.store.listSubmissions(runId)

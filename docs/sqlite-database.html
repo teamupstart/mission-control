@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>206</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>211</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -557,7 +557,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Sessions, reviews, and operator state</strong><span>52 tables</span></summary>
+              <summary><strong>Sessions, reviews, and operator state</strong><span>53 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>pr_branch_update_attempts</code><p>Durable GitHub branch-update claims keyed by PR URL, head SHA, and target SHA, with attempt time, status, and refusal reason. Claims survive daemon restarts so refused or uncertain updates are not retried for the same commit pair.</p></div>
                 <div class="table-row"><code>reviews</code><p>Human review requests and resolutions, including kind, body, structured decisions, answer selections, status, response, and attribution.</p></div>
@@ -607,6 +607,7 @@ LIMIT 20;
                 <div class="table-row"><code>voice_call_hold_state</code><p>One row for the held list: how many unread lines the newest-50 bound dropped since the list was last emptied, shown as the panel&#39;s dropped note. Cleared with the list.</p></div>
                 <div class="table-row"><code>voice_speakers</code><p>The built-in Mission Control voice each speaker was assigned once, keyed by <code>session:&lt;id&gt;</code> or <code>resident:&lt;profile&gt;</code>, and when the operator muted it. A row is created on first need; a session that moved runtimes inherits its predecessor's row.</p></div>
                 <div class="table-row"><code>voice_replies</code><p>One row per delivered operator request whose written reply may be filed in the inbox's Replies section, while the <code>voice-inbox-replies</code> preview is on. It holds the agent's brief takeaway and <code>covers</code> from staging, then the written final (at most 64 KiB), the speaker, voice and author copied at filing, the state (<code>staged</code>, <code>awaiting-outcome</code>, <code>filed</code>, <code>handled</code>) and its times, how it was handled (read, a bound report, a sent reply or a dispatched follow-up), the follow-up task it started, and the operator request its sent reply became, whose answer inherits its scope. Never audio. Every row is hard-deleted once its filing time, or staging time if never filed, is older than the retention setting, read or not. Owned by <code>ReplyManager</code>. See <a href="voice.md#replies-in-the-inbox-preview">Replies in the inbox</a>.</p></div>
+                <div class="table-row"><code>inbox_summary_state</code><p>One-row per-machine durable activation boundary for Focused Inbox Phase 5 automatic summaries (<code>active_epoch</code>, <code>recording_active</code>, <code>updated_at</code>). Turning automatic summaries on or re-enabling after opt-out increments <code>active_epoch</code> so pre-activation and pre-opt-out <code>voice_replies</code> rows are never sent to a model retroactively. Excluded from settings backups.</p></div>
                 <div class="table-row"><code>app_config</code><p>Generic JSON-encoded application settings stored as key and value text.</p></div>
                 <div class="table-row"><code>personas</code><p>Reusable, revisioned model-review definitions with exact operator-authored Markdown guidance and optional provider/model choices.</p></div>
                 <div class="table-row"><code>session_actions</code><p>Reusable workflow instructions with exact Markdown prompts, required skill capabilities, and server-owned completion proof kinds.</p></div>
@@ -646,7 +647,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Workflow definitions and execution</strong><span>54 tables</span></summary>
+              <summary><strong>Workflow definitions and execution</strong><span>55 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>workflow_commands</code><p>The Global Command catalog: one row per built-in workflow slot holding its optional repository-neutral default argv, run budget, timeout, skip-or-block policies, revision, and timestamps. Seeded on first open, so all five rows exist before anything is configured.</p></div>
                 <div class="table-row"><code>workflow_command_overrides</code><p>One repository or subdirectory exception to a slot's default command, keyed uniquely by slot and repository root. The longest matching root wins at resolution time, which is how a monorepo package overrides its repository.</p></div>
@@ -654,7 +655,8 @@ LIMIT 20;
                 <div class="table-row"><code>workflow_command_artifacts</code><p>Attempt-owned stdout, stderr, and future finding descriptors with raw-byte accounting, digest, capture completeness, retained-body locator, availability, and pruning state. Output bodies stay outside SQLite and outside ordinary run detail.</p></div>
                 <div class="table-row"><code>workflow_builtin_round_limits</code><p>The operator's maximum repair rounds for one built-in workflow, keyed by its stable id, the one setting a built-in takes without Duplicate. A NULL count is a reset to the shipped value; the row stays so its time still dates the definition.</p></div>
                 <div class="table-row"><code>workflow_definitions</code><p>Mutable workflow identity, draft graph, policies, draft revision, archive state, and pointer to the current published version.</p></div>
-                <div class="table-row"><code>workflow_versions</code><p>Immutable published graph and policy snapshots, numbered within a workflow.</p></div>
+                <div class="table-row"><code>workflow_versions</code><p>Immutable published graph and policy snapshots, numbered within a workflow. A nullable attribution records whether the Library published it or an approved session request did.</p></div>
+                <div class="table-row"><code>workflow_authoring_proposals</code><p>A session's request for a workflow library write that waits on an operator's Inbox card: publish, a built-in's round limits, an in-use Persona edit, or a Grill edit or reset. It holds the payload and the fingerprint the target must still have when a person answers, with at most one open request per target.</p></div>
                 <div class="table-row"><code>workflow_publish_requests</code><p>Maps each publish request to the immutable version it returned, so a retry can retrieve that version after edits to the draft or Persona.</p></div>
                 <div class="table-row"><code>workflow_bindings</code><p>A published version attached to a stable session note key, with frozen compatibility facts, trigger and delivery modes, and repair budget.</p></div>
                 <div class="table-row"><code>workflow_runs</code><p>One execution of a binding: status, phase, trigger identity, Inspector gate state, timestamps, and retention markers.</p></div>
@@ -761,6 +763,15 @@ LIMIT 20;
                 <div class="table-row"><code>session_retro_starts</code><p>One row per session a memory retro was started for, so the retro offer stays withdrawn after a restart. Removed when the session row is removed.</p></div>
                 <div class="table-row"><code>session_retro_corrections</code><p>One row per session whose human steered it, written the first time the transcript half of retro worthiness flips while the preview is on, so a completion after a restart still sees it. Pruned after 180 days at daemon start.</p></div>
                 <div class="table-row"><code>retro_outcome_reports</code><p>One row per retro report (<code>report_retro_outcome</code>): the completion it targets, the session and task that made it, its result, review, commits and the lesson fields the daemon computed. Unattached until a <code>task_outcomes</code> row exists for its target; the lesson rows are written when it attaches. A completion that takes one retires the task's other waiting reports.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Agent setup for a repository</strong><span>3 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>repo_setup_prompts</code><p>One row per repository, keyed by its main checkout root: when its 7-day Not now ends (<code>quiet_until</code>, on the daemon&#39;s clock) and when Never was first chosen (<code>never_at</code>). Written only while the <code>repo-setup</code> preview is on. An expired quiet period is ignored when read, so nothing sweeps it. See <a href="repo-setup.md#state">Agent setup state</a>.</p></div>
+                <div class="table-row"><code>repo_setup_tasks</code><p>Append-only: one row per setup task Mission Control files, with its repository and filing time, written before the task under the id it reserves. It is a setup task&#39;s one identity and outlives the task. Triggers refuse every update and delete.</p></div>
+                <div class="table-row"><code>repo_setup_prs</code><p>Append-only: the unmerged pull request URLs of a setup task, copied by <code>deleteTask</code> before it deletes the task&#39;s bindings, so an earlier run&#39;s pull request stays findable. Triggers refuse every update and delete.</p></div>
               </div>
             </details>
 

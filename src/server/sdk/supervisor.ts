@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { createSdkChildOwner } from "./child-lifetime.ts";
 import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
 import { factoryDispatchEnabled } from "../harness/factory.ts";
@@ -9,6 +10,7 @@ import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentOpeningForTask, residentOpeningHeld } from "../residents/store.ts";
+import { residentRemoteControlLaunch, residentRemoteControlNameForTask } from "../residents/remote-control.ts";
 import { estimatedContextDecision, residentContextPreflightForTask, residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
 import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
@@ -36,7 +38,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkModelSelector, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
+import type { ResidentMcpLaunch, LaunchedSdkSession, SdkEvent, SdkLaunchReceipt, SdkModelSelector, SdkRemoteControlResult, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor, transcriptFor } from "../harness/index.ts";
 import {
   COPILOT_MISSION_MCP_TOOLS,
@@ -49,7 +51,8 @@ import {
   type MissionMcpDescriptor,
 } from "../mission-mcp.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { remoteControlNameForSession, remoteControlSessionName, REMOTE_CONTROL_SDK_MISSING, REMOTE_CONTROL_TIMEOUT_MESSAGE } from "@shared/remote-control.ts";
 import { noteKeyFor, SDK_SESSION_ID_PREFIX } from "../registry.ts";
 import type { LaunchPresentationInput } from "../launch-presentation.ts";
 import { sleep } from "../util/timers.ts";
@@ -101,6 +104,11 @@ import {
   recordSdkSessionContextFixed,
   lowerSdkSessionContextFixed,
   restoreSdkSessionContextFixed,
+  getSdkSessionRemoteControl,
+  markSdkSessionRemoteControlUnclosed,
+  sdkSessionIdsForTask,
+  noteSdkSessionRemoteBridge,
+  setSdkSessionRemoteControl,
   type SdkSessionRow,
   type SdkSessionStatus,
 } from "./store.ts";
@@ -292,13 +300,47 @@ class SessionFrozenError extends Error {}
 /** The refusal an automated turn meets on a paused session, held or frozen. */
 const SESSION_HELD = "this session is paused - its automated turns wait until it resumes";
 
+interface TurnAcceptance {
+  observedWorking?: boolean;
+  deferredIdle?: boolean;
+  recoverySettled?: boolean;
+  capacityFailure?: { reason: string; continuing: boolean; retryScheduled: boolean };
+}
+
 // `ps lstart` has whole-second resolution, and Linux derives it from boot time plus elapsed
 // ticks, so a driver's own start can read up to a second after the moment it was observed.
 const PROCESS_START_SLACK_MS = 2_000;
 
+/** A stored remote session that an earlier run could not confirm closed: off, with its id kept. */
+function isUnclosedRemoteControl(stored: { wanted: boolean; bridgeId: string | null } | null | undefined): boolean {
+  return !!stored && !stored.wanted && stored.bridgeId !== null;
+}
+
+/** How long a session's end waits for its driver to close Remote Control before stopping anyway. */
+const REMOTE_CONTROL_END_MS = 5_000;
+
 export class SdkSupervisor {
   /** Live handles by session id. The only reference to a running driver. */
   private handles = new Map<string, SdkSessionHandle>();
+  /** Remote Control enables queued or waiting on claude.ai, per session (`setRemoteControl`). */
+  private remoteEnabling = new Map<string, number>();
+  /** A session-end close in flight, which a second ending stop awaits rather than cutting off. */
+  private remoteEnding = new Map<string, Promise<void>>();
+  /**
+   * The order of Remote Control requests per session: the sequence number of the latest enable and
+   * of the latest disable (a session end counts as one). A request overtaken by a newer one of the
+   * other kind neither reaches the driver late nor writes its answer over the newer one's.
+   */
+  private remoteOrder = new Map<string, { enable: number; disable: number }>();
+  private remoteSeq = 0;
+  /**
+   * Resident runs reattaching the remote session of the run they replaced (Phase 6), by the new
+   * session's id: the replaced session and that remote session's id. Reserved by `start` as soon as
+   * it reads that remote session, so the replaced session cannot close it while the new one is still
+   * launching; dropped if that launch fails. Settled by the new session's first enable answer other
+   * than a timeout (`settleRemoteHandover`), or by the new session ending first.
+   */
+  private remoteHandovers = new Map<string, { sessionId: string; bridgeId: string }>();
   /**
    * The handle last adopted for each session id, kept past teardown while its process scans
    * finish. A scan may record a lifetime only for its own handle, so a later adoption under
@@ -324,7 +366,14 @@ export class SdkSupervisor {
    */
   private pendingContextFixed = new Map<string, number | undefined>();
   private unfinishedTurns = new Map<string, number>();
-  private acceptingTurns = new Set<string>();
+
+  hasInFlightWork(): boolean {
+    return this.startOwnership.size > 0 || this.acceptingTurns.size > 0
+      || [...this.unfinishedTurns.values()].some(count => count > 0);
+  }
+  private acceptingTurns = new Map<string, TurnAcceptance>();
+  /** The retiring prefix of unfinishedTurns until the driver reports a cleared binding. */
+  private pendingClears = new Map<string, { retiringTurns: number; accepted: boolean }>();
   /**
    * Accepted launch-window prompts held until the driver reports their native Goal key, each
    * with its follow-up's expected-echo ticket (none for the launch prompt itself).
@@ -490,14 +539,15 @@ export class SdkSupervisor {
    * no card ever appearing leaves the task `running` for ever with nothing to look at.
    */
   async restore(): Promise<void> {
+    using _operation = liveRun.track();
     this.prepareRestore();
-    if (this.restorePromise) return this.restorePromise;
+    if (this.restorePromise) return await this.restorePromise;
     const rows = this.preparedRestoreRows!;
     const restoring = (async () => {
       for (const row of rows) {
         // Shutdown owns the in-flight row below. It must also prevent the next prepared row
         // from launching, which is why this check sits immediately before each serial step.
-        if (this.shuttingDown) break;
+        if (this.shuttingDown || !liveRun.allowsStart()) break;
         // BEFORE the resume, so the card this row produces is recognised as a continuation
         // rather than reported as a session somebody just started. An inert restoring
         // projection is not yet a usable session, and the two must not share one count.
@@ -543,9 +593,10 @@ export class SdkSupervisor {
           // bundle is mid-rebuild - would otherwise spend the whole bound without the bundle
           // ever being checked in a calm restore. That row is simply left live, as shutdown
           // leaves every row it does not finish.
+          const draining = err instanceof LiveRunDraining;
           const counted = err instanceof ResumeDeferred && !this.shuttingDown;
           const deferrals = counted ? noteSdkSessionResumeDeferred(row.id) : 0;
-          const deferred = err instanceof ResumeDeferred && (this.shuttingDown || deferrals < MAX_RESUME_DEFERRALS);
+          const deferred = draining || (err instanceof ResumeDeferred && (this.shuttingDown || deferrals < MAX_RESUME_DEFERRALS));
           const why = err instanceof ResumeDeferred && !deferred ? `${reason} (after ${deferrals} restores)` : reason;
           if (!deferred) console.error(`[sdk] could not resume ${row.id}: ${why}`);
           observeSessionRestore({
@@ -556,7 +607,7 @@ export class SdkSupervisor {
             // failed - and `claude` is the catalog's fallback rather than a claim about
             // which harness it was; the outcome is what the fact is for.
             agent: row.agent ?? "claude",
-            outcome: "failed",
+            outcome: draining ? "interrupted" : "failed",
             durationMs: Date.now() - restoreStartedAt,
             turnInProgress: row.turnInProgress,
             workUnitId,
@@ -566,7 +617,7 @@ export class SdkSupervisor {
             // same treatment a row shutdown interrupted gets, rather than lose the conversation.
             setSdkSessionStatus(row.id, "suspended");
             console.warn(
-              `[sdk] left ${row.id} suspended for the next restore (${counted ? `${deferrals} of ${MAX_RESUME_DEFERRALS}` : "shutting down, not counted"}): ${why}`,
+              `[sdk] left ${row.id} suspended for the next restore (${counted ? `${deferrals} of ${MAX_RESUME_DEFERRALS}` : draining ? "draining, not counted" : "shutting down, not counted"}): ${why}`,
             );
           } else if (!this.shuttingDown) {
             // A deferral that has not cleared in `MAX_RESUME_DEFERRALS` restores is no longer
@@ -582,7 +633,7 @@ export class SdkSupervisor {
       }
     })();
     this.restorePromise = restoring;
-    return restoring;
+    return await restoring;
   }
 
   /**
@@ -678,6 +729,8 @@ export class SdkSupervisor {
     gitRoot?: string | null;
     repoRoot?: string | null;
   }): Promise<Session & SdkLaunchReceipt> {
+    using _operation = liveRun.track();
+    liveRun.assertCanStart();
     const extraDirs = (input.extraDirs ?? []).map((path) => canonicalWorktreePath(resolve(input.cwd, path)));
     using reservation = reserveWorktreeUse([input.cwd], extraDirs);
     if (!reservation) throw new Error("automatic cleanup currently owns this checkout");
@@ -713,7 +766,17 @@ export class SdkSupervisor {
     let launchContextFixed: number | undefined;
     let handle: LaunchedSdkSession;
     let namedEnvironment: NamedAgentEnvironment | undefined;
+    /** A profile resident's Remote Control at its first start (Phase 6), through Phase 3's launch option. */
+    let residentRemote: ReturnType<typeof residentRemoteControlLaunch> = null;
     try {
+      residentRemote = residentRemoteControlLaunch(
+        input.taskId,
+        input.agent,
+        (taskId) => this.registry.getTask(taskId)?.sessionId ?? sdkSessionIdsForTask(taskId).at(-1) ?? null,
+      );
+      // Reserved from here, not from `adopt`: a stop that ends the replaced session while this one
+      // is still launching must leave the remote session open for it (`endRemoteControl`).
+      if (residentRemote?.handoverFrom) this.remoteHandovers.set(id, residentRemote.handoverFrom);
       const residentStateDir = await residentStateForTask(input.taskId);
       const boundary = await residentSystemBoundaryForTask(input.agent, input.taskId);
       const preapproved = preapprovedMissionToolsFor(boundary, input.preapprovedMissionTools ?? []);
@@ -734,6 +797,9 @@ export class SdkSupervisor {
       if (estimated.kind === "mission-only") launchContextNotice = estimated.notice;
       launchContextFixed = estimated.fixedTokens;
       const launchResidentMcp = estimated.kind === "mission-only" ? estimated.residentMcp : input.residentMcp ?? null;
+      const residentCompaction = await residentNativeCompactionForTask(input.taskId);
+      const residentLaunch = await systemResidentLaunch(boundary, input.mcp?.serverName ?? null);
+      liveRun.assertCanStart();
       handle = await spec.launch({
         deferResidentOpening,
         ...(contextPreflight ? { contextPreflight } : {}),
@@ -742,10 +808,14 @@ export class SdkSupervisor {
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
+        assertCanStart: () => liveRun.assertCanStart(),
         residentStateDir,
-        ...(await systemResidentLaunch(boundary, input.mcp?.serverName ?? null)),
+        ...residentLaunch,
         namedEnvironment,
-        residentCompaction: await residentNativeCompactionForTask(input.taskId),
+        residentCompaction,
+        // A profile resident whose revision (or the run it replaces) has Remote Control on starts
+        // with it, with no confirmation: the operator confirmed when saving the profile (D18).
+        ...(residentRemote ? { remoteControl: residentRemote.remoteControl } : {}),
         model: input.model,
         effort: input.effort,
         advisorModel: input.advisorModel,
@@ -779,11 +849,19 @@ export class SdkSupervisor {
         workUnitId: input.workUnitId ?? null,
       });
     } catch (error) {
-      cleanupDisposableAgentStateHome(stateHome);
-      releaseStartOwnership();
+      // A replacement that never started takes nothing over: the replaced session keeps its own.
+      this.remoteHandovers.delete(id);
+      try {
+        cleanupDisposableAgentStateHome(stateHome);
+      } catch (cleanupError) {
+        console.warn(`[sdk] ${id}: could not clean up refused launch state:`, cleanupError);
+      } finally {
+        releaseStartOwnership();
+      }
       throw error;
     }
     if (this.shuttingDown) {
+      this.remoteHandovers.delete(id);
       try {
         await handle.stop().catch(() => {});
         cleanupDisposableAgentStateHome(stateHome);
@@ -835,9 +913,12 @@ export class SdkSupervisor {
           // A scoped replacement binds without a turn. Its opening is owed
           // by the handoff, so crash recovery must not inject a continuation.
           turnInProgress: !deferResidentOpening && input.prompt.length > 0,
+          ...(residentRemote ? { remoteControl: { bridgeId: residentRemote.remoteControl.bridgeId ?? null } } : {}),
         },
+        ...(residentRemote?.handoverFrom ? { remoteHandover: residentRemote.handoverFrom } : {}),
       });
     } catch (error) {
+      this.remoteHandovers.delete(id);
       try {
         await handle.stop().catch(() => {});
         cleanupDisposableAgentStateHome(stateHome);
@@ -920,7 +1001,15 @@ export class SdkSupervisor {
       /** Carried on a resume; adopting a fresh handle must not forgive unfinished work. */
       turnInProgress: boolean;
       acceptedTurns?: number;
+      /**
+       * A profile resident's first start with Remote Control on (Phase 6): recorded as wanted, with
+       * the remote session it reattaches, before the pump reads the driver's first report. Every
+       * later relaunch then reattaches from this row, as for an operator's own enable.
+       */
+      remoteControl?: { bridgeId: string | null };
     };
+    /** The replaced resident run's session whose remote session this one reattaches (`remoteHandovers`). */
+    remoteHandover?: { sessionId: string; bridgeId: string };
   }): Session {
     const { registration, handle, durable } = input;
     const refusal = this.registry.sdkRegistrationRefusal(registration.id);
@@ -976,6 +1065,10 @@ export class SdkSupervisor {
       turnInProgress: durable.turnInProgress,
       residentCompactionTokenLimit: handle.residentCompactionTokenLimit,
     });
+    if (durable.remoteControl) {
+      setSdkSessionRemoteControl(registration.id, { wanted: true, bridgeId: durable.remoteControl.bridgeId, url: null });
+    }
+    if (input.remoteHandover) this.remoteHandovers.set(registration.id, input.remoteHandover);
     const session = this.registry.registerSdkSession({
       ...registration,
       taskId: durable.taskId,
@@ -1060,16 +1153,20 @@ export class SdkSupervisor {
       return Promise.reject(new Error("its conversation is still being reopened. Send again once it has resumed"));
     }
     return this.serialize(id, async (handle) => {
+      liveRun.assertCanStart();
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       const unfinished = this.unfinishedTurns.get(id) ?? 0;
+      const deferredRecovery = unfinished === 0 && getSdkSession(id)?.turnInProgress === true;
       // Cross the durable boundary BEFORE the driver can accept the turn. If this write
       // fails, delivery must reject without invoking the driver; accepting first leaves a
       // crash window where restart reads an idle row and silently drops acknowledged work.
       setSdkSessionTurnInProgress(id, true);
       this.unfinishedTurns.set(id, unfinished + 1);
-      this.acceptingTurns.add(id);
+      const acceptance: TurnAcceptance = {};
+      this.acceptingTurns.set(id, acceptance);
       let humanEcho: HumanEchoTicket | null = null;
+      const retry = this.capacityRetries.get(id);
       try {
         // A human follow-up has a second door: the agent's prompt hook reports the same text
         // back, possibly before `handle.send` resolves. Registered here, inside the serialized
@@ -1084,20 +1181,31 @@ export class SdkSupervisor {
             cycle: this.registry.getSession(id)?.workCycle,
           });
         }
-        const disposition = await handle.send(turn);
-        // A delivered turn resumes the work, so a retry waiting on the same session would
-        // only repeat it. Cancelled only once the driver took the turn: a refused send must
-        // leave the retry in place, or nothing would ever finish the failed turn.
-        this.cancelCapacityRetry(id);
+        const disposition = await handle.send(turn, () => liveRun.assertCanStart());
+        if (this.handles.get(id) !== handle || this.acceptingTurns.get(id) !== acceptance) {
+          if (humanEcho) releaseHumanEcho(humanEcho);
+          return disposition;
+        }
+        this.retireSupersededRetry(id, retry, acceptance, disposition);
         if (acceptedGoal) this.captureAcknowledgedGoal(id, acceptedGoal, humanEcho, disposition);
         if (disposition === "steered") {
-          // Steering joins the active turn instead of creating another completion to wait
-          // for. Release this send's pessimistic reservation, while conservatively keeping
-          // one outstanding turn if the driver knew it was working before our event pump did.
-          this.unfinishedTurns.set(
-            id,
-            Math.max(1, (this.unfinishedTurns.get(id) ?? 1) - 1),
-          );
+          const outstanding = this.unfinishedTurns.get(id) ?? 0;
+          // A steer uses the active turn's completion. If the driver already began a
+          // continuation after capacity failure, the outstanding reservation now owns it.
+          const clear = this.pendingClears.get(id);
+          const remaining = unfinished === 0 || acceptance.capacityFailure?.continuing
+            ? outstanding : Math.max(0, outstanding - 1);
+          // A steer into otherwise untracked work is not an independent replacement turn.
+          if (clear && unfinished === 0 && remaining > 0) clear.retiringTurns = 1;
+          this.unfinishedTurns.set(id, remaining);
+          if (remaining === 0 && !this.restoreCapacityRetry(id, handle, acceptance)) {
+            this.recordTurnInProgress(id, false);
+            if (!this.shuttingDown && this.handles.get(id) === handle) {
+              // The event pump already logged the completion. Only restore idle if the
+              // pessimistic reservation caused it to defer that projection.
+              this.registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
+            }
+          }
         }
         return disposition;
       } catch (err) {
@@ -1105,12 +1213,11 @@ export class SdkSupervisor {
         if (humanEcho) releaseHumanEcho(humanEcho);
         // The driver rejected the turn, so it will not produce a completion for the slot we
         // reserved. Retire exactly that slot; any older accepted turn remains recoverable.
-        const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
-        this.unfinishedTurns.set(id, remaining);
-        this.recordTurnInProgress(id, remaining > 0);
+        const keepRecovery = deferredRecovery || err instanceof LiveRunDraining && acceptance.capacityFailure !== undefined;
+        this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
-        this.acceptingTurns.delete(id);
+        if (this.acceptingTurns.get(id) === acceptance) this.acceptingTurns.delete(id);
       }
     });
   }
@@ -1132,28 +1239,28 @@ export class SdkSupervisor {
     // row for the next idle transition, which the binding produces.
     if (this.holdsDelivery(id)) return Promise.resolve(null);
     return this.serialize(id, async (handle) => {
+      liveRun.assertCanStart();
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       const unfinished = this.unfinishedTurns.get(id) ?? 0;
+      const deferredRecovery = unfinished === 0 && getSdkSession(id)?.turnInProgress === true;
       setSdkSessionTurnInProgress(id, true);
       this.unfinishedTurns.set(id, unfinished + 1);
-      this.acceptingTurns.add(id);
+      const acceptance: TurnAcceptance = {};
+      this.acceptingTurns.set(id, acceptance);
+      const retry = this.capacityRetries.get(id);
       try {
-        const disposition = await handle.sendIfIdle(turn);
-        if (disposition === "started") this.cancelCapacityRetry(id);
-        if (disposition === null) {
-          const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
-          this.unfinishedTurns.set(id, remaining);
-          this.recordTurnInProgress(id, remaining > 0);
-        }
+        const disposition = await handle.sendIfIdle(turn, () => liveRun.assertCanStart());
+        if (this.handles.get(id) !== handle || this.acceptingTurns.get(id) !== acceptance) return disposition;
+        if (disposition === "started") this.retireSupersededRetry(id, retry, acceptance, disposition);
+        if (disposition === null) this.rollbackTurnReservation(id, handle, acceptance, deferredRecovery);
         return disposition;
       } catch (err) {
-        const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
-        this.unfinishedTurns.set(id, remaining);
-        this.recordTurnInProgress(id, remaining > 0);
+        const keepRecovery = deferredRecovery || err instanceof LiveRunDraining && acceptance.capacityFailure !== undefined;
+        this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
-        this.acceptingTurns.delete(id);
+        if (this.acceptingTurns.get(id) === acceptance) this.acceptingTurns.delete(id);
       }
     });
   }
@@ -1161,8 +1268,9 @@ export class SdkSupervisor {
   /** Wait behind earlier sends and exclude new turns until the checkout is stable. */
   withIdleCheckout<T>(id: string, restore: () => Promise<T>): Promise<T> {
     return this.serialize(id, async () => {
-      // Sends clear acceptingTurns before this serialized operation can run.
-      if (this.unfinishedTurns.get(id) || this.capacityRetries.has(id)) {
+      // Sends clear acceptingTurns before this serialized operation can run. A deferred
+      // continuation still owns this checkout even with no live turn or retry timer.
+      if (this.unfinishedTurns.get(id) || this.capacityRetries.has(id) || getSdkSession(id)?.turnInProgress) {
         throw new Error("Wait for the winning SDK turn to finish before retrying.");
       }
       return restore();
@@ -1172,9 +1280,11 @@ export class SdkSupervisor {
   /** Maintenance stays inside the same serialized driver boundary as human and loop input. */
   compact(id: string, focus: string, beforeSend?: () => string | null): Promise<number> {
     return this.serialize(id, async (handle) => {
+      liveRun.assertCanStart();
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       if (!handle.compact) throw new Error("This harness cannot compact between iterations.");
+      using _operation = liveRun.track();
       const result = await handle.compact(focus);
       const current = this.registry.getSession(id);
       const window = result.contextWindow ?? current?.meta?.contextWindow;
@@ -1234,6 +1344,197 @@ export class SdkSupervisor {
       await handle.setEffort(effort);
       setSdkSessionEffort(id, effort);
     });
+  }
+
+  /** Whether this session's live driver can turn Remote Control on (`SdkSessionHandle.remoteControlAvailable`). */
+  offersRemoteControl(id: string): boolean {
+    const handle = this.handles.get(id);
+    return !!handle?.setRemoteControl && handle.remoteControlAvailable !== false;
+  }
+
+  /**
+   * The operator turned Remote Control on or off (`POST /api/sessions/:id/remote-control`). Asked of
+   * the driver first and persisted only once it answered, like the other live controls: the row is
+   * what `resume` reattaches after a restart, so it must never promise a remote session the CLI
+   * refused. A disable forgets the remote session, so the next enable makes a new link.
+   */
+  setRemoteControl(id: string, enabled: boolean): Promise<SdkRemoteControlResult> {
+    const seq = this.noteRemoteRequest(id, enabled);
+    // A newer request of the other kind owns the stored value from here on.
+    const overtaken = () => {
+      const order = this.remoteOrder.get(id);
+      return !!order && (enabled ? order.disable : order.enable) > seq;
+    };
+    const apply = async (handle: SdkSessionHandle): Promise<SdkRemoteControlResult> => {
+      if (!handle.setRemoteControl) throw new Error(REMOTE_CONTROL_SDK_MISSING);
+      // An enable that waited in the queue behind a later disable never turns it back on.
+      if (enabled && overtaken()) return { state: "off" };
+      const session = this.registry.getSession(id);
+      const name = this.remoteControlName(session?.task?.id, () => session ? remoteControlNameForSession(session) : remoteControlSessionName({ sessionName: id }));
+      // A remote session an earlier run could not confirm closed (`markSdkSessionRemoteControlUnclosed`)
+      // belongs to no live driver: this driver's off does not reach it, so its id is kept.
+      const unclosed = isUnclosedRemoteControl(getSdkSessionRemoteControl(id));
+      const result = await handle.setRemoteControl(enabled, name);
+      if (!overtaken()) {
+        if (result.state === "on") setSdkSessionRemoteControl(id, { wanted: true, bridgeId: result.bridgeId, url: result.url });
+        else if (unclosed) markSdkSessionRemoteControlUnclosed(id);
+        else setSdkSessionRemoteControl(id, { wanted: false, bridgeId: null, url: null });
+      }
+      return result;
+    };
+    // A disable never queues behind an enable still waiting on claude.ai (up to 60 seconds): it
+    // goes straight to the driver, which drops the overtaken enable's answer as off.
+    const handle = this.handles.get(id);
+    if (!enabled && handle && this.remoteEnabling.has(id)) return apply(handle);
+    if (!enabled) return this.serialize(id, apply);
+    this.remoteEnabling.set(id, (this.remoteEnabling.get(id) ?? 0) + 1);
+    return this.serialize(id, apply).finally(() => {
+      const left = (this.remoteEnabling.get(id) ?? 1) - 1;
+      if (left > 0) this.remoteEnabling.set(id, left);
+      else this.remoteEnabling.delete(id);
+    });
+  }
+
+  /** Record a Remote Control request for `id` as the newest of its kind, and return its number. */
+  private noteRemoteRequest(id: string, enabled: boolean): number {
+    const seq = ++this.remoteSeq;
+    const order = this.remoteOrder.get(id) ?? { enable: 0, disable: 0 };
+    this.remoteOrder.set(id, enabled ? { ...order, enable: seq } : { ...order, disable: seq });
+    return seq;
+  }
+
+  /**
+   * A resident replacement run's enable answered (Phase 6). Back on the replaced run's own remote
+   * session: the replaced session lets go of it, with no call to the CLI, so its end neither closes
+   * the remote session nor re-enables it, and the phone stays on the one remote session. On a new
+   * remote session (the reattach was refused, D16), or after a refusal or an off, nothing was taken
+   * over and the replaced session keeps its own, closing it when it ends. A timeout settles nothing:
+   * the enable may still answer on, late, on the replaced run's remote session, and until it does
+   * the replaced session must not close it. The handover then lasts until a later answer, or until
+   * the new session ends.
+   */
+  private settleRemoteHandover(id: string, evt: Extract<SdkEvent, { kind: "remote_control" }>): void {
+    const handover = this.remoteHandovers.get(id);
+    if (!handover || evt.state === "connecting") return;
+    if (evt.state === "error" && evt.error === REMOTE_CONTROL_TIMEOUT_MESSAGE) return;
+    this.remoteHandovers.delete(id);
+    if (evt.state !== "on" || evt.bridgeId !== handover.bridgeId) return;
+    this.releaseRemoteControl(handover.sessionId, handover.bridgeId);
+  }
+
+  /**
+   * The replaced session's remote session now belongs to its replacement: forget it here. Only
+   * while the replaced session still holds that same remote session; one the operator has since
+   * turned off or on again is theirs.
+   */
+  private releaseRemoteControl(sessionId: string, bridgeId: string): void {
+    const stored = getSdkSessionRemoteControl(sessionId);
+    if (!stored?.wanted || stored.bridgeId !== bridgeId) return;
+    setSdkSessionRemoteControl(sessionId, { wanted: false, bridgeId: null, url: null });
+    this.handles.get(sessionId)?.releaseRemoteControl?.(bridgeId);
+    console.log(`[sdk] Remote Control of ${sessionId} moved to its resident's replacement run`);
+  }
+
+  /** The replacement run still waiting to take over this session's remote session, if any. */
+  private pendingHandoverFrom(sessionId: string): { successor: string; bridgeId: string } | null {
+    for (const [successor, handover] of this.remoteHandovers) {
+      if (handover.sessionId === sessionId) return { successor, bridgeId: handover.bridgeId };
+    }
+    return null;
+  }
+
+  /**
+   * The remote session name for a session (D19): a profile resident's run is named from its pinned
+   * revision, every other session from its card, else its task, else its id.
+   */
+  private remoteControlName(taskId: string | null | undefined, fallback: () => string): string {
+    return residentRemoteControlNameForTask(taskId) ?? fallback();
+  }
+
+  /**
+   * What a relaunch of this row should re-enable: the stored Remote Control, while the preview flag
+   * is on. Off, a stored value is inert and the session starts without it.
+   */
+  private remoteControlForRelaunch(row: SdkSessionRow): { remoteControl?: { wanted: true; bridgeId?: string; name: string } } {
+    if (!featureEnabled(REMOTE_CONTROL_FLAG_ID)) return {};
+    const stored = getSdkSessionRemoteControl(row.id);
+    if (!stored?.wanted) return {};
+    // The card's own name when it is registered (the same name the operator's enable sent),
+    // else the task's call sign and title, else the stored name.
+    const card = this.registry.getSession(row.id);
+    const task = row.taskId ? this.registry.getTask(row.taskId) : undefined;
+    const name = this.remoteControlName(row.taskId, () => card
+      ? remoteControlNameForSession(card)
+      : remoteControlSessionName({ callSign: task?.callSign ?? null, taskTitle: task?.title ?? null, sessionName: restoredName(row, task?.title ?? null) }));
+    return { remoteControl: { wanted: true, ...(stored.bridgeId ? { bridgeId: stored.bridgeId } : {}), name } };
+  }
+
+  /**
+   * End Remote Control because the session itself is ending (D17): its task completed, was
+   * cancelled, rescheduled, reclaimed or removed, the operator killed it, or it moved to a terminal
+   * (the callers that pass `endRemoteControl`; docs/sessions.md#remote-control). Asks the driver to
+   * close the remote session, bounded: a driver that does not answer must not hold the stop. The
+   * stored value is cleared only once the driver confirms. A close that fails or does not answer in
+   * time turns it off but keeps the remote session id, so nothing re-enables it and the record of a
+   * remote session that may still be open is not lost. A second ending stop awaits the close in flight. The end counts as the
+   * newest disable, so an enable still waiting neither turns it on nor is stored. Null when Remote
+   * Control was never on and no enable is waiting, which keeps every ordinary stop exactly as
+   * synchronous as it was.
+   */
+  private endRemoteControl(id: string): Promise<void> | null {
+    const inFlight = this.remoteEnding.get(id);
+    if (inFlight) return inFlight;
+    const stored = getSdkSessionRemoteControl(id);
+    // An enable still queued or waiting on claude.ai counts: the row says off until it answers.
+    // A remote session an earlier run left unclosed does not: this driver cannot reach it, and its
+    // id stays recorded.
+    const enabling = this.remoteEnabling.has(id);
+    if (!stored?.wanted && !enabling) return null;
+    // A resident replacement run is reattaching this session's remote session (Phase 6): it is not
+    // this session's to close. Turned off here and its id kept, as for a remote session this
+    // session could not confirm closed, so nothing re-enables it here.
+    const handover = this.pendingHandoverFrom(id);
+    if (handover && !enabling && stored?.bridgeId === handover.bridgeId) {
+      markSdkSessionRemoteControlUnclosed(id);
+      console.log(`[sdk] Remote Control of ${id} left open for its resident's replacement run as the session ended`);
+      return null;
+    }
+    // The end is the newest request: an enable that answers after it neither runs nor is stored.
+    const seq = this.noteRemoteRequest(id, false);
+    // And a later enable (a reopened session the operator turned on again) is newer than the end:
+    // this close's late answer must not write over what that enable stored.
+    const overtaken = () => (this.remoteOrder.get(id)?.enable ?? 0) > seq;
+    const handle = this.handles.get(id);
+    if (!handle?.setRemoteControl) {
+      // No live driver to tell: the remote session cannot be closed now, and must not come back.
+      markSdkSessionRemoteControlUnclosed(id);
+      return null;
+    }
+    const session = this.registry.getSession(id);
+    const name = this.remoteControlName(session?.task?.id, () => session ? remoteControlNameForSession(session) : id);
+    let settled = false;
+    const closing = handle.setRemoteControl(false, name).then(() => {
+      settled = true;
+      if (overtaken()) return;
+      // Only a remote session this driver held is confirmed closed; an earlier unclosed one stays.
+      if (stored?.wanted || !isUnclosedRemoteControl(stored)) setSdkSessionRemoteControl(id, { wanted: false, bridgeId: null, url: null });
+      else markSdkSessionRemoteControlUnclosed(id);
+      console.log(`[sdk] Remote Control off for ${id}: the session ended`);
+    }, (error: unknown) => {
+      settled = true;
+      if (!overtaken()) markSdkSessionRemoteControlUnclosed(id);
+      // Never the link: the CLI's refusal names no URL, and this line names the session alone.
+      console.warn(`[sdk] Remote Control could not be turned off for ${id} as it ended: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    const ending = Promise.race([closing, sleep(REMOTE_CONTROL_END_MS)]).then(() => {
+      if (settled || overtaken()) return;
+      markSdkSessionRemoteControlUnclosed(id);
+      console.warn(`[sdk] Remote Control did not confirm it was off for ${id} as it ended`);
+    }).finally(() => {
+      this.remoteEnding.delete(id);
+    });
+    this.remoteEnding.set(id, ending);
+    return ending;
   }
 
   /**
@@ -1312,17 +1613,23 @@ export class SdkSupervisor {
       // clear. The failed turn is NOT reported finished yet: a completion cannot be taken
       // back, and a refused clear leaves that conversation live with its work unfinished.
       const held = this.holdCapacityRetry(id);
-      const session = held ? this.registry.getSession(id) : undefined;
-      const oldConversation = session ? noteKeyFor(session) : undefined;
+      // Arm before calling the driver: it can report the replacement before returning.
+      const priorClear = this.pendingClears.get(id);
+      const clear = priorClear ?? { retiringTurns: this.unfinishedTurns.get(id) ?? 0, accepted: false };
+      this.pendingClears.set(id, clear);
       try {
         await handle.clearContext();
       } catch (err) {
+        if (!priorClear && this.pendingClears.get(id) === clear) this.pendingClears.delete(id);
         if (held) this.rearmCapacityRetry(id, handle, held);
         throw err;
       }
-      // Recorded against the conversation the turn belonged to: the cleared binding may
-      // already have moved the card to its replacement.
-      if (held && this.cancelCapacityRetry(id, held)) this.settleCapacityRetry(id, oldConversation);
+      // While the driver has only acknowledged the clear, a retry could have appeared
+      // during the await. Do not retire a retry from the replacement after binding.
+      if (this.pendingClears.get(id) === clear) {
+        clear.accepted = true;
+        if (this.cancelCapacityRetry(id)) this.settleCapacityRetry(id);
+      }
       return true;
     });
   }
@@ -1410,12 +1717,12 @@ export class SdkSupervisor {
    * handle to stop rejects before the handle disappears, put the card back rather than leave
    * a live driver permanently presented as stopping.
    */
-  requestStop(id: string): boolean {
+  requestStop(id: string, options: { endRemoteControl?: boolean } = {}): boolean {
     const handle = this.handles.get(id);
     if (!handle) return false;
     const previous = this.registry.markSessionStopping(id);
     if (!previous) return false;
-    const stopping = this.stop(id);
+    const stopping = this.stop(id, options);
     // A repeated Complete sees the presentation written by the first one. That first caller
     // already owns failure restoration; attaching another handler with `stopping` as its
     // previous state would undo the correct restoration when the shared drain rejects.
@@ -1442,14 +1749,19 @@ export class SdkSupervisor {
    * has to know the harness has finished writing that conversation's file before it hands
    * the id to another process.
    */
-  stop(id: string): Promise<void> {
+  stop(id: string, options: { endRemoteControl?: boolean } = {}): Promise<void> {
     // Every stop - Kill, task completion, handoff, dispatch cleanup - starts by thawing: a
     // stopped child never answers the interrupt `handle.stop()` opens with, so a thaw that did
     // not happen refuses the stop rather than waiting on a driver that cannot answer. Ending
     // the session ends its pause too.
     const stuck = this.deps.pause?.releaseNow(id) ?? null;
     if (stuck) return Promise.reject(new Error(`this session is paused and could not be resumed first: ${stuck}`));
-    return this.drain(id);
+    // Remote Control ends only with the session (D17): the callers that end it say so
+    // (`endRemoteControl`), which are a settled, cancelled, rescheduled or reclaimed task, the
+    // operator's Kill and Continue in terminal. Every other stop keeps the remote session, so a
+    // hibernation, a dispatch cleanup or a resident relaunch reattaches it.
+    const ending = options.endRemoteControl ? this.endRemoteControl(id) : null;
+    return ending ? ending.then(() => this.drain(id)) : this.drain(id);
   }
 
   /**
@@ -1499,6 +1811,7 @@ export class SdkSupervisor {
     if (!this.handles.has(id)) throw new Error("its agent is not running here");
     this.hibernating.add(id);
     try {
+      // Hibernation is not the session's end: `wake` reattaches the same remote session.
       await this.stop(id);
     } finally {
       // After the pump has written the row, or after a rejected stop left the driver live.
@@ -1541,6 +1854,8 @@ export class SdkSupervisor {
    * row is live again; binding it back to its task is the caller's.
    */
   async wake(id: string, conversation: string, ownerTaskId: string | null = null): Promise<Session> {
+    using _operation = liveRun.track();
+    liveRun.assertCanStart();
     if (this.shuttingDown) throw new Error("Mission Control is shutting down");
     if (this.handles.has(id)) throw new Error("its agent is already running");
     if (this.waking.has(id)) throw new Error("it is already resuming");
@@ -1586,6 +1901,7 @@ export class SdkSupervisor {
       let stopFailure: string | null = null;
       if (this.handles.has(id)) {
         try {
+          // A relaunch that did not register is retried; its Remote Control is not over.
           await this.stop(id);
         } catch (error) {
           stopFailure = error instanceof Error ? error.message : String(error);
@@ -1631,6 +1947,7 @@ export class SdkSupervisor {
    * which an unexpected exit leaves bound to it, carries on with it.
    */
   async reopenAfterExit(id: string): Promise<Session> {
+    using _operation = liveRun.track();
     if (this.shuttingDown) throw new Error("Mission Control is shutting down");
     if (this.handles.has(id)) throw new Error("its agent is already running");
     if (this.reopening(id)) throw new Error("it is already resuming");
@@ -2181,9 +2498,12 @@ export class SdkSupervisor {
       };
       const restoredMcp = estimated.kind === "mission-only" ? estimated.residentMcp : snapshotMcp;
       const restoredNotice = estimated.kind === "mission-only" ? estimated.notice : undefined;
-      // Its options are awaited inside the try, so a failure preparing them puts the figure back too.
+      // Its options are awaited inside the try, so a refusal or preparation failure puts the figure back too.
       let handle: SdkSessionHandle;
       try {
+        const residentCompaction = await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit);
+        const residentLaunch = await systemResidentLaunch(boundary, mcp?.serverName ?? null);
+        liveRun.assertCanStart();
         handle = await spec.launch({
           childOwner,
           ...(contextPreflight ? { contextPreflight } : {}),
@@ -2194,10 +2514,14 @@ export class SdkSupervisor {
           // No prompt: this is a continuation, and re-sending the original intent would make the
           // agent start the task over on top of whatever it had already done.
           prompt: "",
+          assertCanStart: () => liveRun.assertCanStart(),
           residentStateDir,
-          ...(await systemResidentLaunch(boundary, mcp?.serverName ?? null)),
+          ...residentLaunch,
           deferResidentOpening: residentOpeningForTask(row.taskId, row.id, true),
-          residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
+          residentCompaction,
+          // Every relaunch of a session whose operator turned Remote Control on (restore, wake,
+          // reopen) reattaches the same remote session with no confirmation (D5, D18).
+          ...this.remoteControlForRelaunch(row),
           model: row.model,
           effort: row.effort,
           // From the row, not the task: the relaunch renders the flag layer the first launch
@@ -2296,7 +2620,7 @@ export class SdkSupervisor {
           advisorModel: row.advisorModel,
           agentSessionId: row.agentSessionId,
           turnInProgress: continueInterrupted,
-          acceptedTurns: 0,
+          acceptedTurns: handle.hasActiveTurn ? 1 : 0,
         },
       });
       adopted = true;
@@ -2334,7 +2658,7 @@ export class SdkSupervisor {
         this.registry.endManagedPipelineLaunch(task.id, row.id);
       }
     }
-    if (continueInterrupted) {
+    if (continueInterrupted && liveRun.allowsStart()) {
       // BEFORE the send, not after it. This send is the one non-human delivery in the daemon
       // that was never written down at all: `send` already declines to seed a Goal from it -
       // no `acceptedGoal` is passed - but the agent's own prompt hook echoes the text straight
@@ -2492,29 +2816,66 @@ export class SdkSupervisor {
         // driver PID invalidates the saved lifetime before that driver's event is published.
         if (pid !== observedPid || (evt.kind === "bound" && pid)) captureProcess(pid);
         let deferIdle = false;
+        const acceptance = this.acceptingTurns.get(id);
+        const clear = this.pendingClears.get(id);
         if (evt.kind === "bound") {
+          const beforeBinding = this.registry.getSession(id);
+          const oldConversation = beforeBinding ? noteKeyFor(beforeBinding) : id;
           recordSdkSessionBinding(id, evt.agentSessionId, evt.modelId);
           if (evt.cleared) {
-            this.unfinishedTurns.set(id, 0);
-            this.recordTurnInProgress(id, false);
+            this.cancelCapacityRetry(id);
+            this.capacityAttempts.delete(id);
+            if (acceptance) {
+              acceptance.capacityFailure = undefined;
+              acceptance.observedWorking = false;
+              acceptance.deferredIdle = true;
+              // A clear can bind after the next send reserved its slot. That send's
+              // refusal must not restore recovery for the conversation just replaced.
+              acceptance.recoverySettled = true;
+            }
+            this.pendingClears.delete(id);
+            // Claude can accept /clear and the next prompt before reporting the new
+            // identity. Drop only retiring work, even if the new send has acknowledged.
+            const remaining = clear
+              ? (this.unfinishedTurns.get(id) ?? 0) - clear.retiringTurns
+              : acceptance ? 1 : 0;
+            this.unfinishedTurns.set(id, remaining);
+            this.recordTurnInProgress(id, remaining > 0);
+            // Complete the old logical cycle, without spending a replacement reservation
+            // or completing the replacement context.
+            if (!this.shuttingDown) this.registry.applyDriverEvent(id, { kind: "turn_done", usage: null }, {
+              workCycleKey: oldConversation, deferIdle: remaining > 0,
+            });
           }
         }
         if (evt.kind === "state" && evt.state === "working") {
-          if ((this.unfinishedTurns.get(id) ?? 0) === 0 && !this.acceptingTurns.has(id)) {
+          if (acceptance) {
+            acceptance.observedWorking = true;
+            acceptance.deferredIdle = false;
+          }
+          if (acceptance?.capacityFailure) acceptance.capacityFailure.continuing = true;
+          if ((this.unfinishedTurns.get(id) ?? 0) === 0 && (!acceptance || acceptance.capacityFailure)) {
             this.unfinishedTurns.set(id, 1);
+            if (clear) clear.retiringTurns = 1;
           }
           this.recordTurnInProgress(id, true);
         }
         let retryPending: string | null = null;
         let holdWorkCycle = false;
         if (evt.kind === "turn_done" && !this.shuttingDown) {
-          const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 0) - 1);
+          const outstanding = this.unfinishedTurns.get(id) ?? 0;
+          // Spend the oldest reservation. A clear that never rotates must not prevent
+          // subsequent results from settling turns once the retiring prefix is gone.
+          const retiring = clear !== undefined && (clear.retiringTurns > 0 || outstanding === 0);
+          if (clear?.retiringTurns) clear.retiringTurns--;
+          const remaining = Math.max(0, outstanding - 1);
           this.unfinishedTurns.set(id, remaining);
+          const capacityFailure = evt.failure?.kind === "capacity" && !(retiring && clear?.accepted) ? evt.failure : null;
           // An accepted turn still waiting will run anyway and is the retry; only a session
-          // with nothing left to run needs one scheduled.
-          if (evt.failure?.kind === "capacity" && remaining === 0) {
-            retryPending = this.scheduleCapacityRetry(id, handle, evt.failure.message);
-          } else if (evt.failure?.kind === "capacity") {
+          // with nothing left to run needs one scheduled. Do not retry retiring work.
+          if (capacityFailure && remaining === 0) {
+            retryPending = this.scheduleCapacityRetry(id, handle, capacityFailure.message);
+          } else if (capacityFailure) {
             // The queued turn is the retry, and the work is still unfinished until it ends.
             holdWorkCycle = true;
           } else {
@@ -2522,6 +2883,13 @@ export class SdkSupervisor {
             // capacity episode, if any, is over either way.
             this.cancelCapacityRetry(id);
             this.capacityAttempts.delete(id);
+          }
+          if (acceptance) {
+            acceptance.observedWorking = false;
+            acceptance.deferredIdle = remaining > 0;
+            acceptance.recoverySettled = remaining === 0 && retryPending === null;
+            acceptance.capacityFailure = capacityFailure && remaining <= 1 && (holdWorkCycle || retryPending !== null)
+              ? { reason: capacityFailure.message, continuing: false, retryScheduled: retryPending !== null } : undefined;
           }
           this.recordTurnInProgress(id, remaining > 0 || retryPending !== null);
           deferIdle = remaining > 0;
@@ -2533,8 +2901,17 @@ export class SdkSupervisor {
         // Written when we LEARN it, not only when the stream closes: a driver reports its
         // exit and then ends, and a daemon that died between the two must not come back to a
         // row claiming this session is still running and resumable.
-        if (evt.kind === "exited") setSdkSessionStatus(id, this.endStatus(id));
+        if (evt.kind === "exited") {
+          if (acceptance) acceptance.observedWorking = false;
+          setSdkSessionStatus(id, this.endStatus(id));
+        }
         if (evt.kind === "bound") this.noteReportedConversation(id, evt.agentSessionId);
+        // An automatic re-enable (or the new remote session a refused reattach started) is kept, so
+        // the next relaunch reattaches it rather than repeating the refusal and its notice.
+        if (evt.kind === "remote_control" && evt.state === "on" && evt.bridgeId) {
+          noteSdkSessionRemoteBridge(id, evt.bridgeId, evt.url ?? null);
+        }
+        if (evt.kind === "remote_control") this.settleRemoteHandover(id, evt);
         if (!this.shuttingDown && !heldIdle) {
           const projected = evt.kind === "permission_mode" && handle.getEffectivePermissionMode
             ? { ...evt, mode: handle.getEffectivePermissionMode() }
@@ -2582,9 +2959,14 @@ export class SdkSupervisor {
       this.capacityAttempts.delete(id);
       this.unfinishedTurns.delete(id);
       this.acceptingTurns.delete(id);
+      this.pendingClears.delete(id);
       this.pendingLaunchGoalPrompts.delete(id);
       this.launchGoalNoteKeys.delete(id);
       this.pendingContextFixed.delete(id);
+      if (!this.remoteEnabling.has(id)) this.remoteOrder.delete(id);
+      // A replacement that ended before its enable answered takes nothing over: the replaced
+      // session keeps its remote session, and closes it when it ends.
+      this.remoteHandovers.delete(id);
       // Decided before `stopping` is forgotten: nobody asked this driver to end. Not a stop, a
       // hibernation, a handoff or the daemon going down, so its runtime went away by itself.
       const unexpected = !this.shuttingDown && !this.stopping.has(id) && !this.endsHibernated(id) && !this.handingOff.has(id);
@@ -2648,10 +3030,63 @@ export class SdkSupervisor {
     return capacityRetryActivity(plan);
   }
 
+  /** Release only the refused send's own reservation. An admitted retry may have already
+   * left the timer map, and a late drain refusal leaves that older turn for startup. */
+  private rollbackTurnReservation(
+    id: string,
+    handle: SdkSessionHandle,
+    acceptance: TurnAcceptance,
+    preserveDeferredRecovery = false,
+  ): void {
+    // The ended driver's pump already released live ownership and preserved its durable
+    // recovery state. A late refusal must not alter it, or a replacement handle's state.
+    if (this.handles.get(id) !== handle) return;
+    // A working event observed during a refused send belongs to a turn already in
+    // flight. The pump cannot add a slot while the provisional reservation is present.
+    const outstanding = this.unfinishedTurns.get(id) ?? 1;
+    const remaining = Math.max(acceptance.observedWorking ? 1 : 0, outstanding - 1);
+    const clear = this.pendingClears.get(id);
+    if (clear && acceptance.observedWorking && outstanding <= 1) clear.retiringTurns = 1;
+    this.unfinishedTurns.set(id, remaining);
+    // The driver may finish the older work while the replacement still awaits acceptance.
+    // Its refusal must not revive recovery that the event pump already settled.
+    const unfinished = remaining > 0 || (preserveDeferredRecovery && !acceptance.recoverySettled)
+      || this.capacityRetries.has(id);
+    if (unfinished || !this.restoreCapacityRetry(id, handle, acceptance)) {
+      this.recordTurnInProgress(id, unfinished);
+      if (remaining === 0 && !this.capacityRetries.has(id) && acceptance.deferredIdle &&
+          !this.shuttingDown && this.handles.get(id) === handle && this.registry.getSession(id)?.state !== "exited") {
+        this.registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
+      }
+    }
+  }
+
+  /** A late acknowledgement can retire the retry it replaced, not a newer failure. */
+  private retireSupersededRetry(
+    id: string, prior: CapacityRetry | undefined, acceptance: TurnAcceptance, disposition: SdkSendDisposition,
+  ): void {
+    if (acceptance.capacityFailure?.continuing) this.cancelCapacityRetry(id);
+    else if (prior && (disposition !== "steered" || !acceptance.capacityFailure)) this.cancelCapacityRetry(id, prior);
+  }
+
+  /** A provisional send can defer a capacity retry before its disposition is known. */
+  private restoreCapacityRetry(id: string, handle: SdkSessionHandle, acceptance: TurnAcceptance): boolean {
+    const failure = acceptance.capacityFailure;
+    if (!failure || this.shuttingDown || this.handles.get(id) !== handle) return false;
+    if (failure.retryScheduled || this.capacityRetries.has(id)) return true;
+    const activity = this.scheduleCapacityRetry(id, handle, failure.reason);
+    if (activity === null) this.settleCapacityRetry(id);
+    else {
+      this.recordTurnInProgress(id, true);
+      this.registry.applyDriverEvent(id, { kind: "state", state: "working", activity });
+    }
+    return true;
+  }
+
   /** Send the continuation, through the same idle-only boundary every automated turn uses. */
   private async fireCapacityRetry(id: string, handle: SdkSessionHandle, token: object): Promise<void> {
     const waiting = this.capacityRetries.get(id);
-    if (waiting?.token !== token) return;
+    if (waiting?.token !== token || !liveRun.allowsStart()) return;
     if ((this.pauseGate(id) || this.heldByPause(id)) && this.handles.get(id) === handle && !this.shuttingDown) {
       // Paused by the operator - frozen, or held where there is no process to freeze (Pi, whose
       // driver runs inside the daemon and so never trips `pauseGate`). The retry is an automated
@@ -2701,6 +3136,8 @@ export class SdkSupervisor {
       // idle-only turn because one was already running.
       releaseInjection(id, CAPACITY_CONTINUATION_PROMPT);
       if (this.capacityRetries.get(id)?.token !== token) return;
+      // Nothing started. Keep the checkout owned until shutdown; the continuation is durable.
+      if (err instanceof LiveRunDraining) return;
       this.capacityRetries.delete(id);
       // That already-running turn continues the work and its own completion settles the
       // card, so there is nothing left to retry.
@@ -2756,16 +3193,13 @@ export class SdkSupervisor {
     return this.scheduleCapacityRetry(id, handle, held.reason);
   }
 
-  /**
-   * Report the turn a cancelled retry was holding open as finished after all, against
-   * `workCycleKey` when the conversation it belonged to may no longer be the card's.
-   */
-  private settleCapacityRetry(id: string, workCycleKey?: string): void {
+  /** Report the turn a cancelled retry was holding open as finished after all. */
+  private settleCapacityRetry(id: string): void {
     this.capacityAttempts.delete(id);
     const remaining = this.unfinishedTurns.get(id) ?? 0;
     this.recordTurnInProgress(id, remaining > 0);
     if (!this.shuttingDown && remaining === 0) {
-      this.registry.applyDriverEvent(id, { kind: "turn_done", usage: null }, { workCycleKey });
+      this.registry.applyDriverEvent(id, { kind: "turn_done", usage: null });
     }
   }
 

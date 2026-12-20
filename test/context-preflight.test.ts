@@ -4,6 +4,7 @@ import { claudeContextFit, claudeSdkSpec } from "../src/server/harness/claude/sd
 import type { ClaudeSdkContextUsage } from "../src/server/harness/claude/sdk-types.ts";
 import type { SdkContextPreflight, SdkEvent, SdkLaunchOptions } from "../src/server/harness/types.ts";
 import { codexTurnFailure } from "../src/server/harness/codex/sdk.ts";
+import { LiveRun, LiveRunDraining } from "../src/server/live-run.ts";
 import { isContextExhaustion, isPromptOverflow, isUsageExhaustion } from "../src/server/llm/provider-failure.ts";
 import { estimatedContextDecision, estimatedContextFit, missionOnlyResidentMcp } from "../src/server/residents/launch.ts";
 import { turnContextNotice } from "../src/server/registry.ts";
@@ -102,6 +103,12 @@ class ScriptedQuery {
   async setModel() {}
   async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() { return {} as never; }
   async mcpServerStatus() { this.statusReads += 1; return this.statuses(); }
+  /** Remote Control requests, for the preflight restart's re-enable. */
+  readonly remoteCalls: Array<{ enabled: boolean; opts?: { reattachSessionId?: string } }> = [];
+  async enableRemoteControl(enabled: boolean, _name?: string, opts?: { reattachSessionId?: string }) {
+    this.remoteCalls.push({ enabled, ...(opts ? { opts } : {}) });
+    return { session_url: "https://claude.ai/code/session_preflight", bridge_session_id: opts?.reattachSessionId ?? "cse_new" };
+  }
   async getContextUsage() {
     const report = this.report();
     if (!report) throw new Error("no breakdown");
@@ -319,6 +326,42 @@ test("a system resident whose connectors would not fit starts again with Mission
   assert.match(event.notice.message, /claude\.ai Datadog, Vercel and claude\.ai Slack are the largest/);
   await handle.stop();
 });
+
+test("Remote Control is re-enabled on the start that passed the preflight, never on the start it replaced", async () => {
+  const { spec, starts } = harness({
+    native: Object.keys(LARGE),
+    report: (start) => start === 0 ? usage({ connectorTokens: LARGE }) : usage(),
+  });
+  const handle = await spec.launch(launchOptions({ onOverflow: "mission-only", place: COPILOT_PLACE }, {
+    resume: "conversation-remote", remoteControl: { wanted: true, bridgeId: "cse_kept", name: "Copilot" },
+  }));
+  assert.equal(starts.length, 2, "one restart");
+  for (let i = 0; i < 20 && starts[1]!.remoteCalls.length === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(starts[0]!.remoteCalls, [], "the start that would not fit is never asked");
+  assert.deepEqual(starts[1]!.remoteCalls.map((call) => call.opts?.reattachSessionId), ["cse_kept"]);
+  await handle.stop();
+});
+
+for (const wouldFit of [true, false]) {
+  test(`live expiry during Claude context preflight prevents ${wouldFit ? "the held opening turn" : "the connector-free restart"}`, async () => {
+    let now = 0;
+    const run = new LiveRun(1000, () => now);
+    const { spec, starts } = harness({
+      native: Object.keys(LARGE),
+      report: (start) => {
+        now = 1000;
+        return wouldFit || start > 0 ? usage() : usage({ connectorTokens: LARGE });
+      },
+    });
+    await assert.rejects(spec.launch(launchOptions({ onOverflow: "mission-only", place: COPILOT_PLACE }, {
+      prompt: "Begin your standing task.",
+      assertCanStart: () => run.assertCanStart(),
+    })), LiveRunDraining);
+    assert.equal(starts.length, 1, "no second runtime started");
+    assert.deepEqual(starts[0]!.turns, [], "the preflight query received no turn");
+    assert.equal(starts[0]!.done, true, "the preflight query was closed");
+  });
+}
 
 test("an ordinary resident whose request would not fit does not start, and its reason names the same facts", async () => {
   const { spec, starts } = harness({ native: Object.keys(LARGE), report: () => usage({ connectorTokens: LARGE }) });

@@ -11,6 +11,8 @@ import "./daemon-log-timestamps.ts";
 // Then, for the migration's reason: it adds the system certificate store to the default TLS
 // roots before any later import can open a connection. See system-trust-startup.ts.
 import "./system-trust-startup.ts";
+import { configureLiveRun, liveRun, parseLiveDuration, watchLiveRun } from "./live-run.ts";
+import { DAEMON_LIVE_DURATION_EXIT_CODE, DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE } from "@shared/daemon-protocol.ts";
 import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
 import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
@@ -97,7 +99,9 @@ import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
-import { createDaemonWorktreeSweep } from "./worktrees/automatic-cleanup-daemon.ts";
+import { createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
+import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
@@ -167,6 +171,7 @@ import { PersonaManager } from "./workflows/personas.ts";
 import { SessionActionManager } from "./workflows/session-actions.ts";
 import { WorkflowCommandManager } from "./workflows/commands.ts";
 import { WorkflowManager } from "./workflows/manager.ts";
+import { connectCatalogEffects } from "./workflows/catalog-effects.ts";
 import { EnsembleManager } from "./ensembles/manager.ts";
 import { TaskManagerGateway } from "./ensembles/member-launch.ts";
 import { createFinalizeDeps, resolveEnsembleWorkflowVersion } from "./ensembles/finalize-deps.ts";
@@ -183,6 +188,7 @@ import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderMode
 import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
 import { ReplyManager } from "./voice-replies.ts";
+import { InboxSummaryScheduler } from "./inbox-summary-scheduler.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
 import {
@@ -228,6 +234,23 @@ await initializeExecutableEnvironment();
 // the kernel while leaving the metadata available to explain who owned the previous run.
 const stateOwnership = acquireStateOwnership();
 const database = openDb();
+function refuseLiveDuration(error: unknown): never {
+  if (!process.parentPort) throw error;
+  console.error(error instanceof Error ? error.message : error);
+  closeDb();
+  stateOwnership.release();
+  process.exit(DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE);
+}
+
+function liveDurationAtStartup(): number | undefined {
+  try {
+    return parseLiveDuration(process.env.MISSION_LIVE_DURATION);
+  } catch (error) {
+    refuseLiveDuration(error);
+  }
+}
+configureLiveRun(liveDurationAtStartup());
+
 // A failure is logged where it happens, and the writer falls back to inline checkpoints.
 void walCheckpointMode().then(mode => { if (mode === "worker") console.log("[sqlite] checkpoint worker ready"); });
 confirmPreviousDaemonRuntimeClosures(undefined, stateOwnership);
@@ -484,6 +507,7 @@ const replies = new ReplyManager(registry, {
   speechParts: () => voiceStateStore.speechParts(),
   callHolds: () => voiceStateStore.callHolds,
 });
+const inboxSummaries = new InboxSummaryScheduler(registry, replies);
 // Voice intake connects its coordinator when the routes are built below.
 const conversation = () => voiceStateStore.conversation;
 const directAnswerScan = setInterval(() => {
@@ -745,7 +769,7 @@ const workflows = new WorkflowManager(registry, personas.store, {
     checkRuntime.unresolvedLeaseForNode(submissionId, nodeId),
   checkCleanupAttention: (submissionId, nodeId) =>
     checkRuntime.cleanupAttentionForNode(submissionId, nodeId),
-  inject: runtimePromptInjector(sdkSessions),
+  inject: runtimePromptInjector(sdkSessions, (sessionId, boundaryAt) => pendingTurns.retainTerminalSubmission(sessionId, boundaryAt)),
   // A recheck of a closed-PR block asks GitHub again, because the Inspector sweep never reads
   // a row it retired as closed.
   reobservePullRequest: (prKey) => reobserveInspectorPr(registry, prKey),
@@ -762,6 +786,8 @@ const workflows = new WorkflowManager(registry, personas.store, {
   canBindSessionToWorkflow: (sessionId) => ensembles.canBindSessionToWorkflow(sessionId),
   externalBindingEligibility: ({ sessionId }) => ensembles.canBindSessionToWorkflow(sessionId),
 });
+// Every Persona and Session Action write, through any surface, refreshes workflow summaries.
+connectCatalogEffects(workflows, personas, sessionActions);
 // The selected workflow's own graph decides this, and the task's KIND does not. Any kind can
 // carry a workflow - `DispatchModal` only defaults a diffless kind to None and drops that
 // default the moment an operator picks one by hand - and `bindDispatchedTaskWorkflow` arms
@@ -1015,7 +1041,23 @@ let stopPoller = () => {};
 // ensemble recovery register before retention, so their reconciliation starts first.
 // Automatic worktree cleanup rides retention's schedule and task-end nudges: no timer of its own.
 const worktreeSweep = createDaemonWorktreeSweep({
-  registry, worktrees, operations: worktreeOperations, tasks, notice: (notice) => { reports.postNotice(notice); },
+  registry, worktrees, operations: worktreeOperations, tasks,
+});
+const worktreeInboxCleanup = createDaemonWorktreeInboxCleanup({
+  registry, tasks, operations: worktreeOperations, sweep: worktreeSweep,
+});
+// A question the previous daemon was answering is never answered: bring its card back. Then the
+// registry's snapshot reads the sweep's attention state live, and task and worktree changes
+// re-validate it between sweeps. Mark any retired static cleanup notices read so they do not
+// duplicate the live Attention Inbox card.
+worktreeSweep.clearStalePendingOnBoot();
+reports.markLegacyWorktreeCleanupNoticesRead();
+registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState());
+const stopCleanupAttention = subscribeCleanupAttention(registry, worktreeSweep);
+const worktreeCleanupQa = createDaemonWorktreeCleanupQa({
+  worktreeSweep,
+  registry,
+  holdingRoot: WORKTREE_HOLDING_DIR,
 });
 // Retention's removal of a finished task's checkout goes to the sweep's holding area while the
 // preview is on.
@@ -1297,6 +1339,8 @@ const app = buildApp({
   worktrees,
   worktreeOperations,
   worktreeSweep,
+  worktreeInboxCleanup,
+  worktreeCleanupQa,
   modelCatalogs,
   productIssues,
   fileComments,
@@ -1362,6 +1406,7 @@ function watchDesktopVoice() {
 }
 
 let shutdownStarted = false;
+let stopLiveRun = () => {};
 let telemetry: TelemetryService | null = null;
 let loopWatchdog: LoopWatchdog | null = null;
 
@@ -1392,6 +1437,13 @@ function startDaemonLoopWatchdog(): void {
 }
 
 const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) => {
+  stopLiveRun = watchLiveRun(liveRun, () =>
+    !registry.sessionsObserved()
+      || sdkSessions.hasInFlightWork()
+      || workflows.engine.hasInFlightWork()
+      || pendingTurns.hasInFlightTerminalWork()
+      || registry.hasInFlightTerminalWork(),
+  () => void shutdown("duration"));
   // First, so a stall anywhere in the startup work below is already observed.
   startDaemonLoopWatchdog();
   if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
@@ -1599,9 +1651,10 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
 // does not hold shutdown: the `server.close()` that `shutdown()` awaits closes idle connections.
 holdIdleConnections(server as Server);
 
-async function shutdown(): Promise<void> {
+async function shutdown(reason?: "duration"): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
+  stopLiveRun();
   clearInterval(directAnswerScan);
   const shutdownStartedAt = Date.now();
   // Before anything tears a session down, so the departures that follow are attributed to the
@@ -1680,6 +1733,7 @@ async function shutdown(): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  inboxSummaries.stop();
   replies.stop();
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
@@ -1700,6 +1754,7 @@ async function shutdown(): Promise<void> {
   // reading checkouts the allocator is about to reconcile, and one still running past that
   // would report "unreadable" about trees that were healthy when it started.
   stopNativeLeaseNudges();
+  stopCleanupAttention();
   await retentionObserver.stop();
   await managedReturns.stop();
   await recovery.stop();
@@ -1750,7 +1805,7 @@ async function shutdown(): Promise<void> {
     `[mission-control] shutdown finished in ${Date.now() - shutdownStartedAt}ms` +
       (forced ? ` (requests still open after ${HTTP_CLOSE_GRACE_MS}ms were closed)` : ""),
   );
-  process.exit(0);
+  process.exit(reason === "duration" && process.parentPort ? DAEMON_LIVE_DURATION_EXIT_CODE : 0);
 }
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());

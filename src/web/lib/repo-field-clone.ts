@@ -1,4 +1,4 @@
-// Clone from Dispatch's Repo field (`repository-clone` preview): the rules, pure so they are read
+// Clone from Dispatch's Repo field (`repository-clone` flag): the rules, pure so they are read
 // once and tested without a browser. When the field offers a clone, what the footer's buttons read
 // while it does, whether they may be pressed, what a landed clone does next, and which job a form
 // that reopens picks up again. The row draws `CloneJobRow`; the clone and the submit sequence that

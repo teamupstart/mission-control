@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { Maximize2, Minimize2, X } from "lucide-react";
 import type { FileCommentReview, FileCommentThread, Session } from "@shared/types.ts";
 import type { SessionFilesController } from "../lib/sessionFiles.ts";
+import { Icon } from "./Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { FileWorkspace } from "./FileWorkspace.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -77,8 +79,16 @@ export function FileWindow({
         <header className="file-window-head" onPointerDown={drag} onDoubleClick={toggleMaximize}>
           <div><strong>{session.name}</strong><span>Files</span></div>
           <div className="file-window-actions">
-            <Tooltip label={maximized ? "Restore this window to its previous size" : "Maximize this window"}><button className="icon-btn" onClick={toggleMaximize} aria-label={maximized ? "Restore files window" : "Maximize files window"}>{maximized ? "❐" : "□"}</button></Tooltip>
-            <Tooltip label="Close the files window"><button className="icon-btn" onClick={onClose} aria-label="Close files window">✕</button></Tooltip>
+            <Tooltip label={maximized ? "Restore this window to its previous size" : "Maximize this window"}>
+              <button className="icon-btn" onClick={toggleMaximize} aria-label={maximized ? "Restore files window" : "Maximize files window"}>
+                <Icon icon={maximized ? Minimize2 : Maximize2} size="sm" />
+              </button>
+            </Tooltip>
+            <Tooltip label="Close the files window">
+              <button className="icon-btn" onClick={onClose} aria-label="Close files window">
+                <Icon icon={X} size="sm" />
+              </button>
+            </Tooltip>
           </div>
         </header>
         <FileWorkspace

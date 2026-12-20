@@ -5,6 +5,7 @@ import { normalizeGeminiTokenUsage } from "@shared/gemini-pricing.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { executableChildEnv } from "../executables/locator.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
+import { liveRun } from "../live-run.ts";
 import { validateLlmImages } from "./images.ts";
 import { ProviderFailure } from "./provider-failure.ts";
 
@@ -258,10 +259,15 @@ export async function runGeminiSdkOneShot(
       },
     };
     let response: GeminiGenAiResponse;
+    liveRun.assertCanStart();
     try {
       response = await untilAborted(client.models.generateContent(request), controller.signal);
     } catch (error) {
       if (timedOut) throw new Error("gemini sdk run timed out");
+      if (opts.isolated) {
+        if (controller.signal.aborted) throw new Error("gemini sdk run aborted");
+        throw new Error("gemini sdk isolated request failed");
+      }
       throw geminiSdkError(error, controller.signal.aborted);
     }
     if (timedOut) throw new Error("gemini sdk run timed out");

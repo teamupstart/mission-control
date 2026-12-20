@@ -45,7 +45,7 @@ interface Rig {
   app: ReturnType<typeof buildApp>;
   created: CreateTaskInput[];
   /** Throw from `create` on this call (counting from 0). */
-  failCreate: { at: number };
+  failCreate: { at: number; error?: Error };
   /** Whether the fake supervisor accepts a stop. */
   stopAccepted: { value: boolean };
   /** Whether an accepted stop's drain fails, as the supervisor's does when the driver will not end. */
@@ -57,7 +57,7 @@ interface Rig {
 function rig(): Rig {
   const registry = new Registry();
   const created: CreateTaskInput[] = [];
-  const failCreate = { at: Number.POSITIVE_INFINITY };
+  const failCreate: Rig["failCreate"] = { at: Number.POSITIVE_INFINITY };
   const stopAccepted = { value: true };
   const drainFails = { value: false };
   const drainGate: Rig["drainGate"] = { value: null };
@@ -71,7 +71,7 @@ function rig(): Rig {
   const tasks = {
     // The practice start creates its agents through the one creator allowed the practice identity.
     createVoicePracticeAgent(input: CreateTaskInput) {
-      if (created.length === failCreate.at) throw new Error("the task store refused the write");
+      if (created.length === failCreate.at) throw failCreate.error ?? new Error("the task store refused the write");
       created.push(input);
       const task = mkTask({
         id: `practice-${created.length}`, title: input.title, intent: input.intent, kind: input.kind,
@@ -114,6 +114,17 @@ const post = (app: Rig["app"], path: string, body?: unknown) => app.request(path
 });
 const start = (app: Rig["app"]) => post(app, "/api/tours/voice-practice/start", { repoRoot });
 const stop = (app: Rig["app"], taskIds?: string[]) => post(app, "/api/tours/voice-practice/stop", taskIds && { taskIds });
+
+test("a practice launch refused by timed drain returns an expected conflict", async () => {
+  const { LiveRunDraining } = await import("../src/server/live-run.ts");
+  const f = rig();
+  f.failCreate.at = 0;
+  f.failCreate.error = new LiveRunDraining();
+  const response = await start(f.app);
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /draining/);
+  assert.deepEqual(f.created, []);
+});
 
 /** A practice Echo an earlier run launched, still running in an embedded session. */
 function earlierEcho(registry: Rig["registry"], id = "earlier-echo", callSign = "Echo"): Task {

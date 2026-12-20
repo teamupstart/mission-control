@@ -51,10 +51,15 @@ obligation:
    [category](#inbox-categories), because the session cannot take another turn until someone
    changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
 10. **Stuck finalizations** - a promotion that stopped on an error.
-11. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
+11. **Worktree cleanup** - one live triage table covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
+   skipped because only you can decide (dirty checkouts, unpushed commits, quarantined slots,
+   ownerless leftovers, unknown-repository folders, or stuck holding entries). Counts `1` in
+   **to answer** while issues remain and no read-only Q&A investigation is in flight, and
+   auto-withdraws as soon as the last item is resolved.
+12. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
-12. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+13. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -380,7 +385,7 @@ unfinished"), and offers the fix in place. Only controls whose target exists are
 | Idle with work open, only a queue open | how many queue items are open, and that a queue's items are handled in the session | **Continue** |
 | Workflow run parked | the missing step | **Resubmit** when a resubmission can move the run (a manual or Preview run waiting for the session), **Tell it to push** when the run waits for a pushed head and the branch holds commits the remote has not seen, **Continue** when the session's next turn reopens the round, and **Open run**. A run an ensemble started that is waiting for the session can only move when that ensemble submits again, so its row says so and offers Open run without Resubmit, Continue or a push |
 | Foreman escalation unanswered | what Foreman escalated | a reply box, when the session can receive messages |
-| Workflow not started (preview) | the bound workflow and why it did not start, the objective an accept would freeze, and the last refused start | **Submit now**, or **Accept intent and start workflow** when the latest instruction is unresolved. See [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started) |
+| Workflow not started (preview) | the bound workflow and why it did not start, the objective an accept would freeze, the last refused start, and the countdown to Foreman's automatic start or its Hold | **Submit now**, or **Accept intent and start workflow** when the latest instruction is unresolved, and **Hold** while the automatic start counts down. See [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started) |
 
 When no unpushed commits are reported, a **Workflow run parked** row offers **Open run** and
 explains that a new commit must reach the remote branch. The message box remains available to
@@ -574,6 +579,7 @@ back only when it reports something new, and what counts as new depends on the r
 | Stuck | a different rule fires, what it found changes (another open task, a different number of open queue items, a new round or status of the parked run, a different number of unpushed commits), or the session moved and then stalled again, or Foreman escalated again, even with the same words; minutes passing do not count |
 | Did not fit | the provider refuses another turn as too long |
 | Stuck finalizations | the finalization stops on a different error |
+| Worktree cleanup | a new flagged worktree arrives, a skip reason or cleanable state changes, or a read-only Q&A answer returns |
 
 A question's own **Dismiss**, on its card, is a different button: it resolves the question and
 tells the agent it was dismissed. The row's **Dismiss** hides the questions from the inbox and
@@ -608,7 +614,8 @@ flags** and **Alpha updates** say, and only switching **Inbox in the title bar**
 is inert and the inbox behaves as described above.
 
 **Settings > Inbox** has one checkbox per kind of row: session control requests, parked on a menu,
-ensemble decisions, pipelines, stuck sessions, waiting on you, and reports. Every one is on until
+ensemble decisions, pipelines, stuck sessions, waiting on you, worktree cleanup (while
+`automatic-worktree-cleanup` is on), replies (while `voice-inbox-replies` is on), and reports. Every one is on until
 you turn it off. A category that is off leaves the list, the tabs and the
 [Inbox mark](#inbox-in-the-title-bar)'s figures, and nothing is
 answered, resolved or marked read, so turning it on again shows the same rows. Questions from
@@ -718,8 +725,49 @@ length independent.
   explicitly selected visible original; replying to a Reply whose originating conversation changed
   (such as a reset session or relaunched replacement resident) requires explicit handoff
   confirmation before sending.
+- **Linked Reports and additional details.** While `focused-inbox` is on, a visible unread Report
+  and a visible unread Reply that share a verified originating request correlation (an explicit
+  validated `requestId` on `post_report`, a single open uncancelled request within 24 hours when
+  `requestId` is omitted, or verified `replaces` continuity within 24 hours in the same conversation and resident run) pair
+  into one **to read** entry under **Reports**, removing that Reply from standalone Reply grouping
+  without copying Reply text into permanent Report storage or extending Reply retention. Pre-upgrade
+  candidate bindings, Mission Control notices, competing roots, and cross-run replacements never
+  attach. Inside the Report card, **Additional details** shows any unique details or the full
+  original Reply when comparison is uncertain, and collapses only an exact repeat behind **Show
+  original** (preserving **Every reply** as an accessible original). **Mark read**, **Mark all
+  read**, **Dismiss**, Report mute, Reply mute, **Play**, **Send reply**, and **Start a follow-up
+  task** stay scoped to their own source; hiding, dismissing, or reading the Report alone releases
+  any still-unread Reply back to its standalone group, while a hidden or muted Reply contributes
+  nothing visible or countable to the Report. Pinned unlisted reports from notifications never
+  steal a Reply or add a duplicate count. **Mark report and reply read** invokes the
+  operator-protected `POST /api/reports/:id/read-with-reply` endpoint, validating both IDs, the
+  exact Report version, visibility, pairing membership, snapshot token, and absence of pending
+  follow-ups in one transaction before publishing either event; a stale replacement refuses rather
+  than retargeting, and reading one source separately never clears the other by inference. Turning
+  `focused-inbox` off restores legacy Report substitution for new work only while leaving already
+  retained independent Replies accessible under source rules until handled or expired.
+- **Automatic summaries (`ui.inbox.automaticSummaries`).** Defaults on while `focused-inbox` is
+  enabled, with an explicit opt-out in **Settings > Inbox** and at first exposure inside a
+  multi-reply conversation card. When 2 to 12 complete, visible, standalone unread Replies in one
+  verified conversation accumulate within the active activation epoch (up to 24 KiB combined input
+  and a minimal valid serialized summary within the 4 KiB output cap, after a 15-second quiet
+  period, at most one call per conversation per minute, two concurrent daemon jobs, 32 waiting
+  groups, and one 20-second attempt), Mission Control invokes the isolated `inbox-summary` job on
+  that conversation's verified original provider only. Pre-activation or legacy Replies stay local (and are rendered in a separate **Earlier (local only)** outline for
+  mixed groups). Unknown, mixed, disabled, or non-isolated providers, sensitive payloads,
+  truncated Replies, and Report-attached extras stay on the deterministic **Local preview**. Before
+  any cache write or display, the daemon validates every returned paragraph verbatim against the
+  current snapshot, requires every distinct reply and the newest reply intact (skipping only
+  earlier exact consecutive repeats with matching metadata), rejects conflicting outcomes or
+  over-budget output (> 4 KiB), and discards the whole candidate on any failure without retry.
+  Validated summaries live only in daemon memory (at most 100 groups, 4 KiB each), carry a safe
+  **AI summary** label with the provider name, and never alter counts, actions, or originals.
+  Turning automatic summaries off cancels queued and in-flight jobs and clears AI text across all
+  windows immediately (prior transmissions cannot be recalled).
 - **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
-  `ui.inbox.writtenDetail` session read and operator-only write rules, and
+  `ui.inbox.writtenDetail` and `ui.inbox.automaticSummaries` session read and operator-only write
+  rules, [Models](models.md#the-background-jobs) for the `inbox-summary` job constraints,
+  [Security](security.md#automatic-inbox-summaries) for provider verification and isolation, and
   [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.
 
 ### Did not start

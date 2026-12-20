@@ -1,10 +1,22 @@
 import { Fragment } from "react";
+import {
+  ArrowDownToLine,
+  ChevronDown,
+  ChevronUp,
+  Flag,
+  GitPullRequest,
+  Layers,
+  List,
+  Play,
+  type LucideIcon,
+} from "lucide-react";
 import type { LineStageId, LineStageSummary, LineSummary } from "@shared/line.ts";
 import { LINE_STAGES, LINE_STAGE_LABELS, lineStage } from "@shared/line.ts";
 import type { LineDensity } from "@shared/protocol.ts";
 import { lineUrgentReadout, nextLineDensity, type LineChoice } from "../lib/line-density.ts";
 import { lineStageHasDrawer } from "../lib/line-targets.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
+import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -39,14 +51,14 @@ import { Tooltip } from "./Tooltip.tsx";
  * measurements and the four rejected shapes are in `docs/plans/line-collapse/plan.md`.
  */
 
-/** One glyph per stage, in the mockup's vocabulary. Decoration - `aria-hidden` below. */
-const LINE_STAGE_GLYPHS: Record<LineStageId, string> = {
-  intake: "⇊",
-  backlog: "☰",
-  working: "▶",
-  review: "⌁",
-  decide: "⧉",
-  shipped: "⚑",
+/** One Lucide icon per stage, shared with the drawer headers so the two read as one surface. */
+export const LINE_STAGE_ICONS: Record<LineStageId, LucideIcon> = {
+  intake: ArrowDownToLine,
+  backlog: List,
+  working: Play,
+  review: GitPullRequest,
+  decide: Layers,
+  shipped: Flag,
 };
 
 /**
@@ -185,7 +197,9 @@ export function LineStageDock({
               {...stageDisclosure(stage, openStage)}
               onClick={() => onStage(stage)}
             >
-              <span className="ld-glyph" aria-hidden>{LINE_STAGE_GLYPHS[stage]}</span>
+              <span className="ld-glyph" aria-hidden="true">
+                <Icon icon={LINE_STAGE_ICONS[stage]} size="sm" />
+              </span>
               <span className="ld-count" aria-hidden>{fold.count}</span>
               {!column && (
                 <span className="ld-name" aria-hidden>{LINE_STAGE_LABELS[stage]}</span>
@@ -304,8 +318,8 @@ export function LineStrip({
               onClick={() => onStage(fold.stage)}
             >
               <span className="ls-head">
-                <span className="ls-glyph" aria-hidden>
-                  {LINE_STAGE_GLYPHS[fold.stage]}
+                <span className="ls-glyph" aria-hidden="true">
+                  <Icon icon={LINE_STAGE_ICONS[fold.stage]} size="sm" />
                 </span>
                 <span className="ls-name">{LINE_STAGE_LABELS[fold.stage]}</span>
                 <span className="ls-count">{fold.count}</span>
@@ -343,7 +357,9 @@ export function LineStrip({
         <span className="ls-urgent" aria-hidden>
           {urgent.map((item) => (
             <span key={item.stage} className="ls-urgent-item">
-              <span className="ls-urgent-glyph">{LINE_STAGE_GLYPHS[item.stage]}</span>
+              <span className="ls-urgent-glyph" data-stage={item.stage}>
+                <Icon icon={LINE_STAGE_ICONS[item.stage]} size="xs" />
+              </span>
               {item.sentence}
             </span>
           ))}
@@ -368,7 +384,7 @@ export function LineStrip({
             aria-label={condensed ? "Expand the Line" : "Condense the Line"}
             onClick={() => onDensity(nextLineDensity(density))}
           >
-            <span aria-hidden>{condensed ? "▾" : "▴"}</span>
+            <Icon icon={condensed ? ChevronDown : ChevronUp} size="sm" />
           </button>
         </Tooltip>
       )}

@@ -505,11 +505,12 @@ export function detectStall(
   //    went quiet. The daemon's projection already required the session to be idle and every
   //    other owner absent; the clock is the work cycle's completion, and the threshold the one
   //    `unfinished-work` uses, because both ask how long to leave a quiet agent alone. An armed
-  //    auto row (the auto-submit phase) appears at once: its countdown is the news.
+  //    auto row appears at once, because its countdown is the news, and so does a held one: the
+  //    operator just held it from the row, which must not vanish under the click.
   const projection = unstarted.get(s.id);
   if (projection && s.state === "idle") {
     const age = now - projection.completedAt;
-    if (age >= th.unfinishedMs || projection.dueAt !== null) {
+    if (age >= th.unfinishedMs || projection.dueAt !== null || projection.heldAt !== null) {
       const { facts, fingerprint } = unstartedStallFacts(projection);
       return {
         sessionId: s.id,

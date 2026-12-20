@@ -718,8 +718,8 @@ popover's old **Agent reports are listed in the inbox** switch. The categories a
 `ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
-(today's dark look), the light **Daylight** and **Paper** skins, and the dark **Blueprint**
-and **Neon Dusk** skins. A tile applies the moment it is picked,
+(today's dark look), the light **Daylight**, **Paper** and **Orca Light** skins, and the dark
+**Blueprint**, **Neon Dusk** and **Orca Dark** skins. A tile applies the moment it is picked,
 repainting the page behind the settings and persisting per machine in `app_config.ui.skin`,
 which settings backup carries with the rest of Display. See [Skins](ui.md#skins).
 

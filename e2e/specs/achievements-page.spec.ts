@@ -34,7 +34,7 @@ import type { Session, Task } from "../../src/shared/types.ts";
  */
 
 const EVIDENCE = artifactsDir("achievements-page");
-const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk"] as const;
+const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk", "orca-dark", "orca-light"] as const;
 const CHORD = "Meta+k";
 
 async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {

@@ -1448,7 +1448,18 @@ async function waitForCaptionTimings(daemon: DaemonHandle) {
 // wider than the overlay's 100 ms (its own reading starts earlier and ends later), so the chain must
 // have started and the helper keeps waiting for it. Then the chain must have finished: none in
 // flight and none started across a window longer than the pause between probes.
-const OVERLAY_PROBE_HANDSHAKE_MS = 98;
+//
+// These numbers restate the overlay's own rules, which this spec cannot import. Change them with the
+// product: `VoiceCardClock.observe` in src/web/lib/voice-card-clock.ts calls an offset uncertain
+// when `upper - lower > 100`, with `lower = sent - stamp - 1` and `upper = received - stamp + 1`,
+// so a round trip over 98 ms is uncertain. `useOverlayOffset` in src/web/components/SpeakerOverlay.tsx
+// passes the delays `[0, 100]` to `refineVoiceCardClock`, so a probe follows the first after 100 ms.
+const OVERLAY_UNCERTAIN_OFFSET_MS = 100;
+const OVERLAY_INTERVAL_SLACK_MS = 2;
+const OVERLAY_PROBE_HANDSHAKE_MS = OVERLAY_UNCERTAIN_OFFSET_MS - OVERLAY_INTERVAL_SLACK_MS;
+const OVERLAY_PROBE_PAUSE_MS = 100;
+// Longer than the pause between probes, with room for a busy runner's timer to fire.
+const OVERLAY_PROBE_QUIET_MS = OVERLAY_PROBE_PAUSE_MS + 150;
 
 async function settleClockProbes(page: Page) {
   await expect(page.getByRole("navigation", { name: "The Line" }).getByRole("button", { name: /^Working, 1 session/ })).toBeVisible();
@@ -1457,10 +1468,10 @@ async function settleClockProbes(page: Page) {
     const before = await read();
     if (before.handshakeMs === undefined || (before.handshakeMs > OVERLAY_PROBE_HANDSHAKE_MS && before.started === 0)) return false;
     if (before.inFlight > 0) return false;
-    await page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 250)));
+    await page.evaluate(ms => new Promise<void>(resolve => setTimeout(resolve, ms)), OVERLAY_PROBE_QUIET_MS);
     const after = await read();
     return after.inFlight === 0 && after.started === before.started;
-  }, { message: "the overlay's clock calibration should finish, or be skipped, before the page clock is paused" }).toBe(true);
+  }, { message: "the overlay's clock calibration should finish, or be skipped, before the page clock is paused. If the overlay's uncertainty threshold or probe delays in useOverlayOffset or VoiceCardClock changed, update the OVERLAY_* constants above." }).toBe(true);
 }
 
 async function pausePlaybackClockSettled(page: Page) {

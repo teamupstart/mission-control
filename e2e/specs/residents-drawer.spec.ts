@@ -1122,7 +1122,7 @@ test("the drawer's footer launches a profile, and a profile with no repository l
 
   await expect(edgeTab(page)).toHaveAccessibleName("Open the Residents drawer - 0 live");
   await expect(edgeTab(page).locator(".residents-edge-count")).toHaveCount(0);
-  await expect(edgeTab(page)).toHaveText("⌂");
+  await expect(edgeTab(page).locator(".residents-edge-glyph svg.lucide-home[aria-hidden='true']")).toBeVisible();
 
   await page.keyboard.press("Shift+KeyH");
   const drawer = drawerOf(page);

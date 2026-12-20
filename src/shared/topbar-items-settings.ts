@@ -180,7 +180,7 @@ const COMPACTABLE_ITEMS = [
     id: "residents",
     kind: "compactable",
     label: "Residents",
-    description: "The Residents dock button. Minimized, it is drawn as its ⌂, plus the live count while any resident is running.",
+    description: "The Residents dock button. Minimized, it is drawn as its icon, plus the live count while any resident is running.",
   },
 ] as const satisfies readonly TopbarItem[];
 

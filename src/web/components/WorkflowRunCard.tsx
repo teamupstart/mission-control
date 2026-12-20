@@ -16,6 +16,7 @@ import {
 import type { InboxRulesControls } from "./AttentionInbox.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import { RemindLaterPicker } from "./StuckCard.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 type MoveRequest = NonNullable<WorkflowAttentionMove["request"]>;
 
@@ -107,11 +108,19 @@ export function WorkflowRunContent({
     <section className="inbox-item inbox-workflow" aria-label={`Workflow run: ${run.workflowName}`}>
       <InboxHead subject={subject}
         facts={[run.workflowName, ...(repo ? [repo] : []), `Round ${run.round} · ${budget} allowed`]}
-        actions={<button type="button" className="btn btn-ghost" disabled={busy} onClick={onDismiss}>Dismiss</button>} />
+        actions={
+          <Tooltip label="Hide this stop without changing the run">
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={onDismiss}>Dismiss</button>
+          </Tooltip>
+        } />
       <p className="inbox-line inbox-stuck-reason">{attention.cause}{stall && ` for ${elapsed}`}</p>
       <div className="inbox-actions">
         {moves.map(move => {
-          if (move.link) return <a className="btn" key={move.id} href={move.link} onClick={onLeave}>{move.label}</a>;
+          if (move.link) return (
+            <Tooltip key={move.id} label="Open Settings to resolve this workflow stop">
+              <a className="btn" href={move.link} onClick={onLeave}>{move.label}</a>
+            </Tooltip>
+          );
           const grant = move.input === "grant-count";
           const evidence = move.input === "evidence-packet";
           const count = Number(rounds);
@@ -119,12 +128,16 @@ export function WorkflowRunContent({
             <span className="workflow-move" key={move.id}>
               {grant && <input aria-label="Additional repair rounds" type="number" min={1} max={WORKFLOW_LIMITS.repairRoundsMax}
                 value={rounds} disabled={busy} onChange={event => setRounds(event.target.value)} />}
-              <button type="button" className={move.id === "cancel-and-publish" ? "btn btn-ghost" : "btn"}
-                disabled={busy || (grant && (!Number.isInteger(count) || count < 1 || count > WORKFLOW_LIMITS.repairRoundsMax))}
-                aria-expanded={evidence ? capture === move : undefined}
-                onClick={() => evidence ? toggle(move.id) : void execute(move)}>
-                {grant && count !== run.recovery?.grantRounds ? "Grant rounds" : move.label}
-              </button>
+              <Tooltip label={grant ? "Add the selected number of repair rounds"
+                : evidence ? "Review and attach evidence before submitting"
+                : `${move.label} for ${run.workflowName}`}>
+                <button type="button" className={move.id === "cancel-and-publish" ? "btn btn-ghost" : "btn"}
+                  disabled={busy || (grant && (!Number.isInteger(count) || count < 1 || count > WORKFLOW_LIMITS.repairRoundsMax))}
+                  aria-expanded={evidence ? capture === move : undefined}
+                  onClick={() => evidence ? toggle(move.id) : void execute(move)}>
+                  {grant && count !== run.recovery?.grantRounds ? "Grant rounds" : move.label}
+                </button>
+              </Tooltip>
             </span>
           );
         })}
@@ -132,14 +145,22 @@ export function WorkflowRunContent({
       {capture && (
         <section className="workflow-inbox-evidence" aria-label="Fresh capture">
           <WorkflowEvidenceComposer controller={draft} scopes={scopes.options} disabled={busy} />
-          <button type="button" className="btn btn-primary" disabled={busy || !packet.ready}
-            onClick={() => void execute(capture)}>Submit fresh capture</button>
+          <Tooltip label="Submit the current checkout and attached evidence for review">
+            <button type="button" className="btn btn-primary" disabled={busy || !packet.ready}
+              onClick={() => void execute(capture)}>Submit fresh capture</button>
+          </Tooltip>
         </section>
       )}
       <div className="inbox-actions">
-        <button type="button" className="btn" onClick={() => onOpenRun(run.id)}>Open run</button>
-        {rules && <button type="button" className="btn btn-ghost" disabled={busy} aria-expanded={expanded === "later"}
-          onClick={() => toggle("later")}>Remind me later</button>}
+        <Tooltip label="View the full workflow history on the Runs page">
+          <button type="button" className="btn" onClick={() => onOpenRun(run.id)}>Open run</button>
+        </Tooltip>
+        {rules && (
+          <Tooltip label="Choose when this stop returns to the Inbox">
+            <button type="button" className="btn btn-ghost" disabled={busy} aria-expanded={expanded === "later"}
+              onClick={() => toggle("later")}>Remind me later</button>
+          </Tooltip>
+        )}
       </div>
       {rules && expanded === "later" && <RemindLaterPicker id={`later-${run.id}`} name={subject} onPick={delay => {
         setExpanded(null);

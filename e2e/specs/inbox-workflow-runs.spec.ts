@@ -45,6 +45,7 @@ test("Grant on an automatic run withdraws its only card and counts without confi
   await mark(page, 1).click();
   await expect(card(page)).toContainText("out of rounds");
   await expect(card(page)).toContainText("Round 2 · 1 repair round allowed");
+  await expect(card(page).getByRole("button", { name: /^Grant/ })).toHaveAccessibleDescription("Add the selected number of repair rounds");
   await expect(page.getByRole("option").filter({ hasText: "E2E workflow fixes" })).toHaveCount(1);
   await card(page).getByRole("spinbutton").fill("2");
   await capture(page, "grant");
@@ -115,12 +116,15 @@ test("settings, snooze and dismissal follow one stop, then Runs resubmits the ne
   await changeCheckout(daemon, sessionId);
   const link = page.getByRole("button", { name: "In your Inbox", exact: true });
   await expect(link).toBeVisible();
+  await expect(link).toHaveAccessibleDescription("Open this workflow’s recovery actions in the Inbox");
   await capture(page, "idle");
   await link.click();
   await expect(card(page)).toContainText("waiting for resubmission");
   await expect(page.getByRole("option")).toHaveCount(1);
   await card(page).getByRole("button", { name: "Preview fresh evidence" }).click();
-  await expectContentClearsBorder(card(page).getByRole("region", { name: "Fresh capture" }));
+  const composer = card(page).getByRole("region", { name: "Fresh capture" });
+  await expect(composer).toHaveCSS("border-left-width", "1px");
+  await expectContentClearsBorder(composer);
   await capture(page, "evidence");
   const runs = await page.context().newPage();
   await runs.goto(daemon.baseURL + "/#/runs/" + runId);

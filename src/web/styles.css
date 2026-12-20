@@ -50236,6 +50236,6 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 .workflow-inbox-evidence {
   padding: 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--border);
   border-radius: 8px;
 }

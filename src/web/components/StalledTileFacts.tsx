@@ -88,7 +88,9 @@ function useStalledFixes({
   const openInbox = useContext(WorkflowInboxContext);
   const key = stall.inboxItemId;
   const link = key && openInbox && (
-    <button type="button" className="btn" onClick={() => openInbox(key)}>In your Inbox</button>
+    <Tooltip label="Open this workflow’s recovery actions in the Inbox">
+      <button type="button" className="btn" onClick={() => openInbox(key)}>In your Inbox</button>
+    </Tooltip>
   );
   if (link && !stall.facts) return { actions: link, feedback: null };
   const facts = stall.facts ?? null;

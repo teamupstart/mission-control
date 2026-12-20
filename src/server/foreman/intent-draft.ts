@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import type { ThinkingLevel, TranscriptMessage } from "@shared/types.ts";
+import { operatorTurn } from "@shared/types.ts";
 import { dropsOperatorHandoffHold } from "@shared/intent.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
 import { DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
@@ -60,7 +61,7 @@ export type IntentDraftResult =
  */
 export function recentOperatorMessages(transcript: readonly TranscriptMessage[]): string[] {
   return transcript
-    .filter((m) => m.role === "user" && m.origin === undefined && !m.originUnresolved && m.text.trim())
+    .filter((m) => operatorTurn(m) && m.text.trim())
     .slice(-OPERATOR_MESSAGES_MAX)
     .map((m) => (m.text.length > OPERATOR_MESSAGE_CHARS ? `${m.text.slice(0, OPERATOR_MESSAGE_CHARS)}…` : m.text).trim());
 }

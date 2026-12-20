@@ -12,7 +12,11 @@
  *   2. Calls `enableRemoteControl(true, name, { keepSessionOnExit: true })` and writes the link to
  *      the log file only, never to the terminal, then sends one local prompt.
  *   3. Waits for remote turns: open the link on the phone and send a message or two. Press Enter
- *      in this terminal to continue.
+ *      in this terminal to continue. Each phone message is parsed with the daemon's own rule
+ *      (`RemoteTurnTracker`) and logged as `remote turn ...`: its `command_uuid`, the prompt hook's
+ *      text and `prompt_id`, and on its ending the transcript row's text and device (checklist
+ *      step 2). Then it sends a slow local prompt and asks for a phone message while that turn runs
+ *      (step 5), and asks whether the local prompt showed on the phone (step 6).
  *   4. Closes the query, resumes the same conversation, and re-enables with
  *      `reattachSessionId`, logging whether the remote session (`cse_...`) is the same one. This is
  *      checklist step 7 (a daemon restart) at the SDK level. With `--resident-relaunch` the resume
@@ -26,6 +30,7 @@
  * after `--minutes` (default 50). The dashboard half of the checklist (docs/sessions.md, Remote
  * Control) is run against the built app, not with this script.
  */
+import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +38,9 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
+
+import { RemoteTurnTracker } from "../../src/server/harness/claude/remote-turn.ts";
+import { resolveTranscriptPath } from "../../src/server/harness/claude/transcript.ts";
 
 interface RemoteControlAnswer {
   session_url?: string;
@@ -76,11 +84,34 @@ function say(line: string): void {
   log(line);
 }
 
-/** A prompt queue the SDK reads as streaming input. */
+let conversation = "";
+
+/** The daemon's own phone-turn rule, logging what it parses (never the link). */
+const remoteTurns = new RemoteTurnTracker({
+  emit: (event) => log(`remote turn ${JSON.stringify(event)}`),
+  transcriptPath: () => conversation ? resolveTranscriptPath({ cwd, agentSessionId: conversation, transcriptPath: null }) : null,
+});
+
+/** The SDK prompt hook, as the driver registers it: every prompt, local and remote. */
+const hooks = {
+  UserPromptSubmit: [{
+    hooks: [async (input: Record<string, unknown>) => {
+      log(`hook UserPromptSubmit prompt_id=${String(input.prompt_id)} prompt=${JSON.stringify(input.prompt)}`);
+      remoteTurns.promptSubmitted(input);
+      return {};
+    }],
+  }],
+};
+
+/** A prompt queue the SDK reads as streaming input. Every local prompt carries an id the rule knows. */
 function promptQueue(): { push: (text: string) => void; iterable: AsyncIterable<Record<string, unknown>> } {
   const waiting: Array<(value: Record<string, unknown>) => void> = [];
   const queued: Array<Record<string, unknown>> = [];
-  const message = (text: string) => ({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: "" });
+  const message = (text: string) => {
+    const uuid = randomUUID();
+    remoteTurns.noteSent(uuid);
+    return { type: "user", uuid, message: { role: "user", content: text }, parent_tool_use_id: null, session_id: "" };
+  };
   return {
     push: (text) => {
       const next = waiting.shift();
@@ -113,7 +144,11 @@ function pump(q: RemoteQuery, onSession: (id: string) => void): Promise<void> {
       }
       log(`frame ${String(frame.type)}${subtype} ${JSON.stringify(frame).slice(0, 2_000)}`);
       if (frame.type === "system" && frame.subtype === "bridge_state") say(`bridge_state: ${String(frame.state)} ${String(frame.detail ?? "")}`);
-      if (frame.type === "result") say("turn finished");
+      if (frame.type === "command_lifecycle" && remoteTurns.observe(frame as never)) say(`phone turn started: ${String(frame.command_uuid)}`);
+      if (frame.type === "result") {
+        remoteTurns.end();
+        say("turn finished");
+      }
     }
   })();
 }
@@ -130,20 +165,24 @@ async function enable(q: RemoteQuery, name: string, reattach?: string): Promise<
 async function main(): Promise<void> {
   say(`Remote Control check in ${cwd}; log ${logFile}`);
   const name = "Mission Control · remote control check";
-  let conversation = "";
 
   // 1-3: first query, enable, one local prompt, remote turns.
   const first = promptQueue();
-  const q1 = query({ prompt: first.iterable as never, options: { cwd, settingSources: ["user", "project", "local"] } }) as unknown as RemoteQuery;
+  const q1 = query({ prompt: first.iterable as never, options: { cwd, hooks, settingSources: ["user", "project", "local"] } }) as unknown as RemoteQuery;
   const pump1 = pump(q1, (id) => { conversation = id; });
   const answer = await enable(q1, name);
   first.push("Reply with the single word ready.");
-  await waitForEnter("Open the link on the phone and send a turn or two.");
+  await waitForEnter("Open the link on the phone and send a turn or two (step 2: \"reply with pong\").");
+  // Steps 5 and 6: a local turn that runs a while, a phone message during it, and whether the
+  // local prompt shows on the phone. The log records how the phone message was taken.
+  first.push("Count from 1 to 40, one number per line, slowly.");
+  await waitForEnter("While that local turn runs, send a phone message (step 5). Note whether the local prompt shows on the phone (step 6).");
 
   // 4: restart and reattach. A resident relaunch (step 8) starts the new run in a new agent
   // session while the replaced one is still open, and the replaced one ends afterwards.
   if (!residentRelaunch) {
     q1.close();
+    remoteTurns.reset();
     await pump1.catch(() => {});
     say(`closed; resuming ${conversation}`);
   } else {
@@ -153,7 +192,7 @@ async function main(): Promise<void> {
   let relaunched = "";
   const q2 = query({
     prompt: second.iterable as never,
-    options: { cwd, resume: conversation, ...(residentRelaunch ? { forkSession: true } : {}), settingSources: ["user", "project", "local"] },
+    options: { cwd, hooks, resume: conversation, ...(residentRelaunch ? { forkSession: true } : {}), settingSources: ["user", "project", "local"] },
   }) as unknown as RemoteQuery;
   const pump2 = pump(q2, (id) => { relaunched = id; });
   let again: RemoteControlAnswer;
@@ -167,6 +206,7 @@ async function main(): Promise<void> {
   if (residentRelaunch) {
     // The replaced run ends with no disable call: its remote session belongs to the new one now.
     q1.close();
+    remoteTurns.reset();
     await pump1.catch(() => {});
     say(`closed the replaced agent session; the new one is ${relaunched || "(not reported yet)"}`);
   }

@@ -4,6 +4,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Bug Fix Inspector](residents.md#built-in-residents),
 **Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
+[Resident standing instructions](skills-and-settings.md#standing-instructions) (`resident-standing-instructions`),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Independent voice surface placement](voice.md#independent-voice-surface-placement-preview) (`voice-surface-placement`, opt-in),

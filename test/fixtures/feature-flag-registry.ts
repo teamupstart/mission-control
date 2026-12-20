@@ -24,6 +24,7 @@ export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as const;
+export const RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID = "resident-standing-instructions" as const;
 export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;

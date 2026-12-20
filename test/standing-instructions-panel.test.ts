@@ -34,7 +34,7 @@ function viewOf(
   repositories: Record<string, string> = {},
   def = "",
 ): StandingInstructionsView {
-  return { default: def, repositories, etag: "e1" };
+  return { default: def, residents: "", repositories, etag: "e1" };
 }
 
 function cardsFrom(view: StandingInstructionsView | null): StandingInstructionsCard[] {

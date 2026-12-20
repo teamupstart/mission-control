@@ -3,6 +3,7 @@ import { LiveRunDraining } from "../../live-run.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 import { resolveTranscriptPath } from "./transcript.ts";
+import { RemoteTurnTracker } from "./remote-turn.ts";
 import { CompactionCompletion } from "../compaction.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { defaultWindowForModel } from "@shared/model.ts";
@@ -25,6 +26,7 @@ import type {
   SdkLaunchOptions,
   LaunchedSdkSession,
   SdkRemoteControlResult,
+  SdkRemoteTurn,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -526,6 +528,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private transferredBridges = new Set<string>();
   /** How long one enable may take (`ClaudeSdkDeps.remoteControlTimeoutMs`). */
   remoteControlTimeoutMs = REMOTE_CONTROL_TIMEOUT_MS;
+  /**
+   * Which turns a Remote Control prompt started (plan section 4): every frame this driver writes
+   * is recorded in it, so a `command_lifecycle` frame naming any other command is the phone's.
+   */
+  private readonly remoteTurns = new RemoteTurnTracker({
+    emit: (event) => { if (!this.stopped) this.out.emit(event); },
+    transcriptPath: () => this.agentSessionId ? claudeSdkTranscriptPath(this.cwd, this.agentSessionId) : null,
+  });
   private stopped = false;
   /**
    * This CLI process's background sub-agents, and the coalescing door their summary leaves
@@ -738,6 +748,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.turns = new TurnStream();
     this.authenticationFailed = false;
     this.turnActive = false;
+    // The stale process's turn is over, a Remote Control one included.
+    this.remoteTurns.reset();
     // Resuming the same conversation retains its cumulative counters and baseline.
     try {
       const staleClosure = stale.runtimeClosed;
@@ -776,15 +788,19 @@ class ClaudeSdkSession implements SdkSessionHandle {
   }
 
   private acceptTurn(turn: SdkTurn, assertCanSubmit?: () => void): void {
+    // Every frame carries an id this driver knows, so the CLI's lifecycle frames for it are never
+    // read as a Remote Control prompt (`remoteTurns`).
+    const uuid = turn.clientMessageId ?? randomUUID();
     const message: ClaudeSdkUserMessage = {
       type: "user",
       message: { role: "user", content: turnContent(turn) },
-      ...(turn.clientMessageId && { uuid: turn.clientMessageId }),
+      uuid,
       parent_tool_use_id: null,
       ...(this.agentSessionId ? { session_id: this.agentSessionId } : {}),
     };
     assertCanSubmit?.();
     this.turnsGiven += 1;
+    this.remoteTurns.noteSent(uuid);
     this.turns.push(message);
     this.turnActive = true;
     // Accepting a turn IS the transition to working, and saying so here rather than waiting
@@ -1024,6 +1040,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
     return typeof this.query?.enableRemoteControl === "function";
   }
 
+  /** The Remote Control turn running now (`SdkSessionHandle.currentRemoteTurn`), or null. */
+  get currentRemoteTurn(): SdkRemoteTurn | null {
+    return this.remoteTurns.current;
+  }
+
   /** Whether a remote session may be open: the last answer left one, or the last request failed. */
   private remoteKnownOn(): boolean {
     return this.remoteUncertain || this.remote.url !== null || this.remote.bridgeId !== null;
@@ -1222,6 +1243,9 @@ class ClaudeSdkSession implements SdkSessionHandle {
       this.finish("Mission Control stopped this session.");
       return;
     }
+    // A Remote Control turn's ending, and any still being confirmed, must leave before `stopped`
+    // silences the driver's events.
+    this.remoteTurns.reset();
     this.stopped = true;
     // Deny what is still parked BEFORE closing the input, or the CLI shuts down with a
     // control request it will never get an answer to and the subprocess hangs on exit.
@@ -1276,9 +1300,12 @@ class ClaudeSdkSession implements SdkSessionHandle {
   seed(prompt: string): void {
     this.turnsGiven += 1;
     this.openingSent = true;
+    const uuid = randomUUID();
+    this.remoteTurns.noteSent(uuid);
     this.turns.push({
       type: "user",
       message: { role: "user", content: prompt },
+      uuid,
       parent_tool_use_id: null,
     });
     this.acceptedPromptFingerprint = injectionFingerprint(prompt);
@@ -1482,9 +1509,16 @@ class ClaudeSdkSession implements SdkSessionHandle {
       if (urls.length > 0) this.out.emit({ kind: "pr_created", urls });
       return {};
     };
+    // Every prompt the CLI takes, its own and the host's: the remote-turn tracker pairs the text
+    // and `prompt_id` with a Remote Control turn that just started, and ignores the rest.
+    const submit = async (input: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      this.remoteTurns.promptSubmitted(input);
+      return {};
+    };
     return {
       PreToolUse: [{ hooks: [pre] }],
       PostToolUse: [{ hooks: [post] }],
+      UserPromptSubmit: [{ hooks: [submit] }],
     };
   }
 
@@ -1541,6 +1575,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.subagentEvents.dispose();
     this.compaction.fail(reason);
     if (this.stopped && this.query === null) return;
+    // A Remote Control turn cannot outlive the session, and its ending must precede `exited`.
+    this.remoteTurns.reset();
     this.stopped = true;
     this.query = null;
     this.queryEnded = false;
@@ -1611,6 +1647,15 @@ class ClaudeSdkSession implements SdkSessionHandle {
     if (typeof message.session_id === "string") this.bind(message.session_id);
     if (initialized) this.refreshRateLimits();
     this.observeRemoteControlFrame(message);
+    if (message.type === "command_lifecycle") {
+      // A prompt typed on the phone or claude.ai/code started a turn this driver never sent. It is
+      // a running turn like any other: working now, and `result` ends it.
+      if (this.remoteTurns.observe(message)) {
+        this.turnActive = true;
+        this.out.emit({ kind: "state", state: "working", activity: null });
+      }
+      return;
+    }
     if (message.type === "assistant") {
       // A sub-agent's own frame. A background agent keeps talking after the parent's turn
       // has ended, and reading its frames as the parent's would flip an idle card back to
@@ -1632,6 +1677,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
       return;
     }
     if (message.type === "result") {
+      // Whatever closed it, the turn is over, a Remote Control one included (plan section 4).
+      this.remoteTurns.end();
       this.disarmAuthenticationStall();
       if (this.authenticationClosedTurn !== null && this.authenticationClosedTurn === this.query) {
         // The late close of a turn the stall already reported done. Its usage snapshot is
@@ -1779,6 +1826,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
     }
     this.turns.close();
     this.turns = new TurnStream();
+    this.remoteTurns.reset();
     const fresh = await start(this.turns);
     if (this.stopped) {
       await fresh.return(undefined).catch(() => {});

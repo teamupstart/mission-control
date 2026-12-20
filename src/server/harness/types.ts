@@ -1331,6 +1331,12 @@ export interface SdkSessionHandle {
    * method. Read by the route before it asks; absent reads as available.
    */
   readonly remoteControlAvailable?: boolean;
+  /**
+   * The Remote Control turn running right now (`SdkRemoteTurn`), or null: what a tool-approval
+   * callback asks to know whether the call came from a phone prompt. Absent on a driver that
+   * cannot tell.
+   */
+  readonly currentRemoteTurn?: SdkRemoteTurn | null;
   /** Stop the session's driver. Graceful; the handle must then emit `exited`. */
   stop(): Promise<void>;
   /**
@@ -1486,6 +1492,20 @@ export type SdkRemoteControlResult =
   | { state: "on"; url: string | null; bridgeId: string | null }
   | { state: "off" };
 
+/**
+ * A turn a prompt typed through Remote Control started (plan section 4): on the phone app or
+ * claude.ai/code, never Mission Control. `text` is the `UserPromptSubmit` hook's, null until the
+ * hook fires (or forever, on a CLI that has no such hook); `clientPlatform` is null until the
+ * turn's transcript row confirms it.
+ */
+export interface SdkRemoteTurn {
+  commandUuid: string;
+  promptId: string | null;
+  text: string | null;
+  clientPlatform: string | null;
+  startedAt: number;
+}
+
 export type SdkEvent =
   | {
       /** Identity, as soon as the harness mints it. This is what keeps the READ path working. */
@@ -1554,6 +1574,13 @@ export type SdkEvent =
       error?: string;
       moved?: true;
     }
+  /**
+   * A Remote Control turn (`SdkRemoteTurn`), emitted three times: when the CLI starts it, when the
+   * prompt hook pairs its text, and once it ended (`endedAt`), after its transcript row was read.
+   * On the ending, `text` is the row's own words (the hook's when no row was found, null when the
+   * row shows the host typed it) and is what Goal captures.
+   */
+  | ({ kind: "remote_turn"; endedAt?: number } & SdkRemoteTurn)
   | { kind: "request"; request: SessionRequest }
   | { kind: "request_resolved"; requestId: string }
   /**

@@ -295,7 +295,7 @@ export function ResidentProfileEditor({
     });
     if (outcome.kind === "failed") setError(outcome.message);
     // One replaced run is offered for completion here; with several, each old session's band offers it.
-    else if (outcome.kind === "restarted" && outcome.runs.length === 1) promptToComplete?.(outcome.runs[0]!.taskId);
+    else if (outcome.kind === "restarted" && outcome.runs.length === 1) promptToComplete?.(outcome.runs[0]!.taskId, false);
   }
 
   /** Discard the draft and adopt the revision saved elsewhere. */

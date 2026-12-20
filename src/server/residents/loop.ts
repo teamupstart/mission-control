@@ -538,7 +538,7 @@ export class ResidentLoop {
     const epoch = residentOwedRestatementEpoch(run.id);
     if (epoch === null) return null;
     let restatement: string;
-    try { restatement = residentStandingRestatement(run, this.deps.registry.getTask(run.taskId)); }
+    try { restatement = this.composeRestatement(run); }
     catch (error) { console.error(`[residents] could not restate the standing task for run ${run.id}:`, error); return null; }
     this.prefaced.set(turnId, { runId: run.id, epoch });
     return `${restatement}\n\nThe operator's message follows.`;
@@ -609,8 +609,11 @@ export class ResidentLoop {
    */
   private restatement(run: ResidentRun): string | null {
     if (!residentRestatementOwed(run.id)) return null;
-    try { return residentStandingRestatement(run, this.deps.registry.getTask(run.taskId)); }
+    try { return this.composeRestatement(run); }
     catch (error) { console.error(`[residents] could not restate the standing task for run ${run.id}:`, error); return null; }
+  }
+  private composeRestatement(run: ResidentRun): string {
+    return residentStandingRestatement(run, this.deps.registry.getTask(run.taskId), getResidentRun(run.id)?.sharedInstructions);
   }
   private findMarker(session: Session, claim: ResidentIteration, run: ResidentRun): number | null {
     if (claim.transcript_offset === null) return null;

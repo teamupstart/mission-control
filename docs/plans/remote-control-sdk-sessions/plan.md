@@ -357,6 +357,13 @@ session:
 Both call a new token-guarded MCP route (`/api/mcp/remote-inbox/...`, the same `authed(c)` guard
 as the MCP review channel), never `POST /api/reviews/:id/resolve`.
 
+These tools add a path; they do not replace one. `control_session` `resolve_review` and
+`submit_options` stay available to any session holding **Control other sessions**, outside any
+remote turn, recorded as `session:<id>` rather than as the operator, and are not subject to the
+acceptance rule below (`docs/plans/resident-inbox-answers/plan.md`). Both paths settle an answer
+sent as selections alone through `withAnswerText` (`src/server/review-answer-text.ts`), so the
+asking agent reads the chosen options rather than "(no answer given)".
+
 ### 6.2 Acceptance rule (D12, D13)
 
 The daemon accepts `remote_inbox_answer` only when all hold:
@@ -449,8 +456,15 @@ it is closed first. Phase P1 hardens it:
   marker), the line the dashboard already satisfies.
 - `by: "foreman"` requires the machine token (`checkToken`), which Foreman carries.
 - Voice answers keep their existing native-claim checks.
-- Requests that fail get 403 and a sentence; e2e and unit tests cover dashboard, voice, Foreman
-  and a bare curl.
+- Delegated session-control answers keep working. The guard reads the computed actor
+  (`sessionControlActor(c.req.raw) ?? parsed.data.by`), never the body's `by` alone. A
+  `session:<id>` actor, which only `/mcp/session-control/act` sets on its own in-process request,
+  is neither `human` nor `foreman` and passes unchanged. A session holding **Control other
+  sessions** (a resident launched with it, or a session granted it from the menu) answers cards
+  this way, and the operator chose this over a separate resident-only setting
+  (`docs/plans/resident-inbox-answers/plan.md`).
+- Requests that fail get 403 and a sentence; e2e and unit tests cover dashboard, voice, Foreman,
+  a delegated `control_session` answer and a bare curl.
 
 Limit, stated plainly: this is a context check, not authentication, the same operator decision
 recorded for `isOperatorDashboardRequest` in `docs/workflows.md`. A local process that forges

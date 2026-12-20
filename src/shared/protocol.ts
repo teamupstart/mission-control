@@ -66,7 +66,7 @@ import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
-import { DEFAULT_INBOX_AUTOMATIC_SUMMARIES } from "./inbox/automatic-summaries.ts";
+import { DEFAULT_INBOX_AUTOMATIC_SUMMARIES } from "./inbox/automatic-summaries-types.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";

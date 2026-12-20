@@ -320,6 +320,8 @@ export interface ReplyProviderContext {
   generation: ReplyGenerationEvidence | null;
   mixedProviders: boolean;
   env: NodeJS.ProcessEnv;
+  /** Active Gemini transport (passed by daemon owners so harness modules stay DB-free at import time). */
+  geminiTransport?: string;
 }
 
 /** Capability resolving verified original provider provenance for a harness's verified finals. */

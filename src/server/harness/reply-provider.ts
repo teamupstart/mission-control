@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
-import type { LlmRunnerId } from "@shared/llm.ts";
+import {
+  DEFAULT_GEMINI_TRANSPORT,
+  GEMINI_TRANSPORT_ENV,
+  isGeminiTransport,
+  type LlmRunnerId,
+} from "@shared/llm.ts";
 import type { Session } from "@shared/types.ts";
-import { geminiTransportChoice } from "../llm/config.ts";
 import type { ReplyGenerationEvidence, ReplyProviderContext, ReplyProviderSpec, VerifiedReplyProvider } from "./types.ts";
 
 // Capability-backed verified original provider & account/endpoint provenance for Focused Inbox
@@ -41,6 +45,7 @@ function truthyEnv(value: string | undefined): boolean {
 export function currentRunnerProvenance(
   runner: LlmRunnerId,
   env: NodeJS.ProcessEnv = process.env,
+  geminiTransport?: string,
 ): { provenanceKey: string; providerLabel: string; endpointHash: string } {
   switch (runner) {
     case "claude": {
@@ -78,7 +83,12 @@ export function currentRunnerProvenance(
       return { provenanceKey, providerLabel: "Codex", endpointHash };
     }
     case "gemini": {
-      const transport = geminiTransportChoice();
+      const envTransport = env[GEMINI_TRANSPORT_ENV]?.trim() ?? "";
+      const transport = geminiTransport && isGeminiTransport(geminiTransport)
+        ? geminiTransport
+        : isGeminiTransport(envTransport)
+          ? envTransport
+          : DEFAULT_GEMINI_TRANSPORT;
       const vertex = truthyEnv(env.GOOGLE_GENAI_USE_VERTEXAI) ? "vertex" : "";
       const projectHash = optionalHash(env.GOOGLE_CLOUD_PROJECT);
       const locationHash = optionalHash(env.GOOGLE_CLOUD_LOCATION);
@@ -169,7 +179,7 @@ export const geminiReplyProvider: ReplyProviderSpec = {
     const model = gen.model?.trim() ?? "";
     if (!provider && (!model || !GEMINI_MODEL_RE.test(model))) return null;
     if (model && !GEMINI_MODEL_RE.test(model)) return null;
-    const scope = currentRunnerProvenance("gemini", context.env);
+    const scope = currentRunnerProvenance("gemini", context.env, context.geminiTransport);
     return {
       runner: "gemini",
       provenanceKey: scope.provenanceKey,
@@ -212,7 +222,7 @@ export const piReplyProvider: ReplyProviderSpec = {
       if (!(env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim())) return null;
       if (truthyEnv(env.GOOGLE_GENAI_USE_VERTEXAI)) return null;
       if (gen.endpoint) return null;
-      const scope = currentRunnerProvenance("gemini", env);
+      const scope = currentRunnerProvenance("gemini", env, context.geminiTransport);
       return { runner: "gemini", provenanceKey: scope.provenanceKey, providerLabel: scope.providerLabel };
     }
     // Any other Pi provider (openrouter, amazon-bedrock, ollama, custom proxy, etc.) stays local.
@@ -227,7 +237,8 @@ export function resolveSessionReplyProvider(
   generation: ReplyGenerationEvidence | null,
   mixedProviders: boolean,
   env: NodeJS.ProcessEnv = process.env,
+  geminiTransport?: string,
 ): VerifiedReplyProvider | null {
   if (!harnessReplyProvider) return null;
-  return harnessReplyProvider.resolve({ session, generation, mixedProviders, env });
+  return harnessReplyProvider.resolve({ session, generation, mixedProviders, env, geminiTransport });
 }

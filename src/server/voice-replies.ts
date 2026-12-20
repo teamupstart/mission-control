@@ -60,6 +60,7 @@ import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts"
 import { FollowUps, type FollowUpOwner, type FollowUpRun, type FollowUpStanding, type FollowUpTaskPort } from "./follow-ups.ts";
 import { harnessFor } from "./harness/index.ts";
 import { resolveSessionReplyProvider } from "./harness/reply-provider.ts";
+import { geminiTransportChoice } from "./llm/config.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import type { Registry } from "./registry.ts";
 import {
@@ -958,6 +959,8 @@ export class ReplyManager {
           session,
           final.generation ?? null,
           final.mixedProviders === true,
+          process.env,
+          geminiTransportChoice(),
         )
       : null;
     const summaryEpoch = summaryActivation.recordingActive ? summaryActivation.activeEpoch : null;

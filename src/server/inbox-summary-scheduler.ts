@@ -25,7 +25,7 @@ import type { VoiceReplyItem } from "@shared/voice-replies.ts";
 import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { currentRunnerProvenance } from "./harness/reply-provider.ts";
-import { liveLlmRunnerAvailable } from "./llm/config.ts";
+import { geminiTransportChoice, liveLlmRunnerAvailable } from "./llm/config.ts";
 import { llmRunner } from "./llm/index.ts";
 import { runJobStructured } from "./llm/jobs.ts";
 import { parseModelReply } from "./llm/structured.ts";
@@ -244,7 +244,8 @@ export class InboxSummaryScheduler {
     this.getEnv = options.env ?? (() => process.env);
     this.runnerAvailable = options.runnerAvailable ?? liveLlmRunnerAvailable;
     this.runnerIsolated = options.runnerIsolated ?? ((runner) => llmRunner(runner).isolatedCallSupported === true);
-    this.runnerProvenance = options.runnerProvenance ?? currentRunnerProvenance;
+    this.runnerProvenance = options.runnerProvenance
+      ?? ((runner, env) => currentRunnerProvenance(runner, env, geminiTransportChoice()));
     this.executeModel = options.executeModel ?? defaultExecuteModel;
 
     this.wasActive = this.isEnabled();

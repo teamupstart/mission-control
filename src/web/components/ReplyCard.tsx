@@ -818,7 +818,9 @@ export function ReplyGroupCard({
             )}
 
             <details className="voice-reply-local-why">
-              <summary className="dim">Why local preview?</summary>
+              <Tooltip label="Show why the local preview is shown instead of an AI summary">
+                <summary className="dim">Why local preview?</summary>
+              </Tooltip>
               <p className="inbox-line dim">{INBOX_SUMMARY_FALLBACK_LABELS[localReason]}</p>
             </details>
           </>

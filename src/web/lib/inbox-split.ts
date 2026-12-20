@@ -181,7 +181,11 @@ function itemAt(item: AttentionItem): number | null {
   if (item.kind === "session_stuck") return item.stall.since ?? null;
   if (item.kind === "session_context") return item.notice.at;
   if (item.kind === "worktree_cleanup") {
-    return item.state.qaHistory.at(-1)?.answeredAt ?? item.state.lastSweepAt ?? item.state.issues[0]?.detectedAt ?? null;
+    const earliestDetected = item.state.issues.reduce<number | null>(
+      (min, issue) => (min === null || issue.detectedAt < min ? issue.detectedAt : min),
+      null,
+    );
+    return item.state.qaHistory.at(-1)?.answeredAt ?? earliestDetected ?? item.state.lastSweepAt ?? null;
   }
   if (item.kind === "authoring_card") return item.review.createdAt;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;

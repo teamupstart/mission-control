@@ -30,8 +30,10 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
   };
   // A voice focus ("focus Steve") shares only the word: its request routes are voice routes, gated
   // by the `voice` flag, and the digest below records them. They are not the terminal Focus feature.
+  // Send /remote-control (`POST /api/sessions/:id/remote-control/terminal`) shares only the word
+  // too: it types a command into a terminal session, and the digest below records it.
   const current = Object.fromEntries(Object.entries(oracle).filter(([key]) => /focus|terminal/i.test(key) && !key.includes("/dispatch/")
-    && !key.includes("/api/voice/focus-requests/")));
+    && !key.includes("/api/voice/focus-requests/") && !key.includes("/remote-control/")));
   assert.deepEqual(current, recorded);
 });
 
@@ -273,7 +275,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with the preview off, and `autoSubmitUnstartedWorkflows` joins GET /api/foreman/config.
   // Agent setup for a repository adds GET and POST /api/repos/setup and GET /api/repos/setup/never,
   // which answer 404 with `repo-setup` off.
-  assert.equal(others.length, 642);
+  // Remote Control adds POST /api/sessions/:id/remote-control and /remote-control/terminal, which
+  // answer 404 with `remote-control` off (and 403 without the dashboard's own origin once it is on).
+  assert.equal(others.length, 644);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -306,8 +310,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
+  // Remote Control's two session routes answer 404 with `remote-control` off.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0d7253cd6afb5b174ffaeec520e73b8c5b3814ee1bca99014e5be6825f679a62");
+    "f68ff33cd1dd2806b233222e900127a07d8527878e7f63a82b46fca1ab6a1da1");
 });
 
 function sourceFiles(dir: string): string[] {

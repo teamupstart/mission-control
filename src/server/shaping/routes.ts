@@ -4,7 +4,7 @@ import type { Hono, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { ShapingIntentSchema, ShapingTestRequestSchema } from "@shared/protocol.ts";
 import { DEFAULT_TASK_KIND, type Task } from "@shared/types.ts";
-import { currentShaping, registeredShaperRevision, SHAPING_LIMITS } from "@shared/shaping.ts";
+import { currentShaping, registeredShaperRevision, SHAPING_LIMITS, type DiscoveredShaper } from "@shared/shaping.ts";
 import { JSON_UTF8_MAX_BYTES_PER_CHAR } from "@shared/workflow.ts";
 import { getTaskShapingText } from "../db.ts";
 import { requireFeature } from "../feature-flags/index.ts";
@@ -39,9 +39,10 @@ import { registerShaperSignInRoutes, type ShaperSignInRouteDeps } from "./sign-i
  * Task shaping's API, all behind the `task-shaping` flag: with it off every route answers 404
  * before its handler runs, so nothing reads the stored config.
  *
- * - `GET /api/shaping` returns `{ config, discovered, folder, references, signIns }`, reading the
+ * - `GET /api/shaping` returns `{ config, discovered, folder, references, signIns, dryRunManifest }`, reading the
  *   shapers folder afresh: `folder` names where it looked and how many entries past the bound it
  *   left. `signIns` is the sign-in list while `shaper-sign-in` is on, and empty while it is off.
+ *   `dryRunManifest: true` says the dry run binds a folder shaper to the `manifest` it is sent.
  * - `PUT /api/shaping` applies one intent and returns `{ config }`.
  * - `POST /api/shaping/test` dry-runs one shaper against a repository and returns what dispatch
  *   would have recorded and injected. A failing shaper is an outcome in a 200, never an error.
@@ -139,6 +140,8 @@ export function registerShapingRoutes(
     return c.json({
       config: daemonShapingView(config), discovered, folder, references: referenceStatus(config, discovered),
       signIns: shaperSignInEnabled() ? signIns.service.view() : [],
+      // `POST /api/shaping/test` binds a folder shaper's run to the `manifest` it is sent.
+      dryRunManifest: true,
     });
   });
 
@@ -181,7 +184,7 @@ export function registerShapingRoutes(
   app.post("/api/shaping/test", gate, loopbackWrite, limitBody(SHAPING_TEST_BODY_MAX_BYTES), async (c) => {
     const parsed = await parseBody(c, ShapingTestRequestSchema);
     if (!parsed.ok) return parsed.res;
-    const { id, repository, prompt, kind, expect, agent } = parsed.data;
+    const { id, repository, prompt, kind, expect, manifest, agent } = parsed.data;
     // One snapshot of the config, taken now, is both what the revision is checked against and what
     // the engine runs. The checkout probes below await Git, and a replacement written during them
     // must not be what runs, so the engine never reads the store again for this request.
@@ -194,6 +197,24 @@ export function registerShapingRoutes(
         error: "shaper_changed",
         reason: `"${id}" changed in another window since it was shown here, so it was not run. Review it again first.`,
       }, 409);
+    }
+    // A folder shaper is bound to its manifest instead, as switching it on is: the folder is read
+    // once, now, and that reading is both what the hash is checked against and what the engine
+    // runs, so a manifest replaced on disk after this check is not the one that runs. Without
+    // `manifest` the engine reads the folder itself, exactly as it always has.
+    let discovered: readonly DiscoveredShaper[] | undefined;
+    if (manifest !== undefined) {
+      discovered = await discoverShapers({ config });
+      const registered = config.shapers.some((entry) => entry.id === id);
+      const found = discovered.find((entry) => entry.id === id);
+      if (registered || found?.sha256 !== manifest) {
+        return c.json({
+          error: "shaper_changed",
+          reason: registered
+            ? `A registered shaper now has the id "${id}", so the folder's shaper was not run. Review it again first.`
+            : `"${id}" changed in the shapers folder since it was shown here, so it was not run. Review it again first.`,
+        }, 409);
+      }
     }
     // Resolved once, before any probe: the path Git checks is the path the gatherer runs in, so a
     // symlink that changes after the probes cannot send the gatherer somewhere unchecked.
@@ -223,7 +244,7 @@ export function registerShapingRoutes(
       signal: c.req.raw.signal,
       // A router's skills are rendered for a harness; the request has none of its own.
       previewAgent: agent ?? "claude",
-    }, { config });
+    }, { config, ...(discovered ? { discovered } : {}) });
     if (!result.ok) return c.json({ error: result.error, reason: result.reason }, result.error === "unknown_shaper" ? 404 : 400);
     return c.json(result.run);
   });

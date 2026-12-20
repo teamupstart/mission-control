@@ -46,6 +46,7 @@ follow the dashboard's feature and build gates.
 | `feature-flags-enable-all` | 3 | Protected | Feature flag master and clear-disabled-overrides intents can re-enable protected features |
 | `feature-flag-*` | 3 | Read/write or protected | Each flag declares its session policy at its registry entry. Ordinary flags use individual intents. Flags that grant authority or affect workstation capture require the operator. |
 | `task-kind-workflow-defaults` | 3 | Read/write | One effective after-work workflow per launchable task kind. Choose the built-in default, None, or an active published workflow. Execution still requires the existing grants. |
+| `task-shaping-verify` | 3 | Status and actions | Derived from the shaping config, the sign-in list and the tasks. Sign in, Run all (dry runs on operator intent, results kept in the window only) and Open act through their own owners. |
 | `task-shaping-shapers` | 3 | Protected configuration | Shaping owner. Order, enablement, choices, name, kind, endpoint or command, arguments and credential references determine what executes on dispatch. |
 | `task-shaping-import` | 3 | Operational | Shaping owner imports executable manifests and dry-runs registered shapers on operator intent |
 | `task-shaping-identity` | 3 | Protected | Shaping caller identity controls attribution to external services |

@@ -547,10 +547,10 @@ running Claude session to anyone signed in to the operator's claude.ai account, 
   falls inside a Remote Control turn the driver is tracking now (Phase 4's proof: a turn the CLI
   started for a command Mission Control did not send), and that turn's text is known; the card
   is pending and in scope (a task session's own cards, or any card for a resident); and the card
-  was first shown in an earlier Remote Control turn of this session, by a list call or by being
-  filed there. The daemon keeps the first turn that showed each card and refuses an answer in
-  that same turn, so the answer comes from a later message the operator typed after the card
-  was relayed to them. Without it, an agent steered by text it read could file a declined call
+  was first shown in an earlier Remote Control turn of this session, either by a list call or by
+  being relayed as a tool approval card. The daemon keeps the first turn that showed each card
+  and refuses an answer in that same turn, so the answer comes from a later message the operator
+  typed after the card was relayed to them. Without it, an agent steered by text it read could file a declined call
   and approve its own card in one turn. What remains is the operator's own later message: an
   agent can still misreport a card or misread an answer, which `reviews.via` keeps auditable
   (it records the answering prompt). Each refusal is one
@@ -569,8 +569,9 @@ running Claude session to anyone signed in to the operator's claude.ai account, 
   keyed by session, tool name and the input as canonical JSON
   (keys sorted at every depth). A later call that matches it exactly is allowed once and the
   allow is removed; it lapses after 10 minutes. A deny or no answer stores nothing, a different
-  input or tool does not match, and the allows live only in the daemon's memory, so a restart
-  drops them (fails closed). Dashboard-started turns keep the held approval, and Copilot and
+  input or tool does not match. The allows and the pending cards' call bindings live only in
+  memory. After a restart, an old card can record an answer, but the call must request a fresh
+  approval. Dashboard-started turns keep the held approval, and Copilot and
   sessions launched with the preview off get no gate at all.
 
 ## Inbox card answers

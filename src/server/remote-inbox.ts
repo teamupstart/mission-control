@@ -5,8 +5,10 @@ import {
   approvesRemoteCall,
   canonicalJson,
   REMOTE_APPROVAL_DECISION,
+  REMOTE_APPROVAL_NO_GRANT,
   REMOTE_GRANT_TTL_MS,
   REMOTE_INBOX_REFUSALS,
+  remoteApprovalAnswerNote,
   remoteApprovalDecision,
   type RemoteInboxCard,
 } from "@shared/remote-inbox.ts";
@@ -28,6 +30,11 @@ const CARD_TEXT_MAX = 4000;
 const APPROVAL_INPUT_MAX = 2000;
 
 export type RemoteInboxRefusal = { refusal: string; status: 403 | 404 | 409 };
+
+interface ApprovalGrant {
+  reviewId: string;
+  expiresAt: number;
+}
 
 /**
  * The phone inbox (Phase 5 of docs/plans/remote-control-sdk-sessions, source plan section 6): the
@@ -53,8 +60,8 @@ export type RemoteInboxRefusal = { refusal: string; status: 403 | 404 | 409 };
 export class RemoteInbox {
   /** Per answering session: the cards shown to one of its Remote Control turns, and that turn. */
   private readonly shown = new Map<string, Map<string, string>>();
-  /** Per session: the one-time allows waiting, by grant key, with their expiry. */
-  private readonly grants = new Map<string, Map<string, number>>();
+  /** Per session: the one-time allows waiting, by grant key, with their source card and expiry. */
+  private readonly grants = new Map<string, Map<string, ApprovalGrant>>();
   /** Relayed approval cards still open, by review id: whose call, and its grant key. */
   private readonly approvalCards = new Map<string, { sessionId: string; key: string }>();
   /** Reviews each Remote Control turn answered, so its ending can name the device on them. */
@@ -70,6 +77,7 @@ export class RemoteInbox {
     this.now = deps.now ?? Date.now;
     // Optional calls: route tests build the app around bare stub services.
     deps.reviews.onSettled?.((review) => this.settled(review));
+    deps.reviews.addContinuationAddendum?.((review) => remoteApprovalAnswerNote(review, this.hasActiveGrant(review)));
     deps.registry.on?.("remote_turn_ended", (event: RemoteTurnEnded) => this.turnEnded(event));
     deps.registry.subscribe?.((event) => {
       if (event.type === "session_remove") this.forgetSession(event.id);
@@ -200,16 +208,20 @@ export class RemoteInbox {
 
   private answeredText(review: ReviewItem, own: boolean): string {
     const head = `Card ${review.id} ("${review.title}") is ${review.status}, recorded as the operator's answer via Remote Control.`;
-    if (this.approvalCards.has(review.id) || review.decisions?.[0]?.id === REMOTE_APPROVAL_DECISION) {
-      // Another session's call (a resident answering it): the allow is that session's to use.
-      if (!own) {
-        return approvesRemoteCall(review)
-          ? `${head} The allow is for its session's call, not yours: that session is told to make the call again.`
+    if (review.decisions?.[0]?.id === REMOTE_APPROVAL_DECISION) {
+      if (!approvesRemoteCall(review)) {
+        return own
+          ? `${head} The call stays declined: do not make it.`
           : `${head} Its session is told the call stays declined.`;
       }
-      return approvesRemoteCall(review)
+      if (!this.hasActiveGrant(review)) {
+        return own
+          ? `${head} ${REMOTE_APPROVAL_NO_GRANT}`
+          : `${head} No active grant for this card. Its session is told to request a fresh approval.`;
+      }
+      return own
         ? `${head} The call is allowed once, for the next 10 minutes: make exactly the same call again now.`
-        : `${head} The call stays declined: do not make it.`;
+        : `${head} The allow is for its session's call, not yours: that session is told to make the call again.`;
     }
     if (!own) return `${head} Its session hears the answer as a message.`;
     return `${head}\n\n${reviewToolResult(review).text}`;
@@ -277,11 +289,19 @@ export class RemoteInbox {
 
   private consumeGrant(sessionId: string, key: string): boolean {
     const waiting = this.grants.get(sessionId);
-    const expiresAt = waiting?.get(key);
-    if (!waiting || expiresAt === undefined) return false;
+    const grant = waiting?.get(key);
+    if (!waiting || !grant) return false;
     waiting.delete(key);
     if (waiting.size === 0) this.grants.delete(sessionId);
-    return expiresAt > this.now();
+    return grant.expiresAt > this.now();
+  }
+
+  private hasActiveGrant(review: ReviewItem): boolean {
+    const now = this.now();
+    for (const grant of this.grants.get(review.sessionId)?.values() ?? []) {
+      if (grant.reviewId === review.id) return grant.expiresAt > now;
+    }
+    return false;
   }
 
   /** Every settled review: an approving answer to an approval card leaves its one-time grant. */
@@ -293,8 +313,8 @@ export class RemoteInbox {
     // Only the operator grants: the phone (recorded as `human`) or the dashboard. Foreman and a
     // delegating session (`session:<id>`) may settle the card, but their approval stores nothing.
     if (review.resolvedBy !== "human" || !approvesRemoteCall(review)) return;
-    const waiting = this.grants.get(card.sessionId) ?? new Map<string, number>();
-    waiting.set(card.key, this.now() + REMOTE_GRANT_TTL_MS);
+    const waiting = this.grants.get(card.sessionId) ?? new Map<string, ApprovalGrant>();
+    waiting.set(card.key, { reviewId: review.id, expiresAt: this.now() + REMOTE_GRANT_TTL_MS });
     this.grants.set(card.sessionId, waiting);
   }
 

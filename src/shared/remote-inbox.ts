@@ -88,17 +88,17 @@ export function approvesRemoteCall(review: Pick<ReviewItem, "status" | "selectio
   return !!answer && !answer.chat && answer.selected.length === 1 && answer.selected[0] === REMOTE_APPROVAL_ALLOW;
 }
 
-/**
- * The line an approval card's answer carries when it reaches its agent as a message (answered from
- * the dashboard): whether to make the call again. Null for every other review.
- */
-export function remoteApprovalAnswerNote(review: ReviewItem): string | null {
+export const REMOTE_APPROVAL_NO_GRANT = "No active grant for this card. Request the same call again to get a fresh approval.";
+
+/** The instruction appended to an approval answer delivered as a message. */
+export function remoteApprovalAnswerNote(review: ReviewItem, grantActive: boolean): string | null {
   if (review.decisions?.[0]?.id !== REMOTE_APPROVAL_DECISION) return null;
   // Only the operator's answer stores the grant, so any other approval allows nothing.
   if (review.resolvedBy !== "human") return "The declined call stays declined: only the operator's answer allows it.";
-  return approvesRemoteCall(review)
+  if (!approvesRemoteCall(review)) return "The declined call stays declined: do not make it.";
+  return grantActive
     ? "This allows the declined call once, within 10 minutes: make exactly the same call again."
-    : "The declined call stays declined: do not make it.";
+    : REMOTE_APPROVAL_NO_GRANT;
 }
 
 /**

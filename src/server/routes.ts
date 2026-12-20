@@ -114,7 +114,6 @@ import {
 import { registerRemoteControlRoutes, residentRemoteControlSaveRefusal } from "./remote-control-routes.ts";
 import { RemoteInbox } from "./remote-inbox.ts";
 import { registerRemoteInboxRoutes } from "./remote-inbox-routes.ts";
-import { remoteApprovalAnswerNote } from "@shared/remote-inbox.ts";
 import { remoteControlOn } from "@shared/remote-control.ts";
 import { REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
@@ -8112,7 +8111,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   if (reviews) {
     const remoteInbox = new RemoteInbox({ registry, reviews, resolve: resolveReview });
     sdkSessions?.registerRemoteApprovals?.((id) => remoteInbox.gateFor(id));
-    reviews.addContinuationAddendum?.(remoteApprovalAnswerNote);
     registerRemoteInboxRoutes(app, { registry, inbox: remoteInbox, authed });
   }
 

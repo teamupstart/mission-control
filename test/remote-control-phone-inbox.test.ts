@@ -8,7 +8,7 @@ import { decideWaitMode } from "../src/shared/async-input.ts";
 import { REMOTE_CONTROL_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import {
   approvesRemoteCall, canonicalJson, REMOTE_APPROVAL_DECISION, REMOTE_GRANT_TTL_MS, REMOTE_INBOX_REFUSALS,
-  remoteAnsweredLine, remoteApprovalAnswerNote, remoteApprovalRelay,
+  remoteAnsweredLine, remoteApprovalDecision, remoteApprovalRelay,
 } from "../src/shared/remote-inbox.ts";
 import type { ReviewKind } from "../src/shared/types.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
@@ -413,11 +413,9 @@ test("an approval from the dashboard leaves the grant too, and its agent is told
   const input = { command: "npm test" };
   const relayed = gate.decide({ toolName: "Bash", input, prompt: "Claude wants to run npm test", remoteTurn: f.registry.currentRemoteTurn(f.phone.id) });
   const cardId = relayed?.kind === "relayed" ? relayed.cardId : "";
-  f.reviews.addContinuationAddendum((review) => review.decisions?.[0]?.id === REMOTE_APPROVAL_DECISION ? "ADDENDUM" : null);
   f.reviews.resolve(cardId, "answer", "Allow once", "human", [{ decisionId: REMOTE_APPROVAL_DECISION, selected: ["allow"], other: null }]);
-  assert.ok(f.delivered.some((d) => d.id === cardId && d.text.includes("ADDENDUM")), "the dashboard answer reaches the agent as a message");
+  assert.match(f.delivered.find((d) => d.id === cardId)?.text ?? "", /This allows the declined call once/);
   assert.deepEqual(gate.decide({ toolName: "Bash", input, prompt: "", remoteTurn: null }), { kind: "allow" });
-  assert.match(remoteApprovalAnswerNote(f.registry.getReview(cardId)!) ?? "", /^This allows the declined call once/);
 });
 
 test("only the operator grants: Foreman's or a delegating session's approval stores nothing", () => {
@@ -432,9 +430,39 @@ test("only the operator grants: Foreman's or a delegating session's approval sto
     const settled = f.registry.getReview(cardId)!;
     assert.equal(settled.resolvedBy, by);
     assert.equal(gate.decide({ toolName: "Bash", input, prompt: "p", remoteTurn: null }), null, `${by} approved, so nothing is allowed`);
-    assert.equal(remoteApprovalAnswerNote(settled), "The declined call stays declined: only the operator's answer allows it.", "the agent is not told to retry");
+    assert.match(f.delivered.find((d) => d.id === cardId)?.text ?? "", /The declined call stays declined: only the operator's answer allows it\./);
   }
 });
+
+for (const surface of ["own phone", "resident", "dashboard"] as const) {
+  test(`an approval card restored without its grant binding needs a fresh approval (${surface})`, () => {
+    const f = fixture();
+    const sessionId = surface === "resident" ? f.other.id : f.phone.id;
+    if (surface === "resident") {
+      f.registry.upsertTask(mkTask({ id: `task-resident-${serial}`, kind: "resident", status: "running", sessionId: f.phone.id }));
+    }
+    // The restored review has its decision, while the new inbox has no in-memory call binding.
+    const card = f.reviews.create(sessionId, "input", "Allow Bash?", "Run the migration test?",
+      [remoteApprovalDecision("Run the migration test?")], { waitMode: "message", remote: true });
+    const approval = pick(card.id, REMOTE_APPROVAL_DECISION, ["allow"]);
+    if (surface === "dashboard") {
+      f.reviews.resolve(card.id, "answer", "Allow once", "human", approval.selections);
+    } else {
+      f.startTurn();
+      f.inbox.list(f.live(f.phone.id));
+      f.nextTurn("allow the migration test");
+      const answered = f.inbox.answer(f.live(f.phone.id), approval);
+      assert.ok(!("refusal" in answered), JSON.stringify(answered));
+      assert.match(answered.text, /No active grant.*fresh approval/);
+    }
+    if (surface !== "own phone") {
+      assert.match(f.delivered.find((item) => item.id === card.id)?.text ?? "", /No active grant.*fresh approval/);
+    }
+    assert.equal(f.inbox.gateFor(sessionId).decide({
+      toolName: "Bash", input: { command: "npm run migrate:test" }, prompt: "Run the migration test?", remoteTurn: null,
+    }), null);
+  });
+}
 
 test("the same call declined again before its card is answered points at that card instead of filing another", () => {
   const f = fixture();

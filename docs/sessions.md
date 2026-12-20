@@ -3045,8 +3045,8 @@ returns one sentence saying why:
 - the call is made inside a turn you typed through Remote Control, and Mission Control has
   that turn's text;
 - the card is still waiting, and the session may answer it;
-- the card was shown in an earlier Remote Control turn of this session, either by a list call
-  or because it was filed in one, and this is a later turn.
+- the card was first shown in an earlier Remote Control turn of this session, either by a list
+  call or by being relayed as a tool approval card.
 
 The last rule means the answer comes from a message you sent after the card was shown to you.
 In the turn that shows a card, the agent cannot answer it, so text it reads while working (a
@@ -3074,7 +3074,8 @@ points at the same card rather than filing another. You can also
 answer the card on the dashboard; the agent is then told whether to make the call again. Only
 your answer allows the call: an approval by Foreman or by another session stores nothing. An
 unanswered card leaves the session waiting on your answer, like any question it filed. A
-daemon restart drops any allow not yet used. Turns started from the dashboard keep holding their
+daemon restart drops unused allows and disconnects pending approval cards from their tool calls.
+Request the call again to get a fresh approval. Turns started from the dashboard keep holding their
 approvals in the conversation as before, and the `AskUserQuestion` tool is never relayed.
 
 The two tools are pre-approved, and the agent is given a short "Remote Control" section of

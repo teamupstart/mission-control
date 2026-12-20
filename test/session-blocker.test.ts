@@ -473,7 +473,8 @@ test("the daemon refuses Foreman's automated writes and wrap-up ask into a block
   const appWithReviews = buildApp({ registry, reviews, tasks: {} as TaskManager, queues });
   const review = reviews.create(d.syntheticId, "plan", "Which retention window?", "Pick one");
   const answered = await appWithReviews.request(`/api/reviews/${review.id}/resolve`, {
-    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json",
+      "x-harness-token": ensureToken(), "x-mission-operation-actor": "foreman" },
     body: JSON.stringify({ action: "approve", response: "30 days", by: "foreman" }),
   });
   assert.equal(answered.status, 200, `a structured Foreman answer was refused while blocked: ${await answered.clone().text()}`);

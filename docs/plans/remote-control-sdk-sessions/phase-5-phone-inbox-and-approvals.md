@@ -37,6 +37,15 @@ Phase 2.
 - Reviews and their resolution live in `src/server/reviews.ts`; managed-plan approvals and
   workflow decisions read `by` (`AnswerActorSchema` in `src/shared/protocol.ts`).
 - From Phase 4: `Registry.currentRemoteTurn(sessionId)` and the driver's current remote turn.
+- `control_session` `resolve_review` and `submit_options` (`src/server/session-control.ts`) are a
+  second, existing way a session answers cards: any session holding **Control other sessions**,
+  in any turn, recorded as `session:<id>`. The operator chose this as how residents answer inbox
+  cards on their behalf (`docs/plans/resident-inbox-answers/plan.md`). It is out of this phase's
+  scope and must keep working unchanged: no acceptance-rule check, no remote-turn requirement,
+  no change to `CONTINUATION_ACTOR_POLICY` (`session:` stays in `anyWait`) or to the
+  "Delegated response from session" prefix in `reviewToolResult`.
+- `withAnswerText` (`src/server/review-answer-text.ts`) writes a form's response text from its
+  selections when an agent answer carries none. The asking agent reads only `response`.
 
 ## 5. Steps
 
@@ -49,7 +58,8 @@ Phase 2.
 3. Answer: enforce source plan 6.2 (flag on; Remote Control `on`; current turn remote with known
    text, read from `currentRemoteTurn`; card shown in a remote turn of this session, by a list
    or by being filed there; in scope; pending). Every kind is allowed
-   (D13). Resolve through the review manager with `by: "human"` and `via`, so workflow decision
+   (D13). Pass the resolution through `withAnswerText` first, so an answer sent as selections
+   alone reaches the asker as the chosen options. Resolve through the review manager with `by: "human"` and `via`, so workflow decision
    verification, managed-plan approval and Foreman treat it as the operator. Refusals return a
    sentence the agent can relay.
 4. Tools in `src/mcp/server.ts` that call those routes; while the flag is off or Remote Control
@@ -81,7 +91,11 @@ Grants are in memory; a daemon restart drops them, which fails closed.
 
 - Unit: each acceptance condition refuses alone; scope for resident and task sessions; every
   kind accepted; `via` recorded and read as the operator by workflow and plan approval; wait mode
-  with `remote`; grants match, expire, single use, deny stores nothing, input mismatch refused.
+  with `remote`; grants match, expire, single use, deny stores nothing, input mismatch refused;
+  a phone answer sent as selections alone delivers the chosen options to the asker.
+- Regression: the delegated-answer tests in `test/session-control.test.ts` pass unchanged. Add
+  one where the asking session has Remote Control on: its question waits in message mode, and
+  the `session:` answer still arrives through the continuation outbox with the chosen options.
 - E2E (`e2e/specs/remote-control-phone-inbox.spec.ts`): a scripted phone turn lists and answers a
   card and the inbox shows "Answered via Remote Control"; a scripted approval is declined,
   answered, and the retry runs once.
@@ -101,6 +115,8 @@ whole inbox) applying to resident sessions without change.
 ## 10. Cross-phase audit
 
 - Does not touch the Phase 2 guard; answers go through the review manager, not the resolve route.
+- Leaves `control_session` answering as it is (section 4): the remote-inbox rule governs only the
+  remote-inbox route.
 - Uses Phase 4's remote-turn state read-only.
 - PR #2526 review: an approval card filed in a remote turn counts as shown, so the first phone
   answer is accepted without a list call.

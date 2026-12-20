@@ -48,6 +48,39 @@ export type WorktreeOccupancy =
   | { status: "known"; occupants: WorktreeOccupant[] }
   | { status: "unknown"; reason: string };
 
+/**
+ * Single occupancy-to-refusal check shared by leftover, pool-slot, and Inbox cleanup paths.
+ * Returns a refusal string when inspection throws, any path has unknown occupancy, or any path
+ * has live occupants; returns null only when every path is positively observed process-free.
+ */
+export async function worktreeOccupancyBlocker(
+  inspect: (paths: readonly string[]) => Promise<Map<string, WorktreeOccupancy>>,
+  paths: readonly string[],
+): Promise<string | null> {
+  if (paths.length === 0) return null;
+  let observed: Map<string, WorktreeOccupancy>;
+  try {
+    observed = await inspect(paths);
+  } catch (error) {
+    return `process occupancy inspection failed: ${String(error).trim().replace(/\s+/g, " ").slice(0, 200)}`;
+  }
+  for (const path of paths) {
+    const seen = observed.get(path);
+    if (!seen || seen.status === "unknown") {
+      return seen?.reason
+        ? `process occupancy of ${path} is unknown (${seen.reason})`
+        : `process occupancy of ${path} is unknown`;
+    }
+    if (seen.occupants.length > 0) {
+      const detail = describeWorktreeOccupants(seen.occupants);
+      return detail
+        ? `${path} is in use by ${seen.occupants.length} process(es): ${detail}`
+        : `${path} is in use by ${seen.occupants.length} process(es)`;
+    }
+  }
+  return null;
+}
+
 export interface WorktreeOccupancyDeps {
   listProcesses: (options?: ReadOptions) => Promise<ProcessSnapshot>;
   readCwds: (pids: number[], options?: ReadOptions) => Promise<ProcCwdSnapshot>;

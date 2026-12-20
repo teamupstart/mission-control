@@ -221,7 +221,10 @@ into the same handlers the dashboard uses. It verifies review ownership before r
 retains item ownership and revision guards, and stamps the controller's identity itself.
 Delegated review and prompt attribution is attached to the exact in-process request after
 verification, never accepted from HTTP headers or a `by: "session:..."` body. Direct answer
-routes retain their human/Foreman grammar. Delegated single-option selections require the
+routes retain their human/Foreman grammar. A delegated answer that sends a form's selections
+without response text has that text written by the daemon, in the same wording the dashboard
+sends, so the asking agent reads the options that were chosen rather than "(no answer given)".
+Text the controller wrote is delivered as written. Delegated single-option selections require the
 request id returned by the target read, so an identical option on a replacement prompt does
 not accept a stale answer. Message routes likewise reject a caller-supplied `origin: "session"`;
 only the verified internal request receives the delegated message label.
@@ -252,9 +255,10 @@ request without that authorization cannot add an operator decision.
   It records one pending ask per session, bound to the same identity the grant binds, and draws
   it in the attention inbox. It grants nothing, and a long-poll route answers only the session that
   asked.
-- **Why it is not a review.** A review settles through `POST /api/reviews/:id/resolve`, which any
-  loopback caller can reach with a body-asserted `by: "human"`, and which Foreman and a session
-  holding the grant (`control_session` `resolve_review`) also use. An ask settled there would let
+- **Why it is not a review.** A review settles through `POST /api/reviews/:id/resolve`, which the
+  dashboard, Foreman and a session holding the grant (`control_session` `resolve_review`) all use,
+  and whose `human` check is a context check rather than authentication
+  ([Inbox card answers](#inbox-card-answers)). An ask settled there would let
   one agent grant itself or another agent authority, so an ask has no review, no review id and
   no action in `control_session`.
 - **The accept.** The card's **Accept** arms the private trusted click exactly as the menu does,
@@ -466,6 +470,67 @@ which already has access to other local dashboard actions and operator-owned fil
 private click boundary specifically prevents local HTTP from self-granting this capability;
 it does not protect against OS-level UI automation or a compromised desktop process. Revocation
 refuses new requests; it does not undo an action already accepted by a runtime.
+
+## Remote Control
+
+Remote Control (`remote-control` preview, [sessions](sessions.md#remote-control)) opens a
+running Claude session to anyone signed in to the operator's claude.ai account, on any device.
+
+- **Who can turn it on.** A request in the operator dashboard's context. `POST /api/sessions/:id/remote-control`
+  and `POST /api/sessions/:id/remote-control/terminal` answer 404 while the flag is off. They
+  refuse with 403 any caller carrying an agent marker (the machine token, a scout credential or
+  an agent actor header), as delegated session control does, and any request that does not come
+  from the dashboard: a browser's `Sec-Fetch-Site: same-origin`, or an `Origin` naming the
+  daemon's own address. That second check is `isOperatorDashboardRequest`, the context check the
+  daemon already uses to tell the operator's dashboard from other readers. Beside the
+  session-control routes' caller refusal, it is a context check, not a credential: a local
+  process that sends no agent marker and sets those headers itself is served as the dashboard.
+  A credential-based gate is a follow-up decision for the operator. No MCP tool
+  turns it on, and Copilot's session refuses it. A phone user steering a session is an agent
+  caller here too.
+- **Confirmation.** Every switch-on opens a dialog naming the session, its reach and its
+  permission mode against what a phone user can do in each mode. A relaunch re-enables without
+  asking, because the operator already confirmed for that session. Only a disable or the end of
+  the session forgets it; [sessions](sessions.md#remote-control) lists which stops end a session
+  and which keep it.
+- **The link.** The link (`session_url`) is stored in `sdk_sessions.remote_control_url` and sent
+  only to the dashboard. It is never logged, and never written to telemetry, reports, evidence or
+  error messages; the driver logs only that Remote Control came on. `GET /api/sessions` and the
+  `/events` stream carry it only to a dashboard request (the same context check); every other
+  reader, and the session-control read, gets the session with the link removed. Opening it
+  needs the operator's own claude.ai sign-in, and the dashboard's **Open** opens only a
+  `https://claude.ai/` address.
+
+## Inbox card answers
+
+`POST /api/reviews/:id/resolve` answers, approves, rejects or dismisses an inbox card, and records
+who did. It refuses with 403 and a sentence any caller that cannot show the actor it records:
+
+- **`human`**, the default, is recorded only for the operator's dashboard: a request carrying no
+  machine token, signed agent credential or agent actor header, that the browser marks
+  `Sec-Fetch-Site: same-origin` or that names the daemon's own origin (`isOperatorDashboardRequest`).
+  A voice answer the voice router has already bound to the card (its native form claim) also
+  passes. A session's shell, a bare `curl` and a token-carrying tool are refused with "Only the
+  Mission Control dashboard can answer this card."
+- **`foreman`** is recorded only for a request carrying the machine token. The Foreman worker
+  sends it on this request alone. Without it the answer is refused with "Only Foreman can answer
+  this card as Foreman."
+- **`session:<id>`** is never taken from the body. The verified `control_session` endpoint sets it
+  after its own grant check ([Delegated session control](#delegated-session-control)).
+
+Every action counts, a dismissal included, because each one records who settled the card. The
+voice, workflow-decision, goal-amendment, intent and managed-plan checks still run after this one.
+
+Two limits, stated plainly. The `human` check is a context check, not authentication, as for
+`isOperatorDashboardRequest` everywhere else ([Local CodeRabbit Command](workflows.md#local-coderabbit-command)): a process on this machine
+that forges a same-origin browser request is treated as the dashboard. And any process that can
+read the 0600 token file, which includes code running as the operator, can answer as `foreman`.
+That is not answering as the operator, and Foreman's own invite rule still applies. Remote Control
+does not widen either limit: a phone reaches cards only through its own token-guarded route.
+
+`POST /api/sessions/:id/select-option` and `/submit-options` accept a body-asserted
+`by: "foreman"` without the token, and `/api/reviews/:id/snooze` and `/wake` use the looser
+`reviewOperatorActor` test. They are not covered here.
 
 ## Resident instruction changes
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { act, applyFeatureFlagIntent, cards, interrupts, name, pending, post, queued, readHeard, registry, reviews, roster, say, sdk, voiceStateStore } from "./helpers/voice-http.ts";
+import { act, app, applyFeatureFlagIntent, cards, interrupts, name, pending, post, queued, readHeard, registry, reviews, roster, say, sdk, token, voiceStateStore } from "./helpers/voice-http.ts";
 import { onFeatureFlagsChanged } from "../src/server/feature-flags/index.ts";
 import { HibernationManager } from "../src/server/hibernation/manager.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
@@ -445,7 +445,10 @@ test("Foreman cannot resolve a held call until cancellation or recall, even past
   const id = "sdk:Will";
   registry.setForemanInvite(id, "dispatch");
   const review = reviews.create(id, "input", "Which build?", "Choose one.", null, { snoozable: true });
-  const answer = () => post(`/api/reviews/${review.id}/resolve`, { action: "answer", response: "main", by: "foreman" });
+  // As the Foreman worker sends it: the route records `foreman` only with the machine token.
+  const answer = () => app.request(`/api/reviews/${review.id}/resolve`, { method: "POST",
+    headers: { host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-mission-operation-actor": "foreman" },
+    body: JSON.stringify({ action: "answer", response: "main", by: "foreman" }) });
   await say("Will, check the build", "cancel");
   assert.equal(cards.at(-1)?.openQuestions, 1);
   assert.equal((await answer()).status, 409);

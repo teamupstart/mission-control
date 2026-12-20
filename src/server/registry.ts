@@ -1,3 +1,4 @@
+import type { SessionRemoteControl } from "@shared/remote-control.ts";
 import { managedTransferSource, managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
 import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
@@ -4647,6 +4648,12 @@ export class Registry extends EventEmitter {
       case "permission_mode":
         this.applyObservedPermissionMode(s, evt.mode);
         return;
+      case "remote_control": {
+        const next: Session = { ...s, remoteControl: nextRemoteControl(s.remoteControl, evt, now) };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
       case "state":
         this.applyDriverState(
           s,
@@ -14952,6 +14959,37 @@ const AWAITING_CONTEST_WINDOW_MS = 2 * 60_000;
 const STEER_RECEIPTS_KEPT = 5;
 
 /**
+ * `Session.remoteControl` after one driver report. The bridge id is the supervisor's alone and
+ * never copied here. `since` survives a reconnect; `movedAt` survives until Remote Control is off,
+ * so the dashboard shows the new-link notice once per move (D16).
+ */
+export function nextRemoteControl(
+  prev: SessionRemoteControl | undefined,
+  evt: Extract<SdkEvent, { kind: "remote_control" }>,
+  now: number,
+): SessionRemoteControl {
+  const at = new Date(now).toISOString();
+  const movedAt = evt.moved ? at : prev?.movedAt;
+  const moved = movedAt ? { movedAt } : {};
+  switch (evt.state) {
+    case "off":
+      return { state: "off" };
+    case "connecting": {
+      // A relaunch reconnecting to the same remote session keeps its link and the time it came on.
+      const kept = prev?.state === "on" || prev?.state === "connecting" ? prev : undefined;
+      return { state: "connecting", ...(kept?.url ? { url: kept.url } : {}), ...(kept?.since ? { since: kept.since } : {}), ...moved };
+    }
+    case "on": {
+      const url = evt.url ?? (prev?.state === "on" || prev?.state === "connecting" ? prev.url : undefined);
+      const since = (prev?.state === "on" || prev?.state === "connecting") && prev.since && !evt.moved ? prev.since : at;
+      return { state: "on", ...(url ? { url } : {}), since, ...moved };
+    }
+    case "error":
+      return { state: "error", error: evt.error ?? "Remote Control could not start.", ...moved };
+  }
+}
+
+/**
  * The identity fields (`id`, `agent`, `tty`, `startedAt`, `firstSeen`) are grouped
  * into a deliberate block up top since they share one reason; everything after
  * follows `Session`'s own field order, so the two can be diffed by eye.
@@ -15011,6 +15049,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   permissionModeNotice: byValue,
   contextNotice: byJson,
   connectorsNotice: byJson,
+  remoteControl: byJson,
   terminals: terminalsEqual,
   agentSessionId: byValue,
   transcriptPath: byValue,

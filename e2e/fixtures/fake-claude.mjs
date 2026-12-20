@@ -2597,6 +2597,9 @@ function beginHeldTurn(work, messageFields = {}, record = {}) {
   });
 }
 
+/** The remote session Remote Control has open on this process, or null. */
+let remoteBridge = null;
+
 const rl = createInterface({ input: process.stdin });
 
 rl.on("line", (line) => {
@@ -2642,6 +2645,57 @@ rl.on("line", (line) => {
     if (frame.request?.subtype === "set_model") {
       MODEL = frame.request.model;
       ok(frame.request_id, {});
+      return;
+    }
+    // Remote Control, answered in the real CLI's shape (`session_url`, `bridge_session_id`,
+    // `keeps_session_on_exit`) with a fixed fake link per remote session. `enabled: false` closes
+    // it. A `remote-control-refuse-reattach` marker in the record dir makes a reattach fail the
+    // way a CLI refuses one, so a spec can drive the new-link path (D16). A
+    // `remote-control-refuse-disable` marker makes a disable fail and leaves the remote session
+    // open. A `remote-control-refuse-enable-slowly` marker makes an enable fail after 1.5 seconds,
+    // so a spec can move to another session while it is still waiting. Every request is recorded
+    // under `claude-remote-control/`.
+    if (frame.request?.subtype === "remote_control") {
+      const request = frame.request;
+      if (recordDir) {
+        mkdirSync(join(recordDir, "claude-remote-control"), { recursive: true });
+        writeFileSync(
+          join(recordDir, "claude-remote-control", `remote-control-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`),
+          JSON.stringify({ enabled: request.enabled, name: request.name ?? null, reattach: request.reattach_session_id ?? null, keep: request.keep_session_on_exit ?? null }),
+        );
+      }
+      if (!request.enabled) {
+        if (recordDir !== undefined && existsSync(join(recordDir, "remote-control-refuse-disable"))) {
+          emit({ type: "control_response", response: { subtype: "error", request_id: frame.request_id, error: "The bridge did not answer" } });
+          return;
+        }
+        remoteBridge = null;
+        emit({ type: "system", subtype: "worker_shutting_down", reason: "remote_control_disabled", uuid: randomUUID(), session_id: SESSION_ID });
+        ok(frame.request_id, {});
+        return;
+      }
+      if (recordDir !== undefined && existsSync(join(recordDir, "remote-control-refuse-enable-slowly"))) {
+        setTimeout(() => {
+          emit({ type: "control_response", response: { subtype: "error", request_id: frame.request_id, error: "Remote Control is not available right now" } });
+        }, 1_500);
+        return;
+      }
+      const refuse = typeof request.reattach_session_id === "string" && recordDir !== undefined
+        && existsSync(join(recordDir, "remote-control-refuse-reattach"));
+      if (refuse) {
+        emit({ type: "control_response", response: { subtype: "error", request_id: frame.request_id, error: `Remote session ${request.reattach_session_id} cannot be reattached` } });
+        return;
+      }
+      remoteBridge = typeof request.reattach_session_id === "string" ? request.reattach_session_id : `cse_e2e_${randomUUID().slice(0, 8)}`;
+      ok(frame.request_id, {
+        session_url: `https://claude.ai/code/session_${remoteBridge.slice(4)}`,
+        bridge_session_id: remoteBridge,
+        keeps_session_on_exit: request.keep_session_on_exit === true,
+        connect_url: "wss://example.invalid/fake-bridge",
+        environment_id: "env_e2e",
+        bridge_epoch: 1,
+      });
+      emit({ type: "system", subtype: "bridge_state", state: "connected", detail: null, bridge_epoch: 1, uuid: randomUUID(), session_id: SESSION_ID });
       return;
     }
     // Every other subtype gets a success. `get_usage` arrives repeatedly (once per init and

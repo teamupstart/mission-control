@@ -22,13 +22,14 @@ import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
 import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
 import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
-import { HELD_PAGE_SIZE, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
+import { HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -41,7 +42,7 @@ import { setIntentStopAsking } from "./intent/stop-asking.ts";
 import { fileIntentMismatch, readIntentMismatch } from "./intent/mismatch.ts";
 import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
-import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
+import { isForemanCaller, isIntentOperator, reviewOperatorActor, reviewResolveRefusal } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -106,7 +107,9 @@ import { StackAwaitReplacementSchema, type ForemanConfig } from "@shared/protoco
 import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
 import {
   isOperatorDashboardRequest, registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
+  withoutRemoteControlLink,
 } from "./session-control.ts";
+import { registerRemoteControlRoutes } from "./remote-control-routes.ts";
 import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
 import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
@@ -1624,6 +1627,8 @@ export interface RouteDeps {
   worktreeOperations?: WorktreeOperationsService;
   /** Automatic worktree cleanup. Its status and actions answer 503 without it. */
   worktreeSweep?: WorktreeSweep;
+  /** Snapshot-bound direct cleanup for the Attention Inbox. */
+  worktreeInboxCleanup?: WorktreeInboxCleanup;
   /** Read-only Q&A inspector for flagged worktrees in the Attention Inbox. */
   worktreeCleanupQa?: WorktreeCleanupQaService;
   /** Daemon-owned model discovery/cache service. */
@@ -1728,6 +1733,7 @@ export const ROUTE_DEP_NAMES = [
   "worktrees",
   "worktreeOperations",
   "worktreeSweep",
+  "worktreeInboxCleanup",
   "worktreeCleanupQa",
   "modelCatalogs",
   "productIssues",
@@ -2079,6 +2085,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     worktrees,
     worktreeOperations,
     worktreeSweep,
+    worktreeInboxCleanup,
     worktreeCleanupQa,
     modelCatalogs,
     productIssues,
@@ -2478,6 +2485,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   });
 
+  // Snapshot-bound direct cleanup for the Attention Inbox: acts strictly on fixed itemIds[]
+  // currently flagged by automatic worktree cleanup, never accepting a wildcard.
+  app.post("/api/worktrees/inbox-cleanup", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    const cleanup = worktreeInboxCleanup ?? (worktreeSweep && worktreeOperations
+      ? createDaemonWorktreeInboxCleanup({ registry, tasks, operations: worktreeOperations, sweep: worktreeSweep })
+      : null);
+    if (!cleanup) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const parsed = await parseBody(c, InboxWorktreeCleanupRequestSchema);
+    if (!parsed.ok) return parsed.res;
+    return c.json(await cleanup.run(parsed.data.itemIds));
+  });
+
   // Strictly read-only worktree Q&A investigation from the Attention Inbox: saves checked rows,
   // advances the card out of To answer immediately, inspects flagged worktrees read-only, and
   // resurfaces the card with the answer or deterministic Git/FS fallback findings.
@@ -2668,7 +2690,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       : undefined,
   });
 
-  app.get("/api/sessions", (c) => c.json(registry.sessionList()));
+  // An agent caller (a session's shell or MCP server) gets every session without its Remote Control
+  // link, which is the operator's alone (`SessionRemoteControl.url`).
+  // The Remote Control link reaches only the operator's dashboard; every other reader gets the state.
+  app.get("/api/sessions", (c) => c.json(isOperatorDashboardRequest(c) ? registry.sessionList() : registry.sessionList().map(withoutRemoteControlLink)));
 
   // --- Pausing sessions: one session, Pause all, and the priority session ---
   registerPauseRoutes(app, pauses);
@@ -6982,6 +7007,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         binding.submissionDigest === inboxDigest(parsed.data.response, parsed.data.selections, parsed.data.approveFutureBundles === true))
       : undefined;
     if (voiceClaim !== undefined && !native) return c.json({ error: "This voice answer is no longer available." }, 409);
+    // Who may be recorded as answering: the dashboard for `human`, the token for `foreman`
+    // (plan 8.3). Later phases must not add a bypass here; the phone has its own guarded route.
+    const callerRefusal = reviewResolveRefusal(c, by, !!native);
+    if (callerRefusal) return c.json({ error: callerRefusal }, 403);
     if (parsed.data.voiceSubmitId) {
       const review = registry.getReview(id);
       if (!featureEnabled(VOICE_FLAG) || !getVoiceConfig().planFormsByVoice || by !== "human" ||
@@ -8085,6 +8114,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(r, r.ok ? 200 : 409);
   });
+
+  // Remote Control (`remote-control` preview): the operator's switch on an Agent SDK session, and
+  // Send /remote-control for a terminal one.
+  registerRemoteControlRoutes(app, { registry, sdkSessions });
 
   app.post("/api/sessions/:id/model", async (c) => {
     const parsed = await parseBody(c, SetSessionModelSchema);
@@ -10343,6 +10376,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.voice?.placements !== undefined) {
       const placementDisabled = disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
       if (placementDisabled) return placementDisabled;
+    }
+    if (parsed.data.inbox?.workflowRuns !== undefined) {
+      if (operatorRefusal(c)) return c.json({ error: "Only the operator can change the workflow stall threshold." }, 403);
+      const disabled = disabledFeatureResponse(c, WORKFLOW_INBOX_CARDS_FLAG_ID);
+      if (disabled) return disabled;
     }
     // `ui.inbox.writtenDetail` shapes future agents' Report guidance, so only the operator can
     // write it, and only while `focused-inbox` is enabled.

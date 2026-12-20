@@ -1,7 +1,8 @@
 import type { Context } from "hono";
 import { OPERATION_ACTOR_HEADER } from "@shared/telemetry-ingress.ts";
 import type { ReviewActor } from "@shared/types.ts";
-import { sessionControlActor, sessionControlCallerRefusal } from "./session-control.ts";
+import { checkToken } from "./auth.ts";
+import { isOperatorDashboardRequest, sessionControlActor, sessionControlCallerRefusal } from "./session-control.ts";
 
 /**
  * Who is asking to act on a question or an intent: the operator, a session acting through session
@@ -30,4 +31,30 @@ export function isIntentOperator(c: Context): boolean {
  */
 export function isForemanCaller(c: Context): boolean {
   return reviewOperatorActor(c) === "human" && c.req.header(OPERATION_ACTOR_HEADER) === "foreman";
+}
+
+/** The sentence a caller hears when it posts an operator answer without being the dashboard. */
+export const DASHBOARD_ONLY_ANSWER = "Only the Mission Control dashboard can answer this card.";
+/** The sentence a caller hears when it posts a Foreman answer without the machine token. */
+export const FOREMAN_ANSWER_NEEDS_TOKEN = "Only Foreman can answer this card as Foreman.";
+
+/**
+ * Why `POST /api/reviews/:id/resolve` refuses to record this caller's answer, or null when it may
+ * (docs/plans/remote-control-sdk-sessions, section 8.3). Every action counts: a dismissal records
+ * who settled the card as surely as an answer does.
+ *
+ * - `human`: the operator's dashboard (`isOperatorDashboardRequest`) or an answer the voice
+ *   router has already bound to this card (`nativeVoice`). A session's shell, a bare curl and a
+ *   token-carrying tool are refused.
+ * - `foreman`: the machine token, which the Foreman worker sends on this request.
+ * - Any other actor passes: `session:<id>` is set only by the verified session-control endpoint,
+ *   after its own grant check, and never from the request body.
+ *
+ * A context check for `human`, not authentication: a local process that forges a same-origin
+ * browser request passes, as `docs/security.md` records.
+ */
+export function reviewResolveRefusal(c: Context, by: ReviewActor, nativeVoice: boolean): string | null {
+  if (by === "human") return isOperatorDashboardRequest(c) || nativeVoice ? null : DASHBOARD_ONLY_ANSWER;
+  if (by === "foreman") return checkToken(c.req.header("x-harness-token")) ? null : FOREMAN_ANSWER_NEEDS_TOKEN;
+  return null;
 }

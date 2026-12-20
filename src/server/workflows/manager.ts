@@ -1,3 +1,5 @@
+import { WorkflowAttentionProjector } from "./attention-projector.ts";
+import { onUiConfigChanged } from "../ui-config.ts";
 import { WorkflowReader } from "./reader.ts";
 import { PullRequestDraftPreflightUnavailable, PullRequestDraftStagingRequired, ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
 import {
@@ -1105,6 +1107,8 @@ export class WorkflowManager {
    */
   private readonly confirmInjection: typeof confirmReservedInjection;
   private readonly requireSkill: NonNullable<WorkflowManagerOptions["requireSkill"]>;
+  private readonly attention: WorkflowAttentionProjector;
+  private attentionUnsubscribe: (() => void) | null = null;
   private readonly recoveryNotifier: WorkflowRecoveryNotifier;
   private readonly schedule: ReviewScheduler;
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
@@ -1213,6 +1217,10 @@ export class WorkflowManager {
         }
         return { baseSha: verdict.baseSha };
       });
+    this.attention = new WorkflowAttentionProjector(registry, this.store, id => {
+      const result = this.run(id);
+      return result.kind === "found" ? result.detail : null;
+    });
     this.recoveryNotifier = new WorkflowRecoveryNotifier({
       registry,
       store: this.store,
@@ -1293,7 +1301,7 @@ export class WorkflowManager {
         }),
       },
     );
-    this.registry.initializeWorkflowRuns(this.runs());
+    this.registry.initializeWorkflowRuns(this.store.listRunSummaries().map(run => this.attention.stamp(run)));
     this.registry.initializeWorkflowBindings(this.bindingSummaries());
     this.registry.registerWorkflowReset((noteKey) => {
       const removed = this.store.resetForNoteKey(noteKey);
@@ -1336,7 +1344,11 @@ export class WorkflowManager {
       this.publishRun(delivery.runId);
     }
     if (!this.unsubscribe) {
+      this.attentionUnsubscribe = onUiConfigChanged(() => this.attention.tick());
       this.unsubscribe = this.registry.subscribe((event) => {
+        if (event.type === "feature_flags") this.attention.flagsChanged();
+        if (event.type === "workflow_run_remove") this.attention.forget(event.id);
+        if (event.type === "session_remove") this.attention.sessionChanged(event.id);
         if (event.type === "task_upsert") {
           this.bindDispatchedTaskWorkflow(event.task);
           return;
@@ -1367,6 +1379,7 @@ export class WorkflowManager {
           return;
         }
         if (event.type !== "session_upsert") return;
+        this.attention.sessionChanged(event.session.id);
         if (!event.session.pause && this.pausedDeliveries.size > 0) this.offerResumedDeliveries(event.session.id);
         // Pickup is recorded HERE rather than on the sweep: a turn can start and finish
         // between two fifteen-second samples, and the proof would be gone by the time the
@@ -1436,6 +1449,8 @@ export class WorkflowManager {
     this.registry.setIntentAdoptionWriter?.(this.intentAdoptionWriter, true);
     await this.localPlans?.stop();
     for (const cancel of this.transferWaiters) cancel();
+    this.attentionUnsubscribe?.();
+    this.attentionUnsubscribe = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.discoveryUnsubscribe?.();
@@ -1722,7 +1737,7 @@ export class WorkflowManager {
   }
 
   runs(): WorkflowRunSummary[] {
-    return this.store.listRunSummaries();
+    return this.store.listRunSummaries().map(run => this.attention.present(run));
   }
 
   /** Why one run was ended by something other than its own result (a rebind), or null. */
@@ -1758,7 +1773,9 @@ export class WorkflowManager {
     session?: string;
     owner?: { sessionId: string; noteKey: string };
   }): Promise<WorkflowRunPage> {
-    return this.reader.read({ kind: "page", input });
+    return this.reader.read({ kind: "page", input }).then(page => ({
+      ...page, items: page.items.map(run => this.attention.present(run)),
+    }));
   }
 
   events(runId: string, after: number, limit: number): WorkflowEventPage | null {
@@ -1855,6 +1872,7 @@ export class WorkflowManager {
     }
     detail = {
       ...detail,
+      summary: this.attention.present(detail.summary),
       evidenceRecovery: latest ? this.evidenceRecoveryFor(detail.run, latest) : null,
       intentAdoptions: this.store.listRunIntentAdoptions(detail.run.id),
       // Currency is the preview's: with it off, a run reads as it did before adoptions existed.
@@ -13410,6 +13428,7 @@ export class WorkflowManager {
   }
 
   private startEngineAndMaintenance(): void {
+    this.attention.tick();
     this.engine.start();
     this.recoverSessionActions();
     // A run blocked as `session_lost` before this daemon started - by the restart that brought
@@ -13434,6 +13453,7 @@ export class WorkflowManager {
           // Also here rather than on a timer of its own: this asks whether provider-owned
           // cleanup for a blocked run has settled. One observer, one interval, one answer.
           this.engine.resumeClearedCheckCleanup();
+          this.attention.tick();
         },
         this.options.resumptionIntervalMs ?? WORKFLOW_RESUMPTION_INTERVAL_MS,
       );
@@ -14824,7 +14844,7 @@ export class WorkflowManager {
     }
     const summary = this.store.runSummary(runId);
     if (!summary || runIsTerminal(summary)) this.inspectorFeedbackRefreshes.delete(runId);
-    if (summary) this.registry.upsertWorkflowRun(summary);
+    if (summary) this.registry.upsertWorkflowRun(this.attention.stamp(summary));
     // After the upsert, so the dashboard has the new state before a session is told about it.
     this.recoveryNotifier.consider(runId);
   }
@@ -14840,6 +14860,7 @@ export class WorkflowManager {
    * an armed session is unarmed, which is the bug this stream exists to end.
    */
   private publishBinding(bindingId: string): void {
+    this.attention.bindingChanged(bindingId);
     const summary = this.store.bindingSummary(bindingId);
     if (!summary || summary.state === "archived") {
       this.registry.removeWorkflowBinding(bindingId);

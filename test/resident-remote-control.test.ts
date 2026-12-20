@@ -159,3 +159,17 @@ test("residents.remoteControl.onWhileRunning is readable by a session and refuse
   assert.equal(!write.ok && write.error, "read_only");
   assert.equal(residentRemoteControlOn(store.getResidentProfile("rc-off")!.settings), false, "nothing was written");
 });
+
+test("only the restart route names a restart's request id: the CLI and dashboard launches refuse it", async () => {
+  const { CliResidentLaunchRequestSchema } = await import("../src/shared/home-dispatch-resident-profiles.ts");
+  const { LaunchResidentRequestSchema } = await import("../src/shared/protocol.ts");
+  const { residentRestartRequestId } = await import("../src/shared/residents.ts");
+  // A restart's request id carries the replaced run's Remote Control into the new run.
+  const reserved = residentRestartRequestId("run-with-remote-control");
+  for (const schema of [CliResidentLaunchRequestSchema, LaunchResidentRequestSchema]) {
+    const refused = schema.safeParse({ requestId: reserved });
+    assert.equal(refused.success, false);
+    assert.match(refused.error!.issues.map((issue) => issue.message).join("\n"), /reserved for profile restarts/);
+    assert.equal(schema.safeParse({ requestId: "cli-launch-1" }).success, true);
+  }
+});

@@ -41,7 +41,13 @@ import {
   taskKindCreator,
   taskKindPersonaRefusal,
 } from "./task.ts";
-import { LaunchResidentSchema, NewResidentProfileSettingsSchema, ResidentProfileRevisionRequestSchema } from "./residents.ts";
+import {
+  LaunchResidentSchema,
+  NewResidentProfileSettingsSchema,
+  RESIDENT_RESTART_REQUEST_ID_REFUSAL,
+  ResidentProfileRevisionRequestSchema,
+  isResidentRestartRequestId,
+} from "./residents.ts";
 import { ResidentProfileOverridesSchema } from "./resident-overrides.ts";
 import type { HarnessLaunchedTaskKind } from "./task.ts";
 import {
@@ -10852,8 +10858,8 @@ export type ArchiveResidentProfile = z.infer<typeof ArchiveResidentProfileSchema
 
 /** `POST /api/residents/profiles/:id/launch`. Restart IDs belong only to the restart route. */
 export const LaunchResidentRequestSchema = LaunchResidentSchema.refine(
-  (input) => !input.requestId.startsWith("resident-restart:"),
-  { message: "This request ID is reserved for profile restarts.", path: ["requestId"] },
+  (input) => !isResidentRestartRequestId(input.requestId),
+  { message: RESIDENT_RESTART_REQUEST_ID_REFUSAL, path: ["requestId"] },
 ).refine(
   (input) => !input.requestId.startsWith("copilot:"),
   { message: "This request ID is reserved for Mission Control's own Copilot launches.", path: ["requestId"] },

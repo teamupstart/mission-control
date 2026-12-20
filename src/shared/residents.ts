@@ -1032,6 +1032,17 @@ export type ResidentRestartRequest = z.infer<typeof ResidentRestartRequestSchema
 
 const RESIDENT_RESTART_REQUEST_PREFIX = "resident-restart:";
 
+/**
+ * Whether a caller-chosen launch request id takes the restart route's own prefix. Only that route
+ * builds one: a replacement's request id carries the replaced run's Remote Control into it (Phase 6),
+ * so every launch schema a caller fills in refuses it.
+ */
+export function isResidentRestartRequestId(requestId: string): boolean {
+  return requestId.startsWith(RESIDENT_RESTART_REQUEST_PREFIX);
+}
+
+export const RESIDENT_RESTART_REQUEST_ID_REFUSAL = "This request ID is reserved for profile restarts.";
+
 export function residentRestartRequestId(runId: string): string {
   return `${RESIDENT_RESTART_REQUEST_PREFIX}${runId}`;
 }

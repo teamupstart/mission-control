@@ -228,6 +228,70 @@ test("a replaced session that ends before its replacement's enable answers leave
   assert.equal(oldHandle.released, 0, "the replaced driver is gone; nothing to release");
 });
 
+test("an enable that times out keeps the handover, so a late on still takes the remote session over", async (t) => {
+  const { sup, old, oldHandle, newHandle } = await restartPair(t, "late");
+  newHandle.push({ kind: "remote_control", state: "error", error: "Remote Control did not answer in time." });
+  await drain();
+  assert.equal(oldHandle.released, 0);
+  // The enable may still answer on the replaced run's remote session: the replaced run must not close it.
+  newHandle.push({ kind: "remote_control", state: "on", url: "https://claude.ai/code/cse_late", bridgeId: "cse_late" });
+  await drain();
+  assert.equal(oldHandle.released, 1, "the late on took it over");
+  assert.equal(getSdkSessionRemoteControl(old.id)?.wanted, false);
+  await sup.stop(old.id, { endRemoteControl: true });
+  assert.deepEqual(oldHandle.remoteCalls, [true], "the replacement's remote session stayed open");
+});
+
+test("a replaced session that ends after its replacement's enable timed out leaves the remote session open", async (t) => {
+  const { sup, old, oldHandle, newHandle } = await restartPair(t, "timeout-end");
+  newHandle.push({ kind: "remote_control", state: "error", error: "Remote Control did not answer in time." });
+  await drain();
+  await sup.stop(old.id, { endRemoteControl: true });
+  assert.deepEqual(oldHandle.remoteCalls, [true], "not closed while the replacement's enable may still answer");
+  assert.equal(getSdkSessionRemoteControl(old.id)?.bridgeId, "cse_timeout-end", "kept as the record of an open remote session");
+});
+
+/** A replaced run with Remote Control on, and a replacement whose driver launch waits on `launched`. */
+async function launchingReplacement(t: TestContext, prefix: string, launched: Promise<FakeHandle>) {
+  remoteControlFlag(t);
+  const profile = `p-${prefix}`;
+  residentRun(profile, `Restarter ${prefix}`, `${prefix}-old`, `${prefix}-old-task`);
+  const oldHandle = fakeHandle(`cse_${prefix}`);
+  const fake = withFakeDriver([oldHandle, launched as unknown as FakeHandle]);
+  t.after(fake.restore);
+  const sup = await supervisor(t);
+  const old = await sup.start({ ...START, cwd: `/wt/${prefix}-old`, taskId: `${prefix}-old-task` });
+  await sup.setRemoteControl(old.id, true);
+  residentRun(profile, `Restarter ${prefix}`, `${prefix}-new`, `${prefix}-new-task`, { launchRequestId: residentRestartRequestId(`${prefix}-old`) });
+  const starting = sup.start({ ...START, cwd: `/wt/${prefix}-new`, taskId: `${prefix}-new-task` });
+  for (let i = 0; i < 50 && fake.calls.length < 2; i++) await drain(1);
+  assert.equal(fake.calls[1]?.remoteControl?.bridgeId, `cse_${prefix}`, "the replacement read the remote session before its driver started");
+  return { sup, old, oldHandle, starting };
+}
+
+test("a replaced session that ends while its replacement is still launching leaves the remote session open for it", async (t) => {
+  let launch: (handle: FakeHandle) => void = () => {};
+  const { sup, old, oldHandle, starting } = await launchingReplacement(t, "launching", new Promise((resolve) => { launch = resolve; }));
+  await sup.stop(old.id, { endRemoteControl: true });
+  assert.deepEqual(oldHandle.remoteCalls, [true], "not closed under the replacement about to reattach it");
+  assert.equal(getSdkSessionRemoteControl(old.id)?.bridgeId, "cse_launching");
+  const newHandle = fakeHandle("cse_launching");
+  launch(newHandle);
+  const replacement = await starting;
+  newHandle.push({ kind: "remote_control", state: "on", url: "https://claude.ai/code/cse_launching", bridgeId: "cse_launching" });
+  await drain();
+  assert.equal(getSdkSessionRemoteControl(replacement.id)?.bridgeId, "cse_launching");
+});
+
+test("a replacement whose launch fails takes nothing over: the replaced session still closes its own", async (t) => {
+  let fail: (error: Error) => void = () => {};
+  const { sup, old, oldHandle, starting } = await launchingReplacement(t, "failing", new Promise((_, reject) => { fail = reject; }));
+  fail(new Error("the driver could not start"));
+  await assert.rejects(starting, /could not start/);
+  await sup.stop(old.id, { endRemoteControl: true });
+  assert.deepEqual(oldHandle.remoteCalls, [true, false], "its own remote session is closed with it (D17)");
+});
+
 test("a per-run off lasts through a relaunch of the same run, though its profile has it on", async (t) => {
   remoteControlFlag(t);
   residentRun("p-run-off", "Sleeper", "run-run-off", "task-run-off", { on: true });

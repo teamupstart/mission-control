@@ -1321,10 +1321,11 @@ export interface SdkSessionHandle {
   setRemoteControl?(enabled: boolean, name: string): Promise<SdkRemoteControlResult>;
   /**
    * Forget this session's remote session without asking the CLI to close it: a resident's
-   * replacement run has reattached it (Phase 6). Emits `remote_control` off. Absent on a driver
-   * with no Remote Control.
+   * replacement run has reattached it (Phase 6). Emits `remote_control` off. `bridgeId` names that
+   * remote session: an enable of this session's that answers late on it leaves it open, since it
+   * is the replacement's now. Absent on a driver with no Remote Control.
    */
-  releaseRemoteControl?(): void;
+  releaseRemoteControl?(bridgeId: string): void;
   /**
    * Whether the live query offers Remote Control right now: false when the installed SDK lacks the
    * method. Read by the route before it asks; absent reads as available.

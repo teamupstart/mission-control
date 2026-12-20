@@ -335,8 +335,10 @@ export class SdkSupervisor {
   private remoteSeq = 0;
   /**
    * Resident runs reattaching the remote session of the run they replaced (Phase 6), by the new
-   * session's id: the replaced session and that remote session's id. Settled by the new session's
-   * first enable (`settleRemoteHandover`), or by the replaced session ending first.
+   * session's id: the replaced session and that remote session's id. Reserved by `start` as soon as
+   * it reads that remote session, so the replaced session cannot close it while the new one is still
+   * launching; dropped if that launch fails. Settled by the new session's first enable that answers
+   * on or off (`settleRemoteHandover`), or by the new session ending first.
    */
   private remoteHandovers = new Map<string, { sessionId: string; bridgeId: string }>();
   /**
@@ -772,6 +774,9 @@ export class SdkSupervisor {
         input.agent,
         (taskId) => this.registry.getTask(taskId)?.sessionId ?? sdkSessionIdsForTask(taskId).at(-1) ?? null,
       );
+      // Reserved from here, not from `adopt`: a stop that ends the replaced session while this one
+      // is still launching must leave the remote session open for it (`endRemoteControl`).
+      if (residentRemote?.handoverFrom) this.remoteHandovers.set(id, residentRemote.handoverFrom);
       const residentStateDir = await residentStateForTask(input.taskId);
       const boundary = await residentSystemBoundaryForTask(input.agent, input.taskId);
       const preapproved = preapprovedMissionToolsFor(boundary, input.preapprovedMissionTools ?? []);
@@ -844,6 +849,8 @@ export class SdkSupervisor {
         workUnitId: input.workUnitId ?? null,
       });
     } catch (error) {
+      // A replacement that never started takes nothing over: the replaced session keeps its own.
+      this.remoteHandovers.delete(id);
       try {
         cleanupDisposableAgentStateHome(stateHome);
       } catch (cleanupError) {
@@ -854,6 +861,7 @@ export class SdkSupervisor {
       throw error;
     }
     if (this.shuttingDown) {
+      this.remoteHandovers.delete(id);
       try {
         await handle.stop().catch(() => {});
         cleanupDisposableAgentStateHome(stateHome);
@@ -910,6 +918,7 @@ export class SdkSupervisor {
         ...(residentRemote?.handoverFrom ? { remoteHandover: residentRemote.handoverFrom } : {}),
       });
     } catch (error) {
+      this.remoteHandovers.delete(id);
       try {
         await handle.stop().catch(() => {});
         cleanupDisposableAgentStateHome(stateHome);
@@ -1398,12 +1407,15 @@ export class SdkSupervisor {
    * A resident replacement run's enable answered (Phase 6). Back on the replaced run's own remote
    * session: the replaced session lets go of it, with no call to the CLI, so its end neither closes
    * the remote session nor re-enables it, and the phone stays on the one remote session. On a new
-   * remote session (the reattach was refused, D16), or after an error or an off, nothing was taken
-   * over and the replaced session keeps its own, closing it when it ends.
+   * remote session (the reattach was refused, D16), or after an off, nothing was taken over and the
+   * replaced session keeps its own, closing it when it ends. An error settles nothing: an enable that
+   * timed out may still answer on, late, on the replaced run's remote session, and until it does
+   * the replaced session must not close it. The handover then lasts until an on or an off, or until
+   * the new session ends.
    */
   private settleRemoteHandover(id: string, evt: Extract<SdkEvent, { kind: "remote_control" }>): void {
     const handover = this.remoteHandovers.get(id);
-    if (!handover || evt.state === "connecting") return;
+    if (!handover || evt.state === "connecting" || evt.state === "error") return;
     this.remoteHandovers.delete(id);
     if (evt.state !== "on" || evt.bridgeId !== handover.bridgeId) return;
     this.releaseRemoteControl(handover.sessionId, handover.bridgeId);
@@ -1418,7 +1430,7 @@ export class SdkSupervisor {
     const stored = getSdkSessionRemoteControl(sessionId);
     if (!stored?.wanted || stored.bridgeId !== bridgeId) return;
     setSdkSessionRemoteControl(sessionId, { wanted: false, bridgeId: null, url: null });
-    this.handles.get(sessionId)?.releaseRemoteControl?.();
+    this.handles.get(sessionId)?.releaseRemoteControl?.(bridgeId);
     console.log(`[sdk] Remote Control of ${sessionId} moved to its resident's replacement run`);
   }
 

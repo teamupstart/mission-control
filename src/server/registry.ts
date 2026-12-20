@@ -14959,11 +14959,6 @@ const AWAITING_CONTEST_WINDOW_MS = 2 * 60_000;
 const STEER_RECEIPTS_KEPT = 5;
 
 /**
- * The identity fields (`id`, `agent`, `tty`, `startedAt`, `firstSeen`) are grouped
- * into a deliberate block up top since they share one reason; everything after
- * follows `Session`'s own field order, so the two can be diffed by eye.
- */
-/**
  * `Session.remoteControl` after one driver report. The bridge id is the supervisor's alone and
  * never copied here. `since` survives a reconnect; `movedAt` survives until Remote Control is off,
  * so the dashboard shows the new-link notice once per move (D16).
@@ -14994,6 +14989,11 @@ export function nextRemoteControl(
   }
 }
 
+/**
+ * The identity fields (`id`, `agent`, `tty`, `startedAt`, `firstSeen`) are grouped
+ * into a deliberate block up top since they share one reason; everything after
+ * follows `Session`'s own field order, so the two can be diffed by eye.
+ */
 export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   // Invariant for the life of a map entry, not state: terminal sessions use one
   // `proc:<tty>:<pid>:<startMs>` identity and SDK sessions one `sdk:<uuid>` registration;

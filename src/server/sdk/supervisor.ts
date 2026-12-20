@@ -104,6 +104,7 @@ import {
   lowerSdkSessionContextFixed,
   restoreSdkSessionContextFixed,
   getSdkSessionRemoteControl,
+  markSdkSessionRemoteControlUnclosed,
   noteSdkSessionRemoteBridge,
   setSdkSessionRemoteControl,
   type SdkSessionRow,
@@ -316,6 +317,8 @@ export class SdkSupervisor {
   private handles = new Map<string, SdkSessionHandle>();
   /** Remote Control enables queued or waiting on claude.ai, per session (`setRemoteControl`). */
   private remoteEnabling = new Map<string, number>();
+  /** A session-end close in flight, which a second ending stop awaits rather than cutting off. */
+  private remoteEnding = new Map<string, Promise<void>>();
   /**
    * The handle last adopted for each session id, kept past teardown while its process scans
    * finish. A scan may record a lifetime only for its own handle, so a later adoption under
@@ -1347,26 +1350,46 @@ export class SdkSupervisor {
   /**
    * End Remote Control because the session itself is ending (D17): its task completed, was
    * cancelled, rescheduled, reclaimed or removed, the operator killed it, or it moved to a terminal
-   * (the callers that pass `endRemoteControl`; docs/sessions.md#remote-control). Forgets the remote
-   * session first, so nothing ever reattaches it, then asks the driver to close it, bounded: a driver that does not
-   * answer must not hold the stop. Null when Remote Control was never on, which keeps every
-   * ordinary stop exactly as synchronous as it was.
+   * (the callers that pass `endRemoteControl`; docs/sessions.md#remote-control). Asks the driver to
+   * close the remote session, bounded: a driver that does not answer must not hold the stop. The
+   * stored value is cleared only once the driver confirms. A close that fails or does not answer in
+   * time turns it off but keeps the remote session id, so nothing re-enables it and a later ending
+   * stop can ask again. A second ending stop awaits the close in flight. Null when Remote Control
+   * was never on, which keeps every ordinary stop exactly as synchronous as it was.
    */
   private endRemoteControl(id: string): Promise<void> | null {
+    const inFlight = this.remoteEnding.get(id);
+    if (inFlight) return inFlight;
     const stored = getSdkSessionRemoteControl(id);
     if (!stored?.wanted && !stored?.bridgeId) return null;
-    setSdkSessionRemoteControl(id, { wanted: false, bridgeId: null, url: null });
     const handle = this.handles.get(id);
-    if (!handle?.setRemoteControl) return null;
+    if (!handle?.setRemoteControl) {
+      // No live driver to tell: the remote session cannot be closed now, and must not come back.
+      markSdkSessionRemoteControlUnclosed(id);
+      return null;
+    }
     const session = this.registry.getSession(id);
     const name = session ? remoteControlNameForSession(session) : id;
-    const closing = handle.setRemoteControl(false, name).then(() => {}, (error: unknown) => {
+    let settled = false;
+    const closing = handle.setRemoteControl(false, name).then(() => {
+      settled = true;
+      setSdkSessionRemoteControl(id, { wanted: false, bridgeId: null, url: null });
+      console.log(`[sdk] Remote Control off for ${id}: the session ended`);
+    }, (error: unknown) => {
+      settled = true;
+      markSdkSessionRemoteControlUnclosed(id);
       // Never the link: the CLI's refusal names no URL, and this line names the session alone.
       console.warn(`[sdk] Remote Control could not be turned off for ${id} as it ended: ${error instanceof Error ? error.message : String(error)}`);
     });
-    return Promise.race([closing, sleep(REMOTE_CONTROL_END_MS)]).then(() => {
-      console.log(`[sdk] Remote Control off for ${id}: the session ended`);
+    const ending = Promise.race([closing, sleep(REMOTE_CONTROL_END_MS)]).then(() => {
+      if (settled) return;
+      markSdkSessionRemoteControlUnclosed(id);
+      console.warn(`[sdk] Remote Control did not confirm it was off for ${id} as it ended`);
+    }).finally(() => {
+      this.remoteEnding.delete(id);
     });
+    this.remoteEnding.set(id, ending);
+    return ending;
   }
 
   /**
@@ -1594,15 +1617,6 @@ export class SdkSupervisor {
     // hibernation, a dispatch cleanup or a resident relaunch reattaches it.
     const ending = options.endRemoteControl ? this.endRemoteControl(id) : null;
     return ending ? ending.then(() => this.drain(id)) : this.drain(id);
-  }
-
-  /**
-   * Stop a session's driver while keeping its Remote Control state, named for a caller that starts
-   * the session again and wants the same remote session back (a resident relaunch, Phase 6). The
-   * same as a plain `stop`; it exists so that caller states its intent.
-   */
-  stopKeepingRemoteControl(id: string): Promise<void> {
-    return this.stop(id);
   }
 
   /**

@@ -141,16 +141,16 @@ export function controlRequest(target: string, command: SingleRequestControlActi
   }
 }
 
-/**
- * Whether a request identifies an agent rather than the operator's dashboard: the machine token and
- * a signed agent credential are what an agent carries, and the dashboard's own browser sends
- * neither. The one definition of the line, shared by every route whose answer differs by audience.
- */
 /** A session as any reader other than the operator's dashboard may see it: no Remote Control link. */
 export function withoutRemoteControlLink(session: Session): Session {
   return session.remoteControl?.url === undefined ? session : { ...session, remoteControl: redactRemoteControl(session.remoteControl) };
 }
 
+/**
+ * Whether a request identifies an agent rather than the operator's dashboard: the machine token and
+ * a signed agent credential are what an agent carries, and the dashboard's own browser sends
+ * neither. The one definition of the line, shared by every route whose answer differs by audience.
+ */
 export function isAgentCaller(c: Context): boolean {
   // Exactly the markers `sessionControlCallerRefusal` has always refused. Deliberately not `operatorRefusal`:
   // that one also refuses the `foreman` actor, which this door has never refused, and Foreman files intent

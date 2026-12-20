@@ -279,3 +279,45 @@ test("an operator disable that lands while a reattach is in flight wins", async 
   assert.deepEqual(events.map((event) => event.state), ["connecting", "off"], "the late answer is dropped");
   await handle.stop();
 });
+
+test("a disable the CLI does not accept keeps Remote Control wanted, and the next disable asks the CLI again", async () => {
+  let failDisable = true;
+  const { spec, starts } = harness(async (call) => {
+    if (call.enabled) return opened(6);
+    if (failDisable) throw new Error("The bridge did not answer");
+    return {};
+  });
+  const handle = await spec.launch(launchOptions());
+  await handle.setRemoteControl!(true, "Nova");
+  await assert.rejects(handle.setRemoteControl!(false, "Nova"), { message: "The bridge did not answer" });
+  const failed = await remoteEvents(handle.events, (event) => event.state === "error");
+  assert.equal(failed.at(-1)!.error, "The bridge did not answer");
+  // Turn off again: the CLI is asked, not skipped, and only its answer reads as off.
+  failDisable = false;
+  assert.deepEqual(await handle.setRemoteControl!(false, "Nova"), { state: "off" });
+  assert.deepEqual(starts[0]!.remoteCalls.map((call) => call.enabled), [true, false, false]);
+  assert.deepEqual((await remoteEvents(handle.events, (event) => event.state === "off")).map((event) => event.state), ["off"]);
+  await handle.stop();
+});
+
+test("a refused enable is not wanted: the next query does not turn it on without the operator", async () => {
+  let refuse = true;
+  const { spec, starts } = harness(async (call) => {
+    if (call.enabled && refuse) throw new Error("Remote Control is not available right now");
+    return call.enabled ? opened(7) : {};
+  });
+  const handle = await spec.launch(launchOptions());
+  starts[0]!.emit({ type: "system", subtype: "init", session_id: "agent-rc", model: "claude-opus-5" });
+  await assert.rejects(handle.setRemoteControl!(true, "Nova"), { message: "Remote Control is not available right now" });
+  refuse = false;
+  // A lost login replaces the process; the replacement must not re-enable what the CLI refused.
+  starts[0]!.emit({ type: "assistant", session_id: "agent-rc", error: "authentication_failed", message: { role: "assistant", content: [] } });
+  starts[0]!.emit({ type: "result", subtype: "error_during_execution", session_id: "agent-rc", errors: ["Not logged in"] });
+  for await (const event of handle.events) if (event.kind === "turn_done") break;
+  await handle.sendIfIdle({ text: "continue" });
+  for (let i = 0; i < 20 && starts.length < 2; i++) await settle();
+  for (let i = 0; i < 20; i++) await settle();
+  assert.equal(starts.length, 2);
+  assert.deepEqual(starts[1]!.remoteCalls, [], "nothing re-enabled on the replacement query");
+  await handle.stop();
+});

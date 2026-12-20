@@ -5812,10 +5812,80 @@ test("a stop that does not end the session keeps Remote Control for the next lau
   const session = await supervisor.start({ ...START, taskId: null });
   await drain();
   await supervisor.setRemoteControl(session.id, true);
-  // Hibernation, a dispatch cleanup and a resident relaunch stop like this.
-  await supervisor.stopKeepingRemoteControl(session.id);
-  assert.deepEqual(calls, [true], "the CLI is never told to turn it off");
+  // Hibernation is a real keep caller: it stops through a plain `stop`, as a dispatch cleanup does.
+  await supervisor.hibernate(session.id);
+  assert.deepEqual(calls, [true], "hibernating never tells the CLI to turn it off");
   const kept = getSdkSessionRemoteControl(session.id);
   assert.equal(kept?.wanted, true);
   assert.equal(kept?.bridgeId, "cse_sup");
+});
+
+/** `remoteHandle`, with its disable answered by `disable` instead of at once. */
+function closingHandle(calls: boolean[], disable: () => Promise<void>): FakeHandle {
+  const handle = remoteHandle(calls);
+  const enable = handle.setRemoteControl!.bind(handle);
+  handle.setRemoteControl = async (enabled: boolean, name: string) => {
+    if (enabled) return enable(true, name);
+    calls.push(false);
+    await disable();
+    return { state: "off" as const };
+  };
+  return handle;
+}
+
+test("a second ending stop waits for the close in flight, and the row clears only once the CLI confirms (D17)", async (t) => {
+  const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
+  const calls: boolean[] = [];
+  const closed = deferred();
+  const handle = closingHandle(calls, () => closed.promise);
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({ ...START, taskId: null });
+  await drain();
+  await supervisor.setRemoteControl(session.id, true);
+
+  // The settled-task closure asks for the stop and then waits for it, both as a session end.
+  const requested = supervisor.requestStop(session.id, { endRemoteControl: true });
+  const first = supervisor.stop(session.id, { endRemoteControl: true });
+  const second = supervisor.stop(session.id, { endRemoteControl: true });
+  await drain();
+  assert.ok(requested);
+  assert.deepEqual(calls, [true, false], "the CLI is asked to close once");
+  assert.equal(getSdkSessionRemoteControl(session.id)?.wanted, true, "nothing is forgotten before the CLI answers");
+  let secondDone = false;
+  void second.then(() => { secondDone = true; });
+  await drain();
+  assert.equal(secondDone, false, "the second stop does not cut the close off");
+  closed.resolve();
+  await Promise.all([first, second]);
+  const ended = getSdkSessionRemoteControl(session.id);
+  assert.deepEqual([ended?.wanted, ended?.bridgeId, ended?.url], [false, null, null]);
+});
+
+test("a close the CLI refuses as the session ends keeps the remote session id and never reads as on again (D17)", async (t) => {
+  const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
+  const calls: boolean[] = [];
+  const handle = closingHandle(calls, async () => { throw new Error("The bridge did not answer"); });
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({ ...START, taskId: null });
+  await drain();
+  await supervisor.setRemoteControl(session.id, true);
+  const lines: string[] = [];
+  const saved = { log: console.log, warn: console.warn };
+  console.log = (...args: unknown[]) => { lines.push(args.join(" ")); };
+  console.warn = (...args: unknown[]) => { lines.push(args.join(" ")); };
+  try {
+    await supervisor.stop(session.id, { endRemoteControl: true });
+  } finally {
+    Object.assign(console, saved);
+  }
+  const ended = getSdkSessionRemoteControl(session.id);
+  assert.deepEqual([ended?.wanted, ended?.bridgeId, ended?.url], [false, "cse_sup", null]);
+  assert.ok(lines.some((line) => line.includes("could not be turned off")), lines.join(" | "));
+  assert.ok(lines.every((line) => !line.includes("Remote Control off for")), "off is logged only on a confirmed close");
 });

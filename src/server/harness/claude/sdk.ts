@@ -508,6 +508,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
   };
   /** Bumped by every operator change, so the answer to an earlier request never overrides a later one. */
   private remoteGeneration = 0;
+  /**
+   * Set when the last operator request failed or timed out, so this object cannot know whether the
+   * CLI holds a remote session open; the next disable then asks the CLI rather than assuming off.
+   */
+  private remoteUncertain = false;
   /** How long one enable may take (`ClaudeSdkDeps.remoteControlTimeoutMs`). */
   remoteControlTimeoutMs = REMOTE_CONTROL_TIMEOUT_MS;
   private stopped = false;
@@ -932,14 +937,23 @@ class ClaudeSdkSession implements SdkSessionHandle {
   setRemoteControl = async (enabled: boolean, name: string): Promise<SdkRemoteControlResult> => {
     const query = this.requireQuery();
     const generation = ++this.remoteGeneration;
+    // What stands if the CLI does not accept this change: the caller persists nothing on a
+    // failure, so this object must go back to what the stored row still says.
+    const before = this.remote;
     if (!enabled) {
-      const wasWanted = this.remote.wanted;
-      this.remote = { wanted: false, name: this.remote.name, bridgeId: null, url: null };
-      if (typeof query.enableRemoteControl === "function" && (wasWanted || this.remoteKnownOn())) {
+      const askCli = before.wanted || this.remoteKnownOn();
+      // Cleared before the call so an enable still connecting reads as overtaken (`stale`).
+      this.remote = { wanted: false, name: before.name, bridgeId: null, url: null };
+      if (typeof query.enableRemoteControl === "function" && askCli) {
         try {
           await this.callRemoteControl(query, false);
+          this.remoteUncertain = false;
         } catch (error) {
           if (generation === this.remoteGeneration) {
+            // The CLI was not told: keep what was asked for, so a retry asks it again rather
+            // than reporting off over a remote session that may still be open.
+            this.remote = before;
+            this.remoteUncertain = true;
             this.out.emit({ kind: "remote_control", state: "error", error: remoteControlError(error) });
           }
           throw error;
@@ -949,8 +963,19 @@ class ClaudeSdkSession implements SdkSessionHandle {
       return { state: "off" };
     }
     if (typeof query.enableRemoteControl !== "function") throw new Error(REMOTE_CONTROL_SDK_MISSING);
-    this.remote = { ...this.remote, wanted: true, name };
-    return this.enableRemoteControlOn(query, generation);
+    this.remote = { ...before, wanted: true, name };
+    try {
+      return await this.enableRemoteControlOn(query, generation);
+    } catch (error) {
+      if (generation === this.remoteGeneration) {
+        // A refused or unanswered enable is not wanted: the next query must not turn it on
+        // without the operator's confirmation. A timed-out request may still open a remote
+        // session, so the next disable asks the CLI.
+        this.remote = before;
+        this.remoteUncertain = true;
+      }
+      throw error;
+    }
   };
 
   /**
@@ -966,9 +991,9 @@ class ClaudeSdkSession implements SdkSessionHandle {
     return typeof this.query?.enableRemoteControl === "function";
   }
 
-  /** Whether the last answer this object saw left a remote session open. */
+  /** Whether a remote session may be open: the last answer left one, or the last request failed. */
   private remoteKnownOn(): boolean {
-    return this.remote.url !== null || this.remote.bridgeId !== null;
+    return this.remoteUncertain || this.remote.url !== null || this.remote.bridgeId !== null;
   }
 
   /** One control request, bounded: a CLI that never answers must not hold the caller forever. */
@@ -1025,6 +1050,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
       if (stale()) return this.remote.wanted && generation === this.remoteGeneration ? { state: "on", url, bridgeId } : { state: "off" };
       const moved = reattach !== null && bridgeId !== reattach;
       this.remote = { ...this.remote, bridgeId, url };
+      this.remoteUncertain = false;
       this.out.emit({
         kind: "remote_control",
         state: "on",

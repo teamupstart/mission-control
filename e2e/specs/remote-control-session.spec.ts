@@ -235,7 +235,7 @@ test.describe("an Agent SDK task session", () => {
     await expect(card).toContainText("Agent SDK");
     await expect(card.getByRole("switch", { name: "Remote Control" })).toHaveCount(0);
     const [session] = await api<Array<{ id: string }>>(daemon, "/api/sessions");
-    const refused = await fetch(`${daemon.baseURL}/api/sessions/${session!.id}/remote-control`, {
+    const refused = await fetch(`${daemon.baseURL}/api/sessions/${encodeURIComponent(session!.id)}/remote-control`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: daemon.baseURL },
       body: JSON.stringify({ enabled: true }),
@@ -273,8 +273,9 @@ test.describe("a terminal session", () => {
       await hook("UserPromptSubmit");
       await expect(send).toBeDisabled();
       // The dashboard's own origin, so the refusal is the prompt rule rather than the operator check.
-      const busy = await fetch(`${daemon.baseURL}/api/sessions/${id}/remote-control/terminal`, { method: "POST", headers: { origin: daemon.baseURL } });
-      expect(busy.status).toBe(409);
+      // Encoded as the dashboard encodes it: a terminal id carries its tty, `pts/3` on Linux.
+      const busy = await fetch(`${daemon.baseURL}/api/sessions/${encodeURIComponent(id)}/remote-control/terminal`, { method: "POST", headers: { origin: daemon.baseURL } });
+      expect(busy.status, await busy.clone().text()).toBe(409);
       expect(pane.turns()).toEqual([]);
       await capture(card.locator(".detail-head"), "05-terminal-button-busy");
       await hook("Stop");

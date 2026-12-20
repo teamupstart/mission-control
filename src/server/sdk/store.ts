@@ -641,6 +641,18 @@ export function setSdkSessionRemoteControl(
 }
 
 /**
+ * The session ended but its remote session was not confirmed closed: nothing may re-enable it
+ * (`wanted` off, the link gone), and the remote session id stays so a later ending stop can ask
+ * the CLI to close it again.
+ */
+export function markSdkSessionRemoteControlUnclosed(id: string, now = new Date()): void {
+  openDb()
+    .prepare(`UPDATE sdk_sessions SET remote_control_wanted = 0, remote_control_url = NULL, remote_control_changed_at = ?,
+                updated_at = ? WHERE id = ?`)
+    .run(now.toISOString(), now.getTime(), id);
+}
+
+/**
  * Keep the remote session an automatic re-enable reported (a reattach, or the new one a refused
  * reattach started), without touching whether it is wanted: a late answer must not turn back on a
  * session the operator has since turned off.

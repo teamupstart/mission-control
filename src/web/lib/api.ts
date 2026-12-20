@@ -2764,6 +2764,15 @@ export const api = {
     ),
   setModel: (id: string, model: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/model`, { model }),
+  /** Turn Remote Control on or off for a live Agent SDK session (`remote-control` preview). */
+  setRemoteControl: (id: string, enabled: boolean) =>
+    post<ActionResult & { state?: "on" | "off"; url?: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/remote-control`,
+      { enabled },
+    ),
+  /** Type the harness's `/remote-control` into a terminal session at its prompt. */
+  sendRemoteControlCommand: (id: string) =>
+    post<ActionResult & { message?: string }>(`/api/sessions/${encodeURIComponent(id)}/remote-control/terminal`),
   reset: (id: string, clear = true) =>
     post(`/api/sessions/${encodeURIComponent(id)}/reset`, { clear }),
   /**

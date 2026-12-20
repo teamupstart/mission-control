@@ -1826,6 +1826,10 @@ export type SetSessionEffortInput = z.infer<typeof SetSessionEffortSchema>;
 export const SetSessionModelSchema = z.object({ model: ModelIdSchema });
 export type SetSessionModelInput = z.infer<typeof SetSessionModelSchema>;
 
+/** Turn Remote Control on or off for a live Agent SDK session: `POST /api/sessions/:id/remote-control`. */
+export const SetRemoteControlSchema = z.object({ enabled: z.boolean() }).strict();
+export type SetRemoteControlInput = z.infer<typeof SetRemoteControlSchema>;
+
 /**
  * Turn the Keep Awake mode on or off: `PUT /api/keep-awake`.
  *

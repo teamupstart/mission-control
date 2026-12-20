@@ -471,6 +471,36 @@ private click boundary specifically prevents local HTTP from self-granting this 
 it does not protect against OS-level UI automation or a compromised desktop process. Revocation
 refuses new requests; it does not undo an action already accepted by a runtime.
 
+## Remote Control
+
+Remote Control (`remote-control` preview, [sessions](sessions.md#remote-control)) opens a
+running Claude session to anyone signed in to the operator's claude.ai account, on any device.
+
+- **Who can turn it on.** A request in the operator dashboard's context. `POST /api/sessions/:id/remote-control`
+  and `POST /api/sessions/:id/remote-control/terminal` answer 404 while the flag is off. They
+  refuse with 403 any caller carrying an agent marker (the machine token, a scout credential or
+  an agent actor header), as delegated session control does, and any request that does not come
+  from the dashboard: a browser's `Sec-Fetch-Site: same-origin`, or an `Origin` naming the
+  daemon's own address. That second check is `isOperatorDashboardRequest`, the context check the
+  daemon already uses to tell the operator's dashboard from other readers. Beside the
+  session-control routes' caller refusal, it is a context check, not a credential: a local
+  process that sends no agent marker and sets those headers itself is served as the dashboard.
+  A credential-based gate is a follow-up decision for the operator. No MCP tool
+  turns it on, and Copilot's session refuses it. A phone user steering a session is an agent
+  caller here too.
+- **Confirmation.** Every switch-on opens a dialog naming the session, its reach and its
+  permission mode against what a phone user can do in each mode. A relaunch re-enables without
+  asking, because the operator already confirmed for that session. Only a disable or the end of
+  the session forgets it; [sessions](sessions.md#remote-control) lists which stops end a session
+  and which keep it.
+- **The link.** The link (`session_url`) is stored in `sdk_sessions.remote_control_url` and sent
+  only to the dashboard. It is never logged, and never written to telemetry, reports, evidence or
+  error messages; the driver logs only that Remote Control came on. `GET /api/sessions` and the
+  `/events` stream carry it only to a dashboard request (the same context check); every other
+  reader, and the session-control read, gets the session with the link removed. Opening it
+  needs the operator's own claude.ai sign-in, and the dashboard's **Open** opens only a
+  `https://claude.ai/` address.
+
 ## Inbox card answers
 
 `POST /api/reviews/:id/resolve` answers, approves, rejects or dismisses an inbox card, and records

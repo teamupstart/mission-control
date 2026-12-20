@@ -568,10 +568,13 @@ let checkpointer: WalCheckpointer | undefined;
 // 171: repository setup (`repo_setup_prompts`, and the append-only `repo_setup_tasks` and
 //      `repo_setup_prs`), three new empty tables written only while the `repo-setup` flag is on,
 //      except that `deleteTask` saves a setup task's unmerged pull request URLs whatever the flag.
-// 172: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
+// 172: Remote Control on Agent SDK sessions: `sdk_sessions.remote_control_wanted` (default 0),
+//      `remote_control_bridge_id`, `remote_control_url` and `remote_control_changed_at`, all nullable
+//      with no backfill. Every older row reads as never turned on.
+// 173: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
 //      published each workflow version (`workflow_versions.published_by_json`), nullable with
 //      no backfill: a version published before it existed shows no attribution.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 172;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 173;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2955,7 +2958,14 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- Declared here so a fresh database needs no ALTER for it; upgrades add it in migrate().
       context_fixed_tokens INTEGER,
       -- 1 once a turn of the conversation was answered, so its transcript records a request.
-      context_request_recorded INTEGER
+      context_request_recorded INTEGER,
+      -- Remote Control (schema 172). Declared here so a fresh database needs no ALTER for them;
+      -- upgrades add them in migrate(). Whether the operator turned it on, the remote session a
+      -- relaunch reattaches, the operator's private link, and when it last changed.
+      remote_control_wanted     INTEGER NOT NULL DEFAULT 0,
+      remote_control_bridge_id  TEXT,
+      remote_control_url        TEXT,
+      remote_control_changed_at TEXT
     );
 
     -- Human turns the daemon still owns. Unlike a harness's internal queue, rows here have
@@ -5048,7 +5058,7 @@ function migrate(d: DatabaseSync): void {
   d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
   addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
-  // Who published a version (schema 172): `{source: "library"}` or an approved session request.
+  // Who published a version (schema 173): `{source: "library"}` or an approved session request.
   // Nullable with no backfill: an older version has no attribution and shows none.
   addColumn(d, "workflow_versions", "published_by_json", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
@@ -5141,7 +5151,7 @@ function migrate(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_resident_instruction_proposals_profile
       ON resident_instruction_proposals(profile_id, created_at);
   `);
-  // A session's request for a human-approved workflow library write (schema 172,
+  // A session's request for a human-approved workflow library write (schema 173,
   // `src/server/workflows/authoring-proposals.ts`), bound to the review card that shows it. The
   // card is what the operator answers; this row is what the answer applies. `outcome_json` and
   // `settled_at` are written once, in the transaction that settles the card. The partial unique
@@ -5341,6 +5351,13 @@ function migrate(d: DatabaseSync): void {
   // every older row, which is what they all were.
   addColumn(d, "sdk_sessions", "resume_deferrals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "sdk_sessions", "extra_dirs_json", "TEXT");
+  // Remote Control (`remote-control` preview): whether the operator turned it on, the remote
+  // session a later relaunch reattaches, the operator's private link, and when it last changed.
+  // Every older row is off, which is what it was.
+  addColumn(d, "sdk_sessions", "remote_control_wanted", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "sdk_sessions", "remote_control_bridge_id", "TEXT");
+  addColumn(d, "sdk_sessions", "remote_control_url", "TEXT");
+  addColumn(d, "sdk_sessions", "remote_control_changed_at", "TEXT");
   migrateSdkUnexpectedEnds(d);
 
   // Phase 3 pins the compatibility facts used by explicit reattachment and records the

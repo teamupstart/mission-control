@@ -623,6 +623,22 @@ export interface InterruptSpec {
 }
 
 /**
+ * How the operator reaches this harness's sessions from claude.ai/code and the phone (Remote
+ * Control), per runtime. Behind the `remote-control` preview flag.
+ *
+ * - `sdk`: the Agent SDK driver can turn Remote Control on and off on its own live query
+ *   (`SdkSessionHandle.setRemoteControl`). The live handle still decides: a driver whose installed
+ *   SDK lacks the method is refused with `REMOTE_CONTROL_SDK_MISSING`.
+ * - `terminalCommand`: the slash command a terminal session takes to start Remote Control itself,
+ *   typed by Send /remote-control only while the terminal is at its prompt. Mission Control does
+ *   not track a terminal session's Remote Control state.
+ */
+export interface RemoteControlSpec {
+  sdk: boolean;
+  terminalCommand: string | null;
+}
+
+/**
  * How this harness carries the operator's REPOSITORY STANDING INSTRUCTIONS - text that is
  * not a conversation turn - per runtime.
  *
@@ -842,6 +858,8 @@ interface HarnessCapabilitiesBase {
   interrupt: InterruptSpec | null;
   /** Verified mid-turn delivery, distinct from typing into a terminal composer. */
   steering: InterruptSpec | null;
+  /** Null for a harness with no Remote Control on any runtime. See `RemoteControlSpec`. */
+  remoteControl: RemoteControlSpec | null;
   /**
    * Which channel carries repository standing instructions, per runtime. Never null: a
    * harness with no out-of-band channel declares an empty record and is prefixed instead.
@@ -1031,6 +1049,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // streaming turn stops and the session takes a next prompt.
     interrupt: { runtimes: ["terminal", "sdk"] },
     steering: { runtimes: ["sdk"] },
+    // `Query.enableRemoteControl` on the SDK runtime; Claude Code's own `/remote-control` slash
+    // command in a terminal. Behind the `remote-control` preview flag.
+    remoteControl: { sdk: true, terminalCommand: "/remote-control" },
     // Claude carries operator text that is not a turn on BOTH runtimes, by two different
     // spellings. `--append-system-prompt` is single-valued and the CLI carries no guard
     // against the flag being repeated against itself, so a second flag silently discards
@@ -1266,6 +1287,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // "Conversation interrupted" while the session stays open.
     interrupt: { runtimes: ["terminal", "sdk"] },
     steering: { runtimes: ["sdk"] },
+    remoteControl: null,
     // Only the embedded driver. `thread/start` takes `developerInstructions`; a terminal
     // Codex has no equivalent, so that pair is prefixed into turn one instead.
     standingInstructions: { outOfBand: { sdk: "codex-developer-instructions" } },
@@ -1416,6 +1438,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // real-null-declarer list; the slot's null path is a named fixture there now.
     interrupt: { runtimes: ["terminal", "sdk"] },
     steering: { runtimes: ["sdk"] },
+    remoteControl: null,
     // BOTH runtimes, by the same mechanism, because it is the same mechanism: `pi
     // --append-system-prompt <value>` is the CLI spelling of the resource loader's
     // `appendSystemPrompt`, which the managed driver hands to `createAgentSessionServices`
@@ -1544,6 +1567,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // ACP's `session/cancel`.
     interrupt: { runtimes: ["sdk"] },
     steering: null,
+    remoteControl: null,
     // `_meta.antigravity.systemPrompt.append` on `session/new`, which agy 1.5.28 advertises in
     // `initialize`. A build that stops advertising it falls back to the prompt prefix.
     standingInstructions: { outOfBand: { sdk: "agy-system-prompt-append" } },
@@ -1588,6 +1612,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     multiRepoDispatch: null,
     interrupt: { runtimes: ["sdk"] },
     steering: null,
+    remoteControl: null,
     standingInstructions: { outOfBand: {} },
     artifactPublishing: { publishes: false, unavailable: "Factory Droid does not publish shareable pages." },
   },
@@ -1809,6 +1834,22 @@ const RUNTIME_PROSE: Record<SessionRuntime, string> = {
  */
 export function canInterrupt(agent: AgentType, runtime: SessionRuntime): boolean {
   return HARNESS_CAPABILITIES[agent].interrupt?.runtimes.includes(runtime) ?? false;
+}
+
+/**
+ * Whether this harness's Agent SDK driver can turn Remote Control on for a running session. The
+ * one gate the header switch and `POST /api/sessions/:id/remote-control` both ask.
+ */
+export function offersSdkRemoteControl(agent: AgentType, runtime: SessionRuntime): boolean {
+  return runtime === "sdk" && HARNESS_CAPABILITIES[agent].remoteControl?.sdk === true;
+}
+
+/**
+ * The slash command Send /remote-control types into this terminal session, or null when the
+ * harness has none or the session is not a terminal one.
+ */
+export function remoteControlTerminalCommand(agent: AgentType, runtime: SessionRuntime): string | null {
+  return runtime === "terminal" ? HARNESS_CAPABILITIES[agent].remoteControl?.terminalCommand ?? null : null;
 }
 
 /**

@@ -53,6 +53,7 @@ import { ShapingTileFlag } from "../ShapingChip.tsx";
 import { LaunchFailureNotice } from "../LaunchFailures.tsx";
 import { Keycap } from "../Keycap.tsx";
 import { ModePicker } from "../ModePicker.tsx";
+import { RemoteControlTileMark } from "../RemoteControl.tsx";
 import { canAcceptTask, dropTaskOnSession } from "./BacklogColumn.tsx";
 import { TaskKindMark } from "../TaskKindMark.tsx";
 import { CallSignMark } from "./CallSignMark.tsx";
@@ -815,6 +816,8 @@ export function SessionTile({
               <span className="tile-worktree">{repoLeaf(workspaceRoot)}</span>
             </Tooltip>
           )}
+          {/* Remote Control, beside the branch (picked mock-up view 5): nothing while it is off. */}
+          <RemoteControlTileMark session={session} />
           {shown("lastSeen") && (
             <span className="tile-seen">
               {session.lastActivity ? relativeTime(session.lastActivity) : uptime(session.startedAt)}

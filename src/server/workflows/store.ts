@@ -15278,14 +15278,16 @@ export class WorkflowStore {
     });
   }
 
-  finishPublishAttempt(row: PublishHandoff, outcome: "pending" | "abandoned" | "queued", reason: string, now = Date.now()): boolean {
+  finishPublishAttempt(row: PublishHandoff, outcome: Exclude<PublishHandoff["outcome"], "none">,
+    reason: PublishHandoff["reason"], now = Date.now(), failure?: string): boolean {
     return transaction(this.db, () => {
       const changed = this.db.prepare(`UPDATE workflow_publish_handoffs
         SET outcome = ?, reason = ?, attempts = attempts + 1
         WHERE request_id = ? AND outcome = 'pending' AND attempts = ?`).run(outcome, reason, row.requestId, row.attempts);
       if (!changed.changes) return false;
       this.appendEvent(row.runId, outcome === "abandoned" ? "publish_handoff_abandoned" : "publish_handoff_attempt",
-        { attempt: row.attempts + 1, outcome, reason }, now);
+        { attempt: row.attempts + 1, outcome, reason,
+          ...(failure ? { message: scrubRunnerError(failure).slice(0, 500) } : {}) }, now);
       return true;
     });
   }

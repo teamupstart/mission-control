@@ -19,7 +19,7 @@ import { ReviewManager } from "../src/server/reviews.ts";
 import { QueueManager } from "../src/server/queue.ts";
 import { WorkflowManager } from "../src/server/workflows/manager.ts";
 import { WorkflowStore } from "../src/server/workflows/store.ts";
-import { PublishHandoffRetrier } from "../src/server/workflows/publish-handoff.ts";
+import { MAX_PUBLISH_ATTEMPTS, PublishHandoffRetrier } from "../src/server/workflows/publish-handoff.ts";
 import { BUILTIN_WORKFLOWS } from "../src/server/workflows/builtin-workflows.ts";
 import { TaskManager } from "./helpers/task-manager-fixture.ts";
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
@@ -172,6 +172,20 @@ test("Run again attributes the failed run once and leaves the replacement run un
   assert.equal((await submit()).status, 200);
   assert.deepEqual(f.events(), [{ actor: "operator", surface: "runs", move: "run-again" }]);
   assert.deepEqual(f.store.listEvents(nextId).filter(e => e.kind === "recovery_move"), []);
+});
+
+test("ordinary submissions after completed or cancelled runs have no recovery attribution", async t => {
+  for (const [status, phase] of [["completed", "complete"], ["cancelled", "binding_archived"]] as const) {
+    const f = fixture(t);
+    f.store.setRunState(f.run.id, status, phase, null);
+    t.mock.method(f.workflows, "enqueueSubmit", () => ({ ok: true, value: f.seed() }));
+    const response = await f.app.request("/api/workflow-bindings/" + f.binding.id + "/submit", {
+      method: "POST", body: JSON.stringify({ requestId: f.requestId }),
+      headers: { host: "localhost", "content-type": "application/json" },
+    });
+    assert.equal(response.status, 202);
+    assert.deepEqual(f.events(), []);
+  }
 });
 
 async function assertRefused(f: ReturnType<typeof fixture>, status: number, code: string, message: string,
@@ -337,6 +351,45 @@ test("a failed outbox submit survives archival, retries from SQLite and records 
   assert.equal((await (await f.post()).json()).published, true);
 });
 
+test("persistent outbox failures stop at the attempt limit and release the run from the pending queue", async t => {
+  const f = fixture(t);
+  f.dirty();
+  f.state.available = false;
+  assert.equal((await (await f.post()).json()).reason, "outbox_unavailable");
+  const retrier = new PublishHandoffRetrier(f.store, f.registry, () => f.outbox);
+  for (let i = 1; i < MAX_PUBLISH_ATTEMPTS - 1; i++) retrier.tick();
+  assert.equal(f.receipt()?.outcome, "pending");
+  retrier.tick();
+  f.state.available = true;
+  retrier.tick();
+  assert.equal(f.receipt()?.attempts, MAX_PUBLISH_ATTEMPTS);
+  assert.equal(f.store.pendingPublishHandoffs().some(row => row.runId === f.run.id), false);
+  const replay = await (await f.post()).json();
+  assert.equal(replay.outcome, "abandoned");
+  assert.equal(replay.reason, "retry_exhausted");
+  assert.equal(replay.published, false);
+  assert.equal(f.turns().length, 0);
+  const history = f.store.listEvents(f.run.id).filter(e => e.kind.startsWith("publish_handoff_"));
+  assert.equal(history.length, MAX_PUBLISH_ATTEMPTS);
+  assert.equal(history.at(-1)?.kind, "publish_handoff_abandoned");
+});
+
+test("pre-commit errors record a scrubbed diagnostic and remain retryable", async t => {
+  const f = fixture(t);
+  f.dirty();
+  const submit = t.mock.method(f.outbox, "submitDaemonTurn", () => {
+    throw new Error("queue write failed with Bearer sample-private-value");
+  });
+  assert.equal((await (await f.post()).json()).reason, "outbox_error");
+  const event = f.store.listEvents(f.run.id).find(e => e.kind === "publish_handoff_attempt");
+  assert.match(JSON.stringify(event?.payload), /queue write failed/);
+  assert.doesNotMatch(JSON.stringify(event?.payload), /sample-private-value/);
+  submit.mock.restore();
+  new PublishHandoffRetrier(f.store, f.registry, () => f.outbox).tick();
+  assert.equal(f.receipt()?.outcome, "queued");
+  assert.equal(f.turns().length, 1);
+});
+
 test("a retry abandons an evicted or replaced conversation", async t => {
   for (const changed of [true, false]) {
     const f = fixture(t);
@@ -383,6 +436,8 @@ test("each recovery route attributes successful moves once and stays quiet outsi
   const target = { expectedSessionId: f.session.id, expectedNoteKey: f.binding.noteKey };
   const routes = [
     ["resubmit", "resubmit", {}, "resubmit"],
+    ["resubmit", "resubmit", { resubmitUnchanged: true }, "resubmit-unchanged"],
+    ["resubmit", "resubmit", { captureSubmissionId: "capture" }, "retry-repository-capture"],
     ["retry", "retry", {}, "retry"],
     ["grant-rounds", "grantRepairRounds", { rounds: 1 }, "grant-rounds"],
     ["set-nodes-disabled", "setNodesDisabled", { nodeIds: ["judge"], disabled: true }, "set-nodes-disabled"],
@@ -399,7 +454,7 @@ test("each recovery route attributes successful moves once and stays quiet outsi
   ] as const;
   // Exercise route parsing, target selection and the event store without executing reviewer work.
   let idempotent = false;
-  for (const [, method] of routes) {
+  for (const method of new Set(routes.map(([, method]) => method))) {
     t.mock.method(f.workflows, method, () => ({ ok: true, idempotent,
       value: method === "retryDelivery" || method === "resolveDelivery" ? { runId: id }
         : { ...f.run, run: f.run }, override: {} }));

@@ -6,7 +6,8 @@
  * (`recoveryChoicesFor` below, read through `get_workflow_run`) both consume it, so the two
  * cannot offer different choices for the same run. Browser-safe: no `node:` imports.
  */
-import type { WorkflowDelivery, WorkflowRunDetail } from "./workflow.ts";
+import type { InboxMessageKind } from "./inbox.ts";
+import type { WorkflowDelivery, WorkflowRecoveryOperation, WorkflowRunDetail } from "./workflow.ts";
 import { workflowRunGaveUp } from "./workflow.ts";
 import { workflowInspectorOnlyRepair, BLOCKED_PHASE_SETTINGS, workflowRunPhaseRecognized, WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE, blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowPreparationRecovery, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
 import { orderedSubmissions } from "./workflow-stage-status.ts";
@@ -326,6 +327,17 @@ function runAgainMove(detail: WorkflowRunDetail, preview: boolean): RunNextMove 
   };
 }
 
+const RESUBMIT_MOVES = {
+  unchanged: "resubmit-unchanged",
+  capture: "retry-repository-capture",
+  fresh: "resubmit",
+} as const;
+
+export function resubmitMoveName(input: { resubmitUnchanged?: boolean; captureSubmissionId?: string }) {
+  return input.resubmitUnchanged ? RESUBMIT_MOVES.unchanged
+    : input.captureSubmissionId ? RESUBMIT_MOVES.capture : RESUBMIT_MOVES.fresh;
+}
+
 export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
   const recovery = detail.summary.recovery;
   const primary = recovery?.primary;
@@ -445,7 +457,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
     const repositoryOnly = availability.unchanged === "repository";
     if (repositoryOnly) {
       return {
-        id: "resubmit-unchanged",
+        id: RESUBMIT_MOVES.unchanged,
         kind: "resubmit-unchanged",
         label: preview ? "Preview unchanged" : "Review it anyway",
         tooltip: "Review the same commit and working tree the last round already reviewed",
@@ -465,7 +477,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
       };
     }
     return {
-      id: "resubmit-unchanged",
+      id: RESUBMIT_MOVES.unchanged,
       kind: "resubmit-unchanged",
       label: preview ? "Preview unchanged" : "Review this snapshot anyway",
       tooltip: "Run the review again against the evidence snapshot already taken",
@@ -491,7 +503,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
   }
   if (availability.captureSubmissionId || availability.requestId) {
     return {
-      id: "retry-repository-capture", kind: "resubmit", label: "Retry repository capture",
+      id: RESUBMIT_MOVES.capture, kind: "resubmit", label: "Retry repository capture",
       tooltip: "Capture the checkout again using this round’s reserved evidence",
       path: runPath(detail, "resubmit"),
       body: {
@@ -1002,6 +1014,11 @@ type AttentionRequest =
   | { action: "resolve-delivery" | "retry-delivery"; deliveryId: string;
       parameters: { requestId: string; resolution?: "mark_delivered" | "discard_and_new_round";
         expectedSessionId?: string; expectedNoteKey?: string; confirmation?: string } };
+
+/** Stable event names omit the per-round and per-delivery suffixes of displayed move IDs. */
+export type RecoveryMoveName = WorkflowRecoveryOperation | ReturnType<typeof resubmitMoveName>
+  | Exclude<AttentionRequest["action"], "submit" | "inbox-message" | "resolve-delivery">
+  | WorkflowDeliveryResolution | InboxMessageKind;
 
 export interface WorkflowAttentionMove {
   id: string;

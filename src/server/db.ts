@@ -35,7 +35,7 @@ import type { TaskSourceRef } from "@shared/task-source.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
@@ -1966,8 +1966,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       session_id TEXT NOT NULL,
       note_key TEXT NOT NULL,
       packet TEXT,
-      outcome TEXT NOT NULL CHECK(outcome IN ('none','pending','queued','abandoned')),
-      reason TEXT NOT NULL,
+      outcome TEXT NOT NULL CHECK(outcome IN (${sqlLiterals(WORKFLOW_PUBLISH_OUTCOMES)})),
+      reason TEXT NOT NULL CHECK(reason IN (${sqlLiterals(WORKFLOW_PUBLISH_REASONS)})),
       attempts INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_workflow_publish_pending

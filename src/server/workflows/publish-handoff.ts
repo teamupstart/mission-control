@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { WorkflowPublishResult } from "@shared/workflow.ts";
 import { WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
 import { createPendingTurn } from "../db.ts";
 import type { PendingTurnManager } from "../pending-turns.ts";
@@ -7,18 +8,19 @@ import type { WorkflowStore } from "./store.ts";
 
 export type PublishOutbox = () => Pick<PendingTurnManager, "submitDaemonTurn"> | null;
 
-export interface PublishHandoff {
+// The initial submit and 19 maintenance retries give a live outbox nearly five minutes.
+export const MAX_PUBLISH_ATTEMPTS = 20;
+
+export interface PublishHandoff extends Pick<WorkflowPublishResult, "outcome" | "reason"> {
   requestId: string;
   runId: string;
   sessionId: string;
   noteKey: string;
   packet: string | null;
-  outcome: "none" | "pending" | "queued" | "abandoned";
-  reason: string;
   attempts: number;
 }
 
-export function handoffResult({ runId, outcome, reason }: PublishHandoff) {
+export function handoffResult({ runId, outcome, reason }: PublishHandoff): WorkflowPublishResult {
   return { runId, outcome, reason, published: outcome === "queued" };
 }
 
@@ -42,6 +44,7 @@ export class PublishHandoffRetrier {
       this.store.finishPublishAttempt(row, "abandoned", session ? "conversation_changed" : "session_removed");
       return;
     }
+    let failure: string | undefined;
     try {
       this.outbox()?.submitDaemonTurn(sessionId, (key, now) => {
         if (key !== noteKey) return null;
@@ -55,11 +58,14 @@ export class PublishHandoffRetrier {
           },
         });
       });
-    } catch {
-      // A refresh can also throw *after* commit. The pending-only update below never rewinds it.
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
     }
-    if (this.store.publishHandoff(requestId)?.outcome === "pending") {
-      this.store.finishPublishAttempt(row, "pending", "outbox_unavailable");
-    }
+    // A refresh can throw after commit. Never retry or overwrite a queued receipt.
+    if (this.store.publishHandoff(requestId)?.outcome !== "pending") return;
+    const exhausted = row.attempts + 1 >= MAX_PUBLISH_ATTEMPTS;
+    this.store.finishPublishAttempt(row, exhausted ? "abandoned" : "pending",
+      exhausted ? "retry_exhausted" : failure === undefined ? "outbox_unavailable" : "outbox_error",
+      Date.now(), failure);
   }
 }

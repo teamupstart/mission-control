@@ -120,7 +120,8 @@ import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, 
 import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
-import { recordRecoveryMove, recoveryOrigin, workflowAuthorization } from "./workflows/recovery-move.ts";
+import { resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
+import { recordRecoveryResult, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
 import { PullRequestDraftError } from "./workflows/pull-request-writing.ts";
@@ -3708,9 +3709,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     try {
       const prior = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? manager.store.latestRunForBinding(c.req.param("id")) : null;
+      // Once enqueueSubmit creates a successor the old run can no longer offer Run again.
+      const runAgain = prior?.status === "failed" && manager.store.runSummary(prior.id)?.recovery?.primary === "run-again";
       const result = manager.enqueueSubmit(c.req.param("id"), parsed.data);
-      if (prior && result.ok && !result.idempotent && prior.id !== result.value.run.id) {
-        recordRecoveryMove(manager.store, prior.id, { ...recoveryOrigin(c), move: "run-again" });
+      if (runAgain && result.ok && prior.id !== result.value.run.id) {
+        recordRecoveryResult(c, manager.store, result, "run-again", prior.id);
       }
       return result.ok
         ? c.json(
@@ -3954,7 +3957,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     try {
       const result = await manager.resubmit(c.req.param("id"), parsed.data);
-      if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: parsed.data.resubmitUnchanged ? "resubmit-unchanged" : parsed.data.captureSubmissionId ? "retry-repository-capture" : "resubmit" });
+      recordRecoveryResult(c, manager.store, result, resubmitMoveName(parsed.data));
       return result.ok
         ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
         : workflowRuntimeFailure(c, result);
@@ -3972,7 +3975,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const parsed = await parseBody(c, RetryWorkflowEvidenceReadinessSchema);
       if (!parsed.ok) return parsed.res;
       const result = await manager.recoverEvidence(c.req.param("id"), c.req.param("submissionId"), parsed.data.requestId);
-      if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "recover-evidence" });
+      recordRecoveryResult(c, manager.store, result, "recover-evidence");
       return result.ok ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false }) : workflowRuntimeFailure(c, result);
     });
   app.post(
@@ -3991,7 +3994,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         c.req.param("submissionId"),
         parsed.data.requestId,
       );
-      if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "retry-evidence-readiness" });
+      recordRecoveryResult(c, manager.store, result, "retry-evidence-readiness");
       return result.ok
         ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
         : workflowRuntimeFailure(c, result);
@@ -4015,7 +4018,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         parsed.data.reason,
         parsed.data.acknowledgedRisk,
       );
-      if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "override-evidence-readiness" });
+      recordRecoveryResult(c, manager.store, result, "override-evidence-readiness");
       if (result.ok) return c.json({ override: result.override, idempotent: result.idempotent });
       switch (result.reason) {
         case "not_found":
@@ -4047,7 +4050,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, RetryWorkflowRunSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.retry(c.req.param("id"), parsed.data);
-    if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "retry" });
+    recordRecoveryResult(c, manager.store, result, "retry");
     return result.ok
       ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
@@ -4062,7 +4065,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     const result = await manager.cancelAndPublish(c.req.param("id"), parsed.data, workflowAuthorization(c));
     if (!result.ok) return workflowRuntimeFailure(c, result);
-    if (!result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "cancel-and-publish" });
+    recordRecoveryResult(c, manager.store, result, "cancel-and-publish");
     return c.json({ ...result.value, idempotent: result.idempotent ?? false });
   });
   app.post("/api/workflow-runs/:id/cancel", async (c) => {
@@ -4071,7 +4074,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, CancelWorkflowRunSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.cancel(c.req.param("id"), parsed.data.requestId);
-    if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "cancel" });
+    recordRecoveryResult(c, manager.store, result, "cancel");
     return result.ok
       ? c.json({ run: manager.presentRun(result.value), idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
@@ -4082,7 +4085,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, GrantWorkflowRepairRoundsSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.grantRepairRounds(c.req.param("id"), parsed.data);
-    if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "grant-rounds" });
+    recordRecoveryResult(c, manager.store, result, "grant-rounds");
     /*
      * `idempotent` reported, as every sibling action reports it.
      *
@@ -4109,7 +4112,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorkflowRunActionSchema);
     if (!parsed.ok) return parsed.res;
     const result = await manager.preparePr(c.req.param("id"), parsed.data.requestId);
-    if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "prepare-pr" });
+    recordRecoveryResult(c, manager.store, result, "prepare-pr");
     return result.ok
       ? c.json({ delivery: result.value, idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
@@ -4122,7 +4125,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = parsed.data.recoverStaleGrant
       ? await manager.recoverStaleInspectorGrant(c.req.param("id"), parsed.data.requestId, parsed.data.recoverStaleGrant)
       : manager.recheckInspector(c.req.param("id"), parsed.data.requestId);
-    if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "recheck-inspector" });
+    recordRecoveryResult(c, manager.store, result, "recheck-inspector");
     return result.ok
       ? c.json({ run: manager.presentRun(result.value), idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
@@ -4133,7 +4136,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, SetWorkflowNodesDisabledSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.setNodesDisabled(c.req.param("id"), parsed.data);
-    if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "set-nodes-disabled" });
+    recordRecoveryResult(c, manager.store, result, "set-nodes-disabled");
     return result.ok
       ? c.json({ run: manager.presentRun(result.value), idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
@@ -4164,7 +4167,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, RestartFullWorkflowSchema);
     if (!parsed.ok) return parsed.res;
     const result = await manager.restartFull(c.req.param("id"), parsed.data);
-    if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, c.req.param("id"), { ...recoveryOrigin(c), move: "restart-full" });
+    recordRecoveryResult(c, manager.store, result, "restart-full");
     return result.ok
       ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
@@ -4175,7 +4178,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, RetryWorkflowDeliverySchema);
     if (!parsed.ok) return parsed.res;
     const result = await manager.retryDelivery(c.req.param("id"), parsed.data);
-    if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, result.value.runId, { ...recoveryOrigin(c), move: "retry-delivery" });
+    if (result.ok) recordRecoveryResult(c, manager.store, result, "retry-delivery", result.value.runId);
     return result.ok
       ? c.json({ delivery: result.value, idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
@@ -4186,7 +4189,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, ResolveWorkflowDeliverySchema);
     if (!parsed.ok) return parsed.res;
     const result = await manager.resolveDelivery(c.req.param("id"), parsed.data);
-    if (result.ok && !result.idempotent) recordRecoveryMove(manager.store, "run" in result.value ? result.value.run.id : result.value.runId, { ...recoveryOrigin(c), move: parsed.data.resolution });
+    if (result.ok) recordRecoveryResult(c, manager.store, result, parsed.data.resolution,
+      "run" in result.value ? result.value.run.id : result.value.runId);
     return result.ok
       ? c.json({ value: "run" in result.value ? manager.presentRunResult(result.value) : result.value, idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
@@ -7317,7 +7321,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "This run no longer belongs to this session." }, 409);
     }
     const result = pendingTurns.submitInboxMessage(session.id, parsed.data.kind);
-    if (result.ok && run && manager) recordRecoveryMove(manager.store, run.id, { ...recoveryOrigin(c), move: parsed.data.kind });
+    if (run && manager) recordRecoveryResult(c, manager.store, result, parsed.data.kind, run.id);
     if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor("human", c.req.raw.headers));
     return c.json(result, result.ok ? 200 : 409);
   });

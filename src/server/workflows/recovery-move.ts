@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import type { RecoveryMoveName } from "@shared/workflow-recovery-moves.ts";
 import { WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import type { Registry } from "../registry.ts";
@@ -22,7 +23,7 @@ export function workflowAuthorization(c: Context): (() => boolean) | undefined {
   return c.env?.workflowAuthorized;
 }
 
-export function recoveryOrigin(c: Context): RecoveryOrigin {
+function recoveryOrigin(c: Context): RecoveryOrigin {
   if (c.env?.workflowOrigin) return c.env.workflowOrigin;
   if (c.req.header("x-mission-operation-actor") === "foreman") return { actor: "foreman", surface: "foreman" };
   const surface = c.req.header("x-mission-operation-surface");
@@ -30,6 +31,16 @@ export function recoveryOrigin(c: Context): RecoveryOrigin {
     : surface === "inbox" || surface === "headless" ? surface : "runs" };
 }
 
-export function recordRecoveryMove(store: WorkflowStore, runId: string, move: RecoveryOrigin & { move: string }): void {
+/** Attribute only a newly accepted mutation. Delivery and binding routes supply the affected run. */
+export function recordRecoveryResult(
+  c: Context, store: WorkflowStore, result: { ok: boolean; idempotent?: boolean },
+  move: RecoveryMoveName, runId = c.req.param("id"),
+): void {
+  if (result.ok && !result.idempotent && runId) {
+    recordRecoveryMove(store, runId, { ...recoveryOrigin(c), move });
+  }
+}
+
+export function recordRecoveryMove(store: WorkflowStore, runId: string, move: RecoveryOrigin & { move: RecoveryMoveName }): void {
   if (featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)) store.appendEvent(runId, "recovery_move", move);
 }

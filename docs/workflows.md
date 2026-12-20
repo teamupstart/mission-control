@@ -3349,7 +3349,9 @@ the session cannot take messages. The existing `cancel` action keeps its binding
 The response reports `outcome`, `published` and `reason`. Published means the outbox accepted
 the packet, not that GitHub has a PR. A pending handoff survives restart and retries every
 15 seconds independently of the archived binding. A missing or changed conversation abandons
-delivery. Run history records attempts. Reuse the request ID to read the current outcome.
+delivery immediately. After 20 unsuccessful attempts including the initial submission, the
+outcome becomes `abandoned` with reason `retry_exhausted`. Run history records each attempt
+and a scrubbed diagnostic when submission throws. Reuse the request ID to read the current outcome.
 With the preview off, both entry points refuse the new action with HTTP 409
 `feature_disabled` and recovery moves add no attribution events.
 

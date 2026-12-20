@@ -56,6 +56,7 @@ import { QuestionVoiceHint, VoiceAnswerFooter } from "./VoiceAnswerFooter.tsx";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../lib/voice-roster.ts";
 import { AgentName } from "./AgentName.tsx";
+import { isWorkflowAuthoringCard } from "@shared/workflow-authoring-cards.ts";
 
 /**
  * Modal for acting on a session's pending reviews. A diff or plan is approved or
@@ -568,7 +569,7 @@ export function ReviewCard({
           )}
           {review.kind === "input" && !goalAmendment && (
             <QuestionBody
-              className="question"
+              className={isWorkflowAuthoringCard(review) ? "question authoring-card-body" : "question"}
               text={inputBody(review)}
               paths={checkoutPaths}
               onOpenPath={onOpenPath}
@@ -599,7 +600,9 @@ export function ReviewCard({
           unifiedFreeform={directAnswers}
           // Shared with the voice submission authorization path via `preferDecisionNoteWithChoice`.
           preferNoteWithChoice={preferNoteWithChoice}
-          allowChat={!goalAmendment}
+          // A workflow library approval is applied or declined; there is no conversation to move
+          // it to once its session has ended, so it offers no chat.
+          allowChat={!goalAmendment && !isWorkflowAuthoringCard(review)}
           // Review ids are unique, and every pending review of a session - or, in the
           // attention inbox, of the WHOLE FLEET - is drawn into one document. Without
           // `namePrefix` two option-carrying `input` reviews share a radio group and answering

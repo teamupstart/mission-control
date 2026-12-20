@@ -742,11 +742,11 @@ length independent.
 - **Automatic summaries (`ui.inbox.automaticSummaries`).** Defaults on while `focused-inbox` is
   enabled, with an explicit opt-out in **Settings > Inbox** and at first exposure inside a
   multi-reply conversation card. When 2 to 12 complete, visible, standalone unread Replies in one
-  verified conversation accumulate within the active activation epoch (up to 24 KiB combined, after
-  a 15-second quiet period, at most one call per conversation per minute, two concurrent daemon
-  jobs, 32 waiting groups, and one 20-second attempt), Mission Control invokes the isolated
-  `inbox-summary` job on that conversation's verified original provider only. Pre-activation or
-  legacy Replies stay local (and are rendered in a separate **Earlier (local only)** outline for
+  verified conversation accumulate within the active activation epoch (up to 24 KiB combined input
+  and a minimal valid serialized summary within the 4 KiB output cap, after a 15-second quiet
+  period, at most one call per conversation per minute, two concurrent daemon jobs, 32 waiting
+  groups, and one 20-second attempt), Mission Control invokes the isolated `inbox-summary` job on
+  that conversation's verified original provider only. Pre-activation or legacy Replies stay local (and are rendered in a separate **Earlier (local only)** outline for
   mixed groups). Unknown, mixed, disabled, or non-isolated providers, sensitive payloads,
   truncated Replies, and Report-attached extras stay on the deterministic **Local preview**. Before
   any cache write or display, the daemon validates every returned paragraph verbatim against the

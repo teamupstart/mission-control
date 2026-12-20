@@ -54,7 +54,7 @@ export const INBOX_SUMMARY_FALLBACK_LABELS: Record<InboxSummaryFallbackReason, s
   "mixed-providers": "Replies came from different providers or accounts, so they stay local.",
   "provider-unavailable": "The original provider is disabled or unavailable right now.",
   "isolation-unproven": "The original provider's current transport cannot guarantee an isolated tool-free call.",
-  "budget-exceeded": "Replies exceed the 12-reply or 24 KiB automatic summary budget.",
+  "budget-exceeded": "Replies exceed the automatic summary size budget (12 replies, 24 KiB input, or 4 KiB summary limit).",
   "truncated-source": "A reply was truncated at 64 KiB, so only the local preview is shown.",
   "non-plain-text": "A reply contains code blocks, images, or formatted markup, so only the local preview is shown.",
   "sensitive-payload": "A reply matched a local privacy check and was not sent to a model.",
@@ -277,18 +277,79 @@ export function prepareSummaryInvocation(input: {
     });
   }
 
+  const invocation: PreparedSummaryInvocation = {
+    groupKey: input.groupKey,
+    snapshotToken: input.snapshotToken,
+    detail: input.detail,
+    providerLabel: input.providerLabel,
+    sources,
+    localOnlyReplyIds,
+    totalInputBytes,
+    sourceFingerprint: eligibleSourcesFingerprint(sources.map((s) => s.reply)),
+  };
+
+  // Pre-check that the minimal valid extractive summary (all required ordinals, or 2 replies when
+  // all eligible replies are identical repeats) can fit within the 4 KiB output cap before calling
+  // any model, so oversized groups fall back locally without paying for a guaranteed rejection.
+  const required = requiredEligibleOrdinals(sources);
+  const minimalOrdinals = new Set<number>(required);
+  if (minimalOrdinals.size < INBOX_SUMMARY_MIN_REPLIES) {
+    const fallbackSource = sources
+      .filter((s) => !minimalOrdinals.has(s.eligibleOrdinal))
+      .sort((a, b) => a.normalizedOriginalBody.length - b.normalizedOriginalBody.length)[0];
+    if (fallbackSource) minimalOrdinals.add(fallbackSource.eligibleOrdinal);
+  }
+  const minimalPairs: Array<{ source: EligibleSummarySource; paragraphOrdinal: number; text: string }> = [];
+  for (const source of sources) {
+    if (!minimalOrdinals.has(source.eligibleOrdinal)) continue;
+    for (let idx = 0; idx < source.paragraphs.length; idx++) {
+      minimalPairs.push({ source, paragraphOrdinal: idx + 1, text: source.paragraphs[idx]! });
+    }
+  }
+  const minimalSummary = buildSummaryObject(invocation, minimalPairs, 1_000, 1_800_000_000_000);
+  if (encoder.encode(JSON.stringify(minimalSummary)).byteLength > INBOX_SUMMARY_MAX_RESULT_BYTES) {
+    return { ok: false, reason: "budget-exceeded" };
+  }
+
+  return { ok: true, invocation };
+}
+
+function buildSummaryObject(
+  invocation: PreparedSummaryInvocation,
+  matchedPairs: Array<{ source: EligibleSummarySource; paragraphOrdinal: number; text: string }>,
+  generation: number,
+  now: number,
+): InboxReplyGroupSummary {
+  const orderedPairs = [...matchedPairs].sort(
+    (a, b) => a.source.eligibleOrdinal - b.source.eligibleOrdinal || a.paragraphOrdinal - b.paragraphOrdinal,
+  );
+  const newestEligibleId = invocation.sources[invocation.sources.length - 1]!.reply.id;
+  const refsByReplyId = new Map<string, readonly InboxSummaryReference[]>();
+  for (const source of invocation.sources) {
+    refsByReplyId.set(
+      source.reply.id,
+      buildInboxWrittenPreview(source.reply.text, invocation.detail).references,
+    );
+  }
+  const selections: InboxSummarySelectionItem[] = orderedPairs.map(({ source, paragraphOrdinal, text }) => ({
+    replyId: source.reply.id,
+    replyOrdinal: source.fullGroupOrdinal,
+    paragraphOrdinal,
+    text,
+    role: source.reply.id === newestEligibleId ? "latest" : "earlier",
+    filedAt: source.reply.filedAt,
+    references: paragraphOrdinal === 1 ? (refsByReplyId.get(source.reply.id) ?? []) : [],
+  }));
   return {
-    ok: true,
-    invocation: {
-      groupKey: input.groupKey,
-      snapshotToken: input.snapshotToken,
-      detail: input.detail,
-      providerLabel: input.providerLabel,
-      sources,
-      localOnlyReplyIds,
-      totalInputBytes,
-      sourceFingerprint: eligibleSourcesFingerprint(sources.map((s) => s.reply)),
-    },
+    groupKey: invocation.groupKey,
+    snapshotToken: invocation.snapshotToken,
+    generation,
+    detail: invocation.detail,
+    providerLabel: invocation.providerLabel,
+    eligibleReplyIds: invocation.sources.map((s) => s.reply.id),
+    localOnlyReplyIds: [...invocation.localOnlyReplyIds],
+    selections,
+    createdAt: now,
   };
 }
 
@@ -462,39 +523,7 @@ export function validateExtractiveSummary(input: {
   }
 
   // 8. Build source-ordered selections with daemon-supplied timestamps and links.
-  matchedPairs.sort(
-    (a, b) => a.source.eligibleOrdinal - b.source.eligibleOrdinal || a.paragraphOrdinal - b.paragraphOrdinal,
-  );
-  const newestEligibleId = invocation.sources[invocation.sources.length - 1]!.reply.id;
-  const refsByReplyId = new Map<string, readonly InboxSummaryReference[]>();
-  for (const source of invocation.sources) {
-    refsByReplyId.set(
-      source.reply.id,
-      buildInboxWrittenPreview(source.reply.text, invocation.detail).references,
-    );
-  }
-
-  const selections: InboxSummarySelectionItem[] = matchedPairs.map(({ source, paragraphOrdinal, text }) => ({
-    replyId: source.reply.id,
-    replyOrdinal: source.fullGroupOrdinal,
-    paragraphOrdinal,
-    text,
-    role: source.reply.id === newestEligibleId ? "latest" : "earlier",
-    filedAt: source.reply.filedAt,
-    references: paragraphOrdinal === 1 ? (refsByReplyId.get(source.reply.id) ?? []) : [],
-  }));
-
-  const summary: InboxReplyGroupSummary = {
-    groupKey: invocation.groupKey,
-    snapshotToken: invocation.snapshotToken,
-    generation: input.generation,
-    detail: invocation.detail,
-    providerLabel: invocation.providerLabel,
-    eligibleReplyIds: invocation.sources.map((s) => s.reply.id),
-    localOnlyReplyIds: [...invocation.localOnlyReplyIds],
-    selections,
-    createdAt: input.now,
-  };
+  const summary = buildSummaryObject(invocation, matchedPairs, input.generation, input.now);
 
   // Enforce strict 4 KiB serialized output budget (reject whole result rather than dropping anything).
   const serializedBytes = new TextEncoder().encode(JSON.stringify(summary)).byteLength;

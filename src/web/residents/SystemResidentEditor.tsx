@@ -275,6 +275,7 @@ export function SystemResidentEditor({ profile, personas, runs, contextNotices =
                 personas={personas}
                 disabled={busy || !EDITABLE_CARDS.has(id)}
                 profileId={profile.id}
+                systemResident
               />
             </section>
           );

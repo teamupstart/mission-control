@@ -193,6 +193,7 @@ import { launchedSessionMatcher, spawnHasLaunchIdentity, verifiesEmulatorLaunch 
 import type {
   RuntimeMetaRead,
   SdkEvent,
+  SdkRemoteTurn,
   SdkUsage,
   SessionActivityRead,
   WorkCycleSignal,
@@ -1313,6 +1314,15 @@ export class Registry extends EventEmitter {
   private readonly steered = new Map<string, SteeredTurn[]>();
   /** The last few receipts per note key, for the conversation's "received" label. */
   private readonly steerReceipts = new Map<string, SteerReceipt[]>();
+  /** The Remote Control turn each driver-run session is running now (`currentRemoteTurn`). */
+  private readonly remoteTurns = new Map<string, SdkRemoteTurn>();
+  /**
+   * The last few `prompt_id`s each session's Remote Control turns carried, and the ones the
+   * operator's own prompt hook already captured into Goal: one phone prompt reaches both the
+   * driver and the settings hook, and is captured once (`captureRemoteTurnPrompt`).
+   */
+  private readonly remotePromptIds = new Map<string, string[]>();
+  private readonly hookCapturedPromptIds = new Map<string, string[]>();
   /**
    * Driverless startup views, kept apart from `sessions` so no live-session consumer can
    * mistake a persisted row for an adopted driver. Bounded by the one startup restore read.
@@ -4670,6 +4680,9 @@ export class Registry extends EventEmitter {
         this.emitSession(next);
         return;
       }
+      case "remote_turn":
+        this.applyRemoteTurn(s, evt, now);
+        return;
       case "state":
         this.applyDriverState(
           s,
@@ -4770,6 +4783,8 @@ export class Registry extends EventEmitter {
         // The same exited-then-linger-then-`session_remove` sequence a vanished pane gets.
         // `reason` and `resumable` are the supervisor's to act on (a resumable exit is what
         // a restart relaunches from); the card only ever needed to know it is over.
+        // The running remote turn ends with the session; its prompt ids go with the row (`remove`).
+        this.remoteTurns.delete(id);
         this.beginEviction(s, "runtime_departed");
         return;
     }
@@ -9153,6 +9168,7 @@ export class Registry extends EventEmitter {
       if (key.startsWith(repoPrTargetKey(id, ""))) this.livePrs.delete(key);
     }
     this.announcedPrs.delete(id);
+    this.forgetRemoteTurns(id);
     this.hookSubagents.delete(id);
     this.discoveredIdentity.delete(id);
     this.checkedWarningHomes.delete(id);
@@ -12701,6 +12717,10 @@ export class Registry extends EventEmitter {
     if (reviewEcho || daemonEcho) return;
     const claim = this.claimHumanFollowUpEcho(s, spec, evt, prompt, now);
     if (claim.kind === "skip") return;
+    // A prompt the operator typed through Remote Control reaches this hook too. Its Remote Control
+    // turn captures it, with the words Claude Code recorded, so it is not captured twice.
+    if (claim.kind !== "capture" && this.isRemoteTurnPrompt(s, evt.promptId, prompt)) return;
+    if (evt.promptId) rememberPromptId(this.hookCapturedPromptIds, s.id, evt.promptId);
     if (claim.kind === "capture") {
       // Claim, capture and mark are one synchronous stretch. The acknowledging door resumes
       // on a later tick, so it sees either the untouched entry or the captured one, and a
@@ -12902,6 +12922,59 @@ export class Registry extends EventEmitter {
   }
 
   /**
+   * The Remote Control turn a driver-run session is running right now (plan section 4): from the
+   * driver's `started` emission until its `endedAt` one, null otherwise. `text` is the prompt
+   * hook's, null until the hook fires, and is never replaced by the transcript's while the turn
+   * runs.
+   */
+  currentRemoteTurn(sessionId: string): SdkRemoteTurn | null {
+    const turn = this.remoteTurns.get(sessionId);
+    return turn ? { ...turn } : null;
+  }
+
+  /**
+   * One `remote_turn` from a session's driver. The turn's working state and `turn_in_progress`
+   * travel on the driver's own `state` and `turn_done` events like any other turn's; this keeps the
+   * current remote turn, and on its ending captures the prompt as the operator's steering.
+   */
+  private applyRemoteTurn(s: Session, evt: Extract<SdkEvent, { kind: "remote_turn" }>, now: number): void {
+    const { kind: _kind, endedAt, ...turn } = evt;
+    if (turn.promptId) rememberPromptId(this.remotePromptIds, s.id, turn.promptId);
+    if (endedAt === undefined) {
+      this.remoteTurns.set(s.id, turn);
+      return;
+    }
+    // Only its own ending clears it: a later phone message may already have started a new turn
+    // while this one's transcript row was being read.
+    if (this.remoteTurns.get(s.id)?.commandUuid === turn.commandUuid) this.remoteTurns.delete(s.id);
+    if (!turn.text) return;
+    // The operator's own prompt hook may have captured these words first (an older bridge, or a
+    // hook that beat the driver's pairing); then they are in Goal already.
+    if (turn.promptId && this.hookCapturedPromptIds.get(s.id)?.includes(turn.promptId)) return;
+    // Accepted when it started, not when it ended: the agent reply it answers sits before the
+    // phone's row, which is written at submission. Endings arrive in start order (the driver's
+    // tracker), so an earlier phone message never lands after a later one.
+    this.captureAcceptedPrompt(s.id, turn.text, noteKeyFor(s), now, turn.startedAt);
+  }
+
+  /**
+   * Whether a prompt the operator's settings hook reported belongs to a Remote Control turn,
+   * which captures it itself. By `prompt_id` when the hook sent one; from a bridge too old to send
+   * it, by the running remote turn whose text it is (or whose text is not known yet).
+   */
+  private isRemoteTurnPrompt(s: Session, promptId: string | undefined, prompt: string): boolean {
+    if (promptId) return this.remotePromptIds.get(s.id)?.includes(promptId) ?? false;
+    const turn = this.remoteTurns.get(s.id);
+    return turn !== undefined && (turn.text === null || turn.text.trim() === prompt.trim());
+  }
+
+  private forgetRemoteTurns(id: string): void {
+    this.remoteTurns.delete(id);
+    this.remotePromptIds.delete(id);
+    this.hookCapturedPromptIds.delete(id);
+  }
+
+  /**
    * Put one accepted human instruction into the runtime-neutral Goal pipeline.
    *
    * Hook adapters decide which hook payload contains a human prompt and SDK callers decide
@@ -12915,6 +12988,11 @@ export class Registry extends EventEmitter {
     prompt: string,
     expectedNoteKey: string,
     now = Date.now(),
+    /**
+     * When the instruction was submitted, if earlier than its capture: a Remote Control turn is
+     * captured when it ends, but its reply context and order are those of its submission.
+     */
+    acceptedAt = now,
   ): SessionGoal | null {
     const s = this.sessions.get(id);
     if (!s || noteKeyFor(s) !== expectedNoteKey) return null;
@@ -12940,8 +13018,8 @@ export class Registry extends EventEmitter {
       : null;
     const patch: GoalPatch = {
       ...(releasesHandoff ? { handoffReleasedAt: now } : {}),
-      latestPromptAcceptedAt: now,
-      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt: now }),
+      latestPromptAcceptedAt: acceptedAt,
+      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt }),
       prompt: raw,
       focus: goalLine(raw),
       relationship: null,
@@ -12953,7 +13031,7 @@ export class Registry extends EventEmitter {
       ...(unclearHead ? { resolvedPromptRevision: unclearHead.revision - 1 } : {}),
       pendingPrompts: [
         ...(unclearHead ? [unclearHead] : prev?.pendingPrompts ?? []),
-        { revision, prompt: raw, acceptedAt: now },
+        { revision, prompt: raw, acceptedAt },
       ],
       ...(firstObjective
         ? {
@@ -15399,4 +15477,14 @@ function metaFromStatusLine(ingest: StatusLineIngest, now: number): SessionMeta 
 export function prNumberFromUrl(url: string): number | null {
   const m = /\/pull\/(\d+)/.exec(url);
   return m ? Number(m[1]) : null;
+}
+
+/** How many `prompt_id`s per session `rememberPromptId` keeps: a phone prompt pairs within seconds. */
+const REMEMBERED_PROMPT_IDS = 32;
+
+/** Remember one `prompt_id` for a session, forgetting its oldest past `REMEMBERED_PROMPT_IDS`. */
+function rememberPromptId(map: Map<string, string[]>, sessionId: string, promptId: string): void {
+  const ids = (map.get(sessionId) ?? []).filter((id) => id !== promptId);
+  ids.push(promptId);
+  map.set(sessionId, ids.slice(-REMEMBERED_PROMPT_IDS));
 }

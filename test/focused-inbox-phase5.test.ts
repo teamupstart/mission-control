@@ -1625,4 +1625,19 @@ test("review regressions: pairwise conflict, waiting/ready session invalidation,
   scheduler.onLlmConfigChanged();
   assert.equal(internals.lastInvokedAt.has(convHold), false);
   assert.equal(internals.lastDedupeAttempt.has(convHold), false);
+
+  // 6. Groups whose minimal valid extractive summary exceeds 4 KiB fail closed before model invocation.
+  const big1 = mkReply({ id: "big-1", filedAt: T0 + 1000, text: `First update: ${"a".repeat(1500)}.` });
+  const big2 = mkReply({ id: "big-2", filedAt: T0 + 2000, text: `Second update: ${"b".repeat(1500)}.` });
+  const big3 = mkReply({ id: "big-3", filedAt: T0 + 3000, text: `Third update: ${"c".repeat(1500)}.` });
+  const bigPrep = prepareSummaryInvocation({
+    groupKey: CONV_A,
+    snapshotToken: replyBatchSnapshotToken(CONV_A, [big1, big2, big3]),
+    detail: "concise",
+    providerLabel: "Claude Code",
+    fullGroupReplies: [big1, big2, big3],
+    eligibleReplyIds: new Set([big1.id, big2.id, big3.id]),
+  });
+  assert.deepEqual(bigPrep, { ok: false, reason: "budget-exceeded" });
+  assert.ok(INBOX_SUMMARY_FALLBACK_LABELS["budget-exceeded"].includes("4 KiB"));
 });

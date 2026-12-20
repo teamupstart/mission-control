@@ -572,11 +572,15 @@ let checkpointer: WalCheckpointer | undefined;
 //      `remote_control_bridge_id`, `remote_control_url` and `remote_control_changed_at`, all nullable
 //      with no backfill. Every older row reads as never turned on.
 // 173: the shared standing instructions pinned to each resident run for launch and compaction.
-// 174: Focused Inbox Phase 5 automatic summaries activation boundary and verified provider
-//      provenance: `inbox_summary_state` (1-row durable activation epoch) and nullable
-//      `summary_epoch`, `provider_provenance`, and `provider_runner` on `voice_replies`, with
-//      no retroactive backfill so pre-activation and legacy rows stay local.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 174;
+// 174: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
+//      published each workflow version (`workflow_versions.published_by_json`), nullable with
+//      no backfill: a version published before it existed shows no attribution.
+// 175: Focused Inbox Phase 5 automatic summaries activation boundary and verified provider
+//      provenance: `inbox_summary_state` (1-row durable activation epoch), nullable
+//      `summary_epoch`, `provider_provenance`, and `provider_runner` on `voice_replies`, and
+//      nullable `scan_generation_json` on `operator_request_deliveries`, with no retroactive
+//      backfill so pre-activation and legacy rows stay local.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 175;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1899,6 +1903,27 @@ function createSchemaObjects(d: DatabaseSync): void {
       version_id TEXT NOT NULL REFERENCES workflow_versions(id),
       PRIMARY KEY(workflow_id, request_id)
     );
+    -- A session's request for a human-approved workflow library write (schema 174,
+    -- src/server/workflows/authoring-proposals.ts), bound to the review card that shows it. The
+    -- card is what the operator answers; this row is what the answer applies. outcome_json and
+    -- settled_at are written once, in the transaction that settles the card. The partial unique
+    -- index keeps one open request per target: a newer one supersedes it in the same transaction.
+    -- Created here rather than in migrate(), so a fresh database gains it inside the one schema
+    -- transaction instead of in commits of its own.
+    CREATE TABLE IF NOT EXISTS workflow_authoring_proposals (
+      review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_revision INTEGER,
+      payload_json TEXT NOT NULL,
+      expected_fingerprint TEXT,
+      outcome_json TEXT,
+      created_at INTEGER NOT NULL,
+      settled_at INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_authoring_proposals_open
+      ON workflow_authoring_proposals(kind, target_id) WHERE settled_at IS NULL;
 
     -- repo_root is WHICH CHECKOUT this binding reviews, and the second column of the
     -- active-binding key. Empty string means "the session's own checkout" - every row ever
@@ -5070,6 +5095,9 @@ function migrate(d: DatabaseSync): void {
   d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
   addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
+  // Who published a version (schema 174): `{source: "library"}` or an approved session request.
+  // Nullable with no backfill: an older version has no attribution and shows none.
+  addColumn(d, "workflow_versions", "published_by_json", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
     WHERE source_snapshot_fingerprint IS NULL AND id > ? ORDER BY id LIMIT 32`);
   const setFingerprint = d.prepare("UPDATE workflow_versions SET source_snapshot_fingerprint=? WHERE id=?");
@@ -7356,7 +7384,7 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "delivery_reason", "TEXT");
     addColumn(d, "voice_replies", "held_line_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
-    // Schema 174: Focused Inbox Phase 5 durable activation epoch, opaque provider provenance,
+    // Schema 175: Focused Inbox Phase 5 durable activation epoch, opaque provider provenance,
     // and persisted transcript scan generation continuation across polls.
     // All nullable with no backfill so legacy and pre-activation Replies stay local.
     addColumn(d, "voice_replies", "summary_epoch", "INTEGER");

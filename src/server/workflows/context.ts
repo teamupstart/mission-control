@@ -10,6 +10,7 @@ import { realpathSync, statSync } from "node:fs";
 import { z } from "zod";
 import type { PullRequestDraftContestation } from "@shared/pull-request-writing.ts";
 import type { ReviewItem, Session, SessionGoal, TranscriptMessage } from "@shared/types.ts";
+import { operatorTurn } from "@shared/types.ts";
 import { inputReviewFullBody } from "@shared/request-input.ts";
 import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import type {
@@ -385,7 +386,7 @@ function boundedTranscriptTurn(message: TranscriptMessage): WorkflowContextSnaps
   const base = {
     role: message.role,
     ...(message.ts > 0 ? { timestamp: message.ts } : {}),
-    ...(message.role === "user" && (message.origin !== undefined || message.originUnresolved === true)
+    ...(message.role === "user" && !operatorTurn(message)
       ? { nonOperator: true as const }
       : {}),
   };
@@ -464,7 +465,7 @@ export function boundedWorkflowTranscript(
 }
 
 function transcriptDecision(message: TranscriptMessage): WorkflowHumanDecision | null {
-  if (message.role !== "user" || message.origin !== undefined || message.originUnresolved === true || !message.text.trim()) return null;
+  if (!operatorTurn(message) || !message.text.trim()) return null;
   return {
     decision: clip(message.text.trim(), MAX_DECISION_TEXT),
     rationale: null,

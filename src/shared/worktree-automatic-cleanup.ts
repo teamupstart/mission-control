@@ -380,6 +380,22 @@ export type InboxWorktreeCleanupRequest = z.infer<typeof InboxWorktreeCleanupReq
 export const INBOX_WORKTREE_CLEANUP_FAILURE_CODES = ["occupied", "active-task", "not-found", "git-error", "fs-error"] as const;
 export type InboxWorktreeCleanupFailureCode = (typeof INBOX_WORKTREE_CLEANUP_FAILURE_CODES)[number];
 
+const INBOX_CLEANUP_OCCUPIED_PATTERN = /occup|in use by|process(?:es)? (?:are )?(?:using|occup)|unknown.*occup|reserved/i;
+const INBOX_CLEANUP_FS_PATTERN = /archive|ENOENT|EACCES|EPERM|EBUSY|unlink|rmdir|fs|file|directory/i;
+
+/**
+ * Single policy mapping lower-layer cleanup refusal prose to its stable Inbox failure code.
+ * Shared across the Inbox coordinator and slot cleanup so occupancy refusals never drift.
+ */
+export function classifyInboxCleanupFailure(
+  reason: string,
+  options: { classifyFs?: boolean } = {},
+): InboxWorktreeCleanupFailureCode {
+  if (INBOX_CLEANUP_OCCUPIED_PATTERN.test(reason)) return "occupied";
+  if (options.classifyFs && INBOX_CLEANUP_FS_PATTERN.test(reason)) return "fs-error";
+  return "git-error";
+}
+
 export interface InboxWorktreeCleanupResult {
   cleaned: Array<{ id: string; label: string; freedBytes: number | null }>;
   failed: Array<{ id: string; label: string; error: string; code: InboxWorktreeCleanupFailureCode }>;

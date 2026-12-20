@@ -380,6 +380,50 @@ export class WorktreeHolding {
     return this.serialized(() => this.restoreNow(id));
   }
 
+  /**
+   * Operator force-purge for one stuck entry (`moving`, `restoring`, or `purging`).
+   * Refuses missing entries and plain `held` entries (those go through Restore or normal expiry).
+   * Attempts best-effort Git worktree unlock/remove/prune when a checkout repository is readable,
+   * unconditionally removes `<entry>/content` via the symlink-safe remover, and drops the manifest
+   * only once content is confirmed gone.
+   */
+  forcePurge(id: string): Promise<StuckHoldingEntry> {
+    return this.serialized(() => this.forcePurgeNow(id));
+  }
+
+  private async forcePurgeNow(id: string): Promise<StuckHoldingEntry> {
+    if (!/^[0-9]+-[0-9a-f]{8}$/.test(id)) throw new HoldingRefusal("no stuck holding entry has that id");
+    const entry = join(this.deps.root, id);
+    const manifest = await this.readManifest(entry);
+    if (!manifest) throw new HoldingRefusal("no stuck holding entry has that id");
+    if (manifest.state === "held") throw new HoldingRefusal("holding entry is held, not stuck");
+    const content = join(entry, CONTENT);
+    if (manifest.kind === "checkout" && manifest.repoRoot && this.deps.git) {
+      if (await present(content)) {
+        await this.deps.git(manifest.repoRoot, ["worktree", "unlock", content]).catch(() => null);
+        await this.deps.git(manifest.repoRoot, ["worktree", "remove", "--force", content]).catch(() => null);
+      }
+      await this.deps.git(manifest.repoRoot, ["worktree", "prune"]).catch(() => null);
+    }
+    if (await present(content)) {
+      await this.deps.remove(content);
+    }
+    if (await present(content)) {
+      throw new HoldingRefusal("the stuck holding entry's files could not be removed");
+    }
+    await this.drop(entry);
+    return {
+      id: manifest.id,
+      kind: manifest.kind,
+      class: manifest.class,
+      originalPath: manifest.originalPath,
+      contentPath: content,
+      repoRoot: manifest.repoRoot,
+      bytes: manifest.bytes,
+      state: manifest.state,
+    };
+  }
+
   private async restoreNow(id: string): Promise<HeldCheckoutView> {
     if (!/^[0-9]+-[0-9a-f]{8}$/.test(id)) throw new HoldingRefusal("no held checkout has that id");
     const entry = join(this.deps.root, id);

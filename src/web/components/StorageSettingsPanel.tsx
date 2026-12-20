@@ -490,6 +490,7 @@ function OverviewTab({
   backupConfig,
   leftovers,
   onOpen,
+  onOpenProblem,
   onNavigate,
   onMeasure,
   now,
@@ -501,6 +502,8 @@ function OverviewTab({
   /** Null while the Leftover checkouts preview is off or not read yet. */
   leftovers: WorktreeLeftoversView | null;
   onOpen: (tab: StorageTabId) => void;
+  /** A problem's link: opens the tab and brings the control that settles it into view. */
+  onOpenProblem: (tab: StorageTabId) => void;
   onNavigate: SettingsNavigate;
   onMeasure: () => void;
   now: number;
@@ -529,7 +532,7 @@ function OverviewTab({
   };
   return (
     <>
-      <Problems problems={health.problems} onOpen={onOpen} />
+      <Problems problems={health.problems} onOpen={onOpenProblem} />
       <section className="storage-band" aria-label="Disk use">
         <h3>Disk use</h3>
         <MeasureLine health={health} requestingMeasurement={requestingMeasurement} onMeasure={onMeasure} now={now} />
@@ -1323,6 +1326,20 @@ export function StorageSettingsPanelView({
     setSelection((current) => ({ ...current, tab: next }));
     if (focus) tabRefs.current.get(next)?.focus();
   };
+  // A problem's link names the control that settles it ("Open backups" is where Back up now
+  // lives), so it lands on that control rather than on the top of a tab whose tables and cards
+  // can push it below the fold. Once, in the render the chosen tab is drawn.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const landing = useRef<StorageTabId | null>(null);
+  const openProblem = (next: StorageTabId) => {
+    landing.current = next;
+    choose(next);
+  };
+  useEffect(() => {
+    if (landing.current === null || landing.current !== tab) return;
+    landing.current = null;
+    panelRef.current?.querySelector(".storage-primary-action")?.scrollIntoView({ block: "nearest" });
+  });
   const onTabKey = (event: React.KeyboardEvent) => {
     const index = STORAGE_TABS.findIndex((entry) => entry.id === tab);
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
@@ -1379,6 +1396,7 @@ export function StorageSettingsPanelView({
         ))}
       </div>
       <div
+        ref={panelRef}
         className="storage-tabpanel"
         role="tabpanel"
         id={`storage-tabpanel-${tab}`}
@@ -1395,6 +1413,7 @@ export function StorageSettingsPanelView({
             backupConfig={state.view?.config ?? null}
             leftovers={leftovers}
             onOpen={choose}
+            onOpenProblem={openProblem}
             onNavigate={onNavigate}
             onMeasure={() => void actions.measure()}
             now={now}

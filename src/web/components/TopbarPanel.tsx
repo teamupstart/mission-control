@@ -48,12 +48,18 @@ function TopbarPreview({ layout, achievements }: { layout: TopbarLayout; achieve
     const inner = zoomRef.current;
     if (!stage || !inner) return;
     const fit = (): void => {
-      const current = Number(inner.style.zoom || 1);
-      const natural = inner.getBoundingClientRect().width / current;
+      // The natural width is measured at zoom 1, never divided back out of the zoomed width.
+      // Glyphs snap to whole pixels at each zoom, so zoomed width over zoom is a slightly
+      // different number at every ratio, and a ratio derived from it can bounce between two
+      // values on every render until React gives up. Both writes land before the next paint.
+      const applied = inner.style.zoom;
+      inner.style.zoom = "1";
+      const natural = inner.getBoundingClientRect().width;
+      inner.style.zoom = applied;
       const room = stage.clientWidth;
       if (natural <= 0 || room <= 0) return;
       const next = Math.min(1, room / natural);
-      if (Math.abs(next - current) > 0.002) setZoom(next);
+      setZoom((current) => (Math.abs(next - current) > 0.002 ? next : current));
     };
     fit();
     const observer = new ResizeObserver(fit);

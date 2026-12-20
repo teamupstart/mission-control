@@ -491,7 +491,9 @@ test("the Orca skins repaint the shared dialog, buttons and type, Default keeps 
       .toHaveCSS("background-color", panel[name]);
     await shoot(page, `${SKINS[name].id}-settings`);
     await page.getByRole("button", { name: "← Fleet" }).click();
-    await expect(page.getByRole("main")).toHaveCSS("color", SKINS[name].fg);
+    // The fleet draws no `main` landmark (only Settings and the other pages do), so the page
+    // reached is named by its own words: the empty fleet's title, set in this skin's --fg.
+    await expect(page.getByText("No agent sessions detected", { exact: true })).toHaveCSS("color", SKINS[name].fg);
 
     const paint = await dispatchDialogPaint(page);
     expect(paint, `${name} painted the Dispatch dialog wrong`).toEqual({ ...want, radius: "10px", ghostFill: "rgba(0, 0, 0, 0)" });

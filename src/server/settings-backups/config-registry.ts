@@ -63,6 +63,18 @@ export function settingPayloadForEntry(entry: AnyAppConfigEntry, logicalValue: u
   return payload;
 }
 
+const uiPayloadsOmittingAutomaticSummaries = new WeakSet<object>();
+
+function payloadSpecifiesAutomaticSummaries(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  if (uiPayloadsOmittingAutomaticSummaries.has(payload)) return false;
+  const rawInbox = (payload as Record<string, unknown>).inbox;
+  return rawInbox !== null
+    && typeof rawInbox === "object"
+    && !Array.isArray(rawInbox)
+    && typeof (rawInbox as Record<string, unknown>).automaticSummaries === "boolean";
+}
+
 /** Validate a persisted logical payload against its descriptor and exact setting key set. */
 export function parseSettingPayload(entry: AnyAppConfigEntry, value: unknown): unknown {
   if (entry.classification.kind === "whole") return settingPayloadForEntry(entry, value);
@@ -81,6 +93,9 @@ export function parseSettingPayload(entry: AnyAppConfigEntry, value: unknown): u
     throw new TypeError(`Snapshot domain ${entry.backupDomain} has unexpected setting fields`);
   }
   const normalized = settingPayloadForEntry(entry, record) as Record<string, unknown>;
+  if (entry.key === "ui" && !payloadSpecifiesAutomaticSummaries(value)) {
+    uiPayloadsOmittingAutomaticSummaries.add(normalized);
+  }
   return normalized;
 }
 
@@ -100,13 +115,7 @@ export function mergeSettingPayload(
   // Preserve an explicit local opt-out (`inbox.automaticSummaries === false`) when restoring an
   // older or partial UI backup snapshot that omitted `inbox.automaticSummaries`.
   if (entry.key === "ui") {
-    const rawInbox = stagedPayload && typeof stagedPayload === "object" && !Array.isArray(stagedPayload)
-      ? (stagedPayload as Record<string, unknown>).inbox
-      : undefined;
-    const snapshotSpecifiesAutomatic = rawInbox !== null
-      && typeof rawInbox === "object"
-      && !Array.isArray(rawInbox)
-      && typeof (rawInbox as Record<string, unknown>).automaticSummaries === "boolean";
+    const snapshotSpecifiesAutomatic = payloadSpecifiesAutomaticSummaries(stagedPayload);
     const currentInbox = (current as { inbox?: { automaticSummaries?: boolean } }).inbox;
     if (!snapshotSpecifiesAutomatic && currentInbox?.automaticSummaries === false && merged.inbox && typeof merged.inbox === "object") {
       merged.inbox = { ...(merged.inbox as Record<string, unknown>), automaticSummaries: false };
@@ -126,6 +135,7 @@ export interface StagedSettingsConfigRestore {
 /** Normalize every staged setting through its owner and merge over current runtime fields. */
 export function stageSettingsConfigRestore(
   staged: ReadonlyMap<SettingsBackupDomainId, unknown>,
+  rawPayloads?: ReadonlyMap<SettingsBackupDomainId, unknown>,
 ): StagedSettingsConfigRestore[] {
   return SETTINGS_CONFIG_BACKUP_ENTRIES.filter((entry) =>
     !entry.optionalInSnapshot || (entry.backupDomain !== null && staged.has(entry.backupDomain)),
@@ -135,15 +145,18 @@ export function stageSettingsConfigRestore(
       throw new TypeError(`Snapshot is missing settings domain ${entry.backupDomain}`);
     }
     const current = logicalConfigValue(entry);
+    const rawStaged = rawPayloads?.has(entry.backupDomain)
+      ? rawPayloads.get(entry.backupDomain)
+      : staged.get(entry.backupDomain);
     const settingPayload = parseSettingPayload(entry, staged.get(entry.backupDomain));
-    const mergedValue = mergeSettingPayload(entry, current, settingPayload);
+    const mergedValue = mergeSettingPayload(entry, current, rawStaged);
     return {
       domain: entry.backupDomain,
       entry,
       settingPayload,
       mergedValue,
       changed: canonicalSettingsBackupJson(settingPayloadForEntry(entry, current))
-        !== canonicalSettingsBackupJson(settingPayload),
+        !== canonicalSettingsBackupJson(settingPayloadForEntry(entry, mergedValue)),
     };
   });
 }
@@ -155,7 +168,19 @@ export function restoreSettingsConfigInTransaction(
 ): void {
   for (const item of staged) {
     if (!item.changed) continue;
-    setAppConfig(item.entry, item.entry.schema.parse(item.mergedValue), db);
+    const prior = item.entry.key === "ui" ? getAppConfig(item.entry, db) : undefined;
+    const parsed = item.entry.schema.parse(item.mergedValue);
+    setAppConfig(item.entry, parsed, db);
+    // Keep the durable automatic-summary activation boundary synchronized atomically with the
+    // restored UI preference so a restored opt-out or re-enable never reuses a pre-opt-out epoch.
+    if (item.entry.key === "ui") {
+      const priorAutomatic = (prior as { inbox?: { automaticSummaries?: boolean } } | undefined)?.inbox?.automaticSummaries;
+      const nextAutomatic = (parsed as { inbox?: { automaticSummaries?: boolean } }).inbox?.automaticSummaries;
+      if (nextAutomatic === false || priorAutomatic === false) {
+        db.prepare("UPDATE inbox_summary_state SET recording_active = 0, updated_at = ? WHERE id = 1")
+          .run(Date.now());
+      }
+    }
   }
 }
 

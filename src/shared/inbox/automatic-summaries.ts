@@ -448,12 +448,16 @@ export function validateExtractiveSummary(input: {
     }
   }
 
-  // 7. Reject conflicting outcomes across eligible Replies so no outcome is inferred from separate excerpts.
+  // 7. Reject conflicting outcomes across any pair of eligible Replies (including when the
+  // latest Reply is neutral) so no outcome is inferred from separate excerpts.
   const localCheck = buildReplyGroupLocalSummary(
     invocation.sources.map((s) => s.reply),
     invocation.detail,
   );
-  if (localCheck.hasConflictingStatements) {
+  const allEntries = [...localCheck.earlier, localCheck.latest];
+  const hasAnyPositive = allEntries.some((entry) => entry.tone === "positive");
+  const hasAnyFailureOrMixed = allEntries.some((entry) => entry.tone === "failure" || entry.tone === "mixed");
+  if (localCheck.hasConflictingStatements || (hasAnyPositive && hasAnyFailureOrMixed)) {
     return { ok: false, reason: "conflicting-evidence", detail: "conflicting-outcomes" };
   }
 

@@ -56,6 +56,7 @@ export function currentRunnerProvenance(
       const endpointHash = optionalHash(baseUrl);
       const configDirHash = optionalHash(env.CLAUDE_CONFIG_DIR);
       const apiKeyHash = optionalHash(env.ANTHROPIC_API_KEY);
+      const authTokenHash = optionalHash(env.ANTHROPIC_AUTH_TOKEN);
       const vertexProjectHash = optionalHash(env.ANTHROPIC_VERTEX_PROJECT_ID);
       const provenanceKey = opaqueProvenanceKey([
         "claude",
@@ -65,6 +66,7 @@ export function currentRunnerProvenance(
         endpointHash,
         configDirHash,
         apiKeyHash,
+        authTokenHash,
         vertexProjectHash,
       ]);
       return { provenanceKey, providerLabel: "Claude Code", endpointHash };
@@ -138,10 +140,14 @@ const PROVIDER_AUTH_ENV_NAMES: Record<LlmRunnerId, ReadonlySet<string>> = {
     "CODEX_HOME",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
+    "OPENAI_ORG_ID",
+    "OPENAI_PROJECT",
   ]),
   gemini: new Set([
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GEMINI_BASE_URL",
     "GOOGLE_GENAI_USE_VERTEXAI",
     "GOOGLE_CLOUD_PROJECT",
     "GOOGLE_CLOUD_LOCATION",

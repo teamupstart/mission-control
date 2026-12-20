@@ -3004,6 +3004,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       reply_kind TEXT,
       scan_file TEXT,
       scan_offset INTEGER,
+      scan_generation_json TEXT,
       staged_at INTEGER,
       final_record_id TEXT,
       UNIQUE(caller_identity, final_record_id)
@@ -7355,11 +7356,13 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "delivery_reason", "TEXT");
     addColumn(d, "voice_replies", "held_line_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
-    // Schema 172: Focused Inbox Phase 5 durable activation epoch and opaque provider provenance.
+    // Schema 174: Focused Inbox Phase 5 durable activation epoch, opaque provider provenance,
+    // and persisted transcript scan generation continuation across polls.
     // All nullable with no backfill so legacy and pre-activation Replies stay local.
     addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
     addColumn(d, "voice_replies", "provider_provenance", "TEXT");
     addColumn(d, "voice_replies", "provider_runner", "TEXT");
+    addColumn(d, "operator_request_deliveries", "scan_generation_json", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}

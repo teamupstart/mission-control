@@ -126,14 +126,20 @@ test("automatic summaries: Settings controls, Fixture 1 & 2 rejection across two
 
     await expect.poll(() => {
       try {
-        return readFileSync(summaryLogPath, "utf8").trim().split("\n").filter(Boolean).length;
+        return readFileSync(summaryLogPath, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .some((line) => (JSON.parse(line) as { prompt?: string }).prompt?.includes("Correction. CI failed on the release branch."));
       } catch {
-        return 0;
+        return false;
       }
-    }, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
+    }, { timeout: 20_000 }).toBe(true);
 
     await repliesGroup(inbox1).getByRole("option").first().click();
     const f2Card1 = inbox1.getByRole("article", { name: /Replies from .*: 3 unread replies/ });
+    await f2Card1.getByText("Why local preview?").click();
+    await expect(f2Card1).toContainText("verbatim source checks", { timeout: 20_000 });
     await expect(f2Card1).toContainText("Local preview");
     await expect(f2Card1).toContainText("Correction. CI failed on the release branch.");
     await expect(f2Card1.getByRole("region", { name: "Earlier updates" })).toContainText("CI passed.");

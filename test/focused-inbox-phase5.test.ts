@@ -24,6 +24,10 @@ import { replyBatchSnapshotToken } from "../src/shared/inbox/reply-groups.ts";
 import { LLM_JOB_IDS, LLM_JOB_SPECS } from "../src/shared/llm-jobs.ts";
 import { HarnessesConfigSchema, UI_CONFIG_DEFAULTS, UiConfigPatchSchema, UiConfigSchema } from "../src/shared/protocol.ts";
 import type { VoiceReplyItem } from "../src/shared/voice-replies.ts";
+import {
+  SETTINGS_BACKUP_FORMAT,
+  SETTINGS_BACKUP_FORMAT_VERSION,
+} from "../src/shared/settings-backups.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { InboxSettingsPanel } from "../src/web/components/InboxSettingsPanel.tsx";
 import { LlmSettingsPanel } from "../src/web/components/LlmSettingsPanel.tsx";
@@ -71,8 +75,14 @@ const { claudeRunner } = await import("../src/server/llm/claude.ts");
 const {
   captureSettingsConfig,
   mergeSettingPayload,
+  restoreSettingsConfigInTransaction,
   settingPayloadForEntry,
+  stageSettingsConfigRestore,
 } = await import("../src/server/settings-backups/config-registry.ts");
+const { captureSettingsCatalogs, settingsCatalogCounts } = await import("../src/server/settings-backups/catalogs.ts");
+const { createSettingsBackupEnvelope } = await import("../src/server/settings-backups/format.ts");
+const { migrateSettingsBackupSnapshot, stageSettingsBackupSnapshot } = await import("../src/server/settings-backups/restore.ts");
+const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 const { dispatchSetting } = await import("../src/server/settings-dispatcher.ts");
 const { baseSessionSettings } = await import("../src/server/session-settings.ts");
 const { typedSettings } = await import("../src/server/session-settings-owners.ts");
@@ -1432,4 +1442,187 @@ test("ReplyGroupCard, InboxSettingsPanel, and LlmSettingsPanel render AI summary
   assert.ok(modelsHtml.includes("Inbox summaries"));
   assert.ok(modelsHtml.includes("Original provider (verified)"));
   assert.ok(!modelsHtml.includes('aria-label="Inbox summaries provider"'), "must not render a misleading provider override select");
+});
+
+test("review regressions: pairwise conflict, waiting/ready session invalidation, bounded history, atomic opt-out, and full backup restore opt-out preservation", async (t) => {
+  withFlags(t, {
+    voice: true,
+    "voice-spoken-replies": true,
+    "voice-inbox-replies": true,
+    [INBOX_TITLE_BAR_FLAG_ID]: true,
+    [FOCUSED_INBOX_FLAG_ID]: true,
+  });
+
+  // 1. Pairwise conflict rejection even when the latest Reply is neutral.
+  const rPass = mkReply({ id: "cf-1", filedAt: T0 + 1000, text: "CI passed." });
+  const rFail = mkReply({ id: "cf-2", filedAt: T0 + 2000, text: "CI failed." });
+  const rNeutral = mkReply({ id: "cf-3", filedAt: T0 + 3000, text: "Review requested." });
+  const conflictPrep = prepareSummaryInvocation({
+    groupKey: CONV_A,
+    snapshotToken: replyBatchSnapshotToken(CONV_A, [rPass, rFail, rNeutral]),
+    detail: "concise",
+    providerLabel: "Claude Code",
+    fullGroupReplies: [rPass, rFail, rNeutral],
+    eligibleReplyIds: new Set([rPass.id, rFail.id, rNeutral.id]),
+  });
+  assert.equal(conflictPrep.ok, true);
+  if (conflictPrep.ok) {
+    const validated = validateExtractiveSummary({
+      invocation: conflictPrep.invocation,
+      currentEligibleReplies: [rPass, rFail, rNeutral],
+      currentSnapshotToken: conflictPrep.invocation.snapshotToken,
+      currentDetail: "concise",
+      candidate: {
+        selections: [
+          { replyOrdinal: 1, paragraphOrdinal: 1, quote: "CI passed." },
+          { replyOrdinal: 2, paragraphOrdinal: 1, quote: "CI failed." },
+          { replyOrdinal: 3, paragraphOrdinal: 1, quote: "Review requested." },
+        ],
+      },
+      generation: 1,
+      now: T0 + 4000,
+    });
+    assert.deepEqual(validated, { ok: false, reason: "conflicting-evidence", detail: "conflicting-outcomes" });
+  }
+
+  // 2. Full stageSettingsBackupSnapshot and migrate->stage pipelines preserve local false when backup omits automaticSummaries.
+  setUiConfig({ inbox: { automaticSummaries: false } });
+  const catalogs = captureSettingsCatalogs(new WorkflowStore(openDb()));
+  const baseBody = {
+    format: SETTINGS_BACKUP_FORMAT,
+    formatVersion: SETTINGS_BACKUP_FORMAT_VERSION,
+    id: "daily-2026-08-24",
+    kind: "daily" as const,
+    createdAt: "2026-08-24T12:00:00.000Z",
+    localDate: "2026-08-24",
+    appVersion: "phase5-test",
+    domains: [...captureSettingsConfig(), ...catalogs]
+      .sort((left, right) => left.domain.localeCompare(right.domain)),
+    counts: settingsCatalogCounts(catalogs),
+  };
+  const partialBody = structuredClone(baseBody);
+  const uiDomain = partialBody.domains.find((entry) => entry.domain === "ui")!;
+  delete ((uiDomain.payload as Record<string, unknown>).inbox as Record<string, unknown>).automaticSummaries;
+  const partialBackup = createSettingsBackupEnvelope(partialBody);
+  const stagedPartial = stageSettingsBackupSnapshot(partialBackup);
+  const stagedUi = stagedPartial.config.find((c) => c.domain === "ui")!;
+  assert.equal((stagedUi.mergedValue as { inbox: { automaticSummaries: boolean } }).inbox.automaticSummaries, false);
+  const stagedViaMigrated = stageSettingsConfigRestore(migrateSettingsBackupSnapshot(partialBackup).settings);
+  assert.equal(
+    (stagedViaMigrated.find((c) => c.domain === "ui")!.mergedValue as { inbox: { automaticSummaries: boolean } }).inbox.automaticSummaries,
+    false,
+  );
+  restoreSettingsConfigInTransaction(openDb(), stagedPartial.config);
+  assert.equal(getUiConfig(false).inbox.automaticSummaries, false);
+
+  // Explicit true in backup still restores true.
+  const explicitTrueBody = structuredClone(baseBody);
+  ((explicitTrueBody.domains.find((entry) => entry.domain === "ui")!.payload as Record<string, unknown>).inbox as Record<string, unknown>).automaticSummaries = true;
+  const stagedTrue = stageSettingsBackupSnapshot(createSettingsBackupEnvelope(explicitTrueBody));
+  restoreSettingsConfigInTransaction(openDb(), stagedTrue.config);
+  assert.equal(getUiConfig(false).inbox.automaticSummaries, true);
+
+  // 3. Atomic opt-out rolls back preference when inbox_summary_state write fails, and re-enable mints a new epoch even if recording_active was stale.
+  const epochBefore = syncSummaryActivationState(T0 + 5000).activeEpoch;
+  const d = openDb();
+  d.exec("CREATE TEMP TRIGGER fail_inbox_summary_state_update BEFORE UPDATE ON inbox_summary_state BEGIN SELECT RAISE(ABORT, 'simulated-write-failure'); END;");
+  try {
+    assert.throws(() => setUiConfig({ inbox: { automaticSummaries: false } }), /simulated-write-failure/);
+    assert.equal(getUiConfig(false).inbox.automaticSummaries, true);
+  } finally {
+    d.exec("DROP TRIGGER IF EXISTS temp.fail_inbox_summary_state_update;");
+  }
+
+  setUiConfig({ inbox: { automaticSummaries: false } });
+  // Simulate a stale open recording_active before re-enable.
+  d.prepare("UPDATE inbox_summary_state SET recording_active = 1 WHERE id = 1").run();
+  setUiConfig({ inbox: { automaticSummaries: true } });
+  const epochAfter = syncSummaryActivationState(T0 + 6000).activeEpoch;
+  assert.ok(epochAfter > epochBefore);
+
+  // 4. Session invalidation cancels groups sitting in waiting and readyQueue before model invocation.
+  const clock = new FakeClock();
+  const registry = new Registry();
+  const realReplies = new ReplyManager(registry, { now: clock.now, timers: clock.timers });
+  const filedListeners = new Set<(reply: VoiceReplyItem) => void>();
+  const replyPort = {
+    onReplyFiled(listener: (reply: VoiceReplyItem) => void) {
+      filedListeners.add(listener);
+      return () => { filedListeners.delete(listener); };
+    },
+    replySummaryMetadata: (ids: readonly string[]) => realReplies.replySummaryMetadata(ids),
+  };
+  const claudeScope = currentRunnerProvenance("claude", {});
+  const invokedGroups: string[] = [];
+  const pendingResolvers: Array<() => void> = [];
+  const scheduler = new InboxSummaryScheduler(registry, replyPort, {
+    now: clock.now,
+    timers: clock.timers,
+    quietMs: 15_000,
+    rateLimitMs: 60_000,
+    maxConcurrency: 1,
+    env: () => ({}),
+    agentEnvNames: () => [],
+    runnerAvailable: () => true,
+    runnerIsolated: () => true,
+    runnerProvenance: () => claudeScope,
+    executeModel: ({ prompt }) => {
+      invokedGroups.push(prompt);
+      return new Promise((resolve) => {
+        pendingResolvers.push(() => resolve({ ok: false, cause: "transport" }));
+      });
+    },
+  });
+  t.after(() => scheduler.stop());
+
+  const activeEpoch = syncSummaryActivationState(clock.now()).activeEpoch;
+  const seedReply = (reply: VoiceReplyItem) => {
+    d.prepare(`INSERT OR REPLACE INTO voice_replies (
+      request_id, session_id, caller_identity, speaker_key, voice_id, author_name, channel,
+      written_text, truncated, state, confirmed_at, filed_at, conversation_key, filing_policy,
+      summary_epoch, provider_provenance, provider_runner
+    ) VALUES (?, ?, ?, ?, 'v1', 'Nova', 'voice', ?, 0, 'filed', ?, ?, ?, 'all', ?, ?, 'claude')`)
+      .run(reply.id, reply.sessionId, `["id","${reply.sessionId}","cwd","ep",null]`, reply.author.key,
+        reply.text, reply.filedAt, reply.filedAt, reply.conversationKey, activeEpoch, claudeScope.provenanceKey);
+    registry.upsertVoiceReply(reply);
+    for (const listener of filedListeners) listener(reply);
+  };
+
+  // Group in waiting quiet period gets invalidated when its session leaves.
+  const convWait = "conv:99999999999999999999999999999991";
+  seedReply(mkReply({ id: "w-1", sessionId: "sess-wait", conversationKey: convWait, filedAt: clock.now() + 10, text: "WAIT_SESSION_ONE" }));
+  seedReply(mkReply({ id: "w-2", sessionId: "sess-wait", conversationKey: convWait, filedAt: clock.now() + 20, text: "WAIT_SESSION_TWO" }));
+  scheduler.invalidateSession("sess-wait");
+  await clock.advance(16_000);
+  assert.equal(invokedGroups.length, 0);
+
+  // Group in readyQueue (blocked behind maxConcurrency: 1) gets invalidated when its session leaves.
+  const convHold = "conv:99999999999999999999999999999992";
+  const convReady = "conv:99999999999999999999999999999993";
+  seedReply(mkReply({ id: "h-1", sessionId: "sess-hold", conversationKey: convHold, filedAt: clock.now() + 10, text: "HOLD_ONE" }));
+  seedReply(mkReply({ id: "h-2", sessionId: "sess-hold", conversationKey: convHold, filedAt: clock.now() + 20, text: "HOLD_TWO" }));
+  seedReply(mkReply({ id: "q-1", sessionId: "sess-ready", conversationKey: convReady, filedAt: clock.now() + 30, text: "READY_SESSION_ONE" }));
+  seedReply(mkReply({ id: "q-2", sessionId: "sess-ready", conversationKey: convReady, filedAt: clock.now() + 40, text: "READY_SESSION_TWO" }));
+  await clock.advance(16_000);
+  assert.equal(invokedGroups.length, 1);
+  assert.equal(scheduler.getDiagnostics().waitingGroups, 1);
+  scheduler.invalidateSession("sess-ready");
+  assert.equal(scheduler.getDiagnostics().waitingGroups, 0);
+  pendingResolvers.shift()!();
+  await clock.advance(10);
+  assert.equal(invokedGroups.length, 1);
+  assert.ok(!invokedGroups.some((p) => p.includes("READY_SESSION_ONE")));
+
+  // 5. Expired rate-limit records and non-visible dedupe history are pruned.
+  const internals = scheduler as unknown as {
+    lastInvokedAt: Map<string, number>;
+    lastDedupeAttempt: Map<string, string>;
+  };
+  assert.equal(internals.lastInvokedAt.has(convHold), true);
+  registry.removeVoiceReply("h-1");
+  registry.removeVoiceReply("h-2");
+  await clock.advance(61_000);
+  scheduler.onLlmConfigChanged();
+  assert.equal(internals.lastInvokedAt.has(convHold), false);
+  assert.equal(internals.lastDedupeAttempt.has(convHold), false);
 });

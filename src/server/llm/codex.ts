@@ -352,7 +352,8 @@ function codexRun(beforeTurn?: () => void, form?: { account: FormSubscriptionAcc
     if (isolated && (grant || opts.reviewConversation || (opts.images && opts.images.length > 0))) {
       throw new Error("codex runner refused isolated call with unsupported options");
     }
-    if (isolated && !form && resolveCodexTransport() !== "exec") {
+    const transport = form ? "exec" : resolveCodexTransport();
+    if (isolated && transport !== "exec") {
       throw new Error("codex SDK transport cannot guarantee an isolated ephemeral call");
     }
     if (grant) {
@@ -362,11 +363,11 @@ function codexRun(beforeTurn?: () => void, form?: { account: FormSubscriptionAcc
     const executable = form ? { path: form.account.executable } : await locateExecutable("codex", opts.signal);
     opts.signal?.throwIfAborted();
     if (!executable) throw new Error('agent binary "codex" not found in the executable environment');
-    // The typed transport, when the operator has selected it. Resolved per call for the
-    // reason every other LLM config read is - a Settings edit must reach the next run
-    // rather than the next daemon restart. It spawns the SAME binary (see `codex-sdk.ts`),
-    // so this is a choice about how the reply is parsed, never about what is executed.
-    if (!form && resolveCodexTransport() === "sdk") {
+    // The typed transport, when the operator has selected it. Resolved once per call before
+    // executable discovery so admission and dispatch cannot diverge if Settings change mid-await.
+    // It spawns the SAME binary (see `codex-sdk.ts`), so this is a choice about how the reply is
+    // parsed, never about what is executed.
+    if (transport === "sdk") {
       const sdk = await runCodexSdkOneShot(prompt, executable.path, opts, codexSdkDeps, beforeTurn);
       // A completed turn incurred its usage even if the thread check rejects its reply.
       reportCodexSpend(opts, sdk);

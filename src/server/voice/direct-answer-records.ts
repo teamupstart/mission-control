@@ -128,10 +128,39 @@ interface Delivery {
   request_record_id: string | null; request_fingerprints: string | null; request_seen: number;
   proposed_final_hash: string | null; legacy_final_hash: string | null; native_turn_id: string | null; native_reply_cursor: string | null;
   legacy_untagged_hash: string | null;
-  scan_file: string | null; scan_offset: number | null; delivered_at: number;
+  scan_file: string | null; scan_offset: number | null; scan_generation_json: string | null; delivered_at: number;
 }
 const deliveryFields = `answer_policy, request_id, session_id, caller_identity, receipt, staged_at, request_record_id,
-  request_fingerprints, request_seen, proposed_final_hash, legacy_final_hash, legacy_untagged_hash, native_turn_id, native_reply_cursor, scan_file, scan_offset, delivered_at`;
+  request_fingerprints, request_seen, proposed_final_hash, legacy_final_hash, legacy_untagged_hash, native_turn_id, native_reply_cursor, scan_file, scan_offset, scan_generation_json, delivered_at`;
+
+interface ScanGenerationState {
+  generation: ReplyGenerationEvidence | null;
+  turnId: string | null;
+  providerKey: string | null;
+  mixedProviders: boolean;
+}
+
+function parseScanGenerationState(raw: string | null): ScanGenerationState {
+  if (!raw) return { generation: null, turnId: null, providerKey: null, mixedProviders: false };
+  try {
+    const parsed = JSON.parse(raw) as Partial<ScanGenerationState>;
+    const gen = parsed.generation && typeof parsed.generation === "object"
+      ? {
+          provider: typeof parsed.generation.provider === "string" ? parsed.generation.provider : null,
+          model: typeof parsed.generation.model === "string" ? parsed.generation.model : null,
+          endpoint: typeof parsed.generation.endpoint === "string" ? parsed.generation.endpoint : null,
+        }
+      : null;
+    return {
+      generation: gen,
+      turnId: typeof parsed.turnId === "string" ? parsed.turnId : null,
+      providerKey: typeof parsed.providerKey === "string" ? parsed.providerKey : null,
+      mixedProviders: parsed.mixedProviders === true,
+    };
+  } catch {
+    return { generation: null, turnId: null, providerKey: null, mixedProviders: false };
+  }
+}
 
 /** Select final-writing instructions from the grant persisted for this delivery. */
 export function stageWrittenReply(sessionId: string, identity: string, input: SpokenReplyInput, transcript?: SessionMessages | null,
@@ -186,7 +215,7 @@ export function bindWrittenReply(identity: string, message: TranscriptMessage, e
 /** Only `unstaged-single-input` settles an unstaged row, and it never settles a staged one. */
 function settleFinal(identity: string, recordId: string, receipt: string | null, evidence: WrittenFinalEvidence, requestId?: string): string | null {
   const row = openDb().prepare(`UPDATE OR IGNORE operator_request_deliveries
-    SET final_record_id = ?, final_evidence = ?, settle_blocker = NULL, settle_blocker_at = NULL
+    SET final_record_id = ?, final_evidence = ?, settle_blocker = NULL, settle_blocker_at = NULL, scan_generation_json = NULL
     WHERE caller_identity = ? AND receipt IS ? AND (staged_at IS NULL) = (? = 'unstaged-single-input') AND (? IS NULL OR request_id = ?)
       AND ${pendingDelivery} RETURNING request_id, channel = 'voice' AND resident_run_id IS NOT NULL AS spokenToResident`)
     .get(recordId, evidence, identity, receipt, evidence, requestId ?? null, requestId ?? null) as
@@ -412,11 +441,24 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
   let legacyHash = row.legacy_final_hash;
   let untaggedHash = row.legacy_untagged_hash;
   let cancelled = false;
-  let turnGeneration: ReplyGenerationEvidence | null = null;
-  let turnProviderKey: string | null = null;
-  let mixedProviders = false;
-  const noteGeneration = (gen: ReplyGenerationEvidence | undefined) => {
+  const initialGenState = parseScanGenerationState(row.scan_generation_json);
+  let turnGeneration: ReplyGenerationEvidence | null = initialGenState.generation;
+  let turnGenerationTurnId: string | null = initialGenState.turnId;
+  let turnProviderKey: string | null = initialGenState.providerKey;
+  let mixedProviders = initialGenState.mixedProviders;
+  const resetGeneration = (nextTurnId: string | null = null) => {
+    turnGeneration = null;
+    turnGenerationTurnId = nextTurnId;
+    turnProviderKey = null;
+    mixedProviders = false;
+  };
+  const noteGeneration = (gen: ReplyGenerationEvidence | undefined, recordTurnId?: string) => {
     if (!gen) return;
+    if (recordTurnId && turnGenerationTurnId && recordTurnId !== turnGenerationTurnId) {
+      resetGeneration(recordTurnId);
+    } else if (recordTurnId && !turnGenerationTurnId) {
+      turnGenerationTurnId = recordTurnId;
+    }
     const provider = gen.provider?.trim().toLowerCase() ?? "";
     const endpoint = gen.endpoint?.trim().toLowerCase() ?? "";
     const key = provider || endpoint ? `${provider}|${endpoint}` : null;
@@ -447,7 +489,8 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
   for (const record of page.records) {
     if (record.threadId && record.threadId !== threadId) continue;
     if (record.kind === "context") {
-      noteGeneration(record.generation);
+      if (seen && turnId && record.turnId && record.turnId !== turnId) continue;
+      noteGeneration(record.generation, record.turnId);
       continue;
     }
     if (record.kind === "start") {
@@ -456,8 +499,16 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       cursor = seen ? null : "start:" + turnId;
       legacyHash = null;
       untaggedHash = null;
-      turnProviderKey = null;
-      mixedProviders = false;
+      // Preserve a turn's own pre-start context (tagged for this turn, or emitted after the
+      // previous turn ended) while never carrying an earlier turn's generation forward.
+      const contextBelongsToThisTurn =
+        turnGeneration !== null
+        && (turnGenerationTurnId === record.turnId || turnGenerationTurnId === null);
+      if (contextBelongsToThisTurn) {
+        turnGenerationTurnId = record.turnId;
+      } else {
+        resetGeneration(record.turnId);
+      }
       continue;
     }
     // A handoff can begin between native turn boundaries. The verified user record
@@ -466,9 +517,16 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
     if (record.kind === "abort") {
       if (seen) { cancelled = true; break; }
       cursor = null;
+      resetGeneration(null);
       continue;
     }
-    if (record.kind === "end") { endOwnedTurn(record.turnId); continue; }
+    if (record.kind === "end") {
+      endOwnedTurn(record.turnId);
+      if (!seen || record.turnId === undefined || record.turnId === turnId) {
+        resetGeneration(null);
+      }
+      continue;
+    }
     if (record.kind === "link") {
       if (cursor?.startsWith("entry:")) cursor = extendEntry(cursor, record.parentId, record.id);
       continue;
@@ -486,12 +544,15 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
     const proseMiss = (): SettleBlocker =>
       row.proposed_final_hash && (ownsRequest() || cursor?.startsWith("shared:")) ? "prose-mismatch" : "shared-turn";
     if (record.kind === "complete") {
-      noteGeneration(record.generation);
       evidence = record.turnId === turnId ? proseEvidence(record.text) : null;
       miss = proseMiss();
       endOwnedTurn(record.turnId);
       const [digest, proseId] = legacyHash?.split("/") ?? [];
-      if (!seen) continue;
+      if (!seen) {
+        resetGeneration(null);
+        continue;
+      }
+      noteGeneration(record.generation, record.turnId);
       // Older staged legacy records used the exact, untrimmed native text.
       const trimmed = record.text.trim();
       const completedHash = hashProse(trimmed);
@@ -500,6 +561,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       const confirmsUntagged = evidence === "turn-only" && !row.receipt && (untaggedHash === completedHash || untaggedHash === untrimmedHash);
       if (!matchesCandidate && !confirmsUntagged) {
         blocked(row.receipt ? receiptMiss(record.text) : miss);
+        resetGeneration(null);
         continue;
       }
       receipt = writtenReplyReceipt(record.text);
@@ -531,7 +593,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
         continue;
       }
       if (!seen) continue;
-      if (record.role === "assistant") noteGeneration(record.generation);
+      if (record.role === "assistant") noteGeneration(record.generation, record.turnId);
       if (cursor?.startsWith("entry:")) cursor = extendEntry(cursor, record.parentId, record.id);
       // The owning completion must confirm untagged Codex prose. A shared turn
       // can contribute a candidate only if the prose matches its pre-steer proposal.
@@ -614,10 +676,18 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
     }
     break;
   }
+  const scanGenerationJson = !cancelled && (turnGeneration !== null || turnProviderKey !== null || mixedProviders)
+    ? JSON.stringify({
+        generation: turnGeneration,
+        turnId: turnGenerationTurnId,
+        providerKey: turnProviderKey,
+        mixedProviders,
+      } satisfies ScanGenerationState)
+    : null;
   d.prepare(`UPDATE operator_request_deliveries SET scan_file = ?, scan_offset = ?, request_seen = ?,
-    native_turn_id = ?, legacy_final_hash = ?, legacy_untagged_hash = ?, native_reply_cursor = ?, cancelled_at = ?
+    native_turn_id = ?, legacy_final_hash = ?, legacy_untagged_hash = ?, native_reply_cursor = ?, scan_generation_json = ?, cancelled_at = ?
     WHERE request_id = ? AND final_record_id IS NULL`).run(snapshot.fileId, page.end, Number(seen), turnId, legacyHash, untaggedHash,
-      cursor, cancelled ? Date.now() : null, row.request_id);
+      cursor, scanGenerationJson, cancelled ? Date.now() : null, row.request_id);
   if (cancelled) {
     takeaways.delete(row.request_id);
     blocked("cancelled");

@@ -121,9 +121,15 @@ export interface InboxSummarySchedulerOptions {
 
 interface WaitingEntry {
   groupKey: string;
+  sessionId: string;
   dueAt: number;
   timer: unknown;
   enqueuedAt: number;
+}
+
+interface ReadyEntry {
+  groupKey: string;
+  sessionId: string;
 }
 
 interface ActiveJob {
@@ -205,7 +211,7 @@ export class InboxSummaryScheduler {
   private wasActive: boolean;
 
   private readonly waiting = new Map<string, WaitingEntry>();
-  private readonly readyQueue: string[] = [];
+  private readonly readyQueue: ReadyEntry[] = [];
   private readonly activeJobs = new Map<string, ActiveJob>();
   private readonly lastInvokedAt = new Map<string, number>();
   private readonly cache = new Map<string, CachedEntry>();
@@ -288,6 +294,12 @@ export class InboxSummaryScheduler {
     }
     for (const [groupKey, job] of this.activeJobs.entries()) {
       if (job.sessionId === sessionId) affectedGroups.add(groupKey);
+    }
+    for (const [groupKey, waiting] of this.waiting.entries()) {
+      if (waiting.sessionId === sessionId) affectedGroups.add(groupKey);
+    }
+    for (const ready of this.readyQueue) {
+      if (ready.sessionId === sessionId) affectedGroups.add(ready.groupKey);
     }
     for (const groupKey of affectedGroups) {
       this.invalidateGroup(groupKey);
@@ -390,7 +402,41 @@ export class InboxSummaryScheduler {
     this.activeJobs.clear();
     this.cache.clear();
     this.lastDedupeAttempt.clear();
+    this.pruneInvocationHistory(this.now());
     this.registry.clearInboxReplySummaries(this.generation);
+  }
+
+  private pruneInvocationHistory(now: number, visibleKeys?: ReadonlySet<string>): void {
+    for (const [key, at] of this.lastInvokedAt.entries()) {
+      if (now - at >= this.rateLimitMs) this.lastInvokedAt.delete(key);
+    }
+    const maxRateEntries = Math.max(this.maxCachedGroups * 4, 256);
+    while (this.lastInvokedAt.size > maxRateEntries) {
+      const oldest = this.lastInvokedAt.keys().next().value;
+      if (oldest === undefined) break;
+      this.lastInvokedAt.delete(oldest);
+    }
+    if (visibleKeys) {
+      for (const key of this.lastDedupeAttempt.keys()) {
+        if (!visibleKeys.has(key) && !this.activeJobs.has(key) && !this.waiting.has(key)) {
+          this.lastDedupeAttempt.delete(key);
+        }
+      }
+    }
+    const maxDedupeEntries = Math.max(this.maxCachedGroups * 2, 256);
+    if (this.lastDedupeAttempt.size > maxDedupeEntries) {
+      for (const key of this.lastDedupeAttempt.keys()) {
+        if (this.lastDedupeAttempt.size <= maxDedupeEntries) break;
+        if (!this.cache.has(key) && !this.activeJobs.has(key) && !this.waiting.has(key)) {
+          this.lastDedupeAttempt.delete(key);
+        }
+      }
+      while (this.lastDedupeAttempt.size > maxDedupeEntries) {
+        const oldest = this.lastDedupeAttempt.keys().next().value;
+        if (oldest === undefined) break;
+        this.lastDedupeAttempt.delete(oldest);
+      }
+    }
   }
 
   private invalidateGroup(groupKey: string, reason?: InboxSummaryFallbackReason): void {
@@ -399,7 +445,7 @@ export class InboxSummaryScheduler {
       this.timers.clear(waiting.timer);
       this.waiting.delete(groupKey);
     }
-    const readyIdx = this.readyQueue.indexOf(groupKey);
+    const readyIdx = this.readyQueue.findIndex((entry) => entry.groupKey === groupKey);
     if (readyIdx !== -1) this.readyQueue.splice(readyIdx, 1);
 
     const active = this.activeJobs.get(groupKey);
@@ -599,21 +645,21 @@ export class InboxSummaryScheduler {
       this.activeJobs.delete(groupKey);
     }
 
-    this.scheduleQuietGroup(groupKey);
+    this.scheduleQuietGroup(groupKey, evaluation.group.sessionId);
   }
 
-  private scheduleQuietGroup(groupKey: string): void {
+  private scheduleQuietGroup(groupKey: string, sessionId: string): void {
     const existing = this.waiting.get(groupKey);
     if (existing) {
       this.timers.clear(existing.timer);
       this.waiting.delete(groupKey);
     }
-    const readyIdx = this.readyQueue.indexOf(groupKey);
+    const readyIdx = this.readyQueue.findIndex((entry) => entry.groupKey === groupKey);
     if (readyIdx !== -1) this.readyQueue.splice(readyIdx, 1);
 
     // Bound waiting queue to 32 groups (evict oldest waiting group if full).
     while (this.waiting.size + this.readyQueue.length >= this.maxWaitingGroups) {
-      const oldestKey = this.waiting.keys().next().value ?? this.readyQueue.shift();
+      const oldestKey = this.waiting.keys().next().value ?? this.readyQueue.shift()?.groupKey;
       if (oldestKey === undefined) break;
       const dropped = this.waiting.get(oldestKey);
       if (dropped) {
@@ -633,11 +679,13 @@ export class InboxSummaryScheduler {
     const timer = this.timers.set(() => {
       this.waiting.delete(groupKey);
       if (this.stopped || !this.isEnabled()) return;
-      if (!this.readyQueue.includes(groupKey)) this.readyQueue.push(groupKey);
+      if (!this.readyQueue.some((entry) => entry.groupKey === groupKey)) {
+        this.readyQueue.push({ groupKey, sessionId });
+      }
       this.drainReadyQueue();
     }, delayMs);
 
-    this.waiting.set(groupKey, { groupKey, dueAt, timer, enqueuedAt: now });
+    this.waiting.set(groupKey, { groupKey, sessionId, dueAt, timer, enqueuedAt: now });
     // Indicate pending status without displaying any unverified AI text.
     if (!this.cache.has(groupKey)) {
       this.registry.removeInboxReplySummary(groupKey, this.generation, "pending");
@@ -646,9 +694,9 @@ export class InboxSummaryScheduler {
 
   private drainReadyQueue(): void {
     while (!this.stopped && this.isEnabled() && this.activeJobs.size < this.maxConcurrency && this.readyQueue.length > 0) {
-      const groupKey = this.readyQueue.shift()!;
-      if (this.activeJobs.has(groupKey)) continue;
-      void this.runGroup(groupKey);
+      const next = this.readyQueue.shift()!;
+      if (this.activeJobs.has(next.groupKey)) continue;
+      void this.runGroup(next.groupKey);
     }
   }
 
@@ -675,11 +723,14 @@ export class InboxSummaryScheduler {
     const now = this.now();
     const lastRan = this.lastInvokedAt.get(groupKey);
     if (lastRan !== undefined && now - lastRan < this.rateLimitMs) {
-      this.scheduleQuietGroup(groupKey);
+      this.scheduleQuietGroup(groupKey, evaluation.group.sessionId);
       return;
     }
 
+    this.pruneInvocationHistory(now);
+    this.lastInvokedAt.delete(groupKey);
     this.lastInvokedAt.set(groupKey, now);
+    this.lastDedupeAttempt.delete(groupKey);
     this.lastDedupeAttempt.set(groupKey, evaluation.dedupeKey);
 
     const controller = new AbortController();
@@ -805,7 +856,7 @@ export class InboxSummaryScheduler {
       ...this.cache.keys(),
       ...this.activeJobs.keys(),
       ...this.waiting.keys(),
-      ...this.readyQueue,
+      ...this.readyQueue.map((entry) => entry.groupKey),
     ]);
     for (const groupKey of keys) {
       const evaluation = this.evaluateGroup(groupKey);
@@ -828,5 +879,10 @@ export class InboxSummaryScheduler {
         this.activeJobs.delete(groupKey);
       }
     }
+    const projection = this.projectStandaloneGroups();
+    this.pruneInvocationHistory(
+      this.now(),
+      projection ? new Set(projection.groupsByKey.keys()) : new Set<string>(),
+    );
   }
 }

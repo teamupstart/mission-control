@@ -44,8 +44,8 @@ export interface RoundLimitedRun {
   bindingId: string;
 }
 
-/** Seeds a run blocked at its repair limit (`maxRepairRounds` 1, both rounds spent). */
-export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Promise<RoundLimitedRun> {
+/** A preview review waiting for the operator to resubmit after the first round. */
+export async function seedOwedRun(page: Page, daemon: DaemonHandle): Promise<RoundLimitedRun> {
   await dispatch(page, daemon);
   let sessionId = "";
   await expect
@@ -82,13 +82,16 @@ export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Pro
   });
   const submitted = await api<{ run: { id: string } }>(daemon, `/api/workflow-bindings/${binding.id}/submit`, { requestId: "e2e-fixes-submit" });
   const runId = submitted.run.id;
-  const parked = async (why: string): Promise<void> => {
-    await expect.poll(async () => statusOf(daemon, runId), { message: why, timeout: 40_000 }).toBe("waiting_for_session");
-  };
+  await expect.poll(() => statusOf(daemon, runId), { timeout: 40_000 }).toBe("waiting_for_session");
+  return { runId, sessionId, bindingId: binding.id };
+}
 
-  await parked("round 1 should park on the scripted fail verdict");
+/** Seeds a run blocked at its repair limit (`maxRepairRounds` 1, both rounds spent). */
+export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Promise<RoundLimitedRun> {
+  const seeded = await seedOwedRun(page, daemon);
+  const { runId } = seeded;
   await api(daemon, `/api/workflow-runs/${runId}/resubmit`, { requestId: "e2e-fixes-2", resubmitUnchanged: true });
-  await parked("round 2 should park on the scripted fail verdict");
+  await expect.poll(() => statusOf(daemon, runId), { timeout: 40_000 }).toBe("waiting_for_session");
   // The refusal that blocks the run: round 3 is past the budget.
   const refused = await fetch(`${daemon.baseURL}/api/workflow-runs/${runId}/resubmit`, {
     method: "POST",
@@ -97,5 +100,5 @@ export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Pro
   });
   expect(refused.status).toBe(409);
   await expect.poll(async () => statusOf(daemon, runId), { message: "the refusal should block the run" }).toBe("blocked");
-  return { runId, sessionId, bindingId: binding.id };
+  return seeded;
 }

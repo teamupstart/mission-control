@@ -15,8 +15,8 @@ import type { HomeDispatchFix, HomeDispatchFixRequest, HomeDispatchInbox, HomeDi
 export const WORKFLOW_FIX_TOOL = "workflow_fix";
 
 export const WORKFLOW_FIX_TOOL_DESCRIPTION = [
-  "Unblock a blocked Mission Control workflow run with one of the fixes Mission Control offers for it, such as granting more repair rounds. It takes two calls.",
-  "Call it only when the person asks, in any words, to unblock, fix, retry or give more rounds to a named Mission Control task. Never offer or run a fix unprompted, including when you notice a blocked run yourself.",
+  "Act on a Mission Control workflow run that needs attention with one of the fixes Mission Control offers for it, such as granting more repair rounds. It takes two calls.",
+  "Call it only when the person asks, in any words, to unblock, fix, retry, cancel or give more rounds to a named Mission Control task. Never offer or run a fix unprompted, including when you notice a blocked run yourself.",
   "First call: pass `task` (the task's title, as the person said it) and what they asked for: `fix` (a fix's name, as they said it) or just `rounds` when they asked for more rounds. With no `fix` and no `rounds` the call only lists the fixes on offer and proposes nothing. Pass `rounds` only for a grant, and only the count the person named; never choose one for them.",
   "The first call runs nothing. It answers with the task, the fix and the count, and a confirmation code. Tell the person that in one or two lines, ask whether to go ahead, and end your turn to wait for their reply. If the fix asks for a typed phrase, tell them the exact phrase and ask them to type it themselves; you cannot supply it.",
   "When they approve it, call again with only `confirm` set to the code. When they change anything, make the first call again and ask them again. Never confirm without a message the person typed after the proposal that clearly says yes; if they only discuss it, answer and wait.",
@@ -27,7 +27,7 @@ export const WORKFLOW_FIX_TOOL_DESCRIPTION = [
 export const WORKFLOW_FIX_TOOL_SCHEMA = {
   type: "object",
   properties: {
-    task: { type: "string", description: "First call: the title of the task whose run is blocked, as the person said it." },
+    task: { type: "string", description: "First call: the title of the task whose run needs attention, as the person said it." },
     fix: { type: "string", description: "First call: the fix the person asked for, by the name they used or the one the listing gave. Leave out only to list the fixes." },
     rounds: { type: "integer", description: "First call, a grant only: how many more repair rounds the person asked for." },
     confirm: { type: "string", description: "Second call only, after the person approved: the confirmation code the first call gave." },
@@ -176,13 +176,13 @@ function grantWords(grant: NonNullable<HomeDispatchFix["grant"]>): string {
 
 function fixWords(fix: HomeDispatchFix): string {
   if (!fix.runnable) return `${fix.label}: dashboard only. ${fix.reason ?? ""}`.trim();
-  return `${fix.label}${fix.grant ? ` (${grantWords(fix.grant)})` : ""}: ${fix.explanation}`;
+  return `${fix.label}${fix.grant ? ` (${grantWords(fix.grant)})` : ""}${fix.explanation ? `: ${fix.explanation}` : ""}`;
 }
 
 /** The listing a first call with no fix answers: what the run offers, for Claude to relay. */
 function listing(item: HomeDispatchInboxItem, fixes: HomeDispatchFix[]): string {
   return [
-    `${quoted(item.title)} is blocked and Mission Control offers these fixes. Nothing was proposed or run. Tell the person and ask which, if any, they want:`,
+    `${quoted(item.title)} ${item.run?.attention ? "needs attention (" + item.run.attention.cause + ")" : "is blocked"}. Mission Control offers these fixes. Nothing was proposed or run. Tell the person and ask which, if any, they want:`,
     ...fixes.map((fix) => `- ${fixWords(fix)}`),
   ].join("\n");
 }
@@ -250,7 +250,7 @@ export function fixProposalText(offer: FixOffer, fix: Pick<HomeDispatchFix, "exp
     `${FIX_PROPOSAL_PREFIX} Tell the person this and ask them to go ahead or change it, then wait for their reply:`,
     `Task: ${quoted(offer.title)}`,
     `Fix: ${what}`,
-    `What it does: ${fix.explanation}`,
+    ...(fix.explanation ? [`What it does: ${fix.explanation}`] : []),
     ...(offer.phrase === undefined ? [] : [`This fix asks for a typed phrase. Tell them to type exactly: ${offer.phrase}`]),
     `When they approve, call ${WORKFLOW_FIX_TOOL} with only confirm: "${code}".`,
   ].join("\n");

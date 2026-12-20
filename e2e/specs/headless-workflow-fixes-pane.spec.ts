@@ -1,10 +1,11 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { api, seedRoundLimitedRun } from "../fixtures/round-limited-run.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { api, seedOwedRun, seedRoundLimitedRun } from "../fixtures/round-limited-run.ts";
 import { stand } from "../fixtures/inbox-pane-stand.ts";
 
 /**
@@ -24,7 +25,7 @@ const shot = async (page: Page, name: string): Promise<void> => {
   if (process.env.MC_E2E_EVIDENCE !== "1") return;
   const dir = artifactsDir("headless-workflow-fixes-pane");
   mkdirSync(dir, { recursive: true });
-  await page.screenshot({ path: join(dir, `${name}.png`), fullPage: true });
+  await page.getByLabel("Mission Control inbox").screenshot({ path: join(dir, `${name}.png`) });
 };
 
 const budgetOf = async (daemon: DaemonHandle, runId: string): Promise<number> =>
@@ -119,4 +120,46 @@ test("running an old offer after the run was fixed elsewhere says it moved on, g
   await notice.focus();
   await page.keyboard.press("Enter");
   await expect(pane.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
+});
+
+test("an owed review lists its moves and Cancel and open PR detaches and hands off in one press", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: true }, "PUT");
+  const { runId } = await seedOwedRun(page, daemon);
+  const path = `/api/workflow-runs/${runId}`;
+  const detail = () => api<{
+    binding: { sessionCwd: string; state: string };
+    summary: { attention?: { need: string }; publishable?: boolean; status: string };
+    events: { kind: string; payload: unknown }[];
+  }>(daemon, path);
+  writeFileSync(join((await detail()).binding.sessionCwd, "ready-to-publish.txt"), "review changes");
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-inbox-cards", enabled: true }, "PUT");
+  await expect.poll(async () => (await detail()).summary.publishable, { timeout: 45_000 }).toBe(true);
+  expect((await detail()).summary.attention?.need).toBe("owed");
+  const { ctl } = await stand(page, daemon);
+  ctl.setShown(true);
+  ctl.selectTab("needs-you");
+  const pane = page.getByLabel("Mission Control inbox");
+  await expect(pane.getByText(/waiting for resubmission/)).toBeVisible();
+  await expect(pane.getByRole("button", { name: "Continue" })).toBeVisible();
+  await expect(pane.getByRole("button", { name: "Tell it to push" })).toBeVisible();
+  const cancel = pane.getByRole("button", { name: "Cancel and open PR" });
+  await expect(pane.getByText(/Cancel and open PR/)).toHaveCount(1);
+  await cancel.focus();
+  await shot(page, "05-owed");
+  await page.keyboard.press("Enter");
+  await expect(pane.getByRole("button", { name: "Dismiss" })).toContainText("Cancel and open PR done");
+  await expect(cancel).toHaveCount(0);
+  await expect(pane.getByText(/waiting for resubmission/)).toHaveCount(0);
+  const after = await detail();
+  expect(after.summary.status).toBe("cancelled");
+  expect(after.binding.state).toBe("archived");
+  expect(after.events.filter(e => e.kind === "recovery_move" || e.kind === "headless_fix_run")).toEqual([
+    expect.objectContaining({ kind: "recovery_move", payload: expect.objectContaining({
+      actor: "operator", surface: "headless", move: "cancel-and-publish",
+    }) }),
+  ]);
+  expect(withDaemonDb(daemon, db => db.prepare("SELECT outcome FROM workflow_publish_handoffs WHERE run_id = ?").get(runId)))
+    .toMatchObject({ outcome: "queued" });
+  await shot(page, "06-detached");
 });

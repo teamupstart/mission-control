@@ -5,13 +5,16 @@ import {
   type HomeDispatchFixResult,
 } from "@shared/home-dispatch.ts";
 import type { WorkflowRunDetail } from "@shared/workflow.ts";
-import { isRecoveryRequestOfRun, recoveryChoicesFor, type RecoveryChoice } from "@shared/workflow-recovery-moves.ts";
+import { isRecoveryRequestOfRun, type RecoveryChoice } from "@shared/workflow-recovery-moves.ts";
 import type { Task } from "@shared/types.ts";
 import { parseBody } from "../http-body.ts";
 import { type WorkflowManager } from "../workflows/manager.ts";
 import { isCliRequest, resolveCaller } from "./caller.ts";
-import { runForTask, runsBySession, sameRepo, taskRepoRoots } from "./inbox.ts";
-import { grantRange } from "./fix-offer.ts";
+import { runForTask, runsBySession, sameRepo, taskRepoRoots, workflowItemId, workflowTask } from "./inbox.ts";
+import { WorkflowActionRequestSchema, workflowActionPath } from "@shared/workflow-mcp.ts";
+import { WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { grantRange, offeredMoves } from "./fix-offer.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // `POST /dispatch/workflow-fixes`: run one fix the inbox offered (`fix-offer.ts`). It calls the
@@ -20,11 +23,7 @@ import type { HomeDispatchDeps } from "./stub.ts";
 
 type AppHandler = (deps: HomeDispatchDeps, app: Hono) => Handler;
 
-/**
- * Where the route reads the offer from. A seam so a test can offer a move no real run offers today
- * (one that asks for a typed phrase, or one the workflow then refuses); nothing else replaces it.
- */
-export const fixOfferSource = { choicesFor: recoveryChoicesFor };
+export { fixOfferSource } from "./fix-offer.ts";
 
 /** The event a fix run from a headless client leaves in the run's history. */
 export const HEADLESS_FIX_EVENT = "headless_fix_run";
@@ -75,15 +74,19 @@ interface RecordedFix { fixId: string; taskId: string; rounds?: number; status: 
  * this record and never from the current offer or run state, which have moved on since.
  */
 function recordedFix(manager: WorkflowManager, runId: string, requestId: string): RecordedFix | null {
-  for (const event of manager.store.runEventsOfKind(runId, HEADLESS_FIX_EVENT)) {
-    const body = event.payload;
-    if (typeof body !== "object" || body === null || Array.isArray(body) || body.requestId !== requestId) continue;
-    if (typeof body.fixId !== "string" || typeof body.taskId !== "string" || typeof body.status !== "string") continue;
-    return {
-      fixId: body.fixId, taskId: body.taskId, status: body.status as RecordedFix["status"],
-      phase: typeof body.phase === "string" ? body.phase : null,
-      ...(typeof body.rounds === "number" ? { rounds: body.rounds } : {}),
-    };
+  for (const kind of ["recovery_move", HEADLESS_FIX_EVENT]) {
+    for (const event of manager.store.runEventsOfKind(runId, kind)) {
+      const body = event.payload;
+      if (typeof body !== "object" || body === null || Array.isArray(body) || body.requestId !== requestId) continue;
+      if (body.surface !== "headless" || typeof body.fixId !== "string" || typeof body.taskId !== "string") continue;
+      const result = kind === HEADLESS_FIX_EVENT ? body : body.result;
+      if (!result || typeof result !== "object" || Array.isArray(result) || typeof result.status !== "string") continue;
+      return {
+        fixId: body.fixId, taskId: body.taskId, status: result.status as RecordedFix["status"],
+        phase: typeof result.phase === "string" ? result.phase : null,
+        ...(typeof body.rounds === "number" ? { rounds: body.rounds } : {}),
+      };
+    }
   }
   return null;
 }
@@ -130,15 +133,18 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
   return c.json(answered.result);
 
   async function decide(): Promise<{ refusal: Refusal } | { result: HomeDispatchFixResult }> {
-    const task = deps.registry.getTask(body.taskId);
-    if (!task) return refuse(404, "not_offered", "There is no such task.");
-    // Only a task made of the calling session's own repository. The run is then matched to the
-    // task the way the inbox does, so a client cannot pair a task it may reach with another run.
-    if (!inCallersRepository(task, caller.repoRoot)) {
-      return refuse(403, "outside_repository", "That task belongs to a different repository than this session, so its workflow cannot be fixed from here.");
-    }
+    const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
     const run = manager!.store.getRun(body.runId);
     if (!run) return refuse(404, "not_offered", "There is no such workflow run.");
+    const binding = manager!.store.getBinding(run.bindingId);
+    const standalone = body.taskId === workflowItemId(run.id);
+    const owner = (cards || standalone) && binding?.sessionId ? workflowTask(deps, binding.sessionId, run.startedAt) : undefined;
+    const task = standalone ? owner : deps.registry.getTask(body.taskId);
+    if (!task && !standalone) return refuse(404, "not_offered", "There is no such task.");
+    // A run without a task can be reached only from its bound repository.
+    if (task ? !inCallersRepository(task, caller.repoRoot) : !sameRepo(binding?.repoRoot || binding?.sessionRepoRoot || null, caller.repoRoot)) {
+      return refuse(403, "outside_repository", "That task belongs to a different repository than this session, so its workflow cannot be fixed from here.");
+    }
 
     // A request this run already took is answered with what the first headless call did, before the
     // inbox's run selection or any offer is read: after a grant the run offers something else, and
@@ -148,7 +154,7 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
       // Applied by another surface (the dashboard, a session): this client did not run it.
       if (!first) return refuse(409, "stale", STALE);
       if (first.taskId !== body.taskId || first.fixId !== body.fixId
-        || manager!.store.getBinding(run.bindingId)?.sessionId !== task.sessionId) {
+        || (task && binding?.sessionId !== task.sessionId)) {
         return refuse(409, "not_offered", "That request id already ran a different fix.");
       }
       return { result: {
@@ -157,81 +163,90 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
       } };
     }
 
-    const owned = task.sessionId ? runForTask(task, runsBySession(deps).get(task.sessionId)) : undefined;
-    if (!owned || owned.id !== body.runId) {
+    const owned = cards
+      ? standalone || owner?.id === body.taskId
+      : !standalone && task?.sessionId && runForTask(task, runsBySession(deps).get(task.sessionId))?.id === body.runId;
+    if (!owned) {
       return refuse(404, "not_offered", "That workflow run does not belong to this task.");
     }
     const found = manager!.run(body.runId);
     if (found.kind !== "found") return refuse(404, "not_offered", "There is no such workflow run.");
     const detail = found.detail;
-
-    const offer = fixOfferSource.choicesFor(detail);
-    const choices = offer?.choices ?? [];
-    const choice = choices.find((candidate) => candidate.id === body.fixId);
-    const offeredRequest = (candidate: RecoveryChoice) => candidate.mode === "session" ? candidate.request.parameters.requestId : null;
-    if (choice?.mode === "dashboard-only") {
-      return refuse(403, "dashboard_only", `${choice.reason} Open the run in the dashboard to do it.`);
+    const choices = offeredMoves(deps, detail, cards);
+    const choice = choices.find(({ fix }) => fix.id === body.fixId);
+    if (choice && !choice.request) {
+      return refuse(403, "dashboard_only", `${choice.fix.reason} Open the run in the dashboard to do it.`);
     }
-    if (!choice || offeredRequest(choice) !== body.requestId) {
+    if (!choice?.request || choice.fix.requestId !== body.requestId) {
       // An id this daemon made for an earlier stop of this run is stale; anything else was never offered.
-      const anotherOffered = choices.some((candidate) => offeredRequest(candidate) === body.requestId);
+      const anotherOffered = choices.some(({ fix }) => fix.requestId === body.requestId);
       const earlierStop = isRecoveryRequestOfRun(body.requestId, body.runId);
       return !anotherOffered && earlierStop
         ? refuse(409, "stale", STALE)
         : refuse(403, "not_offered", "That fix is not one this run offers. Read the inbox again to see its fixes.");
     }
-    const unconfirmed = phraseRefusal(choice.confirmation, body.confirmPhrase);
+    const unconfirmed = phraseRefusal(choice.fix.confirmation, body.confirmPhrase);
     if (unconfirmed) return unconfirmed;
     const parameters: Record<string, unknown> = { ...choice.request.parameters };
     let rounds: number | undefined;
-    if (choice.kind === "grant-rounds") {
+    if (choice.fix.grant) {
       const count = grantCount(body.rounds, detail);
       if (typeof count !== "number") return count;
       rounds = count;
       parameters.rounds = count;
     }
 
-    // The dashboard's own route, in process: the same handler, validation and idempotency.
-    // Every typed recovery action is run-scoped (`RecoveryMoveRequest`), so its route is this one.
-    const path = `/api/workflow-runs/${encodeURIComponent(choice.request.runId)}/${choice.request.action}`;
+    const request = choice.request;
+    let path: string;
+    if (request.action === "inbox-message") {
+      path = `/api/sessions/${encodeURIComponent(request.sessionId)}/inbox-message`;
+    } else {
+      const action = WorkflowActionRequestSchema.safeParse({ ...request, parameters });
+      if (!action.success) return refuse(409, "refused", "The workflow did not accept these fix parameters. Nothing was changed.");
+      path = workflowActionPath(action.data);
+    }
+    const receipt = {
+      requestId: body.requestId, fixId: choice.fix.id, taskId: body.taskId,
+      surface: "headless", sessionId, ...(rounds !== undefined ? { rounds } : {}),
+    };
+    // The route spreads workflowOrigin only when it records a newly accepted mutation.
+    // Snapshot the result at that point, so a retry after a lost response can replay the
+    // original answer from the same event, even if the run has since moved on.
+    let accepted: HomeDispatchFixResult | undefined;
     const reply = await app.request(`http://localhost${path}`, {
       method: "POST",
       headers: { host: c.req.header("host") ?? "127.0.0.1", "content-type": "application/json" },
       body: JSON.stringify(parameters),
-    });
+    }, cards ? {
+      workflowOrigin: {
+        ...receipt, actor: "operator",
+        get result() {
+          accepted = resultOf(false);
+          return { status: accepted.status, phase: accepted.phase };
+        },
+      },
+    } : undefined);
     const replyBody = (await reply.json().catch(() => ({}))) as { error?: unknown; idempotent?: unknown };
     if (!reply.ok) {
       const reason = typeof replyBody.error === "string" ? replyBody.error : "The workflow refused the fix.";
       return refuse(reply.status === 404 ? 404 : 409, "refused", `${reason} Nothing was changed.`);
     }
     const idempotent = replyBody.idempotent === true;
-    const after = manager!.run(body.runId);
-    const result = resultOf(after.kind === "found" ? after.detail : detail, choice.id, idempotent, rounds);
-    // The record carries the result, so a replay returns exactly this.
-    if (!idempotent) {
+    const result = accepted ?? resultOf(idempotent);
+    if (!cards && !idempotent) {
       manager!.store.appendEvent(body.runId, HEADLESS_FIX_EVENT, {
-        requestId: body.requestId,
-        fixId: choice.id,
-        taskId: body.taskId,
-        surface: "headless",
-        sessionId,
-        status: result.status,
-        phase: result.phase,
-        ...(rounds !== undefined ? { rounds } : {}),
+        ...receipt, status: result.status, phase: result.phase,
       });
     }
     return { result };
-  }
 
-  function resultOf(detail: WorkflowRunDetail, fixId: string, idempotent: boolean, rounds?: number): HomeDispatchFixResult {
-    return {
-      ok: true,
-      fixId,
-      runId: detail.run.id,
-      idempotent,
-      ...(rounds !== undefined ? { rounds } : {}),
-      status: detail.run.status,
-      phase: detail.run.currentPhase || null,
-    };
+    function resultOf(idempotent: boolean): HomeDispatchFixResult {
+      const current = manager!.store.getRunMetadata(body.runId) ?? detail.run;
+      return {
+        ok: true, fixId: body.fixId, runId: body.runId, idempotent,
+        ...(rounds !== undefined ? { rounds } : {}),
+        status: current.status, phase: current.currentPhase || null,
+      };
+    }
   }
 };

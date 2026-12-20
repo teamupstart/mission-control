@@ -14,7 +14,7 @@ const home = realpathSync(tempDir("mission-home-dispatch-fixes-"));
 process.env.MISSION_HOME = home;
 
 const { buildApp } = await import("../src/server/routes.ts");
-const { Registry } = await import("../src/server/registry.ts");
+const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -29,6 +29,7 @@ const { HomeDispatchFixResultSchema, HomeDispatchInboxItemSchema } = await impor
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 const { phraseRefusal, fixOfferSource } = await import("../src/server/home-dispatch/fixes.ts");
 const { fixesFor } = await import("../src/server/home-dispatch/fix-offer.ts");
+const { workflowItemId } = await import("../src/server/home-dispatch/inbox.ts");
 
 const registry = new Registry();
 const workflows = new WorkflowManager(registry);
@@ -80,15 +81,19 @@ function liveSession(id: string, repoRoot: string): string {
 
 /** A task in `repo` whose session owns one workflow run, stopped by its round limit. */
 function stoppedRun(name: string, repo: string, opts: { maxRepairRounds?: number; block?: boolean } = {}) {
-  const key = randomUUID();
   const worker = liveSession(`w-${name}`, repo);
   registry.upsertTask(mkTask({
     id: `t-${name}`, title: name, status: "running", sessionId: worker, repoRoot: repo, createdAt: 1_000, updatedAt: 1_000,
   }));
   openDb().prepare(`UPDATE tasks SET origin_surface = 'home-session', origin_repo = ? WHERE id = ?`).run(repo, `t-${name}`);
+  return { taskId: `t-${name}`, runId: stoppedSessionRun(name, repo, worker, opts) };
+}
+
+function stoppedSessionRun(name: string, repo: string, worker: string, opts: { maxRepairRounds?: number; block?: boolean } = {}) {
+  const key = randomUUID();
   const version = store.getWorkflowVersionById(BUILTIN_WORKFLOWS[0]!.definition.currentVersionId!)!;
   const binding = store.insertBinding({
-    id: `binding-${key}`, workflowVersionId: version.id, noteKey: key, sessionId: worker, sessionAgent: "claude",
+    id: `binding-${key}`, workflowVersionId: version.id, noteKey: noteKeyFor(registry.getSession(worker)!), sessionId: worker, sessionAgent: "claude",
     sessionName: name, sessionCwd: repo, sessionRepoRoot: repo, repoRoot: repo, triggerMode: "manual",
     deliveryMode: "preview", maxRepairRounds: opts.maxRepairRounds ?? 1, now: Date.now(),
   });
@@ -100,11 +105,11 @@ function stoppedRun(name: string, repo: string, opts: { maxRepairRounds?: number
     context: {}, evidence: {}, now: Date.now(),
   });
   if (opts.block !== false) store.blockForRoundLimit(store.getRun(run.id)!);
-  return { taskId: `t-${name}`, runId: run.id };
+  return run.id;
 }
 
-const inbox = async (h: Home) => {
-  const res = await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers });
+const inbox = async (h: Home, routes = app) => {
+  const res = await routes.request(`/dispatch/inbox?session=${h.sessionId}`, { headers });
   assert.equal(res.status, 200);
   return (await res.json()) as { items: Array<Record<string, unknown> & { taskId: string; run?: Record<string, unknown> }> };
 };
@@ -116,8 +121,8 @@ interface Offered {
 }
 const fixesOfItem = async (h: Home, taskId: string) => ((await itemOf(h, taskId)).run?.fixes ?? []) as Offered[];
 
-const runFix = (h: Home, body: Record<string, unknown>) =>
-  app.request("/dispatch/workflow-fixes", { method: "POST", headers, body: JSON.stringify({ sessionId: h.sessionId, cwd: h.dir, ...body }) });
+const runFix = (h: Home, body: Record<string, unknown>, routes = app) =>
+  routes.request("/dispatch/workflow-fixes", { method: "POST", headers, body: JSON.stringify({ sessionId: h.sessionId, cwd: h.dir, ...body }) });
 const refusal = async (res: Response) => (await res.json()) as { code: string; error: string };
 const budget = (runId: string) => store.getRun(runId)!.maxRepairRounds;
 const headlessEvents = (runId: string) => [...store.runEventsOfKind(runId, "headless_fix_run")];
@@ -565,4 +570,151 @@ test("a repeat that waits on the first is still checked as its own caller", asyn
   assert.equal(wrongFix.status, 409);
   assert.equal((await refusal(wrongFix)).code, "not_offered");
   assert.equal(budget(runId), 4);
+});
+
+test("preview grants use the shared range and record one replayable operator move, including across a flag change", async t => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  const toggle = overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  const h = await homeIn("preview-grant");
+  const { taskId, runId } = stoppedRun("preview-grant", h.repo);
+  const manager = new WorkflowManager(registry, store);
+  t.after(() => manager.stop());
+  const routes = buildApp({ registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry),
+    queues: new QueueManager(registry), workflows: manager });
+  const offer = fixesFor({ workflows: manager, registry }, storeSummary())!;
+  function storeSummary() {
+    return manager.runs().find(r => r.id === runId)!;
+  }
+  const grant = offer.fixes.find(f => f.id === "grant-rounds")!;
+  assert.equal(grant.confirmation, null);
+  assert.equal(grant.input, "grant-count");
+  const post = (rounds: number, requestId = grant.requestId) => routes.request("/dispatch/workflow-fixes", {
+    method: "POST", headers, body: JSON.stringify({
+      sessionId: h.sessionId, cwd: h.dir, taskId, runId, fixId: grant.id, requestId, rounds,
+    }),
+  });
+  assert.equal((await refusal(await post(grant.grant!.max + 1))).code, "bad_count");
+  assert.equal((await refusal(await post(1, `recovery-${runId}:old`))).code, "stale");
+  assert.equal((await refusal(await post(1, "invented"))).code, "not_offered");
+  const first = await post(1);
+  assert.equal(first.status, 200, await first.clone().text());
+  const result = HomeDispatchFixResultSchema.parse(await first.json());
+  assert.equal(result.rounds, 1);
+  toggle(false);
+  assert.deepEqual(await (await post(2)).json(), { ...result, idempotent: true });
+  assert.equal(budget(runId), 2);
+  assert.deepEqual(headlessEvents(runId), []);
+  const moves = [...store.runEventsOfKind(runId, "recovery_move")];
+  assert.equal(moves.length, 1);
+  assert.deepEqual(moves[0]!.payload, {
+    actor: "operator", surface: "headless", sessionId: h.sessionId, requestId: grant.requestId,
+    fixId: grant.id, taskId, rounds: 1, move: "grant-rounds", result: { status: result.status, phase: result.phase },
+  });
+});
+
+test("a taskless workflow row authorizes fixes against its binding repository", async t => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  const home = await homeIn("taskless");
+  const other = await homeIn("taskless-other");
+  const worker = liveSession("w-taskless", home.repo);
+  const runId = stoppedSessionRun("taskless", home.repo, worker);
+  assert.equal(registry.listTasks().some(task => task.sessionId === worker), false);
+  const manager = new WorkflowManager(registry, store);
+  t.after(() => manager.stop());
+  const routes = buildApp({ registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry),
+    queues: new QueueManager(registry), workflows: manager });
+  const taskId = workflowItemId(runId);
+  const row = HomeDispatchInboxItemSchema.parse((await inbox(home, routes)).items.find(item => item.taskId === taskId));
+  assert.equal(row.run?.runId, runId);
+  const grant = row.run?.fixes?.find(fix => fix.id === "grant-rounds");
+  assert.ok(grant?.runnable && grant.requestId);
+  const request = { taskId, runId, fixId: grant.id, requestId: grant.requestId, rounds: 1 };
+
+  await t.test("another repository gets outside_repository without applying the grant", async () => {
+    const res = await runFix(other, request, routes);
+    assert.equal(res.status, 403);
+    assert.equal((await refusal(res)).code, "outside_repository");
+    assert.equal(budget(runId), 1);
+    assert.deepEqual([...store.runEventsOfKind(runId, "recovery_move")], []);
+  });
+
+  await t.test("the bound repository applies the grant with one headless recovery_move", async () => {
+    const res = await runFix(home, request, routes);
+    assert.equal(res.status, 200, await res.clone().text());
+    const result = HomeDispatchFixResultSchema.parse(await res.json());
+    assert.equal(result.idempotent, false);
+    assert.equal(budget(runId), 2);
+    assert.deepEqual(headlessEvents(runId), []);
+    assert.deepEqual([...store.runEventsOfKind(runId, "recovery_move")].map(event => event.payload), [{
+      actor: "operator", surface: "headless", sessionId: home.sessionId, requestId: grant.requestId,
+      fixId: grant.id, taskId, rounds: 1, move: grant.id, result: { status: result.status, phase: result.phase },
+    }]);
+  });
+});
+
+test("owed, stalled, failed and hard offers preserve builder order, inputs and labels and post only the offered target", async t => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  const { workflowAttentionMoves } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
+  const { withWorkflowRecovery } = await import("./helpers/workflow-recovery.ts");
+  const { canMessage } = await import("../src/shared/pane.ts");
+  const h = await homeIn("preview-targets");
+  const { taskId, runId } = stoppedRun("preview-targets", h.repo);
+  const owner = registry.getSession("w-preview-targets")!;
+  assert.ok(canMessage(owner));
+  const paths: string[] = [];
+  const original = app.request.bind(app);
+  let posted: unknown;
+  t.mock.method(app, "request", (path: string, init: RequestInit, env: { workflowOrigin: { surface: string } }) => {
+    if (path === "/dispatch/workflow-fixes") return original(path, init);
+    assert.equal(env.workflowOrigin.surface, "headless");
+    paths.push(new URL(path).pathname);
+    posted = JSON.parse(String(init.body));
+    return Response.json({ error: "test refusal" }, { status: 409 });
+  });
+  let detail = ladderDetail("changes");
+  t.mock.method(workflows, "run", () => ({ kind: "found", detail }));
+  for (const [status, phase, need] of [
+    ["blocked", "judge_repair_limit", "hard"], ["blocked", "delivery_uncertain", "hard"],
+    ["blocked", "delivery_refused", "hard"], ["blocked", "inspector_disabled", "hard"],
+    ["blocked", "stale_capture", "hard"], ["waiting_for_session", "persona_feedback", "owed"],
+    ["waiting_for_evidence_readiness", "evidence_readiness", "stall"], ["failed", "failed_outcome", "failed"],
+  ] as const) {
+    detail = ladderDetail(phase.startsWith("delivery") ? "uncertain" : "changes");
+    Object.assign(detail.binding, { sessionId: owner.id });
+    Object.assign(detail.run, { id: runId, status, currentPhase: phase });
+    Object.assign(detail.summary, { id: runId, status, phase, publishable: true,
+      attention: { need, since: 1, cause: phase, stopKey: `${runId}:${phase}:2` } });
+    if (phase === "judge_repair_limit") detail.run.gateState = { nodeId: "reviewer", persona: "Judge", maxRounds: 1 };
+    if (phase === "delivery_refused") detail.deliveries[0]!.state = "refused";
+    if (need === "stall") detail.submissions.at(-1)!.status = "waiting_for_evidence_readiness";
+    detail = withWorkflowRecovery(detail);
+    const moves = workflowAttentionMoves(detail, { canMessage: true, publishable: true });
+    const fixes = fixesFor({ workflows, registry }, detail.summary)!.fixes;
+    assert.deepEqual(fixes.map(f => [f.id, f.label, f.input]), moves.map(m => [m.id, m.label, m.input]));
+    for (const [i, fix] of fixes.entries()) {
+      const move = moves[i]!;
+      const count = paths.length;
+      const res = await runFix(h, { taskId, runId, fixId: fix.id, requestId: fix.requestId ?? "not-runnable" });
+      if (move.input === "evidence-packet" || !move.request) {
+        assert.equal(fix.runnable, false);
+        assert.equal(fix.requestId, undefined);
+        assert.ok(fix.reason);
+        assert.equal((await refusal(res)).code, "dashboard_only");
+        assert.equal(paths.length, count);
+      } else {
+        assert.equal((await refusal(res)).code, "refused", fix.id);
+        assert.equal(paths.length, count + 1, fix.id);
+        assert.deepEqual(posted, move.request.parameters);
+      }
+    }
+  }
+  for (const suffix of ["/cancel-and-publish", "/set-nodes-disabled", "/resolve", "/retry", "/evidence-readiness/retry",
+    "/evidence-readiness/override", "/inbox-message"]) assert.ok(paths.some(path => path.endsWith(suffix)), suffix);
+  detail.summary.publishable = false;
+  assert.equal(fixesFor({ workflows, registry }, detail.summary)!.fixes.at(-1)!.label, "Detach workflow");
+  detail.summary.attention = null;
+  assert.equal(fixesFor({ workflows, registry }, detail.summary), null);
 });

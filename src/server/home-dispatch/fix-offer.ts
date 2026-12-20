@@ -1,14 +1,16 @@
 import type { HomeDispatchFix } from "@shared/home-dispatch.ts";
-import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { canMessage } from "@shared/pane.ts";
+import { HEADLESS_MODE_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKFLOW_LIMITS, type WorkflowRunDetail, type WorkflowRunSummary } from "@shared/workflow.ts";
-import { recoveryChoicesFor, type RecoveryChoice } from "@shared/workflow-recovery-moves.ts";
+import { recoveryChoicesFor, workflowAttentionMoves, type WorkflowAttentionMove, type RecoveryChoice } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
-// What a blocked workflow run offers a headless client. Its own module so the inbox can list the
-// fixes and the fix route can run one without either importing the other.
-// The offer is the dashboard's own recovery logic (`recoveryChoicesFor`, which the session recovery
-// preview reads too); nothing here words, orders or re-derives a move.
+// Both the inbox and the POST resolve the same offer. Only the daemon sees the actual request.
+export const fixOfferSource = { choicesFor: recoveryChoicesFor };
+
+type Offer = { fix: HomeDispatchFix; request: WorkflowAttentionMove["request"] };
+type FixDeps = Pick<HomeDispatchDeps, "workflows" | "registry">;
 
 /** The rounds a grant may add: at least one, at most what the workflow's limit leaves. */
 export function grantRange(detail: WorkflowRunDetail): { suggested: number; min: number; max: number } {
@@ -43,20 +45,47 @@ function fixOf(detail: WorkflowRunDetail, choice: RecoveryChoice): HomeDispatchF
   };
 }
 
-/**
- * The fixes a run offers a headless client, or `null` when it offers none.
- *
- * Read only for a run whose summary says it is blocked: every other status offers nothing
- * (`recoveryChoicesFor` returns null for it), so the run's detail is never loaded for them and an
- * inbox read of a busy fleet costs what it did before.
- */
+export function offeredMoves(deps: FixDeps, detail: WorkflowRunDetail, cards: boolean): Offer[] {
+  if (!cards) {
+    return (fixOfferSource.choicesFor(detail)?.choices ?? []).map(choice => ({
+      fix: fixOf(detail, choice), request: choice.mode === "session" ? choice.request : null,
+    }));
+  }
+  const { attention, publishable } = detail.summary;
+  if (!attention) return [];
+  const owner = detail.binding.sessionId && deps.registry.getSession(detail.binding.sessionId);
+  return workflowAttentionMoves(detail, { publishable: publishable ?? null, canMessage: !!owner && canMessage(owner) })
+    .map(({ id, label, input, request, link }, index): Offer => {
+      const fix: HomeDispatchFix = {
+        id, label, input, role: index === 0 ? "primary" : "alternative",
+        explanation: "", confirmation: null, runnable: false,
+      };
+      if (input === "evidence-packet" || !request) {
+        fix.reason = input === "evidence-packet"
+          ? "The pane cannot compose the evidence packet this fix needs."
+          : "Open Settings in Mission Control.";
+        if (link) fix.link = link;
+        return { fix, request: null };
+      }
+      // Fixed session messages have no HTTP replay key. Give the pane a stop-scoped identity
+      // for stale checks and replay without adding a parameter to the message route.
+      fix.requestId = "requestId" in request.parameters ? request.parameters.requestId : `recovery-${attention.stopKey}-${id}`;
+      fix.runnable = true;
+      if (input === "grant-count") fix.grant = grantRange(detail);
+      return { fix, request };
+    });
+}
+
+/** Skip the detail read for every run without an offer. */
 export function fixesFor(
-  deps: Pick<HomeDispatchDeps, "workflows">,
-  run: Pick<WorkflowRunSummary, "id" | "status">,
+  deps: FixDeps,
+  run: Pick<WorkflowRunSummary, "id" | "status" | "attention">,
 ): { runId: string; fixes: HomeDispatchFix[] } | null {
-  if (run.status !== "blocked" || !featureEnabled(HEADLESS_MODE_FLAG_ID)) return null;
+  if (!featureEnabled(HEADLESS_MODE_FLAG_ID)) return null;
+  const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
+  if (cards ? !run.attention : run.status !== "blocked") return null;
   const found = deps.workflows?.run(run.id);
   if (found?.kind !== "found") return null;
-  const offer = recoveryChoicesFor(found.detail);
-  return offer ? { runId: run.id, fixes: offer.choices.map((choice) => fixOf(found.detail, choice)) } : null;
+  const fixes = offeredMoves(deps, found.detail, cards).map(({ fix }) => fix);
+  return fixes.length ? { runId: run.id, fixes } : null;
 }

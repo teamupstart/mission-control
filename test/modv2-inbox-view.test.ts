@@ -644,3 +644,15 @@ test("an option's detail is drawn with the controls, so a choice is never made w
   const lines = formView({}, detailed as typeof RETRO_FORM);
   assert.ok(lines.some((l) => l.includes("Skip it: Nothing is written to the repository.")), lines.join("\n"));
 });
+
+test("a separate workflow row stays readable without offering a nonexistent task transcript", () => {
+  const taskId = "workflow-run:manual";
+  const attention = { cause: "workflow failed", since: 1, need: "failed" as const, stopKey: "manual" };
+  const row = item({ taskId, state: "blocked", runtime: null, run: run({ status: "failed", attention }) });
+  const sections = groupInbox(inbox([row], [taskId]), []);
+  const nodes = inboxNodes(snapshot({ tab: "needs-you", sections }), 48, actions);
+  const card = nodes.find(node => node.kind === "card");
+  assert.ok(card?.kind === "card");
+  assert.equal(card.press, null);
+  assert.ok(read(nodes).some(line => line.includes("workflow failed")));
+});

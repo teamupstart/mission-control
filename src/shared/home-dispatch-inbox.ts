@@ -28,7 +28,7 @@ const ENDED_RUN_STATUSES: readonly WorkflowRunSummary["status"][] = ["completed"
  * second one: a wait that clears by itself (the session working on an instruction, a pull request
  * not yet opened, evidence being captured) is a running run, never a blocker.
  */
-export type InboxRunFacts = Pick<WorkflowRunSummary, "status" | "actionWait" | "resumptionPolicy" | "deliveryMode">;
+export type InboxRunFacts = Pick<WorkflowRunSummary, "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention">;
 
 /**
  * What a person has to clear on a run, or null when nothing is owed (a wait that clears by itself,
@@ -37,6 +37,7 @@ export type InboxRunFacts = Pick<WorkflowRunSummary, "status" | "actionWait" | "
  */
 export function runBlockedReason(run: InboxRunFacts & Pick<WorkflowRunSummary, "phase">): string | null {
   if (!workflowRunWaitsOnOperator(run)) return null;
+  if (run.attention) return run.attention.cause;
   if (run.status === "waiting_for_action") return run.actionWait ?? (run.phase || run.status);
   return run.phase || run.status;
 }
@@ -63,6 +64,7 @@ export function inboxStateFor(facts: InboxStateFacts): InboxState | null {
   const { taskStatus, run } = facts;
   const runBlocked = run !== null && workflowRunWaitsOnOperator(run);
   const runOpen = run !== null && !ENDED_RUN_STATUSES.includes(run.status);
+  if (runBlocked && run?.attention !== undefined && !facts.hasPending) return "blocked";
   switch (taskStatus) {
     case "backlog":
       return facts.enabled ? "queued" : "shelved";
@@ -89,18 +91,19 @@ export function inboxStateFor(facts: InboxStateFacts): InboxState | null {
   }
 }
 
-type NeedsYouFields = Pick<HomeDispatchInboxItem, "taskId" | "state" | "changedAt">;
+type NeedsYouFields = Pick<HomeDispatchInboxItem, "taskId" | "state" | "changedAt" | "run">;
 
 /**
  * The ids of what needs the person, in the order every surface shows them: waiting items oldest
- * first (a resident's request among them, by age), then blocked items oldest first. Age, never
- * type. A tie keeps the task id order so the answer is stable between polls.
+ * first (a resident's request among them, by age), then blocked items oldest first with stalls last.
+ * A tie keeps the task id order so the answer is stable between polls.
  */
 export function needsYouOrder(items: readonly NeedsYouFields[]): string[] {
   const byAge = (a: NeedsYouFields, b: NeedsYouFields) =>
     a.changedAt - b.changedAt || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0);
   const waiting = items.filter((i) => i.state === "waiting").sort(byAge);
-  const blocked = items.filter((i) => i.state === "blocked").sort(byAge);
+  const blocked = items.filter((i) => i.state === "blocked").sort((a, b) =>
+    Number(a.run?.attention?.need === "stall") - Number(b.run?.attention?.need === "stall") || byAge(a, b));
   return [...waiting, ...blocked].map((i) => i.taskId);
 }
 

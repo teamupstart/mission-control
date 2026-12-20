@@ -275,7 +275,9 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
           ...(noticeSitsUnder(snapshot, waiting.taskId) ? noticeNodes(snapshot, actions) : []),
         ]
       : [];
-    out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
+    // A separate workflow row has no task transcript of its own.
+    const canFollow = followable && !(waiting?.run?.attention && waiting.runtime === null);
+    out.push({ kind: "card", card, press: canFollow ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
   }
   const more = tabCount(sections, snapshot.tab) - cards.length;
   if (more > 0) out.push(text([span(`… ${more} more in Mission Control`, "meta")]));

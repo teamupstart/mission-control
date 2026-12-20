@@ -3423,27 +3423,20 @@ did.
 
 ### Recovery from a headless client
 
-With `headless-mode` on, a run that is **blocked** also lists its fixes in the headless inbox, and
-a registered home session can run one through the daemon's `POST /dispatch/workflow-fixes`, so a
-run can be unblocked without the desktop app. The pane control for it ships separately. This needs no
-preview of its own and does not depend on the session recovery preview above. The offer is the
-same one: `recoveryChoicesFor` (`src/shared/workflow-recovery-moves.ts`) builds it for the
-dashboard's Runs page, for `get_workflow_run` and for the inbox, so the labels, explanations,
-order, main fix and confirmation text are identical on every surface. Running, completed,
-cancelled, failed and replaced runs list no fixes, and the daemon does not read their detail to
-find out.
+With `headless-mode` and `workflow-inbox-cards` on, Needs you reads the same attention
+verdict and `workflowAttentionMoves` as the workflow card. Each run has its own stop, including
+owed waits, stalls and failures. A registered home session can run an offered fix through
+`POST /dispatch/workflow-fixes`. The daemon checks the repository and current offer, then
+invokes the corresponding dashboard route. This includes Skip judge, delivery and readiness
+moves, and Cancel and open PR. The pane lists Settings links and moves that need the dashboard's
+evidence composer with an explanation. See [Running a workflow fix](headless-mode.md#running-a-workflow-fix)
+for the inputs and refusals.
 
-A fix a headless client can run is a typed recovery move, run through the dashboard's own route in
-process, so it has exactly the dashboard's effect and the dashboard's idempotency. A move that
-needs the dashboard (a fresh capture with an image evidence packet, or skipping a judge) is listed
-with the plain reason and cannot be run here. See
-[the headless inbox](headless-mode.md#running-a-workflow-fix) for the request and its refusals.
-A session can also run one in plain language, confirmed by the operator's own typed message, as
-[fixing a blocked run from the conversation](headless-mode.md#fixing-a-blocked-run-from-the-conversation) describes.
-
-A fix run from a headless client leaves a `headless_fix_run` event in the run's history with the
-fix, the calling session, the surface (`headless`) and, for a grant, the rounds it added, beside
-the dashboard's own event for the move (`repair_rounds_granted` for a grant).
+The route records a successful new move once as `recovery_move` with actor `operator` and
+surface `headless`. With `workflow-inbox-cards` off the pane keeps the blocked-run offer from
+`recoveryChoicesFor` and writes `headless_fix_run`. Existing history and replay work across
+flag changes. The [conversation tool](headless-mode.md#fixing-a-blocked-run-from-the-conversation)
+still requires the operator's own typed approval.
 
 ### One run, one lifecycle state
 

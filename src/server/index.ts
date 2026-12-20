@@ -100,6 +100,7 @@ import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
 import { createDaemonWorktreeSweep, subscribeCleanupAttention } from "./worktrees/automatic-cleanup-daemon.ts";
+import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
@@ -1039,6 +1040,9 @@ let stopPoller = () => {};
 const worktreeSweep = createDaemonWorktreeSweep({
   registry, worktrees, operations: worktreeOperations, tasks, notice: (notice) => { reports.postNotice(notice); },
 });
+const worktreeInboxCleanup = createDaemonWorktreeInboxCleanup({
+  registry, tasks, operations: worktreeOperations, sweep: worktreeSweep,
+});
 // A question the previous daemon was answering is never answered: bring its card back. Then the
 // registry's snapshot reads the sweep's attention state live, and task and worktree changes
 // re-validate it between sweeps.
@@ -1325,6 +1329,7 @@ const app = buildApp({
   worktrees,
   worktreeOperations,
   worktreeSweep,
+  worktreeInboxCleanup,
   modelCatalogs,
   productIssues,
   fileComments,

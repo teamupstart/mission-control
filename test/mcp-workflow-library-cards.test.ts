@@ -103,7 +103,12 @@ async function fixture(t: TestContext) {
       ? { action: "dismiss", by }
       : { action: "answer", by, selections: [{ decisionId: WORKFLOW_AUTHORING_DECISION,
         selected: [choice === "apply" ? WORKFLOW_AUTHORING_APPLY : WORKFLOW_AUTHORING_DECLINE], other: null }] };
-    const response = await app.request(`/api/reviews/${reviewId}/resolve`, { method: "POST", headers, body: JSON.stringify(body) });
+    // `human` is the dashboard's own same-origin fetch, with no agent marker; Foreman carries the
+    // machine token, so the route lets it through to the card's own actor check.
+    const callerHeaders = by === "human"
+      ? { host: headers.host, "content-type": "application/json", "sec-fetch-site": "same-origin" }
+      : { ...headers, "x-mission-operation-actor": "foreman" };
+    const response = await app.request(`/api/reviews/${reviewId}/resolve`, { method: "POST", headers: callerHeaders, body: JSON.stringify(body) });
     return { status: response.status, text: await response.text() };
   }
   /** Publish through the Library's own route, as the builder's Publish does. */

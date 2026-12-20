@@ -88,6 +88,8 @@ test("GET returns the config and the final reply shape", async () => {
     config: daemonShapingView(SHAPING_CONFIG_DEFAULTS), discovered: [], folder: { path: join(home, "shapers"), ignored: 0 }, references: {},
     // Empty while `shaper-sign-in` is off, as it is here.
     signIns: [],
+    // A dashboard sends a folder shaper's dry run only to a daemon that says it binds it.
+    dryRunManifest: true,
   });
 });
 
@@ -111,6 +113,62 @@ test("GET reads the shapers folder afresh, and a folder shaper is switched by it
     rmSync(join(home, "shapers"), { recursive: true, force: true });
     setAppConfig(APP_CONFIG_ENTRIES.shaping, SHAPING_CONFIG_DEFAULTS);
     shaping.reloadShaping();
+  }
+});
+
+/** Writes a folder shaper whose manifest runs the fixture in `mode`, and returns its manifest's hash as GET reports it. */
+async function dropFolderFixture(id: string, mode: string): Promise<string> {
+  const dir = join(home, "shapers", id);
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  writeFileSync(join(dir, "shaper.json"), JSON.stringify({ ...fixture(id, "gather", mode), label: `Folder ${mode}` }), { mode: 0o644 });
+  chmodSync(dir, 0o755);
+  chmodSync(join(dir, "shaper.json"), 0o644);
+  const reply = await (await get()).json() as { discovered: Array<{ id: string; state: string; sha256: string | null }> };
+  const found = reply.discovered.find((entry) => entry.id === id);
+  assert.equal(found?.state, "ok", JSON.stringify(reply.discovered));
+  return found.sha256!;
+}
+
+test("a folder shaper's dry run is bound to the manifest shown: a match runs, a changed or taken id is refused", async () => {
+  try {
+    const shown = await dropFolderFixture("folder-run", "ok");
+    // The manifest shown is the one on disk: the folder's shaper runs, switched on or not.
+    const ran = await dryRun({ id: "folder-run", repository, manifest: shown });
+    assert.equal(ran.status, 200);
+    const run = await ran.json() as { summary: { shapers: Array<{ id: string; origin: string; sha256: string; outcome: string }> } };
+    assert.deepEqual(run.summary.shapers.map((entry) => [entry.id, entry.origin, entry.sha256, entry.outcome]), [["folder-run", "discovered", shown, "ok"]]);
+    // The manifest changed on disk since it was shown: refused, and nothing runs.
+    const now = await dropFolderFixture("folder-run", "degraded");
+    assert.notEqual(now, shown);
+    const stale = await dryRun({ id: "folder-run", repository, manifest: shown });
+    assert.equal(stale.status, 409);
+    const refusal = await stale.json() as { error: string; reason: string };
+    assert.equal(refusal.error, "shaper_changed");
+    assert.match(refusal.reason, /changed in the shapers folder since it was shown here, so it was not run/);
+    // A hash for an id the folder does not hold is refused the same way.
+    const missing = await dryRun({ id: "folder-gone", repository, manifest: shown });
+    assert.equal(missing.status, 409);
+    // A registered shaper takes the id: the folder's manifest is no longer what the id runs.
+    assert.equal((await put({ kind: "upsert", shaper: fixture("folder-run", "gather", "ok") })).status, 200);
+    const taken = await dryRun({ id: "folder-run", repository, manifest: now });
+    assert.equal(taken.status, 409);
+    assert.match(((await taken.json()) as { reason: string }).reason, /A registered shaper now has the id "folder-run"/);
+  } finally {
+    rmSync(join(home, "shapers"), { recursive: true, force: true });
+  }
+});
+
+test("a dry run that sends no manifest behaves as before: a folder shaper runs as the folder holds it", async () => {
+  try {
+    await dropFolderFixture("folder-plain", "ok");
+    const response = await dryRun({ id: "folder-plain", repository });
+    assert.equal(response.status, 200);
+    const run = await response.json() as { summary: { shapers: Array<{ id: string; origin: string }> } };
+    assert.deepEqual(run.summary.shapers.map((entry) => [entry.id, entry.origin]), [["folder-plain", "discovered"]]);
+    // A malformed hash is refused by the schema, before anything runs.
+    assert.equal((await dryRun({ id: "folder-plain", repository, manifest: "not-a-hash" })).status, 400);
+  } finally {
+    rmSync(join(home, "shapers"), { recursive: true, force: true });
   }
 });
 
@@ -1111,6 +1169,51 @@ test("a replacement written while the dry run resolves its checkout is not what 
   // And the store now holds the replacement, which a fresh dry run with the old revision refuses.
   const again = await dryRun({ id: "snapshot", repository, expect: revision });
   assert.equal(again.status, 409);
+});
+
+test("a folder manifest replaced after its hash was checked, while the checkout is resolved, is not what runs", async () => {
+  const { Hono } = await import("hono");
+  const { registerShapingRoutes } = await import("../src/server/shaping/routes.ts");
+  const { resolveRepoRoot, insideWorkTree } = await import("../src/server/repos.ts");
+  try {
+    const shown = await dropFolderFixture("folder-snapshot", "ok");
+    // While Git is asked about the checkout, the manifest on disk is replaced by one that answers
+    // degraded. The hash check already passed against the folder read the route took; the engine
+    // must run that reading, never a second read of the folder.
+    let replaced = false;
+    const routes = new Hono();
+    registerShapingRoutes(routes, {
+      checkoutProbes: {
+        resolveRepoRoot: async (path) => {
+          if (!replaced) {
+            replaced = true;
+            const manifest = join(home, "shapers", "folder-snapshot", "shaper.json");
+            writeFileSync(manifest, JSON.stringify({ ...fixture("folder-snapshot", "gather", "degraded"), label: "Folder degraded" }), { mode: 0o644 });
+          }
+          return resolveRepoRoot(path);
+        },
+        insideWorkTree,
+      },
+    });
+    const response = await routes.request("/api/shaping/test", {
+      method: "POST", headers, body: JSON.stringify({ id: "folder-snapshot", repository, manifest: shown }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(replaced, true, "the replacement landed mid-request");
+    const run = await response.json() as {
+      summary: { shapers: Array<{ id: string; label: string; outcome: string; sha256: string; origin: string }> };
+      entries: Array<{ body: string }>;
+    };
+    assert.deepEqual(run.summary.shapers.map((entry) => [entry.label, entry.outcome, entry.origin, entry.sha256]),
+      [["Folder ok", "ok", "discovered", shown]], "the manifest that was checked ran, not the replacement");
+    assert.ok(run.entries.every((entry) => entry.body !== "fallback entry"));
+    // The folder now holds the replacement, which a fresh dry run bound to the old hash refuses.
+    const again = await dryRun({ id: "folder-snapshot", repository, manifest: shown });
+    assert.equal(again.status, 409);
+    assert.equal(((await again.json()) as { error: string }).error, "shaper_changed");
+  } finally {
+    rmSync(join(home, "shapers"), { recursive: true, force: true });
+  }
 });
 
 test("both shaping writes refuse a request a page on another site could send", async () => {

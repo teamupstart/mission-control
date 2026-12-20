@@ -46958,8 +46958,61 @@ p.task-context-turn.is-degraded {
 .shaping-stage-head h4 { margin: 0; font-size: 12px; font-weight: 640; }
 .shaping-stage-head p { margin: 0; font-size: 11.5px; color: var(--dim); }
 .shaping-stage .feature-flag-empty { padding: 4px 12px 12px; }
-.shaping-row { display: flex; align-items: flex-start; gap: 16px; padding: 12px; border-top: 1px solid var(--border-soft); }
+.shaping-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border-soft); }
 .shaping-stage-head + .shaping-row { border-top: 0; }
+/* The compact line: stage badge, label and chips, then the On switch at the end. */
+.shaping-row-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.shaping-row-line > .shaping-row-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.shaping-row-line > .settings-grant { flex: none; }
+.shaping-row > [role="alert"] { margin: 0; font-size: 12px; color: var(--attention); overflow-wrap: anywhere; }
+.shaping-stage-badge { flex: none; min-width: 52px; text-align: center; font-size: 10.5px; font-weight: 640; letter-spacing: .02em; line-height: 1; padding: 4px 6px; border-radius: 6px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--border-soft); }
+.shaping-compact-sign-in.is-signed_in { color: var(--idle); border-color: color-mix(in srgb, var(--idle) 40%, transparent); }
+.shaping-compact-sign-in.is-signed_out, .shaping-compact-sign-in.is-renewing, .shaping-compact-sign-in.is-off { color: var(--attention); border-color: color-mix(in srgb, var(--attention) 45%, transparent); }
+/* Details: today's row body, without its switch, one click away. */
+.shaping-row-details > summary { cursor: pointer; width: max-content; font-size: 11.5px; color: var(--dim); list-style-position: inside; }
+.shaping-row-details > summary:hover { color: var(--fg); }
+.shaping-row-details[open] > summary { margin-bottom: 6px; }
+.shaping-row-body { display: flex; align-items: flex-start; gap: 16px; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg); }
+/* One line naming the three stages, in place of a heading over each. */
+.shaping-stage-explainer { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 10px 12px 8px; font-size: 11.5px; color: var(--dim); border-bottom: 1px solid var(--border-soft); }
+.shaping-stage-explainer strong { color: var(--fg); font-weight: 640; margin-right: 4px; }
+/* "Is task shaping working?": the verdict reuses Setup's, then one row per check with its fix. */
+.shaping-verify { display: flex; flex-direction: column; gap: 10px; }
+.shaping-verify-question { margin: 0; font-size: 14px; font-weight: 640; }
+.shaping-verify .setup-verdict { margin-bottom: 0; }
+.shaping-verdict-title { margin: 0; font-size: 13.5px; font-weight: 620; letter-spacing: -.005em; }
+.setup-tick.is-idle { background: var(--border); }
+.shaping-checks { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border-soft); border-radius: 11px; background: var(--bg); }
+.shaping-check { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; }
+.shaping-check + .shaping-check { border-top: 1px solid var(--border-soft); }
+.shaping-check-mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; font-size: 11px; font-weight: 700; border: 1px solid var(--border); color: var(--dim); background: var(--panel-2); }
+.shaping-check-mark.is-ok { color: var(--idle); border-color: color-mix(in oklab, var(--idle) 45%, var(--border)); background: color-mix(in oklab, var(--idle) 13%, transparent); }
+.shaping-check-mark.is-warn { color: var(--attention); border-color: color-mix(in oklab, var(--attention) 45%, var(--border)); background: color-mix(in oklab, var(--attention) 13%, transparent); }
+.shaping-check-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.shaping-check-copy > strong { font-size: 12.5px; font-weight: 620; }
+.shaping-check-detail { margin: 0; font-size: 12px; color: var(--dim); }
+.shaping-check-lines { margin: 2px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.shaping-check-lines > li.is-warn { color: var(--attention); }
+.shaping-check-lines > li.is-ok { color: var(--fg); }
+.shaping-check-lines > li.is-idle { color: var(--dim); }
+.shaping-check-sign-in { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--border-soft); border-radius: 8px; }
+.shaping-check-sign-in p { margin: 0; }
+.shaping-check-sign-in code { font: 11.5px/1.5 var(--mono); color: var(--dim); margin-right: 4px; }
+.shaping-check-sign-in [role="alert"] { margin: 0; font-size: 12px; color: var(--attention); }
+.shaping-check-fix { flex: none; display: flex; align-items: center; gap: 6px; }
+.shaping-check-fix:empty { display: none; }
+.shaping-check-fix .btn { padding: 4px 9px; font-size: 12px; }
+.shaping-run-all { display: flex; align-items: center; gap: 6px; }
+.shaping-switch-on { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.shaping-run-all > .combobox { width: 260px; max-width: 100%; }
+@media (max-width: 620px) {
+  .shaping-check { flex-wrap: wrap; }
+  .shaping-check-fix { flex-basis: 100%; padding-left: 28px; }
+  .shaping-run-all { flex-wrap: wrap; width: 100%; }
+  .shaping-run-all > .combobox { flex: 1; width: auto; }
+  .shaping-row-body { flex-direction: column; }
+  .shaping-row-body .shaping-row-actions { justify-content: flex-start; }
+}
 .shaping-row-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 4px; }
 .shaping-row-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; }
 .shaping-row-title strong { font-size: 13px; font-weight: 600; }

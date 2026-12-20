@@ -190,7 +190,7 @@ test("with its flag on, Task shaping is a Sessions category whose panel renders"
   const html = render("task-shaping", { settingsStatus: status(), flags });
   assert.match(railMarkup(html), /settings-nav-item is-active"[^>]*><span[^>]*>⧈<\/span>Task shaping/);
   assert.match(html, /<section class="settings-section task-shaping" aria-label="Task shaping">/);
-  for (const anchor of ["task-shaping/identity", "task-shaping/limits", "task-shaping/shapers", "task-shaping/import"]) {
+  for (const anchor of ["task-shaping/verify", "task-shaping/identity", "task-shaping/limits", "task-shaping/shapers", "task-shaping/import"]) {
     assert.ok(html.includes(`data-anchor="${anchor}"`), `missing ${anchor}`);
   }
   assert.match(html, /No shapers registered\. Import a manifest to add one\./);

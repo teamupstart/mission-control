@@ -1399,10 +1399,19 @@ export interface ShapingReply {
   /** The folder that was scanned. Absent from a daemon older than the shapers folder. */
   folder?: ShapingFolderStatus;
   references: ShapingReferenceStatus;
+  /**
+   * The daemon binds a folder shaper's dry run to the `manifest` hash it is sent, and refuses a
+   * changed one. Absent from a daemon older than that binding, which drops the field: the
+   * dashboard sends no folder dry run to such a daemon.
+   */
+  dryRunManifest?: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Intents
+
+/** The SHA-256 of a folder shaper's `shaper.json` bytes, as the folder scan reports it. */
+export const ShaperManifestHashSchema = z.string().regex(/^[0-9a-f]{64}$/, { message: "A manifest hash is 64 hexadecimal digits." });
 
 /** A stored shaper's revision, as `shapingConfigView` reports it: 16 lowercase hex digits. */
 const ShapingRevisionSchema = z.string().regex(/^[0-9a-f]{16}$/, { message: "A revision is 16 hexadecimal digits." });
@@ -1429,7 +1438,7 @@ export const ShapingIntentSchema = z.discriminatedUnion("kind", [
    */
   z.object({
     kind: z.literal("enable"), id: z.string().min(1).max(64), enabled: z.boolean(), expect: ShapingRevisionSchema.optional(),
-    manifest: z.string().regex(/^[0-9a-f]{64}$/, { message: "A manifest hash is 64 hexadecimal digits." }).optional(),
+    manifest: ShaperManifestHashSchema.optional(),
   }),
   z.object({ kind: z.literal("reorder"), order: z.array(z.string().min(1).max(64)).max(SHAPING_LIMITS.choices) }),
   /**
@@ -2590,6 +2599,12 @@ export const ShapingTestRequestSchema = z.object({
   id: z.string().min(1).max(64),
   /** The revision the config view reported to the sender; the dry run is refused if the entry has changed. */
   expect: ShapingRevisionSchema.optional(),
+  /**
+   * For a shaper found in the shapers folder: the SHA-256 of the manifest the sender showed. The
+   * dry run is refused once the folder holds another manifest for the id, or a registered shaper
+   * has taken the id, as switching it on is.
+   */
+  manifest: ShaperManifestHashSchema.optional(),
   /** An absolute path to a local repository checkout. */
   repository: z.string().min(1).max(4096).refine((value) => value.startsWith("/"), { message: "The repository is an absolute path." }),
   prompt: z.string().max(SHAPING_LIMITS.taskChars).optional(),

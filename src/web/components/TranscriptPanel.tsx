@@ -341,6 +341,53 @@ const FIND_INITIAL: FindState = { query: "", caseSensitive: false, scope: "all",
  * be dropped or pasted onto the reply box; they upload as they land and ride along
  * as paths. Closing the panel closes the stream, so the server stops tailing.
  */
+/** Shared composer Send / Queue / Uploading button so all three states render and test directly. */
+export function ComposerSendButton({
+  canSend,
+  dialogOpen,
+  sending,
+  uploading,
+  paused,
+  onSend,
+}: {
+  canSend: boolean;
+  dialogOpen: boolean;
+  sending: boolean;
+  uploading: boolean;
+  paused: boolean;
+  onSend: () => void;
+}): React.JSX.Element {
+  return (
+    <Tooltip
+      label={
+        !canSend
+          ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
+          : dialogOpen
+            ? "Answer the prompt above first"
+            : uploading
+              ? "Waiting for the attachments to finish uploading"
+              : paused
+                ? "Queue this reply - it is delivered when the session resumes (Enter)"
+                : "Send this reply to the agent's prompt (Enter)"
+      }
+    >
+      <button
+        className={`btn btn-send${paused ? " is-queue" : ""}${uploading ? " is-uploading" : ""}`}
+        disabled={!canSend || dialogOpen || sending || uploading}
+        onClick={onSend}
+      >
+        {/* A paused session holds what you send in its queue, so the button says what
+            pressing it will actually do. Normal Send keeps its visually-hidden label
+            beside the upward send arrow so role/text queries still read "Send". */}
+        <Icon icon={ArrowUp} size="sm" />
+        <span className="send-label">
+          {uploading ? "Uploading…" : paused ? "Queue" : "Send"}
+        </span>
+      </button>
+    </Tooltip>
+  );
+}
+
 export function TranscriptPanel({
   session,
   canSend,
@@ -1931,33 +1978,14 @@ export function TranscriptPanel({
               legend the full row width instead pushed it under the box and cost the
               transcript a line. Inside this column the legend wraps. */}
           {pauseControls.has("composer") && <ComposerPauseButton session={session} />}
-          <Tooltip
-            label={
-              !canSend
-                ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
-                : dialogOpen
-                  ? "Answer the prompt above first"
-                  : drop.uploading
-                    ? "Waiting for the attachments to finish uploading"
-                    : session.pause
-                      ? "Queue this reply - it is delivered when the session resumes (Enter)"
-                      : "Send this reply to the agent's prompt (Enter)"
-            }
-          >
-            <button
-              className={`btn btn-send${session.pause ? " is-queue" : ""}${drop.uploading ? " is-uploading" : ""}`}
-              disabled={!canSend || dialogOpen || sending || drop.uploading}
-              onClick={() => void send()}
-            >
-              {/* A paused session holds what you send in its queue, so the button says what
-                  pressing it will actually do. Normal Send keeps its visually-hidden label
-                  beside the upward send arrow so role/text queries still read "Send". */}
-              <Icon icon={ArrowUp} size="sm" />
-              <span className="send-label">
-                {drop.uploading ? "Uploading…" : session.pause ? "Queue" : "Send"}
-              </span>
-            </button>
-          </Tooltip>
+          <ComposerSendButton
+            canSend={canSend}
+            dialogOpen={dialogOpen}
+            sending={sending}
+            uploading={drop.uploading}
+            paused={Boolean(session.pause)}
+            onSend={() => void send()}
+          />
           {/* One row, two columns, matching the conversation above it: the box and Send are
               the first and end where the log ends, and this legend is the second, the same
               width as the Observed activity rail it sits under. Fixed width rather than sized

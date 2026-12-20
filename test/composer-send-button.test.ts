@@ -4,14 +4,10 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionPause } from "../src/shared/pause.ts";
-import { TranscriptPanel } from "../src/web/components/TranscriptPanel.tsx";
+import { ComposerSendButton, TranscriptPanel } from "../src/web/components/TranscriptPanel.tsx";
 import { mkSession } from "./helpers/session-fixture.ts";
 
 const styles = readFileSync(new URL("../src/web/styles.css", import.meta.url), "utf8");
-const panelSource = readFileSync(
-  new URL("../src/web/components/TranscriptPanel.tsx", import.meta.url),
-  "utf8",
-);
 
 const frozenPause: SessionPause = {
   reason: "operator",
@@ -52,19 +48,40 @@ test("paused composer switches the Send control to the .is-queue pill labeled Qu
   assert.match(html, /Queue this reply - it is delivered when the session resumes \(Enter\)/);
 });
 
-test("uploading state wires .is-uploading, disabled state, and Uploading label on the Send control", () => {
-  assert.match(
-    panelSource,
-    /className=\{`btn btn-send\$\{session\.pause \? " is-queue" : ""\}\$\{drop\.uploading \? " is-uploading" : ""\}`\}/,
+test("uploading state renders .is-uploading, disabled attribute, and Uploading label", () => {
+  const html = renderToStaticMarkup(
+    createElement(ComposerSendButton, {
+      canSend: true,
+      dialogOpen: false,
+      sending: false,
+      uploading: true,
+      paused: false,
+      onSend: () => {},
+    }),
   );
-  assert.match(
-    panelSource,
-    /disabled=\{!canSend \|\| dialogOpen \|\| sending \|\| drop\.uploading\}/,
+  const button = /<button[^>]*class="btn btn-send is-uploading"[^>]*>([\s\S]*?)<\/button>/.exec(html);
+  assert.ok(button, "uploading state must render .btn.btn-send.is-uploading");
+  assert.match(button[0], /\bdisabled=""/);
+  assert.match(button[1]!, /<svg[^>]*aria-hidden="true"[^>]*>/);
+  assert.match(button[1]!, /<span class="send-label">Uploading…<\/span>/);
+  assert.match(html, /Waiting for the attachments to finish uploading/);
+});
+
+test("paused uploading state preserves both .is-queue and .is-uploading while showing Uploading label", () => {
+  const html = renderToStaticMarkup(
+    createElement(ComposerSendButton, {
+      canSend: true,
+      dialogOpen: false,
+      sending: false,
+      uploading: true,
+      paused: true,
+      onSend: () => {},
+    }),
   );
-  assert.match(
-    panelSource,
-    /<span className="send-label">\s*\{drop\.uploading \? "Uploading…" : session\.pause \? "Queue" : "Send"\}\s*<\/span>/,
-  );
+  const button = /<button[^>]*class="btn btn-send is-queue is-uploading"[^>]*>([\s\S]*?)<\/button>/.exec(html);
+  assert.ok(button, "paused uploading state must carry both .is-queue and .is-uploading");
+  assert.match(button[0], /\bdisabled=""/);
+  assert.match(button[1]!, /<span class="send-label">Uploading…<\/span>/);
 });
 
 test("stylesheet visually hides default send-label without display:none and restores pill layout for queue/uploading", () => {

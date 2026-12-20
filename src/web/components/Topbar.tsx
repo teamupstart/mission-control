@@ -165,7 +165,8 @@ export interface TopbarProps {
   buffered: AwayBufferSummary | null;
 }
 
-const PAGE_SEGMENT_ICONS: Record<PageSegmentId, LucideIcon> = {
+/** One Lucide icon per page segment, keyed exhaustively on PageSegmentId (src/shared/ stays icon-free). */
+export const PAGE_SEGMENT_ICONS: Record<PageSegmentId, LucideIcon> = {
   fleet: LayoutGrid,
   library: Library,
   runs: Play,

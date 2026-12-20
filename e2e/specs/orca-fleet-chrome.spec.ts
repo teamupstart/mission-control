@@ -72,6 +72,15 @@ test("Topbar, Line Strip/Drawer, and Board lanes & flat tiles render cleanly in 
   daemon,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  // Headless Chromium leaves Notification.permission unset on plain HTTP loopback; stub the
+  // browser Notification constructor as granted so AlertBar's Desktop notifications toggle works.
+  await page.addInitScript(() => {
+    window.Notification = class {
+      static permission = "granted";
+      static requestPermission = async () => "granted";
+      close(): void {}
+    } as unknown as typeof Notification;
+  });
 
   // Seed one queued backlog task so the Board Backlog column and Line Backlog drawer both populate.
   const seeded = await fetch(`${daemon.baseURL}/api/tasks`, {
@@ -142,7 +151,38 @@ test("Topbar, Line Strip/Drawer, and Board lanes & flat tiles render cleanly in 
   const settingsBtn = topbar.getByRole("button", { name: /^Settings\b/ });
   await expect(settingsBtn).toBeVisible();
   await expect(settingsBtn.locator("svg[aria-hidden='true']")).toHaveCount(1);
-  await expect(topbar.getByRole("button", { name: /^Alerts & away mode/ })).toBeVisible();
+
+  // SpendChip carries a decorative Lucide chevron and opens/closes its breakdown popover.
+  const spendBtn = topbar.getByRole("button", { name: /^Spend\b/ });
+  await expect(spendBtn).toBeVisible();
+  await expect(spendBtn.locator("svg[aria-hidden='true']")).toHaveCount(1);
+  await spendBtn.click();
+  await expect(spendBtn).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(spendBtn).toHaveAttribute("aria-expanded", "false");
+
+  // AlertBar swaps its decorative Lucide SVG across muted (BellOff), on (Bell), and away (Moon).
+  const alertBtn = topbar.getByRole("button", { name: /^Alerts & away mode/ });
+  await expect(alertBtn).toHaveAttribute("aria-label", "Alerts & away mode - muted");
+  const mutedIcon = await alertBtn.locator("svg[aria-hidden='true']").innerHTML();
+  await alertBtn.click();
+  const alertDialog = page.getByRole("dialog", { name: "Alert settings" });
+  await expect(alertDialog).toBeVisible();
+  await alertDialog.getByRole("switch", { name: "Desktop notifications" }).click();
+  await expect(alertBtn).toHaveAttribute("aria-label", "Alerts & away mode - on");
+  const onIcon = await alertBtn.locator("svg[aria-hidden='true']").innerHTML();
+  expect(onIcon).not.toBe(mutedIcon);
+  await alertDialog.getByRole("switch", { name: "Away mode" }).click();
+  await expect(alertBtn).toHaveAttribute("aria-label", "Alerts & away mode - away");
+  const awayIcon = await alertBtn.locator("svg[aria-hidden='true']").innerHTML();
+  expect(awayIcon).not.toBe(onIcon);
+  expect(awayIcon).not.toBe(mutedIcon);
+  // Restore default muted state and dismiss AlertBar popover cleanly.
+  await alertDialog.getByRole("switch", { name: "Away mode" }).click();
+  await alertDialog.getByRole("switch", { name: "Desktop notifications" }).click();
+  await expect(alertBtn).toHaveAttribute("aria-label", "Alerts & away mode - muted");
+  await page.keyboard.press("Escape");
+  await expect(alertDialog).toBeHidden();
 
   // ---- Line Strip & Backlog Drawer ----
   const line = page.getByRole("navigation", { name: "The Line" });
@@ -187,9 +227,21 @@ test("Topbar, Line Strip/Drawer, and Board lanes & flat tiles render cleanly in 
 
   await shoot(page, "orca-dark-board-and-line");
 
-  // Close drawer cleanly via its close control.
+  // Close Backlog drawer and verify the other four Line drawers (Intake, Review, Decide, Shipped)
+  // render their shared decorative header icon and close icon cleanly.
   await drawer.getByRole("button", { name: "Close the Backlog drawer" }).click();
   await expect(drawer).toBeHidden();
+  for (const stage of ["Intake", "Review", "Decide", "Shipped"] as const) {
+    await line.getByRole("button", { name: new RegExp(`^${stage},`) }).click();
+    const stageDrawer = page.getByRole("region", { name: `${stage} drawer` });
+    await expect(stageDrawer).toBeVisible();
+    await expect(stageDrawer.locator(".line-drawer-glyph svg[aria-hidden='true']")).toHaveCount(1);
+    await expect(
+      stageDrawer.getByRole("button", { name: `Close the ${stage} drawer` }).locator("svg[aria-hidden='true']"),
+    ).toHaveCount(1);
+    await stageDrawer.getByRole("button", { name: `Close the ${stage} drawer` }).click();
+    await expect(stageDrawer).toBeHidden();
+  }
 
   // ---- Board drill-in .board-detail keeps zero outer margin so .cdetail never clips horizontally ----
   await boardTile.click();
@@ -282,7 +334,15 @@ test("Console rail selection, framed detail, pill tabs, composer, Files, and Dif
   const detail = page.locator(".console-detail");
   await expect(detail).toBeVisible();
 
-  // Assert quiet rail selection, framed 8px detail card, 6px pill active tab, and 10px composer with circular Send.
+  // Assert quiet rail selection (polling past the 120ms background transition), framed 8px detail card, 6px pill active tab, and 10px composer with circular Send.
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const selected = document.querySelector<HTMLElement>(".rail-row.selected");
+        return selected ? getComputedStyle(selected).backgroundColor : null;
+      }),
+    )
+    .not.toBe("rgba(0, 0, 0, 0)");
   const consoleMetrics = await page.evaluate(() => {
     const selected = document.querySelector<HTMLElement>(".rail-row.selected");
     const card = document.querySelector<HTMLElement>(".console-detail");
@@ -308,6 +368,12 @@ test("Console rail selection, framed detail, pill tabs, composer, Files, and Dif
   expect(consoleMetrics.tabBg).not.toBe("rgba(0, 0, 0, 0)");
   expect(consoleMetrics.composeRadius).toBe("10px");
   expect(consoleMetrics.sendRadius).toBe("999px");
+
+  // Mode and Effort header pickers render decorative Lucide carets/icons.
+  await expect(detail.getByRole("button", { name: "auto", exact: true }).locator("svg[aria-hidden='true']")).toHaveCount(1);
+  const effortBtn = detail.getByRole("button", { name: /^Reasoning effort:/ });
+  await expect(effortBtn).toBeVisible();
+  expect(await effortBtn.locator("svg[aria-hidden='true']").count()).toBeGreaterThanOrEqual(1);
 
   // Send button keeps its exact accessible name, circular shape, and visually-hidden label in normal state.
   const sendButton = detail.getByRole("button", { name: "Send", exact: true });
@@ -341,6 +407,9 @@ test("Console rail selection, framed detail, pill tabs, composer, Files, and Dif
   await expect(detail.getByRole("button", { name: "Extract files window" }).locator("svg[aria-hidden='true']")).toHaveCount(1);
   await detail.getByRole("option", { name: "README.md" }).click();
   await expect(detail.getByText("Orca chrome tokens verified across dark and light skins.")).toBeVisible();
+  const openInBtn = detail.getByRole("button", { name: /^Open in\b/ });
+  await expect(openInBtn).toBeVisible();
+  expect(await openInBtn.locator("svg[aria-hidden='true']").count()).toBeGreaterThanOrEqual(1);
   const filesGeometry = await detail.evaluate((el) => {
     const outer = el.getBoundingClientRect();
     const ws = el.querySelector<HTMLElement>(".file-workspace")!.getBoundingClientRect();
@@ -366,6 +435,21 @@ test("Console rail selection, framed detail, pill tabs, composer, Files, and Dif
   expect(filesGeometry.toolbarHeight).toBeGreaterThanOrEqual(36);
   expect(filesGeometry.toolbarHeight).toBeLessThanOrEqual(44);
   await shoot(page, "orca-dark-files");
+
+  // Extracted FileWindow swaps Maximize2 <-> Minimize2 icons and accessible labels cleanly.
+  await detail.getByRole("button", { name: "Extract files window" }).click();
+  const maxBtn = page.getByRole("button", { name: "Maximize files window" });
+  await expect(maxBtn).toBeVisible();
+  const maxIcon = await maxBtn.locator("svg[aria-hidden='true']").innerHTML();
+  await maxBtn.click();
+  const restoreBtn = page.getByRole("button", { name: "Restore files window" });
+  await expect(restoreBtn).toBeVisible();
+  const restoreIcon = await restoreBtn.locator("svg[aria-hidden='true']").innerHTML();
+  expect(restoreIcon).not.toBe(maxIcon);
+  await restoreBtn.click();
+  await expect(page.getByRole("button", { name: "Maximize files window" })).toBeVisible();
+  await page.getByRole("button", { name: "Close files window" }).click();
+  await expect(page.getByRole("button", { name: "Close files window" })).toBeHidden();
 
   // ---- Diff tab ----
   await detail.getByRole("tab", { name: /Diff/ }).click();

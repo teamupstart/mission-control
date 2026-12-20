@@ -46060,6 +46060,19 @@ body.foreman-sidecar-open .modal-backdrop {
   box-shadow: inset -3px 0 0 color-mix(in oklab, var(--resident) 80%, transparent);
   background: color-mix(in oklab, var(--resident) 5%, transparent);
 }
+/* Keep selected resident rows visibly selected while retaining their right-edge marker. */
+.rail-row.is-resident.selected {
+  background: var(--surface-active);
+  box-shadow:
+    inset -3px 0 0 color-mix(in oklab, var(--resident) 80%, transparent),
+    inset 0 0 0 1px var(--surface-active-border);
+}
+.console[data-zone="detail"] .rail-row.is-resident.selected {
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  box-shadow:
+    inset -3px 0 0 color-mix(in oklab, var(--resident) 80%, transparent),
+    inset 0 0 0 1px var(--border);
+}
 .rail-row.is-resident .resident-chip {
   margin-right: 6px;
   vertical-align: 1px;

@@ -105,7 +105,7 @@ async function fixture(t: TestContext) {
         selected: [choice === "apply" ? WORKFLOW_AUTHORING_APPLY : WORKFLOW_AUTHORING_DECLINE], other: null }] };
     // `human` is the dashboard's own same-origin fetch, with no agent marker; Foreman carries the
     // machine token, so the route lets it through to the card's own actor check.
-    const callerHeaders = by === "human"
+    const callerHeaders: Record<string, string> = by === "human"
       ? { host: headers.host, "content-type": "application/json", "sec-fetch-site": "same-origin" }
       : { ...headers, "x-mission-operation-actor": "foreman" };
     const response = await app.request(`/api/reviews/${reviewId}/resolve`, { method: "POST", headers: callerHeaders, body: JSON.stringify(body) });
@@ -324,11 +324,17 @@ test("an edit to a Persona a task uses waits for the operator, then updates it a
   const persona = seedPersona(f);
   db.upsertTask(mkTask({ id: `task-${randomUUID()}`, title: "Uses the reviewer", status: "running", personaId: persona.id }));
 
+  const oversized = await f.library("update_persona", { personaId: persona.id, expectedRevision: persona.revision,
+    guidanceMarkdown: Array.from({ length: 60 }, (_, line) => `Step ${line}.`).join("\n") });
+  assert.equal(oversized.code, "invalid_input", JSON.stringify(oversized));
+  assert.match(oversized.message, /too large to show whole on an approval card/);
+
   const requested = await f.library("update_persona", { personaId: persona.id, expectedRevision: persona.revision,
-    guidanceMarkdown: "# Review\nRead twice.\n" });
+    description: "Reads diffs twice.", guidanceMarkdown: "# Review\nRead twice.\n" });
   assert.equal(requested.status, "pending_approval", JSON.stringify(requested));
   const card = f.registry.getReview(requested.reviewId)!;
   assert.match(card.body ?? "", /Task Uses the reviewer/);
+  assert.match(card.body ?? "", /\*\*Changed fields:\*\*[\s\S]*description: Reads diffs\. → Reads diffs twice\./);
   assert.match(card.body ?? "", /- Read carefully\.\n\+ Read twice\./);
   assert.equal(f.personas.get(persona.id)!.revision, persona.revision);
 

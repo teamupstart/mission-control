@@ -50,7 +50,7 @@ import {
   type WorkflowWarningInputs,
 } from "@shared/workflow-graph.ts";
 import { WORKFLOW_MCP_RESULT_MAX_BYTES } from "@shared/workflow-mcp.ts";
-import { lineDiff } from "@shared/workflow-authoring-cards.ts";
+import { WORKFLOW_AUTHORING_QUOTE_LIMITS, fitsOnCard, lineDiff } from "@shared/workflow-authoring-cards.ts";
 import { summarizeWorkflowChange, type WorkflowChangeSide } from "@shared/workflow-change-summary.ts";
 import {
   WORKFLOW_LIBRARY_ACTIONS,
@@ -82,7 +82,8 @@ import { recordWorkflowLibraryAction } from "../telemetry/workflow-actions.ts";
 import { trialWrite, type AuthoringProposals, type AuthoringRequest, type PersonaEditOperation } from "./authoring-proposals.ts";
 import { repositoryAccessRule } from "./authoring-rules.ts";
 import { getWorkflowPolicy } from "./config.ts";
-import { logLibraryWrite } from "./library-audit.ts";
+import { LibraryAuditWriteError, logLibraryWrite } from "./library-audit.ts";
+import { workflowErrorCode, workflowLog } from "./log.ts";
 import type { WorkflowManager } from "./manager.ts";
 import { callerFor } from "./mcp.ts";
 import type { PersonaManager, PersonaUses } from "./personas.ts";
@@ -653,6 +654,35 @@ function changedFields(patch: Record<string, unknown>, fixed: readonly string[])
   return Object.keys(patch).filter((key) => !fixed.includes(key) && patch[key] !== undefined);
 }
 
+/** The long texts a card shows as a diff of their own rather than as an old → new value. */
+const DIFFED_FIELDS = new Set(["guidanceMarkdown", "promptMarkdown"]);
+
+/**
+ * Each changed field as `field: old → new`, for a card to quote: the operator approves values, not
+ * field names. Values are one line and clipped; the card quotes the lines in a fence, since a
+ * name or description is session-written.
+ */
+function fieldChanges(fields: readonly string[], before: object, after: object): string[] {
+  const shown = (value: unknown): string => {
+    const text = value === null || value === undefined ? "(none)" : typeof value === "string" ? value : JSON.stringify(value);
+    const flat = text.replace(/\s+/g, " ").trim();
+    return flat.length > 200 ? `${flat.slice(0, 199)}…` : flat || "(empty)";
+  };
+  return fields.filter((field) => !DIFFED_FIELDS.has(field)).map((field) =>
+    `${field}: ${shown((before as Record<string, unknown>)[field])} → ${shown((after as Record<string, unknown>)[field])}`);
+}
+
+/**
+ * A card that cannot show its whole change is refused rather than raised: an approval must not
+ * cover text that `quotedForCard` clipped away.
+ */
+function tooLargeForCard(): Reply {
+  const { lines, chars } = WORKFLOW_AUTHORING_QUOTE_LIMITS;
+  return refuse(409, workflowLibraryFailure("invalid_input",
+    `This change is too large to show whole on an approval card (a card shows up to ${lines} lines and ${chars.toLocaleString("en-US")} characters of it).`,
+    { hint: "Make the edit in smaller requests, each changing less text." }));
+}
+
 /** Every published graph's snapshot fields, as `summarizeWorkflowChange` compares them. */
 function changeSide(graph: PublishedWorkflowGraph, settings: Omit<WorkflowChangeSide, "graph">): WorkflowChangeSide {
   return { graph, ...settings };
@@ -728,6 +758,14 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
       const trial = trialWrite(() => write(personas));
       if (!trial.ok) return audited(managerRefusal("persona", personaId, trial), target);
       const guidance = typeof input.guidanceMarkdown === "string" ? input.guidanceMarkdown : null;
+      const fields = operation === "update_persona"
+        ? changedFields(input, ["expectedRevision"])
+        : operation === "set_persona_repository_access" ? ["repositoryAccess"] : [];
+      const values = fieldChanges(fields, persona, trial.persona);
+      const guidanceDiff = guidance === null ? null : lineDiff(persona.guidanceMarkdown, guidance);
+      if ((guidanceDiff !== null && !fitsOnCard(guidanceDiff)) || !fitsOnCard(values.join("\n"))) {
+        return audited(tooLargeForCard(), target);
+      }
       return {
         ...ok({}),
         audit: target,
@@ -740,10 +778,9 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
               operation,
               input,
               uses,
-              changedFields: operation === "update_persona"
-                ? changedFields(input, ["expectedRevision"])
-                : operation === "set_persona_repository_access" ? ["repositoryAccess"] : [],
-              guidanceDiff: guidance === null ? null : lineDiff(persona.guidanceMarkdown, guidance),
+              changedFields: fields,
+              fieldChanges: values,
+              guidanceDiff,
             },
           },
           targetId: personaId,
@@ -787,6 +824,10 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
     if (carded) {
       const trial = trialWrite(() => write(actions));
       if (!trial.ok) return audited(managerRefusal("session_action", sessionActionId, trial), target);
+      const fields = changedFields(input, ["expectedRevision"]);
+      const values = operation === "reset_session_action" ? [] : fieldChanges(fields, action, trial.action);
+      const instructionDiff = lineDiff(action.promptMarkdown, trial.action.promptMarkdown);
+      if (!fitsOnCard(instructionDiff) || !fitsOnCard(values.join("\n"))) return audited(tooLargeForCard(), target);
       return {
         ...ok({}),
         audit: target,
@@ -798,8 +839,9 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
               actionName: action.name,
               operation: operation as "update_session_action" | "reset_session_action",
               input,
-              changedFields: changedFields(input, ["expectedRevision"]),
-              instructionDiff: lineDiff(action.promptMarkdown, trial.action.promptMarkdown),
+              changedFields: fields,
+              fieldChanges: values,
+              instructionDiff,
             },
           },
           targetId: sessionActionId,
@@ -1218,7 +1260,11 @@ function runWrite(
       }
       return written;
     })));
-  } catch {
+  } catch (error) {
+    // Only a failed audit row is this 503: the write was rolled back with it. Anything else is a
+    // different failure, logged and left to the route's own error handling.
+    workflowLog("error", { event: "workflow_library_write_failed", call: operation, error: workflowErrorCode(error) });
+    if (!(error instanceof LibraryAuditWriteError)) throw error;
     return refuse(503, workflowLibraryFailure("unavailable", "The write could not be recorded, so nothing was changed.", {
       hint: "Try again. If it keeps failing, tell the operator.",
     }));
@@ -1232,7 +1278,9 @@ function runWrite(
     let receipt: ReturnType<AuthoringProposals["request"]>;
     try {
       receipt = proposals.request({ caller: session, ...reply.card });
-    } catch {
+    } catch (error) {
+      workflowLog("error", { event: "workflow_library_card_failed", call: operation, error: workflowErrorCode(error) });
+      if (!(error instanceof LibraryAuditWriteError)) throw error;
       return refuse(503, workflowLibraryFailure("unavailable", "The approval card could not be raised, so nothing was requested.", {
         hint: "Try again. If it keeps failing, tell the operator.",
       }));
@@ -1245,7 +1293,8 @@ function runWrite(
       reviewId: receipt.reviewId,
       superseded: receipt.superseded,
       message: "The operator has an Inbox card for this. Nothing changes until they approve it. "
-        + "The outcome arrives as a message; read it any time with get_proposal.",
+        + "The operator's answer arrives as a message; read it any time with get_proposal, which also reports "
+        + "a card a newer request for the same target replaced (superseded), since no message arrives for that.",
     });
   }
   if (reply.audit) {

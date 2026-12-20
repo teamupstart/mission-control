@@ -440,6 +440,12 @@ export class ReviewManager {
        * is withdrawn in the same transaction as this form is inserted.
        */
       revises?: string;
+      /**
+       * The caller decides reuse itself, so an open review with the same text is never handed
+       * back. A workflow authoring card: its proposal store reuses a card only for the same
+       * payload, and two different payloads can render the same text.
+       */
+      noReuse?: boolean;
     } = {},
   ): ReviewItem {
     // An MCP process may still be running a previous build. Compare retries using the form
@@ -452,7 +458,7 @@ export class ReviewManager {
     // With `revises`, only the revision this same request already filed is that ask: a retry of it
     // is handed back, and any other identical open form is not, so a new revision is always
     // validated, linked and numbered, and its open target withdrawn.
-    const existing = this.registry
+    const existing = options.noReuse === true ? undefined : this.registry
       .outstandingReviews(sessionId)
       .find((r) => r.kind === kind && r.title === title && r.body === body && sameDecisions(r.decisions, decisions)
         && (kind !== "input" || (r.workflowDecisionEligible ?? (r.snoozable === true)) === workflowDecisionEligible)
@@ -609,12 +615,6 @@ export class ReviewManager {
   }
 
   /**
-   * `withdraw_question`: the asking agent taking back its own filed ask, a question or a plan form.
-   * One of the two entries to the agent withdrawal (`agentWithdrawal`), the one place that writes
-   * the status `withdrawn`. It admits only the calling session's own ask and refuses a call-mode
-   * one, so a `withdrawn` review was always withdrawn by its own agent.
-   */
-  /**
    * Durable state settled with an agent's withdrawal of its own ask, inside the withdrawal's
    * transaction: an authoring card's proposal is settled `withdrawn` with its card.
    */
@@ -645,6 +645,12 @@ export class ReviewManager {
     };
   }
 
+  /**
+   * `withdraw_question`: the asking agent taking back its own filed ask, a question or a plan form.
+   * One of the two entries to the agent withdrawal (`agentWithdrawal`), the one place that writes
+   * the status `withdrawn`. It admits only the calling session's own ask and refuses a call-mode
+   * one, so a `withdrawn` review was always withdrawn by its own agent.
+   */
   withdrawQuestion(sessionId: string, id: string, reason: string): ReviewItem {
     const withdrawal = this.agentWithdrawal(this.admitAgentWithdrawal(sessionId, id), reason);
     inTransaction(withdrawal.persist);

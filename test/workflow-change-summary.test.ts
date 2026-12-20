@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { tempDir } from "./temp-root.mjs";
 import { CreateWorkflowSchema, UpdateWorkflowSchema } from "../src/shared/protocol.ts";
-import { resolveWorkflowDraftInput, type LibraryStage } from "../src/shared/workflow-library-mcp.ts";
+import { compactStages, resolveWorkflowDraftInput, type LibraryStage } from "../src/shared/workflow-library-mcp.ts";
 import { WORKFLOW_CHANGE_SUMMARY_MAX_LINES, summarizeWorkflowChange } from "../src/shared/workflow-change-summary.ts";
 
 const home = tempDir("mission-workflow-change-summary-");
@@ -99,4 +99,44 @@ test("a refreshed Persona snapshot is named with its revisions", () => {
   assert.equal(summary.refreshedSnapshots.length, 1);
   assert.match(summary.refreshedSnapshots[0]!, /r1 → r2$/);
   assert.match(summary.lines.join("\n"), /Refreshed snapshots:/);
+});
+
+test("a member's own setting changing under the same node is a member change", () => {
+  const reviewer = persona("Reviewer");
+  const [v1, v2] = publishEach(
+    { stages: [{ members: [{ persona: reviewer.id }] }] },
+    { stages: [{ members: [{ persona: reviewer.id, recheckAfterRepair: true }] }] },
+  );
+  const summary = summarizeWorkflowChange(v1!, v2!, catalogs());
+  assert.equal(summary.membersChanged.length, 1, JSON.stringify(summary));
+  assert.notDeepEqual(summary.lines, ["No change to stages, policies or snapshots."]);
+});
+
+test("a graph-only edit that keeps an edge's id but moves it is a graph change; positions are not", () => {
+  const reviewer = persona("Reviewer");
+  const [v1] = publishEach({ stages: [{ members: [{ persona: reviewer.id }] }, { members: [{ check: "lint" }] }] });
+  // An extra route back to the first node: a graph only Graph view can show.
+  const graphOnly = structuredClone(v1!);
+  const first = graphOnly.graph.edges[0]!;
+  graphOnly.graph.edges.push({ ...first, id: "loop-back", source: first.target, target: first.source });
+  assert.equal(compactStages(graphOnly.graph, catalogs()), null, "the fixture is graph-only");
+  const rerouted = structuredClone(graphOnly);
+  const loop = rerouted.graph.edges.find((edge) => edge.id === "loop-back")!;
+  loop.target = loop.source;
+  assert.equal(summarizeWorkflowChange(graphOnly, rerouted, catalogs()).graphChanged, true, "same id, new endpoint");
+  const moved = structuredClone(graphOnly);
+  for (const node of moved.graph.nodes) node.position = { x: node.position.x + 40, y: node.position.y };
+  assert.equal(summarizeWorkflowChange(graphOnly, moved, catalogs()).graphChanged, false, "a canvas move runs the same");
+});
+
+test("a list folded into 'and N more' marks the summary truncated", () => {
+  const reviewers = Array.from({ length: 8 }, (_, index) => persona(`Reviewer ${index}`));
+  const [v1, v2] = publishEach(
+    { stages: [{ members: [{ persona: reviewers[0]!.id }] }] },
+    { stages: reviewers.map((reviewer) => ({ members: [{ persona: reviewer.id }] })) },
+  );
+  const summary = summarizeWorkflowChange(v1!, v2!, catalogs());
+  assert.equal(summary.stagesAdded.length, 7);
+  assert.match(summary.lines.join("\n"), /and 1 more/);
+  assert.equal(summary.truncated, true);
 });

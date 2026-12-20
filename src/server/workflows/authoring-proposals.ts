@@ -101,6 +101,8 @@ export interface PersonaEditPayload {
   uses: PersonaUses;
   /** Field names this edit changes, for the card. */
   changedFields: string[];
+  /** Each changed field but the guidance as `field: old → new`, which the card quotes. */
+  fieldChanges?: string[];
   /** A line diff of the guidance, when the edit changes it. */
   guidanceDiff: string | null;
 }
@@ -112,6 +114,8 @@ export interface GrillEditPayload {
   operation: GrillEditOperation;
   input: Record<string, unknown>;
   changedFields: string[];
+  /** Each changed field but the instruction as `field: old → new`, which the card quotes. */
+  fieldChanges?: string[];
   instructionDiff: string;
 }
 
@@ -155,6 +159,13 @@ function rounds(value: number | null, shipped: number | null): string {
 function judgePolicy(policy: WorkflowJudgeRepairPolicy | null | undefined): string {
   if (!policy) return "the shipped default";
   return `${policy.maxRounds} round${policy.maxRounds === 1 ? "" : "s"} per judge, then ${policy.exhaustion}`;
+}
+
+/** A Persona or Grill card's changed fields: each old → new value, quoted, or only their names. */
+function fieldLines(changedFields: string[], fieldChanges: string[] | undefined): string[] {
+  if (fieldChanges?.length) return ["**Changed fields:**", quotedForCard(fieldChanges.join("\n"))];
+  const named = changedFields.filter((field) => field !== "guidanceMarkdown" && field !== "promptMarkdown");
+  return named.length ? [`Fields changed: ${named.join(", ")}.`] : [];
 }
 
 /**
@@ -234,7 +245,7 @@ export function renderAuthoringCard(proposal: ProposalPayload, requesterName: st
           `${requester} asks to ${verb} the Persona ${name}. It is in use, and these see the change at once:`,
           uses.join("\n") + (more > 0 ? `\n- and ${more} more` : ""),
           ...(access ? [`Repository access becomes **${access === "read" ? "read" : "none"}**.`] : []),
-          ...(p.changedFields.length ? [`Fields changed: ${p.changedFields.join(", ")}.`] : []),
+          ...fieldLines(p.changedFields, p.fieldChanges),
           ...(p.guidanceDiff ? ["**Guidance change:**", quotedForCard(p.guidanceDiff, "diff")] : []),
           "If the Persona changes before you answer, nothing is changed.",
         ].join("\n\n"),
@@ -252,7 +263,7 @@ export function renderAuthoringCard(proposal: ProposalPayload, requesterName: st
           reset
             ? `${requester} asks to put the built-in Session Action Grill back on its shipped instruction.`
             : `${requester} asks to change the built-in Session Action Grill.`,
-          ...(p.changedFields.length && !reset ? [`Fields changed: ${p.changedFields.join(", ")}.`] : []),
+          ...(reset ? [] : fieldLines(p.changedFields, p.fieldChanges)),
           "**Instruction change:**",
           quotedForCard(p.instructionDiff, "diff"),
           "Every later Grill-me-first task receives this text. If Grill changes before you answer, nothing is changed.",
@@ -338,7 +349,7 @@ export interface AuthoringProposalDeps {
 }
 
 /** The refusal of an answer the resolve route returns as-is. */
-export interface AuthoringRefusal { status: 403; error: string }
+export interface AuthoringRefusal { status: 403 | 409; error: string }
 export type AuthoringResolution = { refusal: AuthoringRefusal } | { persist: () => void; publish: () => void };
 
 export interface AuthoringRequest {
@@ -410,6 +421,9 @@ export class AuthoringProposals {
     }], {
       waitMode: "message",
       now: at,
+      // Reuse is decided above, by payload: a different request whose card reads the same must
+      // still replace the open one.
+      noReuse: true,
       persistWith: (created) => {
         if (open) {
           closing?.persist();
@@ -467,6 +481,9 @@ export class AuthoringProposals {
       this.audit(row, proposal, by, "refused_actor");
       return { refusal: { status: 403, error: "Only the operator can approve a workflow library change a session requested." } };
     }
+    // An approval is applied or declined, never moved to a conversation: the card stays open.
+    const chat = action === "answer" && selections?.some((selection) => selection.decisionId === WORKFLOW_AUTHORING_DECISION && selection.chat);
+    if (chat) return { refusal: { status: 409, error: "A workflow library approval cannot be moved to the conversation. Approve or decline it." } };
     let release: (() => void) | null = null;
     let applied = false;
     const startedAt = this.now();
@@ -494,7 +511,7 @@ export class AuthoringProposals {
     selections: PlanDecisionAnswer[] | null): WorkflowAuthoringStatus | null {
     const at = this.now();
     const answer = selections?.find((selection) => selection.decisionId === WORKFLOW_AUTHORING_DECISION);
-    const approved = action === "answer" && !answer?.chat && (answer?.selected ?? []).includes(WORKFLOW_AUTHORING_APPLY);
+    const approved = action === "answer" && (answer?.selected ?? []).includes(WORKFLOW_AUTHORING_APPLY);
     const base = { reviewId: row.review_id, kind: row.kind, targetId: row.target_id, settledBy: by, settledAt: at };
     let outcome: WorkflowAuthoringOutcome;
     let audit: WorkflowLibraryWriteOutcome;
@@ -504,9 +521,7 @@ export class AuthoringProposals {
         status: "declined",
         message: action === "dismiss"
           ? "The operator dismissed this request, so nothing was changed. Do not request it again unless they ask."
-          : answer?.chat
-            ? "The operator moved this request to the conversation, so nothing was changed. Discuss it there before requesting it again."
-            : "The operator declined this request, so nothing was changed. Do not request it again unless they ask.",
+          : "The operator declined this request, so nothing was changed. Do not request it again unless they ask.",
       };
       audit = "declined";
     } else {
@@ -543,7 +558,8 @@ export class AuthoringProposals {
         const publishedBy: WorkflowPublishedBy = {
           source: "session",
           sessionId: row.session_id,
-          sessionName: session?.name ?? p.requesterName,
+          // The name the card showed when it asked, not whatever the session is called now.
+          sessionName: p.requesterName,
           reviewId: row.review_id,
           approvedBy: "human",
         };
@@ -569,6 +585,12 @@ export class AuthoringProposals {
         if (!workflow?.builtin) return stale("The built-in workflow is no longer available.");
         const current = { maxRepairRounds: workflow.bindingDefaults.maxRepairRounds, judgeRepairPolicy: workflow.bindingDefaults.judgeRepairPolicy ?? null };
         if (JSON.stringify(current) !== JSON.stringify(p.current)) return stale("The round limits changed after this was requested.");
+        // A reset writes "what ships", so what ships must still be what the card showed.
+        const shipped = { maxRepairRounds: workflow.shippedMaxRepairRounds ?? null, judgeRepairPolicy: workflow.shippedJudgeRepairPolicy ?? null };
+        const resets = p.proposed.maxRepairRounds === null || (p.proposed.judgeRepairPolicy !== undefined && p.proposed.judgeRepairPolicy === null);
+        if (resets && JSON.stringify(shipped) !== JSON.stringify(p.shipped)) {
+          return stale("The shipped round limits changed after this was requested, so a reset would no longer write what the card showed.");
+        }
         const result = inSavepoint("workflow_authoring_apply",
           () => manager.setBuiltinRoundLimit(p.workflowId, p.proposed.maxRepairRounds, this.now(), p.proposed.judgeRepairPolicy),
           (written) => written.ok);

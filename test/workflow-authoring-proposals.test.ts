@@ -10,6 +10,7 @@ import {
   WORKFLOW_AUTHORING_APPLY,
   WORKFLOW_AUTHORING_DECISION,
   isWorkflowAuthoringCard,
+  fitsOnCard,
   lineDiff,
   quotedForCard,
 } from "../src/shared/workflow-authoring-cards.ts";
@@ -202,6 +203,82 @@ test("a publish whose requester has gone still applies, with its rebind skipped"
   assert.match(f.proposals.continuationNote(receipt.reviewId) ?? "", /rebind was skipped/);
 });
 
+test("a chat answer is refused and leaves the card open; a reset goes stale when what ships changed", (t) => {
+  const f = fixture();
+  const caller = requester(f.registry);
+  const { builtin, receipt } = roundLimitRequest(f, caller);
+  t.after(() => { f.workflows.setBuiltinRoundLimit(builtin.id, null); });
+  const resolve = createReviewResolver(f.registry, f.reviews, null, () => null, f.proposals);
+  const chat = resolve(receipt.reviewId, { action: "answer", response: null, by: "human",
+    selections: [{ decisionId: WORKFLOW_AUTHORING_DECISION, selected: [], other: null, chat: true }] }, "human");
+  assert.deepEqual([chat.kind, "status" in chat ? chat.status : null], ["refused", 409]);
+  assert.equal(f.registry.getReview(receipt.reviewId)!.status, "pending", "the card stays open");
+  assert.equal(f.answer(receipt.reviewId, "human").kind, "committed");
+
+  // A reset to what ships, asked when it shipped a different value than it does now.
+  const changed = f.workflows.store.getWorkflow(builtin.id)!;
+  const reset = f.proposals.request({
+    caller,
+    proposal: { kind: "round_limit", payload: {
+      workflowId: builtin.id, workflowName: builtin.name,
+      current: { maxRepairRounds: changed.bindingDefaults.maxRepairRounds, judgeRepairPolicy: changed.bindingDefaults.judgeRepairPolicy ?? null },
+      proposed: { maxRepairRounds: null },
+      shipped: { maxRepairRounds: (changed.shippedMaxRepairRounds ?? 0) + 7, judgeRepairPolicy: changed.shippedJudgeRepairPolicy ?? null },
+    } },
+    targetId: builtin.id, targetRevision: null, revisionBefore: null,
+  });
+  assert.equal(f.answer(reset.reviewId, "human").kind, "committed");
+  assert.equal(f.proposals.get(reset.reviewId, caller.id)!.status, "stale");
+  assert.equal(f.workflows.store.getWorkflow(builtin.id)!.bindingDefaults.maxRepairRounds, changed.bindingDefaults.maxRepairRounds, "nothing was reset");
+});
+
+test("a different request whose card reads the same still replaces the open card and its payload", (t) => {
+  const f = fixture();
+  const caller = requester(f.registry);
+  const builtin = f.workflows.store.getWorkflow(NO_MISTAKES_REVIEW_WORKFLOW_ID)!;
+  t.after(() => { f.workflows.setBuiltinRoundLimit(builtin.id, null); });
+  const current = { maxRepairRounds: builtin.bindingDefaults.maxRepairRounds, judgeRepairPolicy: builtin.bindingDefaults.judgeRepairPolicy ?? null };
+  const target = current.maxRepairRounds === 1 ? 2 : 1;
+  // The shipped value is not drawn for a numeric target, so these two cards render alike.
+  const ask = (shipped: number) => f.proposals.request({
+    caller,
+    proposal: { kind: "round_limit", payload: { workflowId: builtin.id, workflowName: builtin.name, current,
+      proposed: { maxRepairRounds: target }, shipped: { maxRepairRounds: shipped, judgeRepairPolicy: null } } },
+    targetId: builtin.id, targetRevision: null, revisionBefore: null,
+  });
+  const first = ask(3);
+  const second = ask(4);
+  assert.notEqual(second.reviewId, first.reviewId, "a new card, not the open one handed back");
+  assert.equal(second.superseded, first.reviewId);
+  assert.equal(f.registry.getReview(first.reviewId)!.status, "superseded");
+  assert.equal(f.registry.getReview(second.reviewId)!.status, "pending");
+});
+
+test("a published version names the requester as the card showed it, even after a rename", () => {
+  const f = fixture();
+  const caller = requester(f.registry, "Asked as this");
+  const shipped = f.workflows.store.getWorkflow(NO_MISTAKES_REVIEW_WORKFLOW_ID)!;
+  const created = f.workflows.create(workflowDuplicateInput(shipped, `Named ${randomUUID().slice(0, 6)}`).input as never);
+  assert.ok(created.ok, JSON.stringify(created));
+  const workflow = created.workflow;
+  const preview = f.workflows.store.publishPreview(workflow.id, workflow.draftRevision);
+  assert.ok(preview.ok && !preview.alreadyPublished);
+  const receipt = f.proposals.request({
+    caller,
+    proposal: { kind: "publish", payload: {
+      workflowId: workflow.id, requesterName: caller.name, workflowName: workflow.name,
+      expectedDraftRevision: workflow.draftRevision, version: preview.version, fingerprint: preview.fingerprint,
+      previousVersion: null, changeLines: ["First version."], warnings: [],
+      impact: { kindDefaults: [], olderBindings: 0, requesterBound: false }, rebind: null,
+    } },
+    targetId: workflow.id, targetRevision: workflow.draftRevision, fingerprint: preview.fingerprint, revisionBefore: workflow.draftRevision,
+  });
+  f.registry.renameSession(caller.id, "Renamed later");
+  assert.equal(f.answer(receipt.reviewId, "human").kind, "committed");
+  const published = f.workflows.store.getWorkflowVersion(workflow.id, preview.version)!;
+  assert.equal(published.publishedBy?.source === "session" ? published.publishedBy.sessionName : null, "Asked as this");
+});
+
 test("withdrawal, supersede, decline and a stale round limit each settle the proposal and write nothing", (t) => {
   const f = fixture();
   const caller = requester(f.registry);
@@ -244,5 +321,21 @@ test("a card quotes session text inside a fence it cannot close, bounded", () =>
   assert.ok(quoted.endsWith("\n````"));
   const long = quotedForCard(Array.from({ length: 100 }, (_, index) => `line ${index}`).join("\n"));
   assert.match(long, /Clipped/);
-  assert.equal(lineDiff("a\nb\nc", "a\nB\nc"), "  … 1 unchanged line\n- b\n+ B\n  … 1 unchanged line");
+  assert.equal(lineDiff("a\nb\nc", "a\nB\nc"), "  a\n- b\n+ B\n  c");
+});
+
+test("a card's diff keeps distant edits in their own hunks, and a change too large to show whole does not fit", () => {
+  const lines = Array.from({ length: 80 }, (_, index) => `line ${index + 1}`);
+  const edited = [...lines];
+  edited[0] = "LINE 1";
+  edited[79] = "LINE 80";
+  const diff = lineDiff(lines.join("\n"), edited.join("\n"));
+  assert.equal(diff, ["- line 1", "+ LINE 1", "  line 2", "  line 3", "  … 74 unchanged lines", "  line 78", "  line 79",
+    "- line 80", "+ LINE 80"].join("\n"), "both edits show, with the new text, around one folded run");
+  assert.ok(fitsOnCard(diff));
+  // Padding at the top cannot push a later change past the clip: it is refused instead.
+  const padded = lineDiff("keep", [...Array.from({ length: 60 }, (_, index) => `pad ${index}`), "keep", "the real change"].join("\n"));
+  assert.equal(fitsOnCard(padded), false);
+  assert.equal(lineDiff("same", "same"), "  (no change to the text)");
+  assert.equal(lineDiff("", "new"), "- \n+ new");
 });

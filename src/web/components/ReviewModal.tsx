@@ -600,7 +600,9 @@ export function ReviewCard({
           unifiedFreeform={directAnswers}
           // Shared with the voice submission authorization path via `preferDecisionNoteWithChoice`.
           preferNoteWithChoice={preferNoteWithChoice}
-          allowChat={!goalAmendment}
+          // A workflow library approval is applied or declined; there is no conversation to move
+          // it to once its session has ended, so it offers no chat.
+          allowChat={!goalAmendment && !isWorkflowAuthoringCard(review)}
           // Review ids are unique, and every pending review of a session - or, in the
           // attention inbox, of the WHOLE FLEET - is drawn into one document. Without
           // `namePrefix` two option-carrying `input` reviews share a radio group and answering

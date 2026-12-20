@@ -40,8 +40,19 @@ export function holdingEffects<T>(write: () => T): { result: T; release: () => v
     const result = write();
     return {
       result,
+      // The write has committed, so every effect still runs when one throws: a failed binding
+      // publish must not skip the next one, or a replaced run's check stops. The first failure
+      // is rethrown once the queue is done.
       release: () => {
-        for (const effect of queue.splice(0)) effect();
+        const failures: unknown[] = [];
+        for (const effect of queue.splice(0)) {
+          try {
+            effect();
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+        if (failures.length > 0) throw failures[0];
       },
     };
   } finally {

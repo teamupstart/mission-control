@@ -5,6 +5,8 @@
 // only the review (the Inbox fold, the agent-ask predicates, the orphan sweep) can tell it from an
 // agent's own question without reading the proposal store. A session cannot raise one through
 // `request_input`, whose decision id is always `q`.
+import { lineDiff as sharedLineDiff, type LineDiffRow } from "./line-diff.ts";
+
 export const WORKFLOW_AUTHORING_DECISION = "workflow-authoring";
 export const WORKFLOW_AUTHORING_APPLY = "apply";
 export const WORKFLOW_AUTHORING_DECLINE = "decline";
@@ -73,9 +75,17 @@ export function quotedForCard(text: string, language = ""): string {
   return `${fence}${language}\n${shown}\n${fence}${clipped ? "\n(Clipped: the full text is longer.)" : ""}`;
 }
 
+/** Unchanged lines a card's diff keeps on each side of a change. */
+const DIFF_CONTEXT = 2;
+/** The largest changed span a card's diff walks line by line; anything bigger cannot fit anyway. */
+const DIFF_MAX_CELLS = 4_000_000;
+
 /**
- * A line diff of `before` against `after`, as `- ` and `+ ` lines around their unchanged ends,
- * for a card to quote. Bounded by `quotedForCard`.
+ * A line diff of `before` against `after` for a card to quote: hunks of `- ` and `+ ` lines, each
+ * with up to two unchanged lines around it, and every longer unchanged run folded to one
+ * `… N unchanged lines` line. Distant edits each keep their own hunk, so padding at the top of a
+ * text cannot push a later change out of view. A caller checks `fitsOnCard` before raising a card
+ * with it, and refuses rather than let `quotedForCard` clip the change the operator approves.
  */
 export function lineDiff(before: string, after: string): string {
   const a = before.split("\n");
@@ -88,14 +98,61 @@ export function lineDiff(before: string, after: string): string {
     endA--;
     endB--;
   }
+  const middleA = a.slice(start, endA);
+  const middleB = b.slice(start, endB);
+  // The shared differ walks the changed span only; a span too large for a card is shown whole,
+  // removed then added, which `fitsOnCard` then refuses.
+  const middle: LineDiffRow[] = (middleA.length + 1) * (middleB.length + 1) <= DIFF_MAX_CELLS
+    ? rowsOf(middleA, middleB)
+    : [...middleA.map((text) => ({ kind: "removed" as const, text })), ...middleB.map((text) => ({ kind: "added" as const, text }))];
+  const rows: LineDiffRow[] = [
+    ...a.slice(0, start).map((text) => ({ kind: "kept" as const, text })),
+    ...middle,
+    ...a.slice(endA).map((text) => ({ kind: "kept" as const, text })),
+  ];
+  if (!rows.some((row) => row.kind !== "kept")) return "  (no change to the text)";
   const out: string[] = [];
-  if (start > 0) out.push(`  … ${start} unchanged line${start === 1 ? "" : "s"}`);
-  for (const line of a.slice(start, endA)) out.push(`- ${line}`);
-  for (const line of b.slice(start, endB)) out.push(`+ ${line}`);
-  const tail = a.length - endA;
-  if (tail > 0) out.push(`  … ${tail} unchanged line${tail === 1 ? "" : "s"}`);
-  if (out.length === 0) out.push("  (no change to the text)");
+  for (let i = 0; i < rows.length;) {
+    const row = rows[i]!;
+    if (row.kind !== "kept") {
+      out.push(`${row.kind === "removed" ? "-" : "+"} ${row.text}`);
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < rows.length && rows[j]!.kind === "kept") j++;
+    const lead = i === 0 ? 0 : DIFF_CONTEXT;
+    const trail = j === rows.length ? 0 : DIFF_CONTEXT;
+    const run = j - i;
+    if (run <= lead + trail + 1) {
+      for (let k = i; k < j; k++) out.push(`  ${rows[k]!.text}`);
+    } else {
+      for (let k = i; k < i + lead; k++) out.push(`  ${rows[k]!.text}`);
+      const folded = run - lead - trail;
+      out.push(`  … ${folded} unchanged line${folded === 1 ? "" : "s"}`);
+      for (let k = j - trail; k < j; k++) out.push(`  ${rows[k]!.text}`);
+    }
+    i = j;
+  }
   return out.join("\n");
+}
+
+/** The shared differ's rows for two non-empty line lists, keeping the blank lines it would drop. */
+function rowsOf(before: string[], after: string[]): LineDiffRow[] {
+  if (before.length === 0) return after.map((text) => ({ kind: "added" as const, text }));
+  if (after.length === 0) return before.map((text) => ({ kind: "removed" as const, text }));
+  // `line-diff.ts` drops one trailing newline, which would lose a final blank line here, so both
+  // sides end with one sentinel line that is always kept, and it is dropped again.
+  const sentinel = "\u0000";
+  const rows = sharedLineDiff([...before, sentinel].join("\n"), [...after, sentinel].join("\n"));
+  if (rows[rows.length - 1]?.text === sentinel) rows.pop();
+  return rows;
+}
+
+/** Whether `text` shows whole on a card, inside `quotedForCard`'s limits. */
+export function fitsOnCard(text: string): boolean {
+  const { lines, chars } = WORKFLOW_AUTHORING_QUOTE_LIMITS;
+  return text.split("\n").length <= lines && text.length <= chars;
 }
 
 /** A name a session chose, as a card's own sentence shows it: one line, clipped, no Markdown. */

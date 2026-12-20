@@ -219,8 +219,11 @@ Four writes reach work that is already running, so a session can only ask for th
 The call returns at once with `{status: "pending_approval", reviewId, superseded}` and raises a
 card in the Inbox under the asking session. The card is in Mission Control's own words: what
 changes (for a publish, a change summary against the current version, its warnings, and the task
-kinds and bindings it affects), with anything the session wrote shown only as a clipped name or
-inside a quoted, bounded diff. Its buttons apply or decline it, for example **Publish v3** and
+kinds and bindings it affects; for a Persona or Grill, each changed field's old and new value
+and a diff of the text, with a few unchanged lines around each change), with anything the session
+wrote shown only as a clipped name or inside a quoted, bounded block. A change too large to show
+whole on a card is refused with `invalid_input` rather than carded, so an approval never covers
+text the card left out. Its buttons apply or decline it, for example **Publish v3** and
 **Don't publish**.
 
 - **Only you apply it.** An answer from Foreman, a standing approval, `mctl`, a home session or a
@@ -230,10 +233,12 @@ inside a quoted, bounded diff. Its buttons apply or decline it, for example **Pu
   for a Persona or Grill. If any changed, the card settles `stale` and nothing is written.
 - **One open card per target.** A newer request for the same workflow, Persona or action
   supersedes the open card; the same request again returns the open card.
-- **Outcomes.** `applied`, `declined` (declined, dismissed, or moved to the conversation),
-  `stale`, `superseded` or `withdrawn` (the session withdrew it with `withdraw_question`). The
-  outcome reaches the session as a message, and `get_proposal` reads it at any time. Each step
-  leaves a `workflow_library_write` event under the asking session's id.
+- **Outcomes.** `applied`, `declined` (declined or dismissed; a card offers no **Chat about it**),
+  `stale`, `superseded` or `withdrawn` (the session withdrew it with `withdraw_question`). An
+  operator's answer, and so `applied`, `declined` or `stale`, reaches the session as a message. A
+  card a newer request replaced settles `superseded` with no answer, so no message arrives for it:
+  `get_proposal` reads every outcome at any time. Each step leaves a `workflow_library_write`
+  event under the asking session's id.
 - **Already published.** `request_publish` on a draft revision and snapshot that are already a
   version returns `{status: "already_published", version}` and raises no card. An unchanged
   draft whose frozen Persona or Action has changed since is a new snapshot, so it asks for the

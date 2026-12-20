@@ -30,7 +30,7 @@ export interface WorkflowChangeSummary {
   stagesAdded: string[];
   stagesRemoved: string[];
   stagesReordered: boolean;
-  /** Stages present on both sides whose members changed. */
+  /** Stages present on both sides whose members, or a member's settings, changed. */
   membersChanged: string[];
   /** True when either side is a graph only Graph view can show and its nodes or edges changed. */
   graphChanged: boolean;
@@ -41,7 +41,7 @@ export interface WorkflowChangeSummary {
   refreshedSnapshots: string[];
   /** Every change above as sentences, at most `WORKFLOW_CHANGE_SUMMARY_MAX_LINES`. */
   lines: string[];
-  /** True when `lines` left some changes out. */
+  /** True when `lines` left some changes out, or a list named only the first few. */
   truncated: boolean;
 }
 
@@ -56,6 +56,33 @@ function clip(text: string, max = NAME_MAX): string {
 
 function memberIds(stage: CompactStage): string[] {
   return "action" in stage ? [stage.nodeId] : stage.members.map((member) => member.nodeId);
+}
+
+/**
+ * What a stage runs, by member: its node ids and every setting a member carries (a Persona's
+ * execution override and re-check rule, a check's slot, an action's id). Names are left out:
+ * they come from the catalog, and a refreshed snapshot is reported on its own.
+ */
+function memberSettings(stage: CompactStage): string[] {
+  if ("action" in stage) return [JSON.stringify([stage.nodeId, stage.action])];
+  return stage.members.map(({ name: _name, ...member }) => JSON.stringify(Object.entries(member).sort(([a], [b]) => a.localeCompare(b)))).sort();
+}
+
+/**
+ * A graph-only side's nodes and edges as they run: a node without its canvas position, with a
+ * Persona or Action snapshot reduced to its source (a newer revision of it is reported as a
+ * refreshed snapshot), and an edge by its endpoints and ports as well as its id.
+ */
+function graphShape(graph: PublishedWorkflowGraph): { nodes: string[]; edges: string[] } {
+  const nodes = graph.nodes.map((node) => {
+    const { position: _position, ...rest } = node as typeof node & { position?: unknown };
+    const shaped: Record<string, unknown> = { ...rest };
+    if (node.kind === "persona") shaped.persona = node.persona.sourcePersonaId;
+    if (node.kind === "session_action") shaped.action = node.action.sourceSessionActionId;
+    return JSON.stringify(Object.entries(shaped).sort(([a], [b]) => a.localeCompare(b)));
+  }).sort();
+  const edges = graph.edges.map((edge) => JSON.stringify([edge.id, edge.source, edge.sourcePort, edge.target, edge.targetPort])).sort();
+  return { nodes, edges };
 }
 
 function stageLabel(stage: CompactStage, index: number): string {
@@ -126,9 +153,7 @@ export function summarizeWorkflowChange(
         return;
       }
       const old = before[match]!;
-      const oldIds = memberIds(old).slice().sort();
-      const newIds = memberIds(stage).slice().sort();
-      if (!same(oldIds, newIds)) summary.membersChanged.push(stageLabel(stage, index));
+      if (!same(memberSettings(old), memberSettings(stage))) summary.membersChanged.push(stageLabel(stage, index));
     });
     before.forEach((stage, index) => {
       if (!taken.has(index)) summary.stagesRemoved.push(stageLabel(stage, index));
@@ -136,9 +161,7 @@ export function summarizeWorkflowChange(
     const order = matchOf.filter((index) => index >= 0);
     summary.stagesReordered = order.some((value, i) => i > 0 && value < order[i - 1]!);
   } else {
-    const ids = (graph: PublishedWorkflowGraph) => graph.nodes.map((node) => node.id).sort();
-    const edges = (graph: PublishedWorkflowGraph) => graph.edges.map((edge) => edge.id).sort();
-    summary.graphChanged = !same(ids(previous.graph), ids(candidate.graph)) || !same(edges(previous.graph), edges(candidate.graph));
+    summary.graphChanged = !same(graphShape(previous.graph), graphShape(candidate.graph));
   }
   if (!same(previous.completionPolicy, candidate.completionPolicy)) summary.policiesChanged.push("completion policy");
   if (previous.resumptionPolicy !== candidate.resumptionPolicy) summary.policiesChanged.push("resumption policy");
@@ -162,7 +185,10 @@ export function summarizeWorkflowChange(
   if (summary.bindingDefaultsChanged) lines.push("Binding defaults changed.");
   if (summary.refreshedSnapshots.length) lines.push(`Refreshed snapshots: ${listed(summary.refreshedSnapshots)}.`);
   if (lines.length === 0) lines.push("No change to stages, policies or snapshots.");
-  summary.truncated = lines.length > WORKFLOW_CHANGE_SUMMARY_MAX_LINES;
+  // Left out: lines past the limit, or names a list folded into "and N more".
+  const folded = [summary.stagesAdded, summary.stagesRemoved, summary.membersChanged, summary.refreshedSnapshots]
+    .some((items) => items.length > LIST_MAX);
+  summary.truncated = lines.length > WORKFLOW_CHANGE_SUMMARY_MAX_LINES || folded;
   summary.lines = lines.slice(0, WORKFLOW_CHANGE_SUMMARY_MAX_LINES);
   return summary;
 }

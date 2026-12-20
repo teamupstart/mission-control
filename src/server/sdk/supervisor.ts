@@ -1402,7 +1402,10 @@ export class SdkSupervisor {
     const enabling = this.remoteEnabling.has(id);
     if (!stored?.wanted && !enabling) return null;
     // The end is the newest request: an enable that answers after it neither runs nor is stored.
-    this.noteRemoteRequest(id, false);
+    const seq = this.noteRemoteRequest(id, false);
+    // And a later enable (a reopened session the operator turned on again) is newer than the end:
+    // this close's late answer must not write over what that enable stored.
+    const overtaken = () => (this.remoteOrder.get(id)?.enable ?? 0) > seq;
     const handle = this.handles.get(id);
     if (!handle?.setRemoteControl) {
       // No live driver to tell: the remote session cannot be closed now, and must not come back.
@@ -1414,18 +1417,19 @@ export class SdkSupervisor {
     let settled = false;
     const closing = handle.setRemoteControl(false, name).then(() => {
       settled = true;
+      if (overtaken()) return;
       // Only a remote session this driver held is confirmed closed; an earlier unclosed one stays.
       if (stored?.wanted || !isUnclosedRemoteControl(stored)) setSdkSessionRemoteControl(id, { wanted: false, bridgeId: null, url: null });
       else markSdkSessionRemoteControlUnclosed(id);
       console.log(`[sdk] Remote Control off for ${id}: the session ended`);
     }, (error: unknown) => {
       settled = true;
-      markSdkSessionRemoteControlUnclosed(id);
+      if (!overtaken()) markSdkSessionRemoteControlUnclosed(id);
       // Never the link: the CLI's refusal names no URL, and this line names the session alone.
       console.warn(`[sdk] Remote Control could not be turned off for ${id} as it ended: ${error instanceof Error ? error.message : String(error)}`);
     });
     const ending = Promise.race([closing, sleep(REMOTE_CONTROL_END_MS)]).then(() => {
-      if (settled) return;
+      if (settled || overtaken()) return;
       markSdkSessionRemoteControlUnclosed(id);
       console.warn(`[sdk] Remote Control did not confirm it was off for ${id} as it ended`);
     }).finally(() => {

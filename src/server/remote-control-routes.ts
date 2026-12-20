@@ -28,10 +28,11 @@ export interface RemoteControlRouteDeps {
 }
 
 /**
- * The operator's dashboard, and nothing else: an agent marker is refused as session control
- * refuses it, and so is a request that cannot show it came from the dashboard's own page
- * (`isOperatorDashboardRequest`), such as a bare `curl` from a session's shell, which is exactly
- * what a phone user could ask an agent to run. A context check, not authentication.
+ * The repository's existing operator-context checks: a caller carrying an agent marker is refused
+ * as the session-control routes refuse it (`sessionControlCallerRefusal`), and so is a request that
+ * does not look like the dashboard's own page (`isOperatorDashboardRequest`), such as a bare `curl`
+ * from a session's shell. A context check, not a credential: a local process that sends no agent marker
+ * and sets the dashboard's headers itself is served as the dashboard (docs/security.md).
  */
 function operatorOnly(c: Context, sentence: string): Response | null {
   const refusal = sessionControlCallerRefusal(c);
@@ -41,8 +42,9 @@ function operatorOnly(c: Context, sentence: string): Response | null {
 }
 
 /**
- * Remote Control routes (`remote-control` preview). Operator-only: an agent, including one a phone
- * user is steering, can never turn Remote Control on or off, and there is no MCP tool that does.
+ * Remote Control routes (`remote-control` preview), behind the operator-context gate above. There is
+ * no MCP tool that turns Remote Control on or off, and a caller identified as an agent, including
+ * one a phone user is steering, is refused.
  *
  * - `POST /api/sessions/:id/remote-control` `{ enabled }`: a live Agent SDK session on a harness
  *   whose capability includes `remoteControl`. Answers `{ ok, state, url? }`.

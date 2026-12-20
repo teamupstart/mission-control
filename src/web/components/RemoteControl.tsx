@@ -104,8 +104,16 @@ export function useRemoteControl(session: Session, live: boolean): RemoteControl
   const [toast, setToast] = useState<{ text: string; ok: boolean } | null>(null);
   const sessionId = session.id;
 
-  // A different session in the same detail pane starts clean.
+  // Only the latest request for the session on screen settles anything: switching off while an
+  // enable is still waiting on claude.ai must not be undone when that enable answers, and a reply
+  // for the session this pane showed before must not land on the one it shows now.
+  const seq = useRef(0);
+  const terminalSeq = useRef(0);
+
+  // A different session in the same detail pane starts clean, and drops every reply still due.
   useEffect(() => {
+    seq.current += 1;
+    terminalSeq.current += 1;
     setPending(null);
     setRequestError(null);
     setFailedChange(null);
@@ -113,9 +121,6 @@ export function useRemoteControl(session: Session, live: boolean): RemoteControl
     setToast(null);
   }, [sessionId]);
 
-  // Only the latest request settles the switch: switching off while an enable is still waiting
-  // on claude.ai must not be undone when that enable answers.
-  const seq = useRef(0);
   const send = useCallback((on: boolean) => {
     const mine = ++seq.current;
     setPending(on ? "on" : "off");
@@ -156,7 +161,9 @@ export function useRemoteControl(session: Session, live: boolean): RemoteControl
     turnOff: () => send(false),
     sendTerminal: () => {
       setToast(null);
+      const mine = ++terminalSeq.current;
       void api.sendRemoteControlCommand(sessionId).then((result) => {
+        if (mine !== terminalSeq.current) return;
         setToast(result.ok
           ? { text: result.message ?? "Sent.", ok: true }
           : { text: result.error ?? "The command could not be typed.", ok: false });

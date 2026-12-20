@@ -365,3 +365,26 @@ test("a refused enable is not wanted: the next query does not turn it on without
   assert.deepEqual(starts[1]!.remoteCalls, [], "nothing re-enabled on the replacement query");
   await handle.stop();
 });
+
+test("a disable that arrives while another is still unanswered asks the CLI itself, never reading the cleared state as off", async () => {
+  let failFirst: (error: Error) => void = () => {};
+  let disables = 0;
+  const { spec, starts } = harness((call) => {
+    if (call.enabled) return Promise.resolve(opened(12));
+    disables += 1;
+    return disables === 1 ? new Promise((_, reject) => { failFirst = reject; }) : Promise.resolve({});
+  });
+  const handle = await spec.launch(launchOptions());
+  await handle.setRemoteControl!(true, "Nova");
+  // The operator's off is still waiting on the CLI when the session ends.
+  const operatorOff = handle.setRemoteControl!(false, "Nova");
+  for (let i = 0; i < 5; i++) await settle();
+  assert.deepEqual(await handle.setRemoteControl!(false, "Nova"), { state: "off" });
+  assert.deepEqual(starts[0]!.remoteCalls.map((call) => call.enabled), [true, false, false], "the second off was sent, not assumed");
+  failFirst(new Error("The bridge did not answer"));
+  await assert.rejects(operatorOff, { message: "The bridge did not answer" });
+  // The refusal leaves the next off asking the CLI again.
+  assert.deepEqual(await handle.setRemoteControl!(false, "Nova"), { state: "off" });
+  assert.equal(starts[0]!.remoteCalls.length, 4);
+  await handle.stop();
+});

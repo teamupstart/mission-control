@@ -2652,7 +2652,9 @@ rl.on("line", (line) => {
     // it. A `remote-control-refuse-reattach` marker in the record dir makes a reattach fail the
     // way a CLI refuses one, so a spec can drive the new-link path (D16). A
     // `remote-control-refuse-disable` marker makes a disable fail and leaves the remote session
-    // open. Every request is recorded under `claude-remote-control/`.
+    // open. A `remote-control-refuse-enable-slowly` marker makes an enable fail after 1.5 seconds,
+    // so a spec can move to another session while it is still waiting. Every request is recorded
+    // under `claude-remote-control/`.
     if (frame.request?.subtype === "remote_control") {
       const request = frame.request;
       if (recordDir) {
@@ -2670,6 +2672,12 @@ rl.on("line", (line) => {
         remoteBridge = null;
         emit({ type: "system", subtype: "worker_shutting_down", reason: "remote_control_disabled", uuid: randomUUID(), session_id: SESSION_ID });
         ok(frame.request_id, {});
+        return;
+      }
+      if (recordDir !== undefined && existsSync(join(recordDir, "remote-control-refuse-enable-slowly"))) {
+        setTimeout(() => {
+          emit({ type: "control_response", response: { subtype: "error", request_id: frame.request_id, error: "Remote Control is not available right now" } });
+        }, 1_500);
         return;
       }
       const refuse = typeof request.reattach_session_id === "string" && recordDir !== undefined

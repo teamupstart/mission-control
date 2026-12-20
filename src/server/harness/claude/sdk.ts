@@ -513,6 +513,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * CLI holds a remote session open; the next disable then asks the CLI rather than assuming off.
    */
   private remoteUncertain = false;
+  /**
+   * Disables sent and not yet answered. A disable that arrives meanwhile (a session end over an
+   * operator's off) asks the CLI itself rather than reading the cleared state as already off.
+   */
+  private remoteClosing = 0;
   /** How long one enable may take (`ClaudeSdkDeps.remoteControlTimeoutMs`). */
   remoteControlTimeoutMs = REMOTE_CONTROL_TIMEOUT_MS;
   private stopped = false;
@@ -941,10 +946,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
     // failure, so this object must go back to what the stored row still says.
     const before = this.remote;
     if (!enabled) {
-      const askCli = before.wanted || this.remoteKnownOn();
+      const askCli = before.wanted || this.remoteKnownOn() || this.remoteClosing > 0;
       // Cleared before the call so an enable still connecting reads as overtaken (`stale`).
       this.remote = { wanted: false, name: before.name, bridgeId: null, url: null };
       if (typeof query.enableRemoteControl === "function" && askCli) {
+        this.remoteClosing += 1;
         try {
           await this.callRemoteControl(query, false);
           this.remoteUncertain = false;
@@ -955,8 +961,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
             // the session's Remote Control is what it was, and the refusal goes to the caller.
             this.remote = before;
             this.remoteUncertain = true;
+          } else if (!this.remote.wanted) {
+            // Overtaken by a later request, which owns the state; while that is an off, the
+            // CLI's refusal here still means a remote session may be open.
+            this.remoteUncertain = true;
           }
           throw error;
+        } finally {
+          this.remoteClosing -= 1;
         }
       }
       if (generation === this.remoteGeneration) this.out.emit({ kind: "remote_control", state: "off" });

@@ -5993,3 +5993,28 @@ test("a remote session an earlier run left unclosed keeps its id through a reope
   assert.deepEqual([ended?.wanted, ended?.bridgeId], [false, "cse_old"], "the record of the open remote session survives");
   assert.deepEqual(calls, [false], "the end asks this driver nothing about a remote session it never held");
 });
+
+test("a session-end close that answers after a newer enable was stored does not write over it (D17)", async (t) => {
+  const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
+  const calls: boolean[] = [];
+  const { handle, gates } = gatedHandle(calls);
+  const { supervisor, id } = await remoteSupervisor(t, handle);
+  const first = supervisor.setRemoteControl(id, true);
+  await drain();
+  gates[0]!.answer("on");
+  await first;
+  const stopping = supervisor.stop(id, { endRemoteControl: true });
+  await drain();
+  // The operator turns it on again while the end's close is still unanswered.
+  const again = supervisor.setRemoteControl(id, true);
+  await drain();
+  assert.deepEqual(calls, [true, false, true]);
+  gates[2]!.answer("on");
+  await again;
+  const stored = getSdkSessionRemoteControl(id);
+  assert.deepEqual([stored?.wanted, stored?.bridgeId], [true, "cse_gate_3"]);
+  gates[1]!.answer("off");
+  await stopping;
+  const after = getSdkSessionRemoteControl(id);
+  assert.deepEqual([after?.wanted, after?.bridgeId], [true, "cse_gate_3"], "the older close writes nothing over the newer enable");
+});

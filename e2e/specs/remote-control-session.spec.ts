@@ -253,6 +253,32 @@ test.describe("an Agent SDK task session", () => {
     await expect(card.getByRole("status").filter({ hasText: "Remote Control moved to a new link." })).toHaveCount(0);
   });
 
+  test("a reply for the session the pane showed before never lands on the one it shows now", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(120_000);
+    await setFeatureFlag(daemon.baseURL, REMOTE_CONTROL_FLAG_ID, true);
+    await dispatch(page, daemon, "first remote session");
+    await dispatch(page, daemon, "second remote session");
+    const rail = page.getByRole("navigation", { name: "Sessions" });
+    const card = page.locator(".console-detail");
+    const open = async (task: RegExp) => {
+      await rail.locator("button.rail-row").filter({ hasText: task }).first().click();
+      await expect(card).toContainText(task);
+    };
+    await open(/first remote session/i);
+    writeFileSync(join(daemon.recordDir, "remote-control-refuse-enable-slowly"), "");
+    await card.getByRole("switch", { name: "Remote Control" }).click();
+    await page.getByRole("dialog", { name: /^Turn on Remote Control for .+\?$/ }).getByRole("button", { name: "Turn on Remote Control" }).click();
+    // Move to the second session while the first one's enable is still waiting on the CLI.
+    await open(/second remote session/i);
+    await expect.poll(() => remoteRequests(daemon).length).toBe(1);
+    await page.waitForTimeout(2_500);
+    await expect(card.getByRole("alert")).toHaveCount(0);
+    await expect(card.getByRole("switch", { name: "Remote Control" })).toHaveAttribute("aria-checked", "false");
+    // The refusal belongs to the first session, and is shown there.
+    await open(/first remote session/i);
+    await expect(card.getByRole("alert").filter({ hasText: "Remote Control could not start" })).toContainText("Remote Control is not available right now");
+  });
+
   test("the switch is not drawn while the preview flag is off", async ({ dashboard: page, daemon }) => {
     await setFeatureFlag(daemon.baseURL, REMOTE_CONTROL_FLAG_ID, false);
     await dispatch(page, daemon, "check the flag gate");

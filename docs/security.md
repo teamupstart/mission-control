@@ -472,13 +472,16 @@ refuses new requests; it does not undo an action already accepted by a runtime.
 Remote Control (`remote-control` preview, [sessions](sessions.md#remote-control)) opens a
 running Claude session to anyone signed in to the operator's claude.ai account, on any device.
 
-- **Who can turn it on.** Only the operator's dashboard. `POST /api/sessions/:id/remote-control`
+- **Who can turn it on.** A request in the operator dashboard's context. `POST /api/sessions/:id/remote-control`
   and `POST /api/sessions/:id/remote-control/terminal` answer 404 while the flag is off. They
   refuse with 403 any caller carrying an agent marker (the machine token, a scout credential or
   an agent actor header), as delegated session control does, and any request that does not come
   from the dashboard: a browser's `Sec-Fetch-Site: same-origin`, or an `Origin` naming the
-  daemon's own address. That second check is a context check, not authentication; a local
-  process that forges a dashboard request is served as the dashboard, as elsewhere. No MCP tool
+  daemon's own address. That second check is `isOperatorDashboardRequest`, the context check the
+  daemon already uses to tell the operator's dashboard from other readers. Beside the
+  session-control routes' caller refusal, it is a context check, not a credential: a local
+  process that sends no agent marker and sets those headers itself is served as the dashboard.
+  A credential-based gate is a follow-up decision for the operator. No MCP tool
   turns it on, and Copilot's session refuses it. A phone user steering a session is an agent
   caller here too.
 - **Confirmation.** Every switch-on opens a dialog naming the session, its reach and its

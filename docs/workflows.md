@@ -3357,6 +3357,29 @@ its Shipping veto and CodeRabbit follow-up keeps waiting for it. The list is
 `WORKFLOW_FOLLOWUP_RELEASE_PHASES` in `src/shared/workflow.ts`, and it is an allowlist: every
 other blocked phase, including one added later, keeps holding the follow-through.
 
+### Workflow attention (preview)
+
+Turn on **Workflow attention** in **Settings > Feature flags** to count runs that need a
+person on the Line, in its Review drawer and in headless Needs you. A live block, a failed
+run or a wait that requires an answer or manual resubmission counts immediately. A run loses
+that count when its session exits, changes conversation or loses the active binding. The Line
+lists blocked runs without a verdict under **stalled**. A failed run leaves Review when its
+session goes away.
+
+Other open runs count under **Needs you** once they have waited longer than 15 minutes by
+default. Work by the session resets the clock. The daemon counts from the latest of the
+run update, session activity and scheduled wake, including Local Inspector retries, Inspector
+backoff and mapping retries. Pending automatic preparation repairs stay quiet. Interrupted
+capture, legacy readiness and automatic check cleanup get one stall interval to recover.
+A cleanup that explicitly requests help counts immediately.
+
+The daemon publishes `WorkflowRunSummary.attention` with the kind of need, a stable stop key,
+a start time and a cause, or null when nothing is owed. It checks runs on publication, session
+changes and the 15-second maintenance sweep. The verdict stays in memory. With the preview off
+or on an older daemon, the field is absent and `workflowRunWaitsOnOperator` uses the original
+rule. It counts blocks, operator action waits and repair rounds that cannot resume themselves.
+The original Line split puts every block under **stalled**.
+
 ### Recovery from a session
 
 With **Workflow recovery from sessions** (`workflow-session-recovery`) on, a run that stops and

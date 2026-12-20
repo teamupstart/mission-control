@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44223 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44273 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1438,7 +1438,7 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`pull-request-writing\` | Pull request writing instructions | on by default | Use personal pull request writing instructions and preserve the draft reviewed by a workflow. |
 | \`relayed-goal-amendments\` | Relayed Goal amendments | on by default | Confirm a change to an implementation session's Goal from the attention inbox. |
 | \`repo-setup\` | Agent setup prompts | preview | Turn on the backend for agent setup prompts: a check of whether each repository has an AGENTS.md and a memory index, and the stored Not now and Never choices. Nothing is shown yet; the prompts that use it are still being built. |
-| \`repository-clone\` | Clone repositories from GitHub | preview | Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry. |
+| \`repository-clone\` | Clone repositories from GitHub | on by default | Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry. |
 | \`resident-card-names\` | Resident names on cards | on by default | Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to. |
 | \`resident-loop-settings\` | Resident loop settings | on by default | Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents. |
 | \`resident-model-fallback\` | Resident model fallback | on by default | Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake. |
@@ -1464,6 +1464,7 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`voice-surface-placement\` | Independent voice surface placement | opt-in preview | Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen. |
 | \`workflow-decision-recording\` | Workflow decision recording | on by default | Record a decision directly on a live workflow run from the desktop app. |
 | \`workflow-history-retention\` | Workflow history retention | on by default | Expire finished history by age and automatically cancel stale blocked runs. |
+| \`workflow-inbox-cards\` | Workflow attention | preview | Count live workflow blocks, failures and overdue waits under Needs you on the Line. |
 | \`workflow-mcp-authoring\` | Workflow authoring through MCP | preview | Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting. |
 | \`workflow-persona-model-fallback\` | Workflow Persona model fallback | on by default | Continue a Persona review on Codex when Claude reaches its account usage limit. |
 | \`workflow-session-recovery\` | Workflow recovery from sessions | on by default | When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows. |
@@ -1876,4 +1877,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "3def87caccc754622b6aca96dca90d7e81be96a1a005dace2ae776de8f397f46";
+export const COPILOT_DIGEST_HASH = "ce6eaada406d8a6a42dc5235b19398d68012d1aec3885b419e1e1f1a9b2bf706";

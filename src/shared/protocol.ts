@@ -5012,6 +5012,7 @@ export const UI_CONFIG_DEFAULTS = {
    */
   inbox: {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+    workflowRuns: { stallMinutes: 15 },
     writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
   },
   /**
@@ -5145,6 +5146,8 @@ export const UI_CONFIG_DEFAULTS = {
  */
 export const UI_CONFIG_LIST_MAX = 1_000;
 
+export const WorkflowStallMinutesSchema = z.number().int().min(5).max(240);
+
 export const UiConfigSchema = z.object({
   layout: LayoutModeSchema.default(UI_CONFIG_DEFAULTS.layout),
   /** Where residents live: the drawer, or the Board and Console beside every other session. */
@@ -5262,6 +5265,9 @@ export const UiConfigSchema = z.object({
           z.ZodDefault<z.ZodBoolean>
         >)
         .prefault({}),
+      workflowRuns: z.object({
+        stallMinutes: WorkflowStallMinutesSchema.catch(UI_CONFIG_DEFAULTS.inbox.workflowRuns.stallMinutes),
+      }).prefault(UI_CONFIG_DEFAULTS.inbox.workflowRuns),
       writtenDetail: InboxWrittenDetailSchema
         .default(UI_CONFIG_DEFAULTS.inbox.writtenDetail)
         .catch(UI_CONFIG_DEFAULTS.inbox.writtenDetail),
@@ -5546,11 +5552,12 @@ export const UiConfigPatchSchema = z.preprocess(
           )
           .strict()
           .optional(),
+        workflowRuns: z.object({ stallMinutes: WorkflowStallMinutesSchema }).strict().optional(),
         writtenDetail: InboxWrittenDetailSchema.optional(),
       })
       .strict()
       .refine(
-        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined,
+        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined || o.workflowRuns !== undefined,
         { message: "empty inbox config update" },
       )
       .optional(),

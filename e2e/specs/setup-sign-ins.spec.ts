@@ -4,6 +4,7 @@ import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
+import { openShaperDetails } from "../fixtures/shaping-details.ts";
 import { startFakeOAuthServer, type FakeOAuthServer } from "../../test/fixtures/fake-oauth-server.mjs";
 
 // Settings > Setup > Sign-ins and the banner that says a sign-in ended. The authorization server and
@@ -141,6 +142,7 @@ test("an operator signs in from Setup and the row turns green without a Re-check
 
   // Settings > Task shaping shows the same sign-in, with the same expiry sentence.
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, LABEL);
   await expect(page.getByRole("group", { name: `Sign-in for ${LABEL}` })).toContainText("Access token valid until");
 
   await page.goto(`${daemon.baseURL}/#/settings/setup`);

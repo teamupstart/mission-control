@@ -129,6 +129,8 @@ function fixture(
   const app = buildApp({ registry, reviews, queues, tasks, sdkSessions: sdk, pendingTurns: pending, authorizeSessionControl });
   const headers = { host: "localhost", "content-type": "application/json" };
   const agentHeaders = { ...headers, "x-harness-token": ensureToken(), "x-mission-scout-credential": credential };
+  /** The operator's dashboard, which the browser marks same-origin: what answers a card as `human`. */
+  const dashboard = { ...headers, "sec-fetch-site": "same-origin" };
   const request = (path: string, body: unknown, auth: Record<string, string> = agentHeaders, method = "POST") => app.request(path, { method, headers: auth, body: JSON.stringify(body) });
   const grant = (enabled: boolean) => {
     const requestId = randomUUID(); clicks.set(requestId, { sessionId: caller.id, enabled });
@@ -136,7 +138,7 @@ function fixture(
   };
   const act = (command: SessionControlAction, sessionId = target.id) => request("/mcp/session-control/act", { sessionId, command });
   const refuseStops = () => { stopAccepted = false; };
-  return { registry, caller, target, other, credential, messages, interrupts, modes, models, efforts, answers, stops, events, refuseStops, sdk, reviews, pending, request, grant, act, headers, agentHeaders, clicks };
+  return { registry, caller, target, other, credential, messages, interrupts, modes, models, efforts, answers, stops, events, refuseStops, sdk, reviews, pending, request, grant, act, headers, dashboard, agentHeaders, clicks };
 }
 
 test("read-only grant permits session inspection but refuses mutations and can be revoked", async () => {
@@ -597,6 +599,36 @@ test("review answers preserve delegation, ownership, structured choices and cont
   assert.equal((await f.act(command)).status, 409);
 });
 
+test("a delegated answer sent as selections alone reaches the asker as the chosen options, not '(no answer given)'", async () => {
+  const f = fixture(); await f.grant(true);
+  const decisions = [
+    { id: "path", question: "Path?", options: [{ id: "safe", label: "Safe" }, { id: "fast", label: "Fast" }] },
+    { id: "when", question: "When?", options: [{ id: "now", label: "Now" }, { id: "later", label: "Later" }] },
+  ];
+  const review = f.reviews.create(f.target.id, "plan-decisions", "Pick", "Choose a path", decisions);
+  f.reviews.detachWait(review.id, f.target.id);
+  const selections = [
+    { decisionId: "path", selected: ["fast"], other: null, note: "Tests already cover it" },
+    { decisionId: "when", selected: ["now"], other: null },
+  ];
+  assert.equal((await f.act({ action: "resolve_review", reviewId: review.id, resolution: { action: "answer", response: null, selections, by: "human" } })).status, 200);
+  const saved = loadConversationResolvedReviews(f.target.id).find((r) => r.id === review.id)!;
+  assert.equal(saved.resolvedBy, `session:${f.caller.id}`);
+  assert.deepEqual(saved.selections, selections, "the structured answer is kept as sent");
+  const delivered = reviewToolResult(saved).text;
+  assert.doesNotMatch(delivered, /no (answer|selections) given/);
+  assert.equal(
+    delivered,
+    `Delegated response from session ${f.caller.id}:\nPlan decisions submitted:\n\n• Path?\n  → Fast\n  Note: Tests already cover it\n\n• When?\n  → Now`,
+  );
+
+  // Text the controller wrote is delivered as written, never replaced by the formatted form.
+  const written = f.reviews.create(f.target.id, "input", "Pick", "Choose a path", [{ id: "path", question: "Path?", options: [{ id: "safe", label: "Safe" }] }]);
+  f.reviews.detachWait(written.id, f.target.id);
+  assert.equal((await f.act({ action: "resolve_review", reviewId: written.id, resolution: { action: "answer", response: "Safe, because it is reversible", selections: [{ decisionId: "path", selected: ["safe"], other: null }], by: "human" } })).status, 200);
+  assert.equal(f.registry.getReview(written.id)?.response, "Safe, because it is reversible");
+});
+
 for (const [action, status] of [["approve", "approved"], ["reject", "rejected"], ["dismiss", "dismissed"]] as const) {
   test(`delegated review ${action} persists ${status} with controller attribution outside human history`, async () => {
     const f = fixture(); await f.grant(true);
@@ -643,7 +675,7 @@ test("direct answer routes cannot claim delegated attribution, even with an enab
   assert.equal(f.registry.getReview(review.id)?.status, "pending");
   assert.deepEqual(f.answers, []);
   assert.deepEqual(loadConversationResolvedReviews(f.target.id), []);
-  assert.equal((await f.request(`/api/reviews/${review.id}/resolve`, { action: "answer", response: "Human answer" }, f.headers)).status, 200);
+  assert.equal((await f.request(`/api/reviews/${review.id}/resolve`, { action: "answer", response: "Human answer" }, f.dashboard)).status, 200);
   assert.equal(loadHumanResolvedReviews(f.target.id).find((item) => item.id === review.id)?.resolvedBy, "human");
 });
 
@@ -653,7 +685,7 @@ test("verified delegation sets the actor without attributing concurrent direct a
   const direct = f.reviews.create(f.target.id, "input", "Human", "Choose a path");
   const responses = await Promise.all([
     f.act({ action: "resolve_review", reviewId: delegated.id, resolution: { action: "answer", response: "Delegated", selections: null, by: "foreman" } }),
-    f.request(`/api/reviews/${direct.id}/resolve`, { action: "answer", response: "Direct" }, f.headers),
+    f.request(`/api/reviews/${direct.id}/resolve`, { action: "answer", response: "Direct" }, f.dashboard),
   ]);
   assert.deepEqual(responses.map((response) => response.status), [200, 200]);
   assert.equal(f.registry.getReview(delegated.id)?.resolvedBy, `session:${f.caller.id}`);
@@ -1901,7 +1933,7 @@ async function amendmentFixture(t: import("node:test").TestContext) {
   };
   const answer = (id: string, selected: string[], token?: string) => f.request(`/api/reviews/${id}/resolve`, {
     action: "answer", goalAmendmentClick: token, selections: [{ decisionId: GOAL_AMENDMENT_DECISION, selected, other: null }],
-  }, f.headers);
+  }, f.dashboard);
   return { ...f, flag, task, seed, original, propose, file, click, answer };
 }
 
@@ -2059,7 +2091,7 @@ test("relayed Goal review rejects invalid choices and records Keep current Goal 
     const invalid = await f.request(`/api/reviews/${id}/resolve`, {
       action: "answer", goalAmendmentClick: f.click(id),
       selections: [{ decisionId: GOAL_AMENDMENT_DECISION, ...selection }],
-    }, f.headers);
+    }, f.dashboard);
     assert.equal(invalid.status, 400, JSON.stringify(selection));
     assert.match((await invalid.json()).error, /Choose whether to confirm/);
     assert.equal(loadReview(id)?.status, "pending");
@@ -2083,7 +2115,7 @@ test("operator dismissal of a pending relayed Goal amendment preserves the Goal 
   assert.equal(loadReview(id)?.status, "pending");
   assert.equal(f.registry.completionHeldByQuestion(f.target), true);
 
-  const response = await f.request(`/api/reviews/${id}/resolve`, { action: "dismiss" }, f.headers);
+  const response = await f.request(`/api/reviews/${id}/resolve`, { action: "dismiss" }, f.dashboard);
   assert.equal(response.status, 200);
   const review = loadReview(id);
   assert.ok(review);

@@ -995,7 +995,8 @@ test("scripted bugfix SDK session invokes request_input via Mission MCP, waits o
     const formattedAnswer = formatResponse(pendingReview.decisions!, selections, "Answer:");
     const resolveRes = await app.request(`/api/reviews/${pendingReview.id}/resolve`, {
       method: "POST",
-      headers: authedHeaders,
+      // The operator answers from the dashboard; the machine token is not the operator.
+      headers: { host: authedHeaders.host, "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({
         action: "answer",
         by: "human",

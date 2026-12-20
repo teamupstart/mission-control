@@ -63,6 +63,7 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
  */
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
  * The one owner of the workflow session recovery flag's id (default-on): the daemon's hidden note,
@@ -291,6 +292,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
     keywords: ["workflow", "intent", "decision", "review"],
+  },
+  {
+    id: WORKFLOW_INBOX_CARDS_FLAG_ID,
+    label: "Workflow attention",
+    description: "Count live workflow blocks, failures and overdue waits under Needs you on the Line.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change which workflow runs call for attention.",
+    keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
   },
   {
     id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,
@@ -678,7 +687,7 @@ export const FEATURE_FLAGS = [
     id: REPOSITORY_CLONE_FLAG_ID,
     label: "Clone repositories from GitHub",
     description: "Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can turn on cloning, which writes into folders that may be trusted.",
     keywords: ["clone", "github", "repository", "first run"],
   },

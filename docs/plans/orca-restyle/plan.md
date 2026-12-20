@@ -20,7 +20,7 @@ This approved plan upgrades Mission Control's visual language globally using the
 
 ## Approved Baseline Surface Specification
 
-The initial investigation secured operator approval for the Orca visual direction using local git-ignored HTML mockups in the planning worktree (`docs/mockups/orca-theme/console-dark.html`, `console-light.html`, `before-after-components.html`, and `docs/reports/orca-styling-audit/report.html`). Because those local files are not tracked in Git and will not exist inside fresh implementation worktrees, the committed specification below is the **authoritative self-contained baseline** for all phases.
+The initial investigation secured operator approval for the Orca visual direction using HTML mockups that were first drawn in the planning worktree. At the operator's request in Phase 1, the three approved mockups are kept with this plan so every phase's worktree can open them: [console-dark.html](mockups/console-dark.html), [console-light.html](mockups/console-light.html) and [before-after-components.html](mockups/before-after-components.html). Every phase uses them as the **visual reference** for its surfaces, alongside the committed specification below. Where the two disagree, the phase raises it at its mockup review gate. The planning worktree's styling audit report stays uncommitted, because repository policy keeps Mission Control `report.html` artifacts out of Git.
 
 ### Core Orca Design Principles Adopted
 

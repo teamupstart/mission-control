@@ -222,6 +222,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/api/worktrees/:slotId/claim/stop", "worktree.claim_stop", "settings"],
   ["POST", "/api/worktrees/automatic-cleanup/run", "worktree.automatic_cleanup_run", "settings"],
   ["POST", "/api/worktrees/automatic-cleanup/held/:id/restore", "worktree.automatic_cleanup_restore", "settings"],
+  ["POST", "/api/worktrees/inbox-cleanup", "worktree.inbox_cleanup", "settings"],
   ["POST", "/api/tours/:tourId/dispatch", "help.tour_dispatch", "help"],
   ["POST", "/api/tours/:tourId/preview", "help.tour_preview", "help"],
   ["POST", "/api/tours/:tourId/seed-run", "help.tour_seed_run", "help"],

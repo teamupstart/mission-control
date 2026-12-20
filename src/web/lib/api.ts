@@ -1394,7 +1394,7 @@ async function repoCloneRequest<T>(
   }
 }
 
-/** The clone folder, its suggestion and whether the index is managed by the environment (`repository-clone` preview). */
+/** The clone folder, its suggestion and whether the index is managed by the environment (`repository-clone` flag). */
 export const fetchCloneConfig = () => repoCloneRequest<RepoCloneConfigView>("GET", "/api/repos/clone/config");
 /** Save the clone folder. Operator only: a request from an agent or the CLI is refused. */
 export const saveCloneDirectory = (directory: string) =>

@@ -16,6 +16,12 @@ import { setupRow } from "../fixtures/setup-panel.ts";
  * the empty fleet offers Dispatch and repository setup, and the setup banner opens the failing
  * Setup row. And an install WITH repositories sees the field and the fleet it always had.
  *
+ * Cloning from GitHub is on by default, and where it is on the first-run card and the Repo
+ * field's clone row replace the notes asserted here (`first-run-clone-card.spec.ts` and
+ * `clone-from-repo-field.spec.ts` cover them). The note cases therefore switch cloning off, as an
+ * install that chose to would have it; the doors, banner and fleet cases that never meet the card
+ * run on the default.
+ *
  * Nothing here dispatches, so no agent binary runs and no model tokens are spent.
  */
 
@@ -57,6 +63,16 @@ async function indexDirectories(daemon: DaemonHandle, paths: string[]): Promise<
   expect(response.status, await response.clone().text()).toBe(200);
 }
 
+/** An install that switched cloning from GitHub off, which is when these notes are what the Repo field shows. */
+async function switchCloningOff(daemon: DaemonHandle): Promise<void> {
+  const response = await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "repository-clone", enabled: false }),
+  });
+  expect(response.status, await response.clone().text()).toBe(200);
+}
+
 /** Index only the empty folder, and load the dashboard again so it reads that install. */
 async function startEmpty(page: Page, daemon: DaemonHandle): Promise<void> {
   await indexDirectories(daemon, [EMPTY_CODE]);
@@ -90,6 +106,7 @@ test.describe("on an install with no repositories", () => {
   }) => {
     // Tall enough that the Repo note and the footer's buttons are both in one shot.
     await dashboard.setViewportSize({ width: 1280, height: 1100 });
+    await switchCloningOff(daemon);
     await startEmpty(dashboard, daemon);
     const dialog = await openDispatch(dashboard);
 
@@ -134,6 +151,7 @@ test.describe("on an install with no repositories", () => {
     dashboard,
     daemon,
   }) => {
+    await switchCloningOff(daemon);
     await startEmpty(dashboard, daemon);
     const dialog = await openDispatch(dashboard);
     const repo = dialog.getByPlaceholder(REPO_FIELD);
@@ -168,6 +186,7 @@ test.describe("on an install with no repositories", () => {
   });
 
   test("Guided dispatch's Repo question carries the same note", async ({ dashboard, daemon }) => {
+    await switchCloningOff(daemon);
     await startEmpty(dashboard, daemon);
     const dialog = await openDispatch(dashboard);
     await dialog.getByRole("switch", { name: "Guided" }).click();
@@ -182,6 +201,7 @@ test.describe("on an install with no repositories", () => {
   });
 
   test("the empty fleet offers Dispatch and repository setup", async ({ dashboard, daemon }) => {
+    await switchCloningOff(daemon);
     await startEmpty(dashboard, daemon);
     await expect(dashboard.getByText("No agent sessions detected")).toBeVisible();
     await expect(dashboard.getByText(/session in a terminal pane and it will appear/)).toBeVisible();
@@ -234,7 +254,10 @@ test.describe("on an install whose empty index is set by MISSION_WORKSPACE_DIRS"
 
   test("both doors land on how to add a directory to the environment, not on a missing control", async ({
     dashboard,
+    daemon,
   }) => {
+    await switchCloningOff(daemon);
+    await dashboard.reload();
     const notice = dashboard.locator('[data-anchor="setup/repositories-add"]');
     const expectEnvironmentNotice = async (): Promise<void> => {
       await expect(dashboard).toHaveURL(/#\/settings\/setup$/);
@@ -299,7 +322,10 @@ test.describe("the setup banner on an install with no repositories", () => {
 test.describe("on an install with repositories", () => {
   test("the Repo field and the fleet are as they were, and a GitHub slug is still explained", async ({
     dashboard,
+    daemon,
   }) => {
+    await switchCloningOff(daemon);
+    await dashboard.reload();
     await expect(dashboard.getByText("No agent sessions detected")).toBeVisible();
     await expect(dashboard.getByText(EMPTY_NOTE)).toHaveCount(0);
     await expect(dashboard.getByRole("button", { name: "Dispatch your first agent" })).toHaveCount(0);

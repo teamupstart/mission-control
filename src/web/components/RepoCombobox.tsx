@@ -45,7 +45,7 @@ import { Tooltip } from "./Tooltip.tsx";
  * three; they are inert for the two callers that pass none.
  *
  * `remote` is a seventh, and the one that adds a second GROUP rather than a fact: Dispatch's
- * Repo field passes it (under the `repository-clone` preview) and nothing else does, so Trust's
+ * Repo field passes it (under the `repository-clone` flag) and nothing else does, so Trust's
  * **Add repositories** and every other caller draw exactly the flat list they always did. With
  * it, the list draws **On this machine** first, from `repos` and with no wait, and **On GitHub**
  * under it from `useGitHubPicker`, whose rules (once per opening, debounced and aborted searches,

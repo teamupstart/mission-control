@@ -57,6 +57,10 @@ Object.assign(process.env, {
   FAKE_GH_ORGS: "acme",
 });
 
+// Cloning is on by default, so an app built while the flag is untouched would look the suggestion up
+// and sweep it at some later tick, racing the sweep test below. Build this one with the flag off, as
+// it was built before the stage change; `beforeEach` switches it on for every test.
+applyFeatureFlagIntent({ kind: "flag", id: REPOSITORY_CLONE_FLAG_ID, enabled: false });
 const registry = new Registry();
 const events: ServerEvent[] = [];
 registry.subscribe((event) => events.push(event));

@@ -618,28 +618,39 @@ so no picker offers a repository from a directory you just removed. The field re
 no list and no scan has answered yet.
 
 When the index has answered and holds no repository - a new install with nothing cloned into an
-indexed directory - the field reads **0 repos found** and says **No repositories on this machine
-yet.** under it, with **Set up repositories**, which closes the form (the draft survives) and opens
+indexed directory - the field reads **0 repos found** and the form shows the **Clone your first
+repository** card under it (see [Clone repositories from GitHub](configuration.md#clone-repositories-from-github)
+and [Your first repository](setup.md#your-first-repository)). With cloning switched off under
+**Settings > Feature flags > Advanced**, it says **No repositories on this machine
+yet.** under the field instead, with **Set up repositories**, which closes the form (the draft survives) and opens
 the Repositories family at its add-directory control. A GitHub repository typed or pasted where a
 checkout goes - `owner/name`, a `github.com` address (a copied `/tree/main/...` link included) or
-a `git@github.com:` clone address - is explained before submit, even while the picker lists checkouts it matches:
+a `git@github.com:` clone address - is explained before submit with cloning switched off, even while the picker lists checkouts it matches:
 **That is a GitHub repository. Mission Control dispatches into a checkout on this machine.**, with
-the same door. The one exception is text that is exactly an indexed checkout, surrounding spaces
+the same door (with cloning on, the clone row below replaces the note). The one exception is text that is exactly an indexed checkout, surrounding spaces
 aside: that is a checkout, so it gets no note. Taking a checkout from the list ends the note the
 same way. Nothing changes on submit, so the daemon still refuses a path that is not a
 checkout. A disabled **Dispatch now** or **Add to backlog** says what it is waiting for on hover
 and focus: **Choose a repository first**, then **Describe the task first**. The empty fleet,
 while Setup reports no repository, offers **Dispatch your first agent** and **Set up
-repositories** under its usual sentences. With the
-[Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) preview
-on, the empty index shows the first-run clone card in the Repo step instead of the note: a GitHub
-name or address is cloned into a clone folder you confirm, trusted in the same click if you tick
-it, and the checkout then fills the Repo field with the clone's done row, and the agent
-configuration it carries, still under it (Guided resumes at Kind). On any install, a first run
-included, the same preview replaces the GitHub-name note with a clone row under the Repo field,
-and **Dispatch now** becomes **Clone and dispatch**: the repository is cloned first and the task is
-filed against the checkout it lands in; see
-[Clone from the Repo field](configuration.md#clone-repositories-from-github-preview).
+repositories** under its usual sentences. With cloning on (the default) both lead to the first-run card; with
+cloning switched off, **Dispatch your first agent** opens the form with the empty-index note and
+**Set up repositories** opens the add-directory control.
+
+[Cloning from GitHub](configuration.md#clone-repositories-from-github) is on by default, which
+adds three things to the Repo field. On a first run, the **Clone your first repository** card
+shows in the Repo step instead of the note: a GitHub name or address is cloned into a clone folder
+you confirm, trusted in the same click if you tick it, and the checkout then fills the Repo field
+with the clone's done row, and the agent configuration it carries, still under it (Guided resumes
+at Kind). On any install, a first run included, a GitHub name or address typed into the field gets
+a clone row under it in place of the GitHub-name note, and **Dispatch now** becomes **Clone and
+dispatch**: the repository is cloned first and the task is filed against the checkout it lands in;
+see [Clone from the Repo field](configuration.md#clone-repositories-from-github). And the list
+opens with **On this machine** first and **On GitHub** under it: your 30 most recently pushed
+repositories with nothing typed, a search of your account and organizations from two characters, a
+row already on disk marked **already on disk** and taking its checkout; see
+[The GitHub group in the picker](configuration.md#clone-repositories-from-github). Switching cloning
+off restores the flat local list, the notes and the plain button labels.
 
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,

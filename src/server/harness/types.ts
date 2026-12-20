@@ -1092,6 +1092,12 @@ export interface SdkLaunchOptions {
    * (`residentFallbackSettings`).
    */
   refuseToolCall?: (toolName: string) => string | null;
+  /**
+   * The phone inbox's approval gate (D22 in docs/plans/remote-control-sdk-sessions): asked by a
+   * driver's permission callback before it would hold a call for the operator. A harness with no
+   * Remote Control ignores it.
+   */
+  remoteApprovals?: RemoteApprovalGate;
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
   /**
    * Remote Control this session should have (`remote-control` preview): set by every relaunch of a
@@ -1528,6 +1534,28 @@ export type SdkTurnFailure =
 export type SdkRemoteControlResult =
   | { state: "on"; url: string | null; bridgeId: string | null }
   | { state: "off" };
+
+/**
+ * Decline-and-relay for a tool call that needs approval (source plan 6.4), answered by the daemon:
+ *
+ * - `allow`: a one-time grant the operator gave for this exact call (session, tool name and the
+ *   input's canonical JSON) was waiting and is now spent; run it.
+ * - `relayed`: the call came in a Remote Control turn, so an approval card was filed and shown to
+ *   that turn; decline it now with `remoteApprovalRelay(cardId)`, so the phone turn is never held.
+ * - null: neither; hold the call for the operator as before (a dashboard turn, or the preview off).
+ */
+export type RemoteApprovalDecision = { kind: "allow" } | { kind: "relayed"; cardId: string } | null;
+
+export interface RemoteApprovalGate {
+  decide(ask: {
+    toolName: string;
+    input: Record<string, unknown>;
+    /** What the card asks: the permission prompt the dashboard would have shown. */
+    prompt: string;
+    /** The Remote Control turn running now, or null in any other turn. */
+    remoteTurn: SdkRemoteTurn | null;
+  }): RemoteApprovalDecision;
+}
 
 /**
  * A turn a prompt typed through Remote Control started (plan section 4): on the phone app or

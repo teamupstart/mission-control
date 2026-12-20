@@ -112,6 +112,10 @@ import {
   withoutRemoteControlLink,
 } from "./session-control.ts";
 import { registerRemoteControlRoutes, residentRemoteControlSaveRefusal } from "./remote-control-routes.ts";
+import { RemoteInbox } from "./remote-inbox.ts";
+import { registerRemoteInboxRoutes } from "./remote-inbox-routes.ts";
+import { remoteControlOn } from "@shared/remote-control.ts";
+import { REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
 import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
@@ -5868,16 +5872,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     // How this ask waits, decided once here and said in the response. `call` is the long poll;
     // `message` returns the receipt for the MCP child to hand the agent at once.
+    // Remote Control on (D14): every kind a receipt-capable child asks waits as a message.
+    const remote = featureEnabled(REMOTE_CONTROL_FLAG_ID) && remoteControlOn(session);
     const wait = decideWaitMode({
       kind,
       snoozable: snoozable === true,
       asyncCapable: parsed.data.asyncCapable === true,
       messageable: canMessage(session),
+      remote,
     });
     // `revises` rides with the wait: every branch below that files a form passes it, and the
     // review manager validates it and withdraws an open target with the insert.
     const waitOptions = {
       ...(wait === "message" ? { waitMode: "message" as const } : {}),
+      ...(wait === "message" && remote ? { remote: true } : {}),
       callerPolls: parsed.data.asyncCapable !== true,
       convertible: parsed.data.convertible === true,
       ...(revises !== undefined ? { revises } : {}),
@@ -8097,6 +8105,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Remote Control (`remote-control` preview): the operator's switch on an Agent SDK session, and
   // Send /remote-control for a terminal one.
   registerRemoteControlRoutes(app, { registry, sdkSessions });
+  // The phone inbox (Phase 5): a Remote Control turn lists and answers inbox cards through two
+  // Mission tools, and a tool call that would hold a phone turn is declined and relayed. Guarded
+  // like the resident instruction changes above, because route tests build the app without reviews.
+  if (reviews) {
+    const remoteInbox = new RemoteInbox({ registry, reviews, resolve: resolveReview });
+    sdkSessions?.registerRemoteApprovals?.((id) => remoteInbox.gateFor(id));
+    registerRemoteInboxRoutes(app, { registry, inbox: remoteInbox, authed });
+  }
 
   app.post("/api/sessions/:id/model", async (c) => {
     const parsed = await parseBody(c, SetSessionModelSchema);

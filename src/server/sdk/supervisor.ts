@@ -38,7 +38,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, LaunchedSdkSession, SdkEvent, SdkLaunchReceipt, SdkModelSelector, SdkRemoteControlResult, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
+import type { RemoteApprovalGate, ResidentMcpLaunch, LaunchedSdkSession, SdkEvent, SdkLaunchReceipt, SdkModelSelector, SdkRemoteControlResult, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor, transcriptFor } from "../harness/index.ts";
 import {
   COPILOT_MISSION_MCP_TOOLS,
@@ -444,6 +444,24 @@ export class SdkSupervisor {
     this.residentMcp = read;
   }
 
+  /** The phone inbox's approval gate for one session, installed once the daemon builds it. */
+  private remoteApprovals?: (sessionId: string) => RemoteApprovalGate;
+
+  /** Install the phone inbox's approval gate (D22) every launch and relaunch hands its driver. */
+  registerRemoteApprovals(gateFor: (sessionId: string) => RemoteApprovalGate): void {
+    this.remoteApprovals = gateFor;
+  }
+
+  /**
+   * The gate a launch hands its driver while the Remote Control preview is on. Read at launch, so a
+   * session started with the preview off holds its tool calls as before until its next relaunch.
+   * Never for Copilot, which has no Remote Control in this release (D27).
+   */
+  private remoteApprovalsFor(sessionId: string, systemResident: boolean): { remoteApprovals?: RemoteApprovalGate } {
+    if (!this.remoteApprovals || systemResident || !featureEnabled(REMOTE_CONTROL_FLAG_ID)) return {};
+    return { remoteApprovals: this.remoteApprovals(sessionId) };
+  }
+
   constructor(
     private readonly registry: Registry,
     private readonly deps: {
@@ -847,6 +865,7 @@ export class SdkSupervisor {
         // first published, so the agent's spans join that span's trace.
         traceContext: sessionTraceContext(id),
         workUnitId: input.workUnitId ?? null,
+        ...this.remoteApprovalsFor(id, !!boundary),
       });
     } catch (error) {
       // A replacement that never started takes nothing over: the replaced session keeps its own.
@@ -2522,6 +2541,7 @@ export class SdkSupervisor {
           // Every relaunch of a session whose operator turned Remote Control on (restore, wake,
           // reopen) reattaches the same remote session with no confirmation (D5, D18).
           ...this.remoteControlForRelaunch(row),
+          ...this.remoteApprovalsFor(row.id, !!boundary),
           model: row.model,
           effort: row.effort,
           // From the row, not the task: the relaunch renders the flag layer the first launch

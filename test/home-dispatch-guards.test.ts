@@ -284,7 +284,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `remote-control` off (and 403 without the dashboard's own origin once it is on).
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question, which
   // refuses a non-loopback request with 403, and adds the `worktree-cleanup-qa` job to GET /api/llm/status.
-  assert.equal(others.length, 646);
+  // The Remote Control phone inbox (Phase 5) adds POST /mcp/remote-inbox/list and /answer, which
+  // answer 401 without the MCP token.
+  assert.equal(others.length, 648);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -325,9 +327,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
   // Workflow cards add workflowRuns to GET /api/ui/config and workflow-run to POST /api/attention/snoozes.
   // Actionable worktree cleanup Phase 4 adds `inbox.categories.worktreeCleanup` (default true) to GET /api/ui/config.
+  // The Remote Control phone inbox adds POST /mcp/remote-inbox/list and /answer (401 without the token).
   // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c7d1e432db837edb7572d38a374672a7eed22c637d1e09a828da274c5164e080");
+    "85af8765602856522ba72c7851b81db68fafba4f7770d1b0446879d821920720");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -2693,9 +2693,43 @@ const hookAnswers = new Map();
  */
 const PHONE_PROMPT_SIGNAL = recordDir === undefined ? null : join(recordDir, "remote-control-phone-prompt.json");
 const PHONE_RELEASE_SIGNAL = recordDir === undefined ? null : join(recordDir, "remote-control-phone-release");
+/**
+ * What a scripted phone turn's steps returned, one JSON line per step (Phase 5, the phone inbox):
+ * `{ turn, step, tool, text, isError }` for a Mission tool call, `{ turn, step, permission, behavior,
+ * message, ran }` for a tool call that needed approval. A spec reads it to see each result.
+ */
+const PHONE_RESULTS = recordDir === undefined ? null : join(recordDir, "remote-control-phone-results.jsonl");
 let phoneTurnRunning = false;
+/** Permission asks a phone turn sent up, by request id, waiting for the SDK's answer. */
+const phoneAsks = new Map();
 
-async function phonePrompt(text, platform) {
+/**
+ * One scripted step of a phone turn, run inside the turn as the model would: a Mission tool call
+ * through the real Mission MCP server (`{ tool, arguments }`), or a tool call that needs approval
+ * (`{ permission: { tool, input } }`), sent up as `can_use_tool` and recorded as it was answered.
+ * An allowed call "runs": it is recorded with `ran: true`, which is how a spec counts runs.
+ */
+async function phoneStep(turnText, index, step) {
+  if (step.permission) {
+    const requestId = `phone-ask-${randomUUID()}`;
+    const { tool, input } = step.permission;
+    appendTurn("assistant", [{ type: "tool_use", id: requestId, name: tool, input }]);
+    const answered = new Promise((resolve) => phoneAsks.set(requestId, resolve));
+    emit({
+      type: "control_request", request_id: requestId,
+      request: { subtype: "can_use_tool", tool_name: tool, input, title: `Claude wants to use ${tool}`, permission_suggestions: [] },
+    });
+    const response = await answered;
+    phoneAsks.delete(requestId);
+    const allowed = response?.behavior === "allow";
+    return { turn: turnText, step: index, permission: tool, behavior: allowed ? "allow" : "deny", message: response?.message ?? null, ran: allowed };
+  }
+  const called = await withMissionMcp((request) => request("tools/call", { name: step.tool, arguments: step.arguments ?? {} }));
+  const text = typeof called === "string" ? called : called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+  return { turn: turnText, step: index, tool: step.tool, text, isError: typeof called === "string" || called.result?.isError === true || !!called.error };
+}
+
+async function phonePrompt(text, platform, steps = null) {
   const commandUuid = randomUUID();
   const promptId = randomUUID();
   const lifecycle = (state) => emit({ type: "command_lifecycle", command_uuid: commandUuid, state, uuid: randomUUID(), session_id: SESSION_ID, written_at: new Date().toISOString() });
@@ -2722,11 +2756,23 @@ async function phonePrompt(text, platform) {
     queueSkipSlashCommands: true, turnOrigin: "human", turnPromptId: promptId, clientPlatform: platform,
     turnAttributionKey: commandUuid, userType: "external", entrypoint: "sdk-ts",
   });
-  for (let waited = 0; waited < 60_000 && PHONE_RELEASE_SIGNAL && !existsSync(PHONE_RELEASE_SIGNAL); waited += 100) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  // A scripted turn runs its steps and ends; an unscripted one holds until the spec releases it.
+  const results = [];
+  if (Array.isArray(steps)) {
+    for (const [index, step] of steps.entries()) {
+      const result = await phoneStep(text, index, step);
+      results.push(result);
+      if (PHONE_RESULTS) appendFileSync(PHONE_RESULTS, `${JSON.stringify(result)}\n`);
+    }
+  } else {
+    for (let waited = 0; waited < 60_000 && PHONE_RELEASE_SIGNAL && !existsSync(PHONE_RELEASE_SIGNAL); waited += 100) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (PHONE_RELEASE_SIGNAL) rmSync(PHONE_RELEASE_SIGNAL, { force: true });
   }
-  if (PHONE_RELEASE_SIGNAL) rmSync(PHONE_RELEASE_SIGNAL, { force: true });
-  const reply = `Phone reply: ${text}`;
+  const reply = results.length
+    ? `Phone reply: ${results.map((result) => result.permission ? `${result.permission} ${result.behavior === "allow" ? "ran" : "was declined"}` : `${result.tool} done`).join("; ")}`
+    : `Phone reply: ${text}`;
   appendTurn("assistant", [{ type: "text", text: reply }], {}, { stop_reason: "end_turn" });
   emit({ type: "assistant", session_id: SESSION_ID, message: { role: "assistant", content: [{ type: "text", text: reply }] } });
   emit({ type: "result", subtype: "success", session_id: SESSION_ID, ...turnUsage() });
@@ -2747,7 +2793,7 @@ if (PHONE_PROMPT_SIGNAL) {
     }
     rmSync(PHONE_PROMPT_SIGNAL, { force: true });
     phoneTurnRunning = true;
-    void phonePrompt(String(prompt.text ?? ""), String(prompt.platform ?? "android"))
+    void phonePrompt(String(prompt.text ?? ""), String(prompt.platform ?? "android"), Array.isArray(prompt.steps) ? prompt.steps : null)
       .finally(() => { phoneTurnRunning = false; });
   }, 100).unref();
 }
@@ -2930,6 +2976,10 @@ rl.on("line", (line) => {
     const { request_id: requestId, subtype, response } = frame.response ?? {};
     if (hookAnswers.has(requestId)) {
       hookAnswers.get(requestId)();
+      return;
+    }
+    if (phoneAsks.has(requestId)) {
+      phoneAsks.get(requestId)(subtype === "success" ? response : { behavior: "deny", message: "error" });
       return;
     }
     if (!asked.has(requestId)) return;

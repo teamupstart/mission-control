@@ -248,6 +248,7 @@ export function SettingsPage({
   onBrowseTours,
   onOpenForemanProfile,
   onOpenSessionIntent,
+  onOpenSession,
   featureFlagsSettings,
   shapingSettings,
   reportMutes = [],
@@ -360,6 +361,8 @@ export function SettingsPage({
   onOpenForemanProfile?: () => void;
   /** Land on the fleet with a session's Intent tab open (Foreman's Intent changes list). */
   onOpenSessionIntent?: (sessionId: string) => void;
+  /** Land on the fleet with a session focused (Task shaping's last shaped launch). */
+  onOpenSession?: (sessionId: string) => void;
   onReturnToPractice?: () => void;
   /** Return to the Inbox with preserved filter, selection, scroll, and drafts. */
   onReturnToInbox?: () => void;
@@ -706,7 +709,11 @@ export function SettingsPage({
       case "feature-flags":
         return <FeatureFlagsPanel state={featureFlagsSettings} jumpAnchor={unhandledJump?.anchor} />;
       case "task-shaping":
-        return <TaskShapingPanel state={shapingSettings} />;
+        return (
+          <TaskShapingPanel state={shapingSettings} tasks={tasks} sessions={sessions} onOpenSession={onOpenSession}
+            onOpenFlag={(flag) => navigateWithAnchor("feature-flags", `feature-flags/${flag}`)}
+            jumpAnchor={unhandledJump?.anchor ?? null} jumpRequestId={unhandledJump?.id ?? null} />
+        );
       case "reports":
         return <ReportsSettingsPanel mutes={reportMutes} onNavigate={navigateWithAnchor} />;
       case "inbox":

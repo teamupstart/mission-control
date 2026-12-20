@@ -3411,8 +3411,8 @@ export const api = {
       "DELETE", `/api/voice/decision-key?provider=${encodeURIComponent(provider)}`, undefined, keyWriteRequest(options)),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
-  getShaping: () =>
-    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping"),
+  getShaping: (signal?: AbortSignal) =>
+    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping", undefined, { signal }),
   /**
    * Start a sign-in for a shaper that carries the `auth` marker (404 while `shaper-sign-in` is
    * off). The reply's `authorizationUrl` is the one place the link appears: the sign-in list

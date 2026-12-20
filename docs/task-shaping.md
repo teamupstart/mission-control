@@ -273,7 +273,7 @@ All of these routes are behind the flag and answer 404 while it is off. `PUT /ap
 routes use, so a page on another site cannot store an intent or run a shaper. The check runs
 before the body limit, so such a request is refused as forbidden whatever its size.
 
-- **`GET /api/shaping`** returns `{ config, discovered, folder, references, signIns }`. `config` is the config
+- **`GET /api/shaping`** returns `{ config, discovered, folder, references, signIns, dryRunManifest }`. `config` is the config
   view of `app_config.shaping`: `caller`, `limits`, `shapers`, `overrides` and `order`, where
   each known shaper appears in full and an entry this build cannot run appears only as
   `{ id, label, unsupported }`, plus `replaceable: true` when an import under its id replaces
@@ -385,8 +385,15 @@ before the body limit, so such a request is refused as forbidden whatever its si
   sequence is more than a minute ahead of both the daemon's clock and the floor, answers 400
   `unreadable_order` and changes nothing; a write without the header, from any other client, is
   not ordered.
-- **`POST /api/shaping/test`** takes `{ id, repository, prompt?, kind?, expect? }`, where `expect`
-  is refused with 409 `shaper_changed` or `stale_dashboard` as above, and `repository` is
+- **`POST /api/shaping/test`** takes `{ id, repository, prompt?, kind?, expect?, manifest? }`, where `expect`
+  is refused with 409 `shaper_changed` or `stale_dashboard` as above. `manifest` is a folder
+  shaper's manifest hash, as `enable` carries it: the daemon reads the folder once, and refuses
+  with 409 `shaper_changed` when it no longer holds that manifest for the id or a registered
+  shaper has taken the id. That one reading is what runs. A request without `manifest` reads the
+  folder as it always has. A daemon from before the field would drop it and run the folder's
+  shaper unbound, since the request schema drops keys it does not know, so `GET /api/shaping`
+  answers `dryRunManifest: true` and the dashboard sends a folder shaper's dry run only to a
+  daemon that says so. `repository` is
   an absolute path inside a local Git checkout, and runs that one shaper through the shaping
   engine, whatever its stored choice. A path that is not inside a checkout, such as a mistyped
   one that names an ordinary folder, answers 400 `unknown_repository` and runs nothing. A
@@ -635,9 +642,54 @@ nothing: what was entered stays, to compare with the stored settings and send ag
 field only while it answers the latest save that sent that field, so the same draft sent twice is
 never cleared by the earlier save's late answer.
 
-- **The list.** One row per registered shaper, grouped by stage in run order: its label, id,
-  transport and everything it runs or calls, an MCP shaper's tool and context delivery
-  included, with an on or off switch read by the same rule a launch uses. The switch, Remove
+- **Is task shaping working?** The panel opens on a checklist. A verdict heads it, such as
+  "Task shaping is working.", "One shaper is not being called." or "Nothing is set up yet.",
+  and each check has its fix beside it. A warning reads "Something here needs a look.", which
+  claims nothing about whether shaping runs. It says working only once a current dry run shows every
+  switched-on shaper answering; until then, with nothing else wrong, it says "Set up. Run all
+  to check that each shaper answers.":
+  1. The flags: `task-shaping`, and whether `shaper-sign-in` being off keeps a switched-on
+     shaper that signs in from being called, with **Open feature flags**.
+  2. The shapers found, registered and on disk, naming each folder entry that is invalid,
+     refused or shadowed, and each stored entry this build cannot run. With none,
+     **Import a manifest…**.
+  3. How many are switched on, naming those that are off. With none on, **Switch on** beside
+     the check switches a shaper on, exactly as its own line's switch does.
+  4. One line for each connection a switched-on shaper signs in to, named by its host and
+     scope, with the same sentence and controls as the row: "Access token valid until 15:40"
+     once signed in.
+  5. The environment variables a switched-on shaper names that the daemon reports unset.
+  6. The dry run results, with **Run all**.
+  7. The last shaped launch: the newest launch a task's current record describes, with its
+     title, repository, what it received and **Open**, which goes to its session while that is
+     still open.
+- **Run all.** Pick one repository, then **Run all** dry-runs every switched-on shaper that can
+  run, one after another. Each shaper runs alone, exactly as **Dry run** runs it, so a result
+  says what that shaper returns, not what a dispatch would add from the others. A registered
+  shaper is bound to its revision and a folder shaper to its manifest's hash, each read as that
+  shaper's own run starts. A run the daemon refuses, such as one for a definition that changed
+  since it was read, says why on its line, and the next shaper runs. When the shaper list cannot
+  be read as Run all starts, the check says so and nothing runs; when one shaper's definition
+  cannot be read as its turn comes, its line says it was not run, and the next shaper runs. **Stop** stops the shaper
+  running now, and no later one starts. The results are kept in this window only: they survive
+  a switch to another Settings category, never a reload. A result for a definition replaced
+  since it ran, or for another repository than the one picked now, reads as stale, and a shaper
+  that did not apply to the repository is not counted as answering. A folder shaper can change
+  on disk with nothing written here, so the panel reads the shapers folder again once a Run all
+  ends, when the window comes back to the front and every 20 seconds while it is shown, and a
+  folder shaper's result counts only once a read taken after it still shows that manifest. While
+  a read of the folder fails, no folder shaper's result counts and the verdict waits, since a
+  shaper IT installed since may be missing from the list; the next read that succeeds decides
+  again. It also waits until the panel's first read of the folder has answered.
+  Nothing is saved.
+- **The list.** One compact line per shaper, under one line that explains the three stages:
+  its stage, label, id, where it comes from, its transport, its sign-in state when it signs in,
+  and its on or off switch, read by the same rule a launch uses. A write's outcome, the
+  switch's, a move's or a removal's, shows under that line. **Details** holds the rest of the
+  row: everything it runs or calls, an MCP shaper's tool and context delivery included, its
+  sign-in controls, its variables, Dry run, the moves and Remove. Details opens itself for a
+  removal to confirm, for a refusal of one of its sign-in controls, and for a link to that
+  shaper (`task-shaping/<id>`). Rows are grouped by stage in run order. The switch, Remove
   and Dry run carry the revision of the definition the row shows, so the daemon refuses any of
   them once another window has replaced that shaper. A row that names environment variables lists them, each marked set or not set
   once the daemon reports it, never with a value. An entry this build cannot run is listed last,
@@ -670,9 +722,13 @@ never cleared by the earlier save's late answer.
   and shows the outcome, the duration, the version and each entry it would add. Closing the
   dialog stops the run. A shaper just imported here can be dry-run once the daemon has answered
   for it, never on the drawing shown before that. If another window replaces or removes the shaper while the dialog is
-  open, the dialog says so and will not run.
+  open, the dialog says so and will not run. A shaper found in the shapers folder can be
+  dry-run too, bound to the hash of the manifest its row shows: the daemon refuses the run
+  once the folder holds another manifest for that id, or a registered shaper has taken it.
 - **Sign in.** A shaper that carries the `auth` marker shows its sign-in under its **Signs in**
-  line, with **Sign in** and **Sign out**, while `shaper-sign-in` is on.
+  line in Details, with **Sign in** and **Sign out**, while `shaper-sign-in` is on. Its compact
+  line says whether it is signed in, and the checklist offers the same controls for each
+  connection.
   [Signing in from Settings](#signing-in-from-settings) has every state.
 - **Remove** asks once more, then deletes the shaper's stored definition and its on or off
   choice. The confirmation closes if another window replaces the shaper first. When a shaper in

@@ -316,7 +316,7 @@ test("every category has at least one control indexed", () => {
 });
 
 test("Task shaping's category and controls are offered exactly while its flag is on", () => {
-  const shapingIds = ["task-shaping-shapers", "task-shaping-import", "task-shaping-identity", "task-shaping-limits"];
+  const shapingIds = ["task-shaping-verify", "task-shaping-shapers", "task-shaping-import", "task-shaping-identity", "task-shaping-limits"];
   const offered = (flags: typeof FLAGS_ON) => settingsControls(flags).filter((c) => c.category === "task-shaping").map((c) => c.id);
   assert.deepEqual(offered(FLAGS_OFF), []);
   assert.ok(!visibleSettingsCategories(FLAGS_OFF).some((c) => c.id === "task-shaping"));
@@ -328,7 +328,9 @@ test("Task shaping's category and controls are offered exactly while its flag is
   for (const id of shapingIds) {
     const control = SETTINGS_CONTROLS.find((c) => c.id === id)!;
     assert.match(control.anchor, /^task-shaping\//);
-    assert.deepEqual(control.backup, { kind: "domain", domains: ["shaping"] });
+    // The checklist is derived status; every other control writes the shaping domain.
+    if (id === "task-shaping-verify") assert.equal(control.backup.kind, "not-applicable");
+    else assert.deepEqual(control.backup, { kind: "domain", domains: ["shaping"] });
   }
 });
 

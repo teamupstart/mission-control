@@ -4760,7 +4760,7 @@ export class WorkflowManager {
       try {
         packet = renderPrHandoff({
           ...this.pullRequestWriting.detachedPublication(run, binding, this.store.latestSubmission(runId)),
-          detached: { action: action.promptMarkdown, ended: runIsTerminal(run) },
+          detachedWorkflow: { action: action.promptMarkdown, ended: runIsTerminal(run) },
           bindingPullRequestRepoSlot: slot,
           workflowName: summary?.workflowName ?? "Workflow", workflowVersion: summary?.workflowVersion ?? 0,
           runId, originalGoal: this.originalGoal(runId), skillCommand: skill.command,

@@ -86,7 +86,7 @@ export interface InspectorFeedbackInput {
 
 export interface PrHandoffInput {
   /** After detachment the session needs the action inline and standalone writing authority. */
-  detached?: { action: string; ended: boolean };
+  detachedWorkflow?: { action: string; ended: boolean };
   reviewedPullRequest?: ReviewedPullRequest;
   /** Binding-derived slot for a handoff without a pinned draft. */
   bindingPullRequestRepoSlot?: string | null;
@@ -998,7 +998,7 @@ export function renderPrHandoff(input: PrHandoffInput): RenderedWorkflowFeedback
   };
   const review = input.reviewedPullRequest;
   const unchanged = review?.kind === "unchanged";
-  const detached = input.detached;
+  const detached = input.detachedWorkflow;
   const body = [
     ...(detached ? [
       `Mission Control: the operator ${detached.ended ? "detached the workflow after this run ended" : "cancelled the run and detached the workflow"}. The workflow no longer owns publication. Push and open or update this repository's PR with the session's pull-request skill.`,

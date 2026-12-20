@@ -16,6 +16,7 @@ const {
   "POST /api/voice/forms": formExchange,
   "PUT /api/voice/conversation": conversation,
   "GET /api/tours/voice-practice/preferences": practicePreferences,
+  "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -58,6 +59,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/repo-setup` for a choice pressed on the Claude Code agent setup row (`docs/repo-setup.md`).
   assert.equal(dispatch.length, 45);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
+  // Pin the new recovery route independently so the digest still checks every pre-existing route.
+  assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");

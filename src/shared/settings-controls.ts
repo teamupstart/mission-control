@@ -718,7 +718,8 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     label: "Is task shaping working?",
     description: "A checklist of the flags, the shapers found and switched on, sign-ins, environment variables, a dry run of every switched-on shaper and the last shaped launch, each with its fix.",
     category: "task-shaping",
-    anchor: "task-shaping/verify",
+    // Not `task-shaping/verify`: a shaper may have the id `verify`, and its row anchors there.
+    anchor: "task-shaping/checklist/verify",
     keywords: ["verify", "check", "checklist", "working", "status", "run all", "dry run", "sign in", "health", "troubleshoot"],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),

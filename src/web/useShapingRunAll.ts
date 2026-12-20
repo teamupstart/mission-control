@@ -39,8 +39,9 @@ const IDLE: ShapingRunAll = {
  * list may be gone by the time a later row's turn comes, and a row's revision or manifest is
  * read as its own run starts, never when Run all was clicked.
  */
-async function currentTargets(): Promise<ShapingRunTarget[] | null> {
-  const reply = await api.getShaping();
+async function currentTargets(signal?: AbortSignal): Promise<ShapingRunTarget[] | null> {
+  // Stop aborts a read still in flight, so a slow daemon never holds Run all open after Stop.
+  const reply = await api.getShaping(signal);
   if (!reply.ok || !reply.config) return null;
   // A folder shaper only against a daemon that says it binds the dry run to the manifest.
   return runAllTargets(shapingList(reply.config, Array.isArray(reply.discovered) ? reply.discovered : []), new Set(), reply.dryRunManifest === true).targets;
@@ -48,8 +49,8 @@ async function currentTargets(): Promise<ShapingRunTarget[] | null> {
 
 /** What one Run all reads and calls, so the sequence can run without a window. */
 export interface RunAllSteps {
-  /** The switched-on shapers that can run now, or null when they cannot be read. */
-  readTargets: () => Promise<ShapingRunTarget[] | null>;
+  /** The switched-on shapers that can run now, or null when they cannot be read. Aborted by Stop. */
+  readTargets: (signal: AbortSignal) => Promise<ShapingRunTarget[] | null>;
   /** One dry run, as `api.testShaper` answers it. */
   test: (request: { id: string; repository: string; prompt: string } & ShapingRunTarget["binding"], signal: AbortSignal) =>
     ReturnType<typeof api.testShaper>;
@@ -79,11 +80,11 @@ export const RUN_ALL_SHAPER_UNREAD = "Its definition could not be read from Miss
  */
 export async function runAllSequence(repository: string, signal: AbortSignal, steps: RunAllSteps): Promise<void> {
   try {
-    const order = await steps.readTargets();
+    const order = await steps.readTargets(signal);
     if (!order) { if (!signal.aborted) steps.fail(RUN_ALL_LIST_UNREAD); return; }
     for (const { id } of order) {
       if (signal.aborted) return;
-      const now = await steps.readTargets();
+      const now = await steps.readTargets(signal);
       if (signal.aborted) return;
       if (!now) {
         // Bound to nothing read: the key names the definition the order read, so the line shows

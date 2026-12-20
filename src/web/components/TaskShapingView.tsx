@@ -564,7 +564,8 @@ function ShapingChecklist({ checks, verdict, signIn, runAll, runnable, repositor
   const mark = verdict.state === "ready" ? "ready" : verdict.state === "attention" ? "attention" : "unknown";
   const glyph = verdict.state === "ready" ? "✓" : verdict.state === "attention" ? "!" : verdict.state === "pending" ? "?" : "…";
   return (
-    <div className="shaping-verify" data-anchor="task-shaping/verify">
+    // A shaper id or folder name never holds a "/", so no row's `task-shaping/<id>` can be this.
+    <div className="shaping-verify" data-anchor="task-shaping/checklist/verify">
       <h3 className="shaping-verify-question">Is task shaping working?</h3>
       <header className="setup-verdict shaping-verdict">
         <div className={`setup-verdict-mark is-${mark}`} aria-hidden>

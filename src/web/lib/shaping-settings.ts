@@ -1683,11 +1683,17 @@ export function shapingChecklist(input: ShapingChecklistInput): { verdict: Shapi
     fix: launch ? { kind: "open-session", sessionId: launch.sessionId, live: input.launchLive } : null,
   });
 
-  return { verdict: shapingVerdict(config, total, on.length, notCalled, checks, input.folderReadFailed ?? false), checks };
+  return {
+    verdict: shapingVerdict(config, total, on.length, notCalled, checks, input.folderReadFailed ?? false, input.folderScannedAt ?? null),
+    checks,
+  };
 }
 
 /** The shapers-found check's line while the shapers folder cannot be read. */
 export const FOLDER_UNREAD_TEXT = "The shapers folder could not be read just now, so a shaper IT installed since may be missing here.";
+
+/** The verdict before the panel's first read of the shapers folder has answered. */
+export const FOLDER_FIRST_READ_VERDICT = "Reading the shapers folder before saying every shaper answers.";
 
 /** The verdict while the shapers folder cannot be read. */
 export const FOLDER_UNREAD_VERDICT = "Waiting to read the shapers folder again before saying every shaper answers.";
@@ -1696,6 +1702,7 @@ const FOLDER_STATE_WORDS = { ok: "Found on disk", invalid: "Invalid", refused: "
 
 function shapingVerdict(
   config: ShapingConfigView | null, total: number, on: number, notSignedIn: number, checks: readonly ShapingCheck[], folderReadFailed: boolean,
+  folderScannedAt: number | null,
 ): ShapingVerdict {
   if (config === null) return { state: "empty", title: "Reading task shaping…" };
   if (total === 0) return { state: "empty", title: "Nothing is set up yet." };
@@ -1706,6 +1713,8 @@ function shapingVerdict(
   // Every switched-on shaper includes ones IT installed since the last good read of the folder:
   // while it cannot be read, there is no knowing that every one answered.
   if (folderReadFailed) return { state: "pending", title: FOLDER_UNREAD_VERDICT };
+  // Before the first read answers, the folder's shapers are not known yet either.
+  if (folderScannedAt === null) return { state: "pending", title: FOLDER_FIRST_READ_VERDICT };
   // Working means answering: until every switched-on shaper has a current dry run that answered,
   // the verdict says what is left to find out rather than that it works.
   if (checks.find((check) => check.id === "dry-run")?.state !== "ok") {

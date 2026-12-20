@@ -366,7 +366,9 @@ test("a switched-on shaper that signs in is not being called until it is signed 
   // Sign in from the checklist: the fake server signs straight back in.
   const tab = page.waitForEvent("popup");
   await line.getByRole("button", { name: `Sign in ${host}, scope mcp:context` }).click();
-  await (await tab).close().catch(() => {});
+  // The fake server's redirect may already have ended the tab; any other close error is a failure.
+  const popup = await tab;
+  if (!popup.isClosed()) await popup.close();
   await expect(line).toContainText(/Signed in.*Access token valid until/, { timeout: 30_000 });
   await expect(check(page, "signed-in")).toContainText("Signed in");
   await expect(check(page, "signed-in")).toHaveClass(/is-ok/);

@@ -16,6 +16,7 @@ import {
   shapingChecklist,
   shapingList,
   FOLDER_DRY_RUN_UNBOUND,
+  FOLDER_FIRST_READ_VERDICT,
   FOLDER_UNREAD_TEXT,
   FOLDER_UNREAD_VERDICT,
   shapingDryRunTarget,
@@ -65,7 +66,9 @@ function input(extra: Partial<ShapingChecklistInput> = {}): ShapingChecklistInpu
   return {
     config: view({}), discovered: [], folder: { path: "/state/shapers", ignored: 0 }, references: {},
     flags: { shaping: true, signIn: true }, signIns: [], links: {},
-    runAll: { repository: REPO, results: {}, running: false }, launch: null, launchLive: false, now: NOW, ...extra,
+    runAll: { repository: REPO, results: {}, running: false }, launch: null, launchLive: false, now: NOW,
+    // The panel's first folder read has answered, unless a test says otherwise.
+    folderScannedAt: NOW, ...extra,
   };
 }
 
@@ -220,6 +223,48 @@ test("a failed read of the folder keeps the verdict pending even when the last g
   assert.equal(warned.verdict.title, "Something here needs a look.");
 });
 
+test("before the panel's first read of the folder answers, the verdict waits for it", () => {
+  // A registered shaper's answer from earlier in this window, kept across a category switch.
+  const config = view({ shapers: [gatherer("a")], overrides: { a: true } });
+  const target = runAllTargets(shapingList(config)).targets[0]!;
+  const answered: ShapingRunAllResult = { repository: REPO, at: 1_000, key: shapingRunKey(target), state: "ran", entries: 2, summary: { ...record().shapers[0]!, id: "a" } };
+  const at = (folderScannedAt: number | null) => shapingChecklist(input({
+    config, references: { NOTES_TOKEN: "set" }, folderScannedAt, runAll: { repository: REPO, results: { a: answered }, running: false },
+  })).verdict;
+  assert.deepEqual(at(null), { state: "pending", title: FOLDER_FIRST_READ_VERDICT }, "a shaper IT installed may not be listed yet");
+  assert.equal(at(2_000).state, "ready");
+});
+
+test("Stop during a read of the shapers aborts that read and ends the run without reporting a failure", async () => {
+  const abort = new AbortController();
+  const signals: AbortSignal[] = [];
+  const failures: string[] = [];
+  const done = runAllSequence(REPO, abort.signal, {
+    // Held until aborted, as a slow daemon would hold it.
+    readTargets: (signal) => new Promise((resolve) => {
+      signals.push(signal);
+      signal.addEventListener("abort", () => resolve(null));
+    }),
+    test: async () => { throw new Error("not expected"); },
+    put: () => {}, setCurrent: () => {}, fail: (problem) => { failures.push(problem); },
+  });
+  await Promise.resolve();
+  abort.abort();
+  await done;
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0], abort.signal, "the read is given Stop's signal");
+  assert.deepEqual(failures, []);
+});
+
+test("the checklist's anchor is one no shaper row can have", () => {
+  // Every shaper id is lowercase kebab-case and a folder name cannot hold "/": a shaper named
+  // `verify` anchors at `task-shaping/verify`, never at the checklist's.
+  const config = view({ shapers: [gatherer("verify")] });
+  const html = render({ config });
+  assert.equal(html.split('data-anchor="task-shaping/checklist/verify"').length - 1, 1);
+  assert.equal(html.split('data-anchor="task-shaping/verify"').length - 1, 1, "the shaper's row");
+});
+
 test("a refusal keeps saying why, even once the definition it was refused for has changed", () => {
   const refused: ShapingRunAllResult = { repository: REPO, at: 0, key: "k", state: "refused", reason: "It changed." };
   for (const stale of [null, "definition", "repository", "folder"] as const) {
@@ -300,7 +345,7 @@ test("a refused or failed run warns on its own line; the others still read", () 
   assert.deepEqual(runAllResultText("A", { repository: REPO, at: 0, key: "k", state: "refused", reason: "It changed." }, null), { state: "warn", text: "A: not run. It changed." });
   const failed = { ...record().shapers[0]!, outcome: "timed_out" as const, reason: "No answer in 30 s.", durationMs: 30_000 };
   assert.deepEqual(runAllResultText("A", { repository: REPO, at: 0, key: "k", state: "ran", entries: 0, summary: failed }, null),
-    { state: "warn", text: "A: Timed out, 30,000 ms. No answer in 30 s." });
+    { state: "warn", text: `A: Timed out, ${failed.durationMs.toLocaleString()} ms. No answer in 30 s.` });
   assert.deepEqual(runAllResultText("A", { repository: REPO, at: 0, key: "k", state: "ran", entries: 0, summary: null }, null),
     { state: "idle", text: "A: did not apply to this repository, so it did not answer here." }, "not applying is not answering");
   assert.deepEqual(runAllResultText("A", undefined, null), { state: "idle", text: "A: not run yet." });
@@ -711,7 +756,7 @@ function rowMarkup(html: string, label: string): string {
 test("the panel opens on the question, its verdict and each check, before the list", () => {
   const html = render({ config: view({}) });
   const at = (text: string) => html.indexOf(text);
-  assert.match(html, /<div class="shaping-verify" data-anchor="task-shaping\/verify"><h3 class="shaping-verify-question">Is task shaping working\?<\/h3>/);
+  assert.match(html, /<div class="shaping-verify" data-anchor="task-shaping\/checklist\/verify"><h3 class="shaping-verify-question">Is task shaping working\?<\/h3>/);
   assert.match(html, /<h4 class="shaping-verdict-title" role="status">Nothing is set up yet\.<\/h4>/);
   assert.match(html, /aria-label="1 of 7 checks pass"/);
   assert.ok(at("Is task shaping working?") < at('data-anchor="task-shaping/shapers"'));

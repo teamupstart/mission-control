@@ -680,7 +680,7 @@ never cleared by the earlier save's late answer.
   folder shaper's result counts only once a read taken after it still shows that manifest. While
   a read of the folder fails, no folder shaper's result counts and the verdict waits, since a
   shaper IT installed since may be missing from the list; the next read that succeeds decides
-  again.
+  again. It also waits until the panel's first read of the folder has answered.
   Nothing is saved.
 - **The list.** One compact line per shaper, under one line that explains the three stages:
   its stage, label, id, where it comes from, its transport, its sign-in state when it signs in,

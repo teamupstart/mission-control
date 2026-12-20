@@ -2660,8 +2660,9 @@ async function phonePrompt(text, platform) {
 
 if (PHONE_PROMPT_SIGNAL) {
   setInterval(() => {
-    // The real CLI queues a phone message behind a running turn and starts it after that turn's
-    // result, so it never ends the dashboard's turn early: wait for it the same way.
+    // Type the phone message only once no turn is open, so its result never ends the dashboard's
+    // turn early. What the real CLI does with a message sent mid-turn is checklist step 5 in
+    // docs/sessions.md, not yet run on a real phone.
     if (phoneTurnRunning || openTurn !== null || remoteBridge === null || !existsSync(PHONE_PROMPT_SIGNAL)) return;
     let prompt;
     try {

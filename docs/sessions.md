@@ -3005,9 +3005,11 @@ with Remote Control on is your own steering. The conversation shows it as yours 
 Remote Control cyan, tagged **via Remote Control (Android)** with the device Claude Code names
 (Android, iOS or Web). In the terminal view its host is `you@claude.ai`. The card works while
 its turn runs and goes idle when the turn ends. Goal takes it as your instruction, and Foreman
-reconciles it like a message you sent from the dashboard. A phone message sent while a turn is
-already running is taken into that turn, and the turn ends once for both. With the
-`remote-control` preview off the same turn reads as your plain message, untagged.
+reconciles it like a message you sent from the dashboard. What the CLI does with a phone
+message sent while a turn is already running has not been checked on a real phone yet (step 5
+below). Mission Control handles both shapes it could take: a turn of its own that starts after
+the running one, or a queued message taken into the running turn, which is kept and tagged.
+With the `remote-control` preview off the same turn reads as your plain message, untagged.
 
 Mission Control tells a phone message from its own by the ids on what it sends: every message
 the dashboard, the outbox or the daemon writes to the session carries one. A turn the CLI starts

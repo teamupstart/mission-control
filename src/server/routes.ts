@@ -20,9 +20,10 @@ import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environm
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
 import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
+import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
-import { HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -1628,6 +1629,8 @@ export interface RouteDeps {
   worktreeSweep?: WorktreeSweep;
   /** Snapshot-bound direct cleanup for the Attention Inbox. */
   worktreeInboxCleanup?: WorktreeInboxCleanup;
+  /** Read-only Q&A inspector for flagged worktrees in the Attention Inbox. */
+  worktreeCleanupQa?: WorktreeCleanupQaService;
   /** Daemon-owned model discovery/cache service. */
   modelCatalogs?: HarnessModelCatalogService;
   /** Daemon-owned public issue writer. */
@@ -1731,6 +1734,7 @@ export const ROUTE_DEP_NAMES = [
   "worktreeOperations",
   "worktreeSweep",
   "worktreeInboxCleanup",
+  "worktreeCleanupQa",
   "modelCatalogs",
   "productIssues",
   "fileComments",
@@ -2082,6 +2086,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     worktreeOperations,
     worktreeSweep,
     worktreeInboxCleanup,
+    worktreeCleanupQa,
     modelCatalogs,
     productIssues,
     fileComments,
@@ -2493,6 +2498,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, InboxWorktreeCleanupRequestSchema);
     if (!parsed.ok) return parsed.res;
     return c.json(await cleanup.run(parsed.data.itemIds));
+  });
+
+  // Strictly read-only worktree Q&A investigation from the Attention Inbox: saves checked rows,
+  // advances the card out of To answer immediately, inspects flagged worktrees read-only, and
+  // resurfaces the card with the answer or deterministic Git/FS fallback findings.
+  app.post("/api/worktrees/inbox-cleanup/question", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeCleanupQa) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const parsed = await parseBody(c, InboxWorktreeQuestionRequestSchema);
+    if (!parsed.ok) return parsed.res;
+    const outcome = worktreeCleanupQa.ask(parsed.data);
+    if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+    return c.json(outcome.accepted, 202);
   });
 
   // Leftover checkouts alone, for Settings > Storage's overview: no native pool observation.

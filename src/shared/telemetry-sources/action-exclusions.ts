@@ -94,4 +94,5 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/achievements/tour", "Achievements are private to the operator and never reach telemetry: a dashboard's guided-tour signal for the achievements tour window."],
   ["POST", "/api/achievements/batches/:id/ack", "Achievements are private to the operator and never reach telemetry: a dashboard acknowledging the celebration it showed."],
   ["POST", "/api/achievements/digest/ack", "Achievements are private to the operator and never reach telemetry: a dashboard's receipt for the achievement lines its Away digest card showed."],
+  ["POST", "/api/worktrees/inbox-cleanup/question", "Read-only Q&A inspection over flagged worktrees in the Attention Inbox; mutates no worktree or repository state and question text stays private."],
 ] as const;

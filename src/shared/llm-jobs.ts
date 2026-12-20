@@ -3,6 +3,7 @@ import type { ModelChoiceSpec, ResolvedModel } from "./model-choice.ts";
 import { guardProviderModel, providerModelDefault } from "./model.ts";
 import type { LlmRunnerId } from "./llm.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "./feature-flag-registry.ts";
 
 // The daemon's own background model calls - which model each of them runs as.
 //
@@ -43,6 +44,7 @@ export const LLM_JOB_IDS = [
   "workflow-context",
   "ensemble-comparison",
   "voice-routing",
+  "worktree-cleanup-qa",
 ] as const;
 
 export type LlmJobId = (typeof LLM_JOB_IDS)[number];
@@ -139,6 +141,14 @@ export const LLM_JOB_SPECS: Record<LlmJobId, LlmJobSpec> = {
     fallback: "claude-haiku-4-5",
     label: "Voice routing",
     blurb: "Codex sessions use Luna. Claude sessions show roster choices. This provider applies to mixed rosters.",
+  },
+  "worktree-cleanup-qa": {
+    previewFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+    envKey: "WORKTREE_CLEANUP_QA_MODEL",
+    envVar: "MISSION_WORKTREE_CLEANUP_QA_MODEL",
+    fallback: "claude-haiku-4-5",
+    label: "Worktree cleanup Q&A",
+    blurb: "Inspects flagged worktrees read-only to answer your questions from the Attention Inbox.",
   },
 };
 

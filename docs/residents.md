@@ -708,9 +708,9 @@ profile's name.
   return start a new run in a new conversation. The new run turns Remote Control on when its
   profile does, or when the run it replaces had it on, and first tries to reattach that run's
   remote session so the phone keeps the same link. Once the new run is back on that remote
-  session, the replaced session lets go of it without closing it. Until the new run's enable
-  answers, from the moment it starts launching and even when that enable is slow to answer,
-  completing the replaced session leaves the remote session open for the new run. If the CLI refuses to
+  session, the replaced session lets go of it without closing it. From the moment the new run
+  starts launching until its enable answers, including after that enable times out and may still
+  answer late, completing the replaced session leaves the remote session open for the new run. If the CLI refuses to
   reattach, the new run starts a new remote session and shows the "Remote Control moved to a new
   link" notice, and the replaced session keeps its own until it ends.
 - **Phone messages.** A message from the phone runs a turn now and is handled exactly like a

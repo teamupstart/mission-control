@@ -22,6 +22,7 @@ const { HARNESSES } = await import("../src/server/harness/index.ts");
 const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { REMOTE_CONTROL_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { REMOTE_CONTROL_TIMEOUT_MESSAGE } = await import("../src/shared/remote-control.ts");
 const store = await import("../src/server/residents/store.ts");
 const { ResidentProfileRevisionSchema, residentLaunchInput, residentRestartRequestId } = await import("../src/shared/residents.ts");
 type Handle = import("../src/server/harness/types.ts").LaunchedSdkSession;
@@ -230,7 +231,7 @@ test("a replaced session that ends before its replacement's enable answers leave
 
 test("an enable that times out keeps the handover, so a late on still takes the remote session over", async (t) => {
   const { sup, old, oldHandle, newHandle } = await restartPair(t, "late");
-  newHandle.push({ kind: "remote_control", state: "error", error: "Remote Control did not answer in time." });
+  newHandle.push({ kind: "remote_control", state: "error", error: REMOTE_CONTROL_TIMEOUT_MESSAGE });
   await drain();
   assert.equal(oldHandle.released, 0);
   // The enable may still answer on the replaced run's remote session: the replaced run must not close it.
@@ -244,11 +245,19 @@ test("an enable that times out keeps the handover, so a late on still takes the 
 
 test("a replaced session that ends after its replacement's enable timed out leaves the remote session open", async (t) => {
   const { sup, old, oldHandle, newHandle } = await restartPair(t, "timeout-end");
-  newHandle.push({ kind: "remote_control", state: "error", error: "Remote Control did not answer in time." });
+  newHandle.push({ kind: "remote_control", state: "error", error: REMOTE_CONTROL_TIMEOUT_MESSAGE });
   await drain();
   await sup.stop(old.id, { endRemoteControl: true });
   assert.deepEqual(oldHandle.remoteCalls, [true], "not closed while the replacement's enable may still answer");
   assert.equal(getSdkSessionRemoteControl(old.id)?.bridgeId, "cse_timeout-end", "kept as the record of an open remote session");
+});
+
+test("an enable the CLI refuses settles the handover: the replaced session closes its own remote session when it ends", async (t) => {
+  const { sup, old, oldHandle, newHandle } = await restartPair(t, "refused");
+  newHandle.push({ kind: "remote_control", state: "error", error: "Remote Control is disabled by your organization's policy." });
+  await drain();
+  await sup.stop(old.id, { endRemoteControl: true });
+  assert.deepEqual(oldHandle.remoteCalls, [true, false], "nothing was taken over, so it is closed with it (D17)");
 });
 
 /** A replaced run with Remote Control on, and a replacement whose driver launch waits on `launched`. */

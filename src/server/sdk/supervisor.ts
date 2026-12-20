@@ -52,7 +52,7 @@ import {
 } from "../mission-mcp.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { EDITABLE_INTENT_FLAG_ID, REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { remoteControlNameForSession, remoteControlSessionName, REMOTE_CONTROL_SDK_MISSING } from "@shared/remote-control.ts";
+import { remoteControlNameForSession, remoteControlSessionName, REMOTE_CONTROL_SDK_MISSING, REMOTE_CONTROL_TIMEOUT_MESSAGE } from "@shared/remote-control.ts";
 import { noteKeyFor, SDK_SESSION_ID_PREFIX } from "../registry.ts";
 import type { LaunchPresentationInput } from "../launch-presentation.ts";
 import { sleep } from "../util/timers.ts";
@@ -337,8 +337,8 @@ export class SdkSupervisor {
    * Resident runs reattaching the remote session of the run they replaced (Phase 6), by the new
    * session's id: the replaced session and that remote session's id. Reserved by `start` as soon as
    * it reads that remote session, so the replaced session cannot close it while the new one is still
-   * launching; dropped if that launch fails. Settled by the new session's first enable that answers
-   * on or off (`settleRemoteHandover`), or by the new session ending first.
+   * launching; dropped if that launch fails. Settled by the new session's first enable answer other
+   * than a timeout (`settleRemoteHandover`), or by the new session ending first.
    */
   private remoteHandovers = new Map<string, { sessionId: string; bridgeId: string }>();
   /**
@@ -1407,15 +1407,16 @@ export class SdkSupervisor {
    * A resident replacement run's enable answered (Phase 6). Back on the replaced run's own remote
    * session: the replaced session lets go of it, with no call to the CLI, so its end neither closes
    * the remote session nor re-enables it, and the phone stays on the one remote session. On a new
-   * remote session (the reattach was refused, D16), or after an off, nothing was taken over and the
-   * replaced session keeps its own, closing it when it ends. An error settles nothing: an enable that
-   * timed out may still answer on, late, on the replaced run's remote session, and until it does
-   * the replaced session must not close it. The handover then lasts until an on or an off, or until
+   * remote session (the reattach was refused, D16), or after a refusal or an off, nothing was taken
+   * over and the replaced session keeps its own, closing it when it ends. A timeout settles nothing:
+   * the enable may still answer on, late, on the replaced run's remote session, and until it does
+   * the replaced session must not close it. The handover then lasts until a later answer, or until
    * the new session ends.
    */
   private settleRemoteHandover(id: string, evt: Extract<SdkEvent, { kind: "remote_control" }>): void {
     const handover = this.remoteHandovers.get(id);
-    if (!handover || evt.state === "connecting" || evt.state === "error") return;
+    if (!handover || evt.state === "connecting") return;
+    if (evt.state === "error" && evt.error === REMOTE_CONTROL_TIMEOUT_MESSAGE) return;
     this.remoteHandovers.delete(id);
     if (evt.state !== "on" || evt.bridgeId !== handover.bridgeId) return;
     this.releaseRemoteControl(handover.sessionId, handover.bridgeId);

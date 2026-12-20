@@ -32,7 +32,8 @@ import {
   useRemoteControl,
 } from "../RemoteControl.tsx";
 import { StandingInstructionsChip } from "../StandingInstructionsChip.tsx";
-import { ShapingChip } from "../ShapingChip.tsx";
+import { sessionShaping, ShapingHeadMark, shapingRevealKey } from "../ShapingChip.tsx";
+import { pendingRevealAction } from "../ShapingTurnCard.tsx";
 import { SessionScoutsPane } from "../scouts/SessionScoutsPane.tsx";
 import { IntentView } from "../IntentView.tsx";
 import { isIntentProposalReview } from "@shared/intent.ts";
@@ -473,6 +474,32 @@ export function ConsoleDetail({
     }
   }
 
+  /**
+   * Show the task context card for the header's degraded mark, switching to the Conversation tab
+   * first when another is up. Like `focusPending`, the reveal waits for that tab to mount. When no
+   * card is drawn there, `openDialog` is the fallback, so the mark always leads somewhere.
+   */
+  const revealPending = useRef<{ launchKey: string; openDialog: () => void } | null>(null);
+  function revealTaskContext(openDialog: () => void, launchKey: string): void {
+    if (tab === "conversation") {
+      if (!transcriptRef.current?.revealTaskContext(openDialog)) openDialog();
+      return;
+    }
+    revealPending.current = { launchKey, openDialog };
+    setTab("conversation");
+  }
+  useEffect(() => {
+    if (tab !== "conversation" || !revealPending.current) return;
+    const { launchKey, openDialog } = revealPending.current;
+    revealPending.current = null;
+    // The click was for one launch's mark. If the session took another launch (or lost its
+    // record) while the tab switched, the click is dropped rather than shown for the new one.
+    const record = sessionShaping(session);
+    const current = record && session.task ? shapingRevealKey(record, session.task.id) : null;
+    if (pendingRevealAction(launchKey, current, false) !== "run") return;
+    if (!transcriptRef.current?.revealTaskContext(openDialog)) openDialog();
+  }, [tab, session]);
+
   useEffect(() => {
     if (tab !== "conversation" || !focusPending.current) return;
     const { report } = focusPending.current;
@@ -675,7 +702,8 @@ export function ConsoleDetail({
             chip that re-resolved would quote it text it never saw the moment the operator
             edits the rule, which is exactly when they are most likely to be reading it. */}
         <StandingInstructionsChip sessionId={session.id} />
-        <ShapingChip session={session} />
+        {/* Only while this session's launch was degraded: an amber mark that shows the card in the conversation. */}
+        <ShapingHeadMark session={session} reveal={revealTaskContext} />
         {/* One chip per review: a multi-repo task's session
             names each repository, a single-repo one is unchanged. */}
         <WorkflowChips runs={workflowRuns} onOpen={view.onOpenWorkflowRun} />

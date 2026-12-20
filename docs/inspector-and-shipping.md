@@ -890,19 +890,39 @@ pull request with stack lineage or a known base other than the default branch.
 Workflow Personas and the CodeRabbit merge base use the same base for a stacked task: the
 pull request's current base, read from GitHub for each review rather than taken from the last
 poll (a pull request adopted moments ago has not been polled yet). Before a child pull request
-exists, each capture reads the parent's current state: its head branch while open, or the
-repository's current default branch once merged or closed. A parent squash merge with branch
+exists, each capture reads the parent's current state. It uses the head branch while open,
+or the current default branch after a merge into default or a close without merging.
+A parent squash merge into default with branch
 deletion therefore does not strand capture or its resubmit probe, even before the dependency
 watcher records satisfaction. The dispatch-time stack fields remain as lineage provenance.
 When no parent PR URL has been recorded yet, capture uses the recorded parent branch and
 still refreshes and verifies its remote tip. A recorded PR that cannot be read remains an
 error rather than taking this branch-only path.
-If the selected base branch is confirmed absent by a successful remote listing, capture
+If a successful remote listing confirms the selected base is absent in these cases, capture
 instead fetches and verifies the current default branch, including while the parent still
 appears open or an adopted child PR still names the deleted base. Network failures, denied
 access, timeouts and unverifiable defaults remain errors; they do not establish deletion.
-Capture does not restack the child's work; after a squash merge, the session still needs to
-merge the default branch in to remove the parent's changes from the review diff.
+
+**When the parent merged into another stack branch**, capture before a child PR exists
+follows the Inspector's recorded parent links, up to the stack depth limit. It reads each
+PR from GitHub and verifies that the receiving PR's head branch in the same repository
+matches the merge target and that its head contains the merge commit. An open receiving
+PR supplies the review branch. For a merged one, the merge times must be known and in
+order (ties require the same ancestry proof). Capture follows that PR's own merge commit
+to the next head. This works across squash merges because only the last merge commit
+must be in the current default branch. The fetched tip must match GitHub's verified tip.
+
+Missing or cyclic lineage, a closed or missing receiving branch, a merge into an unrelated
+branch, an unavailable comparison, a changed tip or multiple merge bases block capture.
+Deleting a receiving branch cannot prove a landing. Once a receiving PR has merged,
+its branch can disappear because the check uses the merged head commit.
+This rule applies to review evidence and resubmission probes only. It never retargets a
+PR, releases a stack hold, completes a task or edits the checkout.
+
+After a squash, the review can still include earlier phases until the owning session
+restacks. Preserve staged, unstaged and untracked work before reconciling with the
+default branch. A successful capture does not establish a conflict-free restack.
+
 Because the base keeps moving after dispatch, every review diff first
 fetches that branch at the repository root and checks the fetched commit against what origin
 advertises. The child's head is read from the repository root too (`git worktree list`), the

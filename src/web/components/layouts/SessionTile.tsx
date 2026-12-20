@@ -1,4 +1,6 @@
+import { ArrowUpRight, Loader2 } from "lucide-react";
 import { ResidentLoopControls, ResidentLoopStatusLine, type ResidentLoopFeedbackBinding } from "../../residents/ResidentLoopControls.tsx";
+import { Icon } from "../Icon.tsx";
 import { RESIDENT_LOOP_CONTROLS_LABEL } from "../../residents/loop-presentation.ts";
 import { SessionToolbarMenu } from "../SessionToolbarMenu.tsx";
 import {
@@ -571,7 +573,7 @@ export function SessionTile({
                 aria-label="Open blocker link"
                 onClick={(e) => e.stopPropagation()}
               >
-                ↗
+                <Icon icon={ArrowUpRight} size="xs" />
               </a>
             </Tooltip>
           )}
@@ -626,8 +628,8 @@ export function SessionTile({
       {session.pause?.phase === "frozen" && <PausedActivityLine session={session} />}
       {shown("activity") && ticker && session.pause?.phase !== "frozen" && (
         <span className="tile-activity">
-          <span className="ta-glyph" aria-hidden>
-            ⟳
+          <span className="ta-glyph" aria-hidden="true">
+            <Icon icon={Loader2} size="xs" />
           </span>
           <span className="ta-txt">{ticker}</span>
         </span>

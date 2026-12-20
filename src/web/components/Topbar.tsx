@@ -1,7 +1,22 @@
 import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { VoiceIndicator } from "./VoiceIndicators.tsx";
 import type { Ref, RefObject } from "react";
+import {
+  Clock,
+  Compass,
+  LayoutGrid,
+  Library,
+  MessageSquare,
+  Play,
+  Plus,
+  Search,
+  Settings,
+  Sparkles,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { Icon } from "./Icon.tsx";
 
 import { FleetPauseControl } from "./FleetPauseControl.tsx";
 import type { AwayConfig } from "@shared/protocol.ts";
@@ -150,6 +165,13 @@ export interface TopbarProps {
   buffered: AwayBufferSummary | null;
 }
 
+const PAGE_SEGMENT_ICONS: Record<PageSegmentId, LucideIcon> = {
+  fleet: LayoutGrid,
+  library: Library,
+  runs: Play,
+  scouts: Compass,
+};
+
 /** The dock as the Display preview draws it: the real button, with nothing live behind it. */
 const PREVIEW_RESIDENTS_DOCK: Omit<ResidentsDockProps, "compact"> = {
   runs: [],
@@ -178,7 +200,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
           the same meaning from every page. `aria-current` rather than `aria-pressed`:
           these are navigation, and only one of them is where you are. */}
       <nav className="page-seg" aria-label="Pages">
-        {PAGE_SEGMENTS.map(({ id, action, label, glyph, hint }) => {
+        {PAGE_SEGMENTS.map(({ id, action, label, hint }) => {
           const current = page === id;
           const chord = formatChord(bindings[action]);
           return (
@@ -191,7 +213,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
                 {...(current ? { "aria-current": "page" as const } : {})}
                 onClick={() => props.onNavigatePage(id)}
               >
-                <span aria-hidden>{glyph}</span>
+                <Icon icon={PAGE_SEGMENT_ICONS[id]} size="sm" />
                 <span className="tb-label">{label}</span>
                 <Keycap action={action} />
               </button>
@@ -200,13 +222,13 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
         })}
       </nav>
       {/* A <label>, not a <div>: at narrow widths the input collapses to zero and the
-          box is just its ⌕, so the click that opens it lands on the glyph rather than
-          on the field. An implicit label makes that click focus the input, which is
+          box is just its search icon, so the click that opens it lands on the glyph rather
+          than on the field. An implicit label makes that click focus the input, which is
           what makes the collapse a control instead of a dead icon. */}
       {isTopbarItemShown(layout, "search") && (
         <label className="filter-box">
-          <span className="filter-icon" aria-hidden>
-            ⌕
+          <span className="filter-icon" aria-hidden="true">
+            <Icon icon={Search} size="sm" />
           </span>
           <input
             ref={filterRef}
@@ -236,7 +258,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
                   filterRef?.current?.focus();
                 }}
               >
-                ✕
+                <Icon icon={X} size="xs" />
               </button>
             </Tooltip>
           )}
@@ -303,7 +325,8 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
                   : "Recurring missions"
               }
             >
-              <span aria-hidden>◷</span> <span className="tb-label">Missions</span>
+              <Icon icon={Clock} size="sm" />
+              <span className="tb-label">Missions</span>
               {props.scheduleAttentionCount > 0 && (
                 <span className="ghost-badge">{props.scheduleAttentionCount}</span>
               )}
@@ -334,7 +357,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
                   one word and read as a rendering fault. Any other chord takes the
                   same slot, which is the one place on this button an operator is
                   already looking. */}
-              {keybindingHints ? <Keycap action="dispatch" /> : <span aria-hidden>＋</span>}
+              {keybindingHints ? <Keycap action="dispatch" /> : <Icon icon={Plus} size="sm" />}
               Dispatch
             </button>
           </Tooltip>
@@ -351,7 +374,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
                 onClick={props.onOpenFeedback}
                 aria-label="Report product feedback"
               >
-                <span aria-hidden>☺</span>
+                <Icon icon={MessageSquare} size="md" />
               </button>
             </Tooltip>
           )}
@@ -365,7 +388,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
                 aria-label="Achievements"
                 {...(page === "achievements" ? { "aria-current": "page" as const } : {})}
               >
-                <span aria-hidden>✦</span>
+                <Icon icon={Sparkles} size="md" />
               </button>
             </Tooltip>
           )}
@@ -396,7 +419,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
                     : "Settings"
               }
             >
-              <span aria-hidden>⚙</span>
+              <Icon icon={Settings} size="md" />
               {/* The gear inherits the worst rail dot, so a subsystem needing attention
                   is visible without opening Settings. Purely visual - the phrase above
                   carries it to assistive tech. */}

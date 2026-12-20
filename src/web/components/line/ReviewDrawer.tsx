@@ -1,5 +1,7 @@
 import { Fragment, useState } from "react";
+import { ArrowRight, ChevronDown, ChevronRight, Layers } from "lucide-react";
 import type { Session } from "@shared/types.ts";
+import { Icon } from "../Icon.tsx";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
 import {
   workflowRunAttentionParts,
@@ -122,11 +124,13 @@ function RunRow({
                   className="line-run-prov"
                   onClick={() => onOpenEnsemble(source.sourceId)}
                 >
-                  <span aria-hidden>⧉</span> from an ensemble
+                  <Icon icon={Layers} size="xs" /> from an ensemble
                 </button>
               </Tooltip>
             ) : (
-              <span className="line-run-prov"><span aria-hidden>⧉</span> from an ensemble</span>
+              <span className="line-run-prov">
+                <Icon icon={Layers} size="xs" /> from an ensemble
+              </span>
             )
           )}
           {run.workflowName} v{run.workflowVersion} · {runTriageRound(run)}
@@ -135,7 +139,11 @@ function RunRow({
       <span className="line-run-chips">
         {steps.map((step, i) => (
           <Fragment key={step.key}>
-            {i > 0 && <span className="line-run-chip-sep" aria-hidden>→</span>}
+            {i > 0 && (
+              <span className="line-run-chip-sep" aria-hidden="true">
+                <Icon icon={ArrowRight} size="xs" />
+              </span>
+            )}
             <PipelineStatusChip status={step.status} />
           </Fragment>
         ))}
@@ -212,7 +220,7 @@ function GroupBar({
           aria-label={disclosure}
           onClick={onToggle}
         >
-          <span aria-hidden>{expanded ? "▾" : "▸"}</span>
+          <Icon icon={expanded ? ChevronDown : ChevronRight} size="sm" />
         </button>
       </Tooltip>
       <span className="line-group-who">
@@ -383,7 +391,7 @@ export function ReviewDrawer({
             </Tooltip>
             <Tooltip label="Open the runs page - history, filters, and every run's full reader">
               <button type="button" className="btn btn-ghost" onClick={onOpenAllRuns}>
-                All runs <span aria-hidden>→</span>
+                All runs <Icon icon={ArrowRight} size="xs" />
               </button>
             </Tooltip>
           </>

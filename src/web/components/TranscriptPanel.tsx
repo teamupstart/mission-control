@@ -1,4 +1,6 @@
+import { ArrowUp } from "lucide-react";
 import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
+import { Icon } from "./Icon.tsx";
 import { CONTEXT_NOTICE_LABELS } from "@shared/context-fit.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
 import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1943,13 +1945,17 @@ export function TranscriptPanel({
             }
           >
             <button
-              className={`btn btn-send${session.pause ? " is-queue" : ""}`}
+              className={`btn btn-send${session.pause ? " is-queue" : ""}${drop.uploading ? " is-uploading" : ""}`}
               disabled={!canSend || dialogOpen || sending || drop.uploading}
               onClick={() => void send()}
             >
               {/* A paused session holds what you send in its queue, so the button says what
-                  pressing it will actually do. */}
-              {drop.uploading ? "Uploading…" : session.pause ? "Queue" : "Send"}
+                  pressing it will actually do. Normal Send keeps its visually-hidden label
+                  beside the upward send arrow so role/text queries still read "Send". */}
+              <Icon icon={ArrowUp} size="sm" />
+              <span className="send-label">
+                {drop.uploading ? "Uploading…" : session.pause ? "Queue" : "Send"}
+              </span>
             </button>
           </Tooltip>
           {/* One row, two columns, matching the conversation above it: the box and Send are

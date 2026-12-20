@@ -1583,7 +1583,7 @@ test("review regressions: pairwise conflict, waiting/ready session invalidation,
       summary_epoch, provider_provenance, provider_runner
     ) VALUES (?, ?, ?, ?, 'v1', 'Nova', 'voice', ?, 0, 'filed', ?, ?, ?, 'all', ?, ?, 'claude')`)
       .run(reply.id, reply.sessionId, `["id","${reply.sessionId}","cwd","ep",null]`, reply.author.key,
-        reply.text, reply.filedAt, reply.filedAt, reply.conversationKey, activeEpoch, claudeScope.provenanceKey);
+        reply.text, reply.filedAt, reply.filedAt, reply.conversationKey ?? null, activeEpoch, claudeScope.provenanceKey);
     registry.upsertVoiceReply(reply);
     for (const listener of filedListeners) listener(reply);
   };

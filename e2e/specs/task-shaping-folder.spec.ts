@@ -132,7 +132,7 @@ test("a folder dropped into the running daemon's shapers/ shapes the next dispat
 
   // The viewer names the folder shaper, where it came from and exactly which manifest ran.
   await sessionRail(dashboard, title).click();
-  const chip = dashboard.locator(".console-detail").getByRole("button", { name: "Context: 2 entries", exact: true });
+  const chip = dashboard.locator(".console-detail").getByRole("button", { name: "details", exact: true });
   await expect(chip).toBeVisible({ timeout: 30_000 });
   await chip.click();
   const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });

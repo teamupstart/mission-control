@@ -32961,6 +32961,9 @@ span.line-run-prov {
      - `.workflow-bind-chip`, at its mark from rung 2 - the console detail is the ONLY
        surface that offers it, so hiding it removes the affordance rather than moving it;
      - `.si-session-chip`, a 14px mark whose width does not move with the session;
+     - `.shaping-head-mark`, the amber ◬ that task shaping draws only while this session's launch
+       was degraded - the same fixed 14px, and the only way from the header to the card that
+       says what went wrong;
      - `.detail-head-spacer`, which is zero width and holds the cluster's edge;
      - `.tt-desc`, which is Tooltip's hidden sentence and is what `aria-describedby` RESOLVES
        TO. `display: none` on those would take every explanation in this row out of the
@@ -32968,7 +32971,7 @@ span.line-run-prov {
    Everything on that list is either the session's identity or a fixed width, so past this
    rung the header's requirement no longer depends on what the session is carrying at all.
    That is what makes the fit provable rather than measured per fixture. */
-.detail-head[data-rung~="7"] > *:not(.agent-dot):not(.tk-tile):not(.detail-title):not(.badge):not(.workflow-bind-chip):not(.si-session-chip):not(.detail-head-spacer):not(.tt-desc) {
+.detail-head[data-rung~="7"] > *:not(.agent-dot):not(.tk-tile):not(.detail-title):not(.badge):not(.workflow-bind-chip):not(.si-session-chip):not(.shaping-head-mark):not(.detail-head-spacer):not(.tt-desc) {
   display: none;
 }
 
@@ -46714,42 +46717,35 @@ body.foreman-sidecar-open .modal-backdrop {
 .feature-flag-row .settings-grant { flex: none; }
 .feature-flag-advanced { width: 100%; flex-direction: row; justify-content: space-between; cursor: pointer; border: 0; text-align: left; }
 
-/* Task shaping: what a session's turn one received. The chip sits beside the standing
-   instructions mark and is shed with the header's other conditional chips at rung 7; the
-   amber state is the one tone that asks for attention, because a degraded step means a
-   shaper failed and the worker started with less context than it was configured to get. */
-.task-context-chip {
-  flex: none;
-  display: inline-flex;
+/* Task shaping: what a session's turn one received. The header draws one amber ◬, and only while
+   the launch was degraded, because a degraded step means a shaper failed and the worker started
+   with less context than it was configured to get. It is shaped like the standing-instructions
+   mark so rung 7 of the header's give-way ladder keeps it: a fixed 14px whose width does not move
+   with the session. An OK launch draws nothing here; its line in the conversation says what came
+   back. */
+.shaping-head-mark {
   align-items: center;
-  padding: 2px 8px;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  color: var(--muted);
-  background: var(--panel-2);
-  border: 1px solid color-mix(in oklab, var(--muted) 26%, transparent);
-  border-radius: 999px;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  color: color-mix(in oklab, var(--attention) 84%, var(--fg));
   cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  font: inherit;
+  font-size: 12px;
+  height: 14px;
+  justify-content: center;
+  line-height: 1;
+  padding: 0;
+  width: 14px;
 }
-.task-context-chip:hover {
-  color: var(--fg);
-  border-color: color-mix(in oklab, var(--muted) 48%, transparent);
+.shaping-head-mark:hover {
+  color: var(--attention);
 }
-.task-context-chip:focus-visible {
+.shaping-head-mark:focus-visible {
   outline: 1px solid var(--select);
   outline-offset: 2px;
-}
-.task-context-chip.is-degraded {
-  color: color-mix(in oklab, var(--attention) 84%, var(--fg));
-  background: color-mix(in oklab, var(--attention) 14%, var(--panel-2));
-  border-color: color-mix(in oklab, var(--attention) 34%, transparent);
-}
-.task-context-chip.is-degraded:hover {
-  background: color-mix(in oklab, var(--attention) 22%, var(--panel-2));
-  border-color: color-mix(in oklab, var(--attention) 58%, transparent);
 }
 .task-context-modal {
   max-width: 760px;
@@ -46849,14 +46845,33 @@ body.foreman-sidecar-open .modal-backdrop {
 }
 /* The section in the conversation (`ShapingTurnCard`): one quiet mono line under the turn that
    carried it, like the advisor note, with the text as delivered under a left rule when open. */
-.task-context-turn {
-  margin: 2px 0 0;
+.task-context-turn,
+.task-context-turn-line {
   font: 500 11px/1.5 var(--mono);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.pty-entry .task-context-turn {
+.task-context-turn-line {
+  margin: 2px 0 0;
+}
+.pty-entry .task-context-turn-line {
   margin-top: 6px;
+}
+/* The disclosure and its "details" button are siblings on one line: the button follows the
+   summary's text when the card is closed and stays on the summary's row when it is open. */
+.task-context-turn-line {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: start;
+  column-gap: 8px;
+  align-items: start;
+}
+.task-context-turn-line > .task-context-turn {
+  grid-column: 1;
+  min-width: 0;
+}
+.task-context-turn-line > .task-context-turn-details {
+  grid-column: 2;
 }
 .task-context-turn > summary {
   display: flex;
@@ -46879,8 +46894,7 @@ body.foreman-sidecar-open .modal-backdrop {
 .task-context-turn > summary:hover {
   color: var(--fg);
 }
-.task-context-turn.is-degraded > summary,
-p.task-context-turn.is-degraded {
+.task-context-turn.is-degraded > summary {
   color: color-mix(in oklab, var(--attention) 84%, var(--fg));
 }
 .task-context-turn-body {
@@ -46904,18 +46918,23 @@ p.task-context-turn.is-degraded {
   font: 12px/1.55 var(--mono);
   color: var(--fg);
 }
-.task-context-turn-open {
+/* A muted link at the end of the line, the size of the line's own text. */
+.task-context-turn-details {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--working);
+  color: var(--dim);
   font: inherit;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
   cursor: pointer;
 }
-.task-context-turn-open:hover {
-  text-decoration: underline;
+.task-context-turn-details:hover {
+  color: var(--fg);
+  text-decoration-style: solid;
 }
-.task-context-turn-open:focus-visible,
+.task-context-turn-details:focus-visible,
 .task-context-turn .task-context-delivered-text:focus-visible {
   outline: 1px solid var(--select);
   outline-offset: 2px;

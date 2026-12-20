@@ -526,27 +526,35 @@ could not confirm which turn one Pi received.
 
 ### On the session
 
-A chip in the session header reads "Context: N entries", "Context: N entries, M skills" when a
-router announced skills, "Skills: M" when only skills were added, or an amber "Context degraded" when a
-shaper failed, timed out, returned an invalid reply, was unavailable or reported itself
-degraded. It opens "Context this session received": each shaper's stage, origin, outcome,
-reason, duration and version, the section exactly as turn one carried it, a note when the section was
-truncated, and a note for a shaper whose reply had a credential value removed. Under "Skills for
-this task" it lists each routed skill: its name, when it applies, its reason id, the router that
-chose it, whether it was verified in the skill catalog, its state and why, and for an after-work
-skill whether and when Mission Control prompted it. A degraded
+The session header carries no task shaping chip. Only a degraded launch draws one amber ◬ mark
+there, shaped like the standing-instructions mark so the header's give-way ladder keeps it past its
+last rung. Its tooltip reads "Context degraded" and the reason, and a click scrolls the conversation
+to the task context card, flashes the turn and opens the card. When no card is drawn, because the
+turn is paged out or find is highlighting it, the click opens the review dialog directly. From
+another tab it switches to the Conversation tab first. An OK launch draws nothing in the header, and
+an OK launch that added nothing has no card and no mark. The review dialog is "Context this session
+received": each shaper's stage, origin, outcome, reason, duration and version, the section exactly as
+turn one carried it, a note when the section was truncated, and a note for a shaper whose reply had a
+credential value removed. Under "Skills for this task" it lists each routed skill: its name, when it
+applies, its reason id, the router that chose it, whether it was verified in the skill catalog, its
+state and why, and for an after-work skill whether and when Mission Control prompted it. A degraded
 launch also shows a marker on its board card and its rail row.
 
 The conversation shows a collapsed card on the turn that carried the section, in the chat and
-terminal renderings: "Task context added by Mission Control", the chip's counts, the section's
-size and "truncated" when it was cut, or an amber "Task context degraded" and the reason. Opened,
-it shows the routed skills' names, a "Cut to fit" note, the section exactly as delivered as
-literal text, and "Open details", which opens the viewer. On a dispatched launch it follows the
+terminal renderings. Its line says who answered and what came back, from the record alone
+(`shapingTeaser` in `src/shared/shaping.ts`): "Task context · Shared context (sign-in) v0.3.0 added
+4 entries · 3.2 KiB · 900 ms". The shapers that kept entries are named as "label version", the
+version as the shaper wrote it, at most two and then "and N more"; a launch that announced skills
+adds "2 skills (a, b)", and a skills-only launch reads "Router routed 2 skills (a, b)". The size
+and the whole step's time follow, then "truncated" when it was cut. A degraded launch reads an
+amber "Task context degraded" and the reason, then the shapers that still added entries. Opened,
+the card shows the routed skills' names, a "Cut to fit" note and the section exactly as delivered
+as literal text. A small **details** button sits at the end of the line, beside the disclosure and
+never inside it, so a click on it opens the review dialog and does not change whether the card is open or closed. On a dispatched launch it follows the
 operator's request. On a handover the section is cut out of the turn by exact match against the
 stored text, then against it trimmed, then with its runs of three or more newlines cut to two,
 the forms the harness parsers store. The card still shows the stored text. A turn the harness
-recorded differently in any other way, or one with find matches, is drawn whole with no card. A degraded launch that delivered nothing reads "Task context degraded · nothing was
-added to this turn". When the delivered text cannot be read, the card stays and says it could not
+recorded differently in any other way, or one with find matches, is drawn whole with no card. A degraded launch that delivered nothing is still a card: its line reads "Task context degraded", the reason and "nothing was added to this turn", and it opens to a note saying so, so the header's mark has a card to reveal. When the delivered text cannot be read, the card stays and says it could not
 be loaded. A launch delivered something if it counts entries or announced skills, so a skills-only
 launch is never shown as one that added nothing.
 

@@ -51,10 +51,15 @@ obligation:
    [category](#inbox-categories), because the session cannot take another turn until someone
    changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
 10. **Stuck finalizations** - a promotion that stopped on an error.
-11. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
+11. **Worktree cleanup** - one live triage table covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
+   skipped because only you can decide (dirty checkouts, unpushed commits, quarantined slots,
+   ownerless leftovers, unknown-repository folders, or stuck holding entries). Counts `1` in
+   **to answer** while issues remain and no read-only Q&A investigation is in flight, and
+   auto-withdraws as soon as the last item is resolved.
+12. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
-12. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+13. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -574,6 +579,7 @@ back only when it reports something new, and what counts as new depends on the r
 | Stuck | a different rule fires, what it found changes (another open task, a different number of open queue items, a new round or status of the parked run, a different number of unpushed commits), or the session moved and then stalled again, or Foreman escalated again, even with the same words; minutes passing do not count |
 | Did not fit | the provider refuses another turn as too long |
 | Stuck finalizations | the finalization stops on a different error |
+| Worktree cleanup | a new flagged worktree arrives, a skip reason or cleanable state changes, or a read-only Q&A answer returns |
 
 A question's own **Dismiss**, on its card, is a different button: it resolves the question and
 tells the agent it was dismissed. The row's **Dismiss** hides the questions from the inbox and
@@ -608,7 +614,8 @@ flags** and **Alpha updates** say, and only switching **Inbox in the title bar**
 is inert and the inbox behaves as described above.
 
 **Settings > Inbox** has one checkbox per kind of row: session control requests, parked on a menu,
-ensemble decisions, pipelines, stuck sessions, waiting on you, and reports. Every one is on until
+ensemble decisions, pipelines, stuck sessions, waiting on you, worktree cleanup (while
+`automatic-worktree-cleanup` is on), replies (while `voice-inbox-replies` is on), and reports. Every one is on until
 you turn it off. A category that is off leaves the list, the tabs and the
 [Inbox mark](#inbox-in-the-title-bar)'s figures, and nothing is
 answered, resolved or marked read, so turning it on again shows the same rows. Questions from

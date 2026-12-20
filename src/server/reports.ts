@@ -66,6 +66,9 @@ import {
 import { readFileWithinCap, resolveSessionFilePath, SessionFileError } from "./session-files.ts";
 import { unref } from "./util/timers.ts";
 
+/** Title of the retired static Markdown report automatic worktree cleanup used to post. */
+export const LEGACY_WORKTREE_CLEANUP_NOTICE_TITLE = "Worktree cleanup needs you";
+
 /**
  * Agent reports: what an agent posts with `post_report` for the operator to read.
  *
@@ -1268,6 +1271,21 @@ export class ReportManager {
     const report = this.getRow(id);
     if (changed && report) this.registry.upsertReport(report);
     return report;
+  }
+
+  /**
+   * Mark legacy unread automatic worktree cleanup notices (`Worktree cleanup needs you`,
+   * posted under `MISSION_CONTROL_REPORT_AUTHOR` before the live Attention Inbox card replaced
+   * them) as read so operators never see duplicate notices. Preserves report history.
+   */
+  markLegacyWorktreeCleanupNoticesRead(): number {
+    const unread = this.openReportsBy(MISSION_CONTROL_REPORT_AUTHOR.key)
+      .filter((report) => report.title === LEGACY_WORKTREE_CLEANUP_NOTICE_TITLE);
+    let marked = 0;
+    for (const report of unread) {
+      if (this.markRead(report.id, "mark-read")?.readAt !== null) marked += 1;
+    }
+    return marked;
   }
 
   /** Whether a waiting report row is currently visible in the Inbox (via the shared predicate). */

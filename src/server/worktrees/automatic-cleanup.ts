@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { isTerminalTask } from "@shared/task-status.ts";
@@ -351,7 +350,6 @@ export interface WorktreeSweepDeps {
   setAsideRoots: readonly string[];
   readState: () => SweepState;
   writeState: (state: SweepState) => void;
-  notice: (notice: { title: string; body: string }) => void;
   changed: () => void;
   /** A task's own pull request, which the task row does not carry. Absent reads secondaries only. */
   taskPr?: (task: Task) => TaskPullRequest | null;
@@ -366,7 +364,7 @@ export type BeginQuestionResult =
   | { ok: true; state: WorktreeCleanupAttentionState }
   | { ok: false; reason: "question-pending" | "nothing-flagged"; state: WorktreeCleanupAttentionState };
 
-/** The sweep's daemon half: runs one sweep at a time, records it, and raises the inbox notice. */
+/** The sweep's daemon half: runs one sweep at a time, records it, and projects live inbox attention. */
 export class WorktreeSweep {
   private running: Promise<SweepSummary | null> | null = null;
   private pending: SweepTrigger | null = null;
@@ -948,16 +946,7 @@ export class WorktreeSweep {
     const runs = [...state.runs, summary]
       .filter((run) => run.finishedAt > summary.finishedAt - RUN_HISTORY_MS)
       .slice(-RUN_HISTORY);
-    const operator = summary.skipped.filter((skip) => skip.needsOperator);
-    const digest = operator.length === 0 ? null : createHash("sha256")
-      .update(JSON.stringify(operator.map((skip) => [skip.class, skip.reason, skip.count]))).digest("hex");
-    if (digest !== null && digest !== state.noticeDigest && summary.mode === "on") {
-      this.deps.notice({ title: "Worktree cleanup needs you", body: noticeBody(operator) });
-    }
-    // The digest records what was last noticed. Only On notices, so only On moves it: a Dry run
-    // that sees an operator-only skip leaves it, and On's first sight of that skip still notices.
-    const noticeDigest = summary.mode === "on" ? digest : state.noticeDigest;
-    this.deps.writeState({ ...state, runs, recent: recordSweep(state.recent, summary), noticeDigest });
+    this.deps.writeState({ ...state, runs, recent: recordSweep(state.recent, summary) });
   }
 }
 
@@ -973,15 +962,4 @@ async function anyPresent(paths: readonly string[]): Promise<boolean> {
     }
   }
   return false;
-}
-
-function noticeBody(skips: readonly SweepSkip[]): string {
-  const lines = skips.slice(0, 12).map((skip) => `- ${skip.count} × ${skip.reason}`);
-  return [
-    "Automatic worktree cleanup left these checkouts alone because only you can resolve them:",
-    "",
-    ...lines,
-    "",
-    "Open Settings > Worktrees to inspect them. Nothing was removed.",
-  ].join("\n").slice(0, 4000);
 }

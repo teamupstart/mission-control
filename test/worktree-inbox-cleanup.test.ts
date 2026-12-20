@@ -321,7 +321,6 @@ function createHarness(
     setAsideRoots: [taskRoot, checkRoot],
     readState: () => storedState,
     writeState: (next) => { storedState = next; },
-    notice: () => {},
     changed: () => registry.emitWorktreesChanged("automatic_cleanup"),
     attentionChanged: (state) => registry.emitWorktreeCleanupChanged(state),
   });

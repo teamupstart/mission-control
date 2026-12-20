@@ -698,7 +698,7 @@ test("a link that escapes through another link is caught, as the kernel resolves
   assert.equal(await linkEscaping(checkout), null, "a dangling link that stays inside is fine");
 });
 
-test("a refused Restore records nothing as restored, and a Dry run never uses up On's first notice", async (t) => {
+test("a refused Restore records nothing as restored, and sweeps project operator skips into live attention state", async (t) => {
   const clock = { now: 1_900_000_000_000 };
   const dir = root(t, "restore-refused-");
   const area = holding(dir, clock);
@@ -710,14 +710,13 @@ test("a refused Restore records nothing as restored, and a Dry run never uses up
   assert.deepEqual(w.state().restored, [], "nothing was restored, so nothing is the operator's");
 
   let mode: "on" | "dry-run" = "dry-run";
-  const notices: string[] = [];
-  const v = sweepWorld(t, "dry-run", { config: () => ({ mode, holdDays: 3, pauseRetention: false }), notice: (n) => notices.push(n.body) });
+  const v = sweepWorld(t, "dry-run", { config: () => ({ mode, holdDays: 3, pauseRetention: false }) });
   await v.sweep.run("manual");
-  assert.equal(v.state().noticeDigest, null, "Dry run notices nothing and records nothing as noticed");
+  assert.equal(v.state().noticeDigest, null);
   mode = "on";
   clock.now += 61_000;
   await v.sweep.run("manual");
-  assert.equal(notices.length, 1, "On's first sight of the operator-only skip notices");
+  assert.equal(v.state().attention.issues.length, 1);
 });
 
 test("paths, spaces and all, never reach a sweep's stored reasons", () => {
@@ -1360,7 +1359,6 @@ function sweepWorld(t: TestContext, mode: "on" | "dry-run" | "off", over: Partia
   const dir = root(t, "sweep-");
   const area = holding(dir);
   let state: SweepState = SweepStateSchema.parse({});
-  const notices: string[] = [];
   const runs: Array<{ request: unknown; acting: boolean }> = [];
   const scheduled: Array<{ run: () => void; ms: number }> = [];
   const leftover = join(dir, "worktrees", "left");
@@ -1388,7 +1386,6 @@ function sweepWorld(t: TestContext, mode: "on" | "dry-run" | "off", over: Partia
     measure: async () => 1,
     readState: () => state,
     writeState: (next) => { state = next; },
-    notice: (notice) => notices.push(notice.body),
     changed: () => {},
     departedBlocker: () => "the task's session is still tracked",
     settleDeparted: () => "the task's session is still tracked",
@@ -1398,7 +1395,7 @@ function sweepWorld(t: TestContext, mode: "on" | "dry-run" | "off", over: Partia
     schedule: (run, ms) => { scheduled.push({ run, ms }); return () => {}; },
     ...over,
   };
-  return { sweep: new WorktreeSweep(deps), state: () => state, notices, runs, area, leftover, scheduled };
+  return { sweep: new WorktreeSweep(deps), state: () => state, runs, area, leftover, scheduled };
 }
 
 test("every held entry is reachable a page at a time, newest first, past the view's first page", async (t) => {
@@ -1434,7 +1431,7 @@ test("every held entry is reachable a page at a time, newest first, past the vie
   assert.deepEqual((await sweep.heldPage(total)).items, [], "a page past the end is empty");
 });
 
-test("On holds the leftover, records the summary and raises one inbox notice for what needs the operator", async (t) => {
+test("On holds the leftover, records the summary and projects live attention", async (t) => {
   const w = sweepWorld(t, "on");
   const summary = await w.sweep.run("task-end");
   assert.equal(summary?.reclaimed.leftover.count, 1);
@@ -1442,23 +1439,21 @@ test("On holds the leftover, records the summary and raises one inbox notice for
   assert.equal(existsSync(w.leftover), false);
   assert.equal((await w.area.list()).length, 1);
   assert.equal(w.state().runs.length, 1);
-  assert.equal(w.notices.length, 1);
-  assert.match(w.notices[0]!, /1 × checkout has tracked changes/);
+  assert.equal(w.state().attention.issues.length, 1);
+  assert.match(w.state().attention.issues[0]!.reason, /checkout has tracked changes/);
   await w.sweep.run("schedule");
-  assert.equal(w.notices.length, 1, "the same skips do not raise the notice again");
   const view = await w.sweep.view();
   assert.equal(view.last?.trigger, "schedule");
   assert.equal(view.heldTotal.count, 1);
 });
 
-test("Dry run proves and reports without moving, purging or notifying; Off runs nothing", async (t) => {
+test("Dry run proves and reports without moving or purging; Off runs nothing", async (t) => {
   const dry = sweepWorld(t, "dry-run");
   const summary = await dry.sweep.run("manual");
   assert.equal(summary?.mode, "dry-run");
   assert.equal(summary?.reclaimed.leftover.count, 1, "what On would do");
   assert.ok(existsSync(dry.leftover));
   assert.deepEqual(dry.runs.map((run) => run.acting), [false]);
-  assert.equal(dry.notices.length, 0);
 
   const off = sweepWorld(t, "off");
   assert.equal(await off.sweep.run("schedule"), null);
@@ -1936,7 +1931,7 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = {
   };
 }
 
-test("a sweep records what needs the operator as live attention state, and still raises its notice", async (t) => {
+test("a sweep records what needs the operator as live attention state", async (t) => {
   const w = attentionWorld(t);
   await w.sweep.run("manual");
   const attention = w.state().attention;
@@ -1956,7 +1951,6 @@ test("a sweep records what needs the operator as live attention state, and still
   assert.equal(reg?.repoName, "app");
   assert.deepEqual(unk?.risks, ["unknown-repository"]);
   assert.equal(attention.lastSweepAt, 1_900_000_000_000);
-  assert.equal(w.notices.length, 1, "the static notice stays until the Inbox card replaces it");
   assert.deepEqual(w.changes, [attention], "one broadcast for the change");
   assert.deepEqual(w.sweep.attentionState(), attention);
 
@@ -2025,11 +2019,10 @@ test("attention compares by content: key order never counts, and lastSweepAt alo
   assert.equal(attentionMoved(built, { ...built, resurfaceRevision: built.resurfaceRevision + 1 }), true);
 });
 
-test("Dry run projects the same records, and still raises no notice", async (t) => {
+test("Dry run projects the same attention records", async (t) => {
   const dry = attentionWorld(t, "dry-run");
   await dry.sweep.run("manual");
   assert.equal(dry.state().attention.issues.length, 4);
-  assert.equal(dry.notices.length, 0, "Dry run still raises no notice");
 });
 
 test("re-validation drops what was resolved elsewhere, and the stretch's questions end with the last record", async (t) => {

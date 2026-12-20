@@ -22,6 +22,7 @@ import { reportAuthorLabel, reportToRead, type ReportItem } from "../reports.ts"
 import type { VoiceReplyItem } from "../voice-replies.ts";
 import { legacyStallFingerprint, type ObservedStall, type Stall } from "../stall.ts";
 import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-failure.ts";
+import type { WorktreeCleanupAttentionState } from "../worktree-automatic-cleanup.ts";
 import { stateDisplay, type StateDisplay } from "./tone.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./questions.ts";
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
@@ -224,6 +225,17 @@ export type AttentionItem =
     }
   | {
       /**
+       * Worktrees automatic cleanup left alone because only the operator can decide. One
+       * consolidated item in To answer (counted as 1 in `total`) while at least one issue is
+       * flagged and no Q&A investigation is in flight (`pendingQuestion === null`). Claims no
+       * session.
+       */
+      kind: "worktree_cleanup";
+      id: "worktree-cleanup";
+      state: WorktreeCleanupAttentionState;
+    }
+  | {
+      /**
        * A dispatch that did not start: one open launch-failure group (`openLaunchFailureGroups`),
        * under the `inbox-launch-failures` flag. Claims no session and is never in `total`: the
        * top bar already counts it as `did not start`, and an answer is not what it is owed.
@@ -300,6 +312,7 @@ export const INBOX_SECTION_ORDER = [
   "session_stuck",
   "session_context",
   "parked_finalization",
+  "worktree_cleanup",
   "launch_failure",
   "voice_replies",
   "agent_reports",
@@ -327,6 +340,7 @@ export const INBOX_CATEGORY_OF_KIND = {
   pipeline_halt: "pipelines",
   session_stuck: "stuck",
   session_blocked: "waitingOnYou",
+  worktree_cleanup: "worktreeCleanup",
   voice_replies: "replies",
   agent_reports: "reports",
   session_reviews: null,
@@ -477,6 +491,12 @@ export interface AttentionInput {
    */
   launchFailures?: boolean;
   /**
+   * Live automatic worktree cleanup attention state (`WorktreeSweep.attentionState()`). Absent, or
+   * with no flagged issues or a question currently in flight, the fold emits no `worktree_cleanup`
+   * item.
+   */
+  worktreeCleanupAttention?: WorktreeCleanupAttentionState;
+  /**
    * The inbox categories the operator turned off (`InboxCategories`). A missing key, or no
    * record at all, means on. A category set to `false` leaves its rows out of the list, `total`
    * and `toRead`, without resolving, dismissing or reading anything. Agents' questions are not a
@@ -571,6 +591,12 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
       return [{ itemId: item.id, occurrence: occurrenceOf(item.session.state, item.activity) }];
     case "parked_finalization":
       return [{ itemId: item.id, occurrence: occurrenceOf(item.error) }];
+    case "worktree_cleanup": {
+      const sorted = [...item.state.issues]
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .flatMap((issue) => [issue.id, issue.reason, issue.cleanable ? "1" : "0"]);
+      return [{ itemId: item.id, occurrence: occurrenceOf(String(item.state.resurfaceRevision), ...sorted) }];
+    }
     case "session_control_request":
       // The inbox is the only answer surface. Decline settles the waiting MCP call.
       return [];
@@ -1079,6 +1105,17 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       runId: summary.id,
       summary,
       error: summary.error!,
+    });
+  }
+
+  // (8b) Worktrees automatic cleanup left alone because only the operator can decide. One
+  // consolidated row while at least one issue is flagged and no Q&A investigation is in flight.
+  const worktreeCleanup = input.worktreeCleanupAttention;
+  if (worktreeCleanup && worktreeCleanup.issues.length > 0 && worktreeCleanup.pendingQuestion === null) {
+    items.push({
+      kind: "worktree_cleanup",
+      id: "worktree-cleanup",
+      state: worktreeCleanup,
     });
   }
 

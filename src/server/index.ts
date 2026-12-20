@@ -1041,15 +1041,17 @@ let stopPoller = () => {};
 // ensemble recovery register before retention, so their reconciliation starts first.
 // Automatic worktree cleanup rides retention's schedule and task-end nudges: no timer of its own.
 const worktreeSweep = createDaemonWorktreeSweep({
-  registry, worktrees, operations: worktreeOperations, tasks, notice: (notice) => { reports.postNotice(notice); },
+  registry, worktrees, operations: worktreeOperations, tasks,
 });
 const worktreeInboxCleanup = createDaemonWorktreeInboxCleanup({
   registry, tasks, operations: worktreeOperations, sweep: worktreeSweep,
 });
 // A question the previous daemon was answering is never answered: bring its card back. Then the
 // registry's snapshot reads the sweep's attention state live, and task and worktree changes
-// re-validate it between sweeps.
+// re-validate it between sweeps. Mark any retired static cleanup notices read so they do not
+// duplicate the live Attention Inbox card.
 worktreeSweep.clearStalePendingOnBoot();
+reports.markLegacyWorktreeCleanupNoticesRead();
 registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState());
 const stopCleanupAttention = subscribeCleanupAttention(registry, worktreeSweep);
 const worktreeCleanupQa = createDaemonWorktreeCleanupQa({

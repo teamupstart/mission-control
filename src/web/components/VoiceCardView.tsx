@@ -248,8 +248,10 @@ export function VoiceCardView({ card, actions, operation, surface, zone, originZ
         return <div className="vc-success"><VoiceIcon name="check" />{part.command === "stop" || part.immediateStop ? "Stop sent to " : "Sent to "}{recipient}{resent}</div>;
       case "queued": {
         const session = sessionOf(target);
-        return <div className="vc-success"><VoiceIcon name="clock" />{session?.state === "working" && !session.pause
-          ? <>Queued behind {recipient}’s current turn</> : <>Queued for {recipient}</>}{resent}</div>;
+        return <div className="vc-success"><VoiceIcon name="clock" /><span className="vc-pill-message">
+          {session?.state === "working" && !session.pause
+            ? <>Queued behind {recipient}’s current turn</> : <>Queued for {recipient}</>}
+        </span>{resent}</div>;
       }
       case "held": {
         // The live outbox also identifies a session that resumed from hibernation.

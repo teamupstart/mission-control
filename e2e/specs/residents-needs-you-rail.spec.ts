@@ -6,6 +6,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
+import { DASHBOARD_REQUEST_HEADERS } from "../fixtures/dashboard-request.ts";
 
 /**
  * Residents that need you, in Drawer placement:
@@ -36,7 +37,7 @@ async function capture(page: Page, name: string): Promise<void> {
 
 async function request<T>(daemon: DaemonHandle, path: string, body?: unknown, method = "POST"): Promise<T> {
   const response = await fetch(daemon.baseURL + path, body === undefined && method === "GET" ? {} : {
-    method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    method, headers: { "content-type": "application/json", ...DASHBOARD_REQUEST_HEADERS }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
   return response.json() as Promise<T>;

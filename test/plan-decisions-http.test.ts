@@ -33,6 +33,8 @@ const app = buildApp({
 
 const LOOPBACK = { host: "127.0.0.1:7317" };
 const authed = { ...LOOPBACK, "content-type": "application/json", "x-harness-token": TOKEN };
+/** The operator's dashboard: answers a card as `human`, which the machine token cannot. */
+const dashboard = { ...LOOPBACK, "content-type": "application/json", "sec-fetch-site": "same-origin" };
 
 // A discovered claude session on tmux pane %3 - the join key the MCP bridge binds to.
 const discovered: DiscoveredSession = {
@@ -95,7 +97,7 @@ test("a plan-decisions review round-trips create -> resolve -> wait over HTTP", 
   const answer = "Plan decisions submitted:\n\n• Where should sessions live?\n  → Redis";
   const resolved = await app.request(`/api/reviews/${id}/resolve`, {
     method: "POST",
-    headers: authed,
+    headers: dashboard,
     body: JSON.stringify({ action: "answer", response: answer }),
   });
   assert.equal(resolved.status, 200, "the resolve succeeds");
@@ -153,7 +155,7 @@ test("an explicit SDK identity owns its review when two sessions share a cwd", a
     if (reviewId) {
       await app.request(`/api/reviews/${reviewId}/resolve`, {
         method: "POST",
-        headers: authed,
+        headers: dashboard,
         body: JSON.stringify({ action: "answer", response: "second" }),
       });
     }
@@ -230,7 +232,7 @@ test("the MCP detach route is authenticated and bound to the review's session", 
 
   const cleanup = await app.request(`/api/reviews/${id}/resolve`, {
     method: "POST",
-    headers: authed,
+    headers: dashboard,
     body: JSON.stringify({ action: "answer", response: "yes" }),
   });
   assert.equal(cleanup.status, 200);
@@ -261,7 +263,7 @@ test("submitted and dismissed decision sets both leave Needs you when none remai
 
   const submitted = await app.request(`/api/reviews/${currentId}/resolve`, {
     method: "POST",
-    headers: authed,
+    headers: dashboard,
     body: JSON.stringify({ action: "answer", response: "Plan decisions submitted:\n\n• Current" }),
   });
   assert.equal(submitted.status, 200);
@@ -270,7 +272,7 @@ test("submitted and dismissed decision sets both leave Needs you when none remai
 
   const dismissed = await app.request(`/api/reviews/${priorId}/resolve`, {
     method: "POST",
-    headers: authed,
+    headers: dashboard,
     body: JSON.stringify({ action: "dismiss" }),
   });
   assert.equal(dismissed.status, 200);
@@ -321,7 +323,7 @@ test("every pending review kind can be dismissed without persisting a response",
     const id = await create(kind, title, reviewDecisions);
     const response = await app.request(`/api/reviews/${id}/resolve`, {
       method: "POST",
-      headers: authed,
+      headers: dashboard,
       body: JSON.stringify({ action: "dismiss", response: "must be discarded" }),
     });
     const review = registry.getReview(id);

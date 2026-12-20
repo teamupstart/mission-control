@@ -1403,3 +1403,14 @@ test("every drawer is one named region with one body and three ways out", () => 
     assert.match(html, /class="line-drawer" id="line-drawer" tabindex="-1"/);
   }
 });
+
+test("Review puts live blocks and failures under Needs you and leaves a lost session stalled", () => {
+  const facts = { since: 10, cause: "review", stopKey: "key" };
+  const html = reviewDrawer([
+    run({ id: "lost", status: "blocked", attention: null }),
+    run({ id: "live", status: "blocked", attention: { ...facts, need: "hard" } }),
+    run({ id: "failure", status: "failed", attention: { ...facts, need: "failed" } }),
+  ]);
+  assert.match(html, /2 need you · 1 stalled/);
+  assert.equal(html.match(/line-run-row is-waiting/g)?.length, 2);
+});

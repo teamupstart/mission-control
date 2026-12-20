@@ -310,8 +310,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
   // GET /api/instructions includes the saved resident instructions in the shared document.
   // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup (403 without trusted loopback JSON).
+  // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "3ab6eaa02d0f2af35b77aaa4f0eea44a6db7572486e9a3cc62edc91833849620");
+    "840d33e17155addd93c73800806bd4f3118267417369a9f401d3bec85ca7933f");
 });
 
 function sourceFiles(dir: string): string[] {

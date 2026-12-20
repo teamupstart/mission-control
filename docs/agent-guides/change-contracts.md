@@ -1829,6 +1829,11 @@ A skin is CSS only, and it is added in four places:
    paint wrong on your background (inks, text on solid fills, the failure family, the
    canvas, the `--select-chevron` data URI). Add an `@import` for it to
    `src/web/skins/index.css` in registry order. Default has no file: it is `:root`.
+   The shared chrome roles that buttons, fields, menus and dialogs paint with
+   (`--primary-fill`, `--primary-ink`, `--control-surface`, `--surface-hover`,
+   `--dialog-surface`, `--dialog-border`, `--elevation-floating`, `--focus-ring` and their
+   siblings in `:root`) default to mixes of the palette above, so a skin restates one only to
+   look different from that default. The Orca skins restate them all.
 3. **Pass `test/skins.test.ts`.** Against `--bg`, `--panel` and `--panel-2`, `--fg`, `--muted`,
    `--dim`, `--working`, `--idle`, `--attention`, `--danger` and `--held` must clear 4.5:1 and
    `--exited` 3:1, and the swatches must equal the file's values. Fix the skin, never the

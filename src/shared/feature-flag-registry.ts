@@ -64,6 +64,7 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
  */
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
  * The one owner of the workflow session recovery flag's id (default-on): the daemon's hidden note,
@@ -292,6 +293,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
     keywords: ["workflow", "intent", "decision", "review"],
+  },
+  {
+    id: WORKFLOW_INBOX_CARDS_FLAG_ID,
+    label: "Workflow attention",
+    description: "Count live workflow blocks, failures and overdue waits under Needs you on the Line.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change which workflow runs call for attention.",
+    keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
   },
   {
     id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,

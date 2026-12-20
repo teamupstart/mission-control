@@ -368,6 +368,12 @@ export const HookIngestSchema = z.object({
     checkOnly: z.literal(true).optional(),
   }).optional().catch(undefined),
   prompt: z.string().optional(),
+  /**
+   * Claude Code's id for the prompt a `UserPromptSubmit` carries (`prompt_id`). The same prompt's
+   * Remote Control turn carries it too, so the registry captures a phone prompt into Goal once
+   * whichever reports it first. Absent from a bridge installed before it was sent.
+   */
+  promptId: z.string().max(200).optional(),
   message: z.string().optional(),
   source: z.string().optional(),
   reason: z.string().optional(),

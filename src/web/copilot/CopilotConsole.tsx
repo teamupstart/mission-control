@@ -80,7 +80,7 @@ const STATIC_WINDOW_WIDTH = 1400;
 
 /** A user turn a person typed: not the opening turn, not a wake, not another agent's. */
 export function humanTurn(message: Pick<TranscriptMessage, "role" | "text" | "origin">): boolean {
-  if (message.role !== "user" || message.origin !== undefined) return false;
+  if (message.role !== "user" || (message.origin !== undefined && message.origin !== "remote")) return false;
   const text = message.text.trim();
   return text.length > 0 && !text.startsWith("[mission-resident:") && !text.includes(RESIDENT_OPENING_TURN);
 }

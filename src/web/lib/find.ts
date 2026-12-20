@@ -75,6 +75,7 @@ const ORIGIN_LABEL: Record<TurnOrigin, string> = {
   workflow: "workflow",
   resident: "resident",
   intent: "Intent notice",
+  remote: "Remote Control",
 };
 
 /** Who a turn belongs to, once. Every other authorship answer here is derived from it. */
@@ -101,6 +102,9 @@ export type TurnAuthor = "operator" | "agent" | TurnOrigin;
  */
 export function turnAuthor(m: TranscriptMessage): TurnAuthor {
   if (m.role === "assistant") return "agent";
+  // A Remote Control turn is the operator typing on their phone: theirs, and in "Yours". Its
+  // byline still says where it came from (`remoteTurnTag`), beside "you".
+  if (m.origin === "remote") return "operator";
   return m.origin ?? "operator";
 }
 

@@ -95,3 +95,22 @@ export const REMOTE_CONTROL_TERMINAL_BUSY = "Available when the terminal is at i
 export function terminalAtPrompt(session: Session): boolean {
   return session.state === "idle" && !agentActive(session) && !activePaneDialog(session);
 }
+
+/** The platform word Claude Code's `clientPlatform` names, as a person reads it. */
+const CLIENT_PLATFORM_WORDS: Record<string, string> = { android: "Android", ios: "iOS", web: "Web" };
+
+/** `clientPlatform` as a person reads it ("Android", "iOS", "Web"), or null when it is unknown. */
+export function clientPlatformWord(platform: string | null | undefined): string | null {
+  const value = platform?.trim();
+  if (!value) return null;
+  return CLIENT_PLATFORM_WORDS[value.toLowerCase()] ?? `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
+}
+
+/**
+ * The tag on a turn the operator typed through Remote Control (picked mock-up view 6): "via Remote
+ * Control (Android)", or "via Remote Control" when the row named no platform.
+ */
+export function remoteTurnTag(platform: string | null | undefined): string {
+  const word = clientPlatformWord(platform);
+  return word ? `via Remote Control (${word})` : "via Remote Control";
+}

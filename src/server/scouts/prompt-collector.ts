@@ -179,9 +179,10 @@ export function collectScoutPromptTrail(
         // evicted automated instruction. Keep known human rows only rather than inventing a
         // human author for it.
         if (context!.truncated) continue;
-        const attributed =
-          message.origin ??
-          dependencies.liveOrigin(context!.sessionId ?? session?.id ?? "", message.text);
+        // A Remote Control turn is the operator's own, typed on their phone.
+        const attributed = message.origin === "remote"
+          ? null
+          : message.origin ?? dependencies.liveOrigin(context!.sessionId ?? session?.id ?? "", message.text);
         if (attributed) continue;
         retain({
           entry: {

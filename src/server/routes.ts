@@ -63,6 +63,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
+import { isWorkflowSnoozeId } from "@shared/inbox/workflow-keys.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -10448,6 +10449,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const placementDisabled = disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
       if (placementDisabled) return placementDisabled;
     }
+    if (parsed.data.inbox?.categories?.workflowRuns !== undefined) {
+      if (operatorRefusal(c)) return c.json({ error: "Only the operator can change workflow visibility." }, 403);
+      const disabled = disabledFeatureResponse(c, WORKFLOW_INBOX_CARDS_FLAG_ID);
+      if (disabled) return disabled;
+    }
     if (parsed.data.inbox?.workflowRuns !== undefined) {
       if (operatorRefusal(c)) return c.json({ error: "Only the operator can change the workflow stall threshold." }, 403);
       const disabled = disabledFeatureResponse(c, WORKFLOW_INBOX_CARDS_FLAG_ID);
@@ -11588,20 +11594,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, claimed });
   });
 
-  // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----
-
-  // Behind the `inbox-title-bar` flag. The daemon computes `until` from its own clock, and the
-  // review snooze sweep deletes a snooze once it is due. Every write announces
-  // `attention_dismissals_changed`, which every window already refetches on.
-  app.get("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) =>
+  // Stuck and Workflow runs share the reminder clock. Either preview can be enabled alone.
+  const requireSnoozes: MiddlewareHandler = (c, next) =>
+    featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? next() : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
+  const snoozeGate = (workflow: boolean) => workflow
+    ? WORKFLOW_INBOX_CARDS_FLAG_ID : INBOX_TITLE_BAR_FLAG_ID;
+  app.get("/api/attention/snoozes", requireSnoozes, (c) =>
     c.json({ snoozes: listAttentionSnoozes() }));
   // Both writes are the operator's alone, by the test the question snooze routes use: an
-  // identified agent may neither hide a Stuck row nor cancel the operator's reminder.
-  const ONLY_THE_OPERATOR_STUCK = "Only the operator can set a Stuck row aside or bring it back";
-  app.post("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), async (c) => {
-    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_STUCK }, 403);
+  // identified agent may neither hide an Inbox row nor cancel the operator's reminder.
+  const ONLY_THE_OPERATOR_REMINDER = "Only the operator can set an Inbox row aside or bring it back";
+  app.post("/api/attention/snoozes", requireSnoozes, async (c) => {
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
     const parsed = await parseBody(c, SnoozeAttentionItemSchema);
     if (!parsed.ok) return parsed.res;
+    const disabled = disabledFeatureResponse(c, snoozeGate(parsed.data.rule === "workflow-run"));
+    if (disabled) return disabled;
     const now = Date.now();
     const snooze = snoozeAttentionItem({
       itemId: parsed.data.itemId,
@@ -11611,12 +11619,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
     registry.emitAttentionDismissalsChanged();
     // Unstuck: the operator asking to be reminded about a Stuck row later.
-    if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "unstuck" });
+    if (parsed.data.rule !== "workflow-run" && achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "unstuck" });
     return c.json({ ok: true, snooze });
   });
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
-  app.delete("/api/attention/snoozes/:itemId", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) => {
-    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_STUCK }, 403);
+  app.delete("/api/attention/snoozes/:itemId", requireSnoozes, (c) => {
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
+    const disabled = disabledFeatureResponse(c, snoozeGate(isWorkflowSnoozeId(c.req.param("itemId"))));
+    if (disabled) return disabled;
     const cleared = releaseAttentionSnoozes({ itemId: c.req.param("itemId") }, () => registry.emitAttentionDismissalsChanged());
     return c.json({ ok: true, cleared });
   });

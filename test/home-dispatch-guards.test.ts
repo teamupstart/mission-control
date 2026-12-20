@@ -323,8 +323,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
+  // Workflow cards add workflowRuns to GET /api/ui/config and workflow-run to POST /api/attention/snoozes.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "3c4119a7dc7845a9af6e04bb4988af6e031964376a503afa1561314448216d81");
+    "8bbc779345163d5ef8df36df004ce355ede70219629f4843a6baf6b306d28bdb");
 });
 
 function sourceFiles(dir: string): string[] {

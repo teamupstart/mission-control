@@ -45,7 +45,7 @@ import { PaneDialogPrompt } from "../PaneDialogPrompt.tsx";
 import { ForemanStrip } from "../ForemanStrip.tsx";
 import { SessionBlockerBand } from "../SessionBlockerBand.tsx";
 import { SessionAwaitingBand } from "../SessionAwaiting.tsx";
-import { StalledBand } from "../StalledTileFacts.tsx";
+import { StalledBand, WorkflowInboxLink } from "../StalledTileFacts.tsx";
 import type { Stall } from "@shared/stall.ts";
 import { ForemanDrawer, openEpisodeCount } from "../ForemanDrawer.tsx";
 import { WorkQueue } from "../WorkQueue.tsx";
@@ -235,6 +235,7 @@ export function ConsoleDetail({
   session,
   onBack,
   stall = null,
+  onOpenWorkflowInbox,
 }: {
   view: SessionViewProps;
   session: Session;
@@ -244,6 +245,7 @@ export function ConsoleDetail({
    * so the detail offers the same facts and fixes the Board card does.
    */
   stall?: Stall | null;
+  onOpenWorkflowInbox?: () => void;
   /**
    * The Board's way back, drawn at the head's leading edge. Given only when the rail head's back
    * button is not on screen to do the job: the Board opened this session with no rail beside it
@@ -1051,16 +1053,21 @@ export function ConsoleDetail({
             {/* An idle stall the Stalled section draws: the card's facts and fixes, here because
                 the rail row has room only for its mark and the inbox no longer lists it. Capped
                 like the bands above (`.detail-conv > .stalled-band`). */}
-            {stall && (
+            {stall ? (
               <StalledBand
                 session={session}
                 stall={stall}
+                onOpenWorkflowInbox={onOpenWorkflowInbox}
                 onMessage={() => focusReply()}
                 onOpenQueue={() => setTab("queue")}
                 onComplete={() => view.onComplete(session.id)}
                 onOpenRun={view.onOpenWorkflowRun}
                 onDismiss={view.onDismissStall ? () => view.onDismissStall!(session.id, stall) : undefined}
               />
+            ) : onOpenWorkflowInbox && (
+              <section className="stalled-band" aria-label="Workflow run">
+                <div className="stalled-band-row"><WorkflowInboxLink onOpen={onOpenWorkflowInbox} /></div>
+              </section>
             )}
             {dialog && <PaneDialogPrompt sessionId={session.id} dialog={dialog} note={session.note} />}
             {session.note && !noteCompanionsOpenAsk && (

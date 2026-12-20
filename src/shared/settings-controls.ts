@@ -1,5 +1,5 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -116,6 +116,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
     label: "Pipelines",
     description: "A pipeline whose lifecycle or engine stopped for a person.",
     keywords: ["pipeline", "halt", "lifecycle", "conductor"],
+  },
+  workflowRuns: {
+    label: "Workflow runs",
+    description: "Runs that need your help, including stalled runs and snoozed reminders.",
+    keywords: ["workflow", "blocked", "repair", "stalled"],
+    featureFlag: WORKFLOW_INBOX_CARDS_FLAG_ID,
   },
   stuck: {
     label: "Stuck sessions",
@@ -1210,6 +1216,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   },
   INBOX_WRITTEN_DETAIL_CONTROL,
   ...INBOX_CATEGORY_CONTROLS,
+  {
+    id: "inbox-workflow-stall",
+    label: "Workflow stall threshold",
+    description: "How many minutes a workflow can wait without progress before appearing in the Inbox.",
+    category: "inbox",
+    anchor: "inbox/workflow-stall",
+    requiredFlags: [...inboxCategoryRequiredFlags("workflowRuns")],
+    keywords: ["workflow", "stall", "minutes", "threshold"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
   // Settings > Achievements, drawn while the `achievements` preview is on. Jumps rather than
   // toggles: the off switch shows a note during the preview, and the chime row sits beside its
   // Hear it button, which a flip from the palette would leave behind. Both keys stay

@@ -252,7 +252,7 @@ function parkedRunFor(
   s: Session,
   runs: readonly WorkflowRunSummary[],
 ): WorkflowRunSummary | null {
-  return runs.find((run) => run.sessionId === s.id && workflowRunParkedOnSession(run.status))
+  return runs.find((run) => run.sessionId === s.id && !run.attention && workflowRunParkedOnSession(run.status))
     ?? null;
 }
 

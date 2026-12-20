@@ -389,8 +389,7 @@ ask the agent to prepare the change.
 Every row also has **Open session** and **Dismiss**, and a message box to the agent when the
 session can receive messages. A session that cannot, such as one driven by a pipeline engine or
 one with no pane to type into, has no message box, no reply box on an escalation, and no Nudge,
-Continue or Tell it to push, because each of those sends a message. There is no Cancel on any
-inbox card.
+Continue or Tell it to push, because each of those sends a message. Only the [workflow card](#workflow-runs-preview) offers Cancel.
 
 - **Nudge**, **Continue** and **Tell it to push** queue a fixed message, through the same outbox
   as a typed one. They are recorded as Mission Control's words rather than yours, so they never
@@ -598,6 +597,30 @@ refused, and the newer dismissal stands. If the row is still showing in that win
 appears beneath it ("another window dismissed this since this one last looked"); if the newer
 dismissal already hides the row there, there is nothing left to show and no message appears.
 
+### Workflow runs (preview)
+
+Enable **Workflow attention** under Feature flags to see one card per run that needs you.
+**Workflow runs** follows questions from agents. Blocks, owed actions and failures come first,
+then stalled runs, oldest first within each group. A run whose session has gone leaves the list.
+The Inbox, Need you, tray and dock count each visible run once, even when several repositories
+share one session. If the session was already in Needs you, its first run takes that place.
+
+Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
+a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches
+this repository's workflow and asks the session to publish. When the checkout has nothing to
+publish or the session cannot receive messages, the label reads **Cancel run**. The daemon
+checks again when you click. These actions have no confirmation dialog.
+
+**Dismiss** hides just this stop. **Remind me later** moves it to Snoozed, where **Show now**
+brings it back. When anyone moves the run, the card disappears or updates to the next stop.
+For a parked run, Idle's **In your Inbox** opens the visible card. Turning off **Workflow runs**,
+dismissing the stop or snoozing it also hides that link. The same stop stays out of **Stuck**
+and Idle's **Stalled** section so it cannot ask twice. You can still open the run in **Runs**.
+Other idle work keeps its own rules.
+
+In **Settings > Inbox**, the workflow stall threshold defaults to 15 minutes. Choose a whole
+number from 5 to 240. Time the session spends working does not count toward a stall.
+
 ### Inbox categories
 
 With the `inbox-title-bar` [flag](feature-flags.md#shipped-flags) on, you choose what reaches the
@@ -608,7 +631,7 @@ flags** and **Alpha updates** say, and only switching **Inbox in the title bar**
 is inert and the inbox behaves as described above.
 
 **Settings > Inbox** has one checkbox per kind of row: session control requests, parked on a menu,
-ensemble decisions, pipelines, stuck sessions, waiting on you, and reports. Every one is on until
+ensemble decisions, pipelines, stuck sessions, waiting on you, reports, and **Workflow runs** during the preview. Every one is on until
 you turn it off. A category that is off leaves the list, the tabs and the
 [Inbox mark](#inbox-in-the-title-bar)'s figures, and nothing is
 answered, resolved or marked read, so turning it on again shows the same rows. Questions from

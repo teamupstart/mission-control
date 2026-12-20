@@ -1,3 +1,4 @@
+import type { SessionViewProps } from "../components/layouts/types.ts";
 import type { Session } from "@shared/types.ts";
 import type { Stall } from "@shared/stall.ts";
 import { parkedMissingStep } from "./stall-actions.ts";
@@ -12,6 +13,17 @@ export {
   NO_STALLED_SESSIONS,
   stalledSessions,
 } from "@shared/inbox/columns.ts";
+
+/** Only a session drawn under Stalled can show its facts or its Inbox link. */
+export function stalledCardProps(view: SessionViewProps, drawn: ReadonlySet<string>, id: string) {
+  if (!drawn.has(id)) return { stall: null };
+  const key = view.workflowInboxLinks?.get(id);
+  const open = view.onOpenInboxItem;
+  return {
+    stall: view.stalledById?.get(id) ?? null,
+    onOpenWorkflowInbox: key && open ? () => open(key) : undefined,
+  };
+}
 
 /** The board prints all the facts. The rail has room for the first. */
 export function stalledFactRows(session: Session, stall: Stall) {

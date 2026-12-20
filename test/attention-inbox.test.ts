@@ -1,3 +1,4 @@
+import { ladderDetail } from "./helpers/workflow-ladder.ts";
 /**
  * What is at stake: ONE place to drain everything that needs a person.
  *
@@ -516,12 +517,13 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
 });
 
 test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they are derived in", () => {
-  // R24: Decisions, Questions from agents, Workflow library approvals, Parked on a menu, Pipeline lifecycle, Pipeline halts,
+  // R24: Decisions, Questions from agents, Workflow library approvals, Workflow runs, Session control requests, Parked on a menu, Pipeline lifecycle, Pipeline halts,
   // Waiting on you, Stuck, Did not fit, Stuck finalizations, Did not start, Replies, Reports.
   assert.deepEqual([...INBOX_SECTION_ORDER], [
     "ensemble_decision",
     "session_reviews",
     "authoring_card",
+    "workflow_run",
     "session_control_request",
     "session_dialog",
     "pipeline_commission",
@@ -572,6 +574,8 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
         { id: "apply", label: "Publish v1" }, { id: "decline", label: "Don't publish" },
       ] }] }),
     ],
+    workflowRuns: [{ ...ladderDetail("changes").summary, id: "wf", sessionId: "s-ask",
+      attention: { need: "owed", cause: "waiting", since: 1000, stopKey: "wf:owed:review:2" } }],
     stalls: [stall("s-quiet")],
     ensembles: [
       mkEnsembleSummary({ id: "run-stuck", status: "finalizing", error: "ref vanished" }),

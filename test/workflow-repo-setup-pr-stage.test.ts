@@ -297,8 +297,10 @@ test("reached-default: a merge commit that writes AGENTS.md in its own resolutio
 function withGitHub(pulls: Map<string, unknown[]> | null) {
   const run = async (bin: string, args: string[], options: { cwd: string; timeoutMs: number }) => {
     if (bin !== "gh") return realRun(bin, args, options);
-    const sha = /^repos\/acme\/r\/commits\/([0-9a-f]{40})\/pulls$/.exec(args[1] ?? "")?.[1];
-    if (!pulls || !sha) return { code: 1, stdout: "", stderr: "gh: HTTP 502", outcomeUnknown: false, overflowed: false };
+    // The call must pin github.com, so an inherited GH_HOST cannot redirect it.
+    const pinned = args[0] === "api" && args[1] === "--hostname" && args[2] === "github.com";
+    const sha = /^repos\/acme\/r\/commits\/([0-9a-f]{40})\/pulls$/.exec(args.find((arg) => arg.startsWith("repos/")) ?? "")?.[1];
+    if (!pulls || !sha || !pinned) return { code: 1, stdout: "", stderr: "gh: HTTP 502", outcomeUnknown: false, overflowed: false };
     return { code: 0, stdout: JSON.stringify(pulls.get(sha) ?? []), stderr: "", outcomeUnknown: false, overflowed: false };
   };
   return { run: run as never, githubRepository: async () => "acme/r" };

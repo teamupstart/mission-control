@@ -358,11 +358,13 @@ export const REPO_SETUP_LIST_CUT = "list-cut";
 
 /**
  * The `gh pr list` arguments both the daemon's lookup and the agent's first step run, for
- * `repository` (`owner/name`, origin's). Always named: a bare `gh pr list` lets gh choose the base
- * repository, which in a fork with an `upstream` remote is the parent, not origin.
+ * `repository` (`owner/name`, origin's, which is always on github.com). Always named, host included:
+ * a bare `gh pr list` lets gh choose the base repository, which in a fork with an `upstream`
+ * remote is the parent, not origin, and an unqualified name follows an inherited `GH_HOST`.
  */
 export function repoSetupPrListArgs(repository: string): string[] {
-  return ["pr", "list", "--repo", repository, "--state", "open", "--limit", String(REPO_SETUP_PR_LIST_LIMIT), "--json", "url,headRefName,body,files,changedFiles"];
+  // Host-qualified: an inherited GH_HOST (an Enterprise host) must not redirect the check.
+  return ["pr", "list", "--repo", `github.com/${repository}`, "--state", "open", "--limit", String(REPO_SETUP_PR_LIST_LIMIT), "--json", "url,headRefName,body,files,changedFiles"];
 }
 
 /** The reason a setup task cannot be filed or launched without a GitHub `origin` (D8). */

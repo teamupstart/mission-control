@@ -352,7 +352,7 @@ async function originGitHubRepository(checkout: string, execute: Runner): Promis
  * (`GET /repos/{repo}/commits/{sha}/pulls`), or null when GitHub did not answer readably.
  */
 async function mergedPullRequestCommits(execute: Runner, checkout: string, repository: string, oid: string, branch: string): Promise<string[] | null> {
-  const result = await execute("gh", ["api", `repos/${repository}/commits/${oid}/pulls`], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });
+  const result = await execute("gh", ["api", "--hostname", "github.com", `repos/${repository}/commits/${oid}/pulls`], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });
   if (result.code !== 0 || result.outcomeUnknown) return null;
   try {
     const prs = JSON.parse(result.stdout) as unknown;

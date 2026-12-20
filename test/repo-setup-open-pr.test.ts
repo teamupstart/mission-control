@@ -79,5 +79,5 @@ test("the intent points at the first-step block, renders the invocation on its o
   const block = contract.repoSetupFirstStepBlock(["https://github.com/acme/widgets/pull/7"], "acme/widgets");
   assert.ok(block.startsWith(contract.REPO_SETUP_FIRST_STEP_HEADING));
   assert.ok(block.includes(contract.repoSetupPrCheckCommand(["https://github.com/acme/widgets/pull/7"], "acme/widgets")));
-  assert.ok(block.includes("gh pr list --repo acme/widgets "), "the first-step command names origin's repository, never gh's own choice");
+  assert.ok(block.includes("gh pr list --repo github.com/acme/widgets "), "the first-step command names origin's repository and host, never gh's own choice or an inherited GH_HOST");
 });

@@ -196,8 +196,9 @@ decides.
 
 The pull request lookup (`findPreviousSetupRun` in `src/server/repo-setup/open-pr.ts`) lists the
 open pull requests of origin's repository once
-(`gh pr list --repo <owner/name> --state open --limit 1000 --json url,headRefName,body,files`;
-named, because gh's own choice in a fork with an `upstream` remote is the parent)
+(`gh pr list --repo github.com/<owner/name> --state open --limit 1000 --json url,headRefName,body,files,changedFiles`;
+named with its host, because gh's own choice in a fork with an `upstream` remote is the parent,
+and an unqualified name follows an inherited `GH_HOST`)
 and counts one as an earlier setup run when any of four signals holds (one table,
 `REPO_SETUP_PR_SIGNAL_RULES`, states each signal once as a field, an operator and an operand; the
 daemon's matcher and the agent's jq filter are both generated from it): its URL is one Mission

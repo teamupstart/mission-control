@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { HoldingRefusal, WorktreeHolding } from "../src/server/worktrees/holding.ts";
@@ -125,18 +125,21 @@ test("forcePurge removes stuck moving, restoring and purging entries and refuses
   assert.deepEqual(await holding.listStuck(), []);
 });
 
-test("forcePurge runs best-effort git unlock/remove/prune and falls back to removeTree when git fails", async (t) => {
+test("forcePurge runs best-effort git unlock/remove, falls back to removeTree, and prunes only after content is gone", async (t) => {
   const dir = realpathSync(tempDir("holding-force-purge-git-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "holding");
-  const gitCalls: string[][] = [];
+  const events: string[] = [];
   const holding = new WorktreeHolding({
     root,
     now: () => 1_900_000_000_000,
-    remove: async (path) => rmSync(path, { recursive: true }),
+    remove: async (path) => {
+      events.push("fs:remove");
+      rmSync(path, { recursive: true });
+    },
     measure: async () => 512,
     git: async (_repoRoot, args) => {
-      gitCalls.push([...args]);
+      events.push(`git:${args.slice(0, 2).join(" ")}`);
       return { ok: false, detail: "git registration broken" };
     },
   });
@@ -145,12 +148,10 @@ test("forcePurge runs best-effort git unlock/remove/prune and falls back to remo
 
   await holding.forcePurge("500-eeeeeeee");
   assert.equal(existsSync(join(root, "500-eeeeeeee")), false);
-  assert.equal(gitCalls.some((args) => args[0] === "worktree" && args[1] === "unlock"), true);
-  assert.equal(gitCalls.some((args) => args[0] === "worktree" && args[1] === "remove" && args[2] === "--force"), true);
-  assert.equal(gitCalls.some((args) => args[0] === "worktree" && args[1] === "prune"), true);
+  assert.deepEqual(events, ["git:worktree unlock", "git:worktree remove", "fs:remove", "git:worktree prune"]);
 });
 
-test("forcePurge preserves the manifest if remove fails so the entry remains retryable", async (t) => {
+test("forcePurge journals purging before remove so moving and restoring partial failures never turn into held", async (t) => {
   const dir = realpathSync(tempDir("holding-force-purge-fail-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "holding");
@@ -165,13 +166,24 @@ test("forcePurge preserves the manifest if remove fails so the entry remains ret
     measure: async () => 512,
   });
   writeEntry(root, "600-ffffffff", "purging", { kind: "folder", repoRoot: null });
+  writeEntry(root, "601-11111111", "moving", { kind: "folder", repoRoot: null });
+  writeEntry(root, "602-22222222", "restoring", { kind: "folder", repoRoot: null });
 
-  await assert.rejects(() => holding.forcePurge("600-ffffffff"), /EACCES/);
-  assert.equal(existsSync(join(root, "600-ffffffff", "manifest.json")), true, "manifest survives failed remove");
-  assert.deepEqual((await holding.listStuck()).map((entry) => entry.id), ["600-ffffffff"]);
+  for (const id of ["600-ffffffff", "601-11111111", "602-22222222"]) {
+    await assert.rejects(() => holding.forcePurge(id), /EACCES/);
+    const manifest = JSON.parse(readFileSync(join(root, id, "manifest.json"), "utf8")) as { state: string };
+    assert.equal(manifest.state, "purging", `${id} is persisted as purging before remove fails`);
+  }
+  // Reconcile without purge allowed must keep them stuck/purging rather than converting to held.
+  const reconciled = await holding.reconcile([], { purge: () => false });
+  assert.equal(reconciled.unpurged, 3);
+  assert.deepEqual(await holding.list(), [], "partially removed moving/restoring entries must not become held");
+  assert.deepEqual((await holding.listStuck()).map((entry) => entry.id), ["600-ffffffff", "601-11111111", "602-22222222"]);
 
   fail = false;
-  await holding.forcePurge("600-ffffffff");
-  assert.equal(existsSync(join(root, "600-ffffffff")), false);
+  for (const id of ["600-ffffffff", "601-11111111", "602-22222222"]) {
+    await holding.forcePurge(id);
+    assert.equal(existsSync(join(root, id)), false);
+  }
   assert.deepEqual(await holding.listStuck(), []);
 });

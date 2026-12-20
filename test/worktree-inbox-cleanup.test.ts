@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import type { Task, TaskStatus } from "../src/shared/types.ts";
 import {
+  classifyInboxCleanupFailure,
   holdingCleanupIssueId,
   leftoverCleanupIssueId,
   readSweepState,
@@ -32,7 +33,7 @@ import { ReviewManager } from "../src/server/reviews.ts";
 import { buildApp } from "../src/server/routes.ts";
 import { TaskManager } from "../src/server/tasks.ts";
 import { REPORT_ONLY_ELIGIBLE } from "../src/server/task-worktree-retention.ts";
-import { CheckLeaseManager } from "../src/server/workflows/check-lease.ts";
+import { CheckLeaseManager, CheckLeaseStore } from "../src/server/workflows/check-lease.ts";
 import { WorktreeSweep } from "../src/server/worktrees/automatic-cleanup.ts";
 import { WorktreeHolding } from "../src/server/worktrees/holding.ts";
 import { WorktreeInboxCleanup } from "../src/server/worktrees/inbox-cleanup.ts";
@@ -269,7 +270,7 @@ function createHarness(
       reclaim: (id) => tasks.reclaim(id),
     },
     checks,
-    checkRecovery: async () => "unknown",
+    checkRecovery: async () => "empty",
     notifyChanged: () => registry.emitWorktreesChanged(),
     diskBytes: async () => 2048,
     occupancy,
@@ -1109,4 +1110,135 @@ test("batch partial failure cleans unoccupied items and reports occupied item wi
   assert.equal(existsSync(d2), true, "occupied item preserved");
   assert.equal(existsSync(d3), false);
   assert.deepEqual(body.state.issues.map((i) => i.id), [id2], "state.issues dropped the 2 cleaned items immediately");
+});
+
+// ---- Pool-slot live terminal task, manual, and check owners + failure classification ------------
+
+test("cleans pool slots owned by a live finished task (guarding secondary checkouts), manual lease, and check lease", async (t) => {
+  const h = createHarness(t);
+  const { clone: repo1 } = mkOriginAndClone("inbox-slot-owners-1-");
+  const { clone: repo2 } = mkOriginAndClone("inbox-slot-owners-2-");
+
+  // 1. Live terminal task owning a pool slot (primary) + a secondary disposable Git checkout
+  const taskId = `inbox-cleanup-live-slot-task-${++seq}`;
+  const acquiredTaskSlot = await h.manager.acquire({
+    repositoryPath: repo1,
+    baseSha: gitIn(repo1, "rev-parse", "HEAD"),
+    owner: { kind: "task", key: `${taskId}:0` },
+  });
+  assert.equal(acquiredTaskSlot.outcome, "acquired");
+  if (acquiredTaskSlot.outcome !== "acquired") return;
+  const secondaryWt = mkLinkedWorktree(repo2, "feat/slot-secondary", join(h.dir, "slot-secondary-wt"));
+  writeFileSync(join(secondaryWt, "uncommitted.txt"), "important local file\n");
+
+  const finishedTask = makeTask({
+    id: taskId,
+    repoRoot: repo1,
+    worktreePath: acquiredTaskSlot.lease.path,
+    branch: "feat/slot-primary",
+    provider: "mission",
+    worktreeLeaseId: acquiredTaskSlot.lease.leaseId,
+    status: "done",
+    extraRepos: [{
+      repoRoot: repo2,
+      worktreePath: secondaryWt,
+      branch: "feat/slot-secondary",
+      baseSha: null,
+      provider: "git",
+      worktreeLeaseId: null,
+      prUrl: null,
+      prState: null,
+      mergedAt: null,
+    }],
+  });
+  // Flag the slot as an operator quarantine while still holding the finished task's active lease
+  db.prepare(`UPDATE worktree_slots SET state = 'quarantined', quarantine_category = 'state', quarantine_reason = 'dirty slot' WHERE id = ?`)
+    .run(acquiredTaskSlot.lease.slotId);
+  h.registry.upsertTask(finishedTask);
+  insertRetentionRow(finishedTask.id, "secondary checkout has untracked files");
+  const taskSlotIssueId = slotCleanupIssueId(acquiredTaskSlot.lease.slotId);
+
+  // When the secondary Git checkout is occupied, cleaning the pool slot MUST refuse as occupied
+  const canonicalSecondary = canonicalWorktreePath(secondaryWt);
+  h.setOccupancy(async (paths) => new Map(paths.map((p) => [
+    p,
+    canonicalWorktreePath(p) === canonicalSecondary
+      ? {
+          status: "known" as const,
+          occupants: [{ pid: 7777, ppid: 1, startRaw: "now", startMs: 1, command: "vim", cwd: p, knownOwner: null }],
+        }
+      : { status: "known" as const, occupants: [] },
+  ])));
+  h.setIssues([makeIssue({
+    id: taskSlotIssueId,
+    targetKind: "pool-slot",
+    sweepClass: "pool-lease",
+    path: acquiredTaskSlot.lease.path,
+  })]);
+
+  const blocked = await h.cleanup.run([taskSlotIssueId]);
+  assert.deepEqual(blocked.cleaned, []);
+  assert.equal(blocked.failed[0]!.code, "occupied");
+  assert.equal(existsSync(secondaryWt), true, "occupied secondary Git checkout preserved");
+  assert.notEqual(getTaskWorktreeRetention(finishedTask.id), null, "retention row preserved on refusal");
+
+  // Once idle, cleaning the pool slot reclaims the task, releases the slot, and deletes retention
+  h.setOccupancy(async (paths) => new Map(paths.map((p) => [p, { status: "known" as const, occupants: [] }])));
+  const cleanedTaskSlot = await h.cleanup.run([taskSlotIssueId]);
+  assert.deepEqual(cleanedTaskSlot.failed, []);
+  assert.deepEqual(cleanedTaskSlot.cleaned.map((c) => c.id), [taskSlotIssueId]);
+  assert.equal(h.manager.store.slot(acquiredTaskSlot.lease.slotId)?.state, "available");
+  assert.equal(existsSync(secondaryWt), false, "secondary checkout reclaimed with task");
+  assert.equal(getTaskWorktreeRetention(finishedTask.id), null, "retention row deleted after reclaim ok");
+
+  // 2. Active manual lease on a pool slot
+  const acquiredManual = await h.manager.acquire({
+    repositoryPath: repo1,
+    baseSha: gitIn(repo1, "rev-parse", "HEAD"),
+    owner: { kind: "manual", key: "inbox-manual-slot" },
+  });
+  assert.equal(acquiredManual.outcome, "acquired");
+  if (acquiredManual.outcome !== "acquired") return;
+  const manualSlotIssueId = slotCleanupIssueId(acquiredManual.lease.slotId);
+
+  // 3. Active check lease on a pool slot
+  const checkAttemptId = `inbox-check-attempt-${++seq}`;
+  const acquiredCheck = await h.manager.acquire({
+    repositoryPath: repo1,
+    baseSha: gitIn(repo1, "rev-parse", "HEAD"),
+    owner: { kind: "check", key: checkAttemptId },
+  });
+  assert.equal(acquiredCheck.outcome, "acquired");
+  if (acquiredCheck.outcome !== "acquired") return;
+  const checkStore = new CheckLeaseStore(db);
+  checkStore.insertHeld({
+    attemptId: checkAttemptId,
+    submissionId: "sub-inbox-check",
+    nodeId: "check-inbox",
+    repoRoot: repo1,
+    leasePath: acquiredCheck.lease.path,
+    holderToken: acquiredCheck.lease.leaseId,
+    provider: "mission",
+    leaseId: acquiredCheck.lease.leaseId,
+    now: Date.now(),
+  });
+  t.after(() => checkStore.delete(checkAttemptId));
+  const checkSlotIssueId = slotCleanupIssueId(acquiredCheck.lease.slotId);
+
+  h.setIssues([
+    makeIssue({ id: manualSlotIssueId, targetKind: "pool-slot", sweepClass: "pool-lease", path: acquiredManual.lease.path }),
+    makeIssue({ id: checkSlotIssueId, targetKind: "pool-slot", sweepClass: "pool-lease", path: acquiredCheck.lease.path }),
+  ]);
+
+  const ownerRes = await h.cleanup.run([manualSlotIssueId, checkSlotIssueId]);
+  assert.deepEqual(ownerRes.failed, []);
+  assert.deepEqual(ownerRes.cleaned.map((c) => c.id), [manualSlotIssueId, checkSlotIssueId]);
+  assert.equal(h.manager.store.slot(acquiredManual.lease.slotId)?.state, "available");
+  assert.equal(h.manager.store.slot(acquiredCheck.lease.slotId)?.state, "available");
+});
+
+test("classifyInboxCleanupFailure keeps git file-status prose as git-error and maps cleanup contention to occupied", () => {
+  assert.equal(classifyInboxCleanupFailure("fatal: worktree contains modified or untracked files"), "git-error");
+  assert.equal(classifyInboxCleanupFailure("this task's resources are already being cleaned up"), "occupied");
+  assert.equal(classifyInboxCleanupFailure("scout archive could not be published"), "fs-error");
 });

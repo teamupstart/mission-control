@@ -23,7 +23,7 @@ import { run } from "../util/exec.ts";
 import { worktreeRepositoryIdentity } from "../util/git.ts";
 import { removeTree } from "../util/remove-tree.ts";
 import type { WorktreeOccupancy } from "./occupancy.ts";
-import { describeWorktreeOccupants } from "./occupancy.ts";
+import { describeWorktreeOccupants, worktreeOccupancyBlocker } from "./occupancy.ts";
 import { observeWorktreeLink } from "./orphan.ts";
 import {
   answered,
@@ -1038,15 +1038,8 @@ export class WorktreeLeftovers {
     return entry.view.kind === "orphaned" ? readOrphan(path, entry.commonDir!) : readResidue(path);
   }
 
-  private async occupied(path: string): Promise<string | null> {
-    let seen: WorktreeOccupancy | undefined;
-    try {
-      seen = (await this.deps.occupancy([path])).get(path);
-    } catch {
-      seen = undefined;
-    }
-    if (!seen || seen.status === "unknown") return `process occupancy of ${path} is unknown`;
-    return seen.occupants.length > 0 ? `${path} is in use by ${seen.occupants.length} process(es)` : null;
+  private occupied(path: string): Promise<string | null> {
+    return worktreeOccupancyBlocker((paths) => this.deps.occupancy(paths), [path]);
   }
 
   /**
@@ -1270,7 +1263,7 @@ export class WorktreeLeftovers {
     } else if (!resolveDanglingLinkRepo(link.gitDir, known)) {
       return { ok: false, code: "fs-error", error: "folder belongs to an unknown repository" };
     }
-    return this.removeVerified(targetPath, "leftover folder");
+    return await this.removeVerified(targetPath, "leftover folder");
   }
 
   /**
@@ -1348,7 +1341,7 @@ export class WorktreeLeftovers {
           : "whether a known repository registers this folder could not be verified",
       };
     }
-    return this.removeVerified(targetPath, "unknown-repository folder");
+    return await this.removeVerified(targetPath, "unknown-repository folder");
   }
 
   /** Locate the main repository root that registers `targetPath`, plus lock/broken-metadata signals. */

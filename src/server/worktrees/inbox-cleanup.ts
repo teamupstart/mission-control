@@ -1,5 +1,3 @@
-import { lstat } from "node:fs/promises";
-import { join } from "node:path";
 import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
 import { parseLeftoverCheckoutId } from "@shared/worktrees.ts";
@@ -18,7 +16,7 @@ import type { TaskManager } from "../tasks.ts";
 import type { WorktreeSweep } from "./automatic-cleanup.ts";
 import { HoldingRefusal, type WorktreeHolding } from "./holding.ts";
 import type { WorktreeLeftovers } from "./leftovers.ts";
-import { describeWorktreeOccupants, inspectWorktreeOccupancy, type WorktreeOccupancy } from "./occupancy.ts";
+import { inspectWorktreeOccupancy, worktreeOccupancyBlocker, type WorktreeOccupancy } from "./occupancy.ts";
 import type { WorktreeOperationsService } from "./operations.ts";
 import { reserveWorktreeCleanup } from "./use-reservation.ts";
 
@@ -31,8 +29,6 @@ import { reserveWorktreeCleanup } from "./use-reservation.ts";
  * with per-item fault isolation and strict active-task, occupancy, and containment guards.
  */
 
-const HOLDING_ID = /^[0-9]+-[0-9a-f]{8}$/;
-
 export interface WorktreeInboxCleanupDeps {
   sweep: Pick<WorktreeSweep, "attentionState" | "revalidateAttention">;
   operations: Pick<WorktreeOperationsService, "exclusive" | "resetOrDestroySlotForInbox">;
@@ -40,7 +36,7 @@ export interface WorktreeInboxCleanupDeps {
     WorktreeLeftovers,
     "removeDirectLeftover" | "removeRegisteredLeftover" | "removeUnknownRepositoryLeftover"
   > | null;
-  holding: Pick<WorktreeHolding, "forcePurge" | "root">;
+  holding: Pick<WorktreeHolding, "forcePurge">;
   tasks: Pick<TaskManager, "reclaim">;
   getTask: (id: string) => Task | null | undefined;
   deleteTaskRetention: (taskId: string) => void;
@@ -56,16 +52,6 @@ type ItemOutcome =
 function compactError(message: string): string {
   const normalized = message.trim().replace(/\s+/g, " ");
   return normalized.length <= 500 ? normalized || "cleanup failed" : `${normalized.slice(0, 499)}…`;
-}
-
-async function pathPresent(path: string): Promise<boolean> {
-  try {
-    await lstat(path);
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code !== "ENOENT" && code !== "ENOTDIR";
-  }
 }
 
 export class WorktreeInboxCleanup {
@@ -168,13 +154,13 @@ export class WorktreeInboxCleanup {
     }
     try {
       if (paths.length > 0) {
-        const blocker = await this.occupancyBlocker(paths);
+        const blocker = await worktreeOccupancyBlocker(this.deps.occupancy, paths);
         if (blocker) return { ok: false, code: "occupied", error: blocker };
       }
       const reclaimed = await this.deps.tasks.reclaim(task.id);
       if (!reclaimed.ok) {
         const message = reclaimed.error ?? "task cleanup was refused";
-        return { ok: false, code: classifyInboxCleanupFailure(message, { classifyFs: true }), error: message };
+        return { ok: false, code: classifyInboxCleanupFailure(message), error: message };
       }
       // Retention-row invariant: delete strictly after reclaim confirms all checkouts released.
       this.deps.deleteTaskRetention(task.id);
@@ -209,59 +195,32 @@ export class WorktreeInboxCleanup {
   }
 
   private async cleanHoldingEntry(holdingId: string): Promise<ItemOutcome> {
-    if (!HOLDING_ID.test(holdingId)) {
-      return { ok: false, code: "fs-error", error: "invalid holding entry identifier" };
-    }
-    const contentPath = join(this.deps.holding.root, holdingId, "content");
-    let reservation: Disposable | null = null;
-    if (await pathPresent(contentPath)) {
-      reservation = reserveWorktreeCleanup([contentPath]);
-      if (!reservation) {
-        return {
-          ok: false,
-          code: "occupied",
-          error: "a launch, resume, dispatch, or cleanup has reserved this holding entry",
-        };
-      }
-    }
     try {
-      if (reservation) {
-        const blocker = await this.occupancyBlocker([contentPath]);
-        if (blocker) return { ok: false, code: "occupied", error: blocker };
-      }
-      await this.deps.holding.forcePurge(holdingId);
+      await this.deps.holding.forcePurge(holdingId, async (contentPath, proceed) => {
+        using reservation = reserveWorktreeCleanup([contentPath]);
+        if (!reservation) {
+          throw new HoldingRefusal(
+            "a launch, resume, dispatch, or cleanup has reserved this holding entry",
+            false,
+            "occupied",
+          );
+        }
+        const blocker = await worktreeOccupancyBlocker(this.deps.occupancy, [contentPath]);
+        if (blocker) throw new HoldingRefusal(blocker, false, "occupied");
+        await proceed();
+      });
       return { ok: true };
     } catch (error) {
       if (error instanceof HoldingRefusal) {
-        return {
-          ok: false,
-          code: /no stuck holding entry/i.test(error.message) ? "not-found" : "fs-error",
-          error: error.message,
-        };
+        const code: InboxWorktreeCleanupFailureCode = error.code === "occupied"
+          ? "occupied"
+          : error.code === "not-found"
+            ? "not-found"
+            : "fs-error";
+        return { ok: false, code, error: error.message };
       }
       return { ok: false, code: "fs-error", error: error instanceof Error ? error.message : String(error) };
-    } finally {
-      reservation?.[Symbol.dispose]();
     }
-  }
-
-  private async occupancyBlocker(paths: readonly string[]): Promise<string | null> {
-    let observed: Map<string, WorktreeOccupancy>;
-    try {
-      observed = await this.deps.occupancy(paths);
-    } catch (error) {
-      return `process occupancy inspection failed: ${compactError(String(error))}`;
-    }
-    for (const path of paths) {
-      const seen = observed.get(path);
-      if (!seen || seen.status === "unknown") {
-        return seen?.reason ?? "process occupancy is unknown";
-      }
-      if (seen.occupants.length > 0) {
-        return describeWorktreeOccupants(seen.occupants) ?? `${seen.occupants.length} process(es) occupy this checkout`;
-      }
-    }
-    return null;
   }
 }
 

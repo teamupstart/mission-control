@@ -7318,9 +7318,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // the agent's prompt hook never takes them for the operator's Goal. A free-form reply from the
   // same row goes through /send like any other message.
   app.post("/api/sessions/:id/inbox-message", async (c) => {
+    const parsed = await parseBody(c, InboxMessageSchema);
+    // A driver can replace the conversation while the request body is being read.
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ ok: false, error: "no such session" }, 404);
-    const parsed = await parseBody(c, InboxMessageSchema);
     if (!parsed.ok) return parsed.res;
     if (!pendingTurns) return c.json({ ok: false, error: "pending turns are unavailable" }, 503);
     const manager = parsed.data.runId && featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? workflowManager() : null;

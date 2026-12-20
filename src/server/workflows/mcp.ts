@@ -1,4 +1,6 @@
 import { canMessage } from "@shared/pane.ts";
+import { recoveryRoute } from "@shared/workflow-actions.ts";
+import { recoveryReceipt } from "./recovery-receipt.ts";
 import { mcpRecoveryOrigin } from "./recovery-move.ts";
 import { redactUnverifiedForSession, redactUnverifiedResponse } from "./session-redaction.ts";
 import type { Context, Hono } from "hono";
@@ -248,17 +250,17 @@ export function registerWorkflowMcpRoutes(
     // A recovery request names the offer it was made under. If the run now offers something else
     // (a push changed the Inspector verdict), it is refused rather than run on a stale reading.
     const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
-    if (request.action === "cancel-and-publish" && !cards) {
+    const route = recoveryRoute(request.action);
+    if (route?.preview && !cards) {
       return c.json({ code: "feature_disabled", error: "Workflow attention is disabled." }, 409);
     }
     if ((cards || featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)) && "runId" in request
       && "requestId" in request.parameters && typeof request.parameters.requestId === "string") {
       const found = manager.run(request.runId);
-      if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId,
-        request.action === "cancel-and-publish"
-          ? manager.store.publishHandoff(request.parameters.requestId)?.runId === request.runId
-          : manager.runRecordedRequest(request.runId, request.parameters.requestId),
-        cards ? request.action : undefined)) {
+      if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId, {
+        accepted: !!recoveryReceipt(manager.store, request.runId, request.parameters.requestId, route?.receipt),
+        action: cards ? request.action : undefined,
+      })) {
         return c.json({ error: "Already handled: the run no longer offers this move. Read it again with get_workflow_run.",
           code: "recovery_offer_stale" }, 409);
       }

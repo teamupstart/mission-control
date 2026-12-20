@@ -1,6 +1,8 @@
 /** Shared request contracts for the MCP client and its daemon-owned authorization boundary. */
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { z } from "zod";
+import { recoveryRoutes } from "./workflow-actions.ts";
+import type { AttentionRequest } from "./workflow-recovery-moves.ts";
 import {
   CancelAndPublishSchema,
   CancelWorkflowRunSchema,
@@ -93,26 +95,18 @@ export const ConfigureWorkflowCommandSchema = z.object({
 }).strict();
 export type ConfigureWorkflowCommand = z.infer<typeof ConfigureWorkflowCommandSchema>;
 
+type WorkflowActionRequest = z.infer<typeof WorkflowActionRequestSchema>;
 /** Only known dashboard endpoints, never a caller-supplied URL or arbitrary method. */
-export function workflowActionPath(request: z.infer<typeof WorkflowActionRequestSchema>): string {
-  if ("submissionId" in request) {
-    const suffix = {
-      "recover-evidence": "evidence-recovery",
-      "retry-evidence-readiness": "evidence-readiness/retry",
-      "override-evidence-readiness": "evidence-readiness/override",
-    }[request.action];
-    return `/api/workflow-runs/${encodeURIComponent(request.runId)}/submissions/${encodeURIComponent(request.submissionId)}/${suffix}`;
+export function workflowActionPath(request: WorkflowActionRequest | Extract<AttentionRequest, { action: "inbox-message" }>): string {
+  if (request.action === "start-review") return `/api/sessions/${encodeURIComponent(request.sessionId)}/workflow-review`;
+  if (request.action === "reattach") return `/api/workflow-bindings/${encodeURIComponent(request.bindingId)}/reattach`;
+  if (request.action === "set-persona-directive" || request.action === "remove-persona-directive") {
+    return `/api/workflow-runs/${encodeURIComponent(request.runId)}/${request.action}`;
   }
-  if ("deliveryId" in request) {
-    return `/api/workflow-deliveries/${encodeURIComponent(request.deliveryId)}/${request.action === "retry-delivery" ? "retry" : "resolve"}`;
-  }
-  if ("bindingId" in request) {
-    return `/api/workflow-bindings/${encodeURIComponent(request.bindingId)}/${request.action}`;
-  }
-  if ("sessionId" in request) {
-    return `/api/sessions/${encodeURIComponent(request.sessionId)}/workflow-review`;
-  }
-  return `/api/workflow-runs/${encodeURIComponent(request.runId)}/${request.action}`;
+  const subject = "runId" in request ? request.runId : "deliveryId" in request ? request.deliveryId
+    : "bindingId" in request ? request.bindingId : request.sessionId;
+  const path = recoveryRoutes[request.action].path.replace(":id", encodeURIComponent(subject));
+  return "submissionId" in request ? path.replace(":submissionId", encodeURIComponent(request.submissionId)) : path;
 }
 
 /**

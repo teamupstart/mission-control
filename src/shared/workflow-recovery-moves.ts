@@ -696,6 +696,11 @@ export function recoveryKey(runId: string, phase: string, round: number): string
   return `${runId}:${phase}:${round}`;
 }
 
+/** A fixed session message has no HTTP replay key, but still names a move at one stop. */
+export function recoveryRequestId(stopKey: string, moveId: string, request?: AttentionRequest): string {
+  return request && "requestId" in request.parameters ? request.parameters.requestId : `recovery-${stopKey}-${moveId}`;
+}
+
 /**
  * Whether a request id is one `requestFor` minted for this run, at any stop. The id starts with
  * `recovery-` and the run's `recoveryKey`, so this is the one place that format is read back.
@@ -748,7 +753,7 @@ function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: Recove
   const refusedAt = Math.max(0, ...detail.deliveries.filter((d) => d.state === "refused").map((d) => d.updatedAt));
   const failure = move.kind === "retry" ? `#${detail.attempts.length}${refusedAt > 0 ? `.${refusedAt}` : ""}` : "";
   // Read back by `isRecoveryRequestOfRun`: keep the `recovery-<runId>:` prefix.
-  const derived = `recovery-${recoveryKey(detail.run.id, detail.run.currentPhase, detail.summary.round)}-${move.id}${failure}`
+  const derived = recoveryRequestId(recoveryKey(detail.run.id, detail.run.currentPhase, detail.summary.round), move.id + failure)
     .slice(0, 150) + (tag ? `@${tag}` : "");
   const daemonKey = move.kind === "resubmit-unchanged"
     ? detail.summary.recovery?.resubmit?.requestId ?? null
@@ -898,23 +903,12 @@ export function isRecoveryNoteText(text: string): boolean {
   return RECOVERY_NOTE_SHAPE.test(text.trim());
 }
 
-/**
- * Whether a recovery request was made under an offer that has since changed.
- *
- * Only a request this module derived (its id starts `recovery-`) is judged, and only while the run
- * still offers something: once it is no longer stopped, the existing state checks and the
- * request id's own idempotency answer it, so a replay after the move ran is still a replay. A
- * stopped run whose Inspector verdict moved on (a push turned a clean head into an ordinary
- * grant) makes the old request stale, so it can never raise the budget on a reading that no
- * longer holds.
- */
-export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: string, recordedElsewhere = false, action?: string): boolean {
+/** A durable receipt takes precedence over the bounded detail, including an explicit miss. */
+export function recoveryOfferIsStale(
+  detail: WorkflowRunDetail, requestId: string, { accepted, action }: { accepted?: boolean; action?: string } = {},
+): boolean {
   if (!requestId.startsWith("recovery-")) return false;
-  // A request the run has already accepted is a retry after a lost response, not a new action:
-  // the route answers it with the result it recorded, even though the move changed the offer
-  // (a grant raises the budget, which changes the tag). Grants record the id on their event and a
-  // resubmission in its submission's trigger key.
-  if (recordedElsewhere || (action !== "cancel-and-publish" && requestAccepted(detail, requestId))) return false;
+  if (accepted ?? requestAccepted(detail, requestId)) return false;
   // An unaccepted request must be exactly one of the runnable choices on offer now. The id names
   // the run, phase, round, move and verdict it was made under, so a request left over from an
   // earlier stop never matches a later one, even when both have an empty verdict tag.
@@ -1006,7 +1000,7 @@ export function deliveryResolutionActions(
 
 export const READINESS_OVERRIDE_REASON = "Proceed to review with unresolved evidence readiness gaps.";
 
-type AttentionRequest =
+export type AttentionRequest =
   | RecoveryMoveRequest
   | { action: "submit"; bindingId: string; parameters: { requestId: string } }
   | { action: "inbox-message"; sessionId: string; parameters: { kind: "continue" | "push"; runId: string } }
@@ -1044,7 +1038,7 @@ export function workflowAttentionMoves(detail: WorkflowRunDetail, facts: Workflo
   const { id: runId } = detail.run;
   const { sessionId, noteKey } = detail.binding;
   const moves: WorkflowAttentionMove[] = [];
-  const key = (id: string) => `recovery-${attention.stopKey}-${id}`;
+  const key = (id: string) => recoveryRequestId(attention.stopKey, id);
   function add(id: string, label: string, request: AttentionRequest, input: WorkflowAttentionMove["input"] = null,
     mode: WorkflowAttentionMove["mode"] = "session") {
     if (!moves.some(move => move.id === id)) moves.push({ id, label, request, input, mode, link: null });

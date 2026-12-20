@@ -1,4 +1,5 @@
-import type { Context } from "hono";
+import type { Context, Hono, MiddlewareHandler } from "hono";
+import { recoveryRoutes, type RecoveryAction } from "@shared/workflow-actions.ts";
 import type { RecoveryMoveName } from "@shared/workflow-recovery-moves.ts";
 import { WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -31,14 +32,42 @@ function recoveryOrigin(c: Context): RecoveryOrigin {
     : surface === "inbox" || surface === "headless" ? surface : "runs" };
 }
 
-/** Attribute only a newly accepted mutation. Delivery and binding routes supply the affected run. */
-export function recordRecoveryResult(
-  c: Context, store: WorkflowStore, result: { ok: boolean; idempotent?: boolean },
-  move: RecoveryMoveName, runId = c.req.param("id"),
+type RecoveryResponse = {
+  store: WorkflowStore;
+  result: { ok: boolean; idempotent?: boolean };
+  response: Response;
+};
+
+type RecoveryTarget<A extends RecoveryAction> =
+  A extends "submit" | "resolve-delivery" | "inbox-message" ? { runId: string; move: RecoveryMoveName }
+  : A extends "resubmit" ? { move: RecoveryMoveName }
+  : A extends "retry-delivery" ? { runId: string }
+  : object;
+
+/** The action that selects the route also names its event. Only routes with a different
+ * subject or a choice of moves need to return those facts with the mutation. */
+export function postRecovery<A extends RecoveryAction>(
+  app: Hono, action: A,
+  handle: (c: Context) => Promise<Response | (RecoveryResponse & RecoveryTarget<A>)>,
+  limit?: MiddlewareHandler,
 ): void {
-  if (result.ok && !result.idempotent && runId) {
-    recordRecoveryMove(store, runId, { ...recoveryOrigin(c), move });
-  }
+  const route = recoveryRoutes[action];
+  const handler = async (c: Context) => {
+    if (route.preview && !featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)) {
+      return c.json({ code: "feature_disabled", error: "Workflow attention is disabled." }, 409);
+    }
+    const outcome = await handle(c);
+    if (outcome instanceof Response) return outcome;
+    const { store, result, response } = outcome;
+    if (result.ok && !result.idempotent) {
+      const runId = "runId" in outcome ? outcome.runId : c.req.param("id");
+      const move = "move" in outcome ? outcome.move : action;
+      if (runId) recordRecoveryMove(store, runId, { ...recoveryOrigin(c), move: move as RecoveryMoveName });
+    }
+    return response;
+  };
+  if (limit) app.post(route.path, limit, handler);
+  else app.post(route.path, handler);
 }
 
 export function recordRecoveryMove(store: WorkflowStore, runId: string, move: RecoveryOrigin & { move: RecoveryMoveName }): void {

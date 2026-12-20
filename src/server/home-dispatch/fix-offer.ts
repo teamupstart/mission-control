@@ -2,7 +2,7 @@ import type { HomeDispatchFix } from "@shared/home-dispatch.ts";
 import { canMessage } from "@shared/pane.ts";
 import { HEADLESS_MODE_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKFLOW_LIMITS, type WorkflowRunDetail, type WorkflowRunSummary } from "@shared/workflow.ts";
-import { recoveryChoicesFor, workflowAttentionMoves, type WorkflowAttentionMove, type RecoveryChoice } from "@shared/workflow-recovery-moves.ts";
+import { recoveryChoicesFor, recoveryRequestId, workflowAttentionMoves, type WorkflowAttentionMove, type RecoveryChoice } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
@@ -69,7 +69,7 @@ export function offeredMoves(deps: FixDeps, detail: WorkflowRunDetail, cards: bo
       }
       // Fixed session messages have no HTTP replay key. Give the pane a stop-scoped identity
       // for stale checks and replay without adding a parameter to the message route.
-      fix.requestId = "requestId" in request.parameters ? request.parameters.requestId : `recovery-${attention.stopKey}-${id}`;
+      fix.requestId = recoveryRequestId(attention.stopKey, id, request);
       fix.runnable = true;
       if (input === "grant-count") fix.grant = grantRange(detail);
       return { fix, request };

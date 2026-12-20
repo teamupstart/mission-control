@@ -8,7 +8,7 @@ import type { WorkflowRunDetail } from "@shared/workflow.ts";
 import { isRecoveryRequestOfRun, type RecoveryChoice } from "@shared/workflow-recovery-moves.ts";
 import type { Task } from "@shared/types.ts";
 import { parseBody } from "../http-body.ts";
-import { type WorkflowManager } from "../workflows/manager.ts";
+import { HEADLESS_FIX_EVENT, recoveryReceipt } from "../workflows/recovery-receipt.ts";
 import { isCliRequest, resolveCaller } from "./caller.ts";
 import { runForTask, runsBySession, sameRepo, taskRepoRoots, workflowTask } from "./inbox.ts";
 import { workflowItemId } from "@shared/home-dispatch-inbox.ts";
@@ -25,9 +25,6 @@ import type { HomeDispatchDeps } from "./stub.ts";
 type AppHandler = (deps: HomeDispatchDeps, app: Hono) => Handler;
 
 export { fixOfferSource } from "./fix-offer.ts";
-
-/** The event a fix run from a headless client leaves in the run's history. */
-export const HEADLESS_FIX_EVENT = "headless_fix_run";
 
 interface Refusal {
   status: 400 | 403 | 404 | 409 | 503;
@@ -64,32 +61,6 @@ function grantCount(asked: unknown, detail: WorkflowRunDetail): number | { refus
       `Rounds must be a whole number from ${min} to ${max}; this run's workflow limit leaves ${max}. Nothing was changed.`);
   }
   return asked;
-}
-
-/** What the first headless request for this id recorded: the fix, the task and the result it answered with. */
-interface RecordedFix { fixId: string; taskId: string; rounds?: number; status: HomeDispatchFixResult["status"]; phase: string | null }
-
-/**
- * The headless run of this request id, read back from the run's own history, or null when none
- * was recorded here (the id may still have been applied by another surface). A replay answers from
- * this record and never from the current offer or run state, which have moved on since.
- */
-function recordedFix(manager: WorkflowManager, runId: string, requestId: string): RecordedFix | null {
-  for (const kind of ["recovery_move", HEADLESS_FIX_EVENT]) {
-    for (const event of manager.store.runEventsOfKind(runId, kind)) {
-      const body = event.payload;
-      if (typeof body !== "object" || body === null || Array.isArray(body) || body.requestId !== requestId) continue;
-      if (body.surface !== "headless" || typeof body.fixId !== "string" || typeof body.taskId !== "string") continue;
-      const result = kind === HEADLESS_FIX_EVENT ? body : body.result;
-      if (!result || typeof result !== "object" || Array.isArray(result) || typeof result.status !== "string") continue;
-      return {
-        fixId: body.fixId, taskId: body.taskId, status: result.status as RecordedFix["status"],
-        phase: typeof result.phase === "string" ? result.phase : null,
-        ...(typeof body.rounds === "number" ? { rounds: body.rounds } : {}),
-      };
-    }
-  }
-  return null;
 }
 
 type Answer = { refusal: Refusal } | { result: HomeDispatchFixResult };
@@ -150,8 +121,9 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
     // A request this run already took is answered with what the first headless call did, before the
     // inbox's run selection or any offer is read: after a grant the run offers something else, and
     // another run may now win the task's inbox slot, and a repeat must be neither stale nor lost.
-    if (manager!.runRecordedRequest(body.runId, body.requestId)) {
-      const first = recordedFix(manager!, body.runId, body.requestId);
+    const receiptForRequest = recoveryReceipt(manager!.store, body.runId, body.requestId);
+    if (receiptForRequest) {
+      const first = receiptForRequest.headless;
       // Applied by another surface (the dashboard, a session): this client did not run it.
       if (!first) return refuse(409, "stale", STALE);
       if (first.taskId !== body.taskId || first.fixId !== body.fixId
@@ -200,7 +172,7 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
     const request = choice.request;
     let path: string;
     if (request.action === "inbox-message") {
-      path = `/api/sessions/${encodeURIComponent(request.sessionId)}/inbox-message`;
+      path = workflowActionPath(request);
     } else {
       const action = WorkflowActionRequestSchema.safeParse({ ...request, parameters });
       if (!action.success) return refuse(409, "refused", "The workflow did not accept these fix parameters. Nothing was changed.");

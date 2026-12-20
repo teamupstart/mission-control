@@ -1411,7 +1411,10 @@ test("MCP cancel-and-publish checks the preview, ownership, stale offers and sig
   enable(true);
   f.registry.setSessionControlEnabled(f.caller.id, false);
   await f.call("trigger_workflow_action", { request: { ...request, runId: f.seed().run.id } }, /Control other sessions/);
+  // A matching event is a receipt for an ordinary grant, never proof of a publication handoff.
+  f.store.appendEvent(own.run.id, "repair_rounds_granted", { requestId: "recovery-stale", rounds: 1 });
   await f.call("trigger_workflow_action", { request: { ...request, parameters: { requestId: "recovery-stale" } } }, /recovery_offer_stale/);
+  assert.equal(f.store.publishHandoff("recovery-stale"), null);
   assert.equal((await f.call("trigger_workflow_action", { request })).outcome, "none");
   assert.equal((await f.call("trigger_workflow_action", { request })).idempotent, true);
   assert.deepEqual(f.store.listEvents(own.run.id).filter(e => e.kind === "recovery_move").map(e => e.payload),

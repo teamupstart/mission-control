@@ -10543,16 +10543,18 @@ export class WorkflowStore {
     ).run(runId, phase, round, now).changes === 1);
   }
 
-  /**
-   * Whether the run has already recorded this request id on an event or a submission trigger.
-   * Reads the tables, not the 200-event page a run detail carries, so a retry on a long run still
-   * finds the grant it made.
-   */
-  runRecordedRequest(runId: string, requestId: string): boolean {
-    return this.transact(db =>
-      db.prepare("SELECT 1 FROM workflow_events WHERE run_id=? AND json_valid(payload_json) AND json_extract(payload_json, '$.requestId') = ? LIMIT 1").get(runId, requestId) !== undefined
-      // A trigger key is the request id itself or ends `:<request id>`; never a mere substring.
-      || db.prepare("SELECT 1 FROM workflow_submissions WHERE run_id=? AND (trigger_key = ? OR substr(trigger_key, -(length(?) + 1)) = ':' || ?) LIMIT 1").get(runId, requestId, requestId, requestId) !== undefined);
+  /** Full history, including requests outside the detail's 200-event window.
+   * A submission trigger alone is a receipt with no events. */
+  requestHistory(runId: string, requestId: string): WorkflowEvent[] | null {
+    return this.transact(db => {
+      const rows = db.prepare(`SELECT * FROM workflow_events WHERE run_id = ?
+        AND json_valid(payload_json) AND json_extract(payload_json, '$.requestId') = ? ORDER BY id`).all(runId, requestId);
+      if (rows.length) return rows.map(parseWorkflowEventRow);
+      // A trigger key is the request id itself or ends in :<request id>, never a mere substring.
+      const submission = db.prepare(`SELECT 1 FROM workflow_submissions WHERE run_id = ?
+        AND (trigger_key = ? OR substr(trigger_key, -(length(?) + 1)) = ':' || ?) LIMIT 1`).get(runId, requestId, requestId, requestId);
+      return submission ? [] : null;
+    });
   }
 
   /**

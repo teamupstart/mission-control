@@ -502,6 +502,15 @@ test("each recovery route attributes successful moves once and stays quiet outsi
     [delivery + "retry", "retryDelivery", target, "retry-delivery"],
     [delivery + "resolve", "resolveDelivery", { resolution: "mark_delivered" }, "mark_delivered"],
   ] as const;
+  // Rejected bodies must never become recovery receipts on any registered route.
+  for (const [path] of routes) {
+    const response = await f.app.request(path.startsWith("/") ? path : base + path, {
+      method: "POST", headers: { host: "localhost", "content-type": "application/json" },
+      body: JSON.stringify({ requestId: 42 }),
+    });
+    assert.equal(response.status, 400, path);
+  }
+  assert.deepEqual(f.events(), []);
   // Exercise route parsing, target selection and the event store without executing reviewer work.
   let idempotent = false;
   for (const method of new Set(routes.map(([, method]) => method))) {

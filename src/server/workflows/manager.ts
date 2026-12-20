@@ -1852,11 +1852,6 @@ export class WorkflowManager {
       : result;
   }
 
-  /** Whether the run already recorded this request id, however long its event history is. */
-  runRecordedRequest(runId: string, requestId: string): boolean {
-    return this.store.runRecordedRequest(runId, requestId);
-  }
-
   readCommandOutput(input: {
     runId: string; attemptId: string; artifactId: string;
     cursor?: string | null; limit?: number;

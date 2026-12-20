@@ -3037,13 +3037,18 @@ and reattaches, then disables, writing the link only to its own log. Then check 
 - **Step 5.** Send a phone message while a dashboard turn runs; record what happens.
 - **Step 6.** Send a dashboard message; record whether it shows on the phone.
 - **Step 7.** Restart the daemon; the same phone session keeps working.
+- **Step 8.** Launch a Claude Code resident whose profile has
+  [Remote Control on while running](residents.md#remote-control), then **Restart on new
+  profile**. Record whether the new run kept the same link or moved to a new one. Run the script
+  with `--resident-relaunch` first: it resumes the conversation into a new agent session and
+  reattaches the first remote session there.
 - **Step 9.** Turn it off; record what the phone shows. Complete the task; the phone session ends.
 - **Step 10.** On a terminal session, **Send /remote-control** at the prompt; it is refused while
   a turn runs.
 
 The script logs each phone message as the daemon parses it (`remote turn ...` lines), and walks
-steps 2, 5 and 6 at the SDK level before you check them in the app. Steps 3, 4 and 8 arrive with
-the phone inbox and residents.
+steps 2, 5 and 6 at the SDK level before you check them in the app, and step 8 with
+`--resident-relaunch`. Steps 3 and 4 arrive with the phone inbox.
 
 ### Let a session steer other sessions
 

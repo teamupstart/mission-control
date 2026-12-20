@@ -12,6 +12,8 @@ import {
   newResidentMcpSettings,
   residentCadenceLabel,
   residentLoops,
+  residentRemoteControlOffered,
+  residentRemoteControlOn,
   residentRestartRequestId,
   ResidentProfileRevisionSchema,
   ResidentProfileRevisionRequestSchema,
@@ -38,6 +40,8 @@ import { authorizeResidentLaunch, canAuthorizeSessionControl } from "../lib/sess
 import { CLICK_AUTHORIZATION_TTL_MS } from "@shared/session-control-authorization.ts";
 import { ResidentRestartPromptContext } from "./restart-prompt.ts";
 import { ResidentModeConfirm } from "./ResidentModeConfirm.tsx";
+import { ResidentRemoteControlConfirm } from "./ResidentRemoteControlConfirm.tsx";
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 
 const BlankDraftSections = ResidentProfileRevisionSchema.omit({ identity: true, mcp: true });
 
@@ -162,6 +166,7 @@ export function ResidentProfileEditor({
   const tourLaunchRef = useTourTargetRef<HTMLButtonElement>("residents:launch");
   const [confirm, setConfirm] = useState<WorkflowConfirmRequest | null>(null);
   const [confirmMode, setConfirmMode] = useState(false);
+  const [confirmRemote, setConfirmRemote] = useState(false);
   const promptToComplete = useContext(ResidentRestartPromptContext);
   const setDirty = (next: boolean): void => {
     setDirtyState(next);
@@ -202,6 +207,10 @@ export function ResidentProfileEditor({
         ...(current.execution.fallback?.agent === agent && { fallback: null }),
       },
       mcp: { ...current.mcp, nativeSources },
+      // A harness with no Remote Control cannot keep it on: the save would be refused.
+      ...(!residentRemoteControlOffered(agent) && residentRemoteControlOn(current) && {
+        remoteControl: { ...current.remoteControl, onWhileRunning: false },
+      }),
     }));
 
   // Undefined is still loading; null is a failed read. Neither can verify an inherited cap.
@@ -257,9 +266,22 @@ export function ResidentProfileEditor({
     }
   }
 
-  /** Save, asking first when the save switches an existing profile between a loop and on call. */
+  /** Whether this save switches an existing profile between a loop and on call. */
+  const modeChanges = !!base && residentLoops(base.settings.loop) !== residentLoops(draft.loop);
+  /** Whether this save turns "Remote Control on while running" on, a new or duplicated profile included (D18). */
+  const remoteTurnsOn = residentRemoteControlOn(draft) && !(base && residentRemoteControlOn(base.settings));
+  /** The permission mode this profile's runs start in: a resident launches as a dispatch does. */
+  const runMode = (harnesses?.autoModeOnDispatch ?? true)
+    ? capabilitiesFor(draft.execution.agent).permissionModes?.onDispatch ?? null
+    : null;
+
+  /**
+   * Save, asking first when the save turns Remote Control on, or switches an existing profile
+   * between a loop and on call. A save that does both asks about Remote Control, then the mode.
+   */
   function requestSave(): void {
-    if (base && residentLoops(base.settings.loop) !== residentLoops(draft.loop)) setConfirmMode(true);
+    if (remoteTurnsOn) setConfirmRemote(true);
+    else if (modeChanges) setConfirmMode(true);
     else void save();
   }
 
@@ -469,6 +491,19 @@ export function ResidentProfileEditor({
         {profile && <ResidentState key={profile.id} profileId={profile.id} profileName={profile.name} />}
       </div>
       {confirm && <WorkflowConfirmModal request={confirm} onClose={() => setConfirm(null)} />}
+      {confirmRemote && <ResidentRemoteControlConfirm
+        name={draft.identity.name.trim() || base?.name || "this resident"}
+        mode={runMode}
+        liveRuns={base ? liveRuns.length : 0}
+        next={modeChanges ? "mode" : "save"}
+        onClose={() => setConfirmRemote(false)}
+        onSave={() => {
+          setConfirmRemote(false);
+          if (modeChanges) setConfirmMode(true);
+          else void save();
+        }}
+        onSaveAndRestart={() => { setConfirmRemote(false); void saveAndRestart(); }}
+      />}
       {confirmMode && base && <ResidentModeConfirm
         name={draft.identity.name.trim() || base.name}
         loops={residentLoops(draft.loop)}

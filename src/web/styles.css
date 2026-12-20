@@ -20062,6 +20062,10 @@ select.ensemble-judge-persona {
   border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
   background: color-mix(in oklab, var(--attention) 7%, var(--bg));
 }
+/* Remote Control on while running, on a harness that has none (picked mock-up view 4). */
+.resident-editor-card .resident-remote-control.is-unavailable {
+  opacity: 0.55;
+}
 .resident-error {
   margin: 0;
   padding: 8px 10px;

@@ -80,6 +80,21 @@ export function remoteControlNameForSession(session: {
   });
 }
 
+/**
+ * A resident run's remote session name (D19): `<resident name> · <profile>`. The resident name is
+ * the one it is addressed by (its reference name) and the profile is the profile's own name; when
+ * the two are the same, or there is no reference name, the profile's name stands alone.
+ */
+export function residentRemoteControlSessionName(input: { referenceName?: string | null; profileName: string }): string {
+  const reference = input.referenceName?.trim() || null;
+  const profile = input.profileName.trim();
+  return remoteControlSessionName({
+    callSign: reference && reference.toLowerCase() !== profile.toLowerCase() ? reference : null,
+    taskTitle: profile || null,
+    sessionName: profile,
+  });
+}
+
 /** What Send /remote-control answers once the command was typed (D20). */
 export const REMOTE_CONTROL_TERMINAL_SENT = "Sent: check the terminal for the link.";
 

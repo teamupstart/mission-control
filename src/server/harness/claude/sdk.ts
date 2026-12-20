@@ -520,6 +520,12 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * operator's off) asks the CLI itself rather than reading the cleared state as already off.
    */
   private remoteClosing = 0;
+  /**
+   * Remote sessions this object let go of to a resident's replacement run (`releaseRemoteControl`).
+   * A late answer to an enable of this object's on one of them leaves it open: it is not this
+   * session's to close.
+   */
+  private transferredBridges = new Set<string>();
   /** How long one enable may take (`ClaudeSdkDeps.remoteControlTimeoutMs`). */
   remoteControlTimeoutMs = REMOTE_CONTROL_TIMEOUT_MS;
   /**
@@ -1015,6 +1021,21 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.remote = { wanted: true, name: wanted.name ?? "", bridgeId: wanted.bridgeId ?? null, url: null };
   }
 
+  /**
+   * Let go of the remote session without telling the CLI: a resident's replacement run reattached
+   * it (`SdkSessionHandle.releaseRemoteControl`). Nothing is closed, so the replacement keeps it,
+   * and this session neither re-enables it on a later query nor closes it when it ends. Its own
+   * Remote Control reads off; turning it on again starts a new remote session.
+   */
+  releaseRemoteControl = (bridgeId: string): void => {
+    this.transferredBridges.add(bridgeId);
+    // A request still in flight on this session is overtaken, so it reports nothing as on.
+    this.remoteGeneration += 1;
+    this.remote = { wanted: false, name: this.remote.name, bridgeId: null, url: null };
+    this.remoteUncertain = false;
+    this.out.emit({ kind: "remote_control", state: "off" });
+  };
+
   get remoteControlAvailable(): boolean {
     return typeof this.query?.enableRemoteControl === "function";
   }
@@ -1146,6 +1167,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
       return;
     }
     if (this.remote.wanted) return; // A newer enable owns the remote session now.
+    // Handed to a resident's replacement run, which reattached it: closing it here would close theirs.
+    if (bridgeId && this.transferredBridges.has(bridgeId)) {
+      console.log(`[claude-sdk] Remote Control answered after it timed out for ${this.agentSessionId ?? "a new session"}; its remote session belongs to the replacement run, so it stays open`);
+      return;
+    }
     console.warn(`[claude-sdk] Remote Control answered after it timed out for ${this.agentSessionId ?? "a new session"}; turning it off`);
     this.callRemoteControl(query, false).catch(() => { this.remoteUncertain = true; });
   }

@@ -371,8 +371,7 @@ export const HomeDispatchDecisionFormSchema = z.object({
 export type HomeDispatchDecisionForm = z.infer<typeof HomeDispatchDecisionFormSchema>;
 
 /**
- * One recovery fix a blocked workflow run offers, as the dashboard words it (the label,
- * explanation and confirmation come from `recoveryChoicesFor`, never from a copy). `requestId` is
+ * One recovery fix a workflow run offers, in the order and words of the shared move builder. `requestId` is
  * the identity the daemon offered: a client runs a fix by sending back its `id` and `requestId`,
  * and nothing else names it. `runnable` is false for a move only the dashboard can perform, with
  * the plain-English `reason`.
@@ -382,6 +381,8 @@ export const HomeDispatchFixSchema = z.object({
   /** Absent for a fix only the dashboard can run, which has nothing to send. */
   requestId: Text.optional(),
   role: z.enum(["primary", "alternative"]),
+  input: z.enum(["grant-count", "evidence-packet"]).nullable().optional(),
+  link: Text.optional(),
   label: Text,
   explanation: z.string(),
   confirmation: z.object({
@@ -506,6 +507,10 @@ export const HomeDispatchInboxItemSchema = z.object({
       state: z.enum(["passed", "running", "failed", "pending"]),
     })),
     blockedReason: z.string().nullable(),
+    attention: z.object({
+      need: z.enum(["hard", "owed", "stall", "failed"]),
+      since: z.number(), cause: Text, stopKey: Text,
+    }).optional(),
     /**
      * The run's repair rounds, counted as the dashboard counts them. Present only while headless mode
      * is on. The pane draws these and does no round arithmetic of its own. `actionable` is true when
@@ -1318,7 +1323,7 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/intent-stop-asking", owner: "editable-intent" },
   // Phase 3: Apply to this run, for every run in progress of the task's conversation that is behind.
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
-  // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
+  // Run one fix a workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
   // The workflow band above the Claude Code prompt: the runs it tabs, and one run's stages at one round
   // (`src/shared/home-dispatch-workflow-band.ts`).

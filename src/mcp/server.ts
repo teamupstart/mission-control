@@ -28,7 +28,7 @@ import {
 } from "@shared/resident-instructions.ts";
 import { scheduleResidentIteration } from "./resident-pacing.ts";
 import {
-  DispatchBacklogTaskSchema, PLAN_DECISION_LIMITS, SESSION_CONTROL_REQUEST_REASON_MAX, SessionControlReadSchema,
+  DispatchBacklogTaskSchema, MAX_PLAN_DECISIONS_WITH_APPROVAL, PLAN_DECISION_LIMITS, SESSION_CONTROL_REQUEST_REASON_MAX, SessionControlReadSchema,
   SessionControlRequestSchema, type SessionControlRequestResult,
 } from "@shared/protocol.ts";
 import { PlanReviewInputSchema, TaskPlanInputsSchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
@@ -432,7 +432,7 @@ server.registerTool("list_workflow_runs", {
 });
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. A null ask means give dashboard directions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. attentionMoves (preview) lists the current stop’s ordered moves. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. A null ask means give dashboard directions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -494,7 +494,7 @@ server.registerTool("configure_workflow_command", {
 });
 
 server.registerTool("trigger_workflow_action", {
-  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
+  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
   inputSchema: WorkflowMcpActionSchema,
 }, async ({ request }) => {
   try {
@@ -1623,9 +1623,10 @@ server.registerTool(
       response: z.string().optional().describe("The operator's words, for a free-text answer or a note"),
       selections: z.array(z.object({
         decisionId: z.string().min(1),
-        selected: z.array(z.string().min(1)).describe("Option ids the operator chose"),
+        selected: z.array(z.string().min(1)).max(PLAN_DECISION_LIMITS.options).describe("Option ids the operator chose"),
         other: z.string().optional().describe("The operator's own answer instead of an option"),
-      })).optional().describe("The operator's choices, by decision id and option id, as listed"),
+      })).max(MAX_PLAN_DECISIONS_WITH_APPROVAL).optional()
+        .describe("The operator's choices, by decision id and option id, as listed"),
     },
   },
   async ({ id, action, response, selections }) => {

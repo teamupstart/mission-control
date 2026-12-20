@@ -1,3 +1,4 @@
+import type { PublishHandoff } from "./publish-handoff.ts";
 import { scrubRunnerError } from "./context-call-failure.ts";
 import { PullRequestDraftContestationSchema, PullRequestDraftScopeSchema, PullRequestDraftCandidateSchema, PullRequestWritingSchema } from "@shared/pull-request-writing.ts";
 import { writingDigest } from "../pull-request-writing-digest.ts";
@@ -360,6 +361,7 @@ const pendingForemanPublication = `r.status = 'completed' AND EXISTS (
 
 const retentionEligibility = `r.status IN ('completed', 'cancelled') AND r.completed_at IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM workflow_deliveries d WHERE d.run_id = r.id AND d.state = 'uncertain')
+    AND NOT EXISTS (SELECT 1 FROM workflow_publish_handoffs h WHERE h.run_id = r.id AND h.outcome = 'pending')
     AND NOT (${pendingForemanPublication})
     AND NOT EXISTS (${repositoryCleanupForRun})`;
 const retentionEligibleRuns = `FROM workflow_runs r WHERE ${retentionEligibility}`;
@@ -10541,16 +10543,18 @@ export class WorkflowStore {
     ).run(runId, phase, round, now).changes === 1);
   }
 
-  /**
-   * Whether the run has already recorded this request id on an event or a submission trigger.
-   * Reads the tables, not the 200-event page a run detail carries, so a retry on a long run still
-   * finds the grant it made.
-   */
-  runRecordedRequest(runId: string, requestId: string): boolean {
-    return this.transact(db =>
-      db.prepare("SELECT 1 FROM workflow_events WHERE run_id=? AND json_valid(payload_json) AND json_extract(payload_json, '$.requestId') = ? LIMIT 1").get(runId, requestId) !== undefined
-      // A trigger key is the request id itself or ends `:<request id>`; never a mere substring.
-      || db.prepare("SELECT 1 FROM workflow_submissions WHERE run_id=? AND (trigger_key = ? OR substr(trigger_key, -(length(?) + 1)) = ':' || ?) LIMIT 1").get(runId, requestId, requestId, requestId) !== undefined);
+  /** Full history, including requests outside the detail's 200-event window.
+   * A submission trigger alone is a receipt with no events. */
+  requestHistory(runId: string, requestId: string): WorkflowEvent[] | null {
+    return this.transact(db => {
+      const rows = db.prepare(`SELECT * FROM workflow_events WHERE run_id = ?
+        AND json_valid(payload_json) AND json_extract(payload_json, '$.requestId') = ? ORDER BY id`).all(runId, requestId);
+      if (rows.length) return rows.map(parseWorkflowEventRow);
+      // A trigger key is the request id itself or ends in :<request id>, never a mere substring.
+      const submission = db.prepare(`SELECT 1 FROM workflow_submissions WHERE run_id = ?
+        AND (trigger_key = ? OR substr(trigger_key, -(length(?) + 1)) = ':' || ?) LIMIT 1`).get(runId, requestId, requestId, requestId);
+      return submission ? [] : null;
+    });
   }
 
   /**
@@ -15341,6 +15345,47 @@ export class WorkflowStore {
       }
       if (active) this.appendEvent(active.id, "binding_paused", { reason }, now);
       return this.getBinding(id);
+    });
+  }
+
+  publishHandoff(requestId: string): PublishHandoff | null {
+    const row = this.db.prepare(`SELECT request_id AS requestId, run_id AS runId, session_id AS sessionId,
+      note_key AS noteKey, packet, outcome, reason, attempts FROM workflow_publish_handoffs
+      WHERE request_id = ?`).get(requestId);
+    return row ? row as unknown as PublishHandoff : null;
+  }
+
+  pendingPublishHandoffs(): PublishHandoff[] {
+    return this.db.prepare(`SELECT request_id AS requestId, run_id AS runId, session_id AS sessionId,
+      note_key AS noteKey, packet, outcome, reason, attempts FROM workflow_publish_handoffs
+      WHERE outcome = 'pending'`).all() as unknown as PublishHandoff[];
+  }
+
+  archiveForPublication(bindingId: string, row: PublishHandoff, now: number): boolean {
+    return transaction(this.db, () => {
+      const binding = this.getBinding(bindingId);
+      const active = this.activeRunForBinding(bindingId);
+      if (binding?.state !== "active" || binding.sessionId !== row.sessionId || binding.noteKey !== row.noteKey
+          || (active ?? this.latestRunForBinding(bindingId))?.id !== row.runId) return false;
+      this.db.prepare(`INSERT INTO workflow_publish_handoffs
+        (request_id, run_id, session_id, note_key, packet, outcome, reason) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(row.requestId, row.runId, row.sessionId, row.noteKey, row.packet, row.outcome, row.reason);
+      this.archiveBindingAndCancel(bindingId, now, row.packet ? "operator_cancel_and_publish" : "operator_cancel");
+      return true;
+    });
+  }
+
+  finishPublishAttempt(row: PublishHandoff, outcome: Exclude<PublishHandoff["outcome"], "none">,
+    reason: PublishHandoff["reason"], now = Date.now(), failure?: string): boolean {
+    return transaction(this.db, () => {
+      const changed = this.db.prepare(`UPDATE workflow_publish_handoffs
+        SET outcome = ?, reason = ?, attempts = attempts + 1
+        WHERE request_id = ? AND outcome = 'pending' AND attempts = ?`).run(outcome, reason, row.requestId, row.attempts);
+      if (!changed.changes) return false;
+      this.appendEvent(row.runId, outcome === "abandoned" ? "publish_handoff_abandoned" : "publish_handoff_attempt",
+        { attempt: row.attempts + 1, outcome, reason,
+          ...(failure ? { message: scrubRunnerError(failure).slice(0, 500) } : {}) }, now);
+      return true;
     });
   }
 

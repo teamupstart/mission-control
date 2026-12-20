@@ -16,6 +16,7 @@ const {
   "POST /api/voice/forms": formExchange,
   "PUT /api/voice/conversation": conversation,
   "GET /api/tours/voice-practice/preferences": practicePreferences,
+  "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -58,6 +59,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/repo-setup` for a choice pressed on the Claude Code agent setup row (`docs/repo-setup.md`).
   assert.equal(dispatch.length, 45);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
+  // Pin the new recovery route independently so the digest still checks every pre-existing route.
+  assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
@@ -322,10 +325,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
+  // Workflow cards add workflowRuns to GET /api/ui/config and workflow-run to POST /api/attention/snoozes.
   // Actionable worktree cleanup Phase 4 adds `inbox.categories.worktreeCleanup` (default true) to GET /api/ui/config.
   // The Remote Control phone inbox adds POST /mcp/remote-inbox/list and /answer (401 without the token).
+  // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0374f95c07f5d7c359c1158f669ae5d78fba7002562403d914885da896befce7");
+    "85af8765602856522ba72c7851b81db68fafba4f7770d1b0446879d821920720");
 });
 
 function sourceFiles(dir: string): string[] {

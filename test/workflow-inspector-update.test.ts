@@ -285,11 +285,8 @@ test("workflow integration subscribes to Inspector and introduces no Inspector p
   const index = readFileSync(new URL("../src/server/index.ts", import.meta.url), "utf8");
   assert.match(index, /startInspector\(registry,\s*\{[\s\S]*workflowGate:/);
   const routes = readFileSync(new URL("../src/server/routes.ts", import.meta.url), "utf8");
+  assert.match(routes, /function runRecovery[\s\S]*?const parsed = await parseBody\(c, schema\)/);
   for (const action of ["prepare-pr", "recheck-inspector", "restart-full"]) {
-    assert.match(
-      routes,
-      new RegExp(`workflow-runs/:id/${action.replace("-", "\\-")}[\\s\\S]{0,300}parseBody`),
-      `${action} must use the shared body parser`,
-    );
+    assert.ok(routes.includes(`postRecovery(app, "${action}", runRecovery(`), `${action} must use the shared body parser`);
   }
 });

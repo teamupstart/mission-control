@@ -3,6 +3,7 @@ import { span, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain } from "../../mod/pane/text.ts";
 import type { PaneButton, PaneInput, PaneNode } from "../../mod/pane/types.ts";
 import type { HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
+import { isWorkflowItemId } from "@shared/home-dispatch-inbox.ts";
 import { backlogCard, cardColumns, needsYouCard, residentCard, sessionCard, waitingOn, withKeycap, type InboxCard } from "./inbox-card.ts";
 import {
   INBOX_TABS,
@@ -260,9 +261,9 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
   const cards = cardsFor(snapshot, sections, columns);
   if (cards.length === 0) out.push(text([span(TAB_EMPTY[snapshot.tab], "meta")]));
   // A backlog task has no session, so its card is only read: there is no conversation to follow.
-  const followable = snapshot.tab !== "backlog";
   for (const plain of cards) {
-    const chord = followable ? slotChord(snapshot, sections, plain.follow.taskId) : null;
+    const canFollow = snapshot.tab !== "backlog" && !isWorkflowItemId(plain.follow.taskId);
+    const chord = canFollow ? slotChord(snapshot, sections, plain.follow.taskId) : null;
     const card = chord ? withKeycap(plain, keycap(chord), columns) : plain;
     const waiting = snapshot.tab === "needs-you" ? sections.needsYou.find((item) => item.taskId === card.follow.taskId) : undefined;
     const controls = waiting
@@ -275,7 +276,7 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
           ...(noticeSitsUnder(snapshot, waiting.taskId) ? noticeNodes(snapshot, actions) : []),
         ]
       : [];
-    out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
+    out.push({ kind: "card", card, press: canFollow ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
   }
   const more = tabCount(sections, snapshot.tab) - cards.length;
   if (more > 0) out.push(text([span(`… ${more} more in Mission Control`, "meta")]));

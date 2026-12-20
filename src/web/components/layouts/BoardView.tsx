@@ -51,7 +51,7 @@ import {
 } from "../../lib/column-width.ts";
 import { heldSessionIds, newestSessionRun } from "../../lib/held.ts";
 import { NO_AWAITING_SESSIONS } from "../../lib/awaiting.ts";
-import { NO_STALLED_SESSIONS } from "../../lib/stalled.ts";
+import { NO_STALLED_SESSIONS, stalledCardProps } from "../../lib/stalled.ts";
 import { pinnedResidentSessions } from "../../residents/marker.ts";
 import { AssignResetModal } from "../AssignResetModal.tsx";
 import { PendingList } from "../PendingDispatch.tsx";
@@ -229,6 +229,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
     props.awaitingIds ?? NO_AWAITING_SESSIONS,
     // App's one map, for the same reason.
     props.stalledById ?? NO_STALLED_SESSIONS,
+    props.workflowInboxLinks,
   );
   const groups = order.groups;
   // The cards drawn under Idle's Stalled rule, which alone carry their stall's facts.
@@ -344,7 +345,8 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
   );
   const card = (s: Session): React.JSX.Element => {
     const asVisitor = visitor(s, "tile");
-    const stall = stallOf(s);
+    const stalled = stalledCardProps(props, stalledHere, s.id);
+    const { stall } = stalled;
     if (asVisitor) return asVisitor;
     const commission = pipelineCommissionForSession(props, s);
     const resident = props.residentBySession?.get(s.id);
@@ -395,12 +397,10 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
       shortcutChord={props.cardShortcutBySession?.get(s.id) ?? null}
       resident={resident}
       residentLoopFeedback={resident && props.residentLoopFeedbackFor?.(resident.runId)}
-      stall={stall}
+      {...stalled}
       onDismissStall={stall && props.onDismissStall ? () => props.onDismissStall!(s.id, stall) : undefined}
     />
   };
-  /** The stall a card in the Stalled section carries, or null for every other card. */
-  const stallOf = (s: Session) => (stalledHere.has(s.id) ? props.stalledById?.get(s.id) ?? null : null);
   /**
    * One column's rows - section rules and repository frames included - rendered by whichever
    * row component this surface uses. The rule and frame placement lives in `fleetRows`, so the
@@ -472,7 +472,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
       pipelineCommissionRun={commissionRun}
       onOpenPipelineCommission={props.onOpenPipelineCommission}
       resident={props.residentBySession?.get(s.id) ?? null}
-      stall={stallOf(s)}
+      {...stalledCardProps(props, stalledHere, s.id)}
     />
   };
 
@@ -916,7 +916,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
             key={selected.id}
             view={props}
             session={selected}
-            stall={stallOf(selected)}
+            {...stalledCardProps(props, stalledHere, selected.id)}
             // The rail head's back button is off screen both when no rail is drawn and when
             // the rail is folded to its strip, so the detail head carries the way back then.
             onBack={railHidden || railFolded ? props.onDeselect : undefined}

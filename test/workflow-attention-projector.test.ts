@@ -6,7 +6,7 @@ import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
 import { LADDER_SUMMARY, ladderDetail } from "./helpers/workflow-ladder.ts";
 
-function fixture() {
+function fixture(probe?: () => Promise<boolean | null>) {
   const detail = ladderDetail("spent-clean");
   const state = {
     enabled: true,
@@ -26,9 +26,10 @@ function fixture() {
     workflowRunSummaries: () => [state.run],
     upsertWorkflowRun: run => { state.run = run; state.events.push(run); },
   }, {
+    getBinding: () => probe ? { ...detail.binding, state: "active", noteKey: state.run.noteKey } : null,
     runSummary: () => state.run,
     getRunMetadata: () => detail.run,
-  }, () => { state.reads++; return detail; }, () => state.enabled, () => state.now);
+  }, () => { state.reads++; return detail; }, () => state.enabled, () => state.now, probe);
   return { state, detail, projector };
 }
 
@@ -237,4 +238,27 @@ test("readiness and check cleanup get a bounded hold unless cleanup explicitly r
       assert.equal(projector.stamp(run).attention?.need, "hard");
     }
   }
+});
+
+test("publication changes republish the same stop only after the per-run TTL", async () => {
+  let dirty = false;
+  let reads = 0;
+  const { state, detail, projector } = fixture(async () => { reads++; return dirty; });
+  state.run = projector.stamp({ ...detail.summary, bindingState: "active" });
+  const verdict = state.run.attention;
+  await projector.refreshPublication();
+  dirty = true;
+  state.now += 59_999;
+  await projector.refreshPublication();
+  assert.equal(reads, 1);
+  state.now++;
+  await projector.refreshPublication();
+  state.now += 60_000;
+  await projector.refreshPublication();
+  assert.deepEqual(state.events.map(run => run.publishable), [false, true]);
+  assert.deepEqual(state.events.map(run => run.attention), [verdict, verdict]);
+  assert.equal(projector.present(state.run).publishable, true);
+  state.enabled = false;
+  projector.flagsChanged();
+  assert.equal("publishable" in state.run, false);
 });

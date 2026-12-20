@@ -1,3 +1,4 @@
+import { recoveryReceipt } from "../src/server/workflows/recovery-receipt.ts";
 /**
  * What is at stake: a session that owns a stopped run is told once per stop, never twice, and
  * only while the flag is on; and the question it raised is taken back when the run moves
@@ -189,10 +190,10 @@ test("the store finds a recorded request id beyond any page of events", () => {
   const insert = db.prepare("INSERT INTO workflow_events (run_id, ts, event_kind, payload_json) VALUES (?, ?, ?, ?)");
   insert.run("run-long", 1, "repair_rounds_granted", JSON.stringify({ requestId: "recovery-old@x", rounds: 2 }));
   for (let i = 0; i < 250; i += 1) insert.run("run-long", 2 + i, "note", "{}");
-  assert.equal(store.runRecordedRequest("run-long", "recovery-old@x"), true);
-  assert.equal(store.runRecordedRequest("run-long", "recovery-other"), false);
-  assert.equal(store.runRecordedRequest("another-run", "recovery-old@x"), false);
-  assert.equal(store.runRecordedRequest("run-long", "recovery-old"), false, "a prefix of a recorded id is not that id");
+  assert.equal(!!recoveryReceipt(store, "run-long", "recovery-old@x"), true);
+  assert.equal(!!recoveryReceipt(store, "run-long", "recovery-other"), false);
+  assert.equal(!!recoveryReceipt(store, "another-run", "recovery-old@x"), false);
+  assert.equal(!!recoveryReceipt(store, "run-long", "recovery-old"), false, "a prefix of a recorded id is not that id");
 });
 
 test("a question another session filed for the run is withdrawn from that session's inbox", () => {

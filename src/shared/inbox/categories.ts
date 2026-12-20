@@ -14,6 +14,7 @@ export const INBOX_CATEGORIES = [
   "worktreeCleanup",
   "replies",
   "reports",
+  "workflowRuns",
 ] as const;
 
 export type InboxCategory = (typeof INBOX_CATEGORIES)[number];

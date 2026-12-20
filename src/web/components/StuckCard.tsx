@@ -36,7 +36,7 @@ import { useNow } from "../useNow.ts";
  * a parked run only when neither of those applies and the session's next turn is the step,
  * Interrupt
  * only on a session that can be interrupted, and the message controls only on a session that
- * can receive messages. There is no Cancel, on this card or any other inbox card.
+ * can receive messages. Only the Workflow runs card can cancel a run.
  *
  * Nothing here removes the row. It leaves when the daemon stops reporting the stall, which is
  * when the session has moved, or when the operator dismisses it.
@@ -403,7 +403,7 @@ function UnstartedLines({ facts }: { facts: UnstartedStallFacts }): React.JSX.El
  * The presets a Stuck row's Remind me later offers: the shared `REVIEW_SNOOZE_DELAYS`, each
  * saying when the row would come back. The daemon sets the actual return time from its own clock.
  */
-function RemindLaterPicker({
+export function RemindLaterPicker({
   id,
   name,
   onPick,

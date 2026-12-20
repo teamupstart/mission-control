@@ -70,7 +70,7 @@ import { featureEnabled } from "./feature-flags/index.ts";
 import { detachedResidentTurn, getResidentRun, recoverEndedResidentTurns, residentMove, residentTurnBinding, retainStaleResidentTurn, RESIDENT_OPENING_PREFIX, RESIDENT_REQUEST_PREFIX } from "./residents/store.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
 import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
-import { isRecoveryNoteText, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
+import { isRecoveryNoteText, WORKFLOW_PUBLISH_TURN_PREFIX, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
 import {
   cancelDeferredRecoveryNoteEvidence,
@@ -1194,7 +1194,11 @@ export class PendingTurnManager {
       if (sdkHandoff) sdkHandoff.ownershipUncertain = true;
       return;
     }
-    if (!rekeyPendingTurns(fromKey, toKey, this.deps.now())) {
+    // The first native key names the same conversation. On a later change, keep the
+    // packet's original key in SQLite and in flight so the transport guards reject it.
+    const keepPrefix = fromKey === sessionId ? null : WORKFLOW_PUBLISH_TURN_PREFIX;
+    const follows = (turn: PendingTurn) => !keepPrefix || !turn.id.startsWith(keepPrefix);
+    if (!rekeyPendingTurns(fromKey, toKey, this.deps.now(), keepPrefix)) {
       return;
     }
     try {
@@ -1202,12 +1206,12 @@ export class PendingTurnManager {
     } catch (err) {
       console.error(`[pending-turns] could not rekey Gemini recovery evidence from ${fromKey} to ${toKey}:`, errorMessage(err));
     }
-    if (candidate) {
+    if (candidate && follows(candidate.turn)) {
       this.pickup.delete(fromKey);
       candidate.turn.noteKey = toKey;
       this.pickup.set(toKey, candidate);
     }
-    if (sdkHandoff) {
+    if (sdkHandoff && follows(sdkHandoff.turn)) {
       this.sdkHandoffs.delete(fromKey);
       sdkHandoff.turn.noteKey = toKey;
       this.sdkHandoffs.set(toKey, sdkHandoff);

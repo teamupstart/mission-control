@@ -103,7 +103,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -190,6 +190,9 @@ import { useCost } from "./useCost.ts";
 import { useLlm } from "./useLlm.ts";
 import { useAlertSettings } from "./lib/alertSettings.ts";
 import { useAwayMode } from "./lib/awayMode.ts";
+import { workflowNeedYou } from "@shared/inbox/figures.ts";
+import { workflowInboxRows } from "@shared/inbox/fold.ts";
+import { workflowRunParkedOnSession } from "@shared/workflow.ts";
 import { useStalls } from "./lib/stalls.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
 import { detailLayer, useLayoutMode, type LayoutMode } from "./lib/layout.ts";
@@ -516,6 +519,8 @@ export function App(): React.JSX.Element {
     voiceReplies,
     replyMutes,
     voiceReplyDeliveryFailures,
+    inboxReplySummaries,
+    inboxReplySummaryReasons,
     tasks: streamTasks,
     personas,
     sessionActions,
@@ -925,8 +930,14 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
       sessionNameFor: (sessionId: string) => streamSessions.find((session) => session.id === sessionId)?.name ?? null,
+      aiSummaryFor: (groupKey: string, snapshotToken: string, detail) => {
+        const candidate = inboxReplySummaries.get(groupKey);
+        if (!candidate || candidate.snapshotToken !== snapshotToken || candidate.detail !== detail) return null;
+        return candidate;
+      },
+      summaryReasonFor: (groupKey: string) => inboxReplySummaryReasons.get(groupKey) ?? null,
     };
-  }, [playingReplyJob, voice, streamSessions, residentRuns]);
+  }, [playingReplyJob, voice, streamSessions, residentRuns, inboxReplySummaries, inboxReplySummaryReasons]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
@@ -3783,10 +3794,12 @@ export function App(): React.JSX.Element {
   // Read only once the daemon's flag snapshot is applied. Before it, `inboxRules` is the registry
   // stage (default-on), which a stored off contradicts; the daemon answers a read it gates with a
   // 404, so asking early logs a console error on every load of an install with the flag off.
-  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules && hasSnapshot);
+  const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
+  const reminders = inboxRules || workflowInbox;
+  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, reminders && hasSnapshot);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
   // inbox holds back as it does for unknown dismissals.
-  const attentionHeld = attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null);
+  const attentionHeld = attentionDismissals.dismissed === null || (reminders && attentionSnoozes.snoozes === null);
   // Idle's Stalled section: the idle stalls, by session, that the Board and the
   // Console rail draw under the Stalled rule and the inbox no longer folds. One map, handed to the
   // fleet ordering below and to both views, so the arrow keys walk the order the columns draw.
@@ -3794,6 +3807,20 @@ export function App(): React.JSX.Element {
     () => stalledSessions(stalls, attentionDismissals.dismissed, inboxRules),
     [stalls, attentionDismissals.dismissed, inboxRules],
   );
+  // Idle points to the first visible parked run in Inbox order. A session can also
+  // have an unrelated real stall, which keeps its own facts and dismissal.
+  const workflowInboxLinks = useMemo(() => {
+    const links = new Map<string, string>();
+    if (!workflowInbox || attentionHeld || !inboxCategories.workflowRuns) return links;
+    const { workflowRows } = workflowInboxRows({
+      workflowRuns, categories: inboxCategories, dismissed: attentionDismissals.dismissed ?? undefined,
+      snoozes: attentionSnoozes.snoozes ?? undefined, now: Date.now(),
+    }, new Map(streamSessions.map(session => [session.id, session])));
+    for (const { id, session, run } of workflowRows) {
+      if (workflowRunParkedOnSession(run.status) && !links.has(session.id)) links.set(session.id, id);
+    }
+    return links;
+  }, [attentionDismissals.dismissed, inboxCategories, attentionSnoozes.snoozes, attentionHeld, workflowRuns, workflowInbox, streamSessions]);
   const dismissAttention = attentionDismissals.dismiss;
   const dismissStall = useCallback(async (sessionId: string, stall: Stall) => {
     const name = sessionsRef.current.find(session => session.id === sessionId)?.name;
@@ -3840,11 +3867,11 @@ export function App(): React.JSX.Element {
     });
     return orderSessions(
       matched, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
-      awaitingIds, stalledById,
+      awaitingIds, stalledById, workflowInboxLinks,
     );
   }, [sessions, placement, fleetQuery, allCallSigns, residentBySession, residentSearchNow,
     residentLoopFeedback, layout, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey,
-    pinnedResidents, blockedPlacement, awaitingIds, stalledById]);
+    pinnedResidents, blockedPlacement, awaitingIds, stalledById, workflowInboxLinks]);
   const visible = fleet.sessions;
   voiceFocusFleet.current = visible;
   // The sessions Idle's Stalled section draws, which are the only stalls the inbox leaves out
@@ -3854,15 +3881,19 @@ export function App(): React.JSX.Element {
   // filter: a card a search hides is still in Idle, and finding it again must not move its stall.
   const stalledDrawn = useMemo(() => {
     if (stalledById.size === 0) return NO_STALLED_DRAWN;
-    if (!fleetQuery) return stalledInOrder(fleet.groups);
+    const drawnStalls = (groups: typeof fleet.groups) => {
+      const drawn = stalledInOrder(groups);
+      return workflowInboxLinks.size ? new Set([...drawn].filter(id => stalledById.has(id))) : drawn;
+    };
+    if (!fleetQuery) return drawnStalls(fleet.groups);
     const placed = placement.excluded.size > 0
       ? sessions.filter((s) => !placement.excluded.has(s.id))
       : sessions;
-    return stalledInOrder(orderSessions(
+    return drawnStalls(orderSessions(
       placed, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
-      awaitingIds, stalledById,
+      awaitingIds, stalledById, workflowInboxLinks,
     ).groups);
-  }, [stalledById, fleetQuery, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
+  }, [stalledById, workflowInboxLinks, fleetQuery, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
     pipelineRunByKey, pinnedResidents, blockedPlacement, awaitingIds]);
   /**
    * The session whose detail is open: the fleet list first, then - in Drawer placement - the
@@ -4058,10 +4089,12 @@ export function App(): React.JSX.Element {
   // the same input with every category on to name why a Needs you session counts no ask.
   const attentionInput = useMemo<AttentionInput | null>(
     () =>
-      attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null)
+      attentionDismissals.dismissed === null || (reminders && attentionSnoozes.snoozes === null)
         ? null
         : {
             sessions,
+            ...(workflowInbox ? { workflowRuns, categories: { workflowRuns: inboxCategories.workflowRuns } } : {}),
+            ...(reminders && attentionSnoozes.snoozes ? { snoozes: attentionSnoozes.snoozes, now: Date.now() } : {}),
             reviewSessions: streamSessions,
             reviews: pendingReviews,
             residentRuns,
@@ -4079,8 +4112,6 @@ export function App(): React.JSX.Element {
                   reports,
                   categories: inboxCategories,
                   inboxRules: true,
-                  ...(attentionSnoozes.snoozes ? { snoozes: attentionSnoozes.snoozes } : {}),
-                  now: Date.now(),
                 }
               : alertSettings.reportsInInbox ? { reports, mutedAuthors: mutedReportAuthors } : {}),
             // Stuck rows fold the daemon's stalls, and leave the idle ones Idle's Stalled section
@@ -4094,6 +4125,9 @@ export function App(): React.JSX.Element {
     [
       sessions,
       streamSessions,
+      workflowRuns,
+      workflowInbox,
+      reminders,
       pendingReviews,
       stalls,
       stalledDrawn,
@@ -4174,7 +4208,7 @@ export function App(): React.JSX.Element {
     () => (inboxRules ? inboxFigures(attention, { snoozedQuestions: snoozed.length }) : null),
     [inboxRules, attention, snoozed.length],
   );
-  const snoozedFigure = titleBarFigures ? titleBarFigures.snoozed : snoozed.length;
+  const snoozedFigure = titleBarFigures ? titleBarFigures.snoozed : snoozed.length + (attention.snoozedWorkflowRuns?.length ?? 0);
   // Under the preview, `need you` and `working` are the Board's own Needs you and Working columns
   // over the whole fleet: every session, unfiltered and with drawer residents in, placed with the
   // same inputs as `stalledDrawn`, so a search or the drawer never changes them.
@@ -4189,13 +4223,17 @@ export function App(): React.JSX.Element {
           blockedPlacement,
           awaiting: awaitingIds,
           stalls: stalledById,
+          workflowInboxLinks,
         })
       : null),
     [inboxRules, sessions, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents,
-      blockedPlacement, awaitingIds, stalledById],
+      blockedPlacement, awaitingIds, stalledById, workflowInboxLinks],
   );
   // The `need you` tooltip: what it counts, and why a Needs you session adds no ask, from the
   // fold's own inputs. While the inbox is held the hold is the one cause it names.
+  const needYou = workflowInbox
+    ? workflowNeedYou(attention, titleBarCounts?.needYouIds ?? sessions.filter(s => stateDisplay(s).tone === "attention").map(s => s.id))
+    : titleBarCounts?.needYou ?? counts.attention;
   const needYouTip = useMemo(() => {
     if (!titleBarCounts || !titleBarFigures) return undefined;
     const gaps = attentionInput === null
@@ -4206,8 +4244,8 @@ export function App(): React.JSX.Element {
           () => foldAttention({ ...attentionInput, categories: undefined }),
           new Set(snoozed.map((entry) => entry.session.id)),
         );
-    return needYouTooltip({ needYou: titleBarCounts.needYou, filtered: fleetQuery !== "", held: attentionHeld, gaps });
-  }, [titleBarCounts, titleBarFigures, attentionInput, attentionHeld, snoozed, fleetQuery]);
+    return needYouTooltip({ needYou, workflow: needYou !== titleBarCounts.needYou, filtered: fleetQuery !== "", held: attentionHeld, gaps });
+  }, [needYou, titleBarCounts, titleBarFigures, attentionInput, attentionHeld, snoozed, fleetQuery]);
   const reportsById = useMemo(() => new Map(reports.map((report) => [report.id, report])), [reports]);
   // The band's report as the window's state moves on: followed to its replacement, and gone once
   // a Reports row lists it (`pinnedToShow`).
@@ -4934,6 +4972,8 @@ export function App(): React.JSX.Element {
     }),
     awaitingIds,
     stalledById,
+    workflowInboxLinks,
+    onOpenInboxItem: focusEntryKey => setInbox({ focusSessionId: null, focusEntryKey }),
     onDismissStall: dismissStall,
     residentReplacementBySession,
     onFocusSession: focusSession,
@@ -6298,7 +6338,7 @@ export function App(): React.JSX.Element {
           connected={connected}
           keepAwake={keepAwakeStatus}
           sessions={sessions.length}
-          attention={titleBarCounts ? titleBarCounts.needYou : counts.attention}
+          attention={needYou}
           working={titleBarCounts ? titleBarCounts.working : counts.working}
           {...(needYouTip !== undefined ? { needYouTip } : {})}
           {...(titleBarFigures
@@ -7089,6 +7129,7 @@ export function App(): React.JSX.Element {
                   // The question stays pending; "to answer" brings the operator back to decide.
                   onOpenPath={openSessionPathOnFleet}
                   rules={inboxRules ? inboxRulesControls : undefined}
+                  workflowRules={workflowInbox ? inboxRulesControls : undefined}
                   initialView={inbox.restoreView ?? null}
                   onOpenInboxSettings={openInboxSettings}
                 />

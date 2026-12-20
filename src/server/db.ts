@@ -35,7 +35,7 @@ import type { TaskSourceRef } from "@shared/task-source.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
@@ -576,9 +576,15 @@ let checkpointer: WalCheckpointer | undefined;
 // 174: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
 //      published each workflow version (`workflow_versions.published_by_json`), nullable with
 //      no backfill: a version published before it existed shows no attribution.
-// 175: Remote Control phone inbox: nullable `reviews.via`, the JSON record of an answer typed in a
+// 175: Focused Inbox Phase 5 automatic summaries activation boundary and verified provider
+//      provenance: `inbox_summary_state` (1-row durable activation epoch), nullable
+//      `summary_epoch`, `provider_provenance`, and `provider_runner` on `voice_replies`, and
+//      nullable `scan_generation_json` on `operator_request_deliveries`, with no retroactive
+//      backfill so pre-activation and legacy rows stay local.
+// 176: durable, per-request PR handoffs survive the cancellation of their workflow.
+// 177: Remote Control phone inbox: nullable `reviews.via`, the JSON record of an answer typed in a
 //      Remote Control turn. No backfill: every older answer reads as answered from the dashboard.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 175;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 177;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1987,6 +1993,18 @@ function createSchemaObjects(d: DatabaseSync): void {
       resumption_failure_json TEXT,
       ended_reason          TEXT
     );
+    CREATE TABLE IF NOT EXISTS workflow_publish_handoffs (
+      request_id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL UNIQUE REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      note_key TEXT NOT NULL,
+      packet TEXT,
+      outcome TEXT NOT NULL CHECK(outcome IN (${sqlLiterals(WORKFLOW_PUBLISH_OUTCOMES)})),
+      reason TEXT NOT NULL CHECK(reason IN (${sqlLiterals(WORKFLOW_PUBLISH_REASONS)})),
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_publish_pending
+      ON workflow_publish_handoffs(outcome) WHERE outcome = 'pending';
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_binding
@@ -3027,6 +3045,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       reply_kind TEXT,
       scan_file TEXT,
       scan_offset INTEGER,
+      scan_generation_json TEXT,
       staged_at INTEGER,
       final_record_id TEXT,
       UNIQUE(caller_identity, final_record_id)
@@ -3245,9 +3264,18 @@ function createSchemaObjects(d: DatabaseSync): void {
       filing_policy              TEXT,
       coverage_complete          INTEGER,
       delivery_reason            TEXT,
-      held_line_id               TEXT
+      held_line_id               TEXT,
+      summary_epoch              INTEGER,
+      provider_provenance        TEXT,
+      provider_runner            TEXT
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
+    CREATE TABLE IF NOT EXISTS inbox_summary_state (
+      id               INTEGER PRIMARY KEY CHECK (id = 1),
+      active_epoch     INTEGER NOT NULL DEFAULT 0,
+      recording_active INTEGER NOT NULL DEFAULT 0,
+      updated_at       INTEGER NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS reply_mutes (
       source_key  TEXT PRIMARY KEY NOT NULL,
       author_name TEXT NOT NULL,
@@ -7377,6 +7405,13 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "delivery_reason", "TEXT");
     addColumn(d, "voice_replies", "held_line_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
+    // Schema 175: Focused Inbox Phase 5 durable activation epoch, opaque provider provenance,
+    // and persisted transcript scan generation continuation across polls.
+    // All nullable with no backfill so legacy and pre-activation Replies stay local.
+    addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
+    addColumn(d, "voice_replies", "provider_provenance", "TEXT");
+    addColumn(d, "voice_replies", "provider_runner", "TEXT");
+    addColumn(d, "operator_request_deliveries", "scan_generation_json", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}
@@ -20524,8 +20559,8 @@ export function clearPendingTurns(noteKey: string, preserveIds: readonly string[
   return d.isTransaction ? clear() : inTransaction(clear);
 }
 
-/** Carry pre-binding outbox rows from a synthetic session id onto the real conversation. */
-export function rekeyPendingTurns(fromKey: string, toKey: string, now: number): boolean {
+/** Move outbox rows with the session, leaving any conversation-bound prefix on its original key. */
+export function rekeyPendingTurns(fromKey: string, toKey: string, now: number, keepPrefix: string | null = null): boolean {
   if (fromKey === toKey) return true;
   const d = openDb();
   d.exec("BEGIN IMMEDIATE");
@@ -20553,8 +20588,8 @@ export function rekeyPendingTurns(fromKey: string, toKey: string, now: number): 
     d.prepare(
       `UPDATE pending_turns
           SET note_key = ?, seq = seq + ?, updated_at = ?
-        WHERE note_key = ?`,
-    ).run(toKey, target.seq, now, fromKey);
+        WHERE note_key = ? AND (? IS NULL OR instr(id, ?) <> 1)`,
+    ).run(toKey, target.seq, now, fromKey, keepPrefix, keepPrefix);
     d.exec("COMMIT");
     return true;
   } catch (err) {

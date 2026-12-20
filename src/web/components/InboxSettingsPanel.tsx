@@ -2,14 +2,17 @@ import { useContext, useRef, useState } from "react";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
+import { AUTOMATIC_SUMMARIES_DISCLOSURE } from "@shared/inbox/automatic-summaries.ts";
 import { INBOX_WRITTEN_DETAIL_LABELS, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReportMute } from "@shared/reports.ts";
 import { INBOX_CATEGORY_COPY, inboxCategoryAvailable } from "@shared/settings-controls.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
+import { WorkflowStallMinutesSchema } from "@shared/protocol.ts";
+import { useUiConfig, updateUiConfig } from "../lib/uiConfig.ts";
 import { useAlertSettings } from "../lib/alertSettings.ts";
-import { useInboxCategories, useInboxWrittenDetail } from "../lib/inbox-categories.ts";
+import { useInboxAutomaticSummaries, useInboxCategories, useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
@@ -22,6 +25,39 @@ const WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
 };
 
 const VOLUME_CATEGORIES: readonly InboxCategory[] = ["replies", "reports"];
+
+function WorkflowThreshold(): React.JSX.Element {
+  const minutes = useUiConfig().inbox.workflowRuns.stallMinutes;
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    if (draft === null) return;
+    const parsed = WorkflowStallMinutesSchema.safeParse(Number(draft));
+    if (!parsed.success) {
+      setError("Enter a whole number from 5 to 240.");
+      return;
+    }
+    setDraft(null);
+    setError(null);
+    if (minutes !== parsed.data && !await updateUiConfig({ inbox: { workflowRuns: { stallMinutes: parsed.data } } })) {
+      setError("Could not save the workflow stall threshold.");
+    }
+  };
+  return (
+    <div data-anchor="inbox/workflow-stall">
+      <label className="settings-toggle">
+        <input type="number" min={5} max={240} step={1} aria-label="Workflow stall threshold in minutes"
+          value={draft ?? minutes} onChange={event => setDraft(event.target.value)}
+          onBlur={() => void save()} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+        <span className="settings-toggle-text">
+          <span className="settings-toggle-label">Workflow stall threshold (minutes)</span>
+          <span className="settings-toggle-desc">Show a waiting run after 5 to 240 minutes without progress. Hard blocks appear immediately.</span>
+        </span>
+      </label>
+      {error && <p className="settings-error" role="alert">{error}</p>}
+    </div>
+  );
+}
 
 function CategoryToggle({
   category,
@@ -86,9 +122,12 @@ export function InboxSettingsPanel({
 }): React.JSX.Element {
   const [categories, setCategory] = useInboxCategories();
   const [writtenDetail, setWrittenDetail] = useInboxWrittenDetail();
+  const [automaticSummaries, setAutomaticSummaries] = useInboxAutomaticSummaries();
   const [alerts, updateAlerts] = useAlertSettings();
   const [detailError, setDetailError] = useState<string | null>(null);
   const detailAttempt = useRef(0);
+  const [automaticError, setAutomaticError] = useState<string | null>(null);
+  const automaticAttempt = useRef(0);
   const [categoryErrors, setCategoryErrors] = useState<Partial<Record<InboxCategory, string>>>({});
   const categoryAttempts = useRef<Partial<Record<InboxCategory, number>>>({});
   const flags = useContext(FeatureFlagsContext);
@@ -143,6 +182,7 @@ export function InboxSettingsPanel({
             onChange={(checked) => handleCategoryChange(category, checked)}
           />
         ))}
+        {visibleCategories.includes("workflowRuns") && <WorkflowThreshold />}
       </section>
     );
   }
@@ -169,6 +209,16 @@ export function InboxSettingsPanel({
     });
   };
 
+  const handleAutomaticChange = (next: boolean) => {
+    const attempt = ++automaticAttempt.current;
+    setAutomaticError(null);
+    void setAutomaticSummaries(next).then((ok) => {
+      if (!ok && attempt === automaticAttempt.current) {
+        setAutomaticError("Could not save automatic Inbox summaries. Reverted to the active value.");
+      }
+    });
+  };
+
   return (
     <section className="settings-section inbox-settings-focused" aria-label="Inbox">
       {onReturnToInbox && (
@@ -191,6 +241,12 @@ export function InboxSettingsPanel({
         <ul>
           <li>
             <strong>Written detail:</strong> {INBOX_WRITTEN_DETAIL_LABELS[writtenDetail]} previews in Inbox now; new sessions receive matching Report writing guidance.
+          </li>
+          <li>
+            <strong>Automatic summaries:</strong>{" "}
+            {automaticSummaries
+              ? "On for 2–12 new unread replies per verified conversation using its verified original provider, with local fallback."
+              : "Off. Conversation groups stay on the deterministic local preview."}
           </li>
           <li>
             <strong>Replies:</strong>{" "}
@@ -254,6 +310,42 @@ export function InboxSettingsPanel({
           })}
         </div>
         {detailError && <p className="settings-error" role="alert">{detailError}</p>}
+      </section>
+
+      <section className="inbox-settings-group" data-anchor="inbox/automatic-summaries" aria-labelledby="inbox-automatic-summaries-heading">
+        <div className="settings-section-head">
+          <div>
+            <h4 id="inbox-automatic-summaries-heading">Automatic summaries</h4>
+            <p className="settings-hint">
+              On by default while Focused Inbox is enabled. Separate from Written detail, private
+              announcement wording, and voice routing.
+            </p>
+          </div>
+        </div>
+        <label className={`settings-toggle${automaticSummaries ? " is-on" : ""}`}>
+          <Tooltip
+            label={
+              automaticSummaries
+                ? "Turn off automatic AI summaries immediately and keep only the deterministic local preview"
+                : "Allow automatic AI summaries for newly filed unread replies using each conversation's verified original provider"
+            }
+          >
+            <input
+              type="checkbox"
+              checked={automaticSummaries}
+              aria-label="Automatic Inbox summaries"
+              aria-describedby="inbox-automatic-summaries-desc"
+              onChange={(event) => handleAutomaticChange(event.target.checked)}
+            />
+          </Tooltip>
+          <span className="settings-toggle-text">
+            <span className="settings-toggle-label">Automatic Inbox summaries</span>
+            <span className="settings-toggle-desc" id="inbox-automatic-summaries-desc">
+              {AUTOMATIC_SUMMARIES_DISCLOSURE}
+            </span>
+          </span>
+        </label>
+        {automaticError && <p className="settings-error" role="alert">{automaticError}</p>}
       </section>
 
       <section className="inbox-settings-group" aria-labelledby="inbox-volume-heading">
@@ -381,6 +473,7 @@ export function InboxSettingsPanel({
               onChange={(checked) => handleCategoryChange(category, checked)}
             />
           ))}
+          {otherCategories.includes("workflowRuns") && <WorkflowThreshold />}
         </section>
       )}
     </section>

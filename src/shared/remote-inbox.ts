@@ -94,6 +94,8 @@ export function approvesRemoteCall(review: Pick<ReviewItem, "status" | "selectio
  */
 export function remoteApprovalAnswerNote(review: ReviewItem): string | null {
   if (review.decisions?.[0]?.id !== REMOTE_APPROVAL_DECISION) return null;
+  // Only the operator's answer stores the grant, so any other approval allows nothing.
+  if (review.resolvedBy !== "human") return "The declined call stays declined: only the operator's answer allows it.";
   return approvesRemoteCall(review)
     ? "This allows the declined call once, within 10 minutes: make exactly the same call again."
     : "The declined call stays declined: do not make it.";

@@ -58,7 +58,7 @@ test("every route registered in source is present in the composed surface", () =
     fileURLToPath(new URL(`../src/server/${file}`, import.meta.url)),
     "utf8",
   )).join("\n");
-  const declared = source.match(/^ {2}app\.(get|post|put|patch|delete)\(/gm)?.length ?? 0;
+  const declared = source.match(/^ {2}(?:app\.(get|post|put|patch|delete)|postRecovery)\(/gm)?.length ?? 0;
   const composed = routeKeys(buildApp(FORWARD)).length;
   assert.ok(declared > 300, `expected the full surface in source, saw ${declared}`);
   assert.equal(

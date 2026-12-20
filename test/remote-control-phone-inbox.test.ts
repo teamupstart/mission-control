@@ -8,7 +8,7 @@ import { decideWaitMode } from "../src/shared/async-input.ts";
 import { REMOTE_CONTROL_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import {
   approvesRemoteCall, canonicalJson, REMOTE_APPROVAL_DECISION, REMOTE_GRANT_TTL_MS, REMOTE_INBOX_REFUSALS,
-  remoteAnsweredLine, remoteApprovalRelay,
+  remoteAnsweredLine, remoteApprovalAnswerNote, remoteApprovalRelay,
 } from "../src/shared/remote-inbox.ts";
 import type { ReviewKind } from "../src/shared/types.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
@@ -417,6 +417,7 @@ test("an approval from the dashboard leaves the grant too, and its agent is told
   f.reviews.resolve(cardId, "answer", "Allow once", "human", [{ decisionId: REMOTE_APPROVAL_DECISION, selected: ["allow"], other: null }]);
   assert.ok(f.delivered.some((d) => d.id === cardId && d.text.includes("ADDENDUM")), "the dashboard answer reaches the agent as a message");
   assert.deepEqual(gate.decide({ toolName: "Bash", input, prompt: "", remoteTurn: null }), { kind: "allow" });
+  assert.match(remoteApprovalAnswerNote(f.registry.getReview(cardId)!) ?? "", /^This allows the declined call once/);
 });
 
 test("only the operator grants: Foreman's or a delegating session's approval stores nothing", () => {
@@ -428,8 +429,10 @@ test("only the operator grants: Foreman's or a delegating session's approval sto
     const relayed = gate.decide({ toolName: "Bash", input, prompt: "Claude wants to deploy", remoteTurn: turn });
     const cardId = relayed?.kind === "relayed" ? relayed.cardId : "";
     f.reviews.resolve(cardId, "answer", "Allow once", by, [{ decisionId: REMOTE_APPROVAL_DECISION, selected: ["allow"], other: null }]);
-    assert.equal(f.registry.getReview(cardId)?.resolvedBy, by);
+    const settled = f.registry.getReview(cardId)!;
+    assert.equal(settled.resolvedBy, by);
     assert.equal(gate.decide({ toolName: "Bash", input, prompt: "p", remoteTurn: null }), null, `${by} approved, so nothing is allowed`);
+    assert.equal(remoteApprovalAnswerNote(settled), "The declined call stays declined: only the operator's answer allows it.", "the agent is not told to retry");
   }
 });
 

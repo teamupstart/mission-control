@@ -44,20 +44,13 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
     if (refusal) {
       return { kind: "refused", error: refusal.error, status: refusal.status };
     }
-    // A Goal amendment and an intent card settle through their own functions, which know nothing
-    // of Remote Control; the channel is recorded on the settled review afterwards.
-    const withVia = (result: Result): Result => {
-      if (result.kind === "committed" && remote?.via) {
-        const recorded = reviews.recordVia(id, remote.via);
-        if (recorded) return { ...result, review: recorded };
-      }
-      return result;
-    };
-    const amendment = resolveGoalAmendment(registry, reviews, id, resolution, by, desktopConfirmed);
-    if (amendment) return withVia(amendment);
+    // A Goal amendment and an intent card settle through their own functions; a Remote Control
+    // answer's `via` is handed to them so it commits in the answer's own transaction.
+    const amendment = resolveGoalAmendment(registry, reviews, id, resolution, by, desktopConfirmed, remote);
+    if (amendment) return amendment;
     // An intent card is answered only through its own function (docs/plans/editable-intent).
-    const intentAnswer = resolveIntentProposal(registry, reviews, id, resolution, by, intent);
-    if (intentAnswer) return withVia(intentAnswer);
+    const intentAnswer = resolveIntentProposal(registry, reviews, id, resolution, by, remote ? { ...intent, remote } : intent);
+    if (intentAnswer) return intentAnswer;
     // "Approve all future bundles for this task" is the operator's standing grant. Checked
     // before resolving, so a grant that cannot be kept leaves the question open to retry.
     // Only an answer that approves this bundle grants it: "Needs revision" with the box ticked

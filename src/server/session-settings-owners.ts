@@ -195,7 +195,7 @@ const uiFields = [
   // The Inbox categories, one published key each. Availability derives from the shared
   // `inboxCategoryAvailable` rule (`src/shared/settings-controls.ts`). Sends a partial category
   // patch so `inbox.writtenDetail` and sibling categories stay intact.
-  ...INBOX_CATEGORIES.map(id =>
+  ...INBOX_CATEGORIES.filter(id => id !== "workflowRuns").map(id =>
     uiField(`inbox.categories.${id}`, `inbox-${id}`, {
       available: () => inboxCategoryAvailable(id, featureEnabled),
       patch: (_config, value) => ({ inbox: { categories: { [id]: value } } }),
@@ -209,6 +209,16 @@ const uiFields = [
     available: () => featureEnabled(FOCUSED_INBOX_FLAG_ID),
     patch: () => {
       throw new ProtectedSettingValue(controlMetadata("inbox-written-detail").destination);
+    },
+  }),
+  // Automatic Inbox summaries (`true` by default under `focused-inbox`).
+  // Sessions can find and read it; writes are reserved for the operator because enabling it
+  // transmits written Reply text to the verified original provider and can incur model usage.
+  uiField("inbox.automaticSummaries", "inbox-automatic-summaries", {
+    label: "Automatic Inbox summaries",
+    available: () => featureEnabled(FOCUSED_INBOX_FLAG_ID),
+    patch: () => {
+      throw new ProtectedSettingValue(controlMetadata("inbox-automatic-summaries").destination);
     },
   }),
   ...(["blockingQuestions", "filedQuestions", "reports", "stuck"] as const).map(id =>
@@ -262,7 +272,9 @@ export function typedSettings(
     ...LLM_JOB_IDS.flatMap(job => {
       const spec = LLM_JOB_SPECS[job];
       return ["models", "runners", "efforts"].filter(id =>
-        !(id === "models" && spec.fixedModels) && !(id === "efforts" && spec.fixedThinking),
+        !(id === "models" && spec.fixedModels)
+        && !(id === "efforts" && spec.fixedThinking)
+        && !(id === "runners" && spec.originalProviderOnly),
       ).map(id => field("llm", `${id}.${job}`, "llm-jobs", {
         label: `${job} ${id}`,
         available: () => !spec.previewFlag || featureEnabled(spec.previewFlag),
@@ -303,7 +315,14 @@ export function typedSettings(
 
   const descriptors = [
     {
-      key: "inbox.workflowRuns.stallMinutes", label: "Workflow stall threshold in minutes",
+      key: "inbox.categories.workflowRuns", control: "inbox-workflowRuns", label: "Inbox: Workflow runs",
+      keywords: ["workflow", "attention", "inbox", "category"],
+      access: "read-only" as const,
+      available: () => inboxCategoryAvailable("workflowRuns", featureEnabled),
+      read: () => getUiConfig(false).inbox.categories.workflowRuns,
+    },
+    {
+      key: "inbox.workflowRuns.stallMinutes", control: "inbox-workflow-stall", label: "Workflow stall threshold in minutes",
       keywords: ["workflow", "attention", "inbox", "stalled", "minutes"],
       access: "read-only" as const,
       available: () => featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID),

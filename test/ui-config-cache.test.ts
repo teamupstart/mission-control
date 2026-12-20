@@ -78,7 +78,7 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   // Every Inbox category on, and the Reports seed not yet taken.
   assert.deepEqual(config.inbox.categories, {
     sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: true,
-    stuck: true, waitingOnYou: true, worktreeCleanup: true, replies: true, reports: true,
+    stuck: true, waitingOnYou: true, worktreeCleanup: true, replies: true, reports: true, workflowRuns: true,
   });
   assert.equal(config.inboxCategoriesSeeded, false);
   assert.equal(config.keybindingHints, true);
@@ -150,14 +150,15 @@ test("a written cache round-trips", () => {
       notify: { blockingQuestions: false, filedQuestions: false, reports: false, stuck: false },
       reportsInInbox: false,
     },
-    // Two categories off and writtenDetail off its default, so only a copied record round-trips them.
+    // Two categories off, writtenDetail off its default, and automaticSummaries off its default.
     inbox: {
       categories: {
         sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: false,
-        stuck: true, waitingOnYou: true, worktreeCleanup: true, replies: true, reports: false,
+        stuck: true, waitingOnYou: true, worktreeCleanup: true, replies: true, reports: false, workflowRuns: true,
       },
       workflowRuns: { stallMinutes: 42 },
       writtenDetail: "detailed",
+      automaticSummaries: false,
     },
     // Seeded, off its default, so only a copied field round-trips it.
     inboxCategoriesSeeded: true,

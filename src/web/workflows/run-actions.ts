@@ -1,6 +1,5 @@
 import type {
   WorkflowBindingState,
-  WorkflowDelivery,
   WorkflowRunDetail,
 } from "@shared/workflow.ts";
 import {
@@ -41,21 +40,12 @@ export {
   type RunActionId,
   type RunNextMove,
 };
-export type WorkflowDeliveryResolution =
-  | "mark_delivered"
-  | "discard_and_new_round";
+export { deliveryResolutionActions, type WorkflowDeliveryResolution, type DeliveryAction } from "@shared/workflow-recovery-moves.ts";
 
 export type WorkflowConfirmDescriptor = Omit<WorkflowConfirmRequest, "onConfirm">;
 
 export interface CopyFeedbackAction extends RunActionDescriptor {
   kind: "copy-feedback";
-}
-
-export interface DeliveryAction extends RunActionDescriptor {
-  kind: "resolve-delivery";
-  deliveryId: WorkflowDelivery["id"];
-  resolution: WorkflowDeliveryResolution;
-  confirm: WorkflowConfirmDescriptor;
 }
 
 export function copyFeedbackAction(
@@ -75,56 +65,6 @@ export function copyFeedbackAction(
         : "No workflow feedback has been recorded yet",
     disabled: !available,
   };
-}
-
-/**
- * Recovery copy and guards for an uncertain delivery.
- *
- * `sessionBound` must be `detail.binding.sessionId !== null`. A rendered session is not proof
- * that the delivery's own binding still points at a live conversation.
- */
-export function deliveryResolutionActions(
-  delivery: WorkflowDelivery,
-  sessionBound: boolean,
-): DeliveryAction[] {
-  return [
-    {
-      id: `delivery:${delivery.id}:mark_delivered`,
-      kind: "resolve-delivery",
-      deliveryId: delivery.id,
-      resolution: "mark_delivered",
-      label: "Mark delivered",
-      tooltip: "Confirm the exact packet already reached the inspected pane",
-      disabled: false,
-      confirm: {
-        title: "Mark this packet delivered",
-        body: "Confirm you inspected the session's pane and this exact repair prompt is in it."
-          + " Marking it delivered ends the recovery.",
-        confirmLabel: "Mark delivered",
-        confirmHint: "Records the packet as delivered without sending it again",
-      },
-    },
-    {
-      id: `delivery:${delivery.id}:discard_and_new_round`,
-      kind: "resolve-delivery",
-      deliveryId: delivery.id,
-      resolution: "discard_and_new_round",
-      label: "Discard and send new round",
-      tooltip: sessionBound
-        ? "Discard this ambiguous packet and create a replacement repair round"
-        : "The bound session is gone, so no replacement round can be prepared",
-      disabled: !sessionBound,
-      confirm: {
-        title: "Discard and send a new repair round",
-        body: "The pane may already hold this packet. Discarding it prepares a fresh repair"
-          + " round, which the session could receive twice.",
-        confirmLabel: "Discard and send new round",
-        confirmHint: "Discards the ambiguous packet and prepares a new repair round",
-        danger: true,
-        requirePhrase: "DISCARD AND SEND A NEW REPAIR ROUND",
-      },
-    },
-  ];
 }
 
 /**

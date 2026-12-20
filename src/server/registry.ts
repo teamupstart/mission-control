@@ -5,7 +5,7 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { whatsNewSnapshot } from "./whats-new.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
@@ -23,6 +23,13 @@ import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
+import {
+  INBOX_SUMMARY_MAX_CACHED_GROUPS,
+  INBOX_SUMMARY_MAX_RESULT_BYTES,
+  type InboxReplyGroupSummary,
+  type InboxReplySummarySnapshot,
+  type InboxSummaryFallbackReason,
+} from "@shared/inbox/automatic-summaries.ts";
 import {
   MAX_REPLY_DELIVERY_FAILURES,
   type ReplyMute,
@@ -1263,9 +1270,9 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "attention_dismissals_changed":
     case "settings_restored":
     case "worktree_cleanup_changed":
-      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
     case "settings_config_changed":
-      return event.domain === "ui" && featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+      return event.domain === "ui" && (featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID));
     default:
       return false;
   }
@@ -1377,6 +1384,13 @@ export class Registry extends EventEmitter {
    * `ReplyManager`. Never carries written or spoken text.
    */
   private voiceReplyDeliveryFailures = new Map<string, VoiceReplyDeliveryFailure>();
+  /**
+   * Bounded in-memory validated automatic Inbox Reply summaries (`focused-inbox` Phase 5), owned
+   * by `InboxSummaryScheduler`. Strictly cosmetic: excluded from Line placement and Inbox counts.
+   */
+  private inboxReplySummaries = new Map<string, InboxReplyGroupSummary>();
+  private inboxReplySummaryReasons = new Map<string, InboxSummaryFallbackReason>();
+  private inboxReplySummaryGeneration = 0;
   private tasks = new Map<string, Task>();
   /** Reusable workflow Personas, including archived rows for durable history links. */
   private personas = new Map<string, PersonaView>();
@@ -1950,7 +1964,8 @@ export class Registry extends EventEmitter {
       pipelineCommissions: this.listPipelineCommissions(),
       pipelineRuns: this.listPipelineRuns(),
     });
-    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID)) return counts;
+    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID) &&
+        !(featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && this.workflowRunSummaries().some(run => run.attention))) return counts;
     const inbox = this.inboxFiguresNow();
     return inbox ? { ...counts, inbox } : counts;
   }
@@ -2094,6 +2109,7 @@ export class Registry extends EventEmitter {
     voiceReplies?: VoiceReplyItem[];
     replyMutes?: ReplyMute[];
     voiceReplyDeliveryFailures?: VoiceReplyDeliveryFailure[];
+    inboxReplySummaries?: InboxReplySummarySnapshot;
     tasks: Task[];
     personas: PersonaView[];
     sessionActions: SessionAction[];
@@ -2141,6 +2157,7 @@ export class Registry extends EventEmitter {
       voiceReplies: this.voiceRepliesNow(),
       replyMutes: this.listReplyMutes(),
       voiceReplyDeliveryFailures: this.voiceReplyDeliveryFailuresNow(),
+      ...(featureEnabled(FOCUSED_INBOX_FLAG_ID) ? { inboxReplySummaries: this.inboxReplySummarySnapshot() } : {}),
       tasks: this.taskListForReads(),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
@@ -9637,6 +9654,76 @@ export class Registry extends EventEmitter {
   /** The muted Reply speakers, as the snapshot carries them. */
   listReplyMutes(): ReplyMute[] {
     return [...this.replyMutes];
+  }
+
+  /** Publish a validated automatic Inbox Reply summary (`InboxSummaryScheduler` only). */
+  upsertInboxReplySummary(summary: InboxReplyGroupSummary): boolean {
+    if (summary.generation < this.inboxReplySummaryGeneration) return false;
+    const bytes = new TextEncoder().encode(JSON.stringify(summary)).byteLength;
+    if (bytes > INBOX_SUMMARY_MAX_RESULT_BYTES) return false;
+    if (summary.generation > this.inboxReplySummaryGeneration) {
+      this.inboxReplySummaryGeneration = summary.generation;
+    }
+    if (!this.inboxReplySummaries.has(summary.groupKey) && this.inboxReplySummaries.size >= INBOX_SUMMARY_MAX_CACHED_GROUPS) {
+      const oldest = this.inboxReplySummaries.keys().next().value;
+      if (oldest !== undefined) this.inboxReplySummaries.delete(oldest);
+    }
+    this.inboxReplySummaries.set(summary.groupKey, summary);
+    this.inboxReplySummaryReasons.delete(summary.groupKey);
+    this.emitEvent({ type: "inbox_reply_summary_upsert", summary });
+    return true;
+  }
+
+  /** Invalidate one group's derived AI summary and optionally record a safe local fallback reason. */
+  removeInboxReplySummary(groupKey: string, generation: number, reason?: InboxSummaryFallbackReason): boolean {
+    if (generation < this.inboxReplySummaryGeneration) return false;
+    if (generation > this.inboxReplySummaryGeneration) {
+      this.inboxReplySummaryGeneration = generation;
+    }
+    const hadSummary = this.inboxReplySummaries.delete(groupKey);
+    const prevReason = this.inboxReplySummaryReasons.get(groupKey);
+    if (reason) {
+      if (!this.inboxReplySummaryReasons.has(groupKey) && this.inboxReplySummaryReasons.size >= INBOX_SUMMARY_MAX_CACHED_GROUPS) {
+        const oldest = this.inboxReplySummaryReasons.keys().next().value;
+        if (oldest !== undefined) this.inboxReplySummaryReasons.delete(oldest);
+      }
+      this.inboxReplySummaryReasons.set(groupKey, reason);
+    } else {
+      this.inboxReplySummaryReasons.delete(groupKey);
+    }
+    if (!hadSummary && prevReason === reason) return false;
+    this.emitEvent(
+      reason
+        ? { type: "inbox_reply_summary_remove", groupKey, generation, reason }
+        : { type: "inbox_reply_summary_remove", groupKey, generation },
+    );
+    return true;
+  }
+
+  /** Clear all derived Inbox Reply summaries and advance the generation fence. */
+  clearInboxReplySummaries(generation: number): void {
+    const nextGen = Math.max(this.inboxReplySummaryGeneration, generation);
+    const hadAny = this.inboxReplySummaries.size > 0 || this.inboxReplySummaryReasons.size > 0 || nextGen !== this.inboxReplySummaryGeneration;
+    this.inboxReplySummaryGeneration = nextGen;
+    this.inboxReplySummaries.clear();
+    this.inboxReplySummaryReasons.clear();
+    if (hadAny) {
+      this.emitEvent({ type: "inbox_reply_summaries_clear", generation: nextGen });
+    }
+  }
+
+  /** Bounded snapshot of current derived Inbox Reply summaries and safe fallback reason codes. */
+  inboxReplySummarySnapshot(): InboxReplySummarySnapshot {
+    return {
+      generation: this.inboxReplySummaryGeneration,
+      summaries: [...this.inboxReplySummaries.values()],
+      reasons: Object.fromEntries(this.inboxReplySummaryReasons.entries()),
+    };
+  }
+
+  /** Notify in-process listeners (e.g. `InboxSummaryScheduler`) that a session was reset via `resetSession`. */
+  noteSessionReset(sessionId: string): void {
+    this.emit("session_reset", sessionId);
   }
 
   getReview(id: string): ReviewItem | undefined {

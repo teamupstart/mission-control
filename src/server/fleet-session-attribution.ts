@@ -15,9 +15,16 @@ function coversOtelSession(row: string): string {
   return `(${row}.otel_session_id IS NULL OR ${row}.window_end_ns = ${row}.otel_session_id || '${REVIEW_CORRECTION_SPEND_SUFFIX}')`;
 }
 
+/**
+ * The probe is wrapped in unary `+` so it carries no affinity. An expression index stores its
+ * values without affinity, and comparing it against a TEXT column would apply TEXT affinity to
+ * the indexed side, which SQLite cannot seek. The planner then scans every automation row once
+ * per probed row: the schema 167 bucket rebuild took six minutes on a 256k-row ledger that
+ * way, and well under a second with the seek. Both sides are TEXT, so the result is unchanged.
+ */
 export function sessionHasNoAutomationTwin(noteKeySql: string, exceptId?: string): string {
   return `NOT EXISTS (SELECT 1 FROM usage_ledger AS automation INDEXED BY idx_ledger_automation_twin
-    WHERE automation.spend_kind='automation' AND ${automationTwinKey("automation")}=${noteKeySql}
+    WHERE automation.spend_kind='automation' AND ${automationTwinKey("automation")}=+(${noteKeySql})
       AND ${coversOtelSession("automation")}${exceptId ? " AND automation.id<>" + exceptId : ""})`;
 }
 

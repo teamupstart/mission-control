@@ -1259,6 +1259,53 @@ function runHeadlessSdk() {
       process.stderr.write("proxy https://e2e-user:e2e-secret@proxy.invalid:8080 refused the connection\n");
       process.exit(1);
     }
+    if (prompt.includes("<<<UNTRUSTED_REPLY ordinal=")) {
+      const blocks = [];
+      const paraRe = /<<<PARAGRAPH replyOrdinal=(\d+) paragraphOrdinal=(\d+)>>>\n([\s\S]*?)\n<<<END_PARAGRAPH>>>/gu;
+      let match;
+      while ((match = paraRe.exec(prompt))) {
+        blocks.push({
+          replyOrdinal: Number(match[1]),
+          paragraphOrdinal: Number(match[2]),
+          quote: match[3],
+        });
+      }
+      if (process.env.MC_FAKE_INBOX_SUMMARY_LOG) {
+        try {
+          mkdirSync(dirname(process.env.MC_FAKE_INBOX_SUMMARY_LOG), { recursive: true });
+          appendFileSync(
+            process.env.MC_FAKE_INBOX_SUMMARY_LOG,
+            `${JSON.stringify({ at: Date.now(), argv: process.argv.slice(2), prompt, blocksCount: blocks.length })}\n`,
+          );
+        } catch {
+          // Best-effort diagnostic fixture log.
+        }
+      }
+      const mode = process.env.MC_FAKE_INBOX_SUMMARY_MODE ?? "exact";
+      let selections;
+      if (mode === "hallucinate-ci-passed" || prompt.includes("FIXTURE_1_HALLUCINATE")) {
+        selections = blocks.map((b, i) => (i === 0 ? { ...b, quote: "CI passed." } : b));
+      } else if (mode === "omit-correction" || prompt.includes("FIXTURE_2_OMIT_CORRECTION")) {
+        selections = blocks.filter((b) => b.replyOrdinal <= 2);
+      } else {
+        // Default exact control: collapse earlier consecutive identical single-paragraph repeats only.
+        selections = blocks.filter((b, idx) => {
+          const next = blocks[idx + 1];
+          return !(next && next.replyOrdinal === b.replyOrdinal + 1 && next.paragraphOrdinal === 1 && b.paragraphOrdinal === 1 && next.quote === b.quote);
+        });
+      }
+      const payload = { selections };
+      emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        session_id: SESSION_ID,
+        result: JSON.stringify(payload),
+        structured_output: payload,
+        modelUsage: { "claude-haiku-4-5": { inputTokens: 120, outputTokens: 40, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.0001 } },
+      });
+      process.exit(0);
+    }
     const answer = headlessAnswer(prompt);
     let structuredOutput;
     if (schema !== undefined) {

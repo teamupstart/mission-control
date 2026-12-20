@@ -295,6 +295,42 @@ export interface TranscriptForwardPage<T = TranscriptMessage> {
   finishOversizedRecord?(signal?: AbortSignal): Promise<TranscriptForwardPage<T>>;
 }
 
+/**
+ * Minimal generation metadata extracted from the actual native assistant record that produced
+ * a verified Reply (`focused-inbox` Phase 5). Used solely to prove original provider and
+ * account/endpoint continuity; raw endpoints or credentials are never persisted.
+ */
+export interface ReplyGenerationEvidence {
+  provider?: string | null;
+  model?: string | null;
+  endpoint?: string | null;
+}
+
+/** Verified original provider and opaque account/endpoint provenance for one Reply. */
+export interface VerifiedReplyProvider {
+  runner: import("@shared/llm.ts").LlmRunnerId;
+  /** Opaque SHA-256 provenance digest binding runner + account/endpoint scope. */
+  provenanceKey: string;
+  /** Safe human-readable provider display label (never credentials or endpoints). */
+  providerLabel: string;
+}
+
+export interface ReplyProviderContext {
+  session: Pick<Session, "id" | "agent" | "runtime">;
+  generation: ReplyGenerationEvidence | null;
+  mixedProviders: boolean;
+  env: NodeJS.ProcessEnv;
+  /** Active Gemini transport (passed by daemon owners so harness modules stay DB-free at import time). */
+  geminiTransport?: string;
+  /** Saved agent-environment variable names forwarded to launched SDK sessions (outside one-shot runner env). */
+  agentEnvNames?: readonly string[];
+}
+
+/** Capability resolving verified original provider provenance for a harness's verified finals. */
+export interface ReplyProviderSpec {
+  resolve(context: ReplyProviderContext): VerifiedReplyProvider | null;
+}
+
 /** Native records that can prove ownership of a written final. Lifecycle and parent links
  * are retained even when they have no representation in the dashboard. A user record with
  * confirmsUptake proves that input was read even when it joined an already-running turn. */
@@ -302,9 +338,10 @@ export type NativeReplyRecord = { threadId?: string; turnId?: string } & (
   | { kind: "start"; turnId: string }
   | { kind: "end"; turnId: string }
   | { kind: "abort" }
-  | { kind: "complete"; turnId: string; text: string }
+  | { kind: "context"; generation: ReplyGenerationEvidence }
+  | { kind: "complete"; turnId: string; text: string; generation?: ReplyGenerationEvidence }
   | { kind: "link"; id: string; parentId: string | null }
-  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; confirmsUptake?: boolean; final?: boolean; awaitsCompletion?: boolean }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; confirmsUptake?: boolean; final?: boolean; awaitsCompletion?: boolean; generation?: ReplyGenerationEvidence }
 );
 export type EmitReplyRecord = (record: NativeReplyRecord) => void;
 export type ReplyEvidencePage = Omit<TranscriptForwardPage, "messages" | "finishOversizedRecord"> & {
@@ -1848,4 +1885,9 @@ interface HarnessDaemonSlots {
    * launch that works today still launches with a section. See `turn-one-budget.ts`.
    */
   turnOne: import("../turn-one-budget.ts").TurnOneDeliverySpec;
+  /**
+   * Verified original provider & account/endpoint provenance for automatic Inbox summaries
+   * (`focused-inbox` Phase 5), or null when this harness has no matching isolated offline runner.
+   */
+  replyProvider: ReplyProviderSpec | null;
 }

@@ -21,7 +21,8 @@ import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
 import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
-import { HELD_PAGE_SIZE, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
+import { HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -1625,6 +1626,8 @@ export interface RouteDeps {
   worktreeOperations?: WorktreeOperationsService;
   /** Automatic worktree cleanup. Its status and actions answer 503 without it. */
   worktreeSweep?: WorktreeSweep;
+  /** Snapshot-bound direct cleanup for the Attention Inbox. */
+  worktreeInboxCleanup?: WorktreeInboxCleanup;
   /** Daemon-owned model discovery/cache service. */
   modelCatalogs?: HarnessModelCatalogService;
   /** Daemon-owned public issue writer. */
@@ -1727,6 +1730,7 @@ export const ROUTE_DEP_NAMES = [
   "worktrees",
   "worktreeOperations",
   "worktreeSweep",
+  "worktreeInboxCleanup",
   "modelCatalogs",
   "productIssues",
   "fileComments",
@@ -2077,6 +2081,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     worktrees,
     worktreeOperations,
     worktreeSweep,
+    worktreeInboxCleanup,
     modelCatalogs,
     productIssues,
     fileComments,
@@ -2473,6 +2478,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (error instanceof HoldingRefusal) return c.json({ error: error.message }, 409);
       throw error;
     }
+  });
+
+  // Snapshot-bound direct cleanup for the Attention Inbox: acts strictly on fixed itemIds[]
+  // currently flagged by automatic worktree cleanup, never accepting a wildcard.
+  app.post("/api/worktrees/inbox-cleanup", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    const cleanup = worktreeInboxCleanup ?? (worktreeSweep && worktreeOperations
+      ? createDaemonWorktreeInboxCleanup({ registry, tasks, operations: worktreeOperations, sweep: worktreeSweep })
+      : null);
+    if (!cleanup) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const parsed = await parseBody(c, InboxWorktreeCleanupRequestSchema);
+    if (!parsed.ok) return parsed.res;
+    return c.json(await cleanup.run(parsed.data.itemIds));
   });
 
   // Leftover checkouts alone, for Settings > Storage's overview: no native pool observation.

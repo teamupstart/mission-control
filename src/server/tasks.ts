@@ -8714,7 +8714,9 @@ export class TaskManager {
    * aborts an active task.
    */
   async reclaim(id: string): Promise<Ok> {
-    const t = this.registry.getTask(id);
+    // The Registry bounds its finished-task history. A retention-blocked terminal task
+    // that aged out of the in-memory list can still be reclaimed through SQLite.
+    const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
     // Reserved for the same reason the automatic path is, and against the same set of
     // callers - including that automatic path. Two teardowns of one tree is a double
@@ -8724,6 +8726,7 @@ export class TaskManager {
       id,
       { ok: false, error: "this task's resources are already being cleaned up" },
       () => this.reclaimReserved(id, t),
+      t,
     );
   }
 
@@ -8744,13 +8747,13 @@ export class TaskManager {
     if (!archived.ok) return archived;
     this.autoCompleted.delete(id);
     try {
-      const current = this.registry.getTask(id) ?? t;
+      const current = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
       await this.teardownWorktree(current);
     } catch (error) {
       // A partial reclaim still releases what came back. The refusal stands - the operator
       // is told the reclaim failed, and the trees still standing keep their record so a
       // retry can reach them - but a tree already back in its pool stops being pinned.
-      const partial = this.registry.getTask(id) ?? t;
+      const partial = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
       this.registry.upsertTask({
         ...partial,
         ...releasedTaskResources(partial, reclaimedFrom(error)),
@@ -8761,7 +8764,7 @@ export class TaskManager {
         error: `could not reclaim task resources: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
-    const cur = this.registry.getTask(id) ?? t;
+    const cur = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
     this.registry.upsertTask({
       ...cur,
       ...releasedTaskResources(cur, null),

@@ -275,9 +275,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with the preview off, and `autoSubmitUnstartedWorkflows` joins GET /api/foreman/config.
   // Agent setup for a repository adds GET and POST /api/repos/setup and GET /api/repos/setup/never,
   // which answer 404 with `repo-setup` off.
+  // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup, which refuses a
+  // request that is not a trusted loopback JSON request with 403.
   // Remote Control adds POST /api/sessions/:id/remote-control and /remote-control/terminal, which
   // answer 404 with `remote-control` off (and 403 without the dashboard's own origin once it is on).
-  assert.equal(others.length, 644);
+  assert.equal(others.length, 645);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -310,9 +312,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
+  // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup (403 without trusted loopback JSON).
   // Remote Control's two session routes answer 404 with `remote-control` off.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f68ff33cd1dd2806b233222e900127a07d8527878e7f63a82b46fca1ab6a1da1");
+    "7b281e861ccad218436c4c799f71feb722b5baaab29014d385712e935eae53ea");
 });
 
 function sourceFiles(dir: string): string[] {

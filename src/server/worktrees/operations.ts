@@ -4,6 +4,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { isRetentionCandidate, taskResourceGeneration } from "../task-resource-generation.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
+import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { WorktreesConfig, WorktreesConfigPatch } from "@shared/protocol.ts";
 import {
   WORKTREE_INVENTORY_LIMITS,
@@ -40,8 +41,15 @@ import {
 import { taskOwnerKey } from "./owners.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "./config.ts";
 import { InvalidSettingValue } from "../settings-dispatcher.ts";
-import { automaticCleanupModeRefusal } from "@shared/worktree-automatic-cleanup.ts";
+import {
+  automaticCleanupModeRefusal,
+  classifyInboxCleanupFailure,
+  isInboxCleanableTaskStatus,
+  type InboxWorktreeCleanupFailureCode,
+} from "@shared/worktree-automatic-cleanup.ts";
+import { slotOwnerTaskId } from "./cleanup-attention.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
+import { reserveWorktreeCleanup } from "./use-reservation.ts";
 import {
   LegacyTreehouseService,
   type LegacyInventoryItem,
@@ -91,6 +99,7 @@ export type AutomaticLeftoverOutcome =
 import {
   inspectWorktreeOccupancy,
   describeWorktreeOccupants,
+  worktreeOccupancyBlocker,
   type WorktreeOccupancy,
 } from "./occupancy.ts";
 
@@ -498,11 +507,175 @@ export class WorktreeOperationsService {
     return this.deps.leftovers.inventory();
   }
 
+  /** Leftover checkouts owner, exposed for direct Inbox cleanup without duplicating guards. */
+  get leftovers(): WorktreeLeftovers | null {
+    return this.deps.leftovers;
+  }
+
   /** Run `work` on the cleanup queue: after every cleanup accepted before it, before any after. */
   exclusive<T>(work: () => Promise<T>): Promise<T> {
     const result = this.queue.then(work);
     this.queue = result.then(() => {}, () => {});
     return result;
+  }
+
+  /**
+   * Directly return or destroy one native pool slot for the Attention Inbox, reusing this
+   * service's pool-slot ownership, occupancy, and release/destroy paths without requiring an
+   * interactive Settings preview token round-trip. Callers serialize via `exclusive(...)`.
+   */
+  async resetOrDestroySlotForInbox(slotId: string): Promise<
+    | { ok: true; reclaimedTaskId?: string }
+    | { ok: false; code: InboxWorktreeCleanupFailureCode; error: string }
+  > {
+    const slot = this.manager.store.slot(slotId);
+    if (!slot) return { ok: false, code: "not-found", error: "pool slot no longer exists" };
+    if (slot.activeOwnerKind === "warm") {
+      return { ok: false, code: "occupied", error: "worktree maintenance holds this slot and returns it when it ends" };
+    }
+    const ownerTaskId = slotOwnerTaskId(slot);
+    const ownerTask = ownerTaskId ? getTask(ownerTaskId) : null;
+    if (ownerTask && !isInboxCleanableTaskStatus(ownerTask.status)) {
+      return {
+        ok: false,
+        code: "active-task",
+        error: `slot is owned by non-terminal task "${ownerTask.title}" (${ownerTask.status})`,
+      };
+    }
+    // Reclaiming a task-owned slot tears down every checkout that task owns (including any
+    // secondary Git checkouts), so reserve and verify occupancy across all of them together.
+    const guardPaths = [...new Set([
+      slot.path,
+      ...(ownerTask
+        ? taskRepoRefs(ownerTask).map((ref) => ref.worktreePath).filter((path): path is string => Boolean(path))
+        : []),
+    ])];
+    using reservation = reserveWorktreeCleanup(guardPaths);
+    if (!reservation) {
+      return { ok: false, code: "occupied", error: "a launch, resume, dispatch, or cleanup has reserved this slot" };
+    }
+    const occupancy = await worktreeOccupancyBlocker(this.deps.occupancy, guardPaths);
+    if (occupancy) return { ok: false, code: "occupied", error: occupancy };
+
+    let reclaimedTaskId: string | undefined;
+    const outcome = await this.manager.runChangeBatch(async (): Promise<
+      | { ok: true; reclaimedTaskId?: string }
+      | { ok: false; code: InboxWorktreeCleanupFailureCode; error: string }
+    > => {
+      const current = this.manager.store.slot(slotId);
+      if (!current) return { ok: true };
+      if (current.activeLeaseId !== null && current.activeOwnerKind && current.activeOwnerKey) {
+        if (current.activeOwnerKind === "task") {
+          const liveOwnerId = slotOwnerTaskId(current);
+          const liveTask = liveOwnerId ? getTask(liveOwnerId) : null;
+          if (liveTask) {
+            if (!isInboxCleanableTaskStatus(liveTask.status)) {
+              return {
+                ok: false,
+                code: "active-task",
+                error: `slot is owned by non-terminal task "${liveTask.title}" (${liveTask.status})`,
+              };
+            }
+            const livePaths = taskRepoRefs(liveTask)
+              .map((ref) => ref.worktreePath)
+              .filter((path): path is string => Boolean(path));
+            const extraPaths = livePaths.filter((path) => !guardPaths.includes(path));
+            let extraReservation: Disposable | null = null;
+            if (extraPaths.length > 0) {
+              extraReservation = reserveWorktreeCleanup(extraPaths);
+              if (!extraReservation) {
+                return {
+                  ok: false,
+                  code: "occupied",
+                  error: "a launch, resume, dispatch, or cleanup has reserved a task checkout",
+                };
+              }
+            }
+            try {
+              const taskOccupancy = await worktreeOccupancyBlocker(this.deps.occupancy, livePaths);
+              if (taskOccupancy) return { ok: false, code: "occupied", error: taskOccupancy };
+              const reclaimed = await this.deps.tasks.reclaim(liveTask.id);
+              if (!reclaimed.ok) {
+                const err = reclaimed.error ?? "task cleanup was refused";
+                return { ok: false, code: classifyInboxCleanupFailure(err), error: err };
+              }
+              reclaimedTaskId = liveTask.id;
+            } finally {
+              extraReservation?.[Symbol.dispose]();
+            }
+          } else if (current.state === "leased" || current.state === "returning") {
+            const released = await this.releaseLeaseForInbox(slotId, current.path, "task", current.activeOwnerKey);
+            if (released !== "continue") return released;
+          }
+        } else if (current.activeOwnerKind === "check") {
+          const recovered = await this.deps.checks.recoverForOperator(current.activeOwnerKey, this.deps.checkRecovery);
+          if (recovered.outcome !== "returned" && recovered.outcome !== "lost") {
+            return { ok: false, code: classifyInboxCleanupFailure(recovered.reason), error: recovered.reason };
+          }
+        } else if (current.activeOwnerKind === "manual") {
+          const released = await this.releaseLeaseForInbox(slotId, current.path, "manual", current.activeOwnerKey);
+          if (released !== "continue") return released;
+        } else {
+          return { ok: false, code: "occupied", error: "worktree maintenance holds this slot and returns it when it ends" };
+        }
+      }
+
+      const afterRelease = this.manager.store.slot(slotId);
+      if (!afterRelease || afterRelease.state === "available") {
+        return reclaimedTaskId ? { ok: true, reclaimedTaskId } : { ok: true };
+      }
+      if (afterRelease.state !== "quarantined") {
+        return { ok: false, code: "git-error", error: `slot is ${afterRelease.state}, not removable` };
+      }
+      const freshOccupancy = await worktreeOccupancyBlocker(this.deps.occupancy, [afterRelease.path]);
+      if (freshOccupancy) return { ok: false, code: "occupied", error: freshOccupancy };
+      const removed = await this.manager.removeSlot({
+        slotId: afterRelease.id,
+        expectedVersion: afterRelease.version,
+        allowStaleLease: true,
+        allowDirty: "including-preserved",
+        allowUnmerged: true,
+        allowUnverifiable: true,
+        skipMergeProof: true,
+      });
+      if (removed.outcome === "removed" || removed.outcome === "alreadyRemoved") {
+        return reclaimedTaskId ? { ok: true, reclaimedTaskId } : { ok: true };
+      }
+      return { ok: false, code: classifyInboxCleanupFailure(removed.reason), error: removed.reason };
+    }, true, this.deps.notifyChanged);
+    return outcome;
+  }
+
+  /**
+   * Release an active deleted-task or manual lease on a slot; returns `{ ok: true }` when the
+   * slot returned cleanly to available, a failure result when blocked, or `"continue"` when the
+   * slot remains quarantined and should fall through to `removeSlot`.
+   */
+  private async releaseLeaseForInbox(
+    slotId: string,
+    path: string,
+    ownerKind: "task" | "manual",
+    ownerKey: string,
+  ): Promise<
+    | "continue"
+    | { ok: true }
+    | { ok: false; code: InboxWorktreeCleanupFailureCode; error: string }
+  > {
+    const found = this.manager.lookupLease({ path, owner: { kind: ownerKind, key: ownerKey } });
+    if (found.state !== "active") return "continue";
+    const released = await this.manager.release(found.lease, {
+      ownerAuthorized: true,
+      requireClean: false,
+    });
+    if (released.outcome === "released" || released.outcome === "alreadyReleased") {
+      const after = this.manager.store.slot(slotId);
+      return !after || after.state === "available" ? { ok: true } : "continue";
+    }
+    const code = classifyInboxCleanupFailure(released.reason);
+    if (code === "occupied") return { ok: false, code, error: released.reason };
+    // If release failed and left/moved the slot into quarantine, fall through to destroy.
+    const after = this.manager.store.slot(slotId);
+    return after && after.state === "quarantined" ? "continue" : { ok: false, code, error: released.reason };
   }
 
   /** The same view for automatic worktree cleanup, which its own preview flag gates. */

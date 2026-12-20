@@ -123,9 +123,10 @@ the FluidAudio download. Leave the `voice` preview off when working without voic
 | `npm run dev:desktop` | Daemon, dashboard, and Electron shell. |
 | `npm run dev:headless-mode` | Daemon, Foreman, and the v2 mod on scratch state beside the installed app, then the agent chosen by flag (`-- --claude`, the default) wired to them. See [Developing headless mode](docs/headless-mode.md#developing-headless-mode). |
 | `npm run build` | Production web, server, Electron, MCP, and hook bundles. |
-| `npm run typecheck` | TypeScript validation. |
+| `make check` / `npm run typecheck` | Whole-project TypeScript validation using tsrs. |
 | `npm run lint` | Oxlint correctness errors over source, hooks, tests, scripts, e2e, and integrations, plus repository policy rules, React/hooks rules, and JSX accessibility rules. |
 | `npm run konsistent` | Structural conventions from [konsistent.json](konsistent.json). Component export names are advisory. |
+| `make test` | Typecheck with tsrs, then run the full Node test suite. |
 | `npm test` | Full Node test suite, including Electron geometry checks on macOS. |
 | `npm run test:electron` | Focused Electron geometry checks. |
 | `npm run test:e2e` | Playwright browser tests against built application bundles. |
@@ -159,7 +160,10 @@ product asset locations remain subject to the image check.
 Images already tracked at the pull request's merge base are grandfathered by path.
 
 `make build`, `make check`, `make test`, `make lint`, and `make smoke` install or
-refresh dependencies through the repository's stamp file. On macOS, `npm test`
+refresh dependencies through the repository's stamp file. `make test` includes the
+`make check` gate before starting `npm test`. The compiler-enforcement probes in the
+suite also use tsrs. It is a pinned project dev dependency, so `npm install` and
+`npm ci` install the matching platform binary automatically. On macOS, `npm test`
 uses real Electron geometry tests. In the Codex Seatbelt sandbox, run Electron
 tests with the required scoped outside-sandbox approval; do not bypass the
 preflight or add Chromium flags.

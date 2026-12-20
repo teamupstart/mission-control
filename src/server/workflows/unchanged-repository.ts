@@ -1,4 +1,5 @@
 import { advertisedRemoteBranchSha, advertisedRemoteDefault } from "../git/remote-default.ts";
+import { isWorkingTreeDirty } from "../git/working-tree.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
 import { capturedHead, FULL_SHA } from "./commit-id.ts";
@@ -30,12 +31,7 @@ export async function readUnchangedRepository(root: string, headOid: string, bas
   const env = isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" });
   const git = (args: string[]) => run("git", ["-C", root, ...args], { timeoutMs: 15_000, env });
   // Dirty work needs publication even when the default base cannot be resolved.
-  const isDirty = async () => {
-    const status = await git(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"]);
-    if (status.code !== 0) throw new Error("The checkout's staged, unstaged and untracked status could not be read.");
-    return !!status.stdout.trim();
-  };
-  if (await isDirty()) return null;
+  if (await isWorkingTreeDirty(root)) return null;
   if (!FULL_SHA.test(headOid)) throw new Error("The checkout HEAD could not be verified.");
   // Use origin's advertised commit rather than trusting a tracking ref that may predate a rewrite.
   const execute: typeof run = (file, args, options) => run(file, args, { ...options, env });
@@ -67,6 +63,6 @@ export async function readUnchangedRepository(root: string, headOid: string, bas
   const tree = await git(["rev-parse", "--verify", `${headOid}^{tree}`]);
   const treeOid = tree.stdout.trim();
   if (tree.code !== 0 || !FULL_SHA.test(treeOid)) throw new Error("The checkout content tree could not be read.");
-  if (await isDirty()) return null;
+  if (await isWorkingTreeDirty(root)) return null;
   return { headOid, treeOid, baseOid, baseRef: `refs/remotes/origin/${branch}` };
 }

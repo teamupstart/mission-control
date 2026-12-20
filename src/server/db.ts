@@ -571,7 +571,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 172: Remote Control on Agent SDK sessions: `sdk_sessions.remote_control_wanted` (default 0),
 //      `remote_control_bridge_id`, `remote_control_url` and `remote_control_changed_at`, all nullable
 //      with no backfill. Every older row reads as never turned on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 172;
+// 173: durable, per-request PR handoffs survive the cancellation of their workflow.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 173;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1959,6 +1960,18 @@ function createSchemaObjects(d: DatabaseSync): void {
       resumption_failure_json TEXT,
       ended_reason          TEXT
     );
+    CREATE TABLE IF NOT EXISTS workflow_publish_handoffs (
+      request_id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL UNIQUE REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      note_key TEXT NOT NULL,
+      packet TEXT,
+      outcome TEXT NOT NULL CHECK(outcome IN ('none','pending','queued','abandoned')),
+      reason TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_publish_pending
+      ON workflow_publish_handoffs(outcome) WHERE outcome = 'pending';
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_binding

@@ -2532,7 +2532,7 @@ export type WorkflowBindingState = (typeof WORKFLOW_BINDING_STATES)[number];
  * action's downstream route, on fresh evidence, without spending a repair round - so sharing
  * the status would hand every action turn to the resumption observer to resubmit.
  */
-export const WORKFLOW_RUN_ENDED_REASONS = ["replaced"] as const;
+export const WORKFLOW_RUN_ENDED_REASONS = ["replaced", "operator_cancel_and_publish", "operator_cancel"] as const;
 /**
  * Why a run was ended by something other than its own result. Only `replaced` exists: a rebind
  * cancelled the run because another workflow took over the task. A run that ended before the
@@ -5512,6 +5512,8 @@ export interface WorkflowRunSummary {
   wakeAt?: number | null;
   /** Absent outside the preview. Null is a daemon verdict that no person is needed. */
   attention?: WorkflowAttention | null;
+  /** Cached checkout fact for the attention label. A mutation always probes again. */
+  publishable?: boolean | null;
   status: WorkflowRunStatus;
   phase: string;
   /** Computed alongside every summary, including pages and SSE updates. Never persisted. */

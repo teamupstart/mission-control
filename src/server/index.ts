@@ -750,6 +750,7 @@ const workflows = new WorkflowManager(registry, personas.store, {
   // The hidden recovery note rides the composer's outbox; the question it prompts is withdrawn
   // through the review manager once the run moves on (`workflow-session-recovery`).
   recoveryNoteOutbox: () => pendingTurns,
+  publishOutbox: () => pendingTurns,
   recoveryReviews: () => reviews,
   trackCiFailures: () => getForemanConfig().trackCiFailures,
   afterWorkSkills,

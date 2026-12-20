@@ -1,3 +1,7 @@
+import { canMessage } from "@shared/pane.ts";
+import { checkoutPublishable } from "../git/working-tree.ts";
+import { PULL_REQUEST_SESSION_ACTION_ID } from "./builtin-session-actions.ts";
+import { handoffResult, PublishHandoffRetrier, type PublishHandoff, type PublishOutbox } from "./publish-handoff.ts";
 import { WorkflowAttentionProjector } from "./attention-projector.ts";
 import { onUiConfigChanged } from "../ui-config.ts";
 import { WorkflowReader } from "./reader.ts";
@@ -189,7 +193,7 @@ import {
 import type { InspectionUpdated, InspectorComment, InspectorPr } from "@shared/types.ts";
 import type { IntentAdoptionRequest, PreparedIntentAdoptions, Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
-import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   changesIntentText,
   INTENT_ADOPT_ERRORS,
@@ -506,6 +510,7 @@ export interface WorkflowAfterWorkSkills {
 }
 
 export interface WorkflowManagerOptions {
+  publishOutbox?: PublishOutbox;
   /** Where the hidden recovery note is queued, bound lazily because the outbox is built first. */
   recoveryNoteOutbox?: () => RecoveryNoteOutbox | null;
   /** The review manager, for withdrawing a recovery question once the run has moved on. */
@@ -1107,6 +1112,7 @@ export class WorkflowManager {
    */
   private readonly confirmInjection: typeof confirmReservedInjection;
   private readonly requireSkill: NonNullable<WorkflowManagerOptions["requireSkill"]>;
+  private readonly publishHandoffs: PublishHandoffRetrier;
   private readonly attention: WorkflowAttentionProjector;
   private attentionUnsubscribe: (() => void) | null = null;
   private readonly recoveryNotifier: WorkflowRecoveryNotifier;
@@ -1217,6 +1223,7 @@ export class WorkflowManager {
         }
         return { baseSha: verdict.baseSha };
       });
+    this.publishHandoffs = new PublishHandoffRetrier(this.store, registry, options.publishOutbox ?? (() => null));
     this.attention = new WorkflowAttentionProjector(registry, this.store, id => {
       const result = this.run(id);
       return result.kind === "found" ? result.detail : null;
@@ -4704,6 +4711,76 @@ export class WorkflowManager {
       phase: parkedPhase,
       gateState: (this.gateState(run) as unknown as WorkflowJson | null),
     };
+  }
+
+  async cancelAndPublish(
+    runId: string,
+    { requestId, publish = true }: { requestId: string; publish?: boolean },
+    authorized = () => true,
+  ): Promise<WorkflowRuntimeMutation<ReturnType<typeof handoffResult>>> {
+    const replay = (row: PublishHandoff): WorkflowRuntimeMutation<ReturnType<typeof handoffResult>> =>
+      row.runId === runId ? { ok: true, value: handoffResult(row), idempotent: true }
+        : { ok: false, reason: "conflict", message: "That request belongs to another run." };
+    const prior = this.store.publishHandoff(requestId);
+    if (prior) return replay(prior);
+    const run = this.store.getRun(runId);
+    const binding = run && this.store.getBinding(run.bindingId);
+    if (!run || !binding) return { ok: false, reason: "not_found", message: "No such workflow run" };
+    if (binding.state !== "active") return { ok: false, reason: "inactive_binding", message: "The workflow binding is no longer active." };
+    const owner = binding.sessionId && this.registry.getSession(binding.sessionId);
+    if (!owner || owner.state === "exited" || noteKeyFor(owner) !== binding.noteKey) {
+      return { ok: false, reason: "session_unavailable", message: "The bound conversation is no longer live." };
+    }
+    const checkout = workflowCheckoutPath(binding, owner);
+    const work = publish && canMessage(owner) ? await checkoutPublishable(checkout).catch(() => null) : false;
+    // Git yields to other requests, session changes and live flag updates.
+    if (!authorized() || !featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)) {
+      return { ok: false, reason: "conflict", message: "Workflow control is no longer available." };
+    }
+    const recorded = this.store.publishHandoff(requestId);
+    if (recorded) return replay(recorded);
+    const session = this.registry.getSession(owner.id);
+    const current = this.store.getRun(runId);
+    const live = this.store.getBinding(binding.id);
+    if (!session || session.state === "exited" || noteKeyFor(session) !== binding.noteKey
+        || !live || live.updatedAt !== binding.updatedAt || workflowCheckoutPath(live, session) !== checkout
+        || !current || current.updatedAt !== run.updatedAt || current.status !== run.status || current.currentPhase !== run.currentPhase) {
+      return { ok: false, reason: "conflict", message: "The workflow changed while checking for work. Read the run again." };
+    }
+    let packet: string | null = null;
+    const reason = !publish ? "opted_out" : !canMessage(session) ? "cannot_message"
+      : work === null ? "checkout_unavailable" : work ? "pending" : "nothing_to_publish";
+    if (reason === "pending") {
+      const skill = this.requireSkill(session, PULL_REQUEST_SKILL);
+      if (!skill.ok) return { ok: false, reason: "unsupported_mode", message: skill.message };
+      const action = this.store.getSessionAction(PULL_REQUEST_SESSION_ACTION_ID);
+      const slot = this.pullRequestWriting.repositorySlotForBinding(session, binding);
+      if (!slot || !action) return { ok: false, reason: "conflict", message: "The PR action or repository assignment is unavailable." };
+      const summary = this.store.runSummary(runId);
+      try {
+        packet = renderPrHandoff({
+          ...this.pullRequestWriting.detachedPublication(run, binding, this.store.latestSubmission(runId)),
+          detached: { action: action.promptMarkdown, ended: runIsTerminal(run) },
+          bindingPullRequestRepoSlot: slot,
+          workflowName: summary?.workflowName ?? "Workflow", workflowVersion: summary?.workflowVersion ?? 0,
+          runId, originalGoal: this.originalGoal(runId), skillCommand: skill.command,
+          repoRoot: checkout, workflowEvidence: false,
+        }).payload;
+      } catch (error) {
+        return { ok: false, reason: "conflict", message: String(error) };
+      }
+    }
+    const row: PublishHandoff = { runId, requestId, sessionId: session.id, noteKey: binding.noteKey,
+      packet, attempts: 0, outcome: packet ? "pending" : "none", reason };
+    const running = this.runningAttemptIdsForBinding(binding.id);
+    if (!this.store.archiveForPublication(binding.id, row, Date.now())) {
+      return { ok: false, reason: "conflict", message: "This run no longer owns the active binding." };
+    }
+    this.engine.stopCheckAttempts(running);
+    this.publishHandoffs.attempt(row);
+    this.publishRun(runId);
+    this.publishBinding(binding.id);
+    return { ok: true, value: handoffResult(this.store.publishHandoff(requestId)!) };
   }
 
   async preparePr(
@@ -13428,6 +13505,7 @@ export class WorkflowManager {
   }
 
   private startEngineAndMaintenance(): void {
+    this.publishHandoffs.tick();
     this.attention.tick();
     this.engine.start();
     this.recoverSessionActions();
@@ -13454,6 +13532,7 @@ export class WorkflowManager {
           // cleanup for a blocked run has settled. One observer, one interval, one answer.
           this.engine.resumeClearedCheckCleanup();
           this.attention.tick();
+          this.publishHandoffs.tick();
         },
         this.options.resumptionIntervalMs ?? WORKFLOW_RESUMPTION_INTERVAL_MS,
       );

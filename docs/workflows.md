@@ -89,6 +89,7 @@ and `parameters` using the dashboard's existing request body schema:
 | Actions | Target | Additional parameters |
 | --- | --- | --- |
 | `grant-rounds` | `runId` | `rounds`; with `headless-mode` on only the operator's pick runs it, see [Recovery from a session](#recovery-from-a-session) |
+| `cancel-and-publish` | `runId` | [Workflow attention](#workflow-attention-preview) must be on. Omit `publish` for the normal checkout check. Pass `false` only to detach without a PR. |
 | `cancel`, `prepare-pr` | `runId` | None |
 | `recheck-inspector` | `runId` | Optional `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
 | `retry` | `runId` | Optional `nodeAttemptId` |
@@ -3327,12 +3328,37 @@ or on an older daemon, the field is absent and `workflowRunWaitsOnOperator` uses
 rule. It counts blocks, operator action waits and repair rounds that cannot resume themselves.
 The original Line split puts every block under **stalled**.
 
+With this preview on, `get_workflow_run` returns `attentionMoves` for a run needing a person
+when the caller can act. The list follows the stop key. Blocked runs keep the recovery choices
+in order, including dashboard evidence capture and grants. Other moves include skipping a
+judge, resolving delivery, recovering evidence, opening settings, continuing a session,
+requesting a push, preparing a PR, rechecking Inspector, retrying or overriding readiness
+and running a failed review again. Only `session` moves carry requests for
+`trigger_workflow_action`. The Runs timeline records each accepted recovery move, who ran it
+and where. Replaying the same accepted request adds no second move.
+
+**Cancel and open PR** detaches only this repository's binding. A failed run keeps its
+outcome and offers **Tell it to open a PR** instead. Use
+`POST /api/workflow-runs/:id/cancel-and-publish` with a unique `requestId`. The label uses
+`summary.publishable`, refreshed on the maintenance sweep with a 60-second cache. The server
+checks the worktree and local Git refs again on every new request. It queues the PR stage
+packet with the session's own PR skill only when it finds dirty work or unpushed commits and
+the conversation can receive messages. **Cancel run** still detaches when there is no work or
+the session cannot take messages. The existing `cancel` action keeps its binding.
+
+The response reports `outcome`, `published` and `reason`. Published means the outbox accepted
+the packet, not that GitHub has a PR. A pending handoff survives restart and retries every
+15 seconds independently of the archived binding. A missing or changed conversation abandons
+delivery. Run history records attempts. Reuse the request ID to read the current outcome.
+With the preview off, both entry points refuse the new action with HTTP 409
+`feature_disabled` and recovery moves add no attribution events.
+
 ### Recovery from a session
 
 With **Workflow recovery from sessions** (`workflow-session-recovery`) on, a run that stops and
 offers at least one recovery move is handled where its session is, not only in the dashboard. The
 flag is on by default; switch it off under **Settings > Feature flags > Advanced**. With it off no
-note is sent and `get_workflow_run` adds no field. A run that is published again after its stop
+note is sent and `get_workflow_run` omits `recoveryChoices`. A run that is published again after its stop
 was announced, or while no session outbox exists, is not read again for the note, so a sweep over
 a blocked run never opens its submission payloads for nothing.
 

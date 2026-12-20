@@ -23,6 +23,7 @@ export const WORKFLOW_ACTION_ROUTES = [
   ["POST", "/api/workflow-bindings/:id/reattach", "workflow.reattach"],
   ["POST", "/api/workflow-runs/:id/resubmit", "workflow.resubmit"],
   ["POST", "/api/workflow-runs/:id/retry", "workflow.retry"],
+  ["POST", "/api/workflow-runs/:id/cancel-and-publish", "workflow.cancel"],
   ["POST", "/api/workflow-runs/:id/cancel", "workflow.cancel"],
   ["POST", "/api/workflow-runs/:id/grant-rounds", "workflow.grant_rounds"],
   ["POST", "/api/workflow-runs/:id/prepare-pr", "workflow.prepare_pr"],

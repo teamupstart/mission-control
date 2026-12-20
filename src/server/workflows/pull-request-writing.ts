@@ -360,6 +360,14 @@ export class WorkflowPullRequestWriting {
     return false;
   }
 
+  /** A detached run can precede capture, or have a draft for an older checkout. */
+  detachedPublication(run: WorkflowRun, binding: WorkflowBinding, submission: WorkflowSubmission | null) {
+    const target = this.publicationCheckout(binding)?.target;
+    const reviewedPullRequest = submission && snapshotDraft(submission)
+      ? this.reviewed(run, binding, submission) : undefined;
+    return { reviewedPullRequest, stackInstruction: target ? renderTaskPublicationInstruction(target) : null };
+  }
+
   publicationInstruction(binding: WorkflowBinding, submission: WorkflowSubmission): string | null {
     const publication = this.publicationCheckout(binding, snapshotBase(submission));
     return publication ? renderTaskPublicationInstruction(publication.target) : null;

@@ -2,6 +2,7 @@
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { z } from "zod";
 import {
+  CancelAndPublishSchema,
   CancelWorkflowRunSchema,
   GrantWorkflowRepairRoundsSchema,
   RecheckWorkflowInspectorSchema,
@@ -38,6 +39,7 @@ function submissionAction<A extends string, S extends z.ZodTypeAny>(action: A, p
 // Reuse the dashboard's body schemas, including its explicit acknowledgements and replay keys.
 export const WorkflowActionRequestSchema = z.discriminatedUnion("action", [
   runAction("grant-rounds", GrantWorkflowRepairRoundsSchema.strict()),
+  runAction("cancel-and-publish", CancelAndPublishSchema),
   runAction("cancel", CancelWorkflowRunSchema.strict()),
   runAction("retry", RetryWorkflowRunSchema.strict()),
   runAction("resubmit", ResubmitWorkflowSchema.strict()),
@@ -130,12 +132,16 @@ export const WORKFLOW_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 
  */
 export function workflowRunTooLargeResult(body: string): string {
   let recoveryChoices: unknown;
+  let attentionMoves: unknown;
   try {
-    recoveryChoices = (JSON.parse(body) as { recoveryChoices?: unknown } | null)?.recoveryChoices;
+    const parsed = JSON.parse(body) as { recoveryChoices?: unknown; attentionMoves?: unknown } | null;
+    recoveryChoices = parsed?.recoveryChoices;
+    attentionMoves = parsed?.attentionMoves;
   } catch { /* not JSON: no choices to keep */ }
   return JSON.stringify({
     code: "workflow_run_detail_too_large",
     error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
     ...(recoveryChoices ? { recoveryChoices } : {}),
+    ...(attentionMoves ? { attentionMoves } : {}),
   });
 }

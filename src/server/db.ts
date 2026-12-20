@@ -568,7 +568,10 @@ let checkpointer: WalCheckpointer | undefined;
 // 171: repository setup (`repo_setup_prompts`, and the append-only `repo_setup_tasks` and
 //      `repo_setup_prs`), three new empty tables written only while the `repo-setup` flag is on,
 //      except that `deleteTask` saves a setup task's unmerged pull request URLs whatever the flag.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 171;
+// 172: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
+//      published each workflow version (`workflow_versions.published_by_json`), nullable with
+//      no backfill: a version published before it existed shows no attribution.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 172;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -5045,6 +5048,9 @@ function migrate(d: DatabaseSync): void {
   d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
   addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
+  // Who published a version (schema 172): `{source: "library"}` or an approved session request.
+  // Nullable with no backfill: an older version has no attribution and shows none.
+  addColumn(d, "workflow_versions", "published_by_json", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
     WHERE source_snapshot_fingerprint IS NULL AND id > ? ORDER BY id LIMIT 32`);
   const setFingerprint = d.prepare("UPDATE workflow_versions SET source_snapshot_fingerprint=? WHERE id=?");
@@ -5134,6 +5140,27 @@ function migrate(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_resident_instruction_proposals_profile
       ON resident_instruction_proposals(profile_id, created_at);
+  `);
+  // A session's request for a human-approved workflow library write (schema 172,
+  // `src/server/workflows/authoring-proposals.ts`), bound to the review card that shows it. The
+  // card is what the operator answers; this row is what the answer applies. `outcome_json` and
+  // `settled_at` are written once, in the transaction that settles the card. The partial unique
+  // index keeps one open request per target: a newer one supersedes it in the same transaction.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS workflow_authoring_proposals (
+      review_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_revision INTEGER,
+      payload_json TEXT NOT NULL,
+      expected_fingerprint TEXT,
+      outcome_json TEXT,
+      created_at INTEGER NOT NULL,
+      settled_at INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_authoring_proposals_open
+      ON workflow_authoring_proposals(kind, target_id) WHERE settled_at IS NULL;
   `);
 
   // Nullable with no default: a run launched before these existed reads as never granted.

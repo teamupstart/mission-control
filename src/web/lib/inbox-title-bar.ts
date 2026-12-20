@@ -198,6 +198,7 @@ function claimedSessions(item: AttentionItem): readonly string[] {
     case "pipeline_commission":
       return item.sessionIds;
     case "session_reviews":
+    case "authoring_card":
     case "ensemble_decision":
     case "pipeline_halt":
     case "parked_finalization":

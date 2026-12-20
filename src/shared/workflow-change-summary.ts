@@ -1,0 +1,168 @@
+// What changes between two published versions of a workflow, in a few bounded lines: the publish
+// card shows it against the current version, and `get_version` against the version before.
+//
+// Pure, and bounded whatever the graphs hold: at most `WORKFLOW_CHANGE_SUMMARY_MAX_LINES` lines,
+// each name clipped, so a card's text cannot grow with the workflow. Both sides are published
+// graphs, so a Persona or Action stage carries its frozen snapshot and a refreshed snapshot is
+// visible as a changed source revision.
+import type {
+  PublishedWorkflowGraph,
+  WorkflowBindingDefaults,
+  WorkflowCompletionPolicy,
+  WorkflowEvidenceReadinessPolicy,
+  WorkflowResumptionPolicy,
+} from "./workflow.ts";
+import { compactStages, type CompactStage, type WorkflowDraftCatalogs } from "./workflow-library-mcp.ts";
+
+/** One side of the comparison: a published graph and the settings frozen beside it. */
+export interface WorkflowChangeSide {
+  graph: PublishedWorkflowGraph;
+  completionPolicy: WorkflowCompletionPolicy;
+  resumptionPolicy: WorkflowResumptionPolicy;
+  evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
+  bindingDefaults: WorkflowBindingDefaults;
+}
+
+export interface WorkflowChangeSummary {
+  /** True when there is no earlier version to compare with. */
+  firstVersion: boolean;
+  /** Stage labels, such as "Stage 2 (Code quality judge, test)". Empty for a graph-only side. */
+  stagesAdded: string[];
+  stagesRemoved: string[];
+  stagesReordered: boolean;
+  /** Stages present on both sides whose members changed. */
+  membersChanged: string[];
+  /** True when either side is a graph only Graph view can show and its nodes or edges changed. */
+  graphChanged: boolean;
+  /** "completion policy", "resumption policy", "evidence preflight". */
+  policiesChanged: string[];
+  bindingDefaultsChanged: boolean;
+  /** Persona and Action snapshots taken at a newer source revision, such as "Reviewer r3 → r4". */
+  refreshedSnapshots: string[];
+  /** Every change above as sentences, at most `WORKFLOW_CHANGE_SUMMARY_MAX_LINES`. */
+  lines: string[];
+  /** True when `lines` left some changes out. */
+  truncated: boolean;
+}
+
+export const WORKFLOW_CHANGE_SUMMARY_MAX_LINES = 12;
+const NAME_MAX = 80;
+const LIST_MAX = 6;
+
+function clip(text: string, max = NAME_MAX): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+function memberIds(stage: CompactStage): string[] {
+  return "action" in stage ? [stage.nodeId] : stage.members.map((member) => member.nodeId);
+}
+
+function stageLabel(stage: CompactStage, index: number): string {
+  const names = "action" in stage ? [stage.name] : stage.members.map((member) => member.name);
+  const shown = names.slice(0, 4).map((name) => clip(name, 40)).join(", ");
+  return `Stage ${index + 1} (${shown}${names.length > 4 ? `, +${names.length - 4}` : ""})`;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** A snapshot's source and revision by node id, for Personas and Actions. */
+function snapshots(graph: PublishedWorkflowGraph): Map<string, { source: string; revision: number; name: string }> {
+  const out = new Map<string, { source: string; revision: number; name: string }>();
+  for (const node of graph.nodes) {
+    if (node.kind === "persona") {
+      out.set(node.id, { source: node.persona.sourcePersonaId, revision: node.persona.sourceRevision, name: node.persona.name });
+    } else if (node.kind === "session_action") {
+      out.set(node.id, { source: node.action.sourceSessionActionId, revision: node.action.sourceRevision, name: node.action.name });
+    }
+  }
+  return out;
+}
+
+function listed(items: readonly string[]): string {
+  const head = items.slice(0, LIST_MAX).join("; ");
+  return items.length > LIST_MAX ? `${head}; and ${items.length - LIST_MAX} more` : head;
+}
+
+export function summarizeWorkflowChange(
+  previous: WorkflowChangeSide | null,
+  candidate: WorkflowChangeSide,
+  catalogs: WorkflowDraftCatalogs,
+): WorkflowChangeSummary {
+  const summary: WorkflowChangeSummary = {
+    firstVersion: previous === null,
+    stagesAdded: [],
+    stagesRemoved: [],
+    stagesReordered: false,
+    membersChanged: [],
+    graphChanged: false,
+    policiesChanged: [],
+    bindingDefaultsChanged: false,
+    refreshedSnapshots: [],
+    lines: [],
+    truncated: false,
+  };
+  const after = compactStages(candidate.graph, catalogs);
+  if (!previous) {
+    summary.lines = [after
+      ? `First version: ${after.length} stage${after.length === 1 ? "" : "s"}.`
+      : `First version: a graph of ${candidate.graph.nodes.length} nodes.`];
+    return summary;
+  }
+  const before = compactStages(previous.graph, catalogs);
+  if (before && after) {
+    // A stage on both sides shares at least one member node; the first such match wins.
+    const taken = new Set<number>();
+    const matchOf = after.map((stage) => {
+      const ids = new Set(memberIds(stage));
+      const index = before.findIndex((old, i) => !taken.has(i) && memberIds(old).some((id) => ids.has(id)));
+      if (index >= 0) taken.add(index);
+      return index;
+    });
+    after.forEach((stage, index) => {
+      const match = matchOf[index]!;
+      if (match < 0) {
+        summary.stagesAdded.push(stageLabel(stage, index));
+        return;
+      }
+      const old = before[match]!;
+      const oldIds = memberIds(old).slice().sort();
+      const newIds = memberIds(stage).slice().sort();
+      if (!same(oldIds, newIds)) summary.membersChanged.push(stageLabel(stage, index));
+    });
+    before.forEach((stage, index) => {
+      if (!taken.has(index)) summary.stagesRemoved.push(stageLabel(stage, index));
+    });
+    const order = matchOf.filter((index) => index >= 0);
+    summary.stagesReordered = order.some((value, i) => i > 0 && value < order[i - 1]!);
+  } else {
+    const ids = (graph: PublishedWorkflowGraph) => graph.nodes.map((node) => node.id).sort();
+    const edges = (graph: PublishedWorkflowGraph) => graph.edges.map((edge) => edge.id).sort();
+    summary.graphChanged = !same(ids(previous.graph), ids(candidate.graph)) || !same(edges(previous.graph), edges(candidate.graph));
+  }
+  if (!same(previous.completionPolicy, candidate.completionPolicy)) summary.policiesChanged.push("completion policy");
+  if (previous.resumptionPolicy !== candidate.resumptionPolicy) summary.policiesChanged.push("resumption policy");
+  if (previous.evidenceReadinessPolicy !== candidate.evidenceReadinessPolicy) summary.policiesChanged.push("evidence preflight");
+  summary.bindingDefaultsChanged = !same(previous.bindingDefaults, candidate.bindingDefaults);
+  const old = snapshots(previous.graph);
+  for (const [nodeId, snapshot] of snapshots(candidate.graph)) {
+    const prior = old.get(nodeId);
+    if (prior && prior.source === snapshot.source && prior.revision !== snapshot.revision) {
+      summary.refreshedSnapshots.push(`${clip(snapshot.name, 40)} r${prior.revision} → r${snapshot.revision}`);
+    }
+  }
+
+  const lines: string[] = [];
+  if (summary.stagesAdded.length) lines.push(`Added: ${listed(summary.stagesAdded)}.`);
+  if (summary.stagesRemoved.length) lines.push(`Removed: ${listed(summary.stagesRemoved)}.`);
+  if (summary.membersChanged.length) lines.push(`Members changed: ${listed(summary.membersChanged)}.`);
+  if (summary.stagesReordered) lines.push("Stages were reordered.");
+  if (summary.graphChanged) lines.push("The graph's nodes or routes changed.");
+  if (summary.policiesChanged.length) lines.push(`Changed: ${summary.policiesChanged.join(", ")}.`);
+  if (summary.bindingDefaultsChanged) lines.push("Binding defaults changed.");
+  if (summary.refreshedSnapshots.length) lines.push(`Refreshed snapshots: ${listed(summary.refreshedSnapshots)}.`);
+  if (lines.length === 0) lines.push("No change to stages, policies or snapshots.");
+  summary.truncated = lines.length > WORKFLOW_CHANGE_SUMMARY_MAX_LINES;
+  summary.lines = lines.slice(0, WORKFLOW_CHANGE_SUMMARY_MAX_LINES);
+  return summary;
+}

@@ -56,6 +56,7 @@ import { QuestionVoiceHint, VoiceAnswerFooter } from "./VoiceAnswerFooter.tsx";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../lib/voice-roster.ts";
 import { AgentName } from "./AgentName.tsx";
+import { isWorkflowAuthoringCard } from "@shared/workflow-authoring-cards.ts";
 
 /**
  * Modal for acting on a session's pending reviews. A diff or plan is approved or
@@ -568,7 +569,7 @@ export function ReviewCard({
           )}
           {review.kind === "input" && !goalAmendment && (
             <QuestionBody
-              className="question"
+              className={isWorkflowAuthoringCard(review) ? "question authoring-card-body" : "question"}
               text={inputBody(review)}
               paths={checkoutPaths}
               onOpenPath={onOpenPath}

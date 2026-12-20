@@ -83,6 +83,7 @@ import type {
   SessionActionWaitReason,
   WorkflowBinding,
   WorkflowJudgeRepairPolicy,
+  WorkflowPublishedBy,
   WorkflowNodeAttempt,
   WorkflowOperatorAnswer,
   WorkflowPersonaDirective,
@@ -358,6 +359,7 @@ import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "
 import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { configuredKindDefaults, kindDefaultRule, type KindDefaultRefusal, type KindDefaultsOf } from "./authoring-rules.ts";
+import { afterCommit } from "./post-commit.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { resolveStackDiffBase } from "../stacking/diff-base.ts";
 import {
@@ -1669,8 +1671,9 @@ export class WorkflowManager {
     if (refused) return refused;
     const result = this.store.deleteWorkflowCas(id, expectedDraftRevision);
     if (!result.ok) return result;
-    this.registry.removeWorkflow(result.workflow.id);
-    return { ok: true, id: result.workflow.id };
+    const removed = result.workflow.id;
+    afterCommit(() => this.registry.removeWorkflow(removed));
+    return { ok: true, id: removed };
   }
 
   validate(id: string, expectedDraftRevision: number): WorkflowValidationMutation {
@@ -1685,11 +1688,17 @@ export class WorkflowManager {
     return { ok: true, workflow, ...result };
   }
 
-  publish(id: string, expectedDraftRevision: number, now = Date.now(), requestId?: string): WorkflowPublishMutation {
-    const result = this.store.publishWorkflow(id, expectedDraftRevision, randomUUID(), now, requestId);
+  publish(
+    id: string,
+    expectedDraftRevision: number,
+    now = Date.now(),
+    requestId?: string,
+    publishedBy?: WorkflowPublishedBy,
+  ): WorkflowPublishMutation {
+    const result = this.store.publishWorkflow(id, expectedDraftRevision, randomUUID(), now, requestId, publishedBy);
     if (!result.ok) return result;
     const summary = this.store.summary(result.workflow);
-    this.registry.upsertWorkflow(summary);
+    afterCommit(() => this.registry.upsertWorkflow(summary));
     return { ...result, summary };
   }
 
@@ -1951,7 +1960,9 @@ export class WorkflowManager {
         const running = this.store.activeBindingsForNote(noteKey)
           .flatMap((binding) => this.runningAttemptIdsForBinding(binding.id));
         const replaced = this.store.replaceBindingAndCancel(input.replaceBindingId, insert);
-        if (replaced) this.engine.stopCheckAttempts(running);
+        // Held until the commit when the replacement joined a caller's transaction, as an
+        // approved publish card's rebind does (`post-commit.ts`); at once otherwise.
+        if (replaced) afterCommit(() => this.engine.stopCheckAttempts(running));
         if (!replaced) return {
           ok: false,
           reason: "conflict",
@@ -1974,17 +1985,20 @@ export class WorkflowManager {
       }
       throw error;
     }
-    for (const old of archived) {
-      if (old.cancelledRunId) this.publishRun(old.cancelledRunId);
-      this.publishBinding(old.binding.id);
-    }
+    afterCommit(() => {
+      for (const old of archived) {
+        if (old.cancelledRunId) this.publishRun(old.cancelledRunId);
+        this.publishBinding(old.binding.id);
+      }
+    });
     // Every arm lands here - the dispatch one included, since `bindDispatchedTaskWorkflow`
     // creates its binding through this method. Publishing HERE rather than at each caller is
     // what makes a dispatched session show its workflow from the moment it is armed, which for
     // the `foreman_complete` trigger is the entire working life of the session before any run
     // exists to speak for it. Unguarded, like every other publish site in this file: a stream
     // failure is worth surfacing, and it must not be dressed up as a constraint violation.
-    this.publishBinding(created.id);
+    const createdId = created.id;
+    afterCommit(() => this.publishBinding(createdId));
     return { ok: true, value: created };
   }
 
@@ -14851,7 +14865,8 @@ export class WorkflowManager {
   private finish(result: WorkflowStoreWrite): WorkflowMutation {
     if (!result.ok) return result;
     const summary = this.store.summary(result.workflow);
-    this.registry.upsertWorkflow(summary);
+    // After the commit when the write joined a caller's transaction (`post-commit.ts`).
+    afterCommit(() => this.registry.upsertWorkflow(summary));
     return { ok: true, workflow: result.workflow, summary };
   }
 }

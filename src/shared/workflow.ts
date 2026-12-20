@@ -4403,6 +4403,30 @@ export interface WorkflowVersion {
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
   bindingDefaults: WorkflowBindingDefaults;
   publishedAt: number;
+  /**
+   * Who published this version: the Library, or a session's request a person approved. Absent on
+   * a version published before attribution was recorded, and on a built-in's shipped versions.
+   */
+  publishedBy?: WorkflowPublishedBy;
+}
+
+/**
+ * Who published a workflow version (`workflow_versions.published_by_json`): the Library's
+ * Publish, or a session's `request_publish` that a person approved on its card.
+ */
+export type WorkflowPublishedBy =
+  | { source: "library" }
+  | { source: "session"; sessionId: string; sessionName: string; reviewId: string; approvedBy: "human" };
+
+/**
+ * A version's attribution as the Library's version history shows it, or null for a version
+ * published before attribution was recorded, which shows nothing.
+ */
+export function workflowPublishedByLabel(publishedBy: WorkflowPublishedBy | undefined): string | null {
+  if (!publishedBy) return null;
+  if (publishedBy.source === "library") return "Published from the Library";
+  const name = publishedBy.sessionName.replace(/\s+/g, " ").trim() || "a session";
+  return `Requested by ${name} · approved by you`;
 }
 
 export type WorkflowVersionMetadata = Omit<WorkflowVersion, "graph"> & { readPersonaIds?: string[] };

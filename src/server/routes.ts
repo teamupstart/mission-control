@@ -86,6 +86,7 @@ import { redeemResidentMcpTicket } from "./residents/mcp-launch.ts";
 import { registerResidentInstructionRoutes, registerResidentLoopRoutes } from "./residents/routes.ts";
 import { createReviewResolver } from "./resolve-review.ts";
 import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
+import { AuthoringProposals } from "./workflows/authoring-proposals.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
 import { residentTurnOrigin } from "./residents/loop-store.ts";
 import type { CopilotSupervisor } from "./copilot/supervisor.ts";
@@ -2148,6 +2149,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }
   // A filed plan form's answer names the managed plan and revision it approved or did not.
   reviews?.addContinuationAddendum?.(filedPlanIdentityNote);
+  // A session's carded workflow library writes (docs/plans/mcp-workflow-authoring/, Phase 4): the
+  // card is an ordinary review the daemon words itself, and a person's answer to it is applied by
+  // the resolve route below, inside the transaction that records the answer. Guarded like
+  // `residentInstructions` above: route tests pass a null or stub `reviews`.
+  const authoringProposals = reviews && typeof reviews.onAgentWithdrawal === "function"
+    ? new AuthoringProposals({
+      registry,
+      reviews,
+      workflows: () => workflows ?? null,
+      personas: () => personas ?? null,
+      sessionActions: () => sessionActions ?? null,
+    })
+    : null;
+  // The requester learns what its approved, declined or stale request did in the answer message.
+  if (authoringProposals) {
+    reviews?.addContinuationAddendum?.((review) => authoringProposals.continuationNote(review.id));
+  }
 
   // The daemon binds to loopback, but that alone doesn't stop a web page the user
   // visits from reaching here via DNS-rebinding (the browser sends the *attacker's*
@@ -2723,6 +2741,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews);
   registerWorkflowLibraryMcpRoute(app, {
     registry, workflows: workflowManager, personas: personaManager, sessionActions: () => sessionActions ?? null,
+    proposals: () => authoringProposals,
   });
   const localPlans = workflows ? workflows.localPlanPublication(tasks) : null;
   app.use("/api/*", workflowActionTelemetry(() => workflowManager()?.store ?? null));
@@ -3462,7 +3481,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, PublishWorkflowSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.publish(c.req.param("id"), parsed.data.expectedDraftRevision, undefined, parsed.data.requestId);
+    const result = manager.publish(c.req.param("id"), parsed.data.expectedDraftRevision, undefined, parsed.data.requestId,
+      { source: "library" });
     if (!result.ok && result.reason === "validation") {
       return c.json({ error: "workflow validation failed", code: "workflow_validation", diagnostics: result.diagnostics ?? [] }, 422);
     }
@@ -6946,7 +6966,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   const resolveReview = createReviewResolver(registry, reviews, residentInstructions,
-    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true));
+    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true), authoringProposals);
   app.post("/api/reviews/:id/resolve", async (c) => {
     const parsed = await parseBody(c, ResolveReviewSchema);
     if (!parsed.ok) return parsed.res;

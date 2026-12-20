@@ -9659,6 +9659,13 @@ a.btn {
   padding: 0;
   font-size: inherit;
 }
+/* A workflow library approval card quotes its change summary, warnings and diffs in fences the
+   requesting session cannot close. They wrap inside the card: a long diagnostic or guidance line
+   that scrolled sideways would hide the end of what the operator is approving. */
+.authoring-card-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .markdown a,
 .inline-ext-link {
   color: var(--working);

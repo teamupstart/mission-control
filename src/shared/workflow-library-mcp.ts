@@ -16,6 +16,7 @@ import {
   NEW_WORKFLOW_DRAFT,
   UpdatePersonaRepositoryAccessSchema,
   UpdatePersonaSchema,
+  UpdateBuiltinWorkflowRoundLimitSchema,
   UpdateSessionActionSchema,
   UpdateWorkflowSchema,
   ValidateWorkflowSchema,
@@ -101,6 +102,8 @@ export const WORKFLOW_LIBRARY_ERROR_CODES = [
   "published",
   "unsupported_effort",
   "persona_in_use",
+  // Phase 4: a publish request for a draft with errors, which no card could apply.
+  "validation",
 ] as const;
 export type WorkflowLibraryErrorCode = (typeof WORKFLOW_LIBRARY_ERROR_CODES)[number];
 
@@ -317,11 +320,32 @@ export const LibraryArchiveSessionActionInputSchema = z.strictObject({
   expectedRevision: ArchiveSessionActionSchema.shape.expectedRevision,
 });
 
+// Phase 4: carded writes. The request returns at once; a person's answer on the Inbox card applies it.
+export const LibraryRequestPublishInputSchema = z.strictObject({
+  workflowId: LibraryIdSchema,
+  expectedDraftRevision: DraftRevisionSchema,
+  rebindMyBinding: z.boolean().optional()
+    .describe("Also move your own active binding of this workflow to the new version, cancelling its active run"),
+});
+export const LibraryRequestRoundLimitInputSchema = z.strictObject({
+  workflowId: LibraryIdSchema.describe("A built-in workflow"),
+  ...UpdateBuiltinWorkflowRoundLimitSchema.shape,
+});
+export const LibraryResetSessionActionInputSchema = z.strictObject({
+  sessionActionId: LibraryIdSchema.describe("An editable built-in, such as Grill"),
+  expectedRevision: ArchiveSessionActionSchema.shape.expectedRevision,
+});
+export const LibraryGetProposalInputSchema = z.strictObject({
+  reviewId: LibraryIdSchema.describe("The reviewId a carded request returned"),
+});
+
 // --- The registry -------------------------------------------------------------------------
 
 const WORKFLOW_WRITE_RESULT = "{workflow: {id, name, builtin, archived, draftRevision, publishedVersion, policies, bindingDefaults, ...}, draftRevision, stages | null, pipelineView: {available, blockers}, validation: {valid, errors, warnings}}";
 const PERSONA_WRITE_RESULT = "{persona: {id, name, description, revision, builtin, archived, runner, model, effort, repositoryAccess, repositoryAccessRevision}}";
 const SESSION_ACTION_WRITE_RESULT = "{sessionAction: {id, name, description, revision, builtin, archived, completion, requiredSkillId, addableAsStage, editable}}";
+/** What a carded request returns. The outcome arrives later as a message, or from get_proposal. */
+const PENDING_RESULT = "{status: \"pending_approval\", reviewId, superseded: reviewId | null, message}";
 
 export interface WorkflowLibraryOperation<N extends string = string, S extends z.ZodType = z.ZodType> {
   readonly name: N;
@@ -485,27 +509,27 @@ export const WORKFLOW_LIBRARY_OPERATIONS = [
   }),
   operation({
     name: "update_persona",
-    gate: "direct",
-    summary: "Edit a custom Persona that no resident or open task uses.",
+    gate: "direct_or_carded",
+    summary: "Edit a custom Persona. While a resident or open task uses it, raises an Inbox card instead.",
     input: LibraryUpdatePersonaInputSchema,
     example: { personaId: "00000000-0000-4000-8000-000000000000", expectedRevision: 2, guidanceMarkdown: "# Review\nAlso check rollbacks.\n" },
-    result: PERSONA_WRITE_RESULT,
+    result: `${PERSONA_WRITE_RESULT}, or ${PENDING_RESULT} while it is in use`,
   }),
   operation({
     name: "archive_persona",
-    gate: "direct",
-    summary: "Archive a custom Persona that no resident or open task uses.",
+    gate: "direct_or_carded",
+    summary: "Archive a custom Persona. While a resident or open task uses it, raises an Inbox card instead.",
     input: LibraryArchivePersonaInputSchema,
     example: { personaId: "00000000-0000-4000-8000-000000000000", expectedRevision: 2 },
-    result: PERSONA_WRITE_RESULT,
+    result: `${PERSONA_WRITE_RESULT}, or ${PENDING_RESULT} while it is in use`,
   }),
   operation({
     name: "set_persona_repository_access",
-    gate: "direct",
-    summary: "Set a custom Persona's repository access to none or read, while nothing uses it.",
+    gate: "direct_or_carded",
+    summary: "Set a custom Persona's repository access to none or read. While it is in use, raises an Inbox card instead.",
     input: LibrarySetPersonaRepositoryAccessInputSchema,
     example: { personaId: "00000000-0000-4000-8000-000000000000", expectedAccessRevision: 1, repositoryAccess: "read" },
-    result: PERSONA_WRITE_RESULT,
+    result: `${PERSONA_WRITE_RESULT}, or ${PENDING_RESULT} while it is in use`,
   }),
   operation({
     name: "create_session_action",
@@ -517,11 +541,11 @@ export const WORKFLOW_LIBRARY_OPERATIONS = [
   }),
   operation({
     name: "update_session_action",
-    gate: "direct",
-    summary: "Edit a custom Session Action. Built-ins, Grill included, are not edited here.",
+    gate: "direct_or_carded",
+    summary: "Edit a custom Session Action. An edit to Grill raises an Inbox card instead; other built-ins are refused.",
     input: LibraryUpdateSessionActionInputSchema,
     example: { sessionActionId: "00000000-0000-4000-8000-000000000000", expectedRevision: 1, promptMarkdown: "Add a changelog entry and link the pull request." },
-    result: SESSION_ACTION_WRITE_RESULT,
+    result: `${SESSION_ACTION_WRITE_RESULT}, or ${PENDING_RESULT} for Grill`,
   }),
   operation({
     name: "archive_session_action",
@@ -530,6 +554,39 @@ export const WORKFLOW_LIBRARY_OPERATIONS = [
     input: LibraryArchiveSessionActionInputSchema,
     example: { sessionActionId: "00000000-0000-4000-8000-000000000000", expectedRevision: 2 },
     result: SESSION_ACTION_WRITE_RESULT,
+  }),
+  // Phase 4: writes that reach live consumers wait for a person's answer on an Inbox card.
+  operation({
+    name: "request_publish",
+    gate: "carded",
+    summary: "Ask the operator to publish a workflow's draft as its next version, optionally moving your own binding to it.",
+    input: LibraryRequestPublishInputSchema,
+    example: { workflowId: "00000000-0000-4000-8000-000000000000", expectedDraftRevision: 4, rebindMyBinding: true },
+    result: `${PENDING_RESULT}, or {status: "already_published", version} when this exact snapshot is already a version`,
+  }),
+  operation({
+    name: "request_round_limit",
+    gate: "carded",
+    summary: "Ask the operator to change a built-in workflow's repair round limits. Null puts a value back on what ships.",
+    input: LibraryRequestRoundLimitInputSchema,
+    example: { workflowId: "builtin-workflow:no-mistakes-review", maxRepairRounds: 3 },
+    result: PENDING_RESULT,
+  }),
+  operation({
+    name: "reset_session_action",
+    gate: "carded",
+    summary: "Ask the operator to put Grill back on its shipped instruction.",
+    input: LibraryResetSessionActionInputSchema,
+    example: { sessionActionId: "builtin:grill", expectedRevision: 3 },
+    result: PENDING_RESULT,
+  }),
+  operation({
+    name: "get_proposal",
+    gate: "read",
+    summary: "Read where one of your own carded requests stands, and its outcome once the operator answers.",
+    input: LibraryGetProposalInputSchema,
+    example: { reviewId: "00000000-0000-4000-8000-000000000000" },
+    result: "{proposal: {reviewId, kind, targetId, status: pending | applied | declined | stale | superseded | withdrawn, message, revisionAfter?, version?, rebind?, settledBy?, settledAt?}}",
   }),
 ] as const;
 
@@ -555,7 +612,7 @@ export function workflowLibraryCallTags(gate: WorkflowLibraryGate): `workflow_li
  * (`WORKFLOW_ACTION_ROUTES`), and Session Action writes reuse the `library.action_*` ids its
  * `/api/session-actions` routes already record, so an MCP write and a Library click count as the
  * same action and differ only in surface (`mcp`) and actor (`agent`). Phase 4 appends the carded
- * writes.
+ * writes, recorded once when the request is made: `pending` while the card is open.
  */
 export const WORKFLOW_LIBRARY_ACTIONS = {
   create_workflow: "workflow.create",
@@ -571,6 +628,9 @@ export const WORKFLOW_LIBRARY_ACTIONS = {
   create_session_action: "library.action_create",
   update_session_action: "library.action_edit",
   archive_session_action: "library.action_archive",
+  request_publish: "workflow.publish",
+  request_round_limit: "workflow.round_limit",
+  reset_session_action: "library.action_reset",
 } as const satisfies Partial<Record<WorkflowLibraryOperationName, WorkflowAction | PrimaryAction>>;
 export type WorkflowLibraryWriteOperation = keyof typeof WORKFLOW_LIBRARY_ACTIONS;
 

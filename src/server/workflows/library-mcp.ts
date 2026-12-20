@@ -4,9 +4,11 @@
 // dispatches. Reads project from the same store and managers the Library's `/api` routes use, so
 // a session and the builder see the same workflow. Writes (Phase 3) go through those same
 // managers, which check revisions, publish the events an open builder reloads from and refresh
-// workflow summaries; each one also leaves a `workflow_library_write` audit event and records one
-// telemetry action. The existing Copilot gate middleware has already refused anything a wake turn
-// may not call before this route runs.
+// workflow summaries; each one also leaves a `workflow_library_write` audit event, committed in
+// the same transaction as the write, and records one telemetry action. Phase 4's carded writes
+// (publishing, a built-in's round limits, an in-use Persona, Grill) raise an Inbox card through
+// `authoring-proposals.ts` instead, and a person's answer applies them. The existing Copilot gate
+// middleware has already refused anything a wake turn may not call before this route runs.
 import { randomUUID } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -15,7 +17,12 @@ import { COPILOT_WAKE_CANNOT_ACT } from "@shared/copilot-show.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
 import { MISSION_MCP_TOOL_HEADER, missionMcpCallTag } from "@shared/mission-mcp-calls.ts";
-import { CreateWorkflowSchema, NEW_WORKFLOW_DRAFT, UpdateWorkflowSchema } from "@shared/protocol.ts";
+import {
+  CreateWorkflowSchema,
+  NEW_WORKFLOW_DRAFT,
+  UpdateBuiltinWorkflowRoundLimitSchema,
+  UpdateWorkflowSchema,
+} from "@shared/protocol.ts";
 import { TASK_KIND_INFO, kindsDefaultingToWorkflow, type HarnessLaunchedTaskKind } from "@shared/task.ts";
 import {
   WORKFLOW_BODY_MAX_BYTES,
@@ -29,6 +36,7 @@ import {
 } from "@shared/workflow.ts";
 import type {
   Persona,
+  PublishedWorkflowGraph,
   SessionAction,
   WorkflowCompletionPolicy,
   WorkflowDefinition,
@@ -42,6 +50,8 @@ import {
   type WorkflowWarningInputs,
 } from "@shared/workflow-graph.ts";
 import { WORKFLOW_MCP_RESULT_MAX_BYTES } from "@shared/workflow-mcp.ts";
+import { lineDiff } from "@shared/workflow-authoring-cards.ts";
+import { summarizeWorkflowChange, type WorkflowChangeSide } from "@shared/workflow-change-summary.ts";
 import {
   WORKFLOW_LIBRARY_ACTIONS,
   WORKFLOW_LIBRARY_ROUTE,
@@ -63,11 +73,13 @@ import {
   type WorkflowLibraryWriteOperation,
 } from "@shared/workflow-library-mcp.ts";
 import { missionMcpCredential, systemResidentCredential } from "../copilot/caller.ts";
+import { inTransaction } from "../db.ts";
 import { COPILOT_TOOL_NOT_ALLOWED, copilotWakeTurn } from "../copilot/tool-gate.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
-import type { Registry } from "../registry.ts";
+import { noteKeyFor, type Registry } from "../registry.ts";
 import { recordWorkflowLibraryAction } from "../telemetry/workflow-actions.ts";
+import { trialWrite, type AuthoringProposals, type AuthoringRequest, type PersonaEditOperation } from "./authoring-proposals.ts";
 import { repositoryAccessRule } from "./authoring-rules.ts";
 import { getWorkflowPolicy } from "./config.ts";
 import { logLibraryWrite } from "./library-audit.ts";
@@ -75,6 +87,7 @@ import type { WorkflowManager } from "./manager.ts";
 import { callerFor } from "./mcp.ts";
 import type { PersonaManager, PersonaUses } from "./personas.ts";
 import { sessionActionCapabilities } from "./session-action-adapters.ts";
+import { holdingEffects } from "./post-commit.ts";
 import type { SessionActionManager } from "./session-actions.ts";
 import type { WorkflowStore } from "./store.ts";
 
@@ -83,6 +96,8 @@ export interface WorkflowLibraryMcpDeps {
   workflows: () => WorkflowManager | null;
   personas: () => PersonaManager | null;
   sessionActions: () => SessionActionManager | null;
+  /** Phase 4's card store. Null where the daemon runs without reviews, which refuses carded writes. */
+  proposals?: () => AuthoringProposals | null;
   /** The largest serialized tool result to return. Tests lower it; the daemon uses the stdio budget. */
   resultMaxBytes?: number;
 }
@@ -201,7 +216,7 @@ function workflowFields(workflow: WorkflowDefinition, publishedVersion: number |
 }
 
 type ReadOperationName = Exclude<WorkflowLibraryOperationName, WorkflowLibraryWriteOperation>;
-type Handlers = { [N in ReadOperationName]: (input: WorkflowLibraryInput<N>) => Reply };
+type Handlers = { [N in ReadOperationName]: (input: WorkflowLibraryInput<N>, caller: string) => Reply };
 
 function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
   const store = (): WorkflowStore | null => deps.workflows()?.store ?? null;
@@ -278,6 +293,7 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
           sourceDraftRevision: version.sourceDraftRevision,
           publishedAt: version.publishedAt,
           current: version.id === workflow.currentVersionId,
+          ...(version.publishedBy ? { publishedBy: version.publishedBy } : {}),
         })),
         versionCount: versions.length,
       });
@@ -293,6 +309,12 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
         return refuse(404, workflowLibraryFailure("not_found", `${workflow.name} has no version ${input.version}.`));
       }
       const names = catalogs(library);
+      // The version before this one, which the change summary compares against.
+      const earlier = library.listWorkflowVersionMetadata(workflow.id)
+        .filter((entry) => entry.version < version.version)
+        .sort((a, b) => b.version - a.version)[0];
+      const previous = earlier ? library.getWorkflowVersion(workflow.id, earlier.version) : null;
+      const change = summarizeWorkflowChange(previous, version, names);
       return ok({
         version: {
           id: version.id,
@@ -301,10 +323,16 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
           current: version.id === workflow.currentVersionId,
           sourceDraftRevision: version.sourceDraftRevision,
           publishedAt: version.publishedAt,
+          ...(version.publishedBy ? { publishedBy: version.publishedBy } : {}),
           completionPolicy: version.completionPolicy,
           resumptionPolicy: version.resumptionPolicy,
           evidenceReadinessPolicy: version.evidenceReadinessPolicy,
           bindingDefaults: version.bindingDefaults,
+        },
+        changeSummary: {
+          comparedWith: previous?.version ?? null,
+          lines: change.lines,
+          truncated: change.truncated,
         },
         stages: compactStages(version.graph, names),
         pipelineView: pipelineViewOf(version.graph, names),
@@ -438,6 +466,15 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
       });
     },
 
+    get_proposal: (input, caller) => {
+      const proposals = deps.proposals?.() ?? null;
+      if (!proposals) return unavailable("workflow authoring card store");
+      // Only the caller's own: another session's request reads as not found, not as refused.
+      const proposal = proposals.get(input.reviewId, caller);
+      if (!proposal) return notFound("request of yours", input.reviewId);
+      return ok({ proposal });
+    },
+
     list_commands: () => {
       const library = store();
       if (!library) return unavailable("Command catalog");
@@ -471,8 +508,15 @@ interface WriteTarget {
   revisionBefore: number | null;
   revisionAfter: number | null;
 }
-type WriteReply = Reply & { audit: WriteTarget };
-type WriteHandlers = { [N in WorkflowLibraryWriteOperation]: (input: WorkflowLibraryInput<N>) => WriteReply };
+/** A card a carded write asks `runWrite` to raise once its checks' transaction has committed. */
+type CardRequest = Omit<AuthoringRequest, "caller">;
+/**
+ * A write's reply, with what its audit event names. `audit: null` is a reply that wrote nothing
+ * and was refused nothing (`already_published`), so it leaves no audit event or action. `card` asks
+ * for an Inbox card in place of the write.
+ */
+type WriteReply = Reply & { audit: WriteTarget | null; card?: CardRequest };
+type WriteHandlers = { [N in WorkflowLibraryWriteOperation]: (input: WorkflowLibraryInput<N>, caller: string) => WriteReply };
 
 /** A manager's or store's refusal: every catalog shares this shape and most of its reasons. */
 interface ManagerRefusal {
@@ -502,7 +546,7 @@ const BUILTIN: Record<WorkflowLibraryTargetKind, { message: string; hint: string
   },
   session_action: {
     message: "This Session Action ships with Mission Control and cannot be changed through this tool.",
-    hint: "Create your own with create_session_action. Only the operator can change a built-in such as Grill, in the Library.",
+    hint: "Create your own with create_session_action. Only Grill, the one editable built-in, takes an edit here, and that edit waits for the operator's approval.",
   },
 };
 
@@ -602,18 +646,17 @@ function draftRefusal(resolved: Extract<ReturnType<typeof resolveWorkflowDraftIn
     resolved.blockers ? { blockers: resolved.blockers } : {}));
 }
 
-function personaInUse(uses: PersonaUses): Reply {
-  const parts = [
-    uses.residents.length ? `${uses.residents.length} resident${uses.residents.length === 1 ? "" : "s"}` : "",
-    uses.tasks.length ? `${uses.tasks.length} open task${uses.tasks.length === 1 ? "" : "s"}` : "",
-  ].filter(Boolean);
-  return refuse(409, workflowLibraryFailure("persona_in_use", `This Persona is in use by ${parts.join(" and ")}, which would see the change at once.`, {
-    current: { uses },
-    hint: "Only the operator can change a Persona in use, in the Library. Create a new Persona instead to change nothing in use.",
-  }));
+const inUse = (uses: PersonaUses) => uses.residents.length > 0 || uses.tasks.length > 0;
+
+/** The fields a patch names, beside its target and revision token, for a card. */
+function changedFields(patch: Record<string, unknown>, fixed: readonly string[]): string[] {
+  return Object.keys(patch).filter((key) => !fixed.includes(key) && patch[key] !== undefined);
 }
 
-const inUse = (uses: PersonaUses) => uses.residents.length > 0 || uses.tasks.length > 0;
+/** Every published graph's snapshot fields, as `summarizeWorkflowChange` compares them. */
+function changeSide(graph: PublishedWorkflowGraph, settings: Omit<WorkflowChangeSide, "graph">): WorkflowChangeSide {
+  return { graph, ...settings };
+}
 
 function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
   const workflowTarget = (targetId: string | null, revisionBefore: number | null, revisionAfter: number | null = null): WriteTarget =>
@@ -658,12 +701,18 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
   };
 
   /**
-   * A Persona edit while nothing uses it (C10). The check and the write run in one synchronous
-   * call, with no `await` between them, so no use can appear in between.
+   * A Persona edit (C10): written at once while nothing uses it, and raised as a card while a
+   * resident or open task does, since they would see it at once. The check and the write run in
+   * one synchronous call, with no `await` between them, so no use can appear in between.
+   *
+   * A carded edit is first written and rolled back (`trialWrite`), so a request the apply would
+   * refuse anyway (a revision, name or effort refusal) is refused now and raises no card.
    */
   const personaEdit = (
+    operation: PersonaEditOperation,
     personaId: string,
     revisionBefore: number,
+    input: Record<string, unknown>,
     write: (personas: PersonaManager) => ReturnType<PersonaManager["update"]>,
     /** Which revision the write's token names: the Persona's own, or its repository access's. */
     revisionOf: (persona: Persona) => number | null = (persona) => persona.revision,
@@ -675,27 +724,92 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
     if (!persona) return audited(notFound("Persona", personaId), target);
     if (persona.builtin) return audited(managerRefusal("persona", personaId, { reason: "builtin", current: persona }), target);
     const uses = personas.uses(personaId);
-    if (inUse(uses)) return audited(personaInUse(uses), target);
+    if (inUse(uses)) {
+      const trial = trialWrite(() => write(personas));
+      if (!trial.ok) return audited(managerRefusal("persona", personaId, trial), target);
+      const guidance = typeof input.guidanceMarkdown === "string" ? input.guidanceMarkdown : null;
+      return {
+        ...ok({}),
+        audit: target,
+        card: {
+          proposal: {
+            kind: "persona_edit",
+            payload: {
+              personaId,
+              personaName: persona.name,
+              operation,
+              input,
+              uses,
+              changedFields: operation === "update_persona"
+                ? changedFields(input, ["expectedRevision"])
+                : operation === "set_persona_repository_access" ? ["repositoryAccess"] : [],
+              guidanceDiff: guidance === null ? null : lineDiff(persona.guidanceMarkdown, guidance),
+            },
+          },
+          targetId: personaId,
+          targetRevision: revisionOf(persona),
+          revisionBefore,
+        },
+      };
+    }
     const result = write(personas);
     if (!result.ok) return audited(managerRefusal("persona", personaId, result), target);
     return audited(ok({ persona: personaFields(result.persona) }), personaTarget(personaId, revisionBefore, revisionOf(result.persona)));
   };
 
-  /** A custom Session Action edit. Every built-in is refused here, Grill included (C10). */
+  /**
+   * A Session Action edit (C10). A custom one is written at once. Grill, the one editable
+   * built-in, reaches every later Grill-me-first task, so its edit and its reset raise a card,
+   * after a rolled-back trial write that also yields the text the card quotes. Every other
+   * built-in is refused.
+   */
   const actionEdit = (
+    operation: "update_session_action" | "reset_session_action" | "archive_session_action",
     sessionActionId: string,
     revisionBefore: number,
+    input: Record<string, unknown>,
     write: (actions: SessionActionManager) => ReturnType<SessionActionManager["update"]>,
   ): WriteReply => {
+    const target = actionTarget(sessionActionId, revisionBefore);
     const actions = deps.sessionActions();
-    if (!actions) return audited(unavailable("Session Action library"), actionTarget(sessionActionId, revisionBefore));
+    if (!actions) return audited(unavailable("Session Action library"), target);
     const action = actions.get(sessionActionId);
-    if (!action) return audited(notFound("Session Action", sessionActionId), actionTarget(sessionActionId, revisionBefore));
-    if (action.builtin) {
-      return audited(managerRefusal("session_action", sessionActionId, { reason: "builtin", current: action }), actionTarget(sessionActionId, revisionBefore));
+    if (!action) return audited(notFound("Session Action", sessionActionId), target);
+    const carded = action.builtin && action.editable === true && operation !== "archive_session_action";
+    if (action.builtin && !carded) {
+      return audited(managerRefusal("session_action", sessionActionId, { reason: "builtin", current: action }), target);
+    }
+    if (!action.builtin && operation === "reset_session_action") {
+      return audited(refuse(409, workflowLibraryFailure("invalid_input", "Only an editable built-in, such as Grill, can be reset to what ships.", {
+        hint: "Edit a custom Session Action with update_session_action.",
+      })), target);
+    }
+    if (carded) {
+      const trial = trialWrite(() => write(actions));
+      if (!trial.ok) return audited(managerRefusal("session_action", sessionActionId, trial), target);
+      return {
+        ...ok({}),
+        audit: target,
+        card: {
+          proposal: {
+            kind: "grill_edit",
+            payload: {
+              sessionActionId,
+              actionName: action.name,
+              operation: operation as "update_session_action" | "reset_session_action",
+              input,
+              changedFields: changedFields(input, ["expectedRevision"]),
+              instructionDiff: lineDiff(action.promptMarkdown, trial.action.promptMarkdown),
+            },
+          },
+          targetId: sessionActionId,
+          targetRevision: action.revision,
+          revisionBefore,
+        },
+      };
     }
     const result = write(actions);
-    if (!result.ok) return audited(managerRefusal("session_action", sessionActionId, result), actionTarget(sessionActionId, revisionBefore));
+    if (!result.ok) return audited(managerRefusal("session_action", sessionActionId, result), target);
     return audited(ok({ sessionAction: actionFields(result.action, availableCompletions()) }),
       actionTarget(sessionActionId, revisionBefore, result.action.revision));
   };
@@ -806,17 +920,20 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
     },
 
     update_persona: ({ personaId, ...patch }) =>
-      personaEdit(personaId, patch.expectedRevision, (personas) => personas.update(personaId, defined(patch) as typeof patch)),
+      personaEdit("update_persona", personaId, patch.expectedRevision, defined(patch),
+        (personas) => personas.update(personaId, defined(patch) as typeof patch)),
 
     archive_persona: (input) =>
-      personaEdit(input.personaId, input.expectedRevision, (personas) => personas.archive(input.personaId, input.expectedRevision)),
+      personaEdit("archive_persona", input.personaId, input.expectedRevision, { expectedRevision: input.expectedRevision },
+        (personas) => personas.archive(input.personaId, input.expectedRevision)),
 
     set_persona_repository_access: ({ personaId, ...access }) => {
       // The preview flag first, as the manager checks it, so a refusal while it is off never
       // depends on the row or its uses.
       const flag = repositoryAccessRule("set", access.repositoryAccess);
       if (flag) return audited(managerRefusal("persona", personaId, { ...flag, current: null }), personaTarget(personaId, null));
-      return personaEdit(personaId, access.expectedAccessRevision, (personas) => personas.setRepositoryAccess(personaId, access),
+      return personaEdit("set_persona_repository_access", personaId, access.expectedAccessRevision, { ...access },
+        (personas) => personas.setRepositoryAccess(personaId, access),
         (persona) => persona.repositoryAccessRevision ?? null);
     },
 
@@ -830,10 +947,150 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
     },
 
     update_session_action: ({ sessionActionId, ...patch }) =>
-      actionEdit(sessionActionId, patch.expectedRevision, (actions) => actions.update(sessionActionId, defined(patch) as typeof patch)),
+      actionEdit("update_session_action", sessionActionId, patch.expectedRevision, defined(patch),
+        (actions) => actions.update(sessionActionId, defined(patch) as typeof patch)),
 
     archive_session_action: (input) =>
-      actionEdit(input.sessionActionId, input.expectedRevision, (actions) => actions.archive(input.sessionActionId, input.expectedRevision)),
+      actionEdit("archive_session_action", input.sessionActionId, input.expectedRevision, { expectedRevision: input.expectedRevision },
+        (actions) => actions.archive(input.sessionActionId, input.expectedRevision)),
+
+    reset_session_action: (input) =>
+      actionEdit("reset_session_action", input.sessionActionId, input.expectedRevision, { expectedRevision: input.expectedRevision },
+        (actions) => actions.reset(input.sessionActionId, input.expectedRevision)),
+
+    request_publish: (input, caller) => {
+      const manager = deps.workflows();
+      const target = workflowTarget(input.workflowId, input.expectedDraftRevision);
+      if (!manager) return audited(unavailable("workflow library"), target);
+      const library = manager.store;
+      const preview = library.publishPreview(input.workflowId, input.expectedDraftRevision);
+      if (!preview.ok) {
+        if (preview.reason === "validation") {
+          return audited(refuse(400, workflowLibraryFailure("validation", "The draft has errors, so it cannot be published.", {
+            diagnostics: preview.diagnostics ?? [],
+            hint: "Fix the errors with update_workflow, then check the draft with validate.",
+          })), target);
+        }
+        if (preview.reason === "builtin") {
+          return audited(refuse(409, workflowLibraryFailure("builtin", "A built-in workflow ships published and has no draft to publish.", {
+            hint: "Copy it with duplicate_workflow and publish the copy, or change its repair rounds with request_round_limit.",
+          })), target);
+        }
+        return audited(managerRefusal("workflow", input.workflowId, preview), target);
+      }
+      const { workflow } = preview;
+      if (preview.alreadyPublished) {
+        // Nothing to ask: this draft revision and this exact snapshot are already that version.
+        return { ...ok({ status: "already_published", version: preview.version }), audit: null };
+      }
+      const session = deps.registry.getSession(caller);
+      if (!session) return audited(refuse(403, workflowLibraryFailure("caller_required", "Your session is not registered with this daemon.")), target);
+      const names = catalogs(library);
+      // The versions of this workflow, so a binding can be told apart from another workflow's.
+      const versions = new Map(library.listWorkflowVersionMetadata(workflow.id).map((version) => [version.id, version.version]));
+      const bindings = library.listBindings(false).filter((binding) => versions.has(binding.workflowVersionId));
+      const noteKey = noteKeyFor(session);
+      const mine = library.activeBindingForNote(noteKey);
+      const mineHere = mine && versions.has(mine.workflowVersionId) ? mine : null;
+      if (input.rebindMyBinding && !mineHere) {
+        return audited(refuse(400, workflowLibraryFailure("invalid_input", "You have no active binding of this workflow to move.", {
+          issues: [{ path: "input.rebindMyBinding", message: "Leave it out, or bind this session to a version of this workflow first." }],
+        })), target);
+      }
+      const current = workflow.currentVersionId ? library.getWorkflowVersionById(workflow.currentVersionId) : null;
+      const change = summarizeWorkflowChange(
+        current,
+        changeSide(preview.graph, {
+          completionPolicy: workflow.completionPolicy,
+          resumptionPolicy: workflow.resumptionPolicy,
+          evidenceReadinessPolicy: workflow.evidenceReadinessPolicy,
+          bindingDefaults: workflow.bindingDefaults,
+        }),
+        names,
+      );
+      const warnings = workflowGraphWarnings(workflow.draft, warningInputs(library, workflow, names)).map((warning) => warning.message);
+      return {
+        ...ok({}),
+        audit: target,
+        card: {
+          proposal: {
+            kind: "publish",
+            payload: {
+              workflowId: workflow.id,
+              requesterName: session.name,
+              workflowName: workflow.name,
+              expectedDraftRevision: input.expectedDraftRevision,
+              version: preview.version,
+              fingerprint: preview.fingerprint,
+              previousVersion: current?.version ?? null,
+              changeLines: change.lines.length ? change.lines : ["No change to the stages, members or settings."],
+              warnings,
+              impact: {
+                kindDefaults: kindsDefaultingToWorkflow(workflow.id, getWorkflowPolicy().kindWorkflowDefaults)
+                  .map((kind) => TASK_KIND_INFO[kind].label),
+                olderBindings: bindings.length,
+                requesterBound: mineHere !== null,
+              },
+              rebind: input.rebindMyBinding && mineHere
+                ? { bindingId: mineHere.id, noteKey, fromVersion: versions.get(mineHere.workflowVersionId)! }
+                : null,
+            },
+          },
+          targetId: workflow.id,
+          targetRevision: input.expectedDraftRevision,
+          fingerprint: preview.fingerprint,
+          revisionBefore: input.expectedDraftRevision,
+        },
+      };
+    },
+
+    request_round_limit: ({ workflowId, ...limits }) => {
+      const manager = deps.workflows();
+      const target = workflowTarget(workflowId, null);
+      if (!manager) return audited(unavailable("workflow library"), target);
+      const workflow = manager.store.getWorkflow(workflowId);
+      if (!workflow) return audited(notFound("workflow", workflowId), target);
+      if (!workflow.builtin) {
+        return audited(refuse(409, workflowLibraryFailure("invalid_input", "Only a built-in workflow's round limits are changed this way.", {
+          hint: "Change a custom workflow's bindingDefaults with update_workflow.",
+        })), target);
+      }
+      // The very schema the Library's round-limit route parses.
+      const body = managerInput(UpdateBuiltinWorkflowRoundLimitSchema, limits, "round limit");
+      if (!body.ok) return audited(body.reply, target);
+      const proposed = body.data;
+      // The manager's own rules, run and rolled back, so a change its apply would refuse raises no card.
+      const trial = trialWrite(() => manager.setBuiltinRoundLimit(workflowId, proposed.maxRepairRounds, Date.now(), proposed.judgeRepairPolicy));
+      if (!trial.ok) return audited(managerRefusal("workflow", workflowId, trial), target);
+      return {
+        ...ok({}),
+        audit: target,
+        card: {
+          proposal: {
+            kind: "round_limit",
+            payload: {
+              workflowId,
+              workflowName: workflow.name,
+              current: {
+                maxRepairRounds: workflow.bindingDefaults.maxRepairRounds,
+                judgeRepairPolicy: workflow.bindingDefaults.judgeRepairPolicy ?? null,
+              },
+              proposed: {
+                maxRepairRounds: proposed.maxRepairRounds,
+                ...(proposed.judgeRepairPolicy !== undefined ? { judgeRepairPolicy: proposed.judgeRepairPolicy } : {}),
+              },
+              shipped: {
+                maxRepairRounds: workflow.shippedMaxRepairRounds ?? null,
+                judgeRepairPolicy: workflow.shippedJudgeRepairPolicy ?? null,
+              },
+            },
+          },
+          targetId: workflowId,
+          targetRevision: null,
+          revisionBefore: null,
+        },
+      };
+    },
   };
 }
 
@@ -913,30 +1170,88 @@ function copilotWriteRefusal(c: Context, registry: Registry, operation: string):
   return null;
 }
 
+/** What a write's telemetry refs name. */
+function actionRefs(audit: WriteTarget): Record<string, string> {
+  const refs: Record<string, string> = {};
+  if (audit.targetId && audit.targetKind === "workflow") refs.workflow_id = audit.targetId;
+  if (audit.targetId && audit.targetKind === "persona") refs.persona_id = audit.targetId;
+  return refs;
+}
+
 /**
  * Run one write and account for it: the `workflow_library_write` audit event (C7) under the
  * caller's session, and one telemetry action (C9), whether the write applied or was refused.
  * Every refusal here comes after the input parsed; the route refuses malformed input before.
+ *
+ * The write and its audit row commit together or not at all: both run in one transaction, and
+ * the managers' events, summary refreshes and check stops (`post-commit.ts`) are held until it
+ * commits, so a failed audit write leaves no change and announces none. Telemetry follows the
+ * commit too.
+ *
+ * A carded write's checks run in that transaction and write nothing; its card is raised after it
+ * commits, in the card's own transaction, which also logs `pending_approval` (C7).
  */
-function runWrite(write: (value: unknown) => WriteReply, operation: WorkflowLibraryWriteOperation, input: unknown, caller: string): Reply {
+function runWrite(
+  deps: WorkflowLibraryMcpDeps,
+  write: (value: unknown, caller: string) => WriteReply,
+  operation: WorkflowLibraryWriteOperation,
+  input: unknown,
+  caller: string,
+): Reply {
   const startedAt = Date.now();
-  const reply = write(input);
-  const applied = reply.status === 200;
-  const { audit } = reply;
-  logLibraryWrite({
-    sessionId: caller,
-    actor: `session:${caller}`,
-    operation,
-    ...audit,
-    revisionAfter: applied ? audit.revisionAfter : null,
-    outcome: applied ? "applied" : "refused",
-    ...(applied ? {} : { code: (reply.body as WorkflowLibraryFailure).code }),
-  });
-  const refs: Record<string, string> = {};
-  if (audit.targetId && audit.targetKind === "workflow") refs.workflow_id = audit.targetId;
-  if (audit.targetId && audit.targetKind === "persona") refs.persona_id = audit.targetId;
-  recordWorkflowLibraryAction({ action: WORKFLOW_LIBRARY_ACTIONS[operation], outcome: applied ? "applied" : "refused",
-    operationId: randomUUID(), startedAt, refs });
+  let reply: WriteReply;
+  let release: () => void;
+  try {
+    ({ result: reply, release } = holdingEffects(() => inTransaction(() => {
+      const written = write(input, caller);
+      const applied = written.status === 200;
+      if (written.audit && !written.card) {
+        logLibraryWrite({
+          sessionId: caller,
+          actor: `session:${caller}`,
+          operation,
+          ...written.audit,
+          revisionAfter: applied ? written.audit.revisionAfter : null,
+          outcome: applied ? "applied" : "refused",
+          ...(applied ? {} : { code: (written.body as WorkflowLibraryFailure).code }),
+        });
+      }
+      return written;
+    })));
+  } catch {
+    return refuse(503, workflowLibraryFailure("unavailable", "The write could not be recorded, so nothing was changed.", {
+      hint: "Try again. If it keeps failing, tell the operator.",
+    }));
+  }
+  release();
+  const action = WORKFLOW_LIBRARY_ACTIONS[operation];
+  if (reply.card) {
+    const proposals = deps.proposals?.() ?? null;
+    const session = deps.registry.getSession(caller);
+    if (!proposals || !session) return unavailable("workflow authoring card store");
+    let receipt: ReturnType<AuthoringProposals["request"]>;
+    try {
+      receipt = proposals.request({ caller: session, ...reply.card });
+    } catch {
+      return refuse(503, workflowLibraryFailure("unavailable", "The approval card could not be raised, so nothing was requested.", {
+        hint: "Try again. If it keeps failing, tell the operator.",
+      }));
+    }
+    // One action per request, keyed by its card: a `pending` outcome now, which the apply settles.
+    recordWorkflowLibraryAction({ action, outcome: "pending", operationId: receipt.reviewId, startedAt,
+      refs: actionRefs(reply.audit ?? { targetKind: "workflow", targetId: null, revisionBefore: null, revisionAfter: null }) });
+    return ok({
+      status: "pending_approval",
+      reviewId: receipt.reviewId,
+      superseded: receipt.superseded,
+      message: "The operator has an Inbox card for this. Nothing changes until they approve it. "
+        + "The outcome arrives as a message; read it any time with get_proposal.",
+    });
+  }
+  if (reply.audit) {
+    recordWorkflowLibraryAction({ action, outcome: reply.status === 200 ? "applied" : "refused",
+      operationId: randomUUID(), startedAt, refs: actionRefs(reply.audit) });
+  }
   return { status: reply.status, body: reply.body };
 }
 
@@ -983,9 +1298,9 @@ export function registerWorkflowLibraryMcpRoute(app: Hono, deps: WorkflowLibrary
       if (copilotRefusal) return copilotRefusal;
     }
     const reply = WRITE_OPERATIONS.has(operation.name)
-      ? runWrite(writes[operation.name as WorkflowLibraryWriteOperation] as (value: unknown) => WriteReply,
+      ? runWrite(deps, writes[operation.name as WorkflowLibraryWriteOperation] as (value: unknown, caller: string) => WriteReply,
         operation.name as WorkflowLibraryWriteOperation, input.data, current.caller)
-      : (run[operation.name as ReadOperationName] as (value: unknown) => Reply)(input.data);
+      : (run[operation.name as ReadOperationName] as (value: unknown, caller: string) => Reply)(input.data, current.caller);
     // The tool returns this JSON as MCP text, which escapes it again: measure the frame it becomes.
     const text = JSON.stringify(reply.body);
     if (Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text }], isError: reply.status !== 200 })) > budget) {

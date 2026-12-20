@@ -32,7 +32,7 @@ export function workflowActionCause(action: WorkflowAction, run: WorkflowRun | n
 }
 export function recordWorkflowAction(input: {
   action: WorkflowAction; context: TelemetryOperationContext; operationId: string;
-  outcome: "applied" | "refused" | "failed"; startedAt: number; now: number;
+  outcome: "applied" | "refused" | "failed" | "pending"; startedAt: number; now: number;
   before: WorkflowRun | null; automaticResumption?: boolean | null; refs?: Record<string, string>;
 }): void {
   // Revision 1 is the first unsuccessful result; revision 2 is successful completion.
@@ -70,7 +70,11 @@ const WORKFLOW_ACTION_IDS: ReadonlySet<string> = new Set(WORKFLOW_ACTION_ROUTES.
  */
 export function recordWorkflowLibraryAction(input: {
   action: WorkflowAction | PrimaryAction;
-  outcome: "applied" | "refused";
+  /**
+   * `pending` for a carded request (Phase 4), keyed by its card's review id; the card's apply
+   * records `applied` under the same id, which settles that one action rather than adding one.
+   */
+  outcome: "applied" | "refused" | "pending";
   operationId: string;
   startedAt: number;
   refs?: Record<string, string>;

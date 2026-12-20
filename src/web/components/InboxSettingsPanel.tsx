@@ -1,5 +1,5 @@
 import { useContext, useRef, useState } from "react";
-import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
 import { AUTOMATIC_SUMMARIES_DISCLOSURE } from "@shared/inbox/automatic-summaries.ts";
@@ -178,6 +178,7 @@ export function InboxSettingsPanel({
     });
   };
   const focusedInbox = resolveFeatureFlag(FOCUSED_INBOX_FLAG_ID, flags);
+  const workflowAlerts = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, flags) && <WorkflowAlertsControl />;
   const titleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, flags);
   const voiceOn = resolveFeatureFlag(VOICE_FLAG, flags);
   const spokenRepliesOn = resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, flags);
@@ -187,6 +188,9 @@ export function InboxSettingsPanel({
     inboxCategoryAvailable(category, (flag) => resolveFeatureFlag(flag, flags)),
   );
 
+  if (!focusedInbox && !titleBar) {
+    return <section className="settings-section" aria-label="Inbox">{workflowAlerts}</section>;
+  }
   if (!focusedInbox) {
     return (
       <section className="settings-section" aria-label="Inbox">
@@ -208,7 +212,8 @@ export function InboxSettingsPanel({
             onChange={(checked) => handleCategoryChange(category, checked)}
           />
         ))}
-        {visibleCategories.includes("workflowRuns") && <><WorkflowThreshold /><WorkflowAlertsControl /></>}
+        {visibleCategories.includes("workflowRuns") && <WorkflowThreshold />}
+        {workflowAlerts}
       </section>
     );
   }
@@ -499,9 +504,10 @@ export function InboxSettingsPanel({
               onChange={(checked) => handleCategoryChange(category, checked)}
             />
           ))}
-          {otherCategories.includes("workflowRuns") && <><WorkflowThreshold /><WorkflowAlertsControl /></>}
+          {otherCategories.includes("workflowRuns") && <WorkflowThreshold />}
         </section>
       )}
+      {workflowAlerts}
     </section>
   );
 }

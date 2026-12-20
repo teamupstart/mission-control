@@ -26,4 +26,14 @@ test("Workflow desktop alerts appear with the preview and persist across reloads
     await alerts.scrollIntoViewIfNeeded();
     await page.screenshot({ path: artifactsDir("workflow-inbox") + "alerts.png" });
   }
+
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "inbox-title-bar", enabled: false }, "PUT");
+  for (const enabled of [true, false]) {
+    await api(daemon, "/api/feature-flags", { kind: "flag", id: "focused-inbox", enabled }, "PUT");
+    await page.reload();
+    await expect(alerts).toBeVisible();
+    await expect(alerts).toHaveValue("all");
+    await expect(page.getByRole("checkbox", { name: "Workflow runs", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("spinbutton", { name: "Workflow stall threshold in minutes" })).toHaveCount(0);
+  }
 });

@@ -610,3 +610,15 @@ test("Guided tours is a Setup jump only while the gallery is available", () => {
   assert.equal(tours(FLAGS_ON)?.anchor, "setup/tours");
   assert.equal(tours(FLAGS_ON)?.kind, "jump");
 });
+
+test("workflow alerts stay searchable without the title-bar Inbox in either layout", () => {
+  for (const focused of [false, true]) {
+    const controls = settingsControls({ enableAll: false, overrides: {
+      "inbox-title-bar": false, "focused-inbox": focused, "workflow-inbox-cards": true,
+    } });
+    const ids = controls.map(control => control.id);
+    assert.ok(ids.includes("inbox-workflow-alerts"));
+    assert.ok(!ids.includes("inbox-workflow-stall"));
+    assert.ok(!ids.includes("inbox-workflowRuns"));
+  }
+});

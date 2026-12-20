@@ -635,6 +635,8 @@ and waits that need your action. **Hard blocks and stalls** also alerts when a r
 The dashboard applies this preference while `workflow-inbox-cards` is on. The Away digest
 lists each open Workflow runs card with its workflow, session and cause, even with desktop
 alerts off. Hiding the category, dismissing a stop or snoozing it removes it from that list.
+Buffered waits still appear as history when no open card represents them. You can change the
+alert level even when Inbox in the title bar is off.
 
 ### Inbox categories
 

@@ -1241,7 +1241,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     description: "Choose desktop alerts for hard blocks or for hard blocks and stalls.",
     category: "inbox",
     anchor: "inbox/workflow-alerts",
-    requiredFlags: [...inboxCategoryRequiredFlags("workflowRuns")],
+    requiredFlags: [WORKFLOW_INBOX_CARDS_FLAG_ID],
     keywords: ["workflow", "stall", "desktop", "notifications"],
     kind: "jump",
     backup: backupDomains("ui"),

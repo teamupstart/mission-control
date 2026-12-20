@@ -115,13 +115,14 @@ export async function buildDigest(
   const cards = opts.workflowCards ?? [];
   const lines = cards.map(({ run, session, attention }) =>
     `${run.workflowName} (${session.name}): ${attention.cause}`);
-  // The live cards replace verdict events, including stops since resolved or dismissed.
-  // Keep the watcher's original buffer intact for the live Away preview.
-  const covered = new Set(cards.map(({ run }) => `workflow:${run.id}:${run.status}`));
+  // Replace only the matching stop. Earlier waits and waits with no visible card
+  // remain part of the window's history even when the preview has since been disabled.
+  const covered = new Set(cards.flatMap(({ run, attention }) => [
+    `workflow:${run.id}:${run.status}`, `workflow-attention:${attention.stopKey}`,
+  ]));
   const buf = withoutAchievements({
     ...rawBuf,
-    events: rawBuf.events.filter(event => event.kind !== "workflow-attention"
-      && !covered.has(event.key)),
+    events: rawBuf.events.filter(event => !covered.has(event.key)),
   });
   const cardCount = lines.length ? `${lines.length} open workflow ${lines.length === 1 ? "card" : "cards"}` : "";
   const achievements = opts.achievements && opts.achievements.lines.length > 0 ? opts.achievements : null;

@@ -152,13 +152,21 @@ test("open workflow cards appear once even in quiet windows and replace buffered
   const hidden = workflowInboxRows({ workflowRuns: [run], categories: { workflowRuns: false } }, sessions);
   assert.equal(hidden.workflowRows.length, 0);
   const quiet = emptyBuffer(0);
-  const waiting = foldAlerts(quiet, [mkAlert({ kind: "workflow-attention", id: "workflow-attention:key" })], 12);
+  const waiting = foldAlerts(quiet, [mkAlert({ kind: "workflow-attention", id: "workflow-attention:key",
+    title: "Review needs your action", body: "waiting for resubmission" })], 12);
   for (const buf of [quiet, waiting]) {
     const digest = await buildDigest(buf, 20, { ...NO_MODEL, workflowCards });
     assert.equal(digest.empty, false);
     assert.deepEqual(digest.lines, ["Review (June): waiting for resubmission"]);
     assert.equal(digest.rollup, "1 open workflow card");
   }
-  assert.equal((await buildDigest(waiting, 20, { ...NO_MODEL, workflowCards: hidden.workflowRows })).empty, true);
+  // A hidden category or disabled preview no longer supplies a card, but the event still happened.
+  const history = await buildDigest(waiting, 20, { ...NO_MODEL, workflowCards: hidden.workflowRows });
+  assert.equal(history.empty, false);
+  assert.deepEqual(history.lines, ["Review needs your action - waiting for resubmission"]);
+  const newer = foldAlerts(waiting, [mkAlert({ kind: "workflow-attention", id: "workflow-attention:other",
+    title: "Another run stalled", body: "waiting for progress" })], 15);
+  assert.deepEqual((await buildDigest(newer, 20, { ...NO_MODEL, workflowCards })).lines,
+    ["Review (June): waiting for resubmission", "Another run stalled - waiting for progress"]);
   assert.equal(waiting.events.length, 1);
 });

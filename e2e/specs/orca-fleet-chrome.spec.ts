@@ -339,10 +339,12 @@ test("Console rail selection, framed detail, pill tabs, composer, Files, and Dif
     .poll(async () =>
       page.evaluate(() => {
         const selected = document.querySelector<HTMLElement>(".rail-row.selected");
-        return selected ? getComputedStyle(selected).backgroundColor : null;
+        if (!selected) return false;
+        const bg = getComputedStyle(selected).backgroundColor;
+        return bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent";
       }),
     )
-    .not.toBe("rgba(0, 0, 0, 0)");
+    .toBe(true);
   const consoleMetrics = await page.evaluate(() => {
     const selected = document.querySelector<HTMLElement>(".rail-row.selected");
     const card = document.querySelector<HTMLElement>(".console-detail");
@@ -361,6 +363,7 @@ test("Console rail selection, framed detail, pill tabs, composer, Files, and Dif
     };
   });
   expect(consoleMetrics.selectedOutlineStyle).toBe("none");
+  expect(consoleMetrics.selectedBg).not.toBeNull();
   expect(consoleMetrics.selectedBg).not.toBe("rgba(0, 0, 0, 0)");
   expect(consoleMetrics.cardRadius).toBe("8px");
   expect(consoleMetrics.cardBorderWidth).toBe("1px");

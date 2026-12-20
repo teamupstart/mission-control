@@ -359,6 +359,29 @@ test("harness replyProvider verifies original provider/account provenance, rejec
   assert.ok(!verified.provenanceKey.includes(secretKey), "provenance key must never leak credentials");
   assert.ok(!verified.provenanceKey.includes("proxy.internal.example"), "provenance key must never leak endpoint URL");
 
+  // Terminal sessions and conflicting saved agentEnvironment overrides fail closed.
+  const claudeTerm = mkSession({ id: "proc:ttys001:999:1", agent: "claude", runtime: "terminal" });
+  assert.equal(claudeReplyProvider.resolve({
+    session: claudeTerm,
+    generation: { provider: "anthropic", model: "claude-sonnet-4-6" },
+    mixedProviders: false,
+    env,
+  }), null);
+  assert.equal(claudeReplyProvider.resolve({
+    session: claudeSession,
+    generation: { provider: "anthropic", model: "claude-sonnet-4-6", endpoint: customUrl },
+    mixedProviders: false,
+    env,
+    agentEnvNames: ["CLAUDE_CONFIG_DIR"],
+  }), null);
+  assert.ok(claudeReplyProvider.resolve({
+    session: claudeSession,
+    generation: { provider: "anthropic", model: "claude-sonnet-4-6", endpoint: customUrl },
+    mixedProviders: false,
+    env,
+    agentEnvNames: ["NODE_EXTRA_CA_CERTS"],
+  }));
+
   // Endpoint mismatch, mixed providers, or non-Claude model fails closed.
   assert.equal(claudeReplyProvider.resolve({
     session: claudeSession,
@@ -379,13 +402,26 @@ test("harness replyProvider verifies original provider/account provenance, rejec
     env,
   }), null);
 
-  // Codex rejects custom third-party providers.
+  // Codex rejects custom third-party providers, terminal sessions, and CODEX_HOME overrides.
   const codexSession = mkSession({ id: "sdk:x1", agent: "codex", runtime: "sdk" });
   assert.equal(codexReplyProvider.resolve({
     session: codexSession,
     generation: { provider: "openrouter", model: "gpt-5" },
     mixedProviders: false,
     env: {},
+  }), null);
+  assert.equal(codexReplyProvider.resolve({
+    session: mkSession({ id: "proc:ttys002:999:1", agent: "codex", runtime: "terminal" }),
+    generation: { provider: "openai", model: "gpt-5.4" },
+    mixedProviders: false,
+    env: {},
+  }), null);
+  assert.equal(codexReplyProvider.resolve({
+    session: codexSession,
+    generation: { provider: "openai", model: "gpt-5.4" },
+    mixedProviders: false,
+    env: {},
+    agentEnvNames: ["CODEX_HOME"],
   }), null);
   const codexOk = codexReplyProvider.resolve({
     session: codexSession,
@@ -395,7 +431,7 @@ test("harness replyProvider verifies original provider/account provenance, rejec
   });
   assert.equal(codexOk?.runner, "codex");
 
-  // Pi fails closed for OpenRouter/Bedrock/no shared API key, and maps only when shared account is proven.
+  // Pi manages its own auth store and always fails closed, even when daemon API keys are set.
   const piSession = mkSession({ id: "sdk:p1", agent: "pi", runtime: "sdk" });
   assert.equal(piReplyProvider.resolve({
     session: piSession,
@@ -407,16 +443,8 @@ test("harness replyProvider verifies original provider/account provenance, rejec
     session: piSession,
     generation: { provider: "anthropic", model: "claude-sonnet-4-6" },
     mixedProviders: false,
-    env: {}, // no shared API key -> Pi may use its own auth store
-  }), null);
-  const piMatched = piReplyProvider.resolve({
-    session: piSession,
-    generation: { provider: "anthropic", model: "claude-sonnet-4-6" },
-    mixedProviders: false,
     env: { ANTHROPIC_API_KEY: secretKey },
-  });
-  assert.equal(piMatched?.runner, "claude");
-  assert.equal(piMatched?.provenanceKey, currentRunnerProvenance("claude", { ANTHROPIC_API_KEY: secretKey }).provenanceKey);
+  }), null);
 
   // Gemini & Factory capabilities.
   const geminiSession = mkSession({ id: "sdk:g1", agent: "gemini", runtime: "sdk" });
@@ -426,6 +454,13 @@ test("harness replyProvider verifies original provider/account provenance, rejec
     mixedProviders: false,
     env: {},
   })?.runner, "gemini");
+  assert.equal(geminiReplyProvider.resolve({
+    session: geminiSession,
+    generation: { provider: "google", model: "gemini-2.5-flash" },
+    mixedProviders: false,
+    env: {},
+    agentEnvNames: ["GEMINI_API_KEY"],
+  }), null);
   assert.equal(harnessFor("factory").replyProvider, null);
 });
 
@@ -803,6 +838,22 @@ test("extractive validator enforces exact verbatim match (Fixture 1), full cover
   assert.ok(prepDiffMeta.ok);
   assert.deepEqual([...requiredEligibleOrdinals(prepDiffMeta.invocation.sources)], [1, 2, 3]);
 
+  // Non-plain-text replies report `non-plain-text`, distinct from `sensitive-payload`.
+  const codeReply = mkReply({ id: "code-1", filedAt: T0 + 1000, text: "Patch applied:\n\n```ts\nexport const ok = true;\n```" });
+  const prepCode = prepareSummaryInvocation({
+    groupKey: CONV_A,
+    snapshotToken: replyBatchSnapshotToken(CONV_A, [codeReply, f1r2]),
+    detail: "concise",
+    providerLabel: "Claude Code",
+    fullGroupReplies: [codeReply, f1r2],
+    eligibleReplyIds: new Set([codeReply.id, f1r2.id]),
+  });
+  assert.equal(prepCode.ok, false);
+  if (!prepCode.ok) {
+    assert.equal(prepCode.reason, "non-plain-text");
+    assert.ok(!INBOX_SUMMARY_FALLBACK_LABELS[prepCode.reason].includes("privacy check"));
+  }
+
   // Sensitive payload rejected locally before invocation.
   const secretReply = mkReply({ id: "sec-1", filedAt: T0 + 1000, text: "Token is sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234" });
   const prepSecret = prepareSummaryInvocation({
@@ -835,6 +886,40 @@ test("extractive validator enforces exact verbatim match (Fixture 1), full cover
 });
 
 // ---- 5. Scheduler A6: fake clock, payload capture, call counter, races, invalidation, and diagnostics ----
+
+test("scheduler emits no inbox_reply_summaries_clear events while feature is off or opted out", (t) => {
+  withFlags(t, { [FOCUSED_INBOX_FLAG_ID]: false });
+
+  const clock = new FakeClock();
+  const registry = new Registry();
+  const replyPort = {
+    onReplyFiled: () => () => {},
+    replySummaryMetadata: () => new Map(),
+  };
+  const clears: unknown[] = [];
+  const scheduler = new InboxSummaryScheduler(registry, replyPort, {
+    now: clock.now,
+    timers: clock.timers,
+    env: () => ({}),
+    agentEnvNames: () => [],
+    runnerAvailable: () => true,
+    runnerIsolated: () => true,
+  });
+  t.after(() => scheduler.stop());
+
+  registry.on("event", (ev) => {
+    if (ev.type === "inbox_reply_summaries_clear") clears.push(ev);
+  });
+
+  const r1 = mkReply({ id: "off-1", filedAt: clock.now() + 10, text: "Flag off reply." });
+  registry.upsertVoiceReply(r1);
+  registry.removeVoiceReply(r1.id);
+  registry.upsertReport(mkReport({ id: "off-rep-1", rootId: "off-rep-1", sessionId: r1.sessionId, author: r1.author }));
+  registry.setReportMutes([{ authorKey: r1.author.key, authorName: r1.author.name, mutedAt: clock.now() }]);
+  registry.setReplyMutes([{ sourceKey: r1.author.key, authorName: r1.author.name, mutedAt: clock.now() }]);
+  registry.emitAttentionDismissalsChanged();
+  assert.equal(clears.length, 0, "disabled scheduler must not broadcast inbox_reply_summaries_clear on unrelated events");
+});
 
 test("scheduler full A6 matrix through clean ReplyManager event seam with fake clock, payload capture, and call counter", async (t) => {
   withFlags(t, {

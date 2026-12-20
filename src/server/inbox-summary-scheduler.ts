@@ -22,9 +22,10 @@ import type { InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import type { ServerEvent } from "@shared/types.ts";
 import type { VoiceReplyItem } from "@shared/voice-replies.ts";
+import { configuredAgentEnvNames } from "./agent-environment.ts";
 import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { currentRunnerProvenance } from "./harness/reply-provider.ts";
+import { currentRunnerProvenance, hasProviderAgentEnvOverride } from "./harness/reply-provider.ts";
 import { geminiTransportChoice, liveLlmRunnerAvailable } from "./llm/config.ts";
 import { llmRunner } from "./llm/index.ts";
 import { runJobStructured } from "./llm/jobs.ts";
@@ -106,6 +107,8 @@ export interface InboxSummarySchedulerOptions {
   maxWaitingGroups?: number;
   maxCachedGroups?: number;
   env?: () => NodeJS.ProcessEnv;
+  /** Override saved agent-environment variable names (defaults to `configuredAgentEnvNames`). */
+  agentEnvNames?: () => readonly string[];
   /** Override runner availability check (defaults to `liveLlmRunnerAvailable`). */
   runnerAvailable?: (runner: LlmRunnerId) => boolean;
   /** Override runner isolation capability check (defaults to `llmRunner(runner).isolatedCallSupported === true`). */
@@ -191,6 +194,7 @@ export class InboxSummaryScheduler {
   private readonly maxWaitingGroups: number;
   private readonly maxCachedGroups: number;
   private readonly getEnv: () => NodeJS.ProcessEnv;
+  private readonly getAgentEnvNames: () => readonly string[];
   private readonly runnerAvailable: (runner: LlmRunnerId) => boolean;
   private readonly runnerIsolated: (runner: LlmRunnerId) => boolean;
   private readonly runnerProvenance: (runner: LlmRunnerId, env: NodeJS.ProcessEnv) => { provenanceKey: string; providerLabel: string };
@@ -242,6 +246,7 @@ export class InboxSummaryScheduler {
     this.maxWaitingGroups = options.maxWaitingGroups ?? INBOX_SUMMARY_MAX_WAITING_GROUPS;
     this.maxCachedGroups = options.maxCachedGroups ?? INBOX_SUMMARY_MAX_CACHED_GROUPS;
     this.getEnv = options.env ?? (() => process.env);
+    this.getAgentEnvNames = options.agentEnvNames ?? configuredAgentEnvNames;
     this.runnerAvailable = options.runnerAvailable ?? liveLlmRunnerAvailable;
     this.runnerIsolated = options.runnerIsolated ?? ((runner) => llmRunner(runner).isolatedCallSupported === true);
     this.runnerProvenance = options.runnerProvenance
@@ -519,6 +524,9 @@ export class InboxSummaryScheduler {
     if (!this.runnerAvailable(sharedRunner)) {
       return { kind: "fallback", groupKey, reason: "provider-unavailable", group };
     }
+    if (hasProviderAgentEnvOverride(sharedRunner, this.getAgentEnvNames())) {
+      return { kind: "fallback", groupKey, reason: "unverified-provider", group };
+    }
     const liveScope = this.runnerProvenance(sharedRunner, this.getEnv());
     if (liveScope.provenanceKey !== sharedProvenance) {
       return { kind: "fallback", groupKey, reason: "unverified-provider", group };
@@ -787,7 +795,10 @@ export class InboxSummaryScheduler {
    */
   private reconcileAllGroups(): void {
     if (!this.isEnabled()) {
-      this.abortAndPurgeAll();
+      if (this.wasActive || this.cache.size > 0 || this.activeJobs.size > 0 || this.waiting.size > 0 || this.readyQueue.length > 0) {
+        this.wasActive = false;
+        this.abortAndPurgeAll();
+      }
       return;
     }
     const keys = new Set<string>([

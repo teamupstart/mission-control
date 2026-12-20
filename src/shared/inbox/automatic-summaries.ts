@@ -56,6 +56,7 @@ export const INBOX_SUMMARY_FALLBACK_LABELS: Record<InboxSummaryFallbackReason, s
   "isolation-unproven": "The original provider's current transport cannot guarantee an isolated tool-free call.",
   "budget-exceeded": "Replies exceed the 12-reply or 24 KiB automatic summary budget.",
   "truncated-source": "A reply was truncated at 64 KiB, so only the local preview is shown.",
+  "non-plain-text": "A reply contains code blocks, images, or formatted markup, so only the local preview is shown.",
   "sensitive-payload": "A reply matched a local privacy check and was not sent to a model.",
   "validation-rejected": "Model output did not match verbatim source checks; showing the local preview.",
   "conflicting-evidence": "Replies contain conflicting outcomes; showing the timestamped local preview.",
@@ -261,7 +262,7 @@ export function prepareSummaryInvocation(input: {
     }
     const paragraphs = extractSummaryParagraphs(sanitized);
     if (!paragraphs) {
-      return { ok: false, reason: "sensitive-payload" };
+      return { ok: false, reason: "non-plain-text" };
     }
     totalInputBytes += encoder.encode(sanitized).byteLength;
     if (totalInputBytes > INBOX_SUMMARY_MAX_INPUT_BYTES) {

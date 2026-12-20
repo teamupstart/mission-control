@@ -75,15 +75,20 @@ When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-in
 Inbox** and at first exposure in the Inbox. It is separate from spoken routing consent and
 private announcement wording:
 
-- **Strict original-provider pinning.** At Reply verification, each harness capability captures
-  minimal generation metadata and hashes the provider and account/endpoint scope into an opaque
-  digest (`provider_provenance`); raw credentials, API keys, and endpoint URLs are never persisted
-  or sent to the browser. Before running `inbox-summary`, the daemon rechecks that every eligible
-  Reply shares the exact same verified provider and live account/endpoint digest and that the
-  provider's active transport proves an isolated, tool-free, non-persistent call (Claude SDK/print
-  with `persistSession: false` / `--no-session-persistence`, Codex `exec` with `--ephemeral` and
-  `history.persistence="none"`, or Gemini Gen AI SDK). Unknown, mixed, proxied, Pi-unverified, or
-  non-isolated routes stay on the local preview without cross-provider fallback.
+- **Strict original-provider pinning.** At Reply verification, each harness capability verifies
+  that the session is a daemon-managed embedded (`sdk`) Claude, Codex, or Gemini session launched
+  directly from the daemon environment (with no conflicting saved agent-environment overrides for
+  that provider's auth, config directory, or endpoint), checks the turn's generation metadata, and
+  hashes the provider and account/endpoint scope into an opaque digest (`provider_provenance`);
+  raw credentials, API keys, and endpoint URLs are never persisted or sent to the browser. Before
+  running `inbox-summary`, the daemon rechecks that every eligible Reply shares the exact same
+  verified provider and live daemon digest, that no conflicting saved agent-environment override
+  was added, and that the provider's active transport proves an isolated, tool-free, non-persistent
+  call (Claude SDK/print with `persistSession: false` / `--no-session-persistence`, Codex `exec`
+  with `--ephemeral` and `history.persistence="none"`, or Gemini Gen AI SDK). Terminal sessions
+  (whose shell environment the daemon cannot inspect), Pi sessions (which use Pi's own auth store),
+  Factory Droid sessions, mixed/proxied routes, and non-isolated transports stay on the local
+  preview without cross-provider fallback.
 - **Activation boundary and bounded input.** A durable activation epoch prevents pre-activation,
   legacy, or pre-opt-out Replies from being sent retroactively on enable, restart, restore, or
   unmute. Only sanitized written Reply bodies and temporary source ordinals (2 to 12 complete

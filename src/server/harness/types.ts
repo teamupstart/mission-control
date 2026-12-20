@@ -322,6 +322,8 @@ export interface ReplyProviderContext {
   env: NodeJS.ProcessEnv;
   /** Active Gemini transport (passed by daemon owners so harness modules stay DB-free at import time). */
   geminiTransport?: string;
+  /** Saved agent-environment variable names forwarded to launched SDK sessions (outside one-shot runner env). */
+  agentEnvNames?: readonly string[];
 }
 
 /** Capability resolving verified original provider provenance for a harness's verified finals. */

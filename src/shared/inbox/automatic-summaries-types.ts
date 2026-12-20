@@ -18,6 +18,7 @@ export const INBOX_SUMMARY_FALLBACK_REASONS = [
   "isolation-unproven",
   "budget-exceeded",
   "truncated-source",
+  "non-plain-text",
   "sensitive-payload",
   "validation-rejected",
   "conflicting-evidence",

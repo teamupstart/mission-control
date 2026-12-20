@@ -59,6 +59,7 @@ import { openDb } from "./db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { FollowUps, type FollowUpOwner, type FollowUpRun, type FollowUpStanding, type FollowUpTaskPort } from "./follow-ups.ts";
 import { harnessFor } from "./harness/index.ts";
+import { configuredAgentEnvNames } from "./agent-environment.ts";
 import { resolveSessionReplyProvider } from "./harness/reply-provider.ts";
 import { geminiTransportChoice } from "./llm/config.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
@@ -961,6 +962,7 @@ export class ReplyManager {
           final.mixedProviders === true,
           process.env,
           geminiTransportChoice(),
+          configuredAgentEnvNames(),
         )
       : null;
     const summaryEpoch = summaryActivation.recordingActive ? summaryActivation.activeEpoch : null;

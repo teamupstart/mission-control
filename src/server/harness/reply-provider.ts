@@ -122,10 +122,53 @@ function generationEndpointMismatch(
   return normalizeEndpoint(generation.endpoint) !== normalizeEndpoint(expectedBaseUrl);
 }
 
-/** Claude harness: verifies the actual final generation was served by Claude on the matching account/endpoint. */
+const PROVIDER_AUTH_ENV_NAMES: Record<LlmRunnerId, ReadonlySet<string>> = {
+  claude: new Set([
+    "CLAUDE_CONFIG_DIR",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+  ]),
+  codex: new Set([
+    "CODEX_HOME",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+  ]),
+  gemini: new Set([
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+  ]),
+};
+
+/**
+ * True when saved agent-environment names include any provider auth, config-dir, or endpoint
+ * override for `runner`. Launched SDK sessions receive those overrides via `namedEnvironment`,
+ * whereas daemon one-shot runners read only the daemon's own `process.env`, so account/endpoint
+ * equivalence cannot be proven while such an override is configured.
+ */
+export function hasProviderAgentEnvOverride(
+  runner: LlmRunnerId,
+  agentEnvNames: readonly string[] | undefined,
+): boolean {
+  if (!agentEnvNames || agentEnvNames.length === 0) return false;
+  const watched = PROVIDER_AUTH_ENV_NAMES[runner];
+  return agentEnvNames.some((name) => watched.has(name.trim()));
+}
+
+/** Claude harness: verifies a daemon-managed SDK session's final was served by Claude on the daemon's own account/endpoint. */
 export const claudeReplyProvider: ReplyProviderSpec = {
   resolve(context: ReplyProviderContext): VerifiedReplyProvider | null {
     if (context.mixedProviders) return null;
+    if (context.session.runtime !== "sdk") return null;
+    if (hasProviderAgentEnvOverride("claude", context.agentEnvNames)) return null;
     const gen = context.generation;
     if (!gen) return null;
     const provider = normalizeProviderToken(gen.provider);
@@ -144,10 +187,12 @@ export const claudeReplyProvider: ReplyProviderSpec = {
   },
 };
 
-/** Codex harness: verifies the actual final generation was served by OpenAI/Codex on the matching account/endpoint. */
+/** Codex harness: verifies a daemon-managed SDK session's final was served by OpenAI/Codex on the daemon's own account/endpoint. */
 export const codexReplyProvider: ReplyProviderSpec = {
   resolve(context: ReplyProviderContext): VerifiedReplyProvider | null {
     if (context.mixedProviders) return null;
+    if (context.session.runtime !== "sdk") return null;
+    if (hasProviderAgentEnvOverride("codex", context.agentEnvNames)) return null;
     const gen = context.generation;
     if (!gen) return null;
     const provider = normalizeProviderToken(gen.provider);
@@ -168,10 +213,12 @@ export const codexReplyProvider: ReplyProviderSpec = {
   },
 };
 
-/** Gemini harness: verifies the actual final generation was served by Gemini on the matching transport/account. */
+/** Gemini harness: verifies a daemon-managed SDK session's final was served by Gemini on the daemon's own transport/account. */
 export const geminiReplyProvider: ReplyProviderSpec = {
   resolve(context: ReplyProviderContext): VerifiedReplyProvider | null {
     if (context.mixedProviders) return null;
+    if (context.session.runtime !== "sdk") return null;
+    if (hasProviderAgentEnvOverride("gemini", context.agentEnvNames)) return null;
     const gen = context.generation;
     if (!gen) return null;
     const provider = normalizeProviderToken(gen.provider);
@@ -189,43 +236,12 @@ export const geminiReplyProvider: ReplyProviderSpec = {
 };
 
 /**
- * Pi harness: Pi can route to arbitrary providers (OpenRouter, Bedrock, Ollama, proxies, or
- * direct Anthropic/OpenAI/Google accounts). Never infer provider from the agent name or session
- * default. Require explicit generation provider AND proven shared account/endpoint credentials
- * with the matching Mission Control runner; otherwise fail closed to local preview.
+ * Pi harness: Pi manages its own auth store (`~/.pi/agent/auth.json`, OAuth, and custom provider
+ * routing) independently of the daemon's Claude/Codex/Gemini runners, so daemon env keys cannot
+ * prove Pi authenticated against the same account or endpoint. Always fail closed to Local preview.
  */
 export const piReplyProvider: ReplyProviderSpec = {
-  resolve(context: ReplyProviderContext): VerifiedReplyProvider | null {
-    if (context.mixedProviders) return null;
-    const gen = context.generation;
-    if (!gen) return null;
-    const provider = normalizeProviderToken(gen.provider);
-    if (!provider) return null;
-    const env = context.env;
-    if (provider === "anthropic") {
-      // Only proven shared account when daemon uses first-party Anthropic API key with no custom proxy/cloud override.
-      if (!env.ANTHROPIC_API_KEY?.trim()) return null;
-      if (truthyEnv(env.CLAUDE_CODE_USE_BEDROCK) || truthyEnv(env.CLAUDE_CODE_USE_VERTEX) || truthyEnv(env.CLAUDE_CODE_USE_FOUNDRY)) {
-        return null;
-      }
-      if (generationEndpointMismatch(gen, env.ANTHROPIC_BASE_URL)) return null;
-      const scope = currentRunnerProvenance("claude", env);
-      return { runner: "claude", provenanceKey: scope.provenanceKey, providerLabel: scope.providerLabel };
-    }
-    if (provider === "openai") {
-      if (!env.OPENAI_API_KEY?.trim()) return null;
-      if (generationEndpointMismatch(gen, env.OPENAI_BASE_URL)) return null;
-      const scope = currentRunnerProvenance("codex", env);
-      return { runner: "codex", provenanceKey: scope.provenanceKey, providerLabel: scope.providerLabel };
-    }
-    if (provider === "google" || provider === "gemini") {
-      if (!(env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim())) return null;
-      if (truthyEnv(env.GOOGLE_GENAI_USE_VERTEXAI)) return null;
-      if (gen.endpoint) return null;
-      const scope = currentRunnerProvenance("gemini", env, context.geminiTransport);
-      return { runner: "gemini", provenanceKey: scope.provenanceKey, providerLabel: scope.providerLabel };
-    }
-    // Any other Pi provider (openrouter, amazon-bedrock, ollama, custom proxy, etc.) stays local.
+  resolve(): VerifiedReplyProvider | null {
     return null;
   },
 };
@@ -238,7 +254,8 @@ export function resolveSessionReplyProvider(
   mixedProviders: boolean,
   env: NodeJS.ProcessEnv = process.env,
   geminiTransport?: string,
+  agentEnvNames?: readonly string[],
 ): VerifiedReplyProvider | null {
   if (!harnessReplyProvider) return null;
-  return harnessReplyProvider.resolve({ session, generation, mixedProviders, env, geminiTransport });
+  return harnessReplyProvider.resolve({ session, generation, mixedProviders, env, geminiTransport, agentEnvNames });
 }

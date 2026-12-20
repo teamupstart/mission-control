@@ -155,12 +155,14 @@ is in use, answers before this job is asked.
 
 **Inbox summaries** (`inbox-summary`, behind `focused-inbox`) never inherits the app-wide
 provider default and offers no cross-provider override in **Settings > Models** (`PUT /api/llm/config`
-refuses per-job provider overrides for it). Every invocation runs strictly on the conversation's
-verified original provider and account/endpoint scope, with one isolated tool-free attempt
-(no connectors, no MCP servers, no hooks, no session persistence, 20-second timeout). Model and
-reasoning effort overrides apply within that verified provider; when the original provider cannot
-be verified or its active transport cannot guarantee isolation (for example Codex SDK or Gemini
-headless `agy`), Mission Control stays on the deterministic **Local preview** without rerouting.
+refuses per-job provider overrides for it). Every invocation runs strictly on a daemon-managed
+embedded (`sdk`) Claude, Codex, or Gemini session's verified original provider and daemon
+account/endpoint scope (when no conflicting saved agent-environment auth or endpoint override is
+configured), with one isolated tool-free attempt (no connectors, no MCP servers, no hooks, no
+session persistence, 20-second timeout). Model and reasoning effort overrides apply within that
+verified provider; terminal sessions, Pi sessions (which use Pi's own auth store), Factory Droid
+sessions, unverified or mixed groups, and transports that cannot guarantee isolation (for example
+Codex SDK or Gemini headless `agy`) stay on the deterministic **Local preview** without rerouting.
 
 The title, goal, digest, and Workflow-context jobs are best-effort calls with a deterministic
 fallback, so a missing or logged-out provider degrades their output rather than failing a

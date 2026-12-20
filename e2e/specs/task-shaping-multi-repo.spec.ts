@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Response } from "@playwright/test";
 
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -268,6 +268,13 @@ test("a task whose selectors chose nothing leaves nothing out, so its launch dra
   await expect(dashboard.getByRole("button", { name: "Dispatch" })).toBeVisible();
   const title = "Rename the quiet field";
   const intent = "Rename the quiet field in both repositories.";
+  // Every successful delivered-context read, from before the dispatch: the Task context card's hook is the
+  // only reader that runs when a task opens (the viewer reads only once opened), and it draws nothing while
+  // its read is pending, so an absent card means something only after one has finished.
+  const reads: Response[] = [];
+  dashboard.on("response", (response) => {
+    if (response.ok() && /\/api\/tasks\/[^/]+\/shaping$/.test(new URL(response.url()).pathname)) reads.push(response);
+  });
   await dispatchBoth(dashboard, daemon, intent, title);
 
   // The comparison ran and found nothing to keep and nothing to leave out.
@@ -279,8 +286,10 @@ test("a task whose selectors chose nothing leaves nothing out, so its launch dra
   const yours = dashboard.locator(".console-detail").locator('.transcript-log article[aria-label="you"]');
   await expect(yours).toHaveCount(1, { timeout: 30_000 });
   await expect(yours.locator(".turn-text")).toHaveText(intent);
-  // Given the card's text a moment to load, there is still no card, as for any launch that adds nothing.
-  await dashboard.waitForTimeout(2_000);
+  // With the read finished and React given a frame to commit it, there is still no card, as for any launch that adds nothing.
+  await expect.poll(() => reads.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  await reads[0]!.finished();
+  await dashboard.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   await expect(yours.getByRole("group", { name: "Task context" })).toHaveCount(0);
   await expect(yours.getByRole("button", { name: "details", exact: true })).toHaveCount(0);
 });

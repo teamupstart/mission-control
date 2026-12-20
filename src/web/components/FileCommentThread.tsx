@@ -12,7 +12,9 @@
 // See `test/overlay-registry.test.ts` for why that distinction is worth stating.
 
 import { useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
 import type { FileCommentThread as FileCommentThreadModel } from "@shared/types.ts";
+import { Icon } from "./Icon.tsx";
 import {
   canResolveThread,
   replyTooltip,
@@ -219,7 +221,9 @@ export function FileCommentThreadCard({
         )}
         <span className="file-comment-panel-spacer" />
         <Tooltip label="Collapse this thread">
-          <button className="icon-btn" aria-label={`Collapse comment ${thread.shortId}`} onClick={onClose}>✕</button>
+          <button className="icon-btn" aria-label={`Collapse comment ${thread.shortId}`} onClick={onClose}>
+            <Icon icon={X} size="sm" />
+          </button>
         </Tooltip>
       </header>
       <blockquote className="file-comment-quote mono">{displayQuote}</blockquote>

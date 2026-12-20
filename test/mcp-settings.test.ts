@@ -1317,7 +1317,6 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
         },
         worktrees: { store: { slots: () => [], pools: () => [] } } as never,
         tasks: { departedSessionBlocker: () => "none", settleDepartedTask: () => "none" },
-        notice: () => {},
         holdingRoot: join(home, "worktree-holding"),
         operations: {
           exclusive: (work) => work(),

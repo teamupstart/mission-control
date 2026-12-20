@@ -322,9 +322,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
+  // Actionable worktree cleanup Phase 4 adds `inbox.categories.worktreeCleanup` (default true) to GET /api/ui/config.
   // The Remote Control phone inbox adds POST /mcp/remote-inbox/list and /answer (401 without the token).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "813b49d8ae740f9181b117132f5293f81b4aa9ea6f5546b9a673bdc9033ce516");
+    "0374f95c07f5d7c359c1158f669ae5d78fba7002562403d914885da896befce7");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -102,6 +102,7 @@ follow the dashboard's feature and build gates.
 | `inbox-pipelines` | 2 | Read/write | UI config `inbox.categories.pipelines`, offered while the `inbox-title-bar` flag is on |
 | `inbox-stuck` | 2 | Read/write | UI config `inbox.categories.stuck`, offered while the `inbox-title-bar` flag is on |
 | `inbox-waitingOnYou` | 2 | Read/write | UI config `inbox.categories.waitingOnYou`, offered while the `inbox-title-bar` flag is on |
+| `inbox-worktreeCleanup` | 2 | Read/write | UI config `inbox.categories.worktreeCleanup`, offered while the `inbox-title-bar` flag is on; drawn and searchable only while the `automatic-worktree-cleanup` flag is on |
 | `inbox-replies` | 2 | Read/write | UI config `inbox.categories.replies`, offered while the `inbox-title-bar` flag is on; drawn and searchable only while the `voice-inbox-replies` flag is on |
 | `inbox-reports` | 2 | Read/write | UI config `inbox.categories.reports`, offered while the `inbox-title-bar` flag is on |
 | `achievements-show` | 2 | Read/write | UI config `ui.achievementsEnabled`, the Achievements off switch, offered while the `achievements` flag is on. Off hides every achievements surface; tracking continues. Operational, so no settings backup carries it. |

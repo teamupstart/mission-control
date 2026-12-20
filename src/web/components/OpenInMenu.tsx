@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import type { OpenTargetId, OpenTargetView } from "@shared/open-targets.ts";
 import { useOpenTargets } from "../lib/openTargets.ts";
+import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -160,7 +162,9 @@ export function OpenInMenu({
           onClick={() => setOpen((value) => !value)}
         >
           {busy ? "Opening…" : "Open in"}
-          <span className="open-in-caret" aria-hidden>▾</span>
+          <span className="open-in-caret" aria-hidden="true">
+            <Icon icon={ChevronDown} size="xs" />
+          </span>
         </button>
       </Tooltip>
       {open && (

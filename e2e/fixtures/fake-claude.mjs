@@ -663,6 +663,7 @@ if (process.argv.includes("--setting-sources=")) {
     }
     const finish = async () => {
       await holdIntentSummary(prompt);
+      await holdWorktreeQa(prompt);
       if (foremanUsageFailure(prompt)) {
         process.stderr.write("Usage limit reached for this account. Check your plan and usage limits.");
         process.exit(1);
@@ -750,6 +751,20 @@ function backlogPlannerCitingIds(prompt) {
 }
 
 function headlessAnswer(prompt) {
+  if (prompt.includes("strictly read-only worktree cleanup inspector")) {
+    const qMatch = /<question>\n([\s\S]*?)\n<\/question>/.exec(prompt);
+    const question = qMatch ? qMatch[1].trim() : "worktree inspection";
+    const evMatch = /<evidence>\n([\s\S]*?)\n<\/evidence>/.exec(prompt);
+    const evidence = evMatch ? evMatch[1] : "";
+    const hasNotes = evidence.includes("notes.md");
+    const hasScratch = evidence.includes("scratch.txt");
+    const findings = [
+      hasNotes ? "- Found untracked `notes.md` in the inspected worktree (read-only preview verified)." : null,
+      hasScratch ? "- Found local `scratch.txt` in the unknown-repository folder." : null,
+      "- No files were modified, deleted, or pushed during this read-only inspection.",
+    ].filter(Boolean);
+    return `**Read-only findings for:** ${question}\n\n${findings.join("\n")}`;
+  }
   if (isEnsembleReviewPrompt(prompt) && prompt.includes("E2E_WINNER_LIVE_REVIEW")) {
     const labels = prompt.match(/Rank exactly these submissions, each once: (.+)\./)[1].split(", ");
     return JSON.stringify({
@@ -1144,6 +1159,18 @@ async function holdIntentSummary(prompt) {
   clearTimeout(watchdog);
 }
 
+/** Let E2E specs observe the Inbox card advancing out of To answer before the Q&A answer lands. */
+async function holdWorktreeQa(prompt) {
+  if (!recordDir || !prompt.includes("strictly read-only worktree cleanup inspector")) return;
+  if (!existsSync(join(recordDir, "worktree-qa-hold"))) return;
+  writeFileSync(join(recordDir, "worktree-qa-started"), "started");
+  const watchdog = setTimeout(() => process.exit(1), HELD_REVIEW_MS);
+  while (!existsSync(join(recordDir, "worktree-qa-release"))) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  clearTimeout(watchdog);
+}
+
 /** Speak the Agent SDK's one-shot stream protocol without becoming a live session. */
 function runHeadlessSdk() {
   const schema = argvValue("--json-schema");
@@ -1201,6 +1228,7 @@ function runHeadlessSdk() {
       process.exit(0);
     }
     await holdIntentSummary(prompt);
+    await holdWorktreeQa(prompt);
     if (!verifyClaudeWorkflowImages(prompt, blocks)) process.exit(1);
     const ensembleReview = isEnsembleReviewPrompt(prompt);
     if (ensembleReview && prompt.includes(HELD_REVIEW)) {

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
 import type { FileCommentThread } from "@shared/types.ts";
 import { threadStateLabel } from "../lib/fileComments.ts";
+import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const ROW_HEIGHT = 86;
@@ -93,7 +95,9 @@ export function FileCommentRail({
           <p>{threads.length === 0 ? "No threads on this file" : `${threads.length} total`}</p>
         </div>
         <Tooltip label="Close the comments list">
-          <button className="icon-btn" aria-label="Close comments" onClick={onClose}>✕</button>
+          <button className="icon-btn" aria-label="Close comments" onClick={onClose}>
+            <Icon icon={X} size="sm" />
+          </button>
         </Tooltip>
       </header>
 

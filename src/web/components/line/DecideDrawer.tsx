@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { ArrowRight } from "lucide-react";
 import type { EnsembleSummary } from "@shared/ensemble.ts";
+import { Icon } from "../Icon.tsx";
 import { ensembleIsTerminal } from "@shared/ensemble.ts";
 import { fmtElapsed } from "../../ensembles/format.ts";
 import { ensembleStatusLabel, ensembleStatusTone } from "../../ensembles/format.ts";
@@ -189,7 +191,7 @@ export function DecideDrawer({
         actions={(
           <Tooltip label="Open the ensembles page - every run, its evidence, and its decisions">
             <button type="button" className="btn btn-ghost" onClick={onOpenAllEnsembles}>
-              All ensembles <span aria-hidden>→</span>
+              All ensembles <Icon icon={ArrowRight} size="xs" />
             </button>
           </Tooltip>
         )}

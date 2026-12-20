@@ -1,4 +1,6 @@
+import { ChevronLeft } from "lucide-react";
 import { useTourTargetRef } from "../../tour/target-context.tsx";
+import { Icon } from "../Icon.tsx";
 import type { Session } from "@shared/types.ts";
 import { pipelineRunKeyOf } from "@shared/pipeline.ts";
 import { provisioningTasks } from "@shared/session.ts";
@@ -329,7 +331,7 @@ export function ConsoleView(props: SessionViewProps & {
               {props.onBackToBoard && (
                 <Tooltip label="Back to the board (Esc)">
                   <button className="board-back" aria-label="Back to the board" onClick={props.onBackToBoard}>
-                    ‹
+                    <Icon icon={ChevronLeft} size="sm" />
                   </button>
                 </Tooltip>
               )}

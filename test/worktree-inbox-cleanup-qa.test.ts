@@ -207,7 +207,6 @@ function createHarness(
     setAsideRoots: [],
     readState: () => stored,
     writeState: (next) => { stored = next; },
-    notice: () => {},
     changed: () => {},
     attentionChanged: (next) => registry.emitWorktreeCleanupChanged(next),
   });

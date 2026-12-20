@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
+import { ArrowRight } from "lucide-react";
 import type { BacklogBlocker, BacklogIndex } from "@shared/backlog.ts";
+import { Icon } from "../Icon.tsx";
 import {
   backlogIndex,
   blockersIn,
@@ -621,7 +623,7 @@ export function BacklogDrawer({
           </span>
           <Tooltip label="Open the Sitrep - the whole fleet, its reviews, and the backlog with its blockers">
             <button type="button" className="btn btn-ghost" onClick={onOpenSitrep}>
-              Sitrep <span aria-hidden>→</span>
+              Sitrep <Icon icon={ArrowRight} size="xs" />
             </button>
           </Tooltip>
         </>

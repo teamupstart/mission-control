@@ -14,8 +14,27 @@ import { disabledFeatureResponse } from "./feature-flags/index.ts";
 import { parseBody } from "./http-body.ts";
 import type { Registry } from "./registry.ts";
 import { isSystemResidentTask } from "./residents/store.ts";
+import { residentRemoteControlOn } from "@shared/residents.ts";
 import type { SdkSupervisor } from "./sdk/supervisor.ts";
 import { isOperatorDashboardRequest, sessionControlCallerRefusal } from "./session-control.ts";
+
+/** Why a profile save from anywhere but the dashboard may not turn "Remote Control on while running" on. */
+export const RESIDENT_REMOTE_CONTROL_OPERATOR_ONLY = "Only the operator can turn Remote Control on for a resident.";
+
+/**
+ * A resident profile save that turns "Remote Control on while running" on (`before` is the
+ * current revision, or null for a new profile) must come from the operator's dashboard, through
+ * the same operator-context check as the Remote Control routes. Keeping it on, or turning it off,
+ * is anyone's edit.
+ */
+export function residentRemoteControlSaveRefusal(
+  c: Context,
+  before: { remoteControl?: { onWhileRunning?: boolean } } | null | undefined,
+  after: { remoteControl?: { onWhileRunning?: boolean } },
+): Response | null {
+  if (!residentRemoteControlOn(after) || (before && residentRemoteControlOn(before))) return null;
+  return operatorOnly(c, RESIDENT_REMOTE_CONTROL_OPERATOR_ONLY);
+}
 
 /** Copilot is not in this release (D27): its session refuses Remote Control in these words. */
 export const REMOTE_CONTROL_COPILOT_REFUSAL = "Remote Control is not available for Copilot.";
@@ -34,7 +53,7 @@ export interface RemoteControlRouteDeps {
  * from a session's shell. A context check, not a credential: a local process that sends no agent marker
  * and sets the dashboard's headers itself is served as the dashboard (docs/security.md).
  */
-function operatorOnly(c: Context, sentence: string): Response | null {
+export function operatorOnly(c: Context, sentence: string): Response | null {
   const refusal = sessionControlCallerRefusal(c);
   if (refusal === "forbidden") return c.json({ ok: false, error: refusal }, 403);
   if (refusal || !isOperatorDashboardRequest(c)) return c.json({ ok: false, error: sentence }, 403);

@@ -9743,6 +9743,13 @@ a.btn {
   padding: 0;
   font-size: inherit;
 }
+/* A workflow library approval card quotes its change summary, warnings and diffs in fences the
+   requesting session cannot close. They wrap inside the card: a long diagnostic or guidance line
+   that scrolled sideways would hide the end of what the operator is approving. */
+.authoring-card-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .markdown a,
 .inline-ext-link {
   color: var(--working);
@@ -10655,6 +10662,28 @@ kbd {
   border-radius: 999px;
   background: color-mix(in oklab, var(--delegated) 14%, var(--bg-2));
   color: var(--delegated);
+  white-space: nowrap;
+}
+/* A turn the operator typed through Remote Control, on their phone or claude.ai/code (picked
+   mock-up view 6). Still the operator, so it keeps "you"; its own cyan, the way a delegated turn
+   has its pink, and a tag naming the device. */
+.turn-remote .turn-role {
+  color: color-mix(in oklab, var(--remote) 78%, var(--muted));
+}
+.turn-remote .turn-text {
+  background: color-mix(in oklab, var(--remote) 9%, var(--bg-2));
+  border-color: color-mix(in oklab, var(--remote) 30%, var(--border-soft));
+}
+.turn-remote-tag {
+  margin-left: 7px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in oklab, var(--remote) 45%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--remote) 13%, var(--bg-2));
+  color: var(--remote);
+  font: 600 9.5px/1.4 var(--sans);
+  letter-spacing: 0.04em;
+  text-transform: none;
   white-space: nowrap;
 }
 /* A long session name clips rather than pushing the timestamp off the row. */
@@ -11821,6 +11850,23 @@ mark.find-hit.is-current {
 }
 .pty-session .pty-host {
   color: var(--delegated);
+}
+/* A Remote Control turn carries the same cyan as its chat bubble, on the `claude.ai` host. */
+.pty-remote::after {
+  border-color: var(--remote);
+  background: color-mix(in oklab, var(--remote) 38%, var(--bg-2));
+}
+.pty-remote .pty-host {
+  color: var(--remote);
+}
+.pty-remote-tag {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in oklab, var(--remote) 40%, var(--border));
+  border-radius: 999px;
+  color: var(--remote);
+  font: 600 10.5px/1 var(--sans);
+  white-space: nowrap;
 }
 /* The agent's node in the agent's own colour, from the inline `--agent-accent` the panel
    already carries - so a third harness is marked in its colour with no rule here. */
@@ -20022,6 +20068,10 @@ select.ensemble-judge-persona {
 .resident-editor-card .resident-authority:has(input:checked) {
   border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
   background: color-mix(in oklab, var(--attention) 7%, var(--bg));
+}
+/* Remote Control on while running, on a harness that has none (picked mock-up view 4). */
+.resident-editor-card .resident-remote-control.is-unavailable {
+  opacity: 0.55;
 }
 .resident-error {
   margin: 0;

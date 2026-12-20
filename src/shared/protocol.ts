@@ -41,7 +41,13 @@ import {
   taskKindCreator,
   taskKindPersonaRefusal,
 } from "./task.ts";
-import { LaunchResidentSchema, NewResidentProfileSettingsSchema, ResidentProfileRevisionRequestSchema } from "./residents.ts";
+import {
+  LaunchResidentSchema,
+  NewResidentProfileSettingsSchema,
+  RESIDENT_RESTART_REQUEST_ID_REFUSAL,
+  ResidentProfileRevisionRequestSchema,
+  isResidentRestartRequestId,
+} from "./residents.ts";
 import { ResidentProfileOverridesSchema } from "./resident-overrides.ts";
 import type { HarnessLaunchedTaskKind } from "./task.ts";
 import {
@@ -219,6 +225,7 @@ import type {
   WorkflowPersonaReviewInput,
   WorkflowEvidenceRepositoryScope,
   WorkflowJson,
+  WorkflowPublishedBy,
 } from "./workflow.ts";
 import {
   ENSEMBLE_ARTIFACT_KINDS,
@@ -369,6 +376,12 @@ export const HookIngestSchema = z.object({
     checkOnly: z.literal(true).optional(),
   }).optional().catch(undefined),
   prompt: z.string().optional(),
+  /**
+   * Claude Code's id for the prompt a `UserPromptSubmit` carries (`prompt_id`). The same prompt's
+   * Remote Control turn carries it too, so the registry captures a phone prompt into Goal once
+   * whichever reports it first. Absent from a bridge installed before it was sent.
+   */
+  promptId: z.string().max(200).optional(),
   message: z.string().optional(),
   source: z.string().optional(),
   reason: z.string().optional(),
@@ -7517,6 +7530,18 @@ export const WorkflowJudgeRepairPolicySchema = z.object({
   exhaustion: z.enum(WORKFLOW_JUDGE_EXHAUSTION_ACTIONS),
 }).strict();
 
+/** A stored version attribution (`WorkflowPublishedBy`), as backups and the store read it. */
+export const WorkflowPublishedBySchema = z.union([
+  z.strictObject({ source: z.literal("library") }),
+  z.strictObject({
+    source: z.literal("session"),
+    sessionId: z.string().min(1).max(200),
+    sessionName: z.string().max(400),
+    reviewId: z.string().min(1).max(200),
+    approvedBy: z.literal("human"),
+  }),
+]) satisfies z.ZodType<WorkflowPublishedBy>;
+
 export const WorkflowBindingDefaultsSchema = z.object({
   triggerMode: z.enum(WORKFLOW_TRIGGER_MODES),
   deliveryMode: z.enum(WORKFLOW_DELIVERY_MODES),
@@ -10862,8 +10887,8 @@ export type ArchiveResidentProfile = z.infer<typeof ArchiveResidentProfileSchema
 
 /** `POST /api/residents/profiles/:id/launch`. Restart IDs belong only to the restart route. */
 export const LaunchResidentRequestSchema = LaunchResidentSchema.refine(
-  (input) => !input.requestId.startsWith("resident-restart:"),
-  { message: "This request ID is reserved for profile restarts.", path: ["requestId"] },
+  (input) => !isResidentRestartRequestId(input.requestId),
+  { message: RESIDENT_RESTART_REQUEST_ID_REFUSAL, path: ["requestId"] },
 ).refine(
   (input) => !input.requestId.startsWith("copilot:"),
   { message: "This request ID is reserved for Mission Control's own Copilot launches.", path: ["requestId"] },

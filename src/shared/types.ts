@@ -4906,6 +4906,11 @@ export interface TranscriptMessage {
    */
   originSession?: TurnOriginSession;
   /**
+   * The device a Remote Control turn (`origin: "remote"`) was typed on, as Claude Code recorded it
+   * on the turn's row (`clientPlatform`: `android`, `ios`, `web`). Present only beside that origin.
+   */
+  clientPlatform?: string;
+  /**
    * True when this user turn may be a delegated message whose sender could not be established
    * (its words raced another send, or the send boundary was unknown). It carries no `origin`,
    * so it reads unlabelled; readers that count the operator's own words must skip it.
@@ -4990,8 +4995,36 @@ export type TranscriptPresentation =
  * The transcript file records all of them exactly as it records a person's typing, so without this the log credits the human
  * with instructions they never wrote - and hides the machinery doing its job. `intent` is the
  * notice the daemon sends when a session's intent changes (`src/server/intent/notice.ts`).
+ *
+ * `remote` is the one origin that IS the operator: a message typed into a Remote Control session
+ * from the Claude app or claude.ai/code, which Claude Code records on its own row
+ * (`origin.kind: "human"` with a `clientPlatform`). It is labelled so the dashboard can say where
+ * it came from, and counted as the operator's own steering everywhere else (`operatorTurn`).
+ * Appended last: the values are append-only.
  */
-export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent";
+export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent" | "remote";
+
+/** The origins Mission Control itself delivers a turn under; `remote` is typed on another device. */
+export type DeliveredTurnOrigin = Exclude<TurnOrigin, "remote">;
+
+/**
+ * Whether a user turn is the operator's own words: no other sender attributed, or typed by the
+ * operator through Remote Control. The ONE rule every reader that counts the operator's steering
+ * (Goal, Foreman, workflows, retros, the dashboard's "Yours") applies, so a new operator channel
+ * is added here rather than at each reader.
+ */
+export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved">): boolean {
+  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved;
+}
+
+/**
+ * Whether a turn's origin is the operator's own: none attributed, or typed through Remote Control.
+ * `operatorTurn` and every reader that looks at an origin alone use it, so a new operator channel
+ * is added here once.
+ */
+export function operatorOrigin(origin: TurnOrigin | undefined): origin is undefined | "remote" {
+  return origin === undefined || origin === "remote";
+}
 
 /** The session that typed a delegated turn: its id, and its name when the turn was sent. */
 export interface TurnOriginSession {

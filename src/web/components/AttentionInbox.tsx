@@ -110,6 +110,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   ensemble_decision: "Decisions",
   session_control_request: "Session control requests",
   session_reviews: "Questions from agents",
+  authoring_card: "Workflow library approvals",
   session_dialog: "Parked on a menu",
   pipeline_halt: "Pipeline halts",
   workflow_run: "Workflow runs",
@@ -916,6 +917,8 @@ function inboxSubject(item: AttentionItem): string {
       const latest = latestLaunchFailure(item.group);
       return fullTaskTitle(latest.title, latest.intent);
     }
+    case "authoring_card":
+      return item.requester?.name || "A session that has ended";
     case "workflow_run":
     case "session_control_request":
     case "session_reviews":
@@ -1117,6 +1120,27 @@ function InboxItem({
             questionTitleRef={questionTitleRef}
             files={files}
             onOpenPath={onOpenPath}
+          />
+        </section>
+      );
+    case "authoring_card":
+      // The requester is settling or gone, so there is no session to open: the card is answered
+      // here, and an approved change still applies (`docs/workflows.md`).
+      return (
+        <section className="inbox-item inbox-reviews">
+          <InboxHead
+            subject={subject}
+            facts={[relativeTime(item.review.createdAt), kind]}
+            actions={dismissButton}
+          />
+          <p className="inbox-line">
+            The session that asked for this has ended. Approving it still makes the change.
+          </p>
+          <ReviewCard
+            review={item.review}
+            namesAsker={false}
+            titleRef={item.review.id === initialQuestionId ? questionTitleRef : undefined}
+            session={item.requester}
           />
         </section>
       );

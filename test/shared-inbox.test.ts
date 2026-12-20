@@ -295,6 +295,10 @@ function everyKind(): AttentionInput {
     reviews: [
       review({ id: "q-1", sessionId: "s-ask" }),
       review({ id: "q-2", sessionId: "s-ask", createdAt: 1100 }),
+      // A workflow library approval card whose requesting session has gone keeps its own row.
+      review({ id: "card-1", sessionId: "s-gone", decisions: [{ id: "workflow-authoring", question: "Publish version 1?", options: [
+        { id: "apply", label: "Publish v1" }, { id: "decline", label: "Don't publish" },
+      ] }] }),
     ],
     workflowRuns: [{ ...ladderDetail("changes").summary, id: "wf", sessionId: "s-ask",
       attention: { need: "owed", cause: "waiting", since: 1000, stopKey: "wf:owed:review:2" } }],
@@ -360,6 +364,7 @@ test("the category of every row kind is the one the plan names", () => {
     for (const kind of OWNED_ROWS[category].kinds) assert.equal(INBOX_CATEGORY_OF_KIND[kind], category, kind);
   }
   assert.equal(INBOX_CATEGORY_OF_KIND.session_reviews, null);
+  assert.equal(INBOX_CATEGORY_OF_KIND.authoring_card, null);
 });
 
 for (const category of INBOX_CATEGORIES) {
@@ -401,15 +406,16 @@ test("each session-owned ask is held by its own session", () => {
     // A turn that did not fit blocks its session until someone changes what it sends.
     "s-overflow": { blocking: 1, stillWorking: 0 },
   });
-  // The ensemble gates and the halt are counted, but belong to no session.
-  assert.equal(figures.asks, 12);
+  // The ensemble gates, the halt and a card whose requester has gone are counted, but belong to
+  // no session.
+  assert.equal(figures.asks, 13);
 });
 
-test("agents' questions, Did not fit and Did not start rows are never filtered, even with every category off", () => {
+test("agents' questions, workflow library approvals, Did not fit and Did not start rows are never filtered, even with every category off", () => {
   const none = Object.fromEntries(INBOX_CATEGORIES.map((category) => [category, false]));
   const fold = foldAttention({ ...everyKind(), categories: none });
-  assert.deepEqual(fold.items.map((item) => item.kind), ["session_reviews", "session_context", "launch_failure"]);
-  assert.equal(fold.total, 3);
+  assert.deepEqual(fold.items.map((item) => item.kind), ["session_reviews", "authoring_card", "session_context", "launch_failure"]);
+  assert.equal(fold.total, 4);
   assert.equal(fold.toRead, 0);
   assert.equal(INBOX_CATEGORY_OF_KIND.session_reviews, null);
 });

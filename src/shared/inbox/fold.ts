@@ -30,6 +30,7 @@ import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from ".
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
 import { filterVisibleReplies, projectVisibleReplyGroups } from "./reply-groups.ts";
 import { projectReportReplyPairs, standaloneReplyMembershipRevision } from "./report-pairs.ts";
+import { isWorkflowAuthoringCard } from "../workflow-authoring-cards.ts";
 
 /**
  * The one display rule for a session correlated with a Pipeline commission.
@@ -121,6 +122,25 @@ export type AttentionItem =
        * each question's wait from the same answer the order did.
        */
       residentPaused: boolean;
+    }
+  | {
+      /**
+       * A workflow authoring card (`docs/workflows.md`) whose requesting session is settling or
+       * gone. Section (2) groups questions under a live session and drops the rest, but a card
+       * outlives its requester (it is exempt from orphaning) and an approved write still applies,
+       * so it is listed here, answerable in place, until the operator answers it. A card whose
+       * requester is live stays in its session's group. Not behind the authoring flag: a card
+       * raised while it was on still needs an answer after it is turned off.
+       */
+      kind: "authoring_card";
+      /** `authoring-card:<review id>`. */
+      id: string;
+      review: ReviewItem;
+      /**
+       * The requester as the fleet still shows it while it settles, or null once it has gone. Not
+       * `session`: a row with a `session` is one the list groups and focuses under a live session.
+       */
+      requester: Session | null;
     }
   | {
       kind: "session_dialog";
@@ -285,6 +305,7 @@ export type AttentionItem =
 export const INBOX_SECTION_ORDER = [
   "ensemble_decision",
   "session_reviews",
+  "authoring_card",
   "workflow_run",
   "session_control_request",
   "session_dialog",
@@ -325,6 +346,8 @@ export const INBOX_CATEGORY_OF_KIND = {
   voice_replies: "replies",
   agent_reports: "reports",
   session_reviews: null,
+  // An approval only the operator can give, like an agent's question.
+  authoring_card: null,
   launch_failure: null,
   // A session that cannot take another turn until someone changes what it sends: never hidden.
   session_context: null,
@@ -548,6 +571,9 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
       return [{ itemId: item.id, occurrence: item.attention.stopKey }];
     case "session_reviews":
       return item.reviews.map((review) => ({ itemId: reviewDismissalId(review.id), occurrence: questionOccurrence(review) }));
+    case "authoring_card":
+      // The question's own key, so a card dismissed while its requester was live stays dismissed.
+      return [{ itemId: reviewDismissalId(item.review.id), occurrence: questionOccurrence(item.review) }];
     case "ensemble_decision":
       return [{ itemId: item.id, occurrence: "" }];
     case "session_dialog": {
@@ -880,10 +906,17 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // every question was dismissed is amber, and leaving it unclaimed would let the backstop in
   // section (6) redraw it as "Waiting on you" - the dismissed row popping back under a new name.
   const bySession = new Map<string, ReviewItem[]>();
+  const strandedCards: AttentionItem[] = [];
   for (const review of input.reviews) {
     if (review.status !== "pending") continue;
     const session = reviewSessionById.get(review.sessionId);
-    if (!session || isSettling(session)) continue;
+    if (!session || isSettling(session)) {
+      // A workflow authoring card outlives its requester: its own row, so it stays answerable.
+      if (isWorkflowAuthoringCard(review) && !isReviewDismissed(review, dismissed)) {
+        strandedCards.push({ kind: "authoring_card", id: `authoring-card:${review.id}`, review, requester: session ?? null });
+      }
+      continue;
+    }
     if (isReviewDismissed(review, dismissed)) {
       represented.add(session.id);
       continue;
@@ -923,6 +956,14 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       residentPaused: group.residentPaused,
     });
   }
+
+  // Oldest card first. They claim no session: a settling requester has no fleet amber to claim.
+  strandedCards.sort((a, b) => {
+    const left = (a as Extract<AttentionItem, { kind: "authoring_card" }>).review;
+    const right = (b as Extract<AttentionItem, { kind: "authoring_card" }>).review;
+    return left.createdAt - right.createdAt || (left.id < right.id ? -1 : 1);
+  });
+  items.push(...strandedCards);
 
   const { workflowRows, snoozedWorkflowRuns, claimedRuns, claimedSessions } = workflowInboxRows(input, reviewSessionById);
   for (const sessionId of claimedSessions) represented.add(sessionId);
@@ -1240,7 +1281,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       ? listed
       // Report rows are never dismissed: Mark read is how a report leaves, and their empty key
       // list must never be read as "every key dismissed" by a later change to `isDismissed`.
-      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "agent_reports" || item.kind === "voice_replies" ||
+      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "authoring_card" || item.kind === "agent_reports" || item.kind === "voice_replies" ||
         item.kind === "launch_failure" || !isDismissed(item, dismissed, input.inboxRules));
   let total = 0;
   let toRead = 0;

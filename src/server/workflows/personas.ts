@@ -42,6 +42,7 @@ import { repositoryAccessRule, type FlagDisabledRefusal } from "./authoring-rule
 export type CatalogChangeListener = () => void;
 import { readImportedSource, readPersonaSourceHash } from "./persona-import.ts";
 import type { PersonaImportCatalog } from "./persona-import.ts";
+import { afterCommit } from "./post-commit.ts";
 
 /**
  * What one boot-time catalog reconciliation did, for the log line that reports it.
@@ -490,8 +491,10 @@ export class PersonaManager {
    * instruction change, then run the same post-write effects as a write through this manager.
    */
   announce(persona: Persona): void {
-    this.registry.upsertPersona(personaView(persona));
-    this.catalogChanged?.();
+    afterCommit(() => {
+      this.registry.upsertPersona(personaView(persona));
+      this.catalogChanged?.();
+    });
   }
 
   private publish(result: PersonaStoreWrite): PersonaMutation {
@@ -502,12 +505,15 @@ export class PersonaManager {
       };
     }
     const view = personaView(result.persona);
-    // Archive is an upsert: the row remains addressable and its archived state is live data.
-    this.registry.upsertPersona(view);
-    for (const persona of this.store.personaCatalog()) {
-      if (persona.builtin) this.registry.upsertPersona(personaView(persona));
-    }
-    this.catalogChanged?.();
+    // After the commit when the write joined a caller's transaction (`post-commit.ts`).
+    afterCommit(() => {
+      // Archive is an upsert: the row remains addressable and its archived state is live data.
+      this.registry.upsertPersona(view);
+      for (const persona of this.store.personaCatalog()) {
+        if (persona.builtin) this.registry.upsertPersona(personaView(persona));
+      }
+      this.catalogChanged?.();
+    });
     return { ok: true, persona: view };
   }
 }

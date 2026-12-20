@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { visibleAgentTypes } from "@shared/harness-capabilities.ts";
 import { STANDING_INSTRUCTIONS_MAX_LENGTH } from "@shared/standing-instructions.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { fetchRepos } from "../lib/api.ts";
 import { REACH_EXCLUSIONS, reachPairs } from "../lib/standing-instructions-view.ts";
-import { DEFAULT_CARD } from "../standing-instructions-reconcile.ts";
+import { DEFAULT_CARD, MACHINE_WIDE_FIELDS, RESIDENTS_CARD } from "../standing-instructions-reconcile.ts";
 import type {
   StandingInstructionsCard,
   StandingInstructionsState,
@@ -74,6 +74,27 @@ interface RepositoryCardProps {
   state: StandingInstructionsState;
 }
 
+function StandingInstructionsConflict({ state, message, theirs }: {
+  state: StandingInstructionsState;
+  message: string;
+  theirs: string;
+}): React.JSX.Element {
+  return (
+    <div className="settings-warn si-conflict">
+      <p>{message}</p>
+      <pre className="si-conflict-theirs">{theirs}</pre>
+      <div className="si-actions">
+        <Tooltip label="Keep the text you typed, on top of the newer document">
+          <button type="button" className="btn" onClick={state.keepMine}>Keep mine</button>
+        </Tooltip>
+        <Tooltip label="Discard what you typed and show what the daemon now holds">
+          <button type="button" className="btn btn-ghost" onClick={state.takeTheirs}>Take theirs</button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+}
+
 function Card(props: RepositoryCardProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
   return <StandingInstructionsRepositoryCard {...props} open={open} onToggle={() => setOpen((v) => !v)} />;
@@ -123,25 +144,11 @@ export function StandingInstructionsRepositoryCard({
             <span className="si-format">markdown</span>
           </div>
           {inConflict && (
-            <div className="settings-warn si-conflict">
-              <p>
-                This repository changed in another window while you were editing. Your text is
-                still here and nothing has been written.
-              </p>
-              <pre className="si-conflict-theirs">{card.theirs ?? "(no repository instructions)"}</pre>
-              <div className="si-actions">
-                <Tooltip label="Keep the text you typed, on top of the newer document">
-                  <button type="button" className="btn" onClick={state.keepMine}>
-                    Keep mine
-                  </button>
-                </Tooltip>
-                <Tooltip label="Discard what you typed and show what the daemon now holds">
-                  <button type="button" className="btn btn-ghost" onClick={state.takeTheirs}>
-                    Take theirs
-                  </button>
-                </Tooltip>
-              </div>
-            </div>
+            <StandingInstructionsConflict
+              state={state}
+              message="This repository changed in another window while you were editing. Your text is still here and nothing has been written."
+              theirs={card.theirs ?? "(no repository instructions)"}
+            />
           )}
           <ReachBlock />
           <div className="si-actions">
@@ -190,12 +197,86 @@ export function StandingInstructionsRepositoryCard({
   );
 }
 
+function ResidentInstructions({ card, state }: RepositoryCardProps): React.JSX.Element {
+  const [saved, setSaved] = useState(false);
+  const excess = card.value.length - STANDING_INSTRUCTIONS_MAX_LENGTH;
+  const inConflict = state.conflictCards.includes(RESIDENTS_CARD);
+  return (
+    <>
+      <label className="sr-only" htmlFor="si-text-residents">Standing instructions for residents</label>
+      <textarea
+        id="si-text-residents"
+        className="si-textarea"
+        rows={3}
+        placeholder="Write instructions for all residents"
+        value={card.value}
+        aria-invalid={excess > 0 || undefined}
+        aria-describedby={excess > 0 ? "si-residents-limit" : undefined}
+        onChange={(event) => {
+          setSaved(false);
+          state.edit(RESIDENTS_CARD, event.target.value);
+        }}
+      />
+      <div className="si-card-meta">
+        <Counter value={card.value} />
+        <span className="si-format">markdown</span>
+      </div>
+      {inConflict && (
+        <StandingInstructionsConflict
+          state={state}
+          message="Resident instructions changed in another window. Your draft is still here."
+          theirs={card.theirs || "(no resident instructions)"}
+        />
+      )}
+      <div className="si-actions si-resident-actions">
+        <Tooltip label="Save the standing instructions for residents">
+          <button
+            type="button"
+            className="btn"
+            disabled={!card.dirty || state.saving !== null || inConflict || excess > 0}
+            onClick={() => void state.save(RESIDENTS_CARD).then(setSaved)}
+          >
+            {state.saving === RESIDENTS_CARD ? "Saving…" : "Save"}
+          </button>
+        </Tooltip>
+        <Tooltip label="Throw away the unsaved text and show what is stored">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={!card.dirty}
+            onClick={() => {
+              setSaved(false);
+              state.revert(RESIDENTS_CARD);
+            }}
+          >
+            Revert
+          </button>
+        </Tooltip>
+        {excess > 0
+          ? <span id="si-residents-limit" className="si-counter-over">Remove {excess.toLocaleString()} {excess === 1 ? "character" : "characters"} to save.</span>
+          : card.dirty
+            ? <span className="settings-hint">Unsaved changes</span>
+            : saved && <span className="si-resident-saved" role="status">Saved. Applies on the next resident launch.</span>}
+      </div>
+      <div className="si-reach">
+        <h5 className="si-reach-head">Reach</h5>
+        <ul className="si-reach-rows">
+          <li><span className="si-reach-yes" aria-hidden="true">✓</span> Resident sessions only, including residents without a repository.</li>
+          <li><span className="si-reach-no" aria-hidden="true">×</span> Task sessions never receive this text.</li>
+          <li><span className="si-reach-no" aria-hidden="true">◷</span> Applies at launch. Restart a running resident from Resident controls to apply changes.</li>
+        </ul>
+      </div>
+    </>
+  );
+}
+
 export function StandingInstructionsPanel({
   state,
 }: {
   state: StandingInstructionsState;
 }): React.JSX.Element {
   const [draft, setDraft] = useState("");
+  const residentsEnabled = useFeatureFlag(RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID);
   const [addError, setAddError] = useState<string | null>(null);
   /**
    * Workspace checkouts, for the combobox, fetched here the way `TrustPanel` fetches its
@@ -208,7 +289,8 @@ export function StandingInstructionsPanel({
     void fetchRepos().then(setRepos);
   }, []);
   const defaultCard = state.cards.find((c) => c.key === DEFAULT_CARD);
-  const repoCards = state.cards.filter((c) => c.key !== DEFAULT_CARD);
+  const residentCard = state.cards.find((c) => c.key === RESIDENTS_CARD);
+  const repoCards = state.cards.filter((c) => !MACHINE_WIDE_FIELDS.has(c.key));
 
   const answered = state.view !== null;
 
@@ -279,6 +361,25 @@ export function StandingInstructionsPanel({
           </div>
         )}
       </section>
+
+      {residentsEnabled && (
+        <section className="si-group" aria-labelledby="si-residents" data-anchor="standing-instructions/residents">
+          <div className="settings-section-head">
+            <div>
+              <h4 id="si-residents">Every Resident</h4>
+              <p className="settings-hint">Sent after repository instructions and before each resident’s role.</p>
+            </div>
+          </div>
+          {residentCard && <ResidentInstructions card={residentCard} state={state} />}
+        </section>
+      )}
+      {!residentsEnabled && residentCard && state.conflictCards.includes(RESIDENTS_CARD) && (
+        <StandingInstructionsConflict
+          state={state}
+          message="Resident instructions changed in another window. The editor is disabled, but your draft is still here. Resolve this conflict to save other instructions."
+          theirs={residentCard.theirs || "(no resident instructions)"}
+        />
+      )}
 
       <section className="si-group" data-anchor="standing-instructions/repositories">
         <div className="settings-section-head">

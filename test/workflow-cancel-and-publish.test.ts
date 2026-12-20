@@ -27,13 +27,13 @@ import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { tempDir } from "./temp-root.mjs";
 
-test("schema 172 upgrades to an empty durable handoff queue and can reopen", () => {
+test("schema 173 upgrades to an empty durable handoff queue and can reopen", () => {
   const db = new DatabaseSync(":memory:");
   try {
     upgradeDatabaseToCurrentSchema(db);
-    db.exec("DROP TABLE workflow_publish_handoffs; PRAGMA user_version = 172");
+    db.exec("DROP TABLE workflow_publish_handoffs; PRAGMA user_version = 173");
     upgradeDatabaseToCurrentSchema(db);
-    assert.ok(Number(db.prepare("PRAGMA user_version").get()?.user_version) >= 173);
+    assert.ok(Number(db.prepare("PRAGMA user_version").get()?.user_version) >= 174);
     upgradeDatabaseToCurrentSchema(db);
     assert.deepEqual(db.prepare("SELECT * FROM workflow_publish_handoffs").all(), []);
   } finally {

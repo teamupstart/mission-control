@@ -317,13 +317,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
+  // GET /api/instructions includes the saved resident instructions in the shared document.
   // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup (403 without trusted loopback JSON).
   // Remote Control's two session routes answer 404 with `remote-control` off.
   // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "4734a0c0347e14fb9e613567d53aef8472a560a9df666b8e088128c192e875b8");
+    "3c4119a7dc7845a9af6e04bb4988af6e031964376a503afa1561314448216d81");
 });
 
 function sourceFiles(dir: string): string[] {

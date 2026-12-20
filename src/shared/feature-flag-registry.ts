@@ -30,6 +30,7 @@ export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as 
 
 /** The one owner of the task shaping preview's id. Every shaping surface rides it. */
 export const TASK_SHAPING_FLAG_ID = "task-shaping" as const;
+export const RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID = "resident-standing-instructions" as const;
 
 /**
  * The one owner of the shaper sign-in preview's id. A remote shaper whose server carries the
@@ -482,6 +483,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Only the operator can give residents access to live schedule edits.",
     keywords: ["resident", "loop", "active hours", "wake interval", "schedule"],
+  },
+  {
+    id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+    label: "Resident standing instructions",
+    description: "Write shared launch instructions for residents in Settings > Standing instructions.",
+    stage: "preview",
+    sessionSetting: "Controls whether operator-written instructions reach resident launches.",
+    keywords: ["resident", "standing instructions", "prompt"],
   },
   {
     id: HEADLESS_MODE_FLAG_ID,

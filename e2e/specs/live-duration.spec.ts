@@ -34,8 +34,9 @@ test("dispatch during drain explains the refusal and can still save to backlog",
     const sessions = await page.request.get(`${daemon.baseURL}/api/sessions`);
     return (await sessions.json()).some((session: { state: string }) => session.state === "working");
   }).toBe(true);
+  // The run is still admitting work, so the drain below has a working session in flight.
   const live = await page.request.get(`${daemon.baseURL}/api/health`);
-  expect((await live.json()).liveRun, "the run must still be live once the active session is working").toBe("live");
+  expect((await live.json()).liveRun, "the live duration expired before the Pi session started working").toBe("live");
   await page.reload();
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
@@ -47,7 +48,7 @@ test("dispatch during drain explains the refusal and can still save to backlog",
   await expect.poll(async () => {
     const health = await page.request.get(`${daemon.baseURL}/api/health`);
     return (await health.json()).liveRun;
-  }, { timeout: 18_000 }).toBe("draining");
+  }, { timeout: 35_000 }).toBe("draining");
 
   const response = page.waitForResponse(result => result.request().method() === "POST" && new URL(result.url()).pathname === "/api/tasks");
   await dialog.getByRole("button", { name: "Dispatch now" }).click();

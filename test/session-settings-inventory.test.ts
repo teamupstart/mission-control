@@ -58,6 +58,7 @@ const nonPreferenceControls = {
   "foreman-intent-changes": "Intent change history; Revert goes through the session's intent edit route.",
   "workflow-test-evidence": "Derived proof status.",
   "workflow-health": "Derived delivery and retention health.",
+  "task-shaping-verify": "Derived shaping status; its Sign in, Run all and Open act through their own owners.",
   "conductor-overview": "Commissioning, inventory and runs.",
   "conductor-detection": "Detection and installation status.",
 } as const;

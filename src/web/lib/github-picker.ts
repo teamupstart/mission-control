@@ -1,4 +1,4 @@
-// The GitHub group in Dispatch's Repo picker, as rules (`repository-clone` preview). Pure, so the
+// The GitHub group in Dispatch's Repo picker, as rules (`repository-clone` flag). Pure, so the
 // request budget of plan section 7.1 is pinned without a browser: the recent list is fetched once
 // per time the list opens; a search starts 300 ms after typing stops, ends the one before it, and
 // never starts for text under two characters; and nothing here waits for the local group, which

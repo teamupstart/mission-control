@@ -11382,7 +11382,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   };
   registerTrustedFolderRoutes(app, trustedFolderDeps);
   // Clone a GitHub repository by owner/name through the operator's gh, behind the
-  // `repository-clone` preview. Trust on success goes through the same writers, and the same
+  // `repository-clone` flag. Trust on success goes through the same writers, and the same
   // post-save effects, as the trust routes above.
   registerRepoCloneRoutes(app, {
     changed: id => registry.emitRepoCloneChanged(id),

@@ -63,13 +63,15 @@ export interface PartsInput {
 type PartsAnswer = Pick<HomeDispatchTaskLaunchContext, "parts" | "launch" | "shapers" | "skills" | "afterWork" | "text">;
 
 /**
- * The summary's words. A degraded section says why before it says how much, so the counts and the routed
- * skills are added after the reason: the summary always names its entries and skills.
+ * The summary's words. A degraded section says why before it says how much, and the summary always names
+ * its entries and skills. When a shaper still added something, the section's own detail already says who
+ * added how many entries and which skills, after the reason; only a degraded launch that added nothing
+ * has the count to add, so it is never said twice.
  */
 function contextDetail(section: { state: string; detail: string }, summary: TaskShaping | null): string {
   if (section.state !== "degraded" || !summary) return section.detail;
-  const names = announcedSkills(summary).map((skill) => skill.name);
-  return `${section.detail} · ${shapingCountsLabel(summary)}${names.length > 0 ? ` (${names.join(", ")})` : ""}`;
+  const added = summary.entries > 0 || announcedSkills(summary).length > 0;
+  return added ? section.detail : `${section.detail} · ${shapingCountsLabel(summary)}`;
 }
 
 /**

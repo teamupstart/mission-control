@@ -123,8 +123,8 @@ demo-fresh: ## Same as `demo`, but rebuilds state and seeds a lived-in fleet fir
 
 # The quality gates need the dependency tree, and a freshly leased worktree has none
 # (`make session` cuts a new one, and nothing in it has run `npm install` yet). Without
-# this, `make check` fails with `TS2688: Cannot find type definition file for 'node'` and
-# `make test` fails EVERY test file - a broken environment that reads as a broken change,
+# this, `make check` cannot resolve the project's dependencies and `make test` fails
+# before exercising the suite - a broken environment that reads as a broken change,
 # which is exactly how it reads to a review workflow running the gates for you.
 #
 # A STAMP rather than the `node_modules` directory itself. Make is satisfied by a target
@@ -141,7 +141,7 @@ $(NPM_STAMP): package.json package-lock.json
 	npm install
 	@touch $@
 
-test: $(NPM_STAMP) ## Run the full test suite
+test: check ## Typecheck and run the full test suite
 	npm test
 
 lint: $(NPM_STAMP) ## Lint correctness errors; React/hooks and accessibility warnings (src, hooks, test, scripts, e2e, integrations)

@@ -115,7 +115,7 @@ instead of `workflow_runs.intent_json`, which stays write-once. Only a row's `cr
 written later, once, by the first round that compacts it. Rows go with their run. See
 [a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
 
-`workflow_publish_handoffs` (schema 173) records the outcome of
+`workflow_publish_handoffs` (schema 174) records the outcome of
 [Cancel and open PR](workflows.md#workflow-attention-preview) in the same transaction that
 archives the binding. Existing databases start with an empty table. The request ID identifies
 retries, and the session ID and conversation key keep a pending packet with its original owner.

@@ -615,6 +615,9 @@ function shortHead(head: string): string {
  */
 export const WORKFLOW_RECOVERY_NOTE_TURN_PREFIX = "workflow-recovery-note:";
 
+/** A PR packet shares workflow authorship but belongs only to its original conversation. */
+export const WORKFLOW_PUBLISH_TURN_PREFIX = WORKFLOW_RECOVERY_NOTE_TURN_PREFIX + "publish:";
+
 /** The label of the option that leaves the run as it is. */
 export const RECOVERY_LEAVE_BLOCKED_LABEL = "Leave blocked";
 

@@ -571,8 +571,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 172: Remote Control on Agent SDK sessions: `sdk_sessions.remote_control_wanted` (default 0),
 //      `remote_control_bridge_id`, `remote_control_url` and `remote_control_changed_at`, all nullable
 //      with no backfill. Every older row reads as never turned on.
-// 173: durable, per-request PR handoffs survive the cancellation of their workflow.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 173;
+// 173: the shared standing instructions pinned to each resident run for launch and compaction.
+// 174: durable, per-request PR handoffs survive the cancellation of their workflow.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 174;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -5110,6 +5111,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "tasks", "workspace_kind", "TEXT");
   addColumn(d, "tasks", "hibernation", "TEXT");
   addColumn(d, "resident_runs", "workspace_dir", "TEXT");
+  addColumn(d, "resident_runs", "shared_instructions", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "resident_runs", "launch_repo_spelling", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "resident_runs", "launch_extra_repo_spellings", "TEXT NOT NULL DEFAULT '[]'");
   addColumn(d, "resident_runs", "loop_state", "TEXT NOT NULL DEFAULT 'waiting'");
@@ -20464,8 +20466,8 @@ export function clearPendingTurns(noteKey: string, preserveIds: readonly string[
   return d.isTransaction ? clear() : inTransaction(clear);
 }
 
-/** Carry pre-binding outbox rows from a synthetic session id onto the real conversation. */
-export function rekeyPendingTurns(fromKey: string, toKey: string, now: number): boolean {
+/** Move outbox rows with the session, leaving any conversation-bound prefix on its original key. */
+export function rekeyPendingTurns(fromKey: string, toKey: string, now: number, keepPrefix: string | null = null): boolean {
   if (fromKey === toKey) return true;
   const d = openDb();
   d.exec("BEGIN IMMEDIATE");
@@ -20493,8 +20495,8 @@ export function rekeyPendingTurns(fromKey: string, toKey: string, now: number): 
     d.prepare(
       `UPDATE pending_turns
           SET note_key = ?, seq = seq + ?, updated_at = ?
-        WHERE note_key = ?`,
-    ).run(toKey, target.seq, now, fromKey);
+        WHERE note_key = ? AND (? IS NULL OR instr(id, ?) <> 1)`,
+    ).run(toKey, target.seq, now, fromKey, keepPrefix, keepPrefix);
     d.exec("COMMIT");
     return true;
   } catch (err) {

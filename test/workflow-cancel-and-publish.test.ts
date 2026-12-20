@@ -27,13 +27,13 @@ import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { tempDir } from "./temp-root.mjs";
 
-test("schema 172 upgrades to an empty durable handoff queue and can reopen", () => {
+test("schema 173 upgrades to an empty durable handoff queue and can reopen", () => {
   const db = new DatabaseSync(":memory:");
   try {
     upgradeDatabaseToCurrentSchema(db);
-    db.exec("DROP TABLE workflow_publish_handoffs; PRAGMA user_version = 172");
+    db.exec("DROP TABLE workflow_publish_handoffs; PRAGMA user_version = 173");
     upgradeDatabaseToCurrentSchema(db);
-    assert.ok(Number(db.prepare("PRAGMA user_version").get()?.user_version) >= 173);
+    assert.ok(Number(db.prepare("PRAGMA user_version").get()?.user_version) >= 174);
     upgradeDatabaseToCurrentSchema(db);
     assert.deepEqual(db.prepare("SELECT * FROM workflow_publish_handoffs").all(), []);
   } finally {
@@ -152,6 +152,27 @@ test("run-scoped Continue and Push each queue and attribute once, rejecting fore
   assert.equal(f.turns().length, 2);
 });
 
+test("an inbox message refuses a run whose conversation changed while reading the body", async t => {
+  const f = fixture(t);
+  f.pendingTurns.start();
+  const nextKey = randomUUID();
+  const request = new Request("http://localhost/api/sessions/" + encodeURIComponent(f.session.id) + "/inbox-message", {
+    method: "POST", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ kind: "push", runId: f.run.id }),
+  });
+  const readBody = request.text.bind(request);
+  t.mock.method(request, "text", () => {
+    f.registry.applyDriverEvent(f.session.id, { kind: "bound", agentSessionId: nextKey, transcriptPath: null, modelId: null, pid: null });
+    return readBody();
+  });
+  const response = await f.app.request(request);
+  assert.equal(f.registry.getSession(f.session.id)?.agentSessionId, nextKey);
+  assert.equal(response.status, 409);
+  assert.deepEqual(listPendingTurns(nextKey), []);
+  assert.deepEqual(f.turns(), []);
+  assert.deepEqual(f.events(), []);
+});
+
 test("Run again attributes the failed run once and leaves the replacement run untouched", async t => {
   const f = fixture(t, true);
   // Create the replacement in the store without starting background capture or reviewer work.
@@ -267,6 +288,19 @@ test("a stale Cancel run label cannot drop new commits, only this binding detach
   assert.equal(f.receipt()?.attempts, 1);
 });
 
+test("a queued publication stays with its original conversation while ordinary messages follow the session", async t => {
+  const f = fixture(t);
+  f.pendingTurns.start();
+  f.dirty();
+  assert.equal((await (await f.post()).json()).outcome, "queued");
+  const packet = f.turns()[0]!;
+  const message = f.pendingTurns.submit(f.session.id, "ordinary message").pendingTurn!;
+  const nextKey = randomUUID();
+  f.registry.applyDriverEvent(f.session.id, { kind: "bound", agentSessionId: nextKey, transcriptPath: null, modelId: null, pid: null });
+  assert.deepEqual(listPendingTurns(nextKey).map(turn => turn.id), [message.id]);
+  assert.deepEqual(f.turns(), [packet]);
+});
+
 test("signed MCP reads the shared list, sends its exact cancel request and replays the queued result", async t => {
   const f = fixture(t);
   const session = f.session;
@@ -372,6 +406,22 @@ test("persistent outbox failures stop at the attempt limit and release the run f
   const history = f.store.listEvents(f.run.id).filter(e => e.kind.startsWith("publish_handoff_"));
   assert.equal(history.length, MAX_PUBLISH_ATTEMPTS);
   assert.equal(history.at(-1)?.kind, "publish_handoff_abandoned");
+});
+
+test("a refused publication records the scrubbed outbox error and remains retryable", async t => {
+  const f = fixture(t);
+  f.dirty();
+  const submit = t.mock.method(f.outbox, "submitDaemonTurn", () => ({
+    ok: false, pasted: false, submitVerified: false, error: "queue refused Bearer sample-private-value",
+  }));
+  assert.equal((await (await f.post()).json()).reason, "outbox_error");
+  const event = f.store.listEvents(f.run.id).find(e => e.kind === "publish_handoff_attempt");
+  assert.match(JSON.stringify(event?.payload), /queue refused/);
+  assert.doesNotMatch(JSON.stringify(event?.payload), /sample-private-value/);
+  submit.mock.restore();
+  new PublishHandoffRetrier(f.store, f.registry, () => f.outbox).tick();
+  assert.equal(f.receipt()?.outcome, "queued");
+  assert.equal(f.turns().length, 1);
 });
 
 test("pre-commit errors record a scrubbed diagnostic and remain retryable", async t => {

@@ -461,7 +461,7 @@ export function validateExtractiveSummary(input: {
     (a, b) => a.source.eligibleOrdinal - b.source.eligibleOrdinal || a.paragraphOrdinal - b.paragraphOrdinal,
   );
   const newestEligibleId = invocation.sources[invocation.sources.length - 1]!.reply.id;
-  const refsByReplyId = new Map<string, readonly InboxPreviewReference[]>();
+  const refsByReplyId = new Map<string, readonly InboxSummaryReference[]>();
   for (const source of invocation.sources) {
     refsByReplyId.set(
       source.reply.id,

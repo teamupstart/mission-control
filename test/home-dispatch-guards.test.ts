@@ -273,7 +273,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with the preview off, and `autoSubmitUnstartedWorkflows` joins GET /api/foreman/config.
   // Agent setup for a repository adds GET and POST /api/repos/setup and GET /api/repos/setup/never,
   // which answer 404 with `repo-setup` off.
-  assert.equal(others.length, 642);
+  // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup, which refuses a
+  // request that is not a trusted loopback JSON request with 403.
+  assert.equal(others.length, 643);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -307,8 +309,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
   // GET /api/instructions includes the saved resident instructions in the shared document.
+  // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup (403 without trusted loopback JSON).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "bcba6bec4d2aa8ae50cb27358e14cc938b78abd464c95e15c1dae30cc4488dd5");
+    "3ab6eaa02d0f2af35b77aaa4f0eea44a6db7572486e9a3cc62edc91833849620");
 });
 
 function sourceFiles(dir: string): string[] {

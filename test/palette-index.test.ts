@@ -638,6 +638,7 @@ test("a settings panel behind a feature flag, and its controls, are offered exac
     .map((row) => row.id);
   assert.deepEqual(offered(FEATURE_FLAGS_DEFAULTS), []);
   assert.deepEqual(offered({ enableAll: false, overrides: { "task-shaping": true } }), [
+    "setting:task-shaping-verify",
     "setting:task-shaping-shapers",
     "setting:task-shaping-import",
     "setting:task-shaping-identity",

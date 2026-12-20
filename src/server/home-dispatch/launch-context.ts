@@ -12,7 +12,7 @@ import {
   type HomeDispatchTaskLaunchContext,
   type TaskLaunchContextCode,
 } from "@shared/home-dispatch.ts";
-import { announcedSkills, currentShaping, shapingCountsLabel, shapingDegradedReason, splitShapedTurn, withCurrentShaping, type TaskShaping } from "@shared/shaping.ts";
+import { announcedSkills, currentShaping, shapingTeaserDetail, splitShapedTurn, withCurrentShaping, type TaskShaping } from "@shared/shaping.ts";
 import type { RepoTaskSkillRecord, RepoTaskSkillSkipped, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import type { Session, Task, TaskKind, TranscriptMessage } from "@shared/types.ts";
 import { parseRequestLine } from "@shared/voice-direct-answers.ts";
@@ -231,10 +231,10 @@ function contextSection(input: LaunchContextInput, cut: string | null): HomeDisp
   const text = delivered ?? cut;
   const note = text === null ? "The delivered text could not be loaded." : summary.truncated ? "Cut to fit the shaping budget." : null;
   if (summary.state === "degraded") {
-    return { ...base, token: "context degraded", state: "degraded", detail: `degraded · ${shapingDegradedReason(summary)}`, bytes: summary.bytes, text, note };
+    return { ...base, token: "context degraded", state: "degraded", detail: shapingTeaserDetail(summary), bytes: summary.bytes, text, note };
   }
-  const named = skills.length > 0 ? ` (${skills.join(", ")})` : "";
-  return { ...base, token, state: "sent", detail: `${shapingCountsLabel(summary)}${named}`, bytes: summary.bytes, text, note };
+  // Who answered and what came back, in the dashboard's words; the size already shows on the row's right.
+  return { ...base, token, state: "sent", detail: shapingTeaserDetail(summary), bytes: summary.bytes, text, note };
 }
 
 function contractSection(input: LaunchContextInput, rest: string | null): HomeDispatchLaunchContextSection {

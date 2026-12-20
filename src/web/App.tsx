@@ -309,6 +309,7 @@ import { StorageBanner, useStorageNotifications } from "./components/StorageBann
 import { OrganizationTelemetryNotice } from "./components/OrganizationTelemetryNotice.tsx";
 import { useSetupChecks } from "./useSetupChecks.ts";
 import { ShaperSignInProvider } from "./useShaperSignIn.ts";
+import { ShapingRunAllProvider } from "./useShapingRunAll.ts";
 import { shapingSetupKey } from "./lib/shaping-sign-ins.ts";
 import { useGuidedDispatch } from "./lib/guided-dispatch.ts";
 import { activateDeleteShortcut, deleteShortcutMatchesChord } from "./lib/delete-shortcut.ts";
@@ -6246,6 +6247,7 @@ export function App(): React.JSX.Element {
     <OverlayHost value={overlays}>
       <FeatureFlagsContext.Provider value={featureFlags}>
       <ShaperSignInProvider signIns={shapingSignIns} config={shaping}>
+      <ShapingRunAllProvider>
       <RepoCloneRevisionContext.Provider value={repoCloneRevision}>
       <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
@@ -6665,6 +6667,8 @@ export function App(): React.JSX.Element {
                 focusSession(sessionId);
                 setIntentTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
               }}
+              // Task shaping's last shaped launch: the fleet, that session.
+              onOpenSession={(sessionId) => focusSession(sessionId)}
               onOpenForemanProfile={() => navigate({
                 page: "library",
                 shelf: "personas",
@@ -7353,6 +7357,7 @@ export function App(): React.JSX.Element {
       </FleetPauseContext.Provider>
       </ModelCatalogProvider>
       </RepoCloneRevisionContext.Provider>
+      </ShapingRunAllProvider>
       </ShaperSignInProvider>
       </FeatureFlagsContext.Provider>
     </OverlayHost>

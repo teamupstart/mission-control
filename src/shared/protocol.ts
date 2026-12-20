@@ -3161,6 +3161,7 @@ const StandingInstructionsTextSchema = z.string().max(STANDING_INSTRUCTIONS_MAX_
 export const StandingInstructionsConfigSchema = z
   .object({
     default: StandingInstructionsTextSchema.default(""),
+    residents: StandingInstructionsTextSchema.default(""),
     repositories: z
       .record(StandingInstructionsRepositoryKeySchema, StandingInstructionsTextSchema)
       .prefault({}),
@@ -3180,6 +3181,7 @@ export const StandingInstructionsConfigSchema = z
 export const StandingInstructionsViewSchema = z
   .object({
     default: z.string(),
+    residents: z.string(),
     repositories: z.record(z.string(), z.string()),
     etag: z.string().min(1),
   })
@@ -3201,6 +3203,7 @@ export const StandingInstructionsUpdateSchema = z
   .object({
     expectedEtag: z.string().min(1),
     default: StandingInstructionsTextSchema.optional(),
+    residents: StandingInstructionsTextSchema.optional(),
     // Counted before any entry is parsed, so an oversized patch is one issue, not one per key.
     repositories: boundedRecord(
       StandingInstructionsRepositoryKeySchema,
@@ -3211,7 +3214,7 @@ export const StandingInstructionsUpdateSchema = z
   })
   .strict()
   .refine(
-    (value) => value.default !== undefined || value.repositories !== undefined,
+    (value) => value.default !== undefined || value.residents !== undefined || value.repositories !== undefined,
     "standing instructions update must change at least one field",
   );
 export type StandingInstructionsUpdate = z.infer<typeof StandingInstructionsUpdateSchema>;

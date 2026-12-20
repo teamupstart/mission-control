@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44368 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44568 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -791,13 +791,18 @@ A launch is a task of kind \`resident\`:
   not apply, because the profile already answers them.
 - Its opening turn is "Begin your standing task." An [on-call](docs/residents.md#on-call-residents) resident's
   opening turn adds that its loop is off. The Persona's guidance (when the profile names
-  one), the profile instructions and the run instructions travel as **standing instructions**, appended after any
-  [repository standing instructions](docs/skills-and-settings.md), on the harness's own channel:
+  one), the profile instructions and the run instructions travel as **standing instructions**.
+  Mission Control sends [repository standing instructions](docs/skills-and-settings.md) first,
+  the preview's **Every Resident** text next (including in residents without a repository),
+  and then the resident's role. These sections use the harness's own channel:
   \`systemPrompt.append\` for Claude Code and developer instructions for Codex. They are recorded
   once at launch, shown under the session's **See standing instructions** control, and replayed on
-  resume, so compaction or a daemon restart never loses who the agent is. After a compaction the
-  next wake also restates them in the conversation; see
+  resume, so compaction or a daemon restart never loses who the agent is. After a compaction, the
+  next wake restates the shared resident instructions and the role in the conversation. On-call
+  residents restate them with the next operator message. See
   [Keeping the mission through compaction](docs/residents.md#keeping-the-mission-through-compaction).
+  To pick up an edit to **Every Resident**, use **Restart resident** in **Resident controls**.
+  **Restart on new profile** also picks up the edit when a newer revision is available.
 - It has no backlog, dependencies, schedule, autopilot, after-work Workflow or task-kind contract.
   Single agent Dispatch, MCP \`create_task\`, recurring missions and task sources do not offer it.
 
@@ -1443,6 +1448,7 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`resident-card-names\` | Resident names on cards | on by default | Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to. |
 | \`resident-loop-settings\` | Resident loop settings | on by default | Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents. |
 | \`resident-model-fallback\` | Resident model fallback | on by default | Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake. |
+| \`resident-standing-instructions\` | Resident standing instructions | preview | Write shared launch instructions for residents in Settings > Standing instructions. |
 | \`session-scoped-skills\` | Session-scoped skills | on by default | Give each Claude, Codex, Pi and Gemini session Mission Control starts or resumes its enabled skills from a private folder of its own. Mission Control stops installing them for every session on this machine unless Settings > Skills keeps them installed. |
 | \`sessionless-failed-task-history\` | Failed task history in Sitrep | preview | Find and delete failed tasks without a session from Recent outcomes. |
 | \`setup-tours\` | Guided tours in Setup | on by default | Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup. |
@@ -1878,4 +1884,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "a0b20ca8d7c0ab141dcba4da3a2176fccceeb35efe8443d38e3a71283fc463ec";
+export const COPILOT_DIGEST_HASH = "88d73faf1d3b69a6a9d15fbe90166767001fd877ccc2452ffbe9b6ef3411c204";

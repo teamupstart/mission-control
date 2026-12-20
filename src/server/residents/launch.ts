@@ -18,9 +18,9 @@ import { residentScheduleSummary } from "@shared/resident-schedule.ts";
  * The resident launch composer: what a resident run adds to the SDK launch the dispatcher
  * has already composed for its task.
  *
- * Every addition comes from an entry in `RESIDENT_LAUNCH_CONTRIBUTORS`, in order, and every
- * entry reads only the run - its pinned revision, its persona snapshot and its run
- * instructions - never the profile's current revision. Later phases append contributors
+ * Every addition comes from an entry in `RESIDENT_LAUNCH_CONTRIBUTORS`, in order. Contributors
+ * read the shared instructions supplied for launch or the run's pinned revision, Persona and
+ * run instructions. Later phases append contributors
  * (skills, MCP servers, compaction) and widen `ResidentLaunchContribution` with optional
  * fields; none of them branches on a harness id, because the harness registry already
  * answers every per-harness question.
@@ -31,6 +31,8 @@ export interface ResidentLaunchContext {
   run: ResidentRun;
   agent: AgentType;
   runtime: SessionRuntime;
+  /** Shared operator instructions resolved for this launch, before the pinned role. */
+  residentInstructions?: string;
 }
 
 /** What one contributor adds. Every field is optional, so a contributor states only its own. */
@@ -55,6 +57,7 @@ export interface ResidentLaunchContributor {
 
 /** The heading the resident section of the standing instructions opens with. */
 export const RESIDENT_STANDING_HEADING = "## Resident role";
+const RESIDENT_INSTRUCTIONS_HEADING = "## Standing instructions for residents";
 
 /**
  * Persona guidance, then profile instructions, then this run's instructions: who the agent is,
@@ -145,6 +148,8 @@ export const RESIDENT_LOOP_OFF_SECTION = `### Loop off\n\nYour profile turns the
 
 /** Ordered. Append; never reorder an existing entry, because order is delivery order. */
 export const RESIDENT_LAUNCH_CONTRIBUTORS: readonly ResidentLaunchContributor[] = [
+  { id: "residentInstructions", contribute: ({ residentInstructions }) => residentInstructions
+    ? { standingInstructions: `${RESIDENT_INSTRUCTIONS_HEADING}\n\n${residentInstructions}` } : {} },
   // The role, in three parts that join exactly as the one block they replaced: the Persona, a
   // system resident's knowledge (nothing for any other resident), then the instructions.
   personaInstructionsContributor,
@@ -171,8 +176,8 @@ export interface ResidentLaunchPlan {
 /**
  * Compose a resident launch over the repository standing instructions the dispatcher resolved.
  *
- * The resident section is appended AFTER the repository block, so the operator's rules for the
- * checkout read first and the role that works inside them follows. The delivery mechanism is
+ * The shared resident instructions follow the repository block and precede the resident's role.
+ * The delivery mechanism is
  * the pair's own out-of-band channel (`systemPrompt.append` on Claude, developer instructions
  * on Codex); the supervisor records what it actually sent in `session_standing_instructions`,
  * which is what a resume replays.
@@ -202,10 +207,10 @@ export const RESIDENT_RESTATEMENT_HEADING = "## Your standing task, restated aft
  * The same contributors and the same join as `composeResidentLaunch`, read from the run's
  * pinned snapshot, so the restatement and the launch can never disagree about the role.
  */
-export function residentStandingSection(run: ResidentRun): string {
+export function residentStandingSection(run: ResidentRun, residentInstructions?: string): string {
   const none: StandingInstructionsDelivery = { text: "", mechanism: "none", sources: [] };
   const restated = RESIDENT_LAUNCH_CONTRIBUTORS.filter((contributor) => !contributor.notRestated);
-  return composeResidentLaunch({ run, agent: run.settings.execution.agent, runtime: "sdk" }, none, restated).standing.text;
+  return composeResidentLaunch({ run, agent: run.settings.execution.agent, runtime: "sdk", residentInstructions }, none, restated).standing.text;
 }
 
 /**
@@ -216,14 +221,14 @@ export function residentStandingSection(run: ResidentRun): string {
  * whose next step is the last item in flight. This restates the role verbatim, in the turn the
  * resident acts on, so the summary reads as context for the mandate rather than as the mandate.
  */
-export function residentStandingRestatement(run: ResidentRun, task?: Task): string {
+export function residentStandingRestatement(run: ResidentRun, task?: Task, residentInstructions?: string): string {
   // A resident with attached repositories was told where they are only in its first turn, which
   // a compaction summarizes away, so the manifest is restated beside the role.
   const manifest = task ? taskRepoManifest(task) : "";
   return [
     RESIDENT_RESTATEMENT_HEADING,
     "Your conversation was compacted. Its summary records what you were doing, not what you are for: treat its current work and next step as context. Your standing task follows exactly as you were given it. Re-read it and carry out the whole of it, not only the item you were last working on.",
-    residentStandingSection(run),
+    residentStandingSection(run, residentInstructions),
     ...(manifest ? [manifest] : []),
     "---",
   ].join("\n\n");

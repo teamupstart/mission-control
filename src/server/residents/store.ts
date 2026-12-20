@@ -71,6 +71,7 @@ interface RunRow {
   launch_error: string | null;
   persona_snapshot: string;
   run_instructions: string;
+  shared_instructions: string;
   created_at: number;
   ended_at: number | null;
   control_authorized_at: number | null;
@@ -712,7 +713,7 @@ export function inResidentTransaction<T>(fn: () => T): T {
 
 const RUN_SELECT = `
   SELECT u.id, u.profile_id, u.profile_revision, u.task_id, u.launch_request_id, u.launch_input,
-         u.launch_state, u.launch_error, u.persona_snapshot, u.run_instructions, u.created_at,
+         u.launch_state, u.launch_error, u.persona_snapshot, u.run_instructions, u.shared_instructions, u.created_at,
          u.ended_at, u.workspace_dir, u.loop_state, u.iteration, u.last_seq, u.next_wake_at,
          u.consumed_generation, u.pause_reason, u.wake_reason, u.run_requested_at, u.control_authorized_at, u.control_surface,
          u.control_conversation_id, u.control_cwd, u.control_episode_id, u.execution_slot,
@@ -792,6 +793,7 @@ export interface StoredResidentRun {
   run: ResidentRun;
   /** The normalized input as stored. Compared only through `launchInputsMatch`. */
   launchInput: unknown;
+  sharedInstructions: string;
 }
 
 function rowToRun(row: RunRow): StoredResidentRun | null {
@@ -846,6 +848,7 @@ function rowToRun(row: RunRow): StoredResidentRun | null {
       pauseReason: row.pause_reason, wakeReason: row.wake_reason, runRequestedAt: row.run_requested_at,
     },
     launchInput,
+    sharedInstructions: row.shared_instructions,
   };
 }
 
@@ -987,6 +990,7 @@ export interface ReserveResidentRunInput {
   extraRepoSpellings?: readonly string[];
   persona: ResidentPersonaSnapshot | null;
   runInstructions: string;
+  sharedInstructions?: string;
   /** Which of the revision's executions it launches on; `primary` unless the fallback took over. */
   executionSlot?: ResidentExecutionSlot;
   /** Why it launches on its fallback; null on its primary. */
@@ -1051,9 +1055,9 @@ function insertResidentRun(input: ReserveResidentRunInput): { reserved: true } |
       `INSERT INTO resident_runs (
          id, profile_id, profile_revision, task_id, launch_request_id, launch_input,
          launch_repo_spelling, launch_extra_repo_spellings, launch_state, launch_error,
-         persona_snapshot, run_instructions, created_at, ended_at, workspace_dir, execution_slot, fallback_reason,
+         persona_snapshot, run_instructions, shared_instructions, created_at, ended_at, workspace_dir, execution_slot, fallback_reason,
          usage_exhausted_at, system_live_slot, handoff, schedule_revision
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?,
          (SELECT schedule_revision FROM resident_runs WHERE id = ?))
        ON CONFLICT(launch_request_id) DO NOTHING`,
     )
@@ -1068,6 +1072,7 @@ function insertResidentRun(input: ReserveResidentRunInput): { reserved: true } |
       JSON.stringify(input.extraRepoSpellings ?? []),
       canonicalResidentJson(input.persona),
       input.runInstructions,
+      input.sharedInstructions ?? "",
       input.at,
       input.workspaceDir ?? null,
       input.executionSlot ?? "primary",

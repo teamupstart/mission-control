@@ -308,6 +308,32 @@ test("a re-enable that answers after it timed out is adopted while it is still w
   await handle.stop();
 });
 
+test("a re-enable that answers after its remote session moved to a resident's replacement run leaves it open", async () => {
+  let release: (value: ClaudeSdkRemoteControlResponse) => void = () => {};
+  const { spec, starts } = harness((call) => (call.enabled ? new Promise((resolve) => { release = resolve; }) : Promise.resolve({})), { remoteControlTimeoutMs: 30 });
+  const handle = await spec.launch(launchOptions({ prompt: "", resume: "c", remoteControl: { wanted: true, bridgeId: "cse_12" } }));
+  await remoteEvents(handle.events, (event) => event.state === "error");
+  // The replacement reattached cse_12, so this session lets go of it (Phase 6).
+  handle.releaseRemoteControl!("cse_12");
+  release(opened(12));
+  for (let i = 0; i < 20; i++) await settle();
+  assert.deepEqual(starts[0]!.remoteCalls.map((call) => call.enabled), [true], "the replacement's remote session is never closed from here");
+  await handle.stop();
+});
+
+test("a released session still closes a late remote session that was never handed over", async () => {
+  let release: (value: ClaudeSdkRemoteControlResponse) => void = () => {};
+  const { spec, starts } = harness((call) => (call.enabled ? new Promise((resolve) => { release = resolve; }) : Promise.resolve({})), { remoteControlTimeoutMs: 30 });
+  const handle = await spec.launch(launchOptions({ prompt: "", resume: "c", remoteControl: { wanted: true, bridgeId: "cse_13" } }));
+  await remoteEvents(handle.events, (event) => event.state === "error");
+  handle.releaseRemoteControl!("cse_13");
+  // The CLI answered on a different remote session, which nobody took over: it is closed.
+  release(opened(14));
+  for (let i = 0; i < 20 && starts[0]!.remoteCalls.length < 2; i++) await settle();
+  assert.deepEqual(starts[0]!.remoteCalls.map((call) => call.enabled), [true, false]);
+  await handle.stop();
+});
+
 test("a fallback after a refused reattach that answers after it timed out is adopted as moved (D16)", async () => {
   let release: (value: ClaudeSdkRemoteControlResponse) => void = () => {};
   const { spec, starts } = harness((call) => {

@@ -3,6 +3,7 @@ import test from "node:test";
 import type { StandingInstructionsView } from "../src/shared/protocol.ts";
 import {
   DEFAULT_CARD,
+  RESIDENTS_CARD,
   cardsOf,
   dirtyCards,
   draftValue,
@@ -32,7 +33,7 @@ function viewOf(
   etag = "e1",
   def = "",
 ): StandingInstructionsView {
-  return { default: def, repositories, etag };
+  return { default: def, residents: "", repositories, etag };
 }
 
 function stateOf(
@@ -41,6 +42,16 @@ function stateOf(
 ): StandingInstructionsDraftState {
   return { loaded: view, drafts, staged: [], conflict: null };
 }
+
+test("resident drafts conflict only with resident changes and never become repository cards", () => {
+  const before = stateOf(viewOf({ [A]: "repository text" }), { [RESIDENTS_CARD]: "my draft" });
+  const newer = { ...before.loaded, etag: "e2", residents: "their draft" };
+  const conflict = reconcileRefresh(before, newer);
+  assert.deepEqual(conflict.conflict?.cards, [RESIDENTS_CARD]);
+  assert.equal(draftValue(conflict, RESIDENTS_CARD), "my draft");
+  assert.equal(draftValue(takeTheirs(conflict), RESIDENTS_CARD), "their draft");
+  assert.deepEqual(cardsOf(conflict), [A]);
+});
 
 test("an absent key is not the same value as a key stored empty", () => {
   const view = viewOf({ [A]: "" });

@@ -1,4 +1,5 @@
 import type { Session, TranscriptMessage } from "@shared/types.ts";
+import { operatorTurn } from "@shared/types.ts";
 import { envVar } from "./config.ts";
 import { sessionMessages } from "./harness/index.ts";
 import { noteKeyFor, type Registry } from "./registry.ts";
@@ -176,7 +177,7 @@ export function createRetroCorrectionScanner(): RetroCorrectionScanner {
     // was delivered to becomes retro-worthy.
     for (const message of attributeTranscript(session.id, messages, null, undefined, { key: noteKeyFor(session), transcript: located })) {
       // A turn that may be an unattributed delegated message is not the operator's correction.
-      if (message.role !== "user" || message.origin !== undefined || message.originUnresolved || !message.text.trim()) continue;
+      if (!operatorTurn(message) || !message.text.trim()) continue;
       const print = turnPrint(message);
       if (scan.opening === null) {
         scan.opening = print;

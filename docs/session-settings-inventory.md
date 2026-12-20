@@ -91,6 +91,7 @@ follow the dashboard's feature and build gates.
 | `skills-always-draft-pr` | 2 | Read/write | Skills config `alwaysDraftPr` |
 | `skills-pull-request-writing` | 2 | Protected | `skills.pullRequestSkillMarkdown` is offered while the `pull-request-writing` flag is on. Only the operator edits it in Settings > Skills so an author session cannot change the writing requirements for its own review. |
 | `standing-instructions-default` | 3 | Protected | Standing-instructions owner, operator-authored instructions injected into launches |
+| `standing-instructions-residents` | 3 | Protected | `instructions.standing.residents`, operator-authored text injected into future resident launches while the preview is enabled |
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
@@ -184,6 +185,7 @@ follow the dashboard's feature and build gates.
 | Topbar and app preferences | 3 | Read/write and operational | Away stall detection and its three thresholds use Away config. Away presence, Keep Awake, pause, focus and priority are live machine actions. Expanded Board columns and view overrides belong to the window that created them. A session supplies no dashboard window identity. |
 | Library and resident configuration | 3 | Protected and operational | Resident skill paths choose instructions loaded into future sessions. MCP commands, env values, profiles, permissions and Library definitions have dedicated authority and lifecycle flows. |
 | Resident loop schedule | 3 | Read/write for the owning resident, read-only otherwise | With `resident-loop-settings` enabled, `residents.<profile-id>.loopSchedule` exposes active hours and default wake cadence. Profile revisions version the replacement. Built-in self-edits save schedule-only overrides on their shipped defaults. |
+| Resident Remote Control on while running | 3 | Read-only | With `remote-control` enabled, `residents.remoteControl.onWhileRunning` maps each live profile resident's id to whether its current revision turns Remote Control on as each run starts (`ResidentProfileRevision.remoteControl.onWhileRunning`). Copilot is not listed. It is never writable from a session: it exposes the session to every device signed in to the operator's claude.ai account. The operator turns it on in the resident profile editor under Authority, where the save asks for confirmation, and the profile routes refuse any caller that is not the dashboard's own page. |
 
 ## Implementation decisions
 

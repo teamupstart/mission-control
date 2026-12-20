@@ -7,6 +7,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ResidentLaunchResult } from "../src/shared/residents.ts";
 import { LaunchResidentRequestSchema, MAX_TASK_EXTRA_REPOS } from "../src/shared/protocol.ts";
+import { RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 import type { Persona } from "../src/shared/workflow.ts";
 import type { Task } from "../src/shared/types.ts";
@@ -33,6 +34,8 @@ const store = await import("../src/server/residents/store.ts");
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { getTask, getTaskSessionClosure, openDb } = await import("../src/server/db.ts");
 const { ResidentLoop } = await import("../src/server/residents/loop.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { standingInstructionsView, updateStandingInstructions } = await import("../src/server/instructions/config.ts");
 const { registerResidentLoopRoutes } = await import("../src/server/residents/routes.ts");
 const {
   RESIDENT_OPENING_TURN,
@@ -285,6 +288,88 @@ test("a restart that names the revision it was armed for is refused once the pro
   const current = await restart({ expectedRevision: 3 });
   assert.equal(current.status, 200);
   assert.equal((await current.json() as ResidentLaunchResult).run.profileRevision, 3);
+});
+
+test("the resident instructions preview lets the operator restart a resident on the same revision", async t => {
+  const h = harness();
+  const loop = new ResidentLoop({ registry: h.registry, refreshSession: () => {}, sdk: { sendWhenIdle: async () => null, compact: async () => 1 } });
+  t.after(() => loop.stop());
+  const setPreview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, enabled });
+  t.after(() => { setPreview(false); });
+  const app = new Hono();
+  registerResidentLoopRoutes(app, { registry: h.registry, loop, residents: h.residents });
+  const profile = profileIn(h);
+  const original = await h.residents.launch(profile.id, { repoRoot: REPO, requestId: "before-resident-instructions" });
+  if (!("result" in original) || original.result.state !== "launched") assert.fail(JSON.stringify(original));
+  const restart = (headers: Record<string, string> = {}) => app.request(`/api/residents/runs/${original.result.run.id}/restart`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ expectedRevision: profile.revision }),
+  });
+
+  assert.ok(setPreview(false).ok);
+  assert.equal((await restart()).status, 409);
+  assert.ok(setPreview(true).ok);
+  const sharedInstructions = "Summarize open decisions.";
+  const saveShared = (residents: string) => updateStandingInstructions({ expectedEtag: standingInstructionsView().etag, residents });
+  t.after(() => { saveShared(""); });
+  assert.ok(saveShared(sharedInstructions).ok);
+  assert.equal((await restart({ origin: "https://outside.invalid" })).status, 409);
+  assert.equal(store.getResidentRun(original.result.run.id)?.run.endedAt, null);
+  const response = await restart();
+  assert.equal(response.status, 200, await response.clone().text());
+  const replacement = await response.json() as ResidentLaunchResult;
+  if (replacement.state !== "launched") assert.fail(JSON.stringify(replacement));
+  assert.equal(replacement.run.profileRevision, profile.revision);
+  assert.notEqual(replacement.taskId, original.result.taskId);
+  assert.equal(h.registry.getTask(original.result.taskId)?.status, "running");
+  assert.ok(saveShared("Check only newly filed decisions.").ok);
+  const repository = { text: "Repository rules", mechanism: "claude-sdk-system-prompt-append" as const, sources: [] };
+  const replacementText = h.residents.composeLaunch(h.registry.getTask(replacement.taskId)!, repository, "sdk").text;
+  assert.ok(replacementText.startsWith(`${repository.text}\n\n## Standing instructions for residents\n\n${sharedInstructions}\n\n## Resident role`));
+  assert.doesNotMatch(replacementText, /Check only newly filed decisions/);
+  const originalText = h.residents.composeLaunch(h.registry.getTask(original.result.taskId)!, repository, "sdk").text;
+  assert.doesNotMatch(originalText, /Standing instructions for residents/);
+  const replayResponse = await restart();
+  assert.equal(replayResponse.status, 200, await replayResponse.clone().text());
+  const replay = await replayResponse.json() as ResidentLaunchResult;
+  if (replay.state !== "launched") assert.fail(JSON.stringify(replay));
+  assert.equal(replay.taskId, replacement.taskId);
+  assert.deepEqual(h.dispatched, [original.result.taskId, replacement.taskId]);
+});
+
+test("a profile edit during replacement repository resolution leaves the old run available to restart", async t => {
+  let editProfile: (() => void) | undefined;
+  const h = harness({ resolve: (path) => {
+    editProfile?.();
+    editProfile = undefined;
+    return resolveRepoRoot(path);
+  } });
+  const loop = new ResidentLoop({ registry: h.registry, refreshSession: () => {}, sdk: { sendWhenIdle: async () => null, compact: async () => 1 } });
+  t.after(() => loop.stop());
+  const setPreview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, enabled });
+  assert.ok(setPreview(true).ok);
+  t.after(() => { setPreview(false); });
+  const app = new Hono();
+  registerResidentLoopRoutes(app, { registry: h.registry, loop, residents: h.residents });
+  const profile = profileIn(h);
+  const original = await h.residents.launch(profile.id, { repoRoot: REPO, requestId: "before-racing-restart" });
+  if (!("result" in original) || original.result.state !== "launched") assert.fail(JSON.stringify(original));
+  const runId = original.result.run.id;
+  const restart = (expectedRevision: number) => app.request(`/api/residents/runs/${runId}/restart`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision }),
+  });
+  editProfile = () => assert.ok(h.residents.updateProfile(profile.id, profile.revision, settings({ instructions: "New role" })).ok);
+  const stale = await restart(profile.revision);
+  assert.equal(stale.status, 409, await stale.clone().text());
+  assert.match((await stale.json() as { error: string }).error, /now at revision 2/);
+  assert.equal(store.getResidentRun(runId)?.run.endedAt, null);
+  assert.deepEqual(h.dispatched, [original.result.taskId]);
+
+  const retried = await restart(profile.revision + 1);
+  assert.equal(retried.status, 200, await retried.clone().text());
+  assert.equal((await retried.json() as ResidentLaunchResult).run.profileRevision, profile.revision + 1);
+  assert.equal(runCount(), 2);
 });
 
 test("the restart route ends the old run, leaves its session to the operator, and replays without repeating dispatch", async t => {
@@ -1533,13 +1618,16 @@ test("Restart recovers after ending the old run before replacement reservation, 
   const original = await h.residents.launch(profile.id, { repoRoot: REPO, requestId: "interrupted-restart" });
   if (!("result" in original) || original.result.state !== "launched") assert.fail(JSON.stringify(original));
   assert.equal(h.residents.updateProfile(profile.id, 1, settings({ instructions: "New brief" })).ok, true);
-  const endRun = t.mock.method(h.residents, "endRun");
+  const endOriginalRun = h.residents.endRun.bind(h.residents);
+  const endRun = t.mock.method(h.residents, "endRun", (runId: string) => {
+    endOriginalRun(runId);
+    throw new Error("crash after ending the old run, before reserving the replacement");
+  });
   const createApp = () => {
     const app = new Hono(); app.onError(() => new Response("interrupted", { status: 500 }));
     registerResidentLoopRoutes(app, { registry: h.registry, loop, residents: h.residents });
     return app;
   };
-  const launch = t.mock.method(h.residents, "launch", async () => { throw new Error("crash before reservation"); });
   const path = `/api/residents/runs/${original.result.run.id}/restart`;
   assert.equal((await createApp().request(path, { method: "POST" })).status, 500);
   assert.notEqual(store.getResidentRun(original.result.run.id)!.run.endedAt, null);
@@ -1563,7 +1651,7 @@ test("Restart recovers after ending the old run before replacement reservation, 
     assert.match(markup, />Complete &amp; close</);
     assert.doesNotMatch(markup, /Open new session/);
   }
-  launch.mock.restore();
+  endRun.mock.restore();
   assert.equal(h.dispatched.length, 1);
   await h.residents.stop(); await loop.stop();
   // Fresh owners rehydrate from SQLite; no in-flight promise or live run remains.

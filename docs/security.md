@@ -500,6 +500,13 @@ running Claude session to anyone signed in to the operator's claude.ai account, 
   reader, and the session-control read, gets the session with the link removed. Opening it
   needs the operator's own claude.ai sign-in, and the dashboard's **Open** opens only a
   `https://claude.ai/` address.
+- **Phone messages.** A message typed on the phone counts as the operator's steering for Goal
+  and Foreman, because Claude Code records it on the conversation's own row as typed by a person
+  on another device signed in to the operator's account (`origin.kind: "human"` with a
+  `clientPlatform`). Mission Control's own messages carry ids the driver remembers, so they are
+  never read as the phone's. This reads the transcript the way every other operator turn is read:
+  a process that can write the session's transcript file can already write rows that read as the
+  operator, and Remote Control does not widen that.
 
 ## Inbox card answers
 

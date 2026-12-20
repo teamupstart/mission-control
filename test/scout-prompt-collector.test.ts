@@ -217,3 +217,17 @@ test("scout title projection prefers the live card, then the frozen episode, the
   assert.equal(scoutArchiveTitle(null, null, "Legacy task title"), "Legacy task title");
   assert.equal(scoutArchiveTitle("x".repeat(500), null, "fallback"), "x".repeat(200));
 });
+
+test("a Remote Control turn is the operator's follow-up, whatever the live attribution says", () => {
+  const phone: TranscriptMessage = { ...message("phone", "user", "Check the iOS path too.", 2_000), origin: "remote", clientPlatform: "ios" };
+  const foreman: TranscriptMessage = { ...message("foreman", "user", "Summarise and stop.", 3_000), origin: "foreman" };
+  const collected = collectScoutPromptTrail(TASK, "episode-1", null, deps({
+    messages: [message("opening", "user", `${TASK.intent}\n\n${SCOUT_APPENDIX_MARKER}\ncontract`, 1_000), phone, foreman],
+    // Never consulted for a turn whose own row says the operator typed it on another device.
+    liveOrigin: () => "foreman",
+  }));
+  assert.deepEqual(collected.trail.entries, [
+    { kind: "initial", text: TASK.intent, at: null },
+    { kind: "follow_up", text: "Check the iOS path too.", at: new Date(2_000).toISOString() },
+  ]);
+});

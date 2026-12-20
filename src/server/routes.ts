@@ -63,6 +63,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
+import { isWorkflowSnoozeId } from "@shared/inbox/workflow-keys.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -11575,7 +11576,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Stuck and Workflow runs share the reminder clock. Either preview can be enabled alone.
   const requireSnoozes: MiddlewareHandler = (c, next) =>
     featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? next() : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
-  const snoozeGate = (itemId: string) => itemId.startsWith("workflow-run:")
+  const snoozeGate = (workflow: boolean) => workflow
     ? WORKFLOW_INBOX_CARDS_FLAG_ID : INBOX_TITLE_BAR_FLAG_ID;
   app.get("/api/attention/snoozes", requireSnoozes, (c) =>
     c.json({ snoozes: listAttentionSnoozes() }));
@@ -11586,7 +11587,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
     const parsed = await parseBody(c, SnoozeAttentionItemSchema);
     if (!parsed.ok) return parsed.res;
-    const disabled = disabledFeatureResponse(c, snoozeGate(parsed.data.itemId));
+    const disabled = disabledFeatureResponse(c, snoozeGate(parsed.data.rule === "workflow-run"));
     if (disabled) return disabled;
     const now = Date.now();
     const snooze = snoozeAttentionItem({
@@ -11603,7 +11604,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
   app.delete("/api/attention/snoozes/:itemId", requireSnoozes, (c) => {
     if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
-    const disabled = disabledFeatureResponse(c, snoozeGate(c.req.param("itemId")));
+    const disabled = disabledFeatureResponse(c, snoozeGate(isWorkflowSnoozeId(c.req.param("itemId"))));
     if (disabled) return disabled;
     const cleared = releaseAttentionSnoozes({ itemId: c.req.param("itemId") }, () => registry.emitAttentionDismissalsChanged());
     return c.json({ ok: true, cleared });

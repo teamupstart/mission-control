@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { isWorkflowItemId, isWorkflowSnoozeId, workflowItemId, workflowSnoozeId } from "../src/shared/inbox/workflow-keys.ts";
 import type { ServerEvent } from "../src/shared/types.ts";
 import type { ReviewManager as ReviewManagerType } from "../src/server/reviews.ts";
 import type { QueueManager } from "../src/server/queue.ts";
@@ -168,7 +169,11 @@ test("an identified agent can neither snooze a Stuck row nor bring one back", as
 test("workflow snoozes require a run and stop, and Stuck rules keep their own prefix and length limit", () => {
   const accepts = (rule: string, itemId: string) =>
     SnoozeAttentionItemSchema.safeParse({ itemId, rule, delay: "15m" }).success;
-  const workflow = "workflow-run:one:one:stall:waiting_for_pr:1";
+  const workflow = workflowSnoozeId("one", "one:stall:waiting_for_pr:1");
+  assert.equal(workflow, "workflow-run:one:one:stall:waiting_for_pr:1");
+  assert.equal(isWorkflowItemId(workflowItemId("one")), true);
+  assert.equal(isWorkflowItemId(workflow), false);
+  assert.equal(isWorkflowSnoozeId(workflowItemId("one")), false);
   assert.equal(accepts("workflow-run", workflow), true);
   const longest = "workflow-run:".padEnd(511, "r") + ":" + "x".repeat(2048);
   assert.equal(accepts("workflow-run", longest), true);
@@ -270,7 +275,6 @@ test("workflow reminders are gated independently and terminal publication or evi
   const { registry, call } = setup();
   new ReviewManager(registry);
   const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
-  const { workflowSnoozeId, workflowItemId } = await import("../src/shared/inbox/fold.ts");
   const post = (id: string) => call("POST", "/api/attention/snoozes",
     { itemId: workflowSnoozeId(id, "this-stop"), rule: "workflow-run", delay: "15m" });
   assert.equal((await post("one")).status, 404);
@@ -324,7 +328,6 @@ test("failed runs retain snoozes and dismissals until archive, orphaning or remo
   const { registry, changes } = setup();
   new ReviewManager(registry);
   const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
-  const { workflowItemId, workflowSnoozeId } = await import("../src/shared/inbox/fold.ts");
   const summary = ladderDetail("changes").summary;
   const now = Date.now();
   for (const end of ["archived", "orphaned", "removed", "cancelled"] as const) {

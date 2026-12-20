@@ -64,6 +64,7 @@ import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS 
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
+import { isWorkflowItemId, isWorkflowSnoozeId } from "./inbox/workflow-keys.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
@@ -1930,7 +1931,7 @@ export const AttentionDismissalKeySchema = z
     occurrence: z.string().max(ATTENTION_DISMISSAL_LIMITS.workflowStopLength),
   })
   .strict()
-  .refine(key => key.itemId.startsWith("workflow-run:") || key.occurrence.length <= ATTENTION_DISMISSAL_LIMITS.occurrenceLength);
+  .refine(key => isWorkflowItemId(key.itemId) || key.occurrence.length <= ATTENTION_DISMISSAL_LIMITS.occurrenceLength);
 export type AttentionDismissalKey = z.infer<typeof AttentionDismissalKeySchema>;
 
 /**
@@ -2018,7 +2019,7 @@ export const SnoozeAttentionItemSchema = z
   })
   .strict()
   .refine(row => row.rule === "workflow-run"
-    ? /^workflow-run:[^:]+:.+/.test(row.itemId)
+    ? isWorkflowSnoozeId(row.itemId)
     : /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
 export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 

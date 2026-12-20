@@ -3,6 +3,7 @@
 // Browser-safe and React-free, so the daemon can fold the same inputs the dashboard does and the
 // two can never disagree about what is owed. `src/web/lib/attention.ts` re-exports these names.
 
+import { workflowItemId, workflowSnoozeId } from "./workflow-keys.ts";
 import type { WorkflowRunSummary } from "../workflow.ts";
 import { workflowAttentionMoves } from "../workflow-recovery-moves.ts";
 import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, type ResidentRunSummary } from "../residents.ts";
@@ -329,17 +330,18 @@ export const INBOX_CATEGORY_OF_KIND = {
   session_context: null,
 } as const satisfies Record<AttentionItem["kind"], InboxCategory | null>;
 
-export type SnoozedWorkflowRow = Pick<WorkflowRunRow, "id" | "session" | "run" | "attention"> & { until: number };
+export type SnoozedWorkflowRow = Pick<WorkflowRunRow, "kind" | "id" | "session" | "run" | "attention"> & { until: number };
 
-export const workflowItemId = (id: string) => `workflow-run:${id}`;
-// The snooze table has one key, so include the occurrence in that key.
-export const workflowSnoozeId = (id: string, stopKey: string) => `${workflowItemId(id)}:${stopKey}`;
+export type SnoozedReminder = SnoozedStuckRow | SnoozedWorkflowRow;
+
+export { workflowItemId, workflowSnoozeId };
 
 /**
  * A Stuck row a "Remind me later" is holding back (`AttentionInput.snoozes`): listed on the
  * Snoozed tab with its return time, never in `items` or `total`.
  */
 export interface SnoozedStuckRow {
+  kind: "session_stuck";
   /** The Stuck row's id, `stuck:<sessionId>`: the item id its snooze is stored under. */
   id: string;
   session: Session;
@@ -779,6 +781,7 @@ export function workflowInboxRows(
     const session = sessionId && reviewSessionById.get(sessionId);
     // Only the live preview projector stamps a verdict.
     if (!attention || !session || claimedRuns.has(run.id)) continue;
+    // A hidden or deferred stop must not resurface as a parked stall or session backstop.
     claimedRuns.add(run.id);
     claimedSessions.add(session.id);
     if (!inboxCategoryOn(input.categories, "workflowRuns")) continue;
@@ -787,7 +790,7 @@ export function workflowInboxRows(
     const snoozeId = workflowSnoozeId(run.id, attention.stopKey);
     const snooze = input.snoozes?.get(snoozeId);
     if (snooze?.rule === "workflow-run" && (input.now === undefined || input.now < snooze.until)) {
-      snoozedWorkflowRuns.push({ id: snoozeId, session, run, attention, until: snooze.until });
+      snoozedWorkflowRuns.push({ kind: "workflow_run", id: snoozeId, session, run, attention, until: snooze.until });
       continue;
     }
     workflowRows.push({
@@ -1043,7 +1046,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     if (snooze && snooze.rule === stall.kind && (input.now === undefined || input.now < snooze.until)) {
       represented.add(session.id);
       if (inboxCategoryOn(input.categories, "stuck")) {
-        snoozedStuck.push({ id: item.id, session, stall, until: snooze.until });
+        snoozedStuck.push({ kind: "session_stuck", id: item.id, session, stall, until: snooze.until });
       }
       continue;
     }

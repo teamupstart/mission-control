@@ -613,8 +613,10 @@ checks again when you click. These actions have no confirmation dialog.
 
 **Dismiss** hides just this stop. **Remind me later** moves it to Snoozed, where **Show now**
 brings it back. When anyone moves the run, the card disappears or updates to the next stop.
-A parked run with its own card no longer raises **Workflow run parked**. Idle's **In your Inbox**
-opens that card. Other idle work keeps its own rules.
+For a parked run, Idle's **In your Inbox** opens the visible card. Turning off **Workflow runs**,
+dismissing the stop or snoozing it also hides that link. The same stop stays out of **Stuck**
+and Idle's **Stalled** section so it cannot ask twice. You can still open the run in **Runs**.
+Other idle work keeps its own rules.
 
 In **Settings > Inbox**, the workflow stall threshold defaults to 15 minutes. Choose a whole
 number from 5 to 240. Time the session spends working does not count toward a stall.

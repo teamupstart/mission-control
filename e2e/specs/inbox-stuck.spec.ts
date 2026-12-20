@@ -217,7 +217,11 @@ test("Resubmit on a real parked run's Stalled card reopens that run through the 
   const preview = (enabled: boolean) => api(daemon, "/api/feature-flags",
     { kind: "flag", id: "workflow-inbox-cards", enabled }, "PUT");
   await preview(true);
-  await row.getByRole("button", { name: "In your Inbox" }).click({ timeout: 20_000 });
+  const inboxLink = row.getByRole("button", { name: "In your Inbox" });
+  await expect(inboxLink).toBeVisible({ timeout: 20_000 });
+  await expect(row.getByRole("button", { name: /Dismiss .* from Stalled/ })).toHaveCount(0);
+  await expect(row.getByRole("button", { name: "Resubmit", exact: true })).toHaveCount(0);
+  await inboxLink.click();
   const card = page.getByRole("region", { name: "Workflow run: Stuck review" });
   await expect(page.getByRole("option").filter({ hasText: "Stuck review" })).toHaveCount(1);
   await card.getByRole("button", { name: "Preview unchanged", exact: true }).click({ timeout: 20_000 });

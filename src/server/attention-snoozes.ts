@@ -1,5 +1,5 @@
 import { ATTENTION_SNOOZE_RULES, type AttentionSnooze } from "@shared/protocol.ts";
-import { workflowItemId } from "@shared/inbox/fold.ts";
+import { workflowItemId, workflowSnoozePrefix } from "@shared/inbox/workflow-keys.ts";
 import { stallRuleDismissalPrefix } from "@shared/inbox/index.ts";
 import { reviewSnoozeDelay, type ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
 import { envVar } from "./config.ts";
@@ -92,7 +92,7 @@ export function forgetWorkflowAttention(runId: string, announce: () => void): vo
   const count = inTransaction(() =>
     Number(db.prepare("DELETE FROM attention_dismissals WHERE item_id = ?").run(id).changes)
     + Number(db.prepare("DELETE FROM attention_snoozes WHERE rule = 'workflow-run' AND instr(item_id, ?) = 1")
-      .run(id + ":").changes));
+      .run(workflowSnoozePrefix(runId)).changes));
   if (count) announce();
 }
 

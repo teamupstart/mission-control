@@ -118,6 +118,15 @@ test("settings, snooze and dismissal follow one stop, then Runs resubmits the ne
   await expect(link).toBeVisible();
   await expect(link).toHaveAccessibleDescription("Open this workflow’s recovery actions in the Inbox");
   await capture(page, "idle");
+  const setVisible = (workflowRuns: boolean) =>
+    api(daemon, "/api/ui/config", { inbox: { categories: { workflowRuns } } }, "PUT");
+  await setVisible(false);
+  await expect(mark(page, 0)).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await expect(page.getByRole("group", { name: /^Why .* stalled$/ })).toHaveCount(0);
+  await setVisible(true);
+  await expect(mark(page, 1)).toBeVisible();
+  await expect(link).toBeVisible();
   await link.click();
   await expect(card(page)).toContainText("waiting for resubmission");
   await expect(page.getByRole("option")).toHaveCount(1);

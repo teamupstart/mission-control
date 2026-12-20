@@ -237,7 +237,7 @@ test("one request is bounded: the largest request is stored whole, one key more 
 });
 
 test("only workflow-run dismissals accept occurrences longer than 64 characters, up to 2048", () => {
-  for (const [itemId, limit] of [["review:r-1", 64], ["workflow-run:run-1", 2048]] as const) {
+  for (const [itemId, limit] of [["review:r-1", 64], ["workflow-run:", 64], ["workflow-run:run-1:stop", 64], ["workflow-run:run-1", 2048]] as const) {
     const accepts = (length: number) => DismissAttentionItemsSchema.safeParse({
       items: [{ itemId, occurrence: "x".repeat(length), basis: 0 }],
     }).success;

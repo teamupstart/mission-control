@@ -38,7 +38,7 @@ import { ReviewCard } from "./ReviewModal.tsx";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import type { Session, ReviewItem } from "@shared/types.ts";
 import type { SnoozedQuestion } from "../lib/review-snooze.ts";
-import { SnoozedInboxRow, SnoozedStuckInboxRow } from "./ReviewSnooze.tsx";
+import { SnoozedInboxRow, SnoozedReminderInboxRow } from "./ReviewSnooze.tsx";
 import { voiceReplyGroupKey } from "@shared/inbox/reply-groups.ts";
 import { ReportCard } from "./ReportCard.tsx";
 import { ReplyCard, ReplyGroupCard, type InboxReplyControls } from "./ReplyCard.tsx";
@@ -716,7 +716,7 @@ export function AttentionInbox({
         renderEntry={(entry) => {
           if (entry.type === "item") return itemNode(entry.item);
           if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
-          if (entry.type === "snoozedStuck") return <SnoozedStuckInboxRow row={entry.stuck} onShowNow={("run" in entry.stuck ? workflowRules : rules)?.onShowNow} />;
+          if (entry.type === "snoozedReminder") return <SnoozedReminderInboxRow row={entry.reminder} onShowNow={(entry.reminder.kind === "workflow_run" ? workflowRules : rules)?.onShowNow} />;
           return (
             <section aria-label="Opened from a notification">
               {pinnedCard(entry.report)}
@@ -768,7 +768,7 @@ function splitHeading(entry: InboxSplitEntry): string {
 function SplitSubject({ entry }: { entry: InboxSplitEntry }): React.JSX.Element {
   if (entry.type === "item") return <ItemSubject item={entry.item} />;
   if (entry.type === "snoozed") return <SessionSubject session={entry.snoozed.session} />;
-  if (entry.type === "snoozedStuck") return <SessionSubject session={entry.stuck.session} />;
+  if (entry.type === "snoozedReminder") return <SessionSubject session={entry.reminder.session} />;
   return <PinnedSubject report={entry.report} />;
 }
 

@@ -1,4 +1,4 @@
-import type { SnoozedWorkflowRow } from "@shared/inbox/fold.ts";
+import type { SnoozedReminder } from "@shared/inbox/fold.ts";
 import { repoLeaf } from "./format.ts";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { inboxListPreview } from "@shared/inbox/preview.ts";
@@ -12,7 +12,7 @@ import {
 import { DEFAULT_INBOX_WRITTEN_DETAIL, type InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
-import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
+import type { AttentionFold, AttentionItem } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
 
@@ -54,7 +54,7 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "parked_finalization",
 ]);
 
-export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedStuck" | "pinned", string> = {
+export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedReminder" | "pinned", string> = {
   ensemble_decision: "Decision",
   session_reviews: "Question",
   workflow_run: "Workflow run",
@@ -70,7 +70,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   voice_replies: "Reply",
   agent_reports: "Report",
   snoozed: "Snoozed",
-  snoozedStuck: "Snoozed",
+  snoozedReminder: "Snoozed",
   pinned: "Report",
 };
 
@@ -101,9 +101,7 @@ export type InboxSplitEntry =
       aliases: readonly string[];
     })
   | (EntryBase & { type: "snoozed"; group: "snoozed"; snoozed: SnoozedQuestion })
-  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` flag. The fold lists
-  // it (`snoozedStuck`) only while its stall persists and the Stuck category is on.
-  | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow | SnoozedWorkflowRow })
+  | (EntryBase & { type: "snoozedReminder"; group: "snoozed"; reminder: SnoozedReminder })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
 
 /**
@@ -116,8 +114,8 @@ export function entrySubjectKey(entry: InboxSplitEntry): string | null {
       return entry.report.sessionId;
     case "snoozed":
       return entry.snoozed.session.id;
-    case "snoozedStuck":
-      return entry.stuck.session.id;
+    case "snoozedReminder":
+      return entry.reminder.session.id;
     case "item": {
       const { item } = entry;
       if ("session" in item) return item.session.id;
@@ -354,14 +352,14 @@ export function inboxSplitEntries(
     at: entry.review.createdAt,
   }));
   const reminders = [...fold.snoozedStuck ?? [], ...fold.snoozedWorkflowRuns ?? []];
-  for (const stuck of reminders.sort((a, b) => a.until - b.until)) {
+  for (const reminder of reminders.sort((a, b) => a.until - b.until)) {
     later.push({
-      type: "snoozedStuck",
-      key: `snoozed:${stuck.id}`,
+      type: "snoozedReminder",
+      key: `snoozed:${reminder.id}`,
       group: "snoozed",
-      stuck,
-      title: "run" in stuck ? stuck.run.workflowName : STUCK_RULE_LABELS[stuck.stall.kind],
-      at: "run" in stuck ? stuck.attention.since : stuck.stall.since ?? null,
+      reminder,
+      title: reminder.kind === "workflow_run" ? reminder.run.workflowName : STUCK_RULE_LABELS[reminder.stall.kind],
+      at: reminder.kind === "workflow_run" ? reminder.attention.since : reminder.stall.since ?? null,
     });
   }
   // One row per report: a notification's report the Reports rows already hold (its chain is

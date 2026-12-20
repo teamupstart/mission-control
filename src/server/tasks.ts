@@ -227,6 +227,7 @@ import {
 import { isPlanTask } from "./plans/prompt.ts";
 import { planDispatchBlock, planSkillsForSession } from "./plans/skills.ts";
 import { grillAction, grillFirstDispatchBlock, grillFirstForSession } from "./grill-first.ts";
+import { repoSetupDispatchBlock, withRepoSetupTaskLock } from "./repo-setup/guards.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { discardTerminalReceipt, pruneTerminalReceipts, restoredTerminalInactive } from "./terminal/dispatch-observation.ts";
 import { cleanupAgentSubprocessEnv } from "./agent-subprocess-env.ts";
@@ -4516,7 +4517,9 @@ export class TaskManager {
       // that is not redundancy: this is the answer the operator's click and the autopilot's
       // pass both read, and that one is the backstop for every door that does not come
       // through here. Null for every other kind, so nothing else changes.
-      const planBlock = planDispatchBlock(t) ?? grillFirstDispatchBlock(t);
+      // An agent setup task's skill gate asks the same question at the same door: a setup skill
+      // turned off since filing, or a harness its invocation no longer matches, leaves it here.
+      const planBlock = planDispatchBlock(t) ?? grillFirstDispatchBlock(t) ?? repoSetupDispatchBlock(t);
       if (planBlock) return { ok: false, error: planBlock, task: t };
       // The same backstop shape for a Persona archived or deleted while the task waited: the
       // click reads the refusal here, and the Dispatcher refuses it again for every other door.
@@ -7761,6 +7764,12 @@ export class TaskManager {
    * whose resources are still tracked must not become a backlog row on top of them.
    */
   async requeue(id: string): Promise<Ok> {
+    // An agent setup task is requeued under its repository's setup lock, so a requeue lands
+    // before or after a Start's or a launch's decision, never between its check and its filing.
+    return withRepoSetupTaskLock(id, () => this.requeueUnlocked(id));
+  }
+
+  private async requeueUnlocked(id: string): Promise<Ok> {
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
     const refusal = taskRequeueRefusal(t);

@@ -170,7 +170,9 @@ import {
   recordLaunchFailureReport,
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
-import { registerRepoSetupRoutes } from "./repo-setup/routes.ts";
+import { registerRepoSetupRoutes, repoSetupFilerDeps } from "./repo-setup/routes.ts";
+import type { RepoSetupStartContext } from "./repo-setup/choice.ts";
+import { repoSetupPullRequestPolicy } from "./repo-setup/guards.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
@@ -1530,6 +1532,8 @@ function ensembleSubmitResponse(result: EnsembleSubmitResult): { status: 200 | 4
  */
 export interface RouteDeps {
   registry: Registry;
+  /** Seams for the setup task filer (`fileRepoSetupTask`): a fake `gh` and test hooks. */
+  repoSetupFiler?: Partial<RepoSetupStartContext["deps"]>;
   reviews: ReviewManager;
   tasks: TaskManager;
   queues: QueueManager;
@@ -1740,6 +1744,7 @@ export const ROUTE_DEP_NAMES = [
   "focusTerminals",
   "systemDefaultTerminal",
   "voiceDecider",
+  "repoSetupFiler",
 ] as const satisfies readonly (keyof RouteDeps)[];
 
 export type RouteDepName = (typeof ROUTE_DEP_NAMES)[number];
@@ -5071,7 +5076,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // Agent setup for a repository (`docs/repo-setup.md`), behind the `repo-setup` preview.
-  registerRepoSetupRoutes(app, registry);
+  registerRepoSetupRoutes(app, registry, repoSetupFilerDeps(deps));
   // Resolve a typed path to its canonical git repo root, so the Foreman allowlist
   // picker stores what the server actually gates on (a realpath'd top-level) and
   // rejects a non-repo path instead of letting a typo sit inertly on the list.
@@ -9270,7 +9275,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       ?? pullRequestRefreshProblem(session ?? null, handoff ?? null, { kind: "create", version: c.req.query("writingVersion") });
     if (problem) return c.json({ error: problem }, 409);
     const policy = readLivePullRequestPolicy();
-    return "error" in policy ? c.json(policy, 409) : c.json(policy);
+    if ("error" in policy) return c.json(policy, 409);
+    // An agent setup task's pull request is always a draft, whatever this machine's preference.
+    const setupTask = session ? registry.taskForSession(session.id, session.cwd) : undefined;
+    return c.json(repoSetupPullRequestPolicy(policy, setupTask?.id));
   });
 
   const readPullRequestWritingSettings = () => {

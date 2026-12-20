@@ -110,6 +110,7 @@ import { startAgentsShadow } from "./discovery/agents-shadow.ts";
 import { CheckLeaseManager, CheckLeaseStore } from "./workflows/check-lease.ts";
 import { CheckRuntime } from "./workflows/check-runtime.ts";
 import { WorkflowCommandArtifactService } from "./workflows/command-artifacts.ts";
+import { subscribeRepoSetupTaskEvents } from "./repo-setup/task-events.ts";
 import { startPrPoller } from "./pr.ts";
 import { reobserveInspectorPr, startInspector } from "./inspector/worker.ts";
 import { refreshRuntimeMeta, startRuntimeMetaPoller } from "./runtime-meta.ts";
@@ -1115,6 +1116,8 @@ setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
 // them with no folder of its own; once such a session leaves, the cleanup is tried again. The
 // session list is handed over only after discovery's first pass (below), so a startup pass can't
 // remove links a surviving session still reads.
+// Every status change of an agent setup task re-reads its repository's setup view.
+const stopRepoSetupTaskEvents = subscribeRepoSetupTaskEvents(registry);
 const stopSessionBundleRelease = registry.subscribe((event) => {
   if (event.type !== "session_remove") return;
   try {
@@ -1740,6 +1743,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   await worktrees.stop();
   stopSkillsReloader();
   stopSessionBundleRelease();
+  stopRepoSetupTaskEvents();
   stopTaskSources();
   // Awaited, unlike its siblings: an in-flight tick may be mid-`gh` on a row it has
   // not settled yet, and exiting there would deliver that row again on the next boot.

@@ -19,6 +19,18 @@ import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevi
   restoreCheckpoint, restoreCheckoutUnchanged } from "./publication-revision.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import type { readUnchangedRepository } from "./unchanged-repository.ts";
+import {
+  REPO_SETUP_DRAFT_READ_WINDOW_MS,
+  REPO_SETUP_STAGE_DEFAULT_BRANCH,
+  REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED,
+  REPO_SETUP_STAGE_NOT_DRAFT,
+  repoSetupPacketInstruction,
+  repoSetupPrIsDraft,
+  repoSetupPrePushProblem,
+  repoSetupReachedDefault,
+  repoSetupUnchangedProblem,
+} from "../repo-setup/guards.ts";
+import { isRepoSetupTask } from "../repo-setup/state.ts";
 import { publicationBaseMatches } from "./pull-request-readback.ts";
 import { pullRequestWritingEnabled } from "../skills/pull-request-policy.ts";
 import { hibernationHoldsConversation } from "@shared/hibernation.ts";
@@ -543,6 +555,13 @@ export interface WorkflowManagerOptions {
    */
   readRepositoryHead?: typeof readWorkflowRepositoryHead;
   readUnchangedRepository?: typeof readUnchangedRepository;
+  /**
+   * An agent setup task's Pull Request stage checks (`docs/repo-setup.md`): the pre-push check
+   * and the draft read. Seams because both shell out to git and `gh`.
+   */
+  repoSetupPrePush?: typeof repoSetupPrePushProblem;
+  repoSetupPrIsDraft?: typeof repoSetupPrIsDraft;
+  repoSetupReachedDefault?: typeof repoSetupReachedDefault;
   readRepositoryId?: typeof readWorkflowRepositoryId;
   adoptedPullRequests?: () => readonly SessionActionAdoptedPullRequest[];
   resolveCommit?: (repoRoot: string, headSha: string) => Promise<string>;
@@ -1465,6 +1484,16 @@ export class WorkflowManager {
   get(id: string): WorkflowDetail | null {
     const workflow = this.store.getWorkflow(id);
     return workflow ? { workflow, versions: this.store.listWorkflowVersionMetadata(id) } : null;
+  }
+
+  /**
+   * Whether the workflow's current published version reaches a Pull Request action from its
+   * session, the stage an agent setup task needs to open its draft pull request.
+   */
+  currentVersionHasPullRequestAction(workflowId: string): boolean {
+    const workflow = this.store.getWorkflow(workflowId);
+    const current = workflow?.currentVersionId ? this.store.getWorkflowVersionById(workflow.currentVersionId) : null;
+    return current ? workflowHasPendingPullRequestAction(current.graph) : false;
   }
 
   /**
@@ -9709,6 +9738,29 @@ export class WorkflowManager {
       }
     }
 
+    // An agent setup task's Pull Request action: before anything asks for a push, `origin` must
+    // still be on GitHub and the branch the action names must not be a default branch; then the
+    // packet asks for a draft and names only that branch, whatever the workflow and
+    // `alwaysDraftPr`. Every other task's packet is unchanged.
+    if (snapshot.completion.kind === "pull_request" && reviewedPullRequest?.kind !== "unchanged") {
+      const setupTask = this.registry.taskForSession(session.id, session.cwd);
+      if (setupTask && isRepoSetupTask(setupTask.id)) {
+        const checkout = workflowCheckoutPath(binding, session) ?? session.cwd;
+        const head = checkout ? await (this.options.readRepositoryHead ?? readWorkflowRepositoryHead)(checkout).catch(() => null) : null;
+        const branch = head?.branch ?? null;
+        const problem = checkout
+          ? await (this.options.repoSetupPrePush ?? repoSetupPrePushProblem)({ checkout, branch }).catch(() => REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED)
+          : REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED;
+        // The checks awaited git: only a still-current, still-undelivered attempt goes on.
+        if (!this.resolveSessionAction(attemptId) || this.store.liveDeliveryForAttempt(attempt.id)) return;
+        if (problem) {
+          this.blockSessionAction(attempt.id, "expectation_unmet", problem, now);
+          return;
+        }
+        stackInstruction = [stackInstruction, repoSetupPacketInstruction(branch)].filter(Boolean).join("\n\n");
+      }
+    }
+
     // `deliveryBlock` re-resolves invoked skills immediately before sending. Pull Request
     // completion can acknowledge an unchanged checkout without invoking a skill.
     const acknowledgeUnchangedCheckout = acknowledgesUnchangedCheckout(snapshot.completion.kind, reviewedPullRequest);
@@ -10153,6 +10205,60 @@ export class WorkflowManager {
         pickedUpAt, settledAt: decision.reason === "awaiting_proof" ? proofRetryStartedAt ?? now : now,
       }, now);
       return;
+    }
+    // An agent setup task's Pull Request stage: when it publishes, it completes only on a draft
+    // pull request; it never passes as unchanged when its head moved past the base it was
+    // provisioned from (a head at the base completes with none); and, either way, it fails when
+    // setup files changed on the default branch without a pull request's merge commit bringing
+    // them there (`repoSetupReachedDefault`): setup work that reached it some other way.
+    if (snapshot.completion.kind === "pull_request") {
+      const setupTask = this.registry.taskForSession(current.session.id, current.session.cwd);
+      const settled = decision.continuationExpectation;
+      if (setupTask && isRepoSetupTask(setupTask.id) && (settled.kind === "no_change" || settled.kind === "pull_request")) {
+        const checkout = repository?.root ?? workflowCheckoutPath(current.binding, current.session) ?? current.session.cwd ?? "";
+        let draft: boolean | null = true;
+        if (settled.kind === "no_change") {
+          const problem = repoSetupUnchangedProblem(setupTask, settled.headOid);
+          if (problem) {
+            this.blockSessionAction(attempt.id, "expectation_unmet", problem, now);
+            return;
+          }
+        } else {
+          draft = await (this.options.repoSetupPrIsDraft ?? repoSetupPrIsDraft)(settled.pullRequestUrl, checkout).catch(() => null);
+          if (!currentObservation()) return;
+          if (draft === false) {
+            this.blockSessionAction(attempt.id, "expectation_unmet", `${REPO_SETUP_STAGE_NOT_DRAFT}: ${settled.pullRequestUrl}`, now);
+            return;
+          }
+        }
+        // Neither a draft beside it nor a head back at its base excuses setup work already on the
+        // default branch.
+        const reached = checkout
+          ? await (this.options.repoSetupReachedDefault ?? repoSetupReachedDefault)({ task: setupTask, checkout }).catch(() => "unknown" as const)
+          : "unknown";
+        if (!currentObservation()) return;
+        if (reached === "reached") {
+          this.blockSessionAction(attempt.id, "expectation_unmet", settled.kind === "pull_request"
+            ? `${REPO_SETUP_STAGE_DEFAULT_BRANCH}: setup files changed on the default branch outside ${settled.pullRequestUrl}`
+            : `${REPO_SETUP_STAGE_DEFAULT_BRANCH}: setup files changed on the default branch outside this task's pull requests`, now);
+          return;
+        }
+        if (draft === null || reached === "unknown") {
+          // GitHub or git did not say: asked again on later passes, from the first unanswered
+          // read, and failed once neither has answered for REPO_SETUP_DRAFT_READ_WINDOW_MS.
+          const waiting = settled.kind === "pull_request" ? "awaiting_pull_request" as const : "awaiting_proof" as const;
+          const since = state.wait === waiting ? state.settledAt ?? now : now;
+          if (now - since >= REPO_SETUP_DRAFT_READ_WINDOW_MS) {
+            this.blockSessionAction(attempt.id, "expectation_unmet",
+              draft === null && settled.kind === "pull_request"
+                ? `${REPO_SETUP_STAGE_NOT_DRAFT}, and GitHub did not say whether ${settled.pullRequestUrl} is one`
+                : `${REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED}: whether setup files changed on the default branch could not be read`, now);
+            return;
+          }
+          this.setSessionActionWait(attempt.id, waiting, { pickedUpAt, settledAt: since }, now);
+          return;
+        }
+      }
     }
     const publication = decision.continuationExpectation;
     let expectation = publication;

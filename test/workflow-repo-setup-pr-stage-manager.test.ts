@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkTask } from "./helpers/session-fixture.ts";
+import { harness, runToAction, SETTLED, waitFor, waitingAttempt } from "./helpers/session-action-harness.ts";
+
+// An agent setup task's Pull Request stage through the real workflow manager: an unchanged proof
+// over a head that moved past the task's provisioned base, with no pull request recorded, fails
+// the stage instead of completing it; a head equal to that base stays unchanged. A task that is
+// not a setup task is unaffected. Every git read is the harness's injected fake.
+
+const { openDb } = await import("../src/server/db.ts");
+const { REPO_SETUP_DRAFT_READ_WINDOW_MS, REPO_SETUP_STAGE_DEFAULT_BRANCH, REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED, REPO_SETUP_STAGE_NO_GITHUB } = await import("../src/server/repo-setup/guards.ts");
+
+const HEAD = "1".repeat(40);
+
+for (const scenario of ["moved", "at-base", "not-setup"] as const) {
+  test(`a setup task's unchanged Pull Request stage: ${scenario}`, async () => {
+    const h = await harness(`repo-setup-stage-${scenario}`, { pullRequest: true, unchangedRepository: true, repositoryHeadOid: HEAD });
+    try {
+      // The harness's checkout is not a git repository, so the pre-push check (its own tests are
+      // in workflow-repo-setup-pr-stage.test.ts) is answered by the manager's seam.
+      const prePush: string[] = [];
+      (h.manager as unknown as { options: Record<string, unknown> }).options.repoSetupPrePush =
+        async (input: { branch: string | null }) => { prePush.push(String(input.branch)); return null; };
+      // A clean default branch here; the reached check's own cases are below and in the guard tests.
+      (h.manager as unknown as { options: Record<string, unknown> }).options.repoSetupReachedDefault = async () => "clear";
+      h.repository.branch = null;
+      const taskId = `repo-setup-stage-task-${scenario}`;
+      if (scenario !== "not-setup") {
+        openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+      }
+      h.registry.upsertTask(mkTask({
+        id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo",
+        baseSha: scenario === "at-base" ? HEAD : "2".repeat(40),
+      }));
+      const runId = await runToAction(h);
+      await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "action not sent");
+      const attempt = waitingAttempt(h, runId)!;
+      const payload = h.store.listDeliveries(runId).map((d) => h.store.getDelivery(d.id)?.payload ?? "").join("\n");
+      assert.equal(payload.includes("## Agent setup pull request"), scenario !== "not-setup", "only a setup task's packet asks for a draft");
+      assert.equal(prePush.length, scenario === "not-setup" ? 0 : 1, "only a setup task's action is checked before any push");
+      h.runActionTurn();
+      await h.manager.sweepSessionActions(SETTLED());
+      await h.settle();
+      const settled = h.store.getAttempt(attempt.id);
+      if (scenario === "moved") {
+        assert.notEqual(settled?.state, "completed");
+        const blocked = h.store.listEvents(runId).find((e) => JSON.stringify(e).includes(REPO_SETUP_STAGE_DEFAULT_BRANCH));
+        assert.ok(blocked, "the stage failed with the default-branch reason");
+      } else {
+        assert.equal(settled?.state, "completed");
+      }
+    } finally { await h.stop(); }
+  });
+}
+
+for (const isDraft of [true, false] as const) {
+  test(`a setup task's Pull Request stage after publication: ${isDraft ? "a draft completes it" : "a ready pull request fails it"}`, async () => {
+    const h = await harness(`repo-setup-draft-${isDraft}`, { pullRequest: true });
+    try {
+      const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+      options.repoSetupPrePush = async () => null;
+      const asked: string[] = [];
+      options.repoSetupPrIsDraft = async (url: string) => { asked.push(url); return isDraft; };
+      options.repoSetupReachedDefault = async () => "clear";
+      const taskId = `repo-setup-draft-task-${isDraft}`;
+      openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+      h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo" }));
+      const runId = await runToAction(h);
+      await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "action not sent");
+      h.runActionTurn();
+      h.adoptPr();
+      await h.manager.sweepSessionActions(SETTLED());
+      await h.settle();
+      assert.equal(asked.length > 0, true, "the stage read whether the pull request is a draft");
+      if (isDraft) {
+        await waitFor(() => h.store.getRun(runId)?.status === "completed", "a draft did not complete the stage");
+      } else {
+        assert.notEqual(h.store.getRun(runId)?.status, "completed");
+        assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes("Agent setup pull request must be a draft")));
+      }
+    } finally { await h.stop(); }
+  });
+}
+
+test("a setup task's draft read that GitHub never answers waits, then fails once the window passes", async () => {
+  const h = await harness("repo-setup-draft-unknown", { pullRequest: true });
+  try {
+    const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+    options.repoSetupPrePush = async () => null;
+    options.repoSetupPrIsDraft = async () => null;
+    options.repoSetupReachedDefault = async () => "clear";
+    const taskId = "repo-setup-draft-task-unknown";
+    openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+    h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo" }));
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "action not sent");
+    h.runActionTurn();
+    h.adoptPr();
+    const first = SETTLED();
+    await h.manager.sweepSessionActions(first);
+    assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request", "an unanswered read waits");
+    await h.manager.sweepSessionActions(first + REPO_SETUP_DRAFT_READ_WINDOW_MS - 1);
+    assert.notEqual(h.store.getRun(runId)?.status, "blocked");
+    await h.manager.sweepSessionActions(first + REPO_SETUP_DRAFT_READ_WINDOW_MS);
+    await h.settle();
+    assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes("GitHub did not say whether")));
+    assert.notEqual(h.store.getRun(runId)?.status, "completed");
+  } finally { await h.stop(); }
+});
+
+for (const reason of [REPO_SETUP_STAGE_DEFAULT_BRANCH, REPO_SETUP_STAGE_NO_GITHUB, REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED]) {
+  test(`a setup task's pre-push refusal blocks the stage before the action is delivered: ${reason}`, async () => {
+    const h = await harness(`repo-setup-prepush-${reason.length}`, { pullRequest: true });
+    try {
+      const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+      options.repoSetupPrePush = async () => reason;
+      const taskId = `repo-setup-prepush-task-${reason.length}`;
+      openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+      h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo" }));
+      const runId = await runToAction(h);
+      await waitFor(() => h.store.listEvents(runId).some((e) => JSON.stringify(e).includes(reason)), "the refusal was not recorded");
+      const actionPackets = h.store.listDeliveries(runId).filter((d) => d.kind === "session_action");
+      assert.deepEqual(actionPackets, [], "no Pull Request action was prepared or delivered");
+      assert.equal(h.injected.length, 0, "nothing was typed into the session");
+      assert.notEqual(h.store.getRun(runId)?.status, "completed");
+    } finally { await h.stop(); }
+  });
+}
+
+test("a setup task whose commits already sit on the default branch fails the stage even beside a draft pull request", async () => {
+  const h = await harness("repo-setup-reached-default", { pullRequest: true });
+  try {
+    const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+    options.repoSetupPrePush = async () => null;
+    options.repoSetupPrIsDraft = async () => true;
+    const asked: string[] = [];
+    options.repoSetupReachedDefault = async (input: { checkout: string }) => { asked.push(input.checkout); return "reached"; };
+    const taskId = "repo-setup-reached-default-task";
+    openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+    h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo", baseSha: "3".repeat(40) }));
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "action not sent");
+    h.runActionTurn();
+    h.adoptPr();
+    await h.manager.sweepSessionActions(SETTLED());
+    await h.settle();
+    assert.ok(asked.length > 0, "the stage asked whether the task's commits reached the default branch");
+    assert.notEqual(h.store.getRun(runId)?.status, "completed");
+    assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes("setup files changed on the default branch outside")));
+  } finally { await h.stop(); }
+});
+
+test("a confirmed draft whose default-branch check never answers waits, then fails with that reason once the window passes", async () => {
+  const h = await harness("repo-setup-reached-unknown", { pullRequest: true });
+  try {
+    const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+    options.repoSetupPrePush = async () => null;
+    options.repoSetupPrIsDraft = async () => true;
+    let asked = 0;
+    options.repoSetupReachedDefault = async () => { asked++; return "unknown"; };
+    const taskId = "repo-setup-reached-unknown-task";
+    openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+    h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo", baseSha: "4".repeat(40) }));
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "action not sent");
+    h.runActionTurn();
+    h.adoptPr();
+    const first = SETTLED();
+    await h.manager.sweepSessionActions(first);
+    assert.ok(asked > 0, "the default-branch check was asked");
+    assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request", "an unanswered check waits, never passes");
+    assert.notEqual(h.store.getRun(runId)?.status, "completed");
+    await h.manager.sweepSessionActions(first + REPO_SETUP_DRAFT_READ_WINDOW_MS - 1);
+    assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request", "still waiting at the instant before the window ends");
+    assert.notEqual(h.store.getRun(runId)?.status, "completed");
+    await h.manager.sweepSessionActions(first + REPO_SETUP_DRAFT_READ_WINDOW_MS);
+    await h.settle();
+    const events = h.store.listEvents(runId).map((e) => JSON.stringify(e));
+    assert.ok(events.some((e) => e.includes("whether setup files changed on the default branch could not be read")), "fails with the default-branch reason");
+    assert.ok(!events.some((e) => e.includes("GitHub did not say whether")), "not the draft read's reason");
+    assert.notEqual(h.store.getRun(runId)?.status, "completed");
+  } finally { await h.stop(); }
+});
+
+test("a setup task reset back to its base after a direct push to the default branch fails the unchanged stage", async () => {
+  const h = await harness("repo-setup-reset-to-base", { pullRequest: true, unchangedRepository: true, repositoryHeadOid: HEAD });
+  try {
+    const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+    options.repoSetupPrePush = async () => null;
+    const asked: string[] = [];
+    options.repoSetupReachedDefault = async (input: { checkout: string }) => { asked.push(input.checkout); return "reached"; };
+    h.repository.branch = null;
+    const taskId = "repo-setup-reset-to-base-task";
+    openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+    h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo", baseSha: HEAD }));
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "action not sent");
+    const attempt = waitingAttempt(h, runId)!;
+    h.runActionTurn();
+    await h.manager.sweepSessionActions(SETTLED());
+    await h.settle();
+    assert.equal(asked.length, 1, "the unchanged outcome asks the default-branch check too");
+    assert.notEqual(h.store.getAttempt(attempt.id)?.state, "completed");
+    assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes("setup files changed on the default branch outside this task's pull requests")));
+  } finally { await h.stop(); }
+});

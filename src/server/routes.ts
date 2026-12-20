@@ -9618,6 +9618,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Personas without a provider override follow this setting. Refresh their top-level SSE
     // projections in the same mutation so the editor never advertises a stale effective model.
     if (previousRunner !== config.runner) personas?.refreshExecution();
+    // Notify in-process listeners (including automatic Inbox summary provenance/isolation checks)
+    // when provider or transport config changes.
+    registry.emitSettingsConfigChanged("llm");
     return config;
   };
   app.get("/api/llm/config", (c) => c.json(visibleLlmConfig(getLlmConfig())));
@@ -9635,6 +9638,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       if (LLM_JOB_SPECS[job].fixedModels && parsed.data.models?.[job]) {
         return c.json({ error: "This job uses a fixed model for each provider." }, 400);
+      }
+      if (LLM_JOB_SPECS[job].originalProviderOnly && parsed.data.runners?.[job]) {
+        return c.json({ error: "This job always uses each conversation's verified original provider." }, 400);
       }
     }
     return c.json(applyLlmSettings(parsed.data));
@@ -10329,6 +10335,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.inbox?.writtenDetail !== undefined) {
       if (operatorRefusal(c)) {
         return c.json({ error: "Only the operator can change Inbox written detail." }, 403);
+      }
+      if (!featureEnabled(FOCUSED_INBOX_FLAG_ID)) {
+        return c.json({ error: "This feature is disabled.", feature: FOCUSED_INBOX_FLAG_ID }, 404);
+      }
+    }
+    // `ui.inbox.automaticSummaries` governs whether eligible Reply text can be sent to the
+    // verified original provider and incur usage, so only the operator can change it while
+    // `focused-inbox` is enabled.
+    if (parsed.data.inbox?.automaticSummaries !== undefined) {
+      if (operatorRefusal(c)) {
+        return c.json({ error: "Only the operator can change automatic Inbox summaries." }, 403);
       }
       if (!featureEnabled(FOCUSED_INBOX_FLAG_ID)) {
         return c.json({ error: "This feature is disabled.", feature: FOCUSED_INBOX_FLAG_ID }, 404);

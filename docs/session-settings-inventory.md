@@ -94,6 +94,7 @@ follow the dashboard's feature and build gates.
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
 | `inbox-written-detail` | 3 | Protected | UI config `ui.inbox.writtenDetail` (`concise` or `detailed`), offered while the `focused-inbox` preview is on. Sessions can find and read it; only the operator can change it in Settings > Inbox because it changes Report writing guidance for future sessions. |
+| `inbox-automatic-summaries` | 3 | Protected | UI config `ui.inbox.automaticSummaries` (`true` by default while `focused-inbox` is on, with operator opt-out). Sessions can find and read it; only the operator can change it in Settings > Inbox because enabling it releases eligible written Reply text to the verified original provider and can incur model usage. |
 | `inbox-sessionControl` | 2 | Read/write | UI config `inbox.categories.sessionControl`, offered while the `inbox-title-bar` flag is on |
 | `inbox-parkedMenus` | 2 | Read/write | UI config `inbox.categories.parkedMenus`, offered while the `inbox-title-bar` flag is on |
 | `inbox-ensembleGates` | 2 | Read/write | UI config `inbox.categories.ensembleGates`, offered while the `inbox-title-bar` flag is on |

@@ -58,6 +58,12 @@ import { resolveBinPath } from "../util/exec.ts";
 import { createFactorySdk } from "../factory-droid/sdk.ts";
 import { factoryTranscript } from "../factory-droid/transcript.ts";
 import { discoverFactoryModels, factoryBin, factoryDispatchEnabled } from "./factory.ts";
+import {
+  claudeReplyProvider,
+  codexReplyProvider,
+  geminiReplyProvider,
+  piReplyProvider,
+} from "./reply-provider.ts";
 
 // The registry of agent harnesses. Extend this; do not start a parallel list.
 //
@@ -150,6 +156,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
     // Stream-json stdin embedded, a pane paste in a terminal: neither has a byte ceiling.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
     terminalInputGuidance: null,
+    replyProvider: claudeReplyProvider,
   },
   // `hooks` was null here, as a statement rather than a gap - "Codex pushes nothing at
   // us". The spike that was supposed to test that claim did, and refuted it: Codex takes
@@ -213,6 +220,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
     // Carry the full request format in turn one. The startup hook supplies the Plan Mode rule.
     terminalInputGuidance: async () => ({ turnOneSuffix: `\n\n${operatorInputGuidance()}` }),
+    replyProvider: codexReplyProvider,
   },
   // Pi (`@earendil-works/pi-coding-agent`), the Phase 5 acceptance harness. The mirror image
   // of Codex on this axis: `hooks: null` (pi pushes nothing - its extensions are in-process
@@ -278,6 +286,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
         },
       };
     },
+    replyProvider: piReplyProvider,
   },
   gemini: {
     resumeTools: geminiResumeTools,
@@ -302,6 +311,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
     advisorEnvironment: null,
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
     terminalInputGuidance: null,
+    replyProvider: geminiReplyProvider,
   },
   factory: {
     ...HARNESS_CAPABILITIES.factory,
@@ -319,6 +329,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
     advisorEnvironment: null,
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
     terminalInputGuidance: null,
+    replyProvider: null,
   },
 };
 

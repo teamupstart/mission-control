@@ -4,7 +4,7 @@ import type { VoiceConversationCoordinator } from "./conversation.ts";
 import { spokenFinalEligibility } from "./direct-answer-policy.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { sessionMessages, type SessionMessages } from "../harness/index.ts";
-import type { ReplyEvidencePage } from "../harness/types.ts";
+import type { ReplyEvidencePage, ReplyGenerationEvidence } from "../harness/types.ts";
 import type { Registry } from "../registry.ts";
 import { openDb } from "../db.ts";
 import { noteAchievementActivity } from "../achievements/activity.ts";
@@ -243,8 +243,13 @@ function readReplyPage(requestId: string, transcript: SessionMessages, start: nu
  * no reply kind, so nothing speaks for it.
  */
 export type WrittenFinalEvidence = "receipt" | "exact-prose" | "parent-chain" | "turn-only" | "unstaged-single-input";
-/** The confirmed final: its native record id, and its text with any trailing receipt line removed. Never logged. */
-export interface WrittenFinal { recordId: string; text: string }
+/** The confirmed final: its native record id, text with any trailing receipt removed, and optional harness generation evidence. Never logged. */
+export interface WrittenFinal {
+  recordId: string;
+  text: string;
+  generation?: ReplyGenerationEvidence | null;
+  mixedProviders?: boolean;
+}
 export type OnWrittenFinal = (sessionId: string, requestId: string, evidence: WrittenFinalEvidence, final: WrittenFinal) => void;
 
 /**
@@ -407,6 +412,24 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
   let legacyHash = row.legacy_final_hash;
   let untaggedHash = row.legacy_untagged_hash;
   let cancelled = false;
+  let turnGeneration: ReplyGenerationEvidence | null = null;
+  let turnProviderKey: string | null = null;
+  let mixedProviders = false;
+  const noteGeneration = (gen: ReplyGenerationEvidence | undefined) => {
+    if (!gen) return;
+    const provider = gen.provider?.trim().toLowerCase() ?? "";
+    const endpoint = gen.endpoint?.trim().toLowerCase() ?? "";
+    const key = provider || endpoint ? `${provider}|${endpoint}` : null;
+    if (key) {
+      if (turnProviderKey !== null && turnProviderKey !== key) mixedProviders = true;
+      turnProviderKey = key;
+    }
+    turnGeneration = {
+      provider: gen.provider ?? turnGeneration?.provider ?? null,
+      model: gen.model ?? turnGeneration?.model ?? null,
+      endpoint: gen.endpoint ?? turnGeneration?.endpoint ?? null,
+    };
+  };
   // Ending processing retires its start even when the final has no proposal or its prose differs.
   // Keep settlement separate: only the verified final path below can admit final speech.
   const endOwnedTurn = (recordTurnId?: string, keepAncestry = false) => {
@@ -423,12 +446,18 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
   };
   for (const record of page.records) {
     if (record.threadId && record.threadId !== threadId) continue;
+    if (record.kind === "context") {
+      noteGeneration(record.generation);
+      continue;
+    }
     if (record.kind === "start") {
       if (seen && turnId !== record.turnId) { cancelled = true; break; }
       turnId = record.turnId;
       cursor = seen ? null : "start:" + turnId;
       legacyHash = null;
       untaggedHash = null;
+      turnProviderKey = null;
+      mixedProviders = false;
       continue;
     }
     // A handoff can begin between native turn boundaries. The verified user record
@@ -457,6 +486,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
     const proseMiss = (): SettleBlocker =>
       row.proposed_final_hash && (ownsRequest() || cursor?.startsWith("shared:")) ? "prose-mismatch" : "shared-turn";
     if (record.kind === "complete") {
+      noteGeneration(record.generation);
       evidence = record.turnId === turnId ? proseEvidence(record.text) : null;
       miss = proseMiss();
       endOwnedTurn(record.turnId);
@@ -501,6 +531,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
         continue;
       }
       if (!seen) continue;
+      if (record.role === "assistant") noteGeneration(record.generation);
       if (cursor?.startsWith("entry:")) cursor = extendEntry(cursor, record.parentId, record.id);
       // The owning completion must confirm untagged Codex prose. A shared turn
       // can contribute a candidate only if the prose matches its pre-steer proposal.
@@ -573,7 +604,14 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
     // which owns the notification.
     if (!onFinal) return "written-final";
     const requestId = settleFinal(row.caller_identity, recordId, row.receipt, evidence, row.request_id);
-    if (requestId) onFinal(row.session_id, requestId, evidence, { recordId, text: parseWrittenReply(record.text)?.answer ?? record.text });
+    if (requestId) {
+      onFinal(row.session_id, requestId, evidence, {
+        recordId,
+        text: parseWrittenReply(record.text)?.answer ?? record.text,
+        ...(turnGeneration ? { generation: turnGeneration } : {}),
+        ...(mixedProviders ? { mixedProviders: true } : {}),
+      });
+    }
     break;
   }
   d.prepare(`UPDATE operator_request_deliveries SET scan_file = ?, scan_offset = ?, request_seen = ?,

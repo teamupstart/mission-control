@@ -181,6 +181,18 @@ const INBOX_WRITTEN_DETAIL_CONTROL: SettingsControl = {
   backup: backupDomains("ui"),
 };
 
+const INBOX_AUTOMATIC_SUMMARIES_CONTROL: SettingsControl = {
+  id: "inbox-automatic-summaries",
+  label: "Automatic Inbox summaries",
+  description: "Automatically combine 2–12 complete unread replies in one verified conversation using its verified original provider, with immediate local fallback and opt-out.",
+  category: "inbox",
+  anchor: "inbox/automatic-summaries",
+  keywords: ["inbox", "automatic", "summaries", "ai summary", "batch", "provider", "opt out", "opt-out", "local preview", "replies"],
+  featureFlag: FOCUSED_INBOX_FLAG_ID,
+  kind: "jump",
+  backup: backupDomains("ui"),
+};
+
 /**
  * The per-harness cards, derived from the harness union rather than hand-listed, so a new
  * agent's card is searchable the moment it exists - the same reason `HarnessesPanel` builds
@@ -1185,6 +1197,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("operational-action"),
   },
   INBOX_WRITTEN_DETAIL_CONTROL,
+  INBOX_AUTOMATIC_SUMMARIES_CONTROL,
   ...INBOX_CATEGORY_CONTROLS,
   // Settings > Achievements, drawn while the `achievements` preview is on. Jumps rather than
   // toggles: the off switch shows a note during the preview, and the chime row sits beside its

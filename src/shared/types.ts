@@ -4302,6 +4302,11 @@ export type ServerEvent =
        * `docs/voice.md` for notice triggers.
        */
       voiceReplyDeliveryFailures?: import("./voice-replies.ts").VoiceReplyDeliveryFailure[];
+      /**
+       * Bounded in-memory automatic Inbox Reply summaries (`focused-inbox` Phase 5), at most 100
+       * groups / 4 KiB each, plus safe content-free fallback reason codes. Absent when off.
+       */
+      inboxReplySummaries?: import("./inbox/automatic-summaries.ts").InboxReplySummarySnapshot;
       tasks: Task[];
       personas: PersonaView[];
       /**
@@ -4520,6 +4525,12 @@ export type ServerEvent =
   | { type: "voice_reply_delivery_failure_remove"; id: string }
   /** The whole list of speakers whose Replies are muted, after a mute or an unmute. */
   | { type: "reply_mutes"; mutes: import("./voice-replies.ts").ReplyMute[] }
+  /** Validated automatic AI summary for one Inbox Reply group (`focused-inbox` Phase 5). */
+  | { type: "inbox_reply_summary_upsert"; summary: import("./inbox/automatic-summaries.ts").InboxReplyGroupSummary }
+  /** Invalidate one Inbox Reply group's AI summary and optionally record a safe local reason. */
+  | { type: "inbox_reply_summary_remove"; groupKey: string; generation: number; reason?: import("./inbox/automatic-summaries.ts").InboxSummaryFallbackReason }
+  /** Clear all derived Inbox Reply summaries (e.g. opt-out, flag rollback, or generation reset). */
+  | { type: "inbox_reply_summaries_clear"; generation: number }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
   | { type: "persona_upsert"; persona: PersonaView }

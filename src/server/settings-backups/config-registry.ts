@@ -93,10 +93,26 @@ export function mergeSettingPayload(
   const current = entry.schema.parse(currentLogicalValue);
   const staged = parseSettingPayload(entry, stagedPayload);
   if (entry.classification.kind === "whole") return entry.schema.parse(staged);
-  return entry.schema.parse({
+  const merged: Record<string, unknown> = {
     ...(current as Record<string, unknown>),
     ...(staged as Record<string, unknown>),
-  });
+  };
+  // Preserve an explicit local opt-out (`inbox.automaticSummaries === false`) when restoring an
+  // older or partial UI backup snapshot that omitted `inbox.automaticSummaries`.
+  if (entry.key === "ui") {
+    const rawInbox = stagedPayload && typeof stagedPayload === "object" && !Array.isArray(stagedPayload)
+      ? (stagedPayload as Record<string, unknown>).inbox
+      : undefined;
+    const snapshotSpecifiesAutomatic = rawInbox !== null
+      && typeof rawInbox === "object"
+      && !Array.isArray(rawInbox)
+      && typeof (rawInbox as Record<string, unknown>).automaticSummaries === "boolean";
+    const currentInbox = (current as { inbox?: { automaticSummaries?: boolean } }).inbox;
+    if (!snapshotSpecifiesAutomatic && currentInbox?.automaticSummaries === false && merged.inbox && typeof merged.inbox === "object") {
+      merged.inbox = { ...(merged.inbox as Record<string, unknown>), automaticSummaries: false };
+    }
+  }
+  return entry.schema.parse(merged);
 }
 
 export interface StagedSettingsConfigRestore {

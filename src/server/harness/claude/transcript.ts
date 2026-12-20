@@ -127,6 +127,7 @@ function advisorResult(
 interface ClaudeRecord {
   id: string; ts: number; role: "user" | "assistant"; text: string; tools: ToolCall[];
   parentId?: string | null; final?: boolean; toolResult?: boolean; advisor?: TranscriptAdvisor; takenMidTurn?: boolean;
+  generation?: { provider?: string | null; model?: string | null; endpoint?: string | null };
 }
 
 function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
@@ -174,7 +175,20 @@ function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
     && (typeof rec.parentUuid === "string" || rec.parentUuid === null) ? rec.parentUuid : undefined;
   const final = rec.type === "assistant" && role === "assistant" && typeof rec.uuid === "string" && !!rec.uuid
     && !rec.parent_tool_use_id && m.stop_reason === "end_turn" && !!text && !tools.length && !advisor;
+  const model = role === "assistant" && typeof m.model === "string" && m.model.trim() ? m.model.trim() : null;
+  const provider = role === "assistant" && typeof rec.provider === "string" && rec.provider.trim()
+    ? rec.provider.trim()
+    : role === "assistant" && typeof m.provider === "string" && m.provider.trim()
+      ? m.provider.trim()
+      : null;
+  const endpoint = role === "assistant" && typeof rec.apiBaseUrl === "string" && rec.apiBaseUrl.trim()
+    ? rec.apiBaseUrl.trim()
+    : null;
+  const generation = role === "assistant" && (model || provider || endpoint)
+    ? { model, provider, ...(endpoint ? { endpoint } : {}) }
+    : undefined;
   return { ...claudeIdentity(rec, role, text), role, text, tools, parentId, final, advisor,
+    ...(generation ? { generation } : {}),
     toolResult: role === "user" && hasToolResult && !conversationText(text) };
 }
 
@@ -209,13 +223,13 @@ function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
   }
   const record = decodeClaudeRecord(o);
   if (!record) return;
-  const { id, role, text, parentId, final, takenMidTurn } = record;
+  const { id, role, text, parentId, final, takenMidTurn, generation } = record;
   if (record.toolResult) {
     if (parentId !== undefined) emit({ kind: "link", id, parentId });
   } else if (role === "user" && /^\[Request interrupted by user(?: for tool use)?\]$/u.test(text)) {
     emit({ kind: "abort" });
   } else {
-    emit({ kind: "message", id, role, text, parentId, final, confirmsUptake: takenMidTurn });
+    emit({ kind: "message", id, role, text, parentId, final, confirmsUptake: takenMidTurn, ...(generation ? { generation } : {}) });
   }
 }
 

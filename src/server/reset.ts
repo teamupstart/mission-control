@@ -158,6 +158,7 @@ export async function resetSession(
         registry.moveAwaitingKey(pendingTurnKey, currentPendingTurnKey);
         registry.clearQueue(noteKeyFor(session));
         registry.clearWorkflowState(noteKeyFor(session));
+        registry.noteSessionReset(session.id);
       }
 
       return { ...r, workIdentityReady };

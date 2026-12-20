@@ -568,7 +568,11 @@ let checkpointer: WalCheckpointer | undefined;
 // 171: repository setup (`repo_setup_prompts`, and the append-only `repo_setup_tasks` and
 //      `repo_setup_prs`), three new empty tables written only while the `repo-setup` flag is on,
 //      except that `deleteTask` saves a setup task's unmerged pull request URLs whatever the flag.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 171;
+// 172: Focused Inbox Phase 5 automatic summaries activation boundary and verified provider
+//      provenance: `inbox_summary_state` (1-row durable activation epoch) and nullable
+//      `summary_epoch`, `provider_provenance`, and `provider_runner` on `voice_replies`, with
+//      no retroactive backfill so pre-activation and legacy rows stay local.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 172;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -3207,9 +3211,18 @@ function createSchemaObjects(d: DatabaseSync): void {
       filing_policy              TEXT,
       coverage_complete          INTEGER,
       delivery_reason            TEXT,
-      held_line_id               TEXT
+      held_line_id               TEXT,
+      summary_epoch              INTEGER,
+      provider_provenance        TEXT,
+      provider_runner            TEXT
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
+    CREATE TABLE IF NOT EXISTS inbox_summary_state (
+      id               INTEGER PRIMARY KEY CHECK (id = 1),
+      active_epoch     INTEGER NOT NULL DEFAULT 0,
+      recording_active INTEGER NOT NULL DEFAULT 0,
+      updated_at       INTEGER NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS reply_mutes (
       source_key  TEXT PRIMARY KEY NOT NULL,
       author_name TEXT NOT NULL,
@@ -7323,6 +7336,11 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "delivery_reason", "TEXT");
     addColumn(d, "voice_replies", "held_line_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
+    // Schema 172: Focused Inbox Phase 5 durable activation epoch and opaque provider provenance.
+    // All nullable with no backfill so legacy and pre-activation Replies stay local.
+    addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
+    addColumn(d, "voice_replies", "provider_provenance", "TEXT");
+    addColumn(d, "voice_replies", "provider_runner", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}

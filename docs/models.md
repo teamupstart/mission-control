@@ -129,6 +129,7 @@ control Workflow reviews.
 | Workflow context | `claude-haiku-4-5` | `MISSION_WORKFLOW_CONTEXT_MODEL` | Compacts Preview evidence, canonically reconciles authored criterion ids, and suggests proof classes without replacing the preserved goal, human decisions, author declarations, or deterministic readiness rules |
 | Ensemble evaluation | `claude-haiku-4-5` | `MISSION_ENSEMBLE_COMPARISON_MODEL` | Ranks Best-of-N candidates, mines a Consensus run's divergences, or scores one Panel-vote ballot per judge, all tool-less. A judging Persona's own model wins over this |
 | Voice routing | Haiku (disabled) or `gpt-6-luna` | Fixed per provider | Settles a spoken sentence the names alone could not: who was meant, or a split across two agents. Behind the `voice` preview; see below |
+| Inbox summaries | `claude-haiku-4-5` (or provider cheap default) | `MISSION_INBOX_SUMMARY_MODEL` | Combines 2 to 12 eligible unread Replies per verified conversation using its verified original provider only. Behind the `focused-inbox` preview; see below |
 
 The configurable models resolve the same way [Foreman's four](foreman.md#which-model-foreman-runs-as) and the
 [GitHub Inspector's one](inspector-and-shipping.md#the-review-model) do: **your setting, then the environment variable, then the
@@ -151,6 +152,15 @@ shared five-second budget. The Claude rung ships off after its retest missed tha
 runs Luna, including for mixed candidates when Codex is the selected background provider.
 See [Voice addressing](voice.md#the-model-step). A decision model with a key, when one
 is in use, answers before this job is asked.
+
+**Inbox summaries** (`inbox-summary`, behind `focused-inbox`) never inherits the app-wide
+provider default and offers no cross-provider override in **Settings > Models** (`PUT /api/llm/config`
+refuses per-job provider overrides for it). Every invocation runs strictly on the conversation's
+verified original provider and account/endpoint scope, with one isolated tool-free attempt
+(no connectors, no MCP servers, no hooks, no session persistence, 20-second timeout). Model and
+reasoning effort overrides apply within that verified provider; when the original provider cannot
+be verified or its active transport cannot guarantee isolation (for example Codex SDK or Gemini
+headless `agy`), Mission Control stays on the deterministic **Local preview** without rerouting.
 
 The title, goal, digest, and Workflow-context jobs are best-effort calls with a deterministic
 fallback, so a missing or logged-out provider degrades their output rather than failing a

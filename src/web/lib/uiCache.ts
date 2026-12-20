@@ -256,6 +256,9 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
       writtenDetail: isInboxWrittenDetail(raw?.inbox?.writtenDetail)
         ? raw.inbox.writtenDetail
         : UI_CONFIG_DEFAULTS.inbox.writtenDetail,
+      automaticSummaries: typeof raw?.inbox?.automaticSummaries === "boolean"
+        ? raw.inbox.automaticSummaries
+        : UI_CONFIG_DEFAULTS.inbox.automaticSummaries,
     },
     inboxCategoriesSeeded: raw?.inboxCategoriesSeeded === true,
     richText: raw?.richText ?? UI_CONFIG_DEFAULTS.richText,

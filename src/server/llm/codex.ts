@@ -347,7 +347,14 @@ function reportCodexSpend(opts: LlmRunOptions, { threadId, usage }: Pick<ReturnT
 
 function codexRun(beforeTurn?: () => void, form?: { account: FormSubscriptionAccount; catalog: MaterializedInput }): LlmRunner["run"] {
   return async (prompt, opts = {}) => {
+    const isolated = opts.isolated === true;
     const grant = opts.grant ?? null;
+    if (isolated && (grant || opts.reviewConversation || (opts.images && opts.images.length > 0))) {
+      throw new Error("codex runner refused isolated call with unsupported options");
+    }
+    if (isolated && !form && resolveCodexTransport() !== "exec") {
+      throw new Error("codex SDK transport cannot guarantee an isolated ephemeral call");
+    }
     if (grant) {
       const refusal = grantRefusal(codexRunner.sandbox, grant);
       throw new Error(`codex runner refused the tool grant: ${refusal ?? "unsupported grant"}`);
@@ -383,6 +390,19 @@ function codexRun(beforeTurn?: () => void, form?: { account: FormSubscriptionAcc
           "-c", 'approval_policy="never"',
           "-c", "features.shell_tool=false",
           "-c", "features.unified_exec=false",
+          ...(isolated ? [
+            "-c", "mcp_servers={}",
+            "-c", "agents.enabled=false",
+            "-c", 'history.persistence="none"',
+            "-c", "include_environment_context=false",
+            "-c", "project_doc_max_bytes=0",
+            "-c", "skills.include_instructions=false",
+            "-c", "features.skip_host_skill_discovery=true",
+            "-c", "features.hooks=false",
+            "-c", "features.memories=false",
+            "-c", "features.code_mode=false",
+            "-c", "features.code_mode_only=false",
+          ] : []),
           // Machine-readable events instead of the human transcript - see `readCodexEvents`.
           // Load-bearing for accounting: an `--ephemeral` run writes no rollout file, so this
           // stream is the only place its token usage is ever stated.
@@ -485,13 +505,13 @@ function codexRun(beforeTurn?: () => void, form?: { account: FormSubscriptionAcc
           if (signal === null && !killed) return;
           done();
           const how = signal ?? (killed ? "on shutdown" : code);
-          reject(form ? privateFormFailure("") :
+          reject(form || isolated ? privateFormFailure("") :
             codexProviderFailure(out) ?? new Error(`codex exited ${how}: ${codexFailureDetail(out, err)}`));
         });
         child.on("close", (code) => {
           if (settled) return;
           done();
-          if (form) {
+          if (form || isolated) {
             const failure = codexPrivateFailure(out, err, code);
             if (failure) {
               reject(failure);
@@ -603,6 +623,9 @@ export const codexRunner: LlmRunner = {
   // Keep the provider-neutral parse retry until a real conformance test proves that stronger
   // promise; advertising it early would make malformed successful output less recoverable.
   structuredOutput: null,
+  get isolatedCallSupported(): boolean {
+    return resolveCodexTransport() === "exec";
+  },
   sandbox: null,
   litter: null,
   killLiveRuns: killLiveCodexRuns,

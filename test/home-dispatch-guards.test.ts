@@ -53,7 +53,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
   // `GET /dispatch/workflow-runs` and `GET /dispatch/workflow-runs/:id` for the workflow band above the Claude Code prompt.
   // `GET /dispatch/retros` for the retro band above the Claude Code prompt.
-  assert.equal(dispatch.length, 44);
+  // `POST /dispatch/repo-setup` for a choice pressed on the Claude Code agent setup row (`docs/repo-setup.md`).
+  assert.equal(dispatch.length, 45);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -262,6 +263,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `voice` or `voice-surface-placement` is off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch, which answers 404 with Voice off.
+  // Focused Inbox Phase 4 adds POST /api/reports/:id/read-with-reply, which answers 404 with `focused-inbox` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
   // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
@@ -269,7 +271,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // snooze rules POST /api/attention/snoozes validates. Its automatic start adds GET
   // /api/workflow-unstarted and POST /api/sessions/:id/workflow-unstarted/hold and /claim, which
   // answer 404 with the preview off, and `autoSubmitUnstartedWorkflows` joins GET /api/foreman/config.
-  assert.equal(others.length, 638);
+  // Agent setup for a repository adds GET and POST /api/repos/setup and GET /api/repos/setup/never,
+  // which answer 404 with `repo-setup` off.
+  assert.equal(others.length, 642);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -290,6 +294,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch (404 with Voice off).
+  // Focused Inbox Phase 4 adds POST /api/reports/:id/read-with-reply (404 with focused-inbox off).
   // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
   // Promoting storage-ledger, inbox-direct-answers, relayed-goal-amendments, automatic-worktree-cleanup,
   // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
@@ -299,8 +304,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // SETUP_FLAG_INPUTS and GET /api/setup/checks' `flagsKey` gains two characters; GET /api/ui/config's
   // default body gains `shapingSignInReminders: {}` (no new route).
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
+  // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
+  // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "ca3c3f8690182fbf24eecdcf9125e523e60d5c87e43d3231bee6a6af975d334f");
+    "0d7253cd6afb5b174ffaeec520e73b8c5b3814ee1bca99014e5be6825f679a62");
 });
 
 function sourceFiles(dir: string): string[] {

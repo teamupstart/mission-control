@@ -1,4 +1,5 @@
 import type { WhatsNewCard } from "./whats-new.ts";
+import type { RepoSetupChangedEvent } from "./repo-setup.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
 import type { ManagedPlanPolicy, TaskPlanInput, PlanIdentity } from "./managed-plans.ts";
@@ -4480,6 +4481,12 @@ export type ServerEvent =
        */
       storageHealth?: import("./storage-health.ts").StorageHealth | null;
       /**
+       * Worktrees automatic cleanup left for the operator, read live from the daemon's sweep.
+       * The empty state while `automatic-worktree-cleanup` is off. Optional so a snapshot from
+       * an older daemon still parses; absent reads as nothing flagged.
+       */
+      worktreeCleanupAttention?: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState;
+      /**
        * The latest committed restore marker, or null when this daemon has restored nothing.
        * Bounded to the same three public scalars as the incremental event. A fresh browser
        * baselines it; a reconnect compares it with the marker seen before the stream gap.
@@ -4734,6 +4741,12 @@ export type ServerEvent =
    */
   | { type: "worktrees_changed"; source?: "automatic_cleanup" }
   /**
+   * What automatic worktree cleanup has flagged for the operator changed: a sweep finished, a
+   * flagged worktree was resolved elsewhere, or a question about them was asked or answered.
+   * Carries the whole bounded state (at most 128 records), replaced whole by the receiver.
+   */
+  | { type: "worktree_cleanup_changed"; state: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState }
+  /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing
    * leaves the aggregate unchanged and publishes no frame.
@@ -4754,6 +4767,8 @@ export type ServerEvent =
    * A clone that lands also moves the repository index, announced by `repo_index_changed`.
    */
   | { type: "repo_clone_changed"; id: string }
+  /** A repository's agent setup state changed; the shape is the setup contract's (`src/shared/repo-setup.ts`). */
+  | RepoSetupChangedEvent
   /**
    * The operator dismissed attention-inbox rows. An invalidation signal: each open dashboard
    * re-reads `GET /api/attention/dismissals`, so a row dismissed in one window leaves the

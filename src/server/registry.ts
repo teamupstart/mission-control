@@ -4,7 +4,8 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { whatsNewSnapshot } from "./whats-new.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
@@ -829,6 +830,7 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // `repo_index_changed` too: which directories are indexed feeds the Dispatch picker only.
   // `repo_clone_changed` likewise: a clone job's progress is no stage figure, and a clone that
   // lands reaches the Line through its own index and task frames.
+  // `repo_setup_changed` too: a repository's agent setup choices feed the new-task form's note only.
   // `pipeline_upsert` / `pipeline_remove` are DELIBERATELY absent, and the question was
   // asked rather than skipped. The Line folds Mission Control's own execution - its
   // sessions, tasks, runs and ensembles - and a pipeline run is a second engine's, which
@@ -1258,6 +1260,7 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "reply_mutes":
     case "attention_dismissals_changed":
     case "settings_restored":
+    case "worktree_cleanup_changed":
       return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
     case "settings_config_changed":
       return event.domain === "ui" && featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
@@ -1808,6 +1811,11 @@ export class Registry extends EventEmitter {
    * and no problems" and hide the real answer the Storage panel reads from its route.
    */
   private storageHealth: StorageHealth | null = null;
+  /**
+   * Reads what automatic worktree cleanup flagged for the operator, live from its sweep. The
+   * sweep holds the one copy; the registry never keeps a second one.
+   */
+  private worktreeCleanupAttentionReader: (() => WorktreeCleanupAttentionState) | null = null;
   /** Last Line fold emitted, for the same reason as the two above. */
   private lastLineSummary: LineSummary | null = null;
   private lastLineSummaryAt = 0;
@@ -2106,6 +2114,7 @@ export class Registry extends EventEmitter {
     keepAwake: KeepAwakeStatus;
     pause: PauseState;
     storageHealth: StorageHealth | null;
+    worktreeCleanupAttention: WorktreeCleanupAttentionState;
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
     const featureFlags = getFeatureFlagsConfig();
@@ -2172,8 +2181,35 @@ export class Registry extends EventEmitter {
       // The held state, pushed by `PauseManager` on every change - two nullable singletons.
       pause: this.pauseState,
       storageHealth: this.storageHealth,
+      worktreeCleanupAttention: this.worktreeCleanupAttention(),
       latestSettingsRestore: this.latestSettingsRestore,
     };
+  }
+
+  /** Register the live reader of automatic worktree cleanup's attention state. */
+  setWorktreeCleanupAttentionReader(read: () => WorktreeCleanupAttentionState): void {
+    this.worktreeCleanupAttentionReader = read;
+  }
+
+  /** What automatic worktree cleanup flagged for the operator: the empty state while its flag is off. */
+  worktreeCleanupAttention(): WorktreeCleanupAttentionState {
+    if (!this.worktreeCleanupAttentionReader || !featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)) {
+      return EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE;
+    }
+    try {
+      return this.worktreeCleanupAttentionReader();
+    } catch (error) {
+      console.error("[worktrees] cleanup attention could not be read:", error);
+      return EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE;
+    }
+  }
+
+  /** Broadcast a changed attention state to every open dashboard. Never stored here. */
+  emitWorktreeCleanupChanged(state: WorktreeCleanupAttentionState): void {
+    this.emitEvent({
+      type: "worktree_cleanup_changed",
+      state: featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID) ? state : EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE,
+    });
   }
 
   /** Adopt a recomputed storage aggregate. The service already dropped unchanged ones. */
@@ -2502,6 +2538,11 @@ export class Registry extends EventEmitter {
   /** Announce a clone job's change, so every open window re-reads the clone list. Carries the job id only. */
   emitRepoCloneChanged(id: string): void {
     this.emitEvent({ type: "repo_clone_changed", id });
+  }
+
+  /** Announce a repository's changed agent setup state, so an open new-task form re-reads its view. */
+  emitRepoSetupChanged(repoRoot: string): void {
+    this.emitEvent({ type: "repo_setup_changed", repoRoot });
   }
 
   /** Announce a saved database backup config, so every open Storage panel re-reads it. */

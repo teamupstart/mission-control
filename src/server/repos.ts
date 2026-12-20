@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { STATE_DIR, envVar } from "./config.ts";
-import { run, type RunResult } from "./util/exec.ts";
+import { run, runUnanswered } from "./util/exec.ts";
 import { bareRepositoryStatus, isBareRepository, mainRepoRoot } from "./util/git.ts";
 import { indexedDirectories } from "./repo-index-config.ts";
 import { z } from "zod";
@@ -982,20 +982,19 @@ export async function insideWorkTree(
   p: string,
   git: typeof run = run,
 ): Promise<"worktree" | "not-worktree" | "unknown"> {
-  if (!existsSync(p)) return "not-worktree";
+  // Asynchronous, so a stalled mount does not hold the event loop while a caller's deadline waits.
+  try {
+    await access(p);
+  } catch {
+    return "not-worktree";
+  }
   const r = await git("git", ["-C", p, "rev-parse", "--is-inside-work-tree"]);
   if (unanswered(r)) return "unknown";
   return r.code === 0 && r.stdout.trim() === "true" ? "worktree" : "not-worktree";
 }
 
-/**
- * A git call that never answered: killed, overflowed, no exit code, or no process at all,
- * which is how `run` reports Git failing to start (not found, or refused by the kernel)
- * alongside a `code` of 1. Nothing it printed says anything about the path.
- */
-function unanswered(r: RunResult): boolean {
-  return r.outcomeUnknown || r.overflowed || r.code === null || r.childPid === null;
-}
+/** A git call that never answered (`runUnanswered`): nothing it printed says anything about the path. */
+const unanswered = runUnanswered;
 
 export async function resolveRepoRoot(p: string): Promise<string | null> {
   const probed = await probeRepoRoot(p);

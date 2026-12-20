@@ -84,8 +84,10 @@ export type AutomaticLeftoverOutcome =
   /**
    * `targets` lists only what was already moved before a refusal: a blocked preview moves
    * nothing. `needsOperator` marks a skip only a person can resolve, such as local work.
+   * `inconclusive` marks a preview that could not complete a read it needed, such as process
+   * occupancy: it proves nothing about the folder, either way.
    */
-  | { kind: "skipped"; reasons: string[]; targets: Array<{ id: string; path: string }>; needsOperator?: boolean };
+  | { kind: "skipped"; reasons: string[]; targets: Array<{ id: string; path: string }>; needsOperator?: boolean; inconclusive?: boolean };
 import {
   inspectWorktreeOccupancy,
   describeWorktreeOccupants,
@@ -525,7 +527,10 @@ export class WorktreeOperationsService {
       if (!leftovers) return { kind: "skipped", reasons: ["leftover checkouts are not available"], targets: [] };
       const part = await leftovers.preview(request, this.pendingPaths(null));
       const targets = part.affected.map(({ id, path }) => ({ id, path }));
-      if (part.blockers.length > 0) return { kind: "skipped", reasons: part.blockers, targets: [] };
+      if (part.blockers.length > 0) {
+        const inconclusive = part.risks.some((risk) => risk.key === "unknown-occupancy");
+        return { kind: "skipped", reasons: part.blockers, targets: [], ...(inconclusive ? { inconclusive } : {}) };
+      }
       // Files no commit holds are uncommitted work. An operator's removal archives them after an
       // acknowledgement; an automatic one never decides that for them, so it leaves the folder.
       if (part.risks.some((risk) => risk.key === "local-files")) {

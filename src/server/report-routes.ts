@@ -1,4 +1,5 @@
 import type { Context, Hono } from "hono";
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   McpPostReportSchema,
   ReportFollowUpSchema,
@@ -6,11 +7,14 @@ import {
   ReportMuteBodySchema,
   ReportPublishSchema,
   ReportReadAllSchema,
+  ReportReadWithReplySchema,
   ReportReplySchema,
 } from "@shared/protocol.ts";
 import { reportReceipt } from "@shared/reports.ts";
 import { checkToken } from "./auth.ts";
+import { disabledFeatureResponse } from "./feature-flags/index.ts";
 import { parseBody } from "./http-body.ts";
+import { loopbackOriginOnly } from "./loopback.ts";
 import { operatorRefusal as baseOperatorRefusal } from "./operator-policy.ts";
 import { readReportGuidance, writeReportGuidance } from "./report-guidance.ts";
 import type { Registry } from "./registry.ts";
@@ -162,6 +166,23 @@ export function registerReportRoutes(
     if (!reports) return unavailable(c);
     const report = reports.markRead(c.req.param("id"), "mark-read");
     return report ? c.json({ report }) : c.json({ error: "no such report" }, 404);
+  });
+
+  // Explicitly labeled transactional joint read for a visible paired Report + linked Reply
+  // (`focused-inbox` Phase 4). Validates both IDs, exact Report version, visibility, membership,
+  // snapshot token, and pending operations in one transaction before publishing either event.
+  app.post("/api/reports/:id/read-with-reply", async (c) => {
+    const disabled = disabledFeatureResponse(c, FOCUSED_INBOX_FLAG_ID);
+    if (disabled) return disabled;
+    if (!loopbackOriginOnly(c)) return c.json({ error: "forbidden" }, 403);
+    const refusal = operatorRefusal(c);
+    if (refusal) return c.json({ error: refusal }, 403);
+    if (!reports) return unavailable(c);
+    const parsed = await parseBody(c, ReportReadWithReplySchema, { strict: true });
+    if (!parsed.ok) return bodyRefusal(c, parsed);
+    const outcome = reports.markReadWithReply(c.req.param("id"), parsed.data);
+    if (outcome.ok) return c.json({ report: outcome.report, reply: outcome.reply, alreadyRead: outcome.alreadyRead });
+    return c.json({ error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) }, outcome.status);
   });
 
   // Reply. Delivered as the operator's own message, so it is echoed and captured exactly as a

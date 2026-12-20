@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PRIMARY_ACTION_IDS } from "../src/shared/telemetry-sources/primary-actions.ts";
+import { WORKFLOW_ACTION_ROUTES } from "../src/shared/workflow-actions.ts";
 import {
+  WORKFLOW_LIBRARY_ACTIONS,
   WORKFLOW_LIBRARY_GATES,
   WORKFLOW_LIBRARY_OPERATIONS,
   WORKFLOW_LIBRARY_TOOL_DESCRIPTION,
@@ -28,14 +31,44 @@ test("every operation has a schema, a gate, a summary, an example it accepts and
   }
 });
 
-test("phase 1 offers exactly the read operations, so its Copilot read tags are all of them", () => {
-  assert.deepEqual(WORKFLOW_LIBRARY_OPERATIONS.map((entry) => entry.name), [
+test("phase 1 offers the reads and phase 3 appends the direct writes, each with its Copilot tags", () => {
+  const reads = [
     "describe", "list_workflows", "get_workflow", "get_version", "validate",
     "list_personas", "get_persona", "list_session_actions", "get_session_action", "list_commands",
-  ]);
-  assert.ok(WORKFLOW_LIBRARY_OPERATIONS.every((entry) => entry.gate === "read"));
-  assert.deepEqual(workflowLibraryCallTags("read"), WORKFLOW_LIBRARY_OPERATIONS.map((entry) => `workflow_library:${entry.name}`));
-  assert.deepEqual(workflowLibraryCallTags("direct"), []);
+  ];
+  const writes = [
+    "create_workflow", "duplicate_workflow", "update_workflow", "delete_workflow", "archive_workflow", "restore_workflow",
+    "create_persona", "update_persona", "archive_persona", "set_persona_repository_access",
+    "create_session_action", "update_session_action", "archive_session_action",
+  ];
+  // Append only: Phase 1's reads keep their places, and Phase 3's writes follow them.
+  assert.deepEqual(WORKFLOW_LIBRARY_OPERATIONS.map((entry) => entry.name), [...reads, ...writes]);
+  assert.deepEqual(workflowLibraryCallTags("read"), reads.map((name) => `workflow_library:${name}`));
+  assert.deepEqual(workflowLibraryCallTags("direct"), writes.map((name) => `workflow_library:${name}`));
+  assert.deepEqual(workflowLibraryCallTags("carded"), [], "Phase 4 adds the carded writes");
+});
+
+test("every direct write records one telemetry action, and no read records any (C9)", () => {
+  const direct = WORKFLOW_LIBRARY_OPERATIONS.filter((entry) => entry.gate === "direct").map((entry) => entry.name);
+  assert.deepEqual(Object.keys(WORKFLOW_LIBRARY_ACTIONS).sort(), [...direct].sort());
+  const known = new Set([...WORKFLOW_ACTION_ROUTES.map((route) => route[2]), ...PRIMARY_ACTION_IDS]);
+  for (const [operation, action] of Object.entries(WORKFLOW_LIBRARY_ACTIONS)) {
+    assert.ok(known.has(action), `${operation} records ${action}, an action the Library already counts`);
+  }
+});
+
+test("every write's input reuses the Library's own field schemas, so both surfaces accept the same values", () => {
+  const createPersona = workflowLibraryOperation("create_persona")!;
+  assert.equal(createPersona.input.safeParse({ name: "R", guidanceMarkdown: "   " }).success, false, "guidance cannot be blank");
+  assert.equal(createPersona.input.safeParse({ name: "R", guidanceMarkdown: "# R", path: "/etc/passwd" }).success, false,
+    "no import from a path");
+  const updateAction = workflowLibraryOperation("update_session_action")!;
+  assert.equal(updateAction.input.safeParse({ sessionActionId: "a", expectedRevision: 1 }).success, false, "an update must change something");
+  assert.equal(updateAction.input.safeParse({ sessionActionId: "a", expectedRevision: 1, completion: { kind: "deploy" } }).success, false);
+  const updateWorkflow = workflowLibraryOperation("update_workflow")!;
+  assert.equal(updateWorkflow.input.safeParse({ workflowId: "w", expectedDraftRevision: 1, confirmReplaceGraph: true }).success, false,
+    "confirmReplaceGraph alone changes nothing");
+  assert.equal(updateWorkflow.input.safeParse({ workflowId: "w", expectedDraftRevision: 0, name: "x" }).success, false);
 });
 
 test("describe renders the index and each operation deterministically from the enforced schema", () => {

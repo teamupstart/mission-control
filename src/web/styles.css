@@ -24318,13 +24318,11 @@ button.wf-carried.is-link:focus-visible {
   cursor: pointer;
   transition:
     border-color 0.14s ease,
-    background 0.14s ease,
-    transform 0.14s ease;
+    background 0.14s ease;
 }
 .display-hub-card:hover {
   border-color: color-mix(in oklab, var(--working) 55%, var(--border));
   background: var(--panel-2);
-  transform: translateY(-1px);
 }
 .display-hub-card:focus-visible {
   outline: 2px solid var(--select);
@@ -35541,7 +35539,6 @@ span.line-run-prov {
   border-radius: 10px;
   cursor: grab;
   transition:
-    transform 0.14s ease,
     border-color 0.14s ease,
     opacity 0.14s ease;
 }
@@ -35557,7 +35554,6 @@ span.line-run-prov {
   opacity: 0.75;
 }
 .bl-card:hover {
-  transform: translateY(-1px);
   border-color: color-mix(in oklab, var(--pr-merged) 45%, var(--border));
 }
 .bl-card:active {
@@ -36572,6 +36568,8 @@ span.line-run-prov {
 
 /* ---- board tile ---- */
 .tile {
+  --tile-border-tone: var(--tone-color, var(--neutral));
+  --tile-border-mix: 0%;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -36582,7 +36580,7 @@ span.line-run-prov {
   font: inherit;
   color: var(--fg);
   background: linear-gradient(var(--panel), var(--panel-2));
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in oklab, var(--tile-border-tone) var(--tile-border-mix), var(--border));
   border-radius: 10px;
   box-shadow: var(--shadow);
   cursor: pointer;
@@ -36634,12 +36632,20 @@ span.line-run-prov {
   line-height: inherit;
   cursor: pointer;
 }
+/* Non-geometric hover feedback only: translating a card upward on `:hover` lifts its own
+   hit-test box off a pointer resting on the bottom edge, which cancels `:hover` and drops
+   the card back onto the pointer every frame. Raising `--tile-border-mix` here lets every
+   tone-bordered state own its resting tint in one place while keeping hover at (0,2,0)
+   specificity so selected, expanded, resident, and drop-over rules still override cleanly. */
 .tile:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in oklab, var(--tone-color, var(--neutral)) 42%, var(--border));
+  border-color: color-mix(
+    in oklab,
+    var(--tile-border-tone) clamp(42%, calc(var(--tile-border-mix) + 24%), 72%),
+    var(--border)
+  );
 }
 .tile.attention {
-  border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
+  --tile-border-mix: 45%;
   box-shadow:
     var(--shadow),
     0 0 20px color-mix(in oklab, var(--attention) 13%, transparent);
@@ -36681,7 +36687,7 @@ span.line-run-prov {
    which is a different statement from not worth reading. A tint, not a fade. */
 .tile.is-held {
   --tone-color: var(--held);
-  border-color: color-mix(in oklab, var(--held) 30%, var(--border));
+  --tile-border-mix: 30%;
   background: linear-gradient(color-mix(in oklab, var(--held) 7%, var(--panel)), var(--panel-2));
 }
 /* A tile standing on a durable session blocker: waiting on someone other than you. The
@@ -36689,7 +36695,7 @@ span.line-run-prov {
    already defines `--danger`. Declared after `.is-held` so blocked wins the spine. */
 .tile.is-blocked {
   --tone-color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  --tile-border-mix: 45%;
   background: linear-gradient(color-mix(in srgb, var(--danger) 7%, var(--panel)), var(--panel-2));
 }
 .tile-flag.tf-blocked {
@@ -36777,7 +36783,7 @@ span.line-run-prov {
   padding: 8px 10px 8px 13px;
   border-radius: 8px;
   --tone-color: var(--stalled);
-  border-color: color-mix(in oklab, var(--stalled) 28%, var(--border));
+  --tile-border-mix: 28%;
 }
 .tile.is-stalled::before {
   inset-block: 6px;
@@ -36999,7 +37005,7 @@ span.line-run-prov {
 }
 .tile.is-paused {
   --tone-color: var(--paused);
-  border-color: color-mix(in oklab, var(--paused) 34%, var(--border));
+  --tile-border-mix: 34%;
   background: linear-gradient(color-mix(in oklab, var(--paused) 6%, var(--panel)), var(--panel-2));
 }
 /* Hatched rather than solid, so a paused spine never reads as a solid tone at a glance. The
@@ -37009,7 +37015,8 @@ span.line-run-prov {
   background: repeating-linear-gradient(180deg, var(--paused) 0 5px, transparent 5px 8px);
 }
 .tile.is-priority {
-  border-color: color-mix(in oklab, var(--fg) 46%, var(--border));
+  --tile-border-tone: var(--fg);
+  --tile-border-mix: 46%;
   box-shadow:
     var(--shadow),
     0 0 0 1px color-mix(in oklab, var(--fg) 22%, transparent),
@@ -37545,9 +37552,6 @@ span.line-run-prov {
 .pause-control-stage .tile *,
 .pause-control-stage button {
   cursor: default;
-}
-.pause-control-stage .tile:hover {
-  transform: none;
 }
 .pause-control-stage.is-console {
   grid-template-columns: minmax(0, 1fr);
@@ -39404,9 +39408,6 @@ span.line-run-prov {
 .board-card-preview-stage .tile,
 .board-card-preview-stage .tile * {
   cursor: default;
-}
-.board-card-preview-stage .tile:hover {
-  transform: none;
 }
 /* The preview's sub-cards: the stage has no column gap for the tree's pull-up to eat, so it
    sits where the board's gap would leave it. Inert like the tile, so it advertises no fold. */
@@ -49402,7 +49403,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   margin-top: 12px;
 }
 
-/* ---- First-run clone card and clone rows (`repository-clone` preview) ---- */
+/* ---- First-run clone card and clone rows (`repository-clone` flag) ---- */
 .first-run-clone {
   display: flex;
   flex-direction: column;
@@ -49630,7 +49631,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   flex-basis: 100%;
 }
 
-/* The Repo field's clone row (`repository-clone` preview): under the field, a sibling of its label. */
+/* The Repo field's clone row (`repository-clone` flag): under the field, a sibling of its label. */
 .repo-field-clone {
   display: flex;
   flex-direction: column;
@@ -49770,4 +49771,58 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 .voice-reply-history-unavailable {
   font-size: 12px;
+}
+
+.agent-report-additional-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+}
+
+.agent-report-additional-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.agent-report-additional-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-report-additional-original {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.agent-report-additional-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-report-additional-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.agent-report-answer-inline {
+  position: static;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
 }

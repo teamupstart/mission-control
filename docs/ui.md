@@ -12,7 +12,10 @@ cannot act on the shortcut.
 
 A text box can own the shortcut for its own button while it has focus: in the attention inbox an
 open report's default is **Mark read**, but **Cmd+Enter** typed in its reply box sends the reply
-(or does nothing while the box is empty) rather than marking the report read. Under
+(or does nothing while the box is empty) rather than marking the report read. On the
+[Worktree cleanup](worktrees-and-checks.md#operator-attention) inbox card, destructive cleanup
+buttons never bind **Cmd+Enter**; typing a non-empty question illuminates **Respond with question**
+and binds **Cmd+Enter** to start the read-only inspection. Under
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a grouped multi-reply summary
 never binds **Cmd+Enter** to bulk **Mark N read**: expand **Show N originals** and select one
 original reply to bind **Cmd+Enter** and singular voice commands to that individual item. A box names its

@@ -33,7 +33,6 @@ export function createDaemonWorktreeSweep(input: {
   worktrees: Pick<WorktreeManager, "store">;
   operations: Pick<WorktreeOperationsService, "leftoverInventoryForSweep" | "automaticLeftover" | "exclusive">;
   tasks: Pick<TaskManager, "departedSessionBlocker" | "settleDepartedTask">;
-  notice: (notice: { title: string; body: string }) => void;
   now?: () => number;
   holdingRoot?: string;
 }): WorktreeSweep {
@@ -105,7 +104,6 @@ export function createDaemonWorktreeSweep(input: {
     measure: measureLeftoverBytes,
     readState: () => readSweepState(getAppConfig(APP_CONFIG_ENTRIES.worktreeSweep)),
     writeState: (state) => setAppConfig(APP_CONFIG_ENTRIES.worktreeSweep, state),
-    notice: input.notice,
     // Tagged, so the retention nudger does not answer a sweep's own summary with another sweep.
     changed: () => input.registry.emitWorktreesChanged("automatic_cleanup"),
     // The task row does not carry its primary pull request; its session does.

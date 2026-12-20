@@ -8494,6 +8494,425 @@ a.btn {
   font-size: 13px;
 }
 
+/* Automatic worktree cleanup card in the Attention Inbox (Variant B: Compact Triage Table). */
+.inbox-worktree-cleanup {
+  border-left: 3px solid var(--attention);
+}
+.wt-inbox-updated-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--working);
+  background: color-mix(in srgb, var(--working) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--working) 38%, var(--border));
+}
+.wt-inbox-qa-banner {
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--working) 38%, var(--border));
+  background: color-mix(in srgb, var(--working) 9%, var(--panel));
+}
+.wt-inbox-qa-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+.wt-inbox-qa-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.wt-inbox-qa-fallback {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--attention);
+  border: 1px solid color-mix(in srgb, var(--attention) 42%, var(--border));
+  background: color-mix(in srgb, var(--attention) 10%, transparent);
+}
+.wt-inbox-qa-question {
+  margin: 6px 0 4px;
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.wt-inbox-qa-answer {
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.wt-inbox-qa-answer .markdown {
+  padding: 0;
+  font-size: 12.5px;
+}
+.wt-inbox-qa-answer .markdown > :first-child {
+  margin-top: 0;
+}
+.wt-inbox-qa-answer .markdown > :last-child {
+  margin-bottom: 0;
+}
+.wt-inbox-qa-prior {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+}
+.wt-inbox-qa-prior > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 500;
+}
+.wt-inbox-qa-prior-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.wt-inbox-qa-prior-item {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+.wt-inbox-qa-prior-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.wt-inbox-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 6px 0 8px;
+  font-size: 12px;
+}
+.wt-inbox-quick-select {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.wt-inbox-quick-label {
+  font-size: 11.5px;
+  margin-right: 2px;
+}
+.wt-inbox-quick-btn {
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+.wt-inbox-toolbar-stats {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.wt-inbox-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.wt-inbox-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: left;
+}
+.wt-inbox-table thead th {
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.wt-inbox-table tbody td {
+  padding: 7px 8px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-soft);
+}
+.wt-inbox-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.wt-inbox-row.is-completed td:first-child {
+  box-shadow: inset 3px 0 0 var(--idle);
+}
+.wt-inbox-row.is-risky td:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+.wt-inbox-row.is-active td:first-child {
+  box-shadow: inset 3px 0 0 var(--working);
+}
+.wt-inbox-row.is-unowned td:first-child {
+  box-shadow: inset 3px 0 0 var(--attention);
+}
+.wt-inbox-row.is-selected {
+  background: color-mix(in srgb, var(--working) 6%, transparent);
+}
+.wt-inbox-col-sel {
+  width: 32px;
+  text-align: center;
+}
+.wt-inbox-col-sel input[type="checkbox"] {
+  margin: 2px 0 0;
+  cursor: pointer;
+}
+.wt-inbox-col-sel input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.wt-inbox-col-size {
+  white-space: nowrap;
+  text-align: right;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.wt-inbox-label {
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.wt-inbox-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.wt-inbox-row-actions {
+  margin-top: 4px;
+}
+.wt-inbox-inline-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--working);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.wt-inbox-inline-link:hover {
+  opacity: 0.85;
+}
+.wt-inbox-status-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.wt-inbox-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.wt-inbox-status.is-completed {
+  color: var(--idle);
+  border-color: color-mix(in srgb, var(--idle) 42%, var(--border));
+  background: color-mix(in srgb, var(--idle) 12%, transparent);
+}
+.wt-inbox-status.is-failed,
+.wt-inbox-status.is-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.wt-inbox-status.is-cancelled,
+.wt-inbox-status.is-unowned {
+  color: var(--attention);
+  border-color: color-mix(in srgb, var(--attention) 42%, var(--border));
+  background: color-mix(in srgb, var(--attention) 12%, transparent);
+}
+.wt-inbox-status.is-active {
+  color: var(--working);
+  border-color: color-mix(in srgb, var(--working) 42%, var(--border));
+  background: color-mix(in srgb, var(--working) 12%, transparent);
+}
+.wt-inbox-pr {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.wt-inbox-pr.is-merged {
+  color: var(--purple);
+  border-color: color-mix(in srgb, var(--purple) 42%, var(--border));
+  background: color-mix(in srgb, var(--purple) 10%, transparent);
+}
+.wt-inbox-pr.is-open {
+  color: var(--idle);
+  border-color: color-mix(in srgb, var(--idle) 40%, var(--border));
+}
+.wt-inbox-pr.is-closed {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+}
+.wt-inbox-reason {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.wt-inbox-risk-callout {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--danger);
+  font-weight: 500;
+}
+.wt-inbox-details {
+  margin-top: 4px;
+}
+.wt-inbox-details-summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--muted);
+  user-select: none;
+}
+.wt-inbox-details-summary:hover {
+  color: var(--fg);
+}
+.wt-inbox-details-body {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wt-inbox-detail-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.wt-inbox-file-list,
+.wt-inbox-commit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+}
+.wt-inbox-file-status {
+  display: inline-block;
+  min-width: 24px;
+  margin-right: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--attention);
+}
+.wt-inbox-file-path,
+.wt-inbox-commit-sha,
+.wt-inbox-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.wt-inbox-commit-sha {
+  color: var(--working);
+}
+.wt-inbox-detail-more {
+  margin-top: 2px;
+  font-size: 11px;
+}
+.wt-inbox-composer {
+  margin-top: 10px;
+}
+.wt-inbox-composer-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 4px;
+}
+.wt-inbox-composer-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.wt-inbox-composer-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+.wt-inbox-composer-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  resize: vertical;
+}
+.wt-inbox-composer-input:focus {
+  outline: 2px solid var(--working);
+  outline-offset: -1px;
+}
+.wt-inbox-warning {
+  margin: 10px 0 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.wt-inbox-progress {
+  color: var(--working);
+  font-weight: 500;
+}
+.wt-inbox-alert {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, var(--panel));
+  color: var(--danger);
+  font-size: 12px;
+}
+.wt-inbox-alert p {
+  margin: 0;
+}
+.wt-inbox-alert-list {
+  margin: 4px 0 0 16px;
+  padding: 0;
+}
+.wt-inbox-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.wt-inbox-ask-btn {
+  transition: box-shadow 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+.wt-inbox-ask-btn.is-illuminated {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--working) 28%, transparent);
+}
+
 /* Agent reports. A neutral rule, like the rows answered elsewhere: a report is
    something to read, never something owed, so it never borrows the "needs you" accent. */
 .inbox-reports {

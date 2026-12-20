@@ -497,6 +497,18 @@ export const restoreHeldCheckout = (id: string) =>
   worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
     "/api/worktrees/automatic-cleanup/held/" + encodeURIComponent(id) + "/restore", "POST", {});
 
+/** Direct snapshot-bound cleanup for flagged worktrees shown in the Attention Inbox. */
+export const cleanupInboxWorktrees = (itemIds: readonly string[]) =>
+  worktreeRequest<import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeCleanupResult>(
+    "/api/worktrees/inbox-cleanup", "POST", { itemIds: [...itemIds] });
+
+/** Ask a read-only question about flagged worktrees shown in the Attention Inbox. */
+export const askInboxWorktreeQuestion = (
+  payload: import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeQuestionRequest,
+) =>
+  worktreeRequest<import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeQuestionAccepted>(
+    "/api/worktrees/inbox-cleanup/question", "POST", payload);
+
 export const dismissWorktreeOperation = (id: string) =>
   worktreeRequest<Record<string, never>>(`/api/worktrees/operations/${encodeURIComponent(id)}/dismiss`, "POST", {});
 

@@ -530,6 +530,7 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     "session_stuck",
     "session_context",
     "parked_finalization",
+    "worktree_cleanup",
     "launch_failure",
     "voice_replies",
     "agent_reports",
@@ -586,6 +587,21 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     }],
     tasks: [failedLaunch("t-failed", 1)],
     launchFailures: true,
+    worktreeCleanupAttention: {
+      issues: [{
+        id: "task:dirty", targetKind: "task-checkout", sweepClass: "task-checkout",
+        ownership: {
+          kind: "task", taskId: "dirty", taskTitle: "Dirty", taskStatus: "done",
+          completed: true, active: false, terminal: true, sessionId: null,
+          prUrl: null, prNumber: null, prState: null,
+        },
+        label: "Dirty", repoName: "app", repoRoot: "/repo", branch: "feat/x", path: "/tmp/dirty",
+        slotOrdinal: null, checkoutCount: 1, diskBytes: 1024, reason: "dirty checkout",
+        risks: ["local-changes"], blockingFiles: [], blockingFilesTotal: 0,
+        unpushedCommits: [], unpushedCommitsTotal: 0, cleanable: true, defaultSelected: true, detectedAt: 1,
+      }],
+      pendingQuestion: null, qaHistory: [], savedSelectedIds: null, resurfaceRevision: 0, lastSweepAt: 1,
+    },
   });
   assert.deepEqual(result.items.map((item) => item.kind), [...INBOX_SECTION_ORDER]);
 });
@@ -769,13 +785,14 @@ test("a report claims no session: an amber session with a report is still Waitin
   assert.equal(result.toRead, 1);
 });
 
-test("agent_reports is the final fold kind, after Replies and Did not start, which follows parked_finalization", () => {
+test("agent_reports is the final fold kind, after Replies, Did not start, and Worktree cleanup, which follows parked_finalization", () => {
   const order: readonly string[] = INBOX_SECTION_ORDER;
   assert.equal(order.at(-1), "agent_reports");
   // Replies sit directly before Reports: both are something to read.
   assert.equal(order[order.indexOf("agent_reports") - 1], "voice_replies");
   assert.equal(order[order.indexOf("voice_replies") - 1], "launch_failure");
-  assert.equal(order[order.indexOf("launch_failure") - 1], "parked_finalization");
+  assert.equal(order[order.indexOf("launch_failure") - 1], "worktree_cleanup");
+  assert.equal(order[order.indexOf("worktree_cleanup") - 1], "parked_finalization");
   // Whether or not a later phase's `session_stuck` is present, nothing follows Reports in the
   // fold, so the inbox's own Snoozed heading is always the next one.
   assert.ok(!order.slice(order.indexOf("agent_reports") + 1).length);
@@ -1241,6 +1258,136 @@ test("a turn refused as too long is one Did not fit row per session, replaced by
   const dismissed = new Map([[key!.itemId, key!.occurrence]]);
   assert.deepEqual(fold({}, dismissed).items.map((item) => item.id), []);
   assert.deepEqual(fold({ contextNotice: { ...notice, at: 6 } }, dismissed).items.map((item) => item.id), ["context:s-full"]);
+});
+
+// ---- Worktree cleanup rows ----
+
+test("worktree_cleanup folds as 1 To answer item, hides while a question is pending, and resurfaces on change or Q&A answer", () => {
+  const issue = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    targetKind: "task-checkout" as const,
+    sweepClass: "task-checkout" as const,
+    ownership: {
+      kind: "task" as const,
+      taskId: id.replace(/^task:/, ""),
+      taskTitle: id,
+      taskStatus: "done" as const,
+      completed: true,
+      active: false,
+      terminal: true,
+      sessionId: null,
+      prUrl: null,
+      prNumber: null,
+      prState: null,
+    },
+    label: id,
+    repoName: "app",
+    repoRoot: "/repo/app",
+    branch: "feat/demo",
+    path: `/tmp/${id}`,
+    slotOrdinal: null,
+    checkoutCount: 1,
+    diskBytes: 1024,
+    reason: "checkout has uncommitted changes",
+    risks: ["local-changes" as const],
+    blockingFiles: [],
+    blockingFilesTotal: 0,
+    unpushedCommits: [],
+    unpushedCommitsTotal: 0,
+    cleanable: true,
+    defaultSelected: true,
+    detectedAt: 1000,
+    ...over,
+  });
+
+  const baseState = {
+    issues: [issue("task:a"), issue("task:b")],
+    pendingQuestion: null,
+    qaHistory: [],
+    savedSelectedIds: null,
+    resurfaceRevision: 0,
+    lastSweepAt: 2000,
+  };
+
+  const open = foldAttention({
+    sessions: [],
+    reviews: [],
+    ensembles: [],
+    worktreeCleanupAttention: baseState,
+  });
+  assert.deepEqual(open.items.map((item) => [item.kind, item.id]), [["worktree_cleanup", "worktree-cleanup"]]);
+  assert.equal(open.total, 1);
+  assert.equal(open.toRead, 0);
+
+  const asking = foldAttention({
+    sessions: [],
+    reviews: [],
+    ensembles: [],
+    worktreeCleanupAttention: {
+      ...baseState,
+      pendingQuestion: { id: "q-1", question: "Safe to remove?", askedAt: 2500 },
+    },
+  });
+  assert.equal(asking.items.length, 0);
+  assert.equal(asking.total, 0);
+
+  const muted = foldAttention({
+    sessions: [],
+    reviews: [],
+    ensembles: [],
+    categories: { worktreeCleanup: false },
+    worktreeCleanupAttention: baseState,
+  });
+  assert.equal(muted.items.length, 0);
+  assert.equal(muted.total, 0);
+
+  const [key] = attentionDismissalKeys(open.items[0]!);
+  assert.equal(key?.itemId, "worktree-cleanup");
+  const dismissed = new Map([[key!.itemId, key!.occurrence]]);
+  assert.equal(
+    foldAttention({ sessions: [], reviews: [], ensembles: [], dismissed, worktreeCleanupAttention: baseState }).total,
+    0,
+  );
+  // Occurrence hashes sorted issue ids so array order does not defeat dismissal.
+  assert.equal(
+    foldAttention({
+      sessions: [],
+      reviews: [],
+      ensembles: [],
+      dismissed,
+      worktreeCleanupAttention: { ...baseState, issues: [issue("task:b"), issue("task:a")] },
+    }).total,
+    0,
+  );
+  assert.equal(
+    foldAttention({
+      sessions: [],
+      reviews: [],
+      ensembles: [],
+      dismissed,
+      worktreeCleanupAttention: { ...baseState, resurfaceRevision: 1 },
+    }).total,
+    1,
+  );
+  assert.equal(
+    foldAttention({
+      sessions: [],
+      reviews: [],
+      ensembles: [],
+      dismissed,
+      worktreeCleanupAttention: { ...baseState, issues: [issue("task:a", { reason: "new reason" }), issue("task:b")] },
+    }).total,
+    1,
+  );
+  assert.equal(
+    foldAttention({
+      sessions: [],
+      reviews: [],
+      ensembles: [],
+      worktreeCleanupAttention: { ...baseState, issues: [] },
+    }).total,
+    0,
+  );
 });
 
 test("a workflow authoring card whose requester is settling or gone keeps its own answerable row", () => {

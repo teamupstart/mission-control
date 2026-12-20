@@ -1740,7 +1740,11 @@ export function sessionActionWaitsOnOperator(
 type AttentionRun = Pick<WorkflowRunSummary,
   "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention">;
 
-/** The immediate, non-blocked waits shared by the daemon and the legacy fallback. */
+/**
+ * Immediate operator waits shared by the daemon and the legacy fallback.
+ * The bound session pushes the head, so `waiting_for_new_head` alone needs no operator
+ * action. The daemon can still flag an overdue push after the stall interval.
+ */
 export function workflowRunOwesAction(run: AttentionRun): boolean {
   return sessionActionWaitsOnOperator(run.actionWait)
     || (run.status === "waiting_for_session" && !workflowRunResumesItself(run));
@@ -1757,8 +1761,11 @@ export function workflowRunInReview(run: AttentionRun): boolean {
   return workflowRunIsOpen(run.status) || run.attention?.need === "failed";
 }
 
-/** Legacy summaries put every block in the stalled column, including orphaned action waits. */
-export function workflowRunStalled(run: AttentionRun): boolean {
+/**
+ * The Line's "stalled" column holds blocks with no attention, including every legacy block.
+ * A `need: "stall"` verdict means an overdue open run and belongs under "Needs you".
+ */
+export function workflowRunBlockedWithoutAttention(run: AttentionRun): boolean {
   return run.status === "blocked" && run.attention == null;
 }
 
@@ -1771,7 +1778,8 @@ export function workflowRunAttentionSplit(runs: readonly AttentionRun[]): Workfl
   let needsYou = 0;
   let stalled = 0;
   for (const run of runs) {
-    if (workflowRunStalled(run)) stalled++;
+    // A block takes precedence over a leftover action wait because answering it cannot unblock the run.
+    if (workflowRunBlockedWithoutAttention(run)) stalled++;
     else if (workflowRunWaitsOnOperator(run)) needsYou++;
   }
   return { needsYou, stalled };

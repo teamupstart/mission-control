@@ -12,7 +12,7 @@ import {
   workflowRunAttentionParts,
   workflowRunAttentionSplit,
   workflowRunInReview,
-  workflowRunStalled,
+  workflowRunBlockedWithoutAttention,
 } from "@shared/workflow.ts";
 import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
 import { costPerPrToday, fmtUsd } from "@shared/cost.ts";
@@ -285,7 +285,7 @@ function foldWorking(input: LineFoldInput): LineStageSummary {
  */
 function blockedCause(live: readonly WorkflowRunSummary[]): string | null {
   const causes = new Set(
-    live.filter(workflowRunStalled).map((run) => blockedPhaseClause(run.phase)),
+    live.filter(workflowRunBlockedWithoutAttention).map((run) => blockedPhaseClause(run.phase)),
   );
   if (causes.size === 0) return null;
   const only = [...causes];

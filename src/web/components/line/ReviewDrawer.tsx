@@ -4,7 +4,7 @@ import type { WorkflowRunSummary } from "@shared/workflow.ts";
 import {
   workflowRunAttentionParts,
   workflowRunAttentionSplit,
-  workflowRunStalled,
+  workflowRunBlockedWithoutAttention,
   workflowRunWaitsOnOperator,
 } from "@shared/workflow.ts";
 import {
@@ -81,7 +81,7 @@ function RunRow({
   onRemedy: (run: WorkflowRunSummary, remedy: RunRemedy) => void;
 }): React.JSX.Element {
   const steps = runTriageSteps(run);
-  const blocked = workflowRunStalled(run);
+  const blocked = workflowRunBlockedWithoutAttention(run);
   const waiting = !blocked && workflowRunWaitsOnOperator(run);
   const source = run.externalSource ?? null;
   const identity = runRowIdentity(run, sessionName);

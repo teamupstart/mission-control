@@ -1,5 +1,5 @@
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
-import { workflowRunInReview, workflowRunStalled, workflowRunWaitsOnOperator } from "@shared/workflow.ts";
+import { workflowRunBlockedWithoutAttention, workflowRunInReview, workflowRunWaitsOnOperator } from "@shared/workflow.ts";
 import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
 import {
   runRemedy,
@@ -87,12 +87,11 @@ export type ReviewRow = ReviewRunRow | ReviewGroupRow;
 /**
  * A parked run before a live one, and the rows that want a person before either.
  *
- * Deliberately not `workflowRunWaitsOnOperator` alone, which is true of both stopped tiers.
- * The predicate itself is untouched - the strip, the drawer's count and the command palette
- * all still read it - this only decides which of the two sorts first.
+ * Legacy summaries count every block as waiting on the operator. Keep those blocks
+ * in the same stalled tier as the strip and the drawer header.
  */
 function triageRank(run: WorkflowRunSummary): number {
-  if (workflowRunWaitsOnOperator(run) && !workflowRunStalled(run)) return 2;
+  if (workflowRunWaitsOnOperator(run) && !workflowRunBlockedWithoutAttention(run)) return 2;
   if (run.status === "blocked") return 1;
   return 0;
 }
@@ -134,7 +133,7 @@ export function groupReviewRuns(
   // first, because the decision is about the PILE and cannot be made one row at a time.
   const blockedByPhase = new Map<string, WorkflowRunSummary[]>();
   for (const run of ordered) {
-    if (!workflowRunStalled(run)) continue;
+    if (!workflowRunBlockedWithoutAttention(run)) continue;
     const seen = blockedByPhase.get(run.phase);
     if (seen) seen.push(run);
     else blockedByPhase.set(run.phase, [run]);
@@ -143,7 +142,7 @@ export function groupReviewRuns(
   const emitted = new Set<string>();
   const rows: ReviewRow[] = [];
   for (const run of ordered) {
-    const pile = workflowRunStalled(run) ? blockedByPhase.get(run.phase) ?? [] : [];
+    const pile = workflowRunBlockedWithoutAttention(run) ? blockedByPhase.get(run.phase) ?? [] : [];
     if (pile.length < REVIEW_GROUP_MIN) {
       rows.push(row(run));
       continue;

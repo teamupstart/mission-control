@@ -143,6 +143,12 @@ boot's Setup and model-catalog probes running in the daemon, multiplying subproc
 work across four workers. `fixture-startup.spec.ts` measures one application navigation while
 checking that the ordinary dashboard preferences still apply.
 
+`live-duration.spec.ts` keeps the dashboard open across the daemon restart. Before clicking
+**Dispatch**, it waits for the new Pi session in the Fleet rail and checks that the fixture's
+stored flags have removed Inbox and Achievements from the title bar. The row proves the
+dashboard received data from the restarted daemon. The toolbar checks cover the controls
+whose disappearance can move Dispatch during the click after a reload.
+
 cmux `capabilities` and Herdr `status server --json` are native CLI health reads. Their fixture
 entry points answer through a small shell launcher; recorded terminal commands and Herdr's
 socket server still run through the existing Node runtime. Herdr's runtime and health reply

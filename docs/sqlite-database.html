@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>211</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>212</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -647,7 +647,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Workflow definitions and execution</strong><span>55 tables</span></summary>
+              <summary><strong>Workflow definitions and execution</strong><span>56 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>workflow_commands</code><p>The Global Command catalog: one row per built-in workflow slot holding its optional repository-neutral default argv, run budget, timeout, skip-or-block policies, revision, and timestamps. Seeded on first open, so all five rows exist before anything is configured.</p></div>
                 <div class="table-row"><code>workflow_command_overrides</code><p>One repository or subdirectory exception to a slot's default command, keyed uniquely by slot and repository root. The longest matching root wins at resolution time, which is how a monorepo package overrides its repository.</p></div>
@@ -662,6 +662,7 @@ LIMIT 20;
                 <div class="table-row"><code>workflow_runs</code><p>One execution of a binding: status, phase, trigger identity, Inspector gate state, timestamps, and retention markers.</p></div>
                 <div class="table-row"><code>workflow_submissions</code><p>Immutable evidence snapshots scoped by run, repair round, and continuation segment.</p></div>
                 <div class="table-row"><code>workflow_pull_request_drafts</code><p>Writing instructions pinned per workflow binding, run, and repository slot. A staged candidate carries the checkout state against which it was prepared.</p></div>
+                <div class="table-row"><code>workflow_publish_handoffs</code><p>Records each Cancel and open PR request, its optional PR packet, delivery attempts and outcome. Pending packets can retry after the binding is archived, but only for the original conversation.</p></div>
                 <div class="table-row"><code>workflow_evidence_owners</code><p>One conversation-owned generation ledger per stable session note key, including the high-water mark for evidence that applies to every repository.</p></div>
                 <div class="table-row"><code>workflow_evidence_scope_generations</code><p>Repository-specific evidence generation high-water marks, keyed by stable session note and resolved source root, so unrelated repositories do not wake each other's workflows.</p></div>
                 <div class="table-row"><code>workflow_evidence_staging</code><p>Mutable image or UTF-8 text-artifact metadata staged for the next eligible submission. Command exit status remains structured beside the immutable display content. Server-only source locators remain here and never enter model context or API responses.</p></div>

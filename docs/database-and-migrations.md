@@ -115,6 +115,11 @@ instead of `workflow_runs.intent_json`, which stays write-once. Only a row's `cr
 written later, once, by the first round that compacts it. Rows go with their run. See
 [a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
 
+`workflow_publish_handoffs` (schema 176) records the outcome of
+[Cancel and open PR](workflows.md#workflow-attention-preview) in the same transaction that
+archives the binding. Existing databases start with an empty table. The request ID identifies
+retries, and the session ID and conversation key keep a pending packet with its original owner.
+
 `sdk_sessions.remote_control_wanted`, `remote_control_bridge_id`, `remote_control_url` and
 `remote_control_changed_at` (schema 172) record [Remote Control](sessions.md#remote-control) on an
 Agent SDK session: whether the operator turned it on (`0` by default), the remote session a

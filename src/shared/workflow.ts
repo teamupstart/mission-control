@@ -2532,13 +2532,28 @@ export type WorkflowBindingState = (typeof WORKFLOW_BINDING_STATES)[number];
  * action's downstream route, on fresh evidence, without spending a repair round - so sharing
  * the status would hand every action turn to the resumption observer to resubmit.
  */
-export const WORKFLOW_RUN_ENDED_REASONS = ["replaced"] as const;
+export const WORKFLOW_RUN_ENDED_REASONS = ["replaced", "operator_cancel_and_publish", "operator_cancel"] as const;
 /**
- * Why a run was ended by something other than its own result. Only `replaced` exists: a rebind
- * cancelled the run because another workflow took over the task. A run that ended before the
- * reason was recorded has none, and none is ever inferred for it.
+ * A rebind records `replaced`. Detaching on cancellation records `operator_cancel` or
+ * `operator_cancel_and_publish` when a PR packet was prepared. Delivery has its own outcome.
+ * Older runs without a recorded reason keep none.
  */
 export type WorkflowRunEndedReason = (typeof WORKFLOW_RUN_ENDED_REASONS)[number];
+
+export const WORKFLOW_PUBLISH_OUTCOMES = ["none", "pending", "queued", "abandoned"] as const;
+export const WORKFLOW_PUBLISH_REASONS = [
+  "opted_out", "cannot_message", "checkout_unavailable", "nothing_to_publish",
+  "pending", "queued", "conversation_changed", "session_removed", "outbox_unavailable",
+  "outbox_error", "retry_exhausted",
+] as const;
+
+export interface WorkflowPublishResult {
+  runId: string;
+  outcome: (typeof WORKFLOW_PUBLISH_OUTCOMES)[number];
+  reason: (typeof WORKFLOW_PUBLISH_REASONS)[number];
+  /** The outbox accepted the packet. GitHub publication is a separate step. */
+  published: boolean;
+}
 
 export const WORKFLOW_RUN_STATUSES = [
   "capturing",
@@ -5536,6 +5551,8 @@ export interface WorkflowRunSummary {
   wakeAt?: number | null;
   /** Absent outside the preview. Null is a daemon verdict that no person is needed. */
   attention?: WorkflowAttention | null;
+  /** Cached checkout fact for the attention label. A mutation always probes again. */
+  publishable?: boolean | null;
   status: WorkflowRunStatus;
   phase: string;
   /** Computed alongside every summary, including pages and SSE updates. Never persisted. */

@@ -5,7 +5,7 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { whatsNewSnapshot } from "./whats-new.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
@@ -1270,9 +1270,9 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "attention_dismissals_changed":
     case "settings_restored":
     case "worktree_cleanup_changed":
-      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
     case "settings_config_changed":
-      return event.domain === "ui" && featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+      return event.domain === "ui" && (featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID));
     default:
       return false;
   }
@@ -1964,7 +1964,8 @@ export class Registry extends EventEmitter {
       pipelineCommissions: this.listPipelineCommissions(),
       pipelineRuns: this.listPipelineRuns(),
     });
-    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID)) return counts;
+    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID) &&
+        !(featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && this.workflowRunSummaries().some(run => run.attention))) return counts;
     const inbox = this.inboxFiguresNow();
     return inbox ? { ...counts, inbox } : counts;
   }

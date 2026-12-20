@@ -70,6 +70,7 @@ import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS 
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
+import { isWorkflowItemId, isWorkflowSnoozeId } from "./inbox/workflow-keys.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
 import { DEFAULT_INBOX_AUTOMATIC_SUMMARIES } from "./inbox/automatic-summaries-types.ts";
@@ -534,6 +535,7 @@ const PromptOriginSchema = z.enum(["human", "foreman", "workflow"]).default("hum
  * daemon-written turn prefix.
  */
 export const InboxMessageSchema = z.object({
+  runId: z.string().min(1).max(500).optional(),
   kind: z.enum(INBOX_MESSAGE_KINDS as [InboxMessageKind, ...InboxMessageKind[]]),
 });
 export type InboxMessageInput = z.infer<typeof InboxMessageSchema>;
@@ -1924,6 +1926,7 @@ export const ATTENTION_DISMISSAL_LIMITS = {
   keysPerRequest: 5_000,
   itemIdLength: 512,
   occurrenceLength: 64,
+  workflowStopLength: 2048,
 } as const;
 
 /**
@@ -1939,9 +1942,10 @@ export const ATTENTION_DISMISSAL_LIMITS = {
 export const AttentionDismissalKeySchema = z
   .object({
     itemId: z.string().min(1).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
-    occurrence: z.string().max(ATTENTION_DISMISSAL_LIMITS.occurrenceLength),
+    occurrence: z.string().max(ATTENTION_DISMISSAL_LIMITS.workflowStopLength),
   })
-  .strict();
+  .strict()
+  .refine(key => isWorkflowItemId(key.itemId) || key.occurrence.length <= ATTENTION_DISMISSAL_LIMITS.occurrenceLength);
 export type AttentionDismissalKey = z.infer<typeof AttentionDismissalKeySchema>;
 
 /**
@@ -1965,7 +1969,7 @@ export interface AttentionDismissal extends AttentionDismissalKey {
  * dismissal, so it cannot be the operator's latest word on the row. No browser clock is
  * involved; every revision is the daemon's.
  */
-export const AttentionDismissalWriteSchema = AttentionDismissalKeySchema.extend({
+export const AttentionDismissalWriteSchema = AttentionDismissalKeySchema.safeExtend({
   basis: z.number().int().nonnegative(),
 }).strict();
 export type AttentionDismissalWrite = z.infer<typeof AttentionDismissalWriteSchema>;
@@ -1988,8 +1992,8 @@ export const DismissAttentionItemsSchema = z
   .strict();
 
 /**
- * The Stuck rules a "Remind me later" can name: every `StallKind`. A snooze hides only the rule
- * it names, so a session that stalls under another rule shows its Stuck row at once.
+ * Append-only rules for Remind me later. Stuck follows the stall kind. A workflow reminder
+ * follows one stop, including when a new stop has the same kind as its predecessor.
  */
 export const ATTENTION_SNOOZE_RULES = [
   "escalated",
@@ -1997,18 +2001,17 @@ export const ATTENTION_SNOOZE_RULES = [
   "unfinished-work",
   "workflow-parked",
   "workflow-unstarted",
-] as const satisfies readonly StallKind[];
-/** A stall rule a Stuck snooze can name. */
+  "workflow-run",
+] as const satisfies readonly (StallKind | "workflow-run")[];
+/** The rule a reminder hides. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
 // Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
 const _everyStallKindSnoozable: Exclude<StallKind, AttentionSnoozeRule> extends never ? true : never = true;
 void _everyStallKindSnoozable;
 
 /**
- * A Stuck row the operator asked to be reminded about later (`attention_snoozes`), as
- * `GET /api/attention/snoozes` returns it. `itemId` is the row's own id, `stuck:<sessionId>`, so a
- * session holds at most one. It hides the row while the stall's rule is `rule` and the daemon's
- * clock is before `until`; the daemon's snooze sweep deletes it once `until` has passed.
+ * A reminder returned by GET /api/attention/snoozes. The item id is `stuck:<sessionId>` or
+ * `workflow-run:<runId>:<stopKey>`. The daemon's sweep deletes it once `until` has passed.
  */
 export interface AttentionSnooze {
   itemId: string;
@@ -2018,17 +2021,20 @@ export interface AttentionSnooze {
 }
 
 /**
- * Remind me later on a Stuck row (`POST /api/attention/snoozes`). The daemon computes `until` from
+ * Remind me later on an Inbox row (`POST /api/attention/snoozes`). The daemon computes `until` from
  * its own clock and the chosen preset, so no browser clock is ever stored. A newer snooze of the
  * same row replaces the older one.
  */
 export const SnoozeAttentionItemSchema = z
   .object({
-    itemId: z.string().regex(/^stuck:./).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
+    itemId: z.string().max(ATTENTION_DISMISSAL_LIMITS.itemIdLength + ATTENTION_DISMISSAL_LIMITS.workflowStopLength),
     rule: z.enum(ATTENTION_SNOOZE_RULES),
     delay: z.enum(REVIEW_SNOOZE_DELAY_IDS),
   })
-  .strict();
+  .strict()
+  .refine(row => row.rule === "workflow-run"
+    ? isWorkflowSnoozeId(row.itemId)
+    : /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
 export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 
 /**
@@ -8612,6 +8618,7 @@ export const CancelWorkflowRunSchema = z.object({
 export const WorkflowRunActionSchema = z.object({
   requestId: z.string().min(1).max(200),
 });
+export const CancelAndPublishSchema = WorkflowRunActionSchema.extend({ publish: z.boolean().optional() }).strict();
 export type WorkflowRunAction = z.infer<typeof WorkflowRunActionSchema>;
 
 export const RecoverStaleInspectorGrantSchema = z.object({

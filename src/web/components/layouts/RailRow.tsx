@@ -65,6 +65,7 @@ export function RailRow({
   callSignElement,
   resident = null,
   stall = null,
+  onOpenWorkflowInbox,
 }: {
   session: Session;
   /**
@@ -109,6 +110,7 @@ export function RailRow({
    * shows the first fact below the name. The session detail carries the full sheet and fixes.
    */
   stall?: Stall | null;
+  onOpenWorkflowInbox?: () => void;
 }): React.JSX.Element {
   // The rail draws its own badge, so it asks for the transient stop directly - the Console
   // is where a session is watched while it works, and so where the wait is most visible.
@@ -126,7 +128,8 @@ export function RailRow({
   // A stalled card is not drawn as held: the ordering takes a held and stalled session out of the
   // held partition (`orderSessions`), because "a workflow owns the next turn" is exactly what is no
   // longer true of it. The tag, its tooltip and the held tone would say it anyway.
-  const held = heldBy !== null && !stall;
+  const stalled = Boolean(stall || onOpenWorkflowInbox);
+  const held = heldBy !== null && !stalled;
   const ref = useRef<HTMLButtonElement>(null);
   const setRef = useCallback(
     (el: HTMLButtonElement | null) => {
@@ -188,7 +191,7 @@ export function RailRow({
     <>
       <button
         ref={setRef}
-        className={`rail-row tone-${st.tone}${held ? " is-held" : ""}${stall ? " is-stalled" : ""}${
+        className={`rail-row tone-${st.tone}${held ? " is-held" : ""}${stalled ? " is-stalled" : ""}${
           selected ? " selected" : ""}${
           residentMark ? " is-resident" : ""
         }${session.pause ? " is-paused" : ""}${priority ? " is-priority" : ""}`}
@@ -221,8 +224,8 @@ export function RailRow({
               <span className="rail-held">held</span>
             </Tooltip>
           )}
-          {stall && (
-            <Tooltip label={`Stalled: ${stall.reason}`}>
+          {stalled && (
+            <Tooltip label={stall ? `Stalled: ${stall.reason}` : "Workflow in your Inbox"}>
               <span className="rail-stalled">stalled</span>
             </Tooltip>
           )}

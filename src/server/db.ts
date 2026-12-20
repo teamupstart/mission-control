@@ -35,7 +35,7 @@ import type { TaskSourceRef } from "@shared/task-source.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
@@ -580,7 +580,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      `summary_epoch`, `provider_provenance`, and `provider_runner` on `voice_replies`, and
 //      nullable `scan_generation_json` on `operator_request_deliveries`, with no retroactive
 //      backfill so pre-activation and legacy rows stay local.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 175;
+// 176: durable, per-request PR handoffs survive the cancellation of their workflow.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 176;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1989,6 +1990,18 @@ function createSchemaObjects(d: DatabaseSync): void {
       resumption_failure_json TEXT,
       ended_reason          TEXT
     );
+    CREATE TABLE IF NOT EXISTS workflow_publish_handoffs (
+      request_id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL UNIQUE REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      note_key TEXT NOT NULL,
+      packet TEXT,
+      outcome TEXT NOT NULL CHECK(outcome IN (${sqlLiterals(WORKFLOW_PUBLISH_OUTCOMES)})),
+      reason TEXT NOT NULL CHECK(reason IN (${sqlLiterals(WORKFLOW_PUBLISH_REASONS)})),
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_publish_pending
+      ON workflow_publish_handoffs(outcome) WHERE outcome = 'pending';
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_binding
@@ -20502,8 +20515,8 @@ export function clearPendingTurns(noteKey: string, preserveIds: readonly string[
   return d.isTransaction ? clear() : inTransaction(clear);
 }
 
-/** Carry pre-binding outbox rows from a synthetic session id onto the real conversation. */
-export function rekeyPendingTurns(fromKey: string, toKey: string, now: number): boolean {
+/** Move outbox rows with the session, leaving any conversation-bound prefix on its original key. */
+export function rekeyPendingTurns(fromKey: string, toKey: string, now: number, keepPrefix: string | null = null): boolean {
   if (fromKey === toKey) return true;
   const d = openDb();
   d.exec("BEGIN IMMEDIATE");
@@ -20531,8 +20544,8 @@ export function rekeyPendingTurns(fromKey: string, toKey: string, now: number): 
     d.prepare(
       `UPDATE pending_turns
           SET note_key = ?, seq = seq + ?, updated_at = ?
-        WHERE note_key = ?`,
-    ).run(toKey, target.seq, now, fromKey);
+        WHERE note_key = ? AND (? IS NULL OR instr(id, ?) <> 1)`,
+    ).run(toKey, target.seq, now, fromKey, keepPrefix, keepPrefix);
     d.exec("COMMIT");
     return true;
   } catch (err) {

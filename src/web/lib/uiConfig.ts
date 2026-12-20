@@ -52,6 +52,7 @@ let hydrated = false;
 let hydrationRetryTimer: ReturnType<typeof setTimeout> | null = null;
 const writeGeneration = new Map<keyof UiConfig, number>();
 let inboxDetailGeneration = 0;
+let workflowGeneration = 0;
 let inboxAutomaticGeneration = 0;
 const inboxCategoryGeneration = new Map<string, number>();
 let confirmedSkin = current.skin;
@@ -282,6 +283,7 @@ export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal)
     writeGeneration.set(key, generation);
     generations.set(key, generation);
   }
+  const workflowGen = inboxPatch?.workflowRuns ? ++workflowGeneration : undefined;
   const detailGen = inboxPatch?.writtenDetail !== undefined ? ++inboxDetailGeneration : undefined;
   const automaticGen = inboxPatch?.automaticSummaries !== undefined ? ++inboxAutomaticGeneration : undefined;
   const catGens = new Map<string, number>();
@@ -333,6 +335,10 @@ export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal)
         let nextDetail = rollback.inbox.writtenDetail;
         let nextAutomatic = rollback.inbox.automaticSummaries;
         let inboxChanged = false;
+        if (workflowGen !== undefined && workflowGen === workflowGeneration
+            && rollback.inbox.workflowRuns.stallMinutes === inboxPatch.workflowRuns?.stallMinutes) {
+          rollback.inbox = { ...rollback.inbox, workflowRuns: confirmedInbox.workflowRuns };
+        }
         if (detailGen !== undefined && inboxDetailGeneration === detailGen && nextDetail === inboxPatch.writtenDetail) {
           nextDetail = confirmedInbox.writtenDetail;
           inboxChanged = true;

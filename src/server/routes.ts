@@ -63,6 +63,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
+import { isWorkflowSnoozeId } from "@shared/inbox/workflow-keys.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -121,6 +122,8 @@ import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, 
 import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
+import { resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
+import { postRecovery, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
 import { PullRequestDraftError } from "./workflows/pull-request-writing.ts";
@@ -414,6 +417,7 @@ import {
   UnarchiveWorkflowSchema,
   DeleteWorkflowSchema,
   ArchiveWorkflowBindingSchema,
+  CancelAndPublishSchema,
   CancelWorkflowRunSchema,
   GrantWorkflowRepairRoundsSchema,
   RecheckWorkflowInspectorSchema,
@@ -3719,19 +3723,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }, (known?.status ?? 409) as 400 | 403 | 404 | 409 | 410);
     }
   });
-  app.post("/api/workflow-bindings/:id/submit", async (c) => {
+  postRecovery(app, "submit", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, SubmitWorkflowSchema);
     if (!parsed.ok) return parsed.res;
     try {
-      const result = manager.enqueueSubmit(c.req.param("id"), parsed.data);
-      return result.ok
-        ? c.json(
-            { ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false },
-            result.idempotent ? 200 : 202,
-          )
-        : workflowRuntimeFailure(c, result);
+      const prior = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? manager.store.latestRunForBinding(c.req.param("id")!) : null;
+      // Once enqueueSubmit creates a successor the old run can no longer offer Run again.
+      const runAgain = prior?.status === "failed" && manager.store.runSummary(prior.id)?.recovery?.primary === "run-again";
+      const result = manager.enqueueSubmit(c.req.param("id")!, parsed.data);
+      if (!result.ok) return workflowRuntimeFailure(c, result);
+      const response = c.json(
+        { ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false },
+        result.idempotent ? 200 : 202,
+      );
+      return runAgain && prior.id !== result.value.run.id
+        ? { store: manager.store, result, response, runId: prior.id, move: "run-again" }
+        : response;
     } catch (error) {
       return workflowImageFailure(c, error, "Workflow evidence could not be staged");
     }
@@ -3961,174 +3970,114 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       ? c.json({ adoption: result.adoption, run: result.run })
       : c.json({ error: result.error }, result.status);
   });
-  app.post("/api/workflow-runs/:id/resubmit", async (c) => {
+  // The common run actions differ only in their schema, manager call and public success payload.
+  function runRecovery<S extends ZodTypeAny, T>(
+    schema: S,
+    execute: (manager: WorkflowManager, id: string, data: TypeOf<S>, c: Context) =>
+      WorkflowRuntimeMutation<T> | Promise<WorkflowRuntimeMutation<T>>,
+    present: (manager: WorkflowManager, value: T) => object,
+  ) {
+    return async (c: Context) => {
+      const manager = workflowManager();
+      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+      const parsed = await parseBody(c, schema);
+      if (!parsed.ok) return parsed.res;
+      const result = await execute(manager, c.req.param("id")!, parsed.data, c);
+      if (!result.ok) return workflowRuntimeFailure(c, result);
+      const response = c.json({ ...present(manager, result.value), idempotent: result.idempotent ?? false });
+      return { store: manager.store, result, response };
+    };
+  }
+
+  postRecovery(app, "resubmit", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, ResubmitWorkflowSchema);
     if (!parsed.ok) return parsed.res;
     try {
-      const result = await manager.resubmit(c.req.param("id"), parsed.data);
-      return result.ok
-        ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
-        : workflowRuntimeFailure(c, result);
+      const result = await manager.resubmit(c.req.param("id")!, parsed.data);
+      if (!result.ok) return workflowRuntimeFailure(c, result);
+      const response = c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false });
+      return { store: manager.store, result, response, move: resubmitMoveName(parsed.data) };
     } catch (error) {
       return workflowImageFailure(c, error, "Workflow evidence could not be staged");
     }
   });
-  app.post("/api/workflow-runs/:id/submissions/:submissionId/evidence-recovery",
-    bodyLimit({
-      maxSize: WORKFLOW_READINESS_RETRY_BODY_MAX_BYTES,
-      onError: (c) => c.json({ error: "Workflow evidence recovery request is too large" }, 413),
-    }), async (c) => {
-      const manager = workflowManager();
-      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-      const parsed = await parseBody(c, RetryWorkflowEvidenceReadinessSchema);
-      if (!parsed.ok) return parsed.res;
-      const result = await manager.recoverEvidence(c.req.param("id"), c.req.param("submissionId"), parsed.data.requestId);
-      return result.ok ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false }) : workflowRuntimeFailure(c, result);
-    });
-  app.post(
-    "/api/workflow-runs/:id/submissions/:submissionId/evidence-readiness/retry",
-    bodyLimit({
-      maxSize: WORKFLOW_READINESS_RETRY_BODY_MAX_BYTES,
-      onError: (c) => c.json({ error: "Workflow evidence readiness retry is too large" }, 413),
-    }),
-    async (c) => {
-      const manager = workflowManager();
-      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-      const parsed = await parseBody(c, RetryWorkflowEvidenceReadinessSchema);
-      if (!parsed.ok) return parsed.res;
-      const result = await manager.retryEvidenceReadiness(
-        c.req.param("id"),
-        c.req.param("submissionId"),
-        parsed.data.requestId,
-      );
-      return result.ok
-        ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
-        : workflowRuntimeFailure(c, result);
-    },
-  );
-  app.post(
-    "/api/workflow-runs/:id/submissions/:submissionId/evidence-readiness/override",
-    bodyLimit({
-      maxSize: WORKFLOW_READINESS_OVERRIDE_BODY_MAX_BYTES,
-      onError: (c) => c.json({ error: "Workflow evidence readiness override is too large" }, 413),
-    }),
-    async (c) => {
-      const manager = workflowManager();
-      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-      const parsed = await parseBody(c, OverrideWorkflowEvidenceReadinessSchema);
-      if (!parsed.ok) return parsed.res;
-      const result = manager.overrideEvidenceReadiness(
-        c.req.param("id"),
-        c.req.param("submissionId"),
-        parsed.data.requestId,
-        parsed.data.reason,
-        parsed.data.acknowledgedRisk,
-      );
-      if (result.ok) return c.json({ override: result.override, idempotent: result.idempotent });
-      switch (result.reason) {
-        case "not_found":
-          return c.json({
-            error: "The workflow run or submission was not found.",
-            code: "workflow_evidence_readiness_override_not_found",
-          }, 404);
-        case "policy_off":
-          return c.json({
-            error: "This workflow version does not enforce evidence readiness.",
-            code: "workflow_evidence_readiness_override_policy_off",
-          }, 409);
-        case "request_conflict":
-          return c.json({
-            error: "That request id already names a different evidence readiness override.",
-            code: "workflow_evidence_readiness_override_request_conflict",
-          }, 409);
-        case "conflict":
-          return c.json({
-            error: "This submission is no longer waiting for an evidence readiness override.",
-            code: "workflow_evidence_readiness_override_conflict",
-          }, 409);
-      }
-    },
-  );
-  app.post("/api/workflow-runs/:id/retry", async (c) => {
+
+  function evidenceLimit(message: string, maxSize = WORKFLOW_READINESS_RETRY_BODY_MAX_BYTES) {
+    return bodyLimit({ maxSize, onError: (c) => c.json({ error: message }, 413) });
+  }
+  postRecovery(app, "recover-evidence", runRecovery(RetryWorkflowEvidenceReadinessSchema,
+    (manager, id, data, c) => manager.recoverEvidence(id, c.req.param("submissionId")!, data.requestId),
+    (manager, value) => manager.presentRunResult(value)),
+    evidenceLimit("Workflow evidence recovery request is too large"));
+  postRecovery(app, "retry-evidence-readiness", runRecovery(RetryWorkflowEvidenceReadinessSchema,
+    (manager, id, data, c) => manager.retryEvidenceReadiness(id, c.req.param("submissionId")!, data.requestId),
+    (manager, value) => manager.presentRunResult(value)),
+    evidenceLimit("Workflow evidence readiness retry is too large"));
+  postRecovery(app, "override-evidence-readiness", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, RetryWorkflowRunSchema);
+    const parsed = await parseBody(c, OverrideWorkflowEvidenceReadinessSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.retry(c.req.param("id"), parsed.data);
-    return result.ok
-      ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
-  });
-  app.post("/api/workflow-runs/:id/cancel", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, CancelWorkflowRunSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.cancel(c.req.param("id"), parsed.data.requestId);
-    return result.ok
-      ? c.json({ run: manager.presentRun(result.value), idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
-  });
-  app.post("/api/workflow-runs/:id/grant-rounds", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, GrantWorkflowRepairRoundsSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.grantRepairRounds(c.req.param("id"), parsed.data);
-    /*
-     * `idempotent` reported, as every sibling action reports it.
-     *
-     * The manager has always computed it: `grantRepairRounds` looks for a
-     * `repair_rounds_granted` event carrying this same `requestId` and, finding one, returns
-     * the run it already granted with `idempotent: true`. That branch matters because the
-     * action store RETAINS its request id across a failed response, so a network error on a
-     * grant that committed comes back with the same id - and without it the replay would hit
-     * the `run_not_waiting` refusal, since the run is no longer spent precisely because the
-     * first attempt worked.
-     *
-     * Dropping the flag here left the browser unable to tell a fresh grant from a replay, on
-     * the one action whose success is otherwise invisible. The `?? false` is for the ok arms
-     * that never set it, not a default standing in for a manager that cannot answer; both
-     * halves are pinned end to end in `test/workflow-resumption.test.ts`.
-     */
-    return result.ok
-      ? c.json({ run: manager.presentRun(result.value), idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
-  });
-  app.post("/api/workflow-runs/:id/prepare-pr", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, WorkflowRunActionSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = await manager.preparePr(c.req.param("id"), parsed.data.requestId);
-    return result.ok
-      ? c.json({ delivery: result.value, idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
-  });
-  app.post("/api/workflow-runs/:id/recheck-inspector", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, RecheckWorkflowInspectorSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = parsed.data.recoverStaleGrant
-      ? await manager.recoverStaleInspectorGrant(c.req.param("id"), parsed.data.requestId, parsed.data.recoverStaleGrant)
-      : manager.recheckInspector(c.req.param("id"), parsed.data.requestId);
-    return result.ok
-      ? c.json({ run: manager.presentRun(result.value), idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
-  });
-  app.post("/api/workflow-runs/:id/set-nodes-disabled", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, SetWorkflowNodesDisabledSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.setNodesDisabled(c.req.param("id"), parsed.data);
-    return result.ok
-      ? c.json({ run: manager.presentRun(result.value), idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
-  });
+    const result = manager.overrideEvidenceReadiness(
+      c.req.param("id")!,
+      c.req.param("submissionId")!,
+      parsed.data.requestId,
+      parsed.data.reason,
+      parsed.data.acknowledgedRisk,
+    );
+    if (result.ok) {
+      const response = c.json({ override: result.override, idempotent: result.idempotent });
+      return { store: manager.store, result, response };
+    }
+    switch (result.reason) {
+      case "not_found":
+        return c.json({
+          error: "The workflow run or submission was not found.",
+          code: "workflow_evidence_readiness_override_not_found",
+        }, 404);
+      case "policy_off":
+        return c.json({
+          error: "This workflow version does not enforce evidence readiness.",
+          code: "workflow_evidence_readiness_override_policy_off",
+        }, 409);
+      case "request_conflict":
+        return c.json({
+          error: "That request id already names a different evidence readiness override.",
+          code: "workflow_evidence_readiness_override_request_conflict",
+        }, 409);
+      case "conflict":
+        return c.json({
+          error: "This submission is no longer waiting for an evidence readiness override.",
+          code: "workflow_evidence_readiness_override_conflict",
+        }, 409);
+    }
+  }, evidenceLimit("Workflow evidence readiness override is too large", WORKFLOW_READINESS_OVERRIDE_BODY_MAX_BYTES));
+
+  postRecovery(app, "retry", runRecovery(RetryWorkflowRunSchema,
+    (manager, id, data) => manager.retry(id, data),
+    (manager, value) => manager.presentRunResult(value)));
+  postRecovery(app, "cancel-and-publish", runRecovery(CancelAndPublishSchema,
+    (manager, id, data, c) => manager.cancelAndPublish(id, data, workflowAuthorization(c)),
+    (_manager, value) => value));
+  postRecovery(app, "cancel", runRecovery(CancelWorkflowRunSchema,
+    (manager, id, data) => manager.cancel(id, data.requestId),
+    (manager, run) => ({ run: manager.presentRun(run) })));
+  postRecovery(app, "grant-rounds", runRecovery(GrantWorkflowRepairRoundsSchema,
+    (manager, id, data) => manager.grantRepairRounds(id, data),
+    (manager, run) => ({ run: manager.presentRun(run) })));
+  postRecovery(app, "prepare-pr", runRecovery(WorkflowRunActionSchema,
+    (manager, id, data) => manager.preparePr(id, data.requestId),
+    (_manager, delivery) => ({ delivery })));
+  postRecovery(app, "recheck-inspector", runRecovery(RecheckWorkflowInspectorSchema,
+    (manager, id, data) => data.recoverStaleGrant
+      ? manager.recoverStaleInspectorGrant(id, data.requestId, data.recoverStaleGrant)
+      : manager.recheckInspector(id, data.requestId),
+    (manager, run) => ({ run: manager.presentRun(run) })));
+  postRecovery(app, "set-nodes-disabled", runRecovery(SetWorkflowNodesDisabledSchema,
+    (manager, id, data) => manager.setNodesDisabled(id, data),
+    (manager, run) => ({ run: manager.presentRun(run) })));
   app.post("/api/workflow-runs/:id/set-persona-directive", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -4149,35 +4098,30 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
   });
-  app.post("/api/workflow-runs/:id/restart-full", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, RestartFullWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = await manager.restartFull(c.req.param("id"), parsed.data);
-    return result.ok
-      ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
-  });
-  app.post("/api/workflow-deliveries/:id/retry", async (c) => {
+  postRecovery(app, "restart-full", runRecovery(RestartFullWorkflowSchema,
+    (manager, id, data) => manager.restartFull(id, data),
+    (manager, value) => manager.presentRunResult(value)));
+  postRecovery(app, "retry-delivery", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, RetryWorkflowDeliverySchema);
     if (!parsed.ok) return parsed.res;
-    const result = await manager.retryDelivery(c.req.param("id"), parsed.data);
-    return result.ok
-      ? c.json({ delivery: result.value, idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
+    const result = await manager.retryDelivery(c.req.param("id")!, parsed.data);
+    if (!result.ok) return workflowRuntimeFailure(c, result);
+    const response = c.json({ delivery: result.value, idempotent: result.idempotent ?? false });
+    return { store: manager.store, result, response, runId: result.value.runId };
   });
-  app.post("/api/workflow-deliveries/:id/resolve", async (c) => {
+  postRecovery(app, "resolve-delivery", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, ResolveWorkflowDeliverySchema);
     if (!parsed.ok) return parsed.res;
-    const result = await manager.resolveDelivery(c.req.param("id"), parsed.data);
-    return result.ok
-      ? c.json({ value: "run" in result.value ? manager.presentRunResult(result.value) : result.value, idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
+    const result = await manager.resolveDelivery(c.req.param("id")!, parsed.data);
+    if (!result.ok) return workflowRuntimeFailure(c, result);
+    const runId = "run" in result.value ? result.value.run.id : result.value.runId;
+    const value = "run" in result.value ? manager.presentRunResult(result.value) : result.value;
+    const response = c.json({ value, idempotent: result.idempotent ?? false });
+    return { store: manager.store, result, response, runId, move: parsed.data.resolution };
   });
   app.post("/api/sessions/:id/workflow-completion", async (c) => {
     const manager = workflowManager();
@@ -7301,15 +7245,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // The request names a kind; the outbox picks the words and records them as daemon-written, so
   // the agent's prompt hook never takes them for the operator's Goal. A free-form reply from the
   // same row goes through /send like any other message.
-  app.post("/api/sessions/:id/inbox-message", async (c) => {
-    const session = registry.getSession(c.req.param("id"));
-    if (!session) return c.json({ ok: false, error: "no such session" }, 404);
+  postRecovery(app, "inbox-message", async (c) => {
     const parsed = await parseBody(c, InboxMessageSchema);
+    // A driver can replace the conversation while the request body is being read.
+    const session = registry.getSession(c.req.param("id")!);
+    if (!session) return c.json({ ok: false, error: "no such session" }, 404);
     if (!parsed.ok) return parsed.res;
     if (!pendingTurns) return c.json({ ok: false, error: "pending turns are unavailable" }, 503);
+    const manager = parsed.data.runId && featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? workflowManager() : null;
+    const run = manager && parsed.data.runId && manager.store.runSummary(parsed.data.runId);
+    if (manager && (!run || run.sessionId !== session.id || run.bindingState !== "active" || run.noteKey !== noteKeyFor(session))) {
+      return c.json({ error: "This run no longer belongs to this session." }, 409);
+    }
     const result = pendingTurns.submitInboxMessage(session.id, parsed.data.kind);
     if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor("human", c.req.raw.headers));
-    return c.json(result, result.ok ? 200 : 409);
+    const response = c.json(result, result.ok ? 200 : 409);
+    return run && manager ? { store: manager.store, result, response, runId: run.id, move: parsed.data.kind } : response;
   });
 
   // Answer the option menu a session is showing by selecting a row.
@@ -10411,6 +10362,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const placementDisabled = disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
       if (placementDisabled) return placementDisabled;
     }
+    if (parsed.data.inbox?.categories?.workflowRuns !== undefined) {
+      if (operatorRefusal(c)) return c.json({ error: "Only the operator can change workflow visibility." }, 403);
+      const disabled = disabledFeatureResponse(c, WORKFLOW_INBOX_CARDS_FLAG_ID);
+      if (disabled) return disabled;
+    }
     if (parsed.data.inbox?.workflowRuns !== undefined) {
       if (operatorRefusal(c)) return c.json({ error: "Only the operator can change the workflow stall threshold." }, 403);
       const disabled = disabledFeatureResponse(c, WORKFLOW_INBOX_CARDS_FLAG_ID);
@@ -11562,20 +11518,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, claimed });
   });
 
-  // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----
-
-  // Behind the `inbox-title-bar` flag. The daemon computes `until` from its own clock, and the
-  // review snooze sweep deletes a snooze once it is due. Every write announces
-  // `attention_dismissals_changed`, which every window already refetches on.
-  app.get("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) =>
+  // Stuck and Workflow runs share the reminder clock. Either preview can be enabled alone.
+  const requireSnoozes: MiddlewareHandler = (c, next) =>
+    featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? next() : requireFeature(INBOX_TITLE_BAR_FLAG_ID)(c, next);
+  const snoozeGate = (workflow: boolean) => workflow
+    ? WORKFLOW_INBOX_CARDS_FLAG_ID : INBOX_TITLE_BAR_FLAG_ID;
+  app.get("/api/attention/snoozes", requireSnoozes, (c) =>
     c.json({ snoozes: listAttentionSnoozes() }));
   // Both writes are the operator's alone, by the test the question snooze routes use: an
-  // identified agent may neither hide a Stuck row nor cancel the operator's reminder.
-  const ONLY_THE_OPERATOR_STUCK = "Only the operator can set a Stuck row aside or bring it back";
-  app.post("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), async (c) => {
-    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_STUCK }, 403);
+  // identified agent may neither hide an Inbox row nor cancel the operator's reminder.
+  const ONLY_THE_OPERATOR_REMINDER = "Only the operator can set an Inbox row aside or bring it back";
+  app.post("/api/attention/snoozes", requireSnoozes, async (c) => {
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
     const parsed = await parseBody(c, SnoozeAttentionItemSchema);
     if (!parsed.ok) return parsed.res;
+    const disabled = disabledFeatureResponse(c, snoozeGate(parsed.data.rule === "workflow-run"));
+    if (disabled) return disabled;
     const now = Date.now();
     const snooze = snoozeAttentionItem({
       itemId: parsed.data.itemId,
@@ -11585,12 +11543,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
     registry.emitAttentionDismissalsChanged();
     // Unstuck: the operator asking to be reminded about a Stuck row later.
-    if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "unstuck" });
+    if (parsed.data.rule !== "workflow-run" && achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "unstuck" });
     return c.json({ ok: true, snooze });
   });
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
-  app.delete("/api/attention/snoozes/:itemId", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) => {
-    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_STUCK }, 403);
+  app.delete("/api/attention/snoozes/:itemId", requireSnoozes, (c) => {
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_REMINDER }, 403);
+    const disabled = disabledFeatureResponse(c, snoozeGate(isWorkflowSnoozeId(c.req.param("itemId"))));
+    if (disabled) return disabled;
     const cleared = releaseAttentionSnoozes({ itemId: c.req.param("itemId") }, () => registry.emitAttentionDismissalsChanged());
     return c.json({ ok: true, cleared });
   });

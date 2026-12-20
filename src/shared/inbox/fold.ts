@@ -3,6 +3,9 @@
 // Browser-safe and React-free, so the daemon can fold the same inputs the dashboard does and the
 // two can never disagree about what is owed. `src/web/lib/attention.ts` re-exports these names.
 
+import { workflowItemId, workflowSnoozeId } from "./workflow-keys.ts";
+import type { WorkflowRunSummary } from "../workflow.ts";
+import { workflowAttentionMoves } from "../workflow-recovery-moves.ts";
 import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, type ResidentRunSummary } from "../residents.ts";
 import type { EnsembleSummary, TaskEnsembleLink } from "../ensemble.ts";
 import type { ReviewItem, Session, SessionContextNotice, SessionControlRequestView, Task } from "../types.ts";
@@ -73,8 +76,19 @@ export function pipelineSessionDisplay(
  * repo's DOM-less test runner.
  */
 
+export interface WorkflowRunRow {
+  kind: "workflow_run";
+  id: string;
+  run: WorkflowRunSummary;
+  session: Session;
+  attention: NonNullable<WorkflowRunSummary["attention"]>;
+  // The list and daemon count summaries. Only the open pane loads detail for its controls.
+  moves: typeof workflowAttentionMoves;
+}
+
 /** One thing to act on. Ordered by SECTION first (see `foldAttention`), never interleaved. */
 export type AttentionItem =
+  | WorkflowRunRow
   | { kind: "session_control_request"; id: string; session: Session; request: SessionControlRequestView }
   | {
       kind: "pipeline_commission";
@@ -304,6 +318,7 @@ export const INBOX_SECTION_ORDER = [
   "ensemble_decision",
   "session_reviews",
   "authoring_card",
+  "workflow_run",
   "session_control_request",
   "session_dialog",
   "pipeline_commission",
@@ -338,6 +353,7 @@ export const INBOX_CATEGORY_OF_KIND = {
   parked_finalization: "ensembleGates",
   pipeline_commission: "pipelines",
   pipeline_halt: "pipelines",
+  workflow_run: "workflowRuns",
   session_stuck: "stuck",
   session_blocked: "waitingOnYou",
   worktree_cleanup: "worktreeCleanup",
@@ -351,11 +367,18 @@ export const INBOX_CATEGORY_OF_KIND = {
   session_context: null,
 } as const satisfies Record<AttentionItem["kind"], InboxCategory | null>;
 
+export type SnoozedWorkflowRow = Pick<WorkflowRunRow, "kind" | "id" | "session" | "run" | "attention"> & { until: number };
+
+export type SnoozedReminder = SnoozedStuckRow | SnoozedWorkflowRow;
+
+export { workflowItemId, workflowSnoozeId };
+
 /**
  * A Stuck row a "Remind me later" is holding back (`AttentionInput.snoozes`): listed on the
  * Snoozed tab with its return time, never in `items` or `total`.
  */
 export interface SnoozedStuckRow {
+  kind: "session_stuck";
   /** The Stuck row's id, `stuck:<sessionId>`: the item id its snooze is stored under. */
   id: string;
   session: Session;
@@ -394,6 +417,7 @@ export interface AttentionFold {
    * answer it - so a report never adds to `total` and never claims a session.
    */
   toRead: number;
+  snoozedWorkflowRuns?: SnoozedWorkflowRow[];
   /**
    * The Stuck rows a snooze is holding back, soonest back first. Present only on a fold built
    * with `inboxRules`, so every other fold is exactly the one it always was. Empty while the
@@ -430,6 +454,7 @@ export function ensembleRunContext(
 }
 
 export interface AttentionInput {
+  workflowRuns?: readonly WorkflowRunSummary[];
   residentRuns?: readonly ResidentRunSummary[];
   sessions: readonly Session[];
   /** Live session lookup for reviews when the caller keeps system residents out of fleet rows. */
@@ -562,6 +587,8 @@ export interface AttentionInput {
  */
 export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalKey[] {
   switch (item.kind) {
+    case "workflow_run":
+      return [{ itemId: item.id, occurrence: item.attention.stopKey }];
     case "session_reviews":
       return item.reviews.map((review) => ({ itemId: reviewDismissalId(review.id), occurrence: questionOccurrence(review) }));
     case "authoring_card":
@@ -792,6 +819,43 @@ function isDismissed(item: AttentionItem, dismissed: ReadonlyMap<string, string>
   return keys.length > 0 && keys.every((key) => dismissed.get(key.itemId) === key.occurrence);
 }
 
+/** Also supplies Idle's links before the board order decides which stalls the Inbox keeps. */
+export function workflowInboxRows(
+  input: Pick<AttentionInput, "workflowRuns" | "categories" | "dismissed" | "snoozes" | "now">,
+  reviewSessionById: ReadonlyMap<string, Session>,
+) {
+  const claimedSessions = new Set<string>();
+  const snoozedWorkflowRuns: SnoozedWorkflowRow[] = [];
+  const workflowRows: WorkflowRunRow[] = [];
+  const claimedRuns = new Set<string>();
+  for (const run of input.workflowRuns ?? []) {
+    const { attention, sessionId } = run;
+    const session = sessionId && reviewSessionById.get(sessionId);
+    // Only the live preview projector stamps a verdict.
+    if (!attention || !session || claimedRuns.has(run.id)) continue;
+    // A hidden or deferred stop must not resurface as a parked stall or session backstop.
+    claimedRuns.add(run.id);
+    claimedSessions.add(session.id);
+    if (!inboxCategoryOn(input.categories, "workflowRuns")) continue;
+    const id = workflowItemId(run.id);
+    if (input.dismissed?.get(id) === attention.stopKey) continue;
+    const snoozeId = workflowSnoozeId(run.id, attention.stopKey);
+    const snooze = input.snoozes?.get(snoozeId);
+    if (snooze?.rule === "workflow-run" && (input.now === undefined || input.now < snooze.until)) {
+      snoozedWorkflowRuns.push({ kind: "workflow_run", id: snoozeId, session, run, attention, until: snooze.until });
+      continue;
+    }
+    workflowRows.push({
+      id, kind: "workflow_run", run, session, attention,
+      moves: workflowAttentionMoves,
+    });
+  }
+  workflowRows.sort((a, b) =>
+    Number(a.attention.need === "stall") - Number(b.attention.need === "stall")
+    || a.attention.since - b.attention.since || a.id.localeCompare(b.id));
+  return { workflowRows, snoozedWorkflowRuns, claimedRuns, claimedSessions };
+}
+
 /**
  * The queue, in the order it is drained.
  *
@@ -927,6 +991,10 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   });
   items.push(...strandedCards);
 
+  const { workflowRows, snoozedWorkflowRuns, claimedRuns, claimedSessions } = workflowInboxRows(input, reviewSessionById);
+  for (const sessionId of claimedSessions) represented.add(sessionId);
+  items.push(...workflowRows);
+
   for (const item of controlRequestItems(input.sessions)) {
     represented.add(item.session.id);
     items.push(item);
@@ -1015,6 +1083,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   for (const stall of [...(input.stalls ?? [])].sort(
     (a, b) => b.forMs - a.forMs || (a.sessionId < b.sessionId ? -1 : 1),
   )) {
+    if (stall.kind === "workflow-parked" && stall.workflowRunId && claimedRuns.has(stall.workflowRunId)) continue;
     const session = sessionById.get(stall.sessionId);
     if (!session || isSettling(session) || session.state === "working" || session.state === "starting") continue;
     const item: AttentionItem = {
@@ -1044,7 +1113,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     if (snooze && snooze.rule === stall.kind && (input.now === undefined || input.now < snooze.until)) {
       represented.add(session.id);
       if (inboxCategoryOn(input.categories, "stuck")) {
-        snoozedStuck.push({ id: item.id, session, stall, until: snooze.until });
+        snoozedStuck.push({ kind: "session_stuck", id: item.id, session, stall, until: snooze.until });
       }
       continue;
     }
@@ -1259,7 +1328,10 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     // Counted by the top bar's own `did not start` figure, never as an answer owed.
     else if (item.kind !== "launch_failure") total += item.kind === "session_reviews" ? item.reviews.length : 1;
   }
-  const extra = replyMembershipRevision !== undefined ? { replyMembershipRevision } : {};
+  const extra = {
+    ...(replyMembershipRevision !== undefined ? { replyMembershipRevision } : {}),
+    ...(snoozedWorkflowRuns.length ? { snoozedWorkflowRuns } : {}),
+  };
   if (!input.inboxRules) return { items: visible, total, toRead, ...extra };
   snoozedStuck.sort((a, b) => a.until - b.until || (a.id < b.id ? -1 : 1));
   return { items: visible, total, toRead, snoozedStuck, ...extra };

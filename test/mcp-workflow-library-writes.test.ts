@@ -331,7 +331,7 @@ test("store and manager refusals keep their names: built-in, archived, active bi
     ["builtin", "builtin", "revision_conflict", "kind_default", "published", "active_binding", "archived"]);
 });
 
-test("Personas: create and edit one nothing uses; refuse one in use, a built-in, and repository access while its preview is off", async (t) => {
+test("Personas: create and edit one nothing uses; card one in use; refuse a built-in, and repository access while its preview is off", async (t) => {
   overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
   const setAccess = overrideFeatureFlag(t, PERSONA_REPOSITORY_ACCESS_FLAG_ID, false);
   const f = await fixture(t);
@@ -359,14 +359,16 @@ test("Personas: create and edit one nothing uses; refuse one in use, a built-in,
   assert.equal(access.ok, true, JSON.stringify(access));
   assert.equal(access.persona.repositoryAccess, "read");
 
-  // In use by an open task: every edit is refused and lists the uses.
+  // In use by an open task: every edit raises an Inbox card in place of the Phase 3 refusal, and
+  // each newer request for the same Persona supersedes the open one. Nothing is written yet.
   db.upsertTask(mkTask({ id: `task-${randomUUID()}`, title: "Uses the reviewer", status: "running", personaId: id }));
   const inUse = await f.library("update_persona", { personaId: id, expectedRevision: access.persona.revision, guidanceMarkdown: "# Review\nChanged.\n" });
-  assert.equal(inUse.code, "persona_in_use");
-  assert.deepEqual(inUse.current.uses.tasks.map((task: { title: string }) => task.title), ["Uses the reviewer"]);
-  assert.equal((await f.library("archive_persona", { personaId: id, expectedRevision: access.persona.revision })).code, "persona_in_use");
-  assert.equal((await f.library("set_persona_repository_access", { personaId: id,
-    expectedAccessRevision: access.persona.repositoryAccessRevision, repositoryAccess: "none" })).code, "persona_in_use");
+  assert.equal(inUse.status, "pending_approval", JSON.stringify(inUse));
+  const archiveCard = await f.library("archive_persona", { personaId: id, expectedRevision: access.persona.revision });
+  assert.deepEqual([archiveCard.status, archiveCard.superseded], ["pending_approval", inUse.reviewId]);
+  const accessCard = await f.library("set_persona_repository_access", { personaId: id,
+    expectedAccessRevision: access.persona.repositoryAccessRevision, repositoryAccess: "none" });
+  assert.deepEqual([accessCard.status, accessCard.superseded], ["pending_approval", archiveCard.reviewId]);
   assert.equal(f.personas.get(id)!.revision, access.persona.revision, "nothing was written");
 
   const shipped = f.personas.list().find((persona) => persona.builtin)!;
@@ -384,21 +386,23 @@ test("Personas: create and edit one nothing uses; refuse one in use, a built-in,
     ["create_persona", "refused", "flag_disabled"],
     ["set_persona_repository_access", "refused", "flag_disabled"],
     ["set_persona_repository_access", "applied", null],
-    ["update_persona", "refused", "persona_in_use"],
-    ["archive_persona", "refused", "persona_in_use"],
-    ["set_persona_repository_access", "refused", "persona_in_use"],
+    ["update_persona", "pending_approval", null],
+    ["update_persona", "superseded", null],
+    ["archive_persona", "pending_approval", null],
+    ["archive_persona", "superseded", null],
+    ["set_persona_repository_access", "pending_approval", null],
     ["update_persona", "refused", "builtin"],
     ["create_persona", "applied", null],
     ["archive_persona", "applied", null],
   ]);
   assert.deepEqual(f.audits()[5]!.revisionAfter, access.persona.repositoryAccessRevision, "an access change audits its own revision");
   const actions = actionResults().slice(actionsBefore);
-  assert.equal(actions.length, 12, "one action per write");
+  assert.equal(actions.length, 12, "one action per write or request");
   assert.ok(actions.every((action) => action.facts.feature === "persona" && action.facts.surface === "mcp"));
   assert.deepEqual([...new Set(actions.map((action) => action.facts.action))].sort(), ["persona.archive", "persona.create", "persona.edit"]);
 });
 
-test("custom Session Actions are created, edited and archived; built-ins, Grill included, are refused", async (t) => {
+test("custom Session Actions are created, edited and archived; a Grill edit raises a card; other built-in writes are refused", async (t) => {
   overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
   const f = await fixture(t);
   const actionsBefore = actionResults().length;
@@ -415,17 +419,16 @@ test("custom Session Actions are created, edited and archived; built-ins, Grill 
 
   const grill = f.sessionActions.get("builtin:grill")!;
   assert.equal(grill.editable, true, "Grill is the Library's one editable built-in");
-  const refused = await f.library("update_session_action", { sessionActionId: grill.id, expectedRevision: grill.revision, promptMarkdown: "Ask less." });
-  assert.equal(refused.code, "builtin");
-  assert.match(refused.hint ?? "", /Grill/);
-  assert.equal(f.sessionActions.get(grill.id)!.promptMarkdown, grill.promptMarkdown, "Grill is unchanged");
+  const carded = await f.library("update_session_action", { sessionActionId: grill.id, expectedRevision: grill.revision, promptMarkdown: "Ask less." });
+  assert.equal(carded.status, "pending_approval", JSON.stringify(carded));
+  assert.equal(f.sessionActions.get(grill.id)!.promptMarkdown, grill.promptMarkdown, "Grill is unchanged until the operator approves");
   assert.equal((await f.library("archive_session_action", { sessionActionId: grill.id, expectedRevision: grill.revision })).code, "builtin");
 
   assert.deepEqual(f.audits().map((audit) => [audit.operation, audit.targetKind, audit.outcome]), [
     ["create_session_action", "session_action", "applied"],
     ["update_session_action", "session_action", "applied"],
     ["archive_session_action", "session_action", "applied"],
-    ["update_session_action", "session_action", "refused"],
+    ["update_session_action", "session_action", "pending_approval"],
     ["archive_session_action", "session_action", "refused"],
   ]);
   const actions = actionResults().slice(actionsBefore);
@@ -433,19 +436,20 @@ test("custom Session Actions are created, edited and archived; built-ins, Grill 
     ["library.action_create", "applied"],
     ["library.action_edit", "applied"],
     ["library.action_archive", "applied"],
-    ["library.action_edit", "refused"],
+    ["library.action_edit", "pending"],
     ["library.action_archive", "refused"],
   ]);
   assert.ok(actions.every((action) => action.facts.feature === "library" && action.facts.surface === "mcp" && action.actor.kind === "agent"));
 });
 
-test("Phase 4's publishing and round-limit operations are not offered, and a built-in's round limit cannot be edited", async (t) => {
+test("a built-in's round limit cannot be edited directly: only request_round_limit asks for it", async (t) => {
   overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
   const f = await fixture(t);
+  // Phase 4's operations are offered: an empty input is refused against each one's own schema.
   for (const operation of ["request_publish", "request_round_limit", "reset_session_action", "get_proposal"]) {
     const refused = await f.library(operation, {});
     assert.equal(refused.code, "invalid_input", operation);
-    assert.deepEqual(refused.issues!.map((issue: { path: string }) => issue.path), ["operation"], operation);
+    assert.ok(refused.issues!.every((issue: { path: string }) => issue.path !== "operation"), operation);
   }
   const builtin = f.workflows.store.getWorkflow(NO_MISTAKES_REVIEW_WORKFLOW_ID)!;
   const rounds = await f.library("update_workflow", {
@@ -551,10 +555,9 @@ test("restore, effort, revision, name and resident refusals return their codes a
     .run(profileId, "Night watch", "night watch", now, now);
   db.openDb().prepare(`INSERT INTO resident_profile_revisions (profile_id, revision, settings_json, created_at) VALUES (?, 1, ?, ?)`)
     .run(profileId, JSON.stringify({ persona: { personaId: residentPersona.id } }), now);
+  // Phase 4: raised as a card, which waits for the operator, rather than refused.
   const resident = await f.route("update_persona", { personaId: residentPersona.id, expectedRevision: residentPersona.revision, description: "Changed." });
-  assert.deepEqual([resident.status, resident.body.code], [409, "persona_in_use"]);
-  assert.match(resident.body.message ?? "", /in use by 1 resident,/);
-  assert.deepEqual(resident.body.current.uses, { residents: [{ profileId, name: "Night watch" }], tasks: [] });
+  assert.deepEqual([resident.status, resident.body.status], [200, "pending_approval"]);
   assert.equal(f.personas.get(residentPersona.id)!.revision, residentPersona.revision, "the resident's Persona is unchanged");
 
   const refused = f.audits().filter((audit) => audit.outcome === "refused");
@@ -566,11 +569,10 @@ test("restore, effort, revision, name and resident refusals return their codes a
     ["create_persona", "name_conflict"],
     ["update_session_action", "revision_conflict"],
     ["create_session_action", "name_conflict"],
-    ["update_persona", "persona_in_use"],
   ]);
   assert.deepEqual(actionResults().slice(actionsBefore).filter((entry) => entry.facts.outcome === "refused").map((entry) => entry.facts.action), [
     "workflow.unarchive", "persona.create", "persona.edit", "persona.edit", "persona.create",
-    "library.action_edit", "library.action_create", "persona.edit",
+    "library.action_edit", "library.action_create",
   ]);
 });
 
@@ -591,4 +593,30 @@ test("every write is refused as flag_disabled while the preview is off, and writ
     assert.equal((await f.library(operation, {})).code, "flag_disabled", operation);
   }
   assert.deepEqual(f.audits(), [], "a call refused before its input is read is not a write");
+});
+
+test("a write whose audit row cannot be written is rolled back whole: no change, no event, no action", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  const f = await fixture(t);
+  const persona = seedPersona(f);
+  const actionsBefore = actionResults().length;
+  // Fail exactly the audit insert, after the store write has run in the same transaction.
+  db.openDb().exec(`CREATE TEMP TRIGGER fail_library_audit BEFORE INSERT ON session_events
+    WHEN NEW.kind = '${WORKFLOW_LIBRARY_WRITE_EVENT}' BEGIN SELECT RAISE(ABORT, 'audit write failed'); END`);
+  t.after(() => db.openDb().exec("DROP TRIGGER IF EXISTS fail_library_audit"));
+  const eventsBefore = f.events.length;
+
+  const edit = await f.route("update_persona", { personaId: persona.id, expectedRevision: persona.revision, description: "Never kept." });
+  assert.deepEqual([edit.status, edit.body.code], [503, "unavailable"]);
+  const stored = f.personas.get(persona.id)!;
+  assert.deepEqual([stored.revision, stored.description], [persona.revision, persona.description], "the Persona write was rolled back");
+  const name = `Never created ${randomUUID().slice(0, 6)}`;
+  const create = await f.route("create_workflow", { name });
+  assert.deepEqual([create.status, create.body.code], [503, "unavailable"]);
+  assert.equal(f.workflows.store.listWorkflows(true).some((workflow) => workflow.name === name), false, "the workflow insert was rolled back");
+
+  assert.deepEqual(f.events.slice(eventsBefore).filter((event) => event.type === "persona_upsert" || event.type === "workflow_upsert"), [],
+    "no event announced a change the database did not keep");
+  assert.equal(actionResults().length, actionsBefore, "no telemetry action was recorded");
+  assert.deepEqual(f.audits(), []);
 });

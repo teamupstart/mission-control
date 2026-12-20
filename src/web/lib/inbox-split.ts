@@ -55,6 +55,7 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
 export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedStuck" | "pinned", string> = {
   ensemble_decision: "Decision",
   session_reviews: "Question",
+  authoring_card: "Approval",
   session_control_request: "Permission",
   session_dialog: "Parked on a menu",
   pipeline_commission: "Pipeline",
@@ -119,6 +120,7 @@ export function entrySubjectKey(entry: InboxSplitEntry): string | null {
     case "item": {
       const { item } = entry;
       if ("session" in item) return item.session.id;
+      if (item.kind === "authoring_card") return item.review.sessionId;
       if (item.kind === "agent_reports") return item.reports[0]?.sessionId ?? null;
       if (item.kind === "voice_replies") return item.replies.at(-1)?.sessionId ?? item.replies[0]?.sessionId ?? null;
       return null;
@@ -144,6 +146,8 @@ function itemTitle(item: AttentionItem): string {
       return "Every candidate has settled";
     case "session_reviews":
       return item.reviews[0]?.title ?? "Question";
+    case "authoring_card":
+      return item.review.title;
     case "session_control_request":
       return "Asks to control your other sessions";
     case "session_dialog":
@@ -179,6 +183,7 @@ function itemAt(item: AttentionItem): number | null {
   if (item.kind === "worktree_cleanup") {
     return item.state.qaHistory.at(-1)?.answeredAt ?? item.state.lastSweepAt ?? item.state.issues[0]?.detectedAt ?? null;
   }
+  if (item.kind === "authoring_card") return item.review.createdAt;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
   return null;
 }

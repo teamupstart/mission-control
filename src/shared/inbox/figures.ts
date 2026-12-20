@@ -101,6 +101,9 @@ export function inboxFigures(fold: AttentionFold, options: InboxFiguresOptions =
       case "pipeline_commission":
         for (const sessionId of item.sessionIds) add(sessionId, false);
         break;
+      case "authoring_card":
+        // Counted in `asks` and `blocking`, and in no session's share: its requester is settling or gone.
+        break;
       case "ensemble_decision":
       case "pipeline_halt":
       case "parked_finalization":

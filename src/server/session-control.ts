@@ -1,3 +1,4 @@
+import { redactRemoteControl } from "@shared/remote-control.ts";
 import type { SessionGrantScope } from "@shared/residents.ts";
 import { resolvedSessionIntent } from "@shared/goal.ts";
 import { RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
@@ -139,6 +140,11 @@ export function controlRequest(target: string, command: SingleRequestControlActi
     case "clear_blocker": return post("blocker/clear", { resolution: command.resolution, blockerId: command.blockerId });
     case "clear_awaiting": return post("awaiting/clear", { resolution: command.resolution, awaitingId: command.awaitingId });
   }
+}
+
+/** A session as any reader other than the operator's dashboard may see it: no Remote Control link. */
+export function withoutRemoteControlLink(session: Session): Session {
+  return session.remoteControl?.url === undefined ? session : { ...session, remoteControl: redactRemoteControl(session.remoteControl) };
 }
 
 /**
@@ -328,7 +334,9 @@ export function registerSessionControlRoutes(
       transcript = await result.json();
       if (!sessionController(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER), "read")) return c.json({ error: "Session control was revoked" }, 403);
     }
-    return c.json({ session, reviews, ...(featureEnabled(RELAYED_GOAL_FLAG) ? { goal: resolvedSessionIntent(registry.getGoal(session.id)) } : {}), queue: registry.getQueue(session.id), ...(transcript === undefined ? {} : { transcript }) });
+    // The Remote Control link is the operator's alone: an agent reading another session sees the
+    // state, never the URL (`redactRemoteControl`).
+    return c.json({ session: withoutRemoteControlLink(session), reviews, ...(featureEnabled(RELAYED_GOAL_FLAG) ? { goal: resolvedSessionIntent(registry.getGoal(session.id)) } : {}), queue: registry.getQueue(session.id), ...(transcript === undefined ? {} : { transcript }) });
   });
 
   app.post("/mcp/session-control/act", async (c) => {

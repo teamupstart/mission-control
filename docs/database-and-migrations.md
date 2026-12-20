@@ -115,6 +115,15 @@ instead of `workflow_runs.intent_json`, which stays write-once. Only a row's `cr
 written later, once, by the first round that compacts it. Rows go with their run. See
 [a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
 
+`sdk_sessions.remote_control_wanted`, `remote_control_bridge_id`, `remote_control_url` and
+`remote_control_changed_at` (schema 172) record [Remote Control](sessions.md#remote-control) on an
+Agent SDK session: whether the operator turned it on (`0` by default), the remote session a
+relaunch reattaches, the operator's private link, and when it last changed. They are written only
+after the driver answered, and an off clears the remote session and the link. A close the driver
+did not confirm as the session ended clears the link and the want but keeps the remote session id.
+A fresh database declares them in its `CREATE TABLE`; an older one gains them with `addColumn` and
+no backfill, so it opens with every row off.
+
 `reviews.workflow_decision_verified` (schema 107) records whether the desktop verified
 the operator's answer. The daemon writes it with the review resolution. Existing answers
 have no verified attribution under this mechanism.

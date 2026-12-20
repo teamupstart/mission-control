@@ -921,6 +921,12 @@ export interface Session {
    */
   connectorsNotice?: SessionContextNotice;
   /**
+   * Remote Control on an Agent SDK session (`remote-control` preview): off, connecting, on with
+   * its claude.ai link, or the CLI's error. Absent for a session that never had it turned on and
+   * for every terminal session. The link is the operator's alone; see `SessionRemoteControl`.
+   */
+  remoteControl?: import("./remote-control.ts").SessionRemoteControl;
+  /**
    * Every terminal pane this session is reachable through, in naming-priority order and at
    * most one per backend. Empty for an unintegrated terminal or an SDK runtime.
    *

@@ -67,6 +67,11 @@
      Pi's blue. A pink sits clear of all of them. */
   --delegated: #db61a2;
 
+  /* Remote Control: a session the operator can also reach from claude.ai/code and the Claude
+     app. Its own cyan, like the delegated pink, so a remote session reads as neither the
+     human's blue nor an agent's colour. The light skins restate it darker to clear 4.5:1. */
+  --remote: #3cc3d4;
+
   /* A session idle only because an open workflow run owns its next turn.
      Three colours were eliminated before this one. `--working` blue is the RUN's colour
      and already means a running workflow (`.workflow-running` below), so a held agent
@@ -32966,7 +32971,19 @@ span.line-run-prov {
 .detail-head[data-rung~="2"] .rt-think-next,
 .detail-head[data-rung~="2"] .wbc-word,
 .detail-head[data-rung~="2"] .wbc-name,
-.detail-head[data-rung~="2"] .wbc-version {
+.detail-head[data-rung~="2"] .wbc-version,
+.detail-head[data-rung~="2"] .rc-switch-word,
+.detail-head[data-rung~="2"] .rc-send-word {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* At the deepest rung Send /remote-control keeps only its glyph, still named for assistive tech. */
+.detail-head[data-rung~="7"] .rc-send-cmd {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -33061,6 +33078,10 @@ span.line-run-prov {
      - `.shaping-head-mark`, the amber ◬ that task shaping draws only while this session's launch
        was degraded - the same fixed 14px, and the only way from the header to the card that
        says what went wrong;
+     - `.rc-switch` at "Remote" and `.rc-send` at its glyph, for the bind chip's reason: the
+       console detail is the only surface that turns Remote Control on. A busy terminal's
+       `.rc-send` is disabled, so `Tooltip` wraps it in a `.tt-anchor`; that one anchor is kept
+       too (and no other), so the button and the reason it waits stay on the row;
      - `.detail-head-spacer`, which is zero width and holds the cluster's edge;
      - `.tt-desc`, which is Tooltip's hidden sentence and is what `aria-describedby` RESOLVES
        TO. `display: none` on those would take every explanation in this row out of the
@@ -33068,7 +33089,7 @@ span.line-run-prov {
    Everything on that list is either the session's identity or a fixed width, so past this
    rung the header's requirement no longer depends on what the session is carrying at all.
    That is what makes the fit provable rather than measured per fixture. */
-.detail-head[data-rung~="7"] > *:not(.agent-dot):not(.tk-tile):not(.detail-title):not(.badge):not(.workflow-bind-chip):not(.si-session-chip):not(.shaping-head-mark):not(.detail-head-spacer):not(.tt-desc) {
+.detail-head[data-rung~="7"] > *:not(.agent-dot):not(.tk-tile):not(.detail-title):not(.badge):not(.workflow-bind-chip):not(.si-session-chip):not(.shaping-head-mark):not(.rc-switch):not(.rc-send):not(.tt-anchor:has(> .rc-send)):not(.detail-head-spacer):not(.tt-desc) {
   display: none;
 }
 
@@ -49976,3 +49997,218 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   background: transparent;
   border: 0;
 }
+
+/* ---- Remote Control (`remote-control` preview) ----
+   Built from the operator's picked mock-ups in docs/plans/remote-control-sdk-sessions/mockups:
+   the header switch (view 1), the band under the header (view 2), the confirmation (view 3),
+   the card's foot mark (view 5) and Send /remote-control with its toast (view 7). The cyan is
+   `--remote`; connecting borrows `--attention` and a failure `--danger`. */
+.rc-glyph {
+  position: relative;
+  display: inline-block;
+  width: 12px;
+  height: 10px;
+  flex: none;
+}
+.rc-glyph::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  bottom: 0;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.rc-glyph::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 8px;
+  height: 8px;
+  border: 2px solid currentColor;
+  border-color: currentColor transparent transparent transparent;
+  border-radius: 50%;
+}
+.rc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dim);
+}
+.rc-dot.on {
+  background: var(--remote);
+  box-shadow: 0 0 7px color-mix(in oklab, var(--remote) 70%, transparent);
+}
+.rc-dot.connecting {
+  background: transparent;
+  border: 1px dashed var(--attention);
+}
+.rc-dot.error { background: var(--danger); }
+
+.rc-switch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  font: 600 11.5px/1.3 var(--sans);
+  color: var(--muted);
+  padding: 3px 9px 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rc-switch:hover { color: var(--fg); }
+.rc-switch:focus-visible { outline: 2px solid var(--remote); outline-offset: 2px; }
+.rc-switch[aria-busy="true"] { cursor: progress; }
+.rc-track {
+  width: 26px;
+  height: 15px;
+  margin-right: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  position: relative;
+  flex: none;
+}
+.rc-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--fg);
+  transition: left 120ms ease;
+}
+.rc-switch.on {
+  color: var(--remote);
+  border-color: color-mix(in oklab, var(--remote) 55%, var(--border));
+}
+.rc-switch.on .rc-track { background: color-mix(in oklab, var(--remote) 70%, var(--border)); }
+.rc-switch.on .rc-track::after { left: 13px; }
+.rc-switch.is-error {
+  color: var(--danger);
+  border-color: color-mix(in oklab, var(--danger) 50%, var(--border));
+}
+
+.rc-send {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+.rc-send .rc-glyph { color: var(--remote); }
+
+.rc-band {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border-soft);
+  background: color-mix(in oklab, var(--remote) 7%, var(--panel));
+  font-size: 12px;
+}
+.rc-band .rc-lab {
+  font-weight: 650;
+  color: var(--remote);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.rc-band .rc-since { color: var(--dim); font-size: 11.5px; }
+.rc-band .rc-link {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--fg);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 7px;
+  min-width: 0;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-band .btn { font-size: 11.5px; padding: 3px 9px; }
+.rc-band.connecting { background: color-mix(in oklab, var(--attention) 6%, var(--panel)); }
+.rc-band.connecting .rc-lab { color: var(--attention); }
+.rc-band.error { background: color-mix(in oklab, var(--danger) 8%, var(--panel)); }
+.rc-band.error .rc-lab { color: var(--danger); }
+.rc-band .rc-msg { color: var(--fg); flex: 1 1 260px; min-width: 0; }
+
+.rc-toast {
+  position: absolute;
+  right: 16px;
+  bottom: 58px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(420px, calc(100% - 32px));
+  padding: 9px 12px;
+  background: var(--panel-2);
+  border: 1px solid color-mix(in oklab, var(--danger) 40%, var(--border));
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+}
+.rc-toast.is-ok { border-color: color-mix(in oklab, var(--idle) 40%, var(--border)); }
+.rc-toast .btn { font-size: 11.5px; padding: 3px 9px; }
+
+.rc-confirm { width: min(620px, calc(100vw - 48px)); }
+.rc-modes {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin: 4px 0 2px;
+}
+.rc-modes th {
+  text-align: left;
+  font: 600 10px/1 var(--sans);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--dim);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.rc-modes td {
+  padding: 8px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--muted);
+}
+.rc-modes td:first-child { width: 42%; }
+.rc-modes tr.is-current td {
+  color: var(--fg);
+  background: color-mix(in oklab, var(--remote) 8%, transparent);
+}
+.rc-now {
+  margin-left: 7px;
+  font-size: 10.5px;
+  color: var(--remote);
+  font-weight: 650;
+}
+
+.rc-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--remote);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rc-mark.connecting { color: var(--attention); }
+.rc-mark.error { color: var(--danger); }

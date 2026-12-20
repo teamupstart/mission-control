@@ -568,7 +568,10 @@ let checkpointer: WalCheckpointer | undefined;
 // 171: repository setup (`repo_setup_prompts`, and the append-only `repo_setup_tasks` and
 //      `repo_setup_prs`), three new empty tables written only while the `repo-setup` flag is on,
 //      except that `deleteTask` saves a setup task's unmerged pull request URLs whatever the flag.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 171;
+// 172: Remote Control on Agent SDK sessions: `sdk_sessions.remote_control_wanted` (default 0),
+//      `remote_control_bridge_id`, `remote_control_url` and `remote_control_changed_at`, all nullable
+//      with no backfill. Every older row reads as never turned on.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 172;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2952,7 +2955,14 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- Declared here so a fresh database needs no ALTER for it; upgrades add it in migrate().
       context_fixed_tokens INTEGER,
       -- 1 once a turn of the conversation was answered, so its transcript records a request.
-      context_request_recorded INTEGER
+      context_request_recorded INTEGER,
+      -- Remote Control (schema 172). Declared here so a fresh database needs no ALTER for them;
+      -- upgrades add them in migrate(). Whether the operator turned it on, the remote session a
+      -- relaunch reattaches, the operator's private link, and when it last changed.
+      remote_control_wanted     INTEGER NOT NULL DEFAULT 0,
+      remote_control_bridge_id  TEXT,
+      remote_control_url        TEXT,
+      remote_control_changed_at TEXT
     );
 
     -- Human turns the daemon still owns. Unlike a harness's internal queue, rows here have
@@ -5314,6 +5324,13 @@ function migrate(d: DatabaseSync): void {
   // every older row, which is what they all were.
   addColumn(d, "sdk_sessions", "resume_deferrals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "sdk_sessions", "extra_dirs_json", "TEXT");
+  // Remote Control (`remote-control` preview): whether the operator turned it on, the remote
+  // session a later relaunch reattaches, the operator's private link, and when it last changed.
+  // Every older row is off, which is what it was.
+  addColumn(d, "sdk_sessions", "remote_control_wanted", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "sdk_sessions", "remote_control_bridge_id", "TEXT");
+  addColumn(d, "sdk_sessions", "remote_control_url", "TEXT");
+  addColumn(d, "sdk_sessions", "remote_control_changed_at", "TEXT");
   migrateSdkUnexpectedEnds(d);
 
   // Phase 3 pins the compatibility facts used by explicit reattachment and records the

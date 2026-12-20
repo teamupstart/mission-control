@@ -103,6 +103,12 @@ class ScriptedQuery {
   async setModel() {}
   async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() { return {} as never; }
   async mcpServerStatus() { this.statusReads += 1; return this.statuses(); }
+  /** Remote Control requests, for the preflight restart's re-enable. */
+  readonly remoteCalls: Array<{ enabled: boolean; opts?: { reattachSessionId?: string } }> = [];
+  async enableRemoteControl(enabled: boolean, _name?: string, opts?: { reattachSessionId?: string }) {
+    this.remoteCalls.push({ enabled, ...(opts ? { opts } : {}) });
+    return { session_url: "https://claude.ai/code/session_preflight", bridge_session_id: opts?.reattachSessionId ?? "cse_new" };
+  }
   async getContextUsage() {
     const report = this.report();
     if (!report) throw new Error("no breakdown");
@@ -318,6 +324,21 @@ test("a system resident whose connectors would not fit starts again with Mission
   assert.equal(event.notice.kind, "connectors_dropped");
   assert.match(event.notice.message, /^Copilot started with Mission Control's tools only/);
   assert.match(event.notice.message, /claude\.ai Datadog, Vercel and claude\.ai Slack are the largest/);
+  await handle.stop();
+});
+
+test("Remote Control is re-enabled on the start that passed the preflight, never on the start it replaced", async () => {
+  const { spec, starts } = harness({
+    native: Object.keys(LARGE),
+    report: (start) => start === 0 ? usage({ connectorTokens: LARGE }) : usage(),
+  });
+  const handle = await spec.launch(launchOptions({ onOverflow: "mission-only", place: COPILOT_PLACE }, {
+    resume: "conversation-remote", remoteControl: { wanted: true, bridgeId: "cse_kept", name: "Copilot" },
+  }));
+  assert.equal(starts.length, 2, "one restart");
+  for (let i = 0; i < 20 && starts[1]!.remoteCalls.length === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(starts[0]!.remoteCalls, [], "the start that would not fit is never asked");
+  assert.deepEqual(starts[1]!.remoteCalls.map((call) => call.opts?.reattachSessionId), ["cse_kept"]);
   await handle.stop();
 });
 

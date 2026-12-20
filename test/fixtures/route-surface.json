@@ -399,6 +399,8 @@
   "POST /api/sessions/:id/queue/wrapup/drain": "404 {\"error\":\"no such session\"}",
   "POST /api/sessions/:id/queue/wrapup/prompted": "404 {\"error\":\"no such session\"}",
   "POST /api/sessions/:id/queue/wrapup/prompted/undelivered": "404 {\"error\":\"no such session\"}",
+  "POST /api/sessions/:id/remote-control": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"remote-control\"}",
+  "POST /api/sessions/:id/remote-control/terminal": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"remote-control\"}",
   "POST /api/sessions/:id/rename": "404 {\"error\":\"no such session\"}",
   "POST /api/sessions/:id/reset": "404 {\"error\":\"no such session\"}",
   "POST /api/sessions/:id/resume": "503 {\"error\":\"pause manager unavailable\",\"ok\":false}",

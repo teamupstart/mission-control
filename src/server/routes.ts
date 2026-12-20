@@ -108,7 +108,7 @@ import {
   isOperatorDashboardRequest, registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
   withoutRemoteControlLink,
 } from "./session-control.ts";
-import { registerRemoteControlRoutes } from "./remote-control-routes.ts";
+import { registerRemoteControlRoutes, residentRemoteControlSaveRefusal } from "./remote-control-routes.ts";
 import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
 import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
@@ -204,7 +204,7 @@ import { settingsRefreshDomain } from "@shared/session-settings-metadata.ts";
 import { typedSettings, type SettingsOwners } from "./session-settings-owners.ts";
 import { InvalidSettingValue } from "./settings-dispatcher.ts";
 import { registerSessionSettingsRoutes } from "./session-settings.ts";
-import { residentLoopSettings } from "./residents/settings.ts";
+import { residentLoopSettings, residentRemoteControlSettings } from "./residents/settings.ts";
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { TypeOf, ZodTypeAny } from "zod";
@@ -10986,6 +10986,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     ...getTypedSettings(), ...specialized, ...workflowDefaults, pipelineRuntime,
     ...taskSourceSettings({ read: getTaskSourcesConfig, apply: applyTaskSourceSettings, changed: settingsChanged }),
     ...(residents ? residentLoopSettings(residents, registry, caller) : []),
+    ...(residents ? residentRemoteControlSettings() : []),
   ]);
 
   app.get("/api/storage/reconciles", (c) => {
@@ -11894,6 +11895,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, CreateResidentProfileSchema);
     if (!parsed.ok) return parsed.res;
+    const remoteRefused = residentRemoteControlSaveRefusal(c, null, parsed.data.settings);
+    if (remoteRefused) return remoteRefused;
     const result = residents.createProfile(parsed.data.settings);
     return result.ok
       ? c.json(result.profile, 201)
@@ -11904,6 +11907,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, UpdateResidentProfileSchema);
     if (!parsed.ok) return parsed.res;
+    const current = registry.listResidentProfiles().find((profile) => profile.id === c.req.param("id"));
+    const remoteRefused = residentRemoteControlSaveRefusal(c, current?.settings, parsed.data.settings);
+    if (remoteRefused) return remoteRefused;
     const result = residents.updateProfile(
       c.req.param("id"),
       parsed.data.expectedRevision,

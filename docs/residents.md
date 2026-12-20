@@ -677,6 +677,46 @@ control for one conversation, as it can for any session, and that grant ends at 
 
 The exact rule, and what cannot create a grant, is in [security](security.md#resident-launch-grants).
 
+### Remote Control
+
+**Remote Control on while running**, under **Authority**, is off by default. It is a preview
+behind the `remote-control` [feature flag](feature-flags.md). Turned on, every run of the profile
+turns on [Remote Control](sessions.md#remote-control) as it starts, so you can reach the resident
+from [claude.ai/code](https://claude.ai/code) and the Claude app on your phone. The remote session
+is named `<resident name> · <profile>`: the resident's reference name, when it has one, then the
+profile's name.
+
+- **Only you turn it on.** Saving a profile with it newly on opens a confirmation, even for a new
+  or duplicated profile: anyone signed in to your claude.ai account can open and steer each run,
+  and the dialog shows the permission mode runs start in and what a phone user can do in it. With
+  live runs it offers **Save only** or **Save and restart**. A live run keeps the revision it
+  launched with. The profile routes refuse to turn it on for any caller that is not the
+  dashboard's own page, such as an agent, a tool or `mctl`. An edit that keeps it on, or turns it
+  off, is an ordinary save. Sessions read it through `mission_settings` as
+  `residents.remoteControl.onWhileRunning` and can never change it.
+- **Claude Code residents only.** A Codex profile shows it unavailable: "Remote Control is
+  available for Claude Code residents only." A run that falls back to a harness without Remote
+  Control starts without it. Copilot never offers it.
+- **No confirmation per run.** Each run turns it on at launch with no question; the profile save
+  was the confirmation.
+- **The per-run switch.** Any running resident's session has the same **Remote Control** switch
+  as a task session, in its header. Turning it on for one run asks for the usual confirmation.
+  Turning it off for a run whose profile turns it on lasts until that run ends; the next run
+  follows the profile again.
+- **Across restarts.** A daemon restart, a wake or a reopen of the same run reattaches the same
+  remote session. **Restart on new profile** and a [model fallback](#model-fallback) move or
+  return start a new run in a new conversation. The new run turns Remote Control on when its
+  profile does, or when the run it replaces had it on, and first tries to reattach that run's
+  remote session so the phone keeps the same link. Once the new run is back on that remote
+  session, the replaced session lets go of it without closing it. If the CLI refuses to
+  reattach, the new run starts a new remote session and shows the "Remote Control moved to a new
+  link" notice, and the replaced session keeps its own until it ends.
+- **Phone messages.** A message from the phone runs a turn now and is handled exactly like a
+  message from the dashboard. On a looping resident it takes precedence over the scheduled wake,
+  which waits for the turn and then counts a fresh cadence from its end. A message is never an
+  iteration. An on-call resident answers it and stands by again, compacting first if the turn
+  ended above the threshold.
+
 ### Blocked sessions
 
 A resident with session control can work the [blockers](sessions.md#blocked-sessions) other

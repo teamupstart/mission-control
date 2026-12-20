@@ -10,6 +10,7 @@ import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentOpeningForTask, residentOpeningHeld } from "../residents/store.ts";
+import { residentRemoteControlLaunch, residentRemoteControlNameForTask } from "../residents/remote-control.ts";
 import { estimatedContextDecision, residentContextPreflightForTask, residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
 import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
@@ -37,7 +38,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkModelSelector, SdkRemoteControlResult, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
+import type { ResidentMcpLaunch, LaunchedSdkSession, SdkEvent, SdkLaunchReceipt, SdkModelSelector, SdkRemoteControlResult, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor, transcriptFor } from "../harness/index.ts";
 import {
   COPILOT_MISSION_MCP_TOOLS,
@@ -105,6 +106,7 @@ import {
   restoreSdkSessionContextFixed,
   getSdkSessionRemoteControl,
   markSdkSessionRemoteControlUnclosed,
+  sdkSessionIdsForTask,
   noteSdkSessionRemoteBridge,
   setSdkSessionRemoteControl,
   type SdkSessionRow,
@@ -331,6 +333,12 @@ export class SdkSupervisor {
    */
   private remoteOrder = new Map<string, { enable: number; disable: number }>();
   private remoteSeq = 0;
+  /**
+   * Resident runs reattaching the remote session of the run they replaced (Phase 6), by the new
+   * session's id: the replaced session and that remote session's id. Settled by the new session's
+   * first enable (`settleRemoteHandover`), or by the replaced session ending first.
+   */
+  private remoteHandovers = new Map<string, { sessionId: string; bridgeId: string }>();
   /**
    * The handle last adopted for each session id, kept past teardown while its process scans
    * finish. A scan may record a lifetime only for its own handle, so a later adoption under
@@ -756,7 +764,14 @@ export class SdkSupervisor {
     let launchContextFixed: number | undefined;
     let handle: LaunchedSdkSession;
     let namedEnvironment: NamedAgentEnvironment | undefined;
+    /** A profile resident's Remote Control at its first start (Phase 6), through Phase 3's launch option. */
+    let residentRemote: ReturnType<typeof residentRemoteControlLaunch> = null;
     try {
+      residentRemote = residentRemoteControlLaunch(
+        input.taskId,
+        input.agent,
+        (taskId) => this.registry.getTask(taskId)?.sessionId ?? sdkSessionIdsForTask(taskId).at(-1) ?? null,
+      );
       const residentStateDir = await residentStateForTask(input.taskId);
       const boundary = await residentSystemBoundaryForTask(input.agent, input.taskId);
       const preapproved = preapprovedMissionToolsFor(boundary, input.preapprovedMissionTools ?? []);
@@ -793,6 +808,9 @@ export class SdkSupervisor {
         ...residentLaunch,
         namedEnvironment,
         residentCompaction,
+        // A profile resident whose revision (or the run it replaces) has Remote Control on starts
+        // with it, with no confirmation: the operator confirmed when saving the profile (D18).
+        ...(residentRemote ? { remoteControl: residentRemote.remoteControl } : {}),
         model: input.model,
         effort: input.effort,
         advisorModel: input.advisorModel,
@@ -887,7 +905,9 @@ export class SdkSupervisor {
           // A scoped replacement binds without a turn. Its opening is owed
           // by the handoff, so crash recovery must not inject a continuation.
           turnInProgress: !deferResidentOpening && input.prompt.length > 0,
+          ...(residentRemote ? { remoteControl: { bridgeId: residentRemote.remoteControl.bridgeId ?? null } } : {}),
         },
+        ...(residentRemote?.handoverFrom ? { remoteHandover: residentRemote.handoverFrom } : {}),
       });
     } catch (error) {
       try {
@@ -972,7 +992,15 @@ export class SdkSupervisor {
       /** Carried on a resume; adopting a fresh handle must not forgive unfinished work. */
       turnInProgress: boolean;
       acceptedTurns?: number;
+      /**
+       * A profile resident's first start with Remote Control on (Phase 6): recorded as wanted, with
+       * the remote session it reattaches, before the pump reads the driver's first report. Every
+       * later relaunch then reattaches from this row, as for an operator's own enable.
+       */
+      remoteControl?: { bridgeId: string | null };
     };
+    /** The replaced resident run's session whose remote session this one reattaches (`remoteHandovers`). */
+    remoteHandover?: { sessionId: string; bridgeId: string };
   }): Session {
     const { registration, handle, durable } = input;
     const refusal = this.registry.sdkRegistrationRefusal(registration.id);
@@ -1028,6 +1056,10 @@ export class SdkSupervisor {
       turnInProgress: durable.turnInProgress,
       residentCompactionTokenLimit: handle.residentCompactionTokenLimit,
     });
+    if (durable.remoteControl) {
+      setSdkSessionRemoteControl(registration.id, { wanted: true, bridgeId: durable.remoteControl.bridgeId, url: null });
+    }
+    if (input.remoteHandover) this.remoteHandovers.set(registration.id, input.remoteHandover);
     const session = this.registry.registerSdkSession({
       ...registration,
       taskId: durable.taskId,
@@ -1329,7 +1361,7 @@ export class SdkSupervisor {
       // An enable that waited in the queue behind a later disable never turns it back on.
       if (enabled && overtaken()) return { state: "off" };
       const session = this.registry.getSession(id);
-      const name = session ? remoteControlNameForSession(session) : remoteControlSessionName({ sessionName: id });
+      const name = this.remoteControlName(session?.task?.id, () => session ? remoteControlNameForSession(session) : remoteControlSessionName({ sessionName: id }));
       // A remote session an earlier run could not confirm closed (`markSdkSessionRemoteControlUnclosed`)
       // belongs to no live driver: this driver's off does not reach it, so its id is kept.
       const unclosed = isUnclosedRemoteControl(getSdkSessionRemoteControl(id));
@@ -1363,6 +1395,50 @@ export class SdkSupervisor {
   }
 
   /**
+   * A resident replacement run's enable answered (Phase 6). Back on the replaced run's own remote
+   * session: the replaced session lets go of it, with no call to the CLI, so its end neither closes
+   * the remote session nor re-enables it, and the phone stays on the one remote session. On a new
+   * remote session (the reattach was refused, D16), or after an error or an off, nothing was taken
+   * over and the replaced session keeps its own, closing it when it ends.
+   */
+  private settleRemoteHandover(id: string, evt: Extract<SdkEvent, { kind: "remote_control" }>): void {
+    const handover = this.remoteHandovers.get(id);
+    if (!handover || evt.state === "connecting") return;
+    this.remoteHandovers.delete(id);
+    if (evt.state !== "on" || evt.bridgeId !== handover.bridgeId) return;
+    this.releaseRemoteControl(handover.sessionId, handover.bridgeId);
+  }
+
+  /**
+   * The replaced session's remote session now belongs to its replacement: forget it here. Only
+   * while the replaced session still holds that same remote session; one the operator has since
+   * turned off or on again is theirs.
+   */
+  private releaseRemoteControl(sessionId: string, bridgeId: string): void {
+    const stored = getSdkSessionRemoteControl(sessionId);
+    if (!stored?.wanted || stored.bridgeId !== bridgeId) return;
+    setSdkSessionRemoteControl(sessionId, { wanted: false, bridgeId: null, url: null });
+    this.handles.get(sessionId)?.releaseRemoteControl?.();
+    console.log(`[sdk] Remote Control of ${sessionId} moved to its resident's replacement run`);
+  }
+
+  /** The replacement run still waiting to take over this session's remote session, if any. */
+  private pendingHandoverFrom(sessionId: string): { successor: string; bridgeId: string } | null {
+    for (const [successor, handover] of this.remoteHandovers) {
+      if (handover.sessionId === sessionId) return { successor, bridgeId: handover.bridgeId };
+    }
+    return null;
+  }
+
+  /**
+   * The remote session name for a session (D19): a profile resident's run is named from its pinned
+   * revision, every other session from its card, else its task, else its id.
+   */
+  private remoteControlName(taskId: string | null | undefined, fallback: () => string): string {
+    return residentRemoteControlNameForTask(taskId) ?? fallback();
+  }
+
+  /**
    * What a relaunch of this row should re-enable: the stored Remote Control, while the preview flag
    * is on. Off, a stored value is inert and the session starts without it.
    */
@@ -1374,9 +1450,9 @@ export class SdkSupervisor {
     // else the task's call sign and title, else the stored name.
     const card = this.registry.getSession(row.id);
     const task = row.taskId ? this.registry.getTask(row.taskId) : undefined;
-    const name = card
+    const name = this.remoteControlName(row.taskId, () => card
       ? remoteControlNameForSession(card)
-      : remoteControlSessionName({ callSign: task?.callSign ?? null, taskTitle: task?.title ?? null, sessionName: restoredName(row, task?.title ?? null) });
+      : remoteControlSessionName({ callSign: task?.callSign ?? null, taskTitle: task?.title ?? null, sessionName: restoredName(row, task?.title ?? null) }));
     return { remoteControl: { wanted: true, ...(stored.bridgeId ? { bridgeId: stored.bridgeId } : {}), name } };
   }
 
@@ -1401,6 +1477,15 @@ export class SdkSupervisor {
     // id stays recorded.
     const enabling = this.remoteEnabling.has(id);
     if (!stored?.wanted && !enabling) return null;
+    // A resident replacement run is reattaching this session's remote session (Phase 6): it is not
+    // this session's to close. Turned off here and its id kept, as for a remote session this
+    // session could not confirm closed, so nothing re-enables it here.
+    const handover = this.pendingHandoverFrom(id);
+    if (handover && !enabling && stored?.bridgeId === handover.bridgeId) {
+      markSdkSessionRemoteControlUnclosed(id);
+      console.log(`[sdk] Remote Control of ${id} left open for its resident's replacement run as the session ended`);
+      return null;
+    }
     // The end is the newest request: an enable that answers after it neither runs nor is stored.
     const seq = this.noteRemoteRequest(id, false);
     // And a later enable (a reopened session the operator turned on again) is newer than the end:
@@ -1413,7 +1498,7 @@ export class SdkSupervisor {
       return null;
     }
     const session = this.registry.getSession(id);
-    const name = session ? remoteControlNameForSession(session) : id;
+    const name = this.remoteControlName(session?.task?.id, () => session ? remoteControlNameForSession(session) : id);
     let settled = false;
     const closing = handle.setRemoteControl(false, name).then(() => {
       settled = true;
@@ -2813,6 +2898,7 @@ export class SdkSupervisor {
         if (evt.kind === "remote_control" && evt.state === "on" && evt.bridgeId) {
           noteSdkSessionRemoteBridge(id, evt.bridgeId, evt.url ?? null);
         }
+        if (evt.kind === "remote_control") this.settleRemoteHandover(id, evt);
         if (!this.shuttingDown && !heldIdle) {
           const projected = evt.kind === "permission_mode" && handle.getEffectivePermissionMode
             ? { ...evt, mode: handle.getEffectivePermissionMode() }
@@ -2865,6 +2951,9 @@ export class SdkSupervisor {
       this.launchGoalNoteKeys.delete(id);
       this.pendingContextFixed.delete(id);
       if (!this.remoteEnabling.has(id)) this.remoteOrder.delete(id);
+      // A replacement that ended before its enable answered takes nothing over: the replaced
+      // session keeps its remote session, and closes it when it ends.
+      this.remoteHandovers.delete(id);
       // Decided before `stopping` is forgotten: nobody asked this driver to end. Not a stop, a
       // hibernation, a handoff or the daemon going down, so its runtime went away by itself.
       const unexpected = !this.shuttingDown && !this.stopping.has(id) && !this.endsHibernated(id) && !this.handingOff.has(id);

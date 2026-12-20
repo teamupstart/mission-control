@@ -390,6 +390,11 @@ const MODE_ROWS: readonly { modes: readonly PermissionMode[]; tone: string; labe
   },
 ];
 
+/** What a phone user can do in `mode` (source plan 8.2), or null for a mode no row covers. */
+export function remoteControlModeAllows(mode: PermissionMode | null): string | null {
+  return mode ? MODE_ROWS.find((row) => row.modes.includes(mode))?.can ?? null : null;
+}
+
 /** View 3: the confirmation every switch-on opens. */
 export function RemoteControlConfirm({ session, onConfirm, onClose }: {
   session: Session;

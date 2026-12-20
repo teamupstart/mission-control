@@ -999,6 +999,20 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.remote = { wanted: true, name: wanted.name ?? "", bridgeId: wanted.bridgeId ?? null, url: null };
   }
 
+  /**
+   * Let go of the remote session without telling the CLI: a resident's replacement run reattached
+   * it (`SdkSessionHandle.releaseRemoteControl`). Nothing is closed, so the replacement keeps it,
+   * and this session neither re-enables it on a later query nor closes it when it ends. Its own
+   * Remote Control reads off; turning it on again starts a new remote session.
+   */
+  releaseRemoteControl = (): void => {
+    // A request still in flight on this session is overtaken, so it reports nothing as on.
+    this.remoteGeneration += 1;
+    this.remote = { wanted: false, name: this.remote.name, bridgeId: null, url: null };
+    this.remoteUncertain = false;
+    this.out.emit({ kind: "remote_control", state: "off" });
+  };
+
   get remoteControlAvailable(): boolean {
     return typeof this.query?.enableRemoteControl === "function";
   }

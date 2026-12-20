@@ -1957,3 +1957,97 @@ test("a turn refused as too long pauses the loop with its reason, and the next t
   h.endTurn(null);
   assert.equal(h.run().pauseReason, RESIDENT_OPERATOR_PAUSE_REASON);
 });
+
+/**
+ * A phone message (Remote Control, D21) reaches a resident as a turn its own CLI runs: the session
+ * goes busy and comes back idle, and no `onTurnDelivered` fires, since Mission Control sent nothing.
+ * The loop must handle it exactly as it handles a dashboard message.
+ */
+function phoneTurn(f: ReturnType<typeof fixture>): void {
+  const cycle = f.session.workCycle!;
+  f.patch({ state: "working", workCycle: { ...cycle, active: true, generation: cycle.generation + 1, completedAt: null } });
+}
+
+for (const via of ["dashboard", "phone"] as const) test(`a ${via} message to a looping resident takes precedence over its wake, and its cadence restarts when the turn ends (D21)`, async () => {
+  const f = fixture(); f.loop(); await flush();
+  assert.ok(f.run().nextWakeAt !== null, "the opening turn scheduled a wake");
+  if (via === "dashboard") f.human(); else phoneTurn(f);
+  await flush();
+  assert.equal(f.run().loopState, "working");
+  assert.equal(f.run().nextWakeAt, null, "the turn now holds the wake");
+  assert.equal(state.residentTurnOrigin("run"), "human");
+  f.advance(600_000); f.patch({}); await flush();
+  assert.deepEqual(f.calls, [], "no wake is sent into the running turn");
+  f.complete(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, f.now + 300_000, "a fresh cadence from the end of the turn");
+  assert.equal(f.run().iteration, 1, "a message is not an iteration");
+  assert.deepEqual(f.calls, []);
+});
+
+for (const via of ["dashboard", "phone"] as const) test(`on call: a ${via} message is answered and the resident stands by again, without a wake or an iteration (D21)`, async () => {
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  if (via === "dashboard") f.human(); else phoneTurn(f);
+  await flush();
+  assert.equal(f.run().loopState, "working");
+  f.complete(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.equal(f.run().iteration, 1);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.rows().length, 1, "only the launch row");
+});
+
+for (const via of ["dashboard", "phone"] as const) test(`on call: a ${via} message that ends above the threshold compacts once while idle (D21)`, async () => {
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  if (via === "dashboard") f.human(); else phoneTurn(f);
+  await flush();
+  f.patch({ meta: meta({ contextPct: 85 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "compacted, and no loop prompt followed");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.equal(f.run().iteration, 1);
+});
+
+// The branch that treats an undelivered busy turn as a phone message applies to an on-call,
+// non-system resident that is waiting, and to nothing else.
+
+test("a system resident's undelivered turn is not taken as the operator's: its origin still fails closed as a wake (D21)", async () => {
+  const copilot = BUILTIN_RESIDENTS.find(p => p.settings.identity.system === true)!;
+  const onCall = { ...copilot, settings: { ...copilot.settings, loop: { ...copilot.settings.loop, enabled: false } } };
+  const f = fixture(onCall); f.loop(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(state.residentTurnOrigin("run"), "wake");
+  phoneTurn(f); await flush();
+  assert.equal(f.run().loopState, "waiting", "not marked as a human turn");
+  assert.equal(state.residentTurnOrigin("run"), "wake");
+});
+
+test("a looping resident waiting on a held pacing request keeps it through an undelivered turn (D21)", async () => {
+  const f = fixture(); f.loop(); await flush();
+  const generation = f.run().consumedGeneration;
+  // A compaction retry left while the interrupted turn unwinds: no wake yet, the delay applied
+  // from that turn's completion (`retryResidentCompaction`).
+  openDb().prepare(`UPDATE resident_runs SET next_wake_at = NULL, wake_request_delay_s = 120,
+    wake_request_reason = 'retry', wake_request_generation = ? WHERE id = 'run'`).run(generation);
+  phoneTurn(f); await flush();
+  assert.equal(f.run().loopState, "waiting", "the on-call branch never touches a looping resident");
+  f.complete(); await flush();
+  assert.equal(f.run().nextWakeAt, f.now + 120_000, "the held request was applied, not cleared");
+});
+
+test("on call: a message's turn is recorded once, however often the busy session is observed (D21)", async () => {
+  const f = fixture({ enabled: false }); const loop = f.loop(); await flush();
+  // Re-marking a working run would publish it, which the registry echoes back as an observation,
+  // in microtasks that never yield to a timer: count across bounded microtask turns only, then
+  // stop the loop so a regression fails here instead of spinning.
+  const turns = async (n: number) => { for (let i = 0; i < n; i++) await Promise.resolve(); };
+  phoneTurn(f); await turns(100);
+  const marked = f.published.length;
+  const working = f.run().loopState;
+  f.patch({}); f.patch({}); await turns(500);
+  const after = f.published.length;
+  await loop.stop();
+  assert.equal(working, "working");
+  assert.equal(after, marked, "a working run is not re-marked on every observation");
+});

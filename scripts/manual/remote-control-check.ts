@@ -4,7 +4,7 @@
  * the operator's own sign-in and spends model tokens. Rebuilt from the spike described in
  * docs/plans/remote-control-sdk-sessions/plan.md, Appendix A.
  *
- *   node --import tsx scripts/manual/remote-control-check.ts [--cwd <dir>] [--log <file>] [--minutes <n>]
+ *   node --import tsx scripts/manual/remote-control-check.ts [--cwd <dir>] [--log <file>] [--minutes <n>] [--resident-relaunch]
  *
  * What it does, in order:
  *   1. Starts `query()` in Mission Control's launch shape (streaming input, the operator's own
@@ -15,7 +15,11 @@
  *      in this terminal to continue.
  *   4. Closes the query, resumes the same conversation, and re-enables with
  *      `reattachSessionId`, logging whether the remote session (`cse_...`) is the same one. This is
- *      checklist step 7 (a daemon restart) at the SDK level.
+ *      checklist step 7 (a daemon restart) at the SDK level. With `--resident-relaunch` the resume
+ *      forks into a NEW agent session (`forkSession`) while the first query is still open, as a
+ *      resident's Restart on new profile or fallback move starts a new run beside the old one,
+ *      and only then closes the first query. This is checklist step 8 at the SDK level: record
+ *      whether the reattach into a new agent session kept the remote session.
  *   5. Waits for one more remote turn, then disables (checklist step 9) and exits.
  *
  * Every frame is logged by type and subtype. It reads no token or keychain item and stops itself
@@ -50,8 +54,10 @@ const { values } = parseArgs({
     cwd: { type: "string" },
     log: { type: "string" },
     minutes: { type: "string", default: "50" },
+    "resident-relaunch": { type: "boolean", default: false },
   },
 });
+const residentRelaunch = values["resident-relaunch"] === true;
 
 const cwd = values.cwd ?? mkdtempSync(join(tmpdir(), "rc-check-"));
 const logFile = values.log ?? join(cwd, "remote-control-check.log");
@@ -134,13 +140,22 @@ async function main(): Promise<void> {
   first.push("Reply with the single word ready.");
   await waitForEnter("Open the link on the phone and send a turn or two.");
 
-  // 4: restart and reattach.
-  q1.close();
-  await pump1.catch(() => {});
-  say(`closed; resuming ${conversation}`);
+  // 4: restart and reattach. A resident relaunch (step 8) starts the new run in a new agent
+  // session while the replaced one is still open, and the replaced one ends afterwards.
+  if (!residentRelaunch) {
+    q1.close();
+    await pump1.catch(() => {});
+    say(`closed; resuming ${conversation}`);
+  } else {
+    say(`forking ${conversation} into a new agent session while the first is still open`);
+  }
   const second = promptQueue();
-  const q2 = query({ prompt: second.iterable as never, options: { cwd, resume: conversation, settingSources: ["user", "project", "local"] } }) as unknown as RemoteQuery;
-  const pump2 = pump(q2, () => {});
+  let relaunched = "";
+  const q2 = query({
+    prompt: second.iterable as never,
+    options: { cwd, resume: conversation, ...(residentRelaunch ? { forkSession: true } : {}), settingSources: ["user", "project", "local"] },
+  }) as unknown as RemoteQuery;
+  const pump2 = pump(q2, (id) => { relaunched = id; });
   let again: RemoteControlAnswer;
   try {
     again = await enable(q2, name, answer.bridge_session_id);
@@ -149,6 +164,12 @@ async function main(): Promise<void> {
     again = await enable(q2, name);
   }
   say(again.bridge_session_id === answer.bridge_session_id ? "reattached: same remote session" : "moved: a new remote session (D16)");
+  if (residentRelaunch) {
+    // The replaced run ends with no disable call: its remote session belongs to the new one now.
+    q1.close();
+    await pump1.catch(() => {});
+    say(`closed the replaced agent session; the new one is ${relaunched || "(not reported yet)"}`);
+  }
   second.push("Reply with the single word resumed.");
   await waitForEnter("Send one more turn from the phone.");
 

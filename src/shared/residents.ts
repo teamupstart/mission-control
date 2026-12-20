@@ -18,7 +18,7 @@ import { HARNESS_CAPABILITIES } from "./harness-capabilities.ts";
 // parses unchanged. Revisions are immutable; a live run reads only the revision it pinned.
 
 import { z } from "zod";
-import { supportsEffort } from "./harness-capabilities.ts";
+import { offersSdkRemoteControl, supportsEffort } from "./harness-capabilities.ts";
 import { ModelIdSchema } from "./model-id.ts";
 import { STANDING_INSTRUCTIONS_MAX_LENGTH } from "./standing-instructions.ts";
 import { MAX_TASK_EXTRA_REPOS } from "./task.ts";
@@ -355,6 +355,34 @@ export const ResidentAuthoritySectionSchema = z.object({
 });
 export type ResidentAuthoritySection = z.infer<typeof ResidentAuthoritySectionSchema>;
 
+/**
+ * Remote Control on while running (`remote-control` preview, D3): every run of this revision turns
+ * Remote Control on as it starts, so the operator can reach it from claude.ai/code and the Claude
+ * app. A pinned field like the loop: a live run reads it from the revision it launched with. A
+ * revision written before it existed has no section and reads as off.
+ *
+ * Operator-only: it exposes every run to each device signed in to the operator's claude.ai
+ * account, so only the dashboard may turn it on (`docs/residents.md#remote-control`). Never offered
+ * for Copilot (D27), and only on a harness whose Agent SDK driver has Remote Control.
+ */
+export const ResidentRemoteControlSectionSchema = z.object({
+  onWhileRunning: z.boolean().default(false),
+});
+export type ResidentRemoteControlSection = z.infer<typeof ResidentRemoteControlSectionSchema>;
+
+/** Why a profile on this harness cannot turn Remote Control on while running. */
+export const RESIDENT_REMOTE_CONTROL_HARNESS_REFUSAL = "Remote Control is available for Claude Code residents only.";
+
+/** Whether a resident on `agent` can have Remote Control: residents always run on the Agent SDK. */
+export function residentRemoteControlOffered(agent: AgentType): boolean {
+  return offersSdkRemoteControl(agent, "sdk");
+}
+
+/** Whether a pinned or draft revision turns Remote Control on for each run. Absent reads as off. */
+export function residentRemoteControlOn(settings: { remoteControl?: { onWhileRunning?: boolean } | null }): boolean {
+  return settings.remoteControl?.onWhileRunning === true;
+}
+
 export type SessionGrantScope = "read" | "control";
 
 export function residentGrantScope(authority: ResidentAuthoritySection): SessionGrantScope | null {
@@ -645,6 +673,8 @@ export const RESIDENT_PROFILE_SECTIONS = {
   mcp: ResidentMcpSectionSchema.prefault({}),
   /** Active hours: when the loop may wake the resident. Off by default: always awake. */
   schedule: ResidentScheduleSectionSchema.prefault({}),
+  /** Remote Control on while running. Off by default, and for every revision written before it. */
+  remoteControl: ResidentRemoteControlSectionSchema.prefault({}),
 } as const;
 
 export type ResidentProfileSectionId = keyof typeof RESIDENT_PROFILE_SECTIONS;
@@ -710,6 +740,13 @@ function validateResidentRole(settings: Pick<ResidentProfileRevision, "persona" 
   if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["instructions", "markdown"], message: problem });
 }
 
+/** A save may turn Remote Control on only for a harness that has it (checked on save, never on read). */
+function validateResidentRemoteControl(settings: Pick<ResidentProfileRevision, "execution" | "remoteControl">, ctx: z.RefinementCtx) {
+  if (residentRemoteControlOn(settings) && !residentRemoteControlOffered(settings.execution.agent)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["remoteControl", "onWhileRunning"], message: RESIDENT_REMOTE_CONTROL_HARNESS_REFUSAL });
+  }
+}
+
 /** Requests refuse unknown top-level sections. Only creation supplies a harness-specific MCP default. */
 export const ResidentProfileRevisionRequestSchema = ResidentProfileRevisionSchema.strict()
   .extend({
@@ -717,7 +754,8 @@ export const ResidentProfileRevisionRequestSchema = ResidentProfileRevisionSchem
     mcp: ResidentMcpInputSchema.prefault({}),
     loop: ResidentLoopRequestSectionSchema.prefault({}),
   })
-  .superRefine(validateResidentRole);
+  .superRefine(validateResidentRole)
+  .superRefine(validateResidentRemoteControl);
 export type ResidentProfileRevisionRequest = z.infer<typeof ResidentProfileRevisionRequestSchema>;
 /** A new profile: the harness's MCP default, and the loop off unless the request turns it on. */
 export const NewResidentProfileSettingsSchema = ResidentProfileRevisionRequestSchema
@@ -992,8 +1030,15 @@ export const ResidentRestartRequestSchema = z.object({
 });
 export type ResidentRestartRequest = z.infer<typeof ResidentRestartRequestSchema>;
 
+const RESIDENT_RESTART_REQUEST_PREFIX = "resident-restart:";
+
 export function residentRestartRequestId(runId: string): string {
-  return `resident-restart:${runId}`;
+  return `${RESIDENT_RESTART_REQUEST_PREFIX}${runId}`;
+}
+
+/** The run a Restart on new profile replaced, read back from its replacement's request id; else null. */
+export function residentRestartedRunId(requestId: string): string | null {
+  return requestId.startsWith(RESIDENT_RESTART_REQUEST_PREFIX) ? requestId.slice(RESIDENT_RESTART_REQUEST_PREFIX.length) || null : null;
 }
 
 /** Preserve the original key. Each retry names the reservation it follows. */

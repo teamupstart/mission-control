@@ -3009,11 +3009,16 @@ and reattaches, then disables, writing the link only to its own log. Then check 
 - **Step 1.** Turn Remote Control on for a real task session; the link opens the session on the
   phone.
 - **Step 7.** Restart the daemon; the same phone session keeps working.
+- **Step 8.** Launch a Claude Code resident whose profile has
+  [Remote Control on while running](residents.md#remote-control), then **Restart on new
+  profile**. Record whether the new run kept the same link or moved to a new one. Run the script
+  with `--resident-relaunch` first: it resumes the conversation into a new agent session and
+  reattaches the first remote session there.
 - **Step 9.** Turn it off; record what the phone shows. Complete the task; the phone session ends.
 - **Step 10.** On a terminal session, **Send /remote-control** at the prompt; it is refused while
   a turn runs.
 
-Steps 2 to 6 and 8 arrive with phone-turn visibility, the phone inbox and residents.
+Steps 2 to 6 arrive with phone-turn visibility and the phone inbox.
 
 ### Let a session steer other sessions
 

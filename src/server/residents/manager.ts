@@ -7,8 +7,9 @@ import { residentSpendProblem } from "./spend.ts";
 import { residentSkillIndex } from "./skill-index.ts";
 import { randomUUID } from "node:crypto";
 import { capabilitiesFor, harnessOffersRuntime, harnessUnavailableWhy } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { standingInstructionsConfig } from "../instructions/config.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import type {
   CreateResidentMcpServer,
@@ -1342,9 +1343,8 @@ export class ResidentManager {
   // ---- launch composition (the dispatcher's one resident call site) ----
 
   /**
-   * The standing instructions a resident task launches with: the repository block, then the
-   * run's resident section. Read from the RUN, never the profile, so what reaches the agent
-   * is the revision and persona text it pinned.
+   * The repository block, the shared resident instructions, and the pinned role. Read the role
+   * from the run so the agent receives the revision and Persona it pinned.
    */
   composeLaunch(
     task: Task,
@@ -1356,7 +1356,11 @@ export class ResidentManager {
     if (!taskHasRepository(task) && stored.run.workspaceDir !== task.repoRoot) {
       throw new Error("resident task does not own its workspace");
     }
-    return composeResidentLaunch({ run: stored.run, agent: task.agent, runtime }, repository).standing;
+    const residentInstructions = featureEnabled(RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID)
+      ? standingInstructionsConfig().residents : "";
+    return composeResidentLaunch(
+      { run: stored.run, agent: task.agent, runtime, residentInstructions }, repository,
+    ).standing;
   }
 
   /**

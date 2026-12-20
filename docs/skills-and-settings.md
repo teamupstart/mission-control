@@ -806,6 +806,8 @@ the one you are editing, instead of a drill-in that hid the other three while yo
 the one that failed. Adding a source is an inline form above that list; it still resolves the
 repo before the source exists, and the source still starts switched off.
 
+### Standing instructions
+
 **Standing instructions** is where an operator writes text that every session Mission
 Control opens into a given checkout receives. It fills the intersection nothing else covered:
 `AGENTS.md` is per-repository but committed, so it reaches every teammate on every machine,
@@ -822,6 +824,16 @@ Resolution selects the longest matching canonical repo-rooted path, so a package
 takes the place of its monorepo entry while still keeping the default. Clearing a package
 entry keeps only the default; removing it can reveal the monorepo's addition again.
 Subdirectories are legitimate keys.
+
+With the **Resident standing instructions** preview enabled, the **Every Resident** editor
+sits between **Every repository** and **Repositories**. It accepts up to 8,000 characters
+of Markdown and applies to new resident sessions, including residents without repositories.
+Mission Control sends repository instructions first, then this shared text, then the resident's
+role. Task sessions never receive the resident text. Save an empty box to clear it.
+Running residents keep the instructions shown in **See standing instructions**. To apply a
+save to a running resident, use **Restart resident** in its **Resident controls**, or
+**Restart on new profile** if a newer profile revision is available. The replacement receives
+the saved text and the previous session remains available to complete.
 
 Each card carries a **reach** block, and it is not decoration. It states, per harness *and*
 runtime, which sessions get the text and by which mechanism - a system-prompt append on

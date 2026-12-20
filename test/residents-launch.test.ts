@@ -7,6 +7,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ResidentLaunchResult } from "../src/shared/residents.ts";
 import { LaunchResidentRequestSchema, MAX_TASK_EXTRA_REPOS } from "../src/shared/protocol.ts";
+import { RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 import type { Persona } from "../src/shared/workflow.ts";
 import type { Task } from "../src/shared/types.ts";
@@ -33,6 +34,7 @@ const store = await import("../src/server/residents/store.ts");
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { getTask, getTaskSessionClosure, openDb } = await import("../src/server/db.ts");
 const { ResidentLoop } = await import("../src/server/residents/loop.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { registerResidentLoopRoutes } = await import("../src/server/residents/routes.ts");
 const {
   RESIDENT_OPENING_TURN,
@@ -285,6 +287,38 @@ test("a restart that names the revision it was armed for is refused once the pro
   const current = await restart({ expectedRevision: 3 });
   assert.equal(current.status, 200);
   assert.equal((await current.json() as ResidentLaunchResult).run.profileRevision, 3);
+});
+
+test("the resident instructions preview lets the operator restart a resident on the same revision", async t => {
+  const h = harness();
+  const loop = new ResidentLoop({ registry: h.registry, refreshSession: () => {}, sdk: { sendWhenIdle: async () => null, compact: async () => 1 } });
+  t.after(() => loop.stop());
+  const setPreview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, enabled });
+  t.after(() => { setPreview(false); });
+  const app = new Hono();
+  registerResidentLoopRoutes(app, { registry: h.registry, loop, residents: h.residents });
+  const profile = profileIn(h);
+  const original = await h.residents.launch(profile.id, { repoRoot: REPO, requestId: "before-resident-instructions" });
+  if (!("result" in original) || original.result.state !== "launched") assert.fail(JSON.stringify(original));
+  const restart = (headers: Record<string, string> = {}) => app.request(`/api/residents/runs/${original.result.run.id}/restart`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ expectedRevision: profile.revision }),
+  });
+
+  assert.ok(setPreview(false).ok);
+  assert.equal((await restart()).status, 409);
+  assert.ok(setPreview(true).ok);
+  assert.equal((await restart({ origin: "https://outside.invalid" })).status, 409);
+  assert.equal(store.getResidentRun(original.result.run.id)?.run.endedAt, null);
+  const response = await restart();
+  assert.equal(response.status, 200, await response.clone().text());
+  const replacement = await response.json() as ResidentLaunchResult;
+  assert.equal(replacement.run.profileRevision, profile.revision);
+  assert.notEqual(replacement.taskId, original.result.taskId);
+  assert.equal(h.registry.getTask(original.result.taskId)?.status, "running");
+  assert.equal((await (await restart()).json() as ResidentLaunchResult).taskId, replacement.taskId);
+  assert.deepEqual(h.dispatched, [original.result.taskId, replacement.taskId]);
 });
 
 test("the restart route ends the old run, leaves its session to the operator, and replays without repeating dispatch", async t => {

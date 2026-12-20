@@ -29,6 +29,8 @@ import type { StandingInstructionsView } from "@shared/protocol.ts";
  * be refused by the daemon rather than stored.
  */
 export const DEFAULT_CARD = "";
+/** Repository keys in the editor are canonical absolute paths. */
+export const RESIDENTS_CARD = "residents";
 
 export interface StandingInstructionsConflict {
   /** The newer document the daemon holds. */
@@ -55,6 +57,7 @@ export interface StandingInstructionsDraftState {
 /** The stored value for a card: a string, or `null` for "absent, so inherit". */
 export function storedValue(view: StandingInstructionsView, card: string): string | null {
   if (card === DEFAULT_CARD) return view.default;
+  if (card === RESIDENTS_CARD) return view.residents;
   return Object.hasOwn(view.repositories, card) ? view.repositories[card]! : null;
 }
 
@@ -84,7 +87,7 @@ export function isDirty(state: StandingInstructionsDraftState, card: string): bo
 
 /** Whether this card has a saved repository entry, including an empty one. */
 export function hasRepositoryEntry(view: StandingInstructionsView, card: string): boolean {
-  return card !== DEFAULT_CARD && storedValue(view, card) !== null;
+  return card !== DEFAULT_CARD && card !== RESIDENTS_CARD && storedValue(view, card) !== null;
 }
 
 /** Every card to draw, in stored order with staged repositories appended. */

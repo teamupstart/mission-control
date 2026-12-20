@@ -16,15 +16,20 @@ const home = tempDir("mission-standing-http-");
 process.env.HARNESS_HOME = home;
 
 const { buildApp } = await import("../src/server/routes.ts");
+const { ensureToken } = await import("../src/server/auth.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { resolveRepoPath } = await import("../src/server/repos.ts");
 const { STANDING_INSTRUCTIONS_HEADING } = await import("../src/server/instructions/compose.ts");
 const { STANDING_INSTRUCTIONS_CONFLICT_CODE } = await import("../src/shared/protocol.ts");
 const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilities.ts");
 type SessionRuntime = import("../src/shared/types.ts").SessionRuntime;
-const { STANDING_INSTRUCTIONS_MAX_LENGTH } = await import(
-  "../src/shared/standing-instructions.ts"
-);
+const {
+  STANDING_INSTRUCTIONS_MAX_KEY_LENGTH,
+  STANDING_INSTRUCTIONS_MAX_LENGTH,
+  STANDING_INSTRUCTIONS_MAX_REPOSITORIES,
+} = await import("../src/shared/standing-instructions.ts");
 
 type Registry = import("../src/server/registry.ts").Registry;
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
@@ -65,6 +70,7 @@ beforeEach(() => {
 
 interface View {
   default: string;
+  residents: string;
   repositories: Record<string, string>;
   etag: string;
 }
@@ -75,13 +81,78 @@ async function view(): Promise<View> {
   return (await res.json()) as View;
 }
 
-async function put(body: unknown): Promise<Response> {
+async function put(body: unknown, headers: Record<string, string> = {}): Promise<Response> {
   return app.request("/api/instructions", {
     method: "PUT",
-    headers: HEADERS,
+    headers: { ...HEADERS, ...headers },
     body: JSON.stringify(body),
   });
 }
+
+test("resident text is preview-gated, bounded, normalized and saved with the shared ETag", async () => {
+  const before = await view();
+  assert.equal(before.residents, "");
+  assert.equal((await put({ expectedEtag: before.etag, residents: "resident note" })).status, 404);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, enabled: true }).ok);
+  assert.equal((await put({
+    expectedEtag: before.etag,
+    residents: "x".repeat(STANDING_INSTRUCTIONS_MAX_LENGTH + 1),
+  })).status, 400);
+  assert.deepEqual(await view(), before);
+
+  const saved = await put({ expectedEtag: before.etag, residents: "\nresident note\n" });
+  assert.equal(saved.status, 200);
+  const current = await view();
+  assert.equal(current.residents, "resident note");
+  assert.notEqual(current.etag, before.etag);
+  assert.equal((await put({ expectedEtag: before.etag, default: "stale" })).status, 409);
+  assert.equal((await put({ expectedEtag: current.etag, residents: "  \n" })).status, 200);
+  assert.deepEqual(await view(), before);
+});
+
+test("a session-control caller can save the default but cannot edit resident instructions", async () => {
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, enabled: true }).ok);
+  const before = await view();
+  const residentText = "Summarize the choices awaiting the operator.";
+  assert.equal((await put({ expectedEtag: before.etag, residents: residentText })).status, 200);
+  const saved = await view();
+  assert.equal(saved.residents, residentText);
+
+  const headers = { "x-harness-token": ensureToken() };
+  const refused = await put({ expectedEtag: saved.etag, residents: "Session-authored text" }, headers);
+  assert.equal(refused.status, 403);
+  assert.deepEqual(await refused.json(), { error: "Only the operator can edit resident standing instructions." });
+  assert.deepEqual(await view(), saved);
+
+  const defaultText = "Preserve unrelated work.";
+  assert.equal((await put({ expectedEtag: saved.etag, default: defaultText }, headers)).status, 200);
+  const updated = await view();
+  assert.equal(updated.default, defaultText);
+  assert.equal(updated.residents, residentText);
+});
+
+test("both full-length standing instructions boxes fit the transport budget", async () => {
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, enabled: true }).ok);
+  const before = await view();
+  const defaultText = "d".repeat(STANDING_INSTRUCTIONS_MAX_LENGTH);
+  const residentText = "r".repeat(STANDING_INSTRUCTIONS_MAX_LENGTH);
+  const patch = JSON.stringify({ expectedEtag: before.etag, default: defaultText, residents: residentText });
+
+  // Pad with legal JSON whitespace to the largest escaped content size. This exercises the
+  // second box's byte budget without creating hundreds of maximum-length paths on disk.
+  const escapedRepositoryBytes =
+    STANDING_INSTRUCTIONS_MAX_REPOSITORIES * (STANDING_INSTRUCTIONS_MAX_KEY_LENGTH + STANDING_INSTRUCTIONS_MAX_LENGTH) * 6;
+  const escapedBoxBytes = STANDING_INSTRUCTIONS_MAX_LENGTH * 6;
+  const response = await app.request("/api/instructions", {
+    method: "PUT",
+    headers: HEADERS,
+    body: patch.padEnd(escapedRepositoryBytes + 2 * escapedBoxBytes),
+  });
+  assert.equal(response.status, 200);
+  const stored = await view();
+  assert.equal(stored.default, defaultText);
+  assert.equal(stored.residents, residentText);
+});
 
 test("a stored repository key is the canonical repo-rooted PATH, never the repository root", async () => {
   // The trap this closes. `resolveRepoRoot` is lossy by design - `/repo/packages/web`

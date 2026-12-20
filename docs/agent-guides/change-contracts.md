@@ -1664,7 +1664,8 @@ These rules hold across phases:
    `sdk_sessions` row carrying the task id; the task existing is never evidence. Later phases add
    columns with `addColumn` and an upgrade test.
 4. **Persona and instructions are standing instructions**, appended after repository standing
-   instructions by the composer at the dispatcher's one resident call site, recorded in
+   instructions and the preview's shared resident-only section by the composer at the
+   dispatcher's one resident call site, recorded in
    `session_standing_instructions` and replayed on resume.
 5. **Session control comes only from desktop Launch or Restart on new profile clicks.**
    `launchResident()` arms it, the launch route's `ResidentManager.launch` consumes it, and the Registry's existing grant is

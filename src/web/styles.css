@@ -44321,6 +44321,19 @@ body.foreman-sidecar-open .modal-backdrop {
   margin-top: 12px;
 }
 
+.si-resident-actions {
+  align-items: center;
+}
+
+.si-resident-saved {
+  color: var(--idle);
+  font-size: 11.5px;
+}
+
+.si-group[data-anchor="standing-instructions/residents"] .si-reach > ul {
+  font-size: 11px;
+}
+
 .si-add {
   align-items: flex-start;
   display: flex;

@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
 
 import type { Page } from "@playwright/test";
 
@@ -6,6 +7,14 @@ import { expect, test } from "../fixtures/test.ts";
 import { seedRepo, type DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
+import { bundleWhatsNewReleaseDaemon } from "../fixtures/feature-flags-build.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { WHATS_NEW_CARDS } from "../../src/server/whats-new-registry.ts";
+import { RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
+import { STANDING_INSTRUCTIONS_MAX_LENGTH } from "../../src/shared/standing-instructions.ts";
+import type { ResidentLaunchResult, ResidentProfile } from "../../src/shared/residents.ts";
+import type { Task } from "../../src/shared/types.ts";
 
 /**
  * The Standing instructions settings category, end to end.
@@ -229,6 +238,142 @@ async function onlySession(page: Page, daemon: DaemonHandle): Promise<string> {
   await expect.poll(async () => (await sessions(page, daemon)).length).toBeGreaterThan(0);
   return (await sessions(page, daemon))[0]!.id;
 }
+
+test("Every Resident saves resident-only instructions and a restart adopts the saved edit", async ({ dashboard: page, daemon }) => {
+  const rule = "Summarize the operator decisions from this resident shift.";
+  const revised = "Include the next decision in your resident summary.";
+  const profileName = "Instruction watcher";
+  if (process.env.MC_E2E_EVIDENCE) await page.setViewportSize({ width: 1280, height: 1000 });
+  await setFeatureFlag(daemon.baseURL, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, false);
+  await openPanel(page, daemon);
+  await expect(page.getByRole("region", { name: "Every Resident" })).toHaveCount(0);
+  await setFeatureFlag(daemon.baseURL, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, true);
+
+  const editor = page.getByRole("region", { name: "Every Resident" });
+  const field = editor.getByRole("textbox", { name: "Standing instructions for residents" });
+  const save = editor.getByRole("button", { name: "Save", exact: true });
+  const headings = page.getByRole("heading", { name: /^(Every repository|Every Resident|Repositories)$/ });
+  await expect(headings).toHaveText(["Every repository", "Every Resident", "Repositories"]);
+  await expect(field).toHaveValue("");
+  await expect(save).toBeDisabled();
+  await expect(editor.getByText("Task sessions never receive this text.")).toBeVisible();
+  const instructionsUrl = `${daemon.baseURL}/api/instructions`;
+  const baseline = await (await page.request.get(instructionsUrl)).json();
+  const defaultSave = await page.request.put(instructionsUrl, {
+    data: { expectedEtag: baseline.etag, default: DEFAULT_RULE },
+  });
+  expect(defaultSave.ok(), await defaultSave.text()).toBeTruthy();
+
+  await field.fill("x".repeat(STANDING_INSTRUCTIONS_MAX_LENGTH + 1));
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(editor.getByText("Remove 1 character to save.")).toBeVisible();
+  await expect(save).toBeDisabled();
+  await shoot(page, "every-resident-over-limit");
+  await field.fill(rule);
+  await expect(editor.getByText("Unsaved changes")).toBeVisible();
+  await save.click();
+  await expect(editor.getByRole("status")).toContainText("Saved");
+  await shoot(page, "every-resident-saved");
+  const saved = await (await page.request.get(instructionsUrl)).json();
+  expect(saved).toMatchObject({ default: DEFAULT_RULE, residents: rule });
+
+  const task = await page.request.post(`${daemon.baseURL}/api/tasks`, {
+    data: {
+      title: "Verify task instructions", intent: "Read the repository guidance",
+      repoRoot: daemon.repo, kind: "ship", agent: "claude", workflowId: null,
+    },
+  });
+  expect(task.ok(), await task.text()).toBeTruthy();
+  const taskSession = await onlySession(page, daemon);
+  await expect.poll(async () => (await launchSnapshot(page, daemon, taskSession))?.text).toContain(DEFAULT_RULE);
+  expect((await launchSnapshot(page, daemon, taskSession))?.text).not.toContain(rule);
+
+  const profileResponse = await page.request.post(`${daemon.baseURL}/api/residents/profiles`, { data: { settings: {
+    identity: { name: profileName },
+    instructions: { markdown: "Watch for decisions." },
+  } } });
+  expect(profileResponse.ok(), await profileResponse.text()).toBeTruthy();
+  const profile = await profileResponse.json() as ResidentProfile;
+  const launch = await page.request.post(`${daemon.baseURL}/api/residents/profiles/${profile.id}/launch`, {
+    data: { repoRoot: null, requestId: "resident-instructions-launch" },
+  });
+  expect(launch.ok(), await launch.text()).toBeTruthy();
+  const original = await launch.json() as ResidentLaunchResult;
+  async function sessionForTask(taskId: string): Promise<string> {
+    const sessionId = async () => {
+      const response = await page.request.get(`${daemon.baseURL}/api/tasks`);
+      return ((await response.json()) as Task[]).find(task => task.id === taskId)?.sessionId ?? null;
+    };
+    await expect.poll(sessionId).not.toBeNull();
+    return (await sessionId())!;
+  }
+  const residentSession = await sessionForTask(original.taskId);
+  await expect.poll(async () => (await launchSnapshot(page, daemon, residentSession))?.text).toContain(rule);
+  expect((await launchSnapshot(page, daemon, residentSession))?.text).not.toContain(DEFAULT_RULE);
+
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: new RegExp(profileName) }).click();
+  await page.getByRole("button", { name: "See standing instructions" }).click();
+  const received = page.getByRole("dialog", { name: "Standing instructions this session received" });
+  await expect(received).toContainText(rule);
+  await expectContentClearsBorder(received);
+  await shoot(page, "every-resident-received");
+  await received.getByRole("button", { name: "Close" }).click();
+
+  await openPanel(page, daemon);
+  await field.fill(revised);
+  await save.click();
+  await expect(editor.getByRole("status")).toContainText("Saved");
+  expect((await launchSnapshot(page, daemon, residentSession))?.text).toContain(rule);
+
+  await page.goto(`${daemon.baseURL}/#/residents/${profile.id}`);
+  const run = page.getByRole("region", { name: `Live run of ${profileName}` });
+  const [restart] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(`/runs/${original.run.id}/restart`)),
+    run.getByRole("button", { name: "Restart resident", exact: true }).click(),
+  ]);
+  expect(restart.ok(), await restart.text()).toBeTruthy();
+  const replacement = await restart.json() as ResidentLaunchResult;
+  expect(replacement.run.profileRevision).toBe(original.run.profileRevision);
+  const complete = page.getByRole("dialog", { name: "Complete task and close session" });
+  await expect(complete.getByRole("status")).toContainText("is starting a replacement");
+  await expectContentClearsBorder(complete);
+  await complete.getByRole("button", { name: "Cancel" }).click();
+  const nextSession = await sessionForTask(replacement.taskId);
+  expect(nextSession).not.toBe(residentSession);
+  await expect.poll(async () => (await launchSnapshot(page, daemon, nextSession))?.text).toContain(revised);
+  expect((await launchSnapshot(page, daemon, nextSession))?.text).not.toContain(rule);
+  expect((await launchSnapshot(page, daemon, residentSession))?.text).toContain(rule);
+});
+
+test.describe("resident instructions announcement", () => {
+  const bundle = resolve("dist/server", `e2e-resident-instructions-release-${process.pid}-${Date.now()}.mjs`);
+  test.beforeAll(() => bundleWhatsNewReleaseDaemon(bundle, "2.8.0"));
+  test.afterAll(() => rmSync(bundle, { force: true }));
+  test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle } });
+
+  test("the preview announcement opens Every Resident from an upgraded installation", async ({ dashboard: page, daemon }) => {
+    await setFeatureFlag(daemon.baseURL, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, false);
+    await daemon.shutdown();
+    const seen = WHATS_NEW_CARDS.filter(card => card.id !== "resident-standing-instructions-preview").map(card => card.id);
+    withDaemonDb(daemon, db => {
+      db.prepare("UPDATE app_config SET value = json_set(value, '$.whatsNewSeen', json(?)) WHERE key = 'ui'")
+        .run(JSON.stringify(seen));
+    });
+    await daemon.restart();
+    await page.reload();
+    const card = page.getByRole("article", { name: "Give every resident shared instructions" });
+    await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await setFeatureFlag(daemon.baseURL, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, true);
+    await expect(card).toContainText("It reaches resident launches only");
+    await expect(card.getByText("v2.8.0", { exact: true })).toBeVisible();
+    await shoot(page, "every-resident-announcement");
+    await card.getByRole("button", { name: "Open Standing instructions" }).click();
+    await expect(card).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Every Resident" })).toBeVisible();
+  });
+});
 
 // ---- 1. Write a rule, save, reload, read it back ----
 

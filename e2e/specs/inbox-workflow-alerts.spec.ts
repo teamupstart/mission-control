@@ -11,6 +11,7 @@ test("Workflow desktop alerts appear with the preview and persist across reloads
   await expect(alerts).toHaveCount(0);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-inbox-cards", enabled: true }, "PUT");
   await expect(alerts).toBeVisible();
+  await expect(alerts).toHaveAccessibleDescription("Choose which workflow runs can send a desktop alert");
   await expect(alerts).toHaveValue("off");
   for (const [value, label] of [["hard", "Hard blocks"], ["all", "Hard blocks and stalls"]] as const) {
     const saved = page.waitForResponse(response => response.url().endsWith("/api/ui/config")

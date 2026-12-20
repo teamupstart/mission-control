@@ -32,14 +32,16 @@ function WorkflowAlertsControl(): React.JSX.Element {
   return (
     <div data-anchor="inbox/workflow-alerts">
       <label className="settings-toggle">
-        <select aria-label="Workflow desktop alerts" value={alerts} onChange={async event => {
-          const value = WorkflowAlertsSchema.parse(event.target.value);
-          setFailed(!await updateUiConfig({ inbox: { workflowRuns: { alerts: value } } }));
-        }}>
-          <option value="off">Off</option>
-          <option value="hard">Hard blocks</option>
-          <option value="all">Hard blocks and stalls</option>
-        </select>
+        <Tooltip label="Choose which workflow runs can send a desktop alert">
+          <select aria-label="Workflow desktop alerts" value={alerts} onChange={async event => {
+            const value = WorkflowAlertsSchema.parse(event.target.value);
+            setFailed(!await updateUiConfig({ inbox: { workflowRuns: { alerts: value } } }));
+          }}>
+            <option value="off">Off</option>
+            <option value="hard">Hard blocks</option>
+            <option value="all">Hard blocks and stalls</option>
+          </select>
+        </Tooltip>
         <span className="settings-toggle-text">
           <span className="settings-toggle-label">Workflow desktop alerts</span>
           <span className="settings-toggle-desc">Hard blocks include runs waiting for your action. Open cards still appear in the Away digest.</span>

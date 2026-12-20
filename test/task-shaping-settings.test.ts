@@ -880,12 +880,20 @@ test("an ok folder shaper is listed in its stage as Found on disk, with its path
   assert.match(row, /<span class="shaping-chip">Found on disk<\/span>/);
   assert.match(row, /Path: <code>\/state\/shapers\/folder-notes<\/code>/);
   assert.match(row, /aria-label="Folder folder-notes: on" aria-pressed="true"/);
-  // The folder is the source: no remove, no dry run, no move.
-  assert.doesNotMatch(row, /Remove|Dry-run|Move /);
+  // The folder is the source: no remove and no move. A dry run is offered only by a daemon that
+  // binds it to the manifest shown, which this render's daemon does not say it does.
+  assert.doesNotMatch(row, /Remove|Move |Dry-run/);
+  const bound = rowMarkup(renderToStaticMarkup(createElement(TaskShapingView, {
+    config: view({}), references: {}, onSet: async () => "saved" as const,
+    onTest: async () => ({ ok: false as const, aborted: false, reason: "" }),
+    repositories: async () => [], discovered: [folderShaper("folder-notes", "ok")] as never, folderDryRun: true,
+  })), "Folder folder-notes");
+  assert.match(bound, /aria-label="Dry-run Folder folder-notes"/);
   assert.match(html, /<span class="settings-pane-count">1<\/span>/);
-  // In the Gather stage, not a group of its own.
+  // In the Gather stage, with its badge, not a group of its own.
   assert.ok(html.indexOf('aria-label="Gather"') < html.indexOf('aria-label="Folder folder-notes"'));
-  assert.ok(html.indexOf('aria-label="Folder folder-notes"') < html.indexOf('aria-label="Select"'));
+  assert.match(row, /<span class="shaping-stage-badge is-gather">Gather<\/span>/);
+  assert.doesNotMatch(html, /aria-label="Select"/, "a stage with no shaper draws no group");
 });
 
 test("a folder shaper whose manifest asks to start off says so, and a stored choice wins over it", () => {

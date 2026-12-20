@@ -57,6 +57,11 @@
  * the console detail is the ONLY surface that offers it, so hiding it would remove the only
  * way to bind a workflow rather than move it somewhere else.
  *
+ * The task shaping mark (`.shaping-head-mark`) is kept past rung 7 too, by the same allowlist. It
+ * is drawn only while a launch was degraded, and then it is the one way from the header to the
+ * card that says what went wrong, which is also reachable from the conversation: a fixed 14px
+ * that costs the deepest row the same width on every session that carries it.
+ *
  * Why measured rather than `@container`: the general reason is `measuredLadder.ts`'s - a rung
  * fires on the width the row HAS while whether it needs to fire depends on the width its
  * content NEEDS. This row makes that especially plain, because almost everything on it is

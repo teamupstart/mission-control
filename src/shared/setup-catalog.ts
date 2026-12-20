@@ -809,7 +809,7 @@ export function setupDependencyFlagOn(
 }
 
 /**
- * The `gh-auth` row's remedy while the `repository-clone` preview is on: one click opens
+ * The `gh-auth` row's remedy while the `repository-clone` flag is on: one click opens
  * `gh auth login --web` in a visible terminal. The catalog's own remedy stays the guide link, so
  * with the flag off nothing about the row differs.
  */
@@ -1150,7 +1150,7 @@ export const SETUP_REPOSITORY_ANCHORS = {
   directories: "setup/repositories-directories",
   add: "setup/repositories-add",
   rescan: "setup/repositories-rescan",
-  /** The Clone folder row (`repository-clone` preview); the settings search control points here. */
+  /** The Clone folder row (`repository-clone` flag); the settings search control points here. */
   cloneFolder: "setup/repositories-clone-folder",
 } as const;
 

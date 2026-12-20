@@ -7,7 +7,7 @@ const SESSION_END = "  paneDialog: PaneDialog | null;\n}";
 /**
  * Matched on error CODES plus the identifiers involved, never on diagnostic
  * prose: TypeScript rewords its messages between releases, and a probe that goes
- * red on a routine tsc upgrade is exactly the false "the guard broke" signal
+ * red on a routine compiler upgrade is exactly the false "the guard broke" signal
  * these tests exist to be trustworthy about. Codes and symbol names are stable.
  * Each diagnostic is one line, so `[^\n]*` keeps a match from spanning two.
  */

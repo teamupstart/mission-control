@@ -30,7 +30,6 @@ import {
   repoSetupPrIsDraft,
   repoSetupPrePushProblem,
   repoSetupReachedDefault,
-  repoSetupUnchangedProblem,
 } from "../repo-setup/guards.ts";
 import { isRepoSetupTask } from "../repo-setup/state.ts";
 import { publicationBaseMatches } from "./pull-request-readback.ts";
@@ -10239,23 +10238,18 @@ export class WorkflowManager {
       return;
     }
     // An agent setup task's Pull Request stage: when it publishes, it completes only on a draft
-    // pull request; it never passes as unchanged when its head moved past the base it was
-    // provisioned from (a head at the base completes with none); and, either way, it fails when
+    // pull request (an unchanged checkout completes with none); and, either way, it fails when
     // setup files changed on the default branch without a pull request's merge commit bringing
-    // them there (`repoSetupReachedDefault`): setup work that reached it some other way.
+    // them there (`repoSetupReachedDefault`): setup work that reached it some other way. That is
+    // read by content, never by whether the head moved: a head fast-forwarded or rebased onto
+    // newer upstream commits with nothing written is not setup work.
     if (snapshot.completion.kind === "pull_request") {
       const setupTask = this.registry.taskForSession(current.session.id, current.session.cwd);
       const settled = decision.continuationExpectation;
       if (setupTask && isRepoSetupTask(setupTask.id) && (settled.kind === "no_change" || settled.kind === "pull_request")) {
         const checkout = repository?.root ?? workflowCheckoutPath(current.binding, current.session) ?? current.session.cwd ?? "";
         let draft: boolean | null = true;
-        if (settled.kind === "no_change") {
-          const problem = repoSetupUnchangedProblem(setupTask, settled.headOid);
-          if (problem) {
-            this.blockSessionAction(attempt.id, "expectation_unmet", problem, now);
-            return;
-          }
-        } else {
+        if (settled.kind === "pull_request") {
           draft = await (this.options.repoSetupPrIsDraft ?? repoSetupPrIsDraft)(settled.pullRequestUrl, checkout).catch(() => null);
           if (!currentObservation()) return;
           if (draft === false) {

@@ -195,7 +195,9 @@ decides.
 | The task cannot be created | 503 `unavailable`, no `task` |
 
 The pull request lookup (`findPreviousSetupRun` in `src/server/repo-setup/open-pr.ts`) lists the
-open pull requests once (`gh pr list --state open --limit 1000 --json url,headRefName,body,files`)
+open pull requests of origin's repository once
+(`gh pr list --repo <owner/name> --state open --limit 1000 --json url,headRefName,body,files`;
+named, because gh's own choice in a fork with an `upstream` remote is the parent)
 and counts one as an earlier setup run when any of four signals holds (one table,
 `REPO_SETUP_PR_SIGNAL_RULES`, states each signal once as a field, an operator and an operand; the
 daemon's matcher and the agent's jq filter are both generated from it): its URL is one Mission
@@ -245,12 +247,11 @@ and the task's first step runs it and stops with `report_blocker` if it prints a
   pull request, or one excused only by a merge into another branch fails the stage. Upstream
   commits the task merged or rebased onto do not count unless they changed a setup file. When
   GitHub, git or a recorded merge commit cannot answer, the stage waits, then fails;
-- never passes as unchanged when the head moved past the base the task was provisioned from,
-  unless that exact head merged through one of the task's own pull requests ("Agent setup work
-  reached the default branch without a pull request"). An open pull request recorded beside it
-  does not excuse it. A head equal to that base is treated as unchanged, and the run completes
-  with no pull request. That says only that the checkout holds no new commit, not why: the skill
-  may have had nothing to write, or may not have written anything.
+- completes an unchanged checkout with no pull request, once that content check finds no setup
+  work on the default branch. It does not ask whether the head moved: a head fast-forwarded or
+  rebased onto newer upstream commits with nothing written is unchanged too. An unchanged
+  outcome says only that the checkout has nothing to publish, not why: the skill may have had
+  nothing to write, or may not have written anything.
 
 Each refusal parks the run in Runs, **Needs you**. Every status change of a setup task, and its
 removal, emits `repo_setup_changed` for its repository (`src/server/repo-setup/task-events.ts`).

@@ -1,7 +1,7 @@
 import { parseGitHubRemoteUrl } from "@shared/github-repository.mjs";
 import {
   REPO_SETUP_GITHUB_ORIGIN_REASON,
-  REPO_SETUP_PR_LIST_ARGS,
+  repoSetupPrListArgs,
   REPO_SETUP_PR_LIST_LIMIT,
   repoSetupCandidateUrl,
   repoSetupPrSignal,
@@ -22,8 +22,8 @@ export type { RepoSetupListedPr, RepoSetupPrSignal } from "@shared/repo-setup.ts
 export { repoSetupPrSignal } from "@shared/repo-setup.ts";
 
 export type PreviousSetupRunAnswer =
-  /** No previous run: the candidates it checked, for the first-step block. */
-  | { kind: "none"; candidates: string[] }
+  /** No previous run: the candidates it checked and origin's repository, for the first-step block. */
+  | { kind: "none"; candidates: string[]; repository: string }
   /** Another setup task for the repository is open. */
   | { kind: "existing"; task: Task }
   /** A previous run's pull request is open on GitHub. */
@@ -51,7 +51,7 @@ export function matchPreviousSetupRun(
   prs: readonly RepoSetupListedPr[],
   candidates: readonly string[],
   listed = prs.length,
-): PreviousSetupRunAnswer {
+): Exclude<PreviousSetupRunAnswer, { kind: "none" | "existing" }> | { kind: "none"; candidates: string[] } {
   for (const pr of prs) {
     const signal = repoSetupPrSignal(pr, candidates);
     if (signal) return { kind: "open", url: pr.url, signal };
@@ -68,15 +68,16 @@ function failure(what: string, result: RunResult): string {
   return detail ? `${what} failed: ${detail}` : `${what} failed`;
 }
 
-/** Whether the checkout's `origin` is on GitHub, or the reason it is not known to be. */
+/** The checkout's `origin` as a GitHub `owner/name`, or the reason it is not known to be on GitHub. */
 export async function repoSetupGitHubOrigin(
   checkout: string,
   options: Pick<FindPreviousSetupRunOptions, "run" | "timeoutMs"> = {},
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<{ ok: true; repository: string } | { ok: false; reason: string }> {
   const execute = options.run ?? run;
   const result = await execute("git", ["remote", "get-url", "origin"], { cwd: checkout, timeoutMs: options.timeoutMs ?? REPO_SETUP_LOOKUP_TIMEOUT_MS });
   if (result.code !== 0 || result.outcomeUnknown) return { ok: false, reason: REPO_SETUP_GITHUB_ORIGIN_REASON };
-  return parseGitHubRemoteUrl(result.stdout.trim()) ? { ok: true } : { ok: false, reason: REPO_SETUP_GITHUB_ORIGIN_REASON };
+  const identity = parseGitHubRemoteUrl(result.stdout.trim());
+  return identity ? { ok: true, repository: `${identity.owner}/${identity.repo}` } : { ok: false, reason: REPO_SETUP_GITHUB_ORIGIN_REASON };
 }
 
 /**
@@ -97,7 +98,8 @@ export async function findPreviousSetupRun(ref: RepoSetupRef, options: FindPrevi
   const origin = await repoSetupGitHubOrigin(repo.path, options);
   if (!origin.ok) return { kind: "unknown", reason: origin.reason };
   const execute = options.run ?? run;
-  const listed = await execute("gh", [...REPO_SETUP_PR_LIST_ARGS], { cwd: repo.path, timeoutMs: options.timeoutMs ?? REPO_SETUP_LOOKUP_TIMEOUT_MS });
+  // Origin's repository, named: gh's own base-repository choice would be a fork's parent.
+  const listed = await execute("gh", repoSetupPrListArgs(origin.repository), { cwd: repo.path, timeoutMs: options.timeoutMs ?? REPO_SETUP_LOOKUP_TIMEOUT_MS });
   if (listed.code !== 0 || listed.outcomeUnknown) {
     return { kind: "unknown", reason: `GitHub could not list open pull requests (${failure("gh pr list", listed)})` };
   }
@@ -109,7 +111,8 @@ export async function findPreviousSetupRun(ref: RepoSetupRef, options: FindPrevi
   }
   if (!Array.isArray(prs)) return { kind: "unknown", reason: "GitHub's list of open pull requests could not be read" };
   const page = prs.filter((pr): pr is RepoSetupListedPr => typeof pr === "object" && pr !== null && typeof (pr as RepoSetupListedPr).url === "string");
-  const answer = matchPreviousSetupRun(page, record.candidates, prs.length);
+  const matched = matchPreviousSetupRun(page, record.candidates, prs.length);
+  const answer: PreviousSetupRunAnswer = matched.kind === "none" ? { ...matched, repository: origin.repository } : matched;
   // An entry with no URL cannot be matched or reported, so a page holding one is never read as clear.
   if (answer.kind === "none" && page.length !== prs.length) {
     return { kind: "unknown", reason: "GitHub's list of open pull requests could not be read" };

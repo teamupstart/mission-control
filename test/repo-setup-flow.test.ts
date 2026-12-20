@@ -119,7 +119,7 @@ test("one Start files a setup task that runs the setup skill and ends in a draft
   const prompt = supervisor.starts[0]!.prompt;
   assert.ok(prompt.startsWith(contract.repoSetupTaskIntent({ repoName: "widgets", invocation: "/setup" })), "the intent leads");
   assert.ok(prompt.split("\n").includes("/setup"), "the setup skill's invocation, on its own line");
-  assert.ok(prompt.includes(contract.repoSetupFirstStepBlock([])), "the first-step check over the recheck's candidates");
+  assert.ok(prompt.includes(contract.repoSetupFirstStepBlock([], "acme/widgets")), "the first-step check over the recheck's candidates");
   assert.ok(gh.some((args) => args[0] === "pr" && args[1] === "list"), "the previous-run lookup asked GitHub");
   const launched = getTask(taskId)!;
   assert.ok(launched.worktreePath, "a worktree of its own");

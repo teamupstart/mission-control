@@ -356,10 +356,14 @@ export const REPO_SETUP_PR_LIST_LIMIT = 1000;
 /** What the first-step command prints for a full page of open pull requests with no match. */
 export const REPO_SETUP_LIST_CUT = "list-cut";
 
-/** The `gh pr list` arguments both the daemon's lookup and the agent's first step run. */
-export const REPO_SETUP_PR_LIST_ARGS = [
-  "pr", "list", "--state", "open", "--limit", String(REPO_SETUP_PR_LIST_LIMIT), "--json", "url,headRefName,body,files",
-] as const;
+/**
+ * The `gh pr list` arguments both the daemon's lookup and the agent's first step run, for
+ * `repository` (`owner/name`, origin's). Always named: a bare `gh pr list` lets gh choose the base
+ * repository, which in a fork with an `upstream` remote is the parent, not origin.
+ */
+export function repoSetupPrListArgs(repository: string): string[] {
+  return ["pr", "list", "--repo", repository, "--state", "open", "--limit", String(REPO_SETUP_PR_LIST_LIMIT), "--json", "url,headRefName,body,files"];
+}
 
 /** The reason a setup task cannot be filed or launched without a GitHub `origin` (D8). */
 export const REPO_SETUP_GITHUB_ORIGIN_REASON = "Agent setup needs a GitHub origin to check for an earlier setup pull request";
@@ -503,8 +507,9 @@ function shellWord(value: string): string {
  * list, filtered on all four signals with these candidates. It prints each matching URL, or
  * `list-cut`, and nothing when no open pull request is a previous setup run.
  */
-export function repoSetupPrCheckCommand(candidates: readonly string[]): string {
-  return ["gh", ...REPO_SETUP_PR_LIST_ARGS, "--jq", repoSetupPrJqFilter(candidates)].map(shellWord).join(" ");
+export function repoSetupPrCheckCommand(candidates: readonly string[], repository: string): string {
+  const argv = ["gh", ...repoSetupPrListArgs(repository), "--jq", repoSetupPrJqFilter(candidates)];
+  return argv.map(shellWord).join(" ");
 }
 
 /** The heading of the turn-one block the setup task's first step points to. */
@@ -514,11 +519,11 @@ export const REPO_SETUP_FIRST_STEP_HEADING = "## Agent setup: check for an earli
  * The turn-one block the launch recheck writes from its own `none` answer: the list command over
  * the candidates that answer checked.
  */
-export function repoSetupFirstStepBlock(candidates: readonly string[]): string {
+export function repoSetupFirstStepBlock(candidates: readonly string[], repository: string): string {
   return [
     REPO_SETUP_FIRST_STEP_HEADING,
     "Run this from the repository checkout before anything else:",
-    `~~~sh\n${repoSetupPrCheckCommand(candidates)}\n~~~`,
+    `~~~sh\n${repoSetupPrCheckCommand(candidates, repository)}\n~~~`,
     `It prints the URL of each open pull request an earlier agent setup run opened, or \`${REPO_SETUP_LIST_CUT}\` when GitHub returned ${REPO_SETUP_PR_LIST_LIMIT} open pull requests and none of them matched. It prints nothing when there is no earlier run.`,
   ].join("\n\n");
 }

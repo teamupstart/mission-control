@@ -11,7 +11,7 @@ import { tempDir } from "./temp-root.mjs";
 // Dispatcher with a fake `gh` and a fake SDK supervisor: no agent runs and no model is called.
 
 const home = tempDir("mission-repo-setup-recheck-");
-process.env.HARNESS_HOME = home;
+process.env.MISSION_HOME = home;
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 
 const { Registry } = await import("../src/server/registry.ts");
@@ -156,7 +156,8 @@ test("with no previous run it launches, and turn one carries the first-step chec
   assert.equal(supervisor.starts.length, 1);
   const prompt = supervisor.starts[0]!.prompt;
   assert.ok(prompt.startsWith(intent), "the intent leads, unchanged");
-  assert.ok(prompt.includes(contract.repoSetupFirstStepBlock([])), "the first-step block, from the recheck's own answer");
+  const repository = `acme/${repo.split("/").at(-1)}`;
+  assert.ok(prompt.includes(contract.repoSetupFirstStepBlock([], repository)), "the first-step block, from the recheck's own answer, naming origin's repository");
 });
 
 test("a task that is not a setup task makes no lookup", async () => {

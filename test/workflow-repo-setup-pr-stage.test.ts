@@ -84,30 +84,6 @@ test("the draft read: a draft passes, a ready pull request does not, and a gh fa
   assert.equal(await guards.repoSetupPrIsDraft("u", home, { run: answer("", 1) }), null);
 });
 
-test("the unchanged proof: a moved head fails unless the task's own pull request merged at it; a head equal to the base, or a non-setup task, passes", () => {
-  const base = "a".repeat(40);
-  const moved = "b".repeat(40);
-  openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run("setup-stage", "/r", 1);
-  upsertTask(mkTask({ id: "setup-stage", kind: "ship", repoRoot: "/r", baseSha: base }));
-  upsertTask(mkTask({ id: "plain-stage", kind: "ship", repoRoot: "/r", baseSha: base }));
-  assert.equal(guards.repoSetupUnchangedProblem({ id: "setup-stage", baseSha: base }, moved), guards.REPO_SETUP_STAGE_DEFAULT_BRANCH);
-  assert.equal(guards.repoSetupUnchangedProblem({ id: "setup-stage", baseSha: base }, base), null);
-  assert.equal(guards.repoSetupUnchangedProblem({ id: "plain-stage", baseSha: base }, moved), null);
-  // A recorded pull request that is open, or merged at another head, does not excuse a moved head:
-  // that work reached the default branch some other way.
-  const binding = {
-    taskId: "setup-stage", episodeId: "ep-1", sessionId: "s", agentSessionId: "a", branch: "harness/set-up-agent-context-in-r-1",
-    prUrl: "https://github.com/acme/r/pull/1", prHeadSha: moved, mergedAt: null, boundAt: 1, updatedAt: 1,
-  };
-  bindTaskWorkEpisode(binding);
-  assert.equal(guards.repoSetupUnchangedProblem({ id: "setup-stage", baseSha: base }, moved), guards.REPO_SETUP_STAGE_DEFAULT_BRANCH, "an open recorded pull request");
-  bindTaskWorkEpisode({ ...binding, prHeadSha: "c".repeat(40), mergedAt: 2, updatedAt: 2 });
-  assert.equal(guards.repoSetupUnchangedProblem({ id: "setup-stage", baseSha: base }, moved), guards.REPO_SETUP_STAGE_DEFAULT_BRANCH, "merged at another head");
-  // Only this head, merged through the task's own pull request, reached the default branch through it.
-  bindTaskWorkEpisode({ ...binding, mergedAt: 3, updatedAt: 3 });
-  assert.equal(guards.repoSetupUnchangedProblem({ id: "setup-stage", baseSha: base }, moved), null);
-});
-
 test("the stage's real git probes run against the checkout", async () => {
   const { repo } = checkout();
   // The local default, read by `sourceRef` with no network.

@@ -1132,12 +1132,12 @@ const stopSkillsReloader = startSkillsReloader(registry);
 // eviction path. Folders whose owner is gone, from a crash or an earlier daemon, are swept once
 // the first discovery pass has said which sessions exist.
 setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
+// Every status change of an agent setup task re-reads its repository's setup view.
+const stopRepoSetupTaskEvents = subscribeRepoSetupTaskEvents(registry);
 // The global skill cleanup keeps a folder's links while a session Mission Control started reads
 // them with no folder of its own; once such a session leaves, the cleanup is tried again. The
 // session list is handed over only after discovery's first pass (below), so a startup pass can't
 // remove links a surviving session still reads.
-// Every status change of an agent setup task re-reads its repository's setup view.
-const stopRepoSetupTaskEvents = subscribeRepoSetupTaskEvents(registry);
 const stopSessionBundleRelease = registry.subscribe((event) => {
   if (event.type !== "session_remove") return;
   try {

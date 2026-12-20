@@ -3,10 +3,11 @@ import { test } from "node:test";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { harness, runToAction, SETTLED, waitFor, waitingAttempt } from "./helpers/session-action-harness.ts";
 
-// An agent setup task's Pull Request stage through the real workflow manager: an unchanged proof
-// over a head that moved past the task's provisioned base, with no pull request recorded, fails
-// the stage instead of completing it; a head equal to that base stays unchanged. A task that is
-// not a setup task is unaffected. Every git read is the harness's injected fake.
+// An agent setup task's Pull Request stage through the real workflow manager. Whether an
+// unchanged outcome passes is decided by content (`repoSetupReachedDefault`), never by whether
+// the head moved: a head fast-forwarded or rebased past the task's provisioned base onto newer
+// upstream commits, with no setup files changed on the default branch, completes like a head at
+// the base. A task that is not a setup task is unaffected. Every git read is the harness's fake.
 
 const { openDb } = await import("../src/server/db.ts");
 const { REPO_SETUP_DRAFT_READ_WINDOW_MS, REPO_SETUP_STAGE_DEFAULT_BRANCH, REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED, REPO_SETUP_STAGE_NO_GITHUB } = await import("../src/server/repo-setup/guards.ts");
@@ -16,6 +17,7 @@ const HEAD = "1".repeat(40);
 for (const scenario of ["moved", "at-base", "not-setup"] as const) {
   test(`a setup task's unchanged Pull Request stage: ${scenario}`, async () => {
     const h = await harness(`repo-setup-stage-${scenario}`, { pullRequest: true, unchangedRepository: true, repositoryHeadOid: HEAD });
+    const reachedAsked: string[] = [];
     try {
       // The harness's checkout is not a git repository, so the pre-push check (its own tests are
       // in workflow-repo-setup-pr-stage.test.ts) is answered by the manager's seam.
@@ -23,7 +25,8 @@ for (const scenario of ["moved", "at-base", "not-setup"] as const) {
       (h.manager as unknown as { options: Record<string, unknown> }).options.repoSetupPrePush =
         async (input: { branch: string | null }) => { prePush.push(String(input.branch)); return null; };
       // A clean default branch here; the reached check's own cases are below and in the guard tests.
-      (h.manager as unknown as { options: Record<string, unknown> }).options.repoSetupReachedDefault = async () => "clear";
+      (h.manager as unknown as { options: Record<string, unknown> }).options.repoSetupReachedDefault =
+        async (input: { checkout: string }) => { reachedAsked.push(input.checkout); return "clear"; };
       h.repository.branch = null;
       const taskId = `repo-setup-stage-task-${scenario}`;
       if (scenario !== "not-setup") {
@@ -43,13 +46,10 @@ for (const scenario of ["moved", "at-base", "not-setup"] as const) {
       await h.manager.sweepSessionActions(SETTLED());
       await h.settle();
       const settled = h.store.getAttempt(attempt.id);
-      if (scenario === "moved") {
-        assert.notEqual(settled?.state, "completed");
-        const blocked = h.store.listEvents(runId).find((e) => JSON.stringify(e).includes(REPO_SETUP_STAGE_DEFAULT_BRANCH));
-        assert.ok(blocked, "the stage failed with the default-branch reason");
-      } else {
-        assert.equal(settled?.state, "completed");
-      }
+      assert.equal(reachedAsked.length, scenario === "not-setup" ? 0 : 1, "a setup task's unchanged outcome is decided by the content check");
+      // A moved head with a clean default branch is not setup work outside a pull request.
+      assert.equal(settled?.state, "completed", scenario);
+      assert.ok(!h.store.listEvents(runId).some((e) => JSON.stringify(e).includes(REPO_SETUP_STAGE_DEFAULT_BRANCH)), scenario);
     } finally { await h.stop(); }
   });
 }

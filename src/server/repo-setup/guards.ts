@@ -8,7 +8,7 @@ import {
   repoSetupGitPathspecs,
 } from "@shared/repo-setup.ts";
 import type { AgentType, Task } from "@shared/types.ts";
-import { historicalTaskWorkEpisodeBindingsForTask, openDb, taskWorkEpisodeForTask } from "../db.ts";
+import { openDb } from "../db.ts";
 import { sourceRef } from "../diff.ts";
 import { advertisedRemoteDefault } from "../git/remote-default.ts";
 import { skillInvocationForAgent, type RequiredSkillCommand } from "../skills/invoke.ts";
@@ -131,7 +131,7 @@ export async function repoSetupLaunchRecheck(
       { launching: task.id, ...(deps.run ? { run: deps.run } : {}), ...(deps.timeoutMs ? { timeoutMs: deps.timeoutMs } : {}) },
     );
     if (answer.kind !== "none") throw new Error(launchRefusal(answer));
-    return { firstStepBlock: repoSetupFirstStepBlock(answer.candidates) };
+    return { firstStepBlock: repoSetupFirstStepBlock(answer.candidates, answer.repository) };
   });
 }
 
@@ -372,22 +372,4 @@ function repoSetupMergeCommits(taskId: string): Array<string | null> {
      SELECT merge_commit_sha FROM historical_task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL AND merged_at IS NOT NULL`,
   ).all(taskId, taskId) as Array<{ merge_commit_sha: string | null }>;
   return [...new Set(rows.map((row) => row.merge_commit_sha ?? null))];
-}
-
-/**
- * Why a setup task's Pull Request stage must not pass as unchanged, or null. The unchanged proof
- * counts a head already in the default branch as unchanged, which would let a push straight to it
- * pass. For a setup task whose head moved past the base it was provisioned from, the stage passes
- * only when that exact head reached the default branch through one of the task's own pull
- * requests: a recorded binding that merged with this head. Any other moved head, an open or
- * unmerged pull request recorded beside it included, is setup work that reached the default
- * branch some other way, and fails the stage.
- */
-export function repoSetupUnchangedProblem(task: Pick<Task, "id" | "baseSha">, headOid: string): string | null {
-  if (!isRepoSetupTask(task.id) || !task.baseSha || headOid === task.baseSha) return null;
-  const current = taskWorkEpisodeForTask(task.id);
-  const bindings = [...(current ? [current] : []), ...historicalTaskWorkEpisodeBindingsForTask(task.id)];
-  const mergedHere = bindings.some((binding) => binding.prUrl !== null && binding.mergedAt !== null
-    && (binding.prHeadSha === headOid || binding.workHeadSha === headOid));
-  return mergedHere ? null : REPO_SETUP_STAGE_DEFAULT_BRANCH;
 }

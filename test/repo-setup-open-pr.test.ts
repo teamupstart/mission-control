@@ -42,7 +42,7 @@ function runCommand(command: string, list: unknown): string[] {
 for (const row of REPO_SETUP_PR_LIST_ROWS) {
   test(`the lookup and the first-step command agree: ${row.name}`, () => {
     const answer = matchPreviousSetupRun(row.prs, row.candidates);
-    const printed = runCommand(contract.repoSetupPrCheckCommand(row.candidates), row.prs);
+    const printed = runCommand(contract.repoSetupPrCheckCommand(row.candidates, "acme/widgets"), row.prs);
     if (row.expected === null) {
       assert.equal(answer.kind, "none");
       assert.deepEqual(printed, []);
@@ -76,7 +76,8 @@ test("the intent points at the first-step block, renders the invocation on its o
   assert.ok(intent.includes("report_blocker"));
   assert.ok(intent.includes("<!-- mission-control-agent-setup -->"));
   assert.ok(intent.includes("Push only this task's own branch, never the default branch."));
-  const block = contract.repoSetupFirstStepBlock(["https://github.com/acme/widgets/pull/7"]);
+  const block = contract.repoSetupFirstStepBlock(["https://github.com/acme/widgets/pull/7"], "acme/widgets");
   assert.ok(block.startsWith(contract.REPO_SETUP_FIRST_STEP_HEADING));
-  assert.ok(block.includes(contract.repoSetupPrCheckCommand(["https://github.com/acme/widgets/pull/7"])));
+  assert.ok(block.includes(contract.repoSetupPrCheckCommand(["https://github.com/acme/widgets/pull/7"], "acme/widgets")));
+  assert.ok(block.includes("gh pr list --repo acme/widgets "), "the first-step command names origin's repository, never gh's own choice");
 });

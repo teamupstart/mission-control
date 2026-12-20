@@ -52,7 +52,7 @@ async function capture(page: Page, name: string): Promise<void> {
     if (active instanceof HTMLElement) active.blur();
   });
   await page.mouse.move(0, 0);
-  await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 2000 }).catch(() => undefined);
+  await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 2000 });
   await page.screenshot({ path: `${EVIDENCE}${name}.png` });
   console.log(`CAPTURED e2e/.artifacts/orca-settings-companions/${name}.png`);
 }

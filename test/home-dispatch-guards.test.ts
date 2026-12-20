@@ -306,10 +306,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // SETUP_FLAG_INPUTS and GET /api/setup/checks' `flagsKey` gains two characters; GET /api/ui/config's
   // default body gains `shapingSignInReminders: {}` (no new route).
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
+  // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
+  // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "106fb9544a5ebd365ffb78357cdc32786339adeb6b4920a72a3c2c6c4398067d");
+    "d51d0cdf1279a985da41586e468ea0c60c41e8ae6e27323a6a9ec74115f814c1");
 });
 
 function sourceFiles(dir: string): string[] {

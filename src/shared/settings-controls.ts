@@ -712,6 +712,19 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("workflow-policy"),
   },
   {
+    // Derived status: the checklist reads the config, the sign-ins and the tasks, and Run all
+    // keeps its results in the window only, so there is nothing of its own to back up.
+    id: "task-shaping-verify",
+    label: "Is task shaping working?",
+    description: "A checklist of the flags, the shapers found and switched on, sign-ins, environment variables, a dry run of every switched-on shaper and the last shaped launch, each with its fix.",
+    category: "task-shaping",
+    // Not `task-shaping/verify`: a shaper may have the id `verify`, and its row anchors there.
+    anchor: "task-shaping/checklist/verify",
+    keywords: ["verify", "check", "checklist", "working", "status", "run all", "dry run", "sign in", "health", "troubleshoot"],
+    kind: "jump",
+    backup: backupNotApplicable("derived-status"),
+  },
+  {
     id: "task-shaping-shapers",
     label: "Shapers",
     description: "Registered shapers and those found on disk in the shapers folder, in run order: switch one on or off, move it, dry-run it, or remove it.",

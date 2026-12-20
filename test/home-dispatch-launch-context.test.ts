@@ -85,7 +85,7 @@ test("a fully shaped launch is cut into its four sections, each exactly as deliv
   const shaped = section(context, "context");
   assert.equal(shaped.text, SECTION);
   assert.equal(shaped.token, "1 context entry");
-  assert.equal(shaped.detail, "1 entry, 1 skill (lint-fix)");
+  assert.equal(shaped.detail, "1 entry, 1 skill (lint-fix) · guidance", "who answered and what came back, without the size");
 
   // What is left is Mission Control's own text, with the request marked where it sat.
   const contract = section(context, "contract");
@@ -173,15 +173,23 @@ test("a task skill that was skipped is amber with the reason, and a newer reason
 });
 
 test("degraded shaping is its own state, with the shaper's reason", () => {
-  const summary = shaping({
-    state: "degraded",
-    shapers: [{ id: "guidance", label: "guidance", stage: "context", origin: "registered", outcome: "timed_out", reason: null, durationMs: 10_000, entries: 0, bytes: 0, truncated: false, sha256: "0".repeat(64), version: null }],
-  });
+  const failed = { id: "guidance", label: "guidance", stage: "context", origin: "registered", outcome: "timed_out", reason: null, durationMs: 10_000, entries: 0, bytes: 0, truncated: false, sha256: "0".repeat(64), version: null };
+  // A launch that added nothing: the reason alone.
+  const summary = shaping({ state: "degraded", entries: 0, bytes: 0, skills: [], shapers: [failed] });
   const context = composeLaunchContext(input({ shaping: { enabled: true, summary, delivered: SECTION } }));
   const shaped = section(context, "context");
   assert.equal(shaped.state, "degraded");
   assert.equal(shaped.detail, "degraded · guidance: Timed out");
   assert.equal(shaped.token, "context degraded");
+
+  // One shaper failed and another still answered: the reason, then who added what, without the size.
+  const partial = shaping({
+    state: "degraded", entries: 2, bytes: 90, skills: [],
+    shapers: [failed, { ...failed, id: "notes", label: "Shared context", outcome: "ok", entries: 2, bytes: 90, version: "v0.3.0" }],
+  });
+  const mixed = section(composeLaunchContext(input({ shaping: { enabled: true, summary: partial, delivered: SECTION } })), "context");
+  assert.equal(mixed.detail, "degraded · guidance: Timed out · Shared context v0.3.0 added 2 entries");
+  assert.equal(mixed.token, "context degraded", "the token stays short");
 });
 
 test("a part that cannot be cut stays under Mission Control, and its section says why", () => {

@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
+import { openShaperDetails } from "../fixtures/shaping-details.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -138,6 +139,7 @@ test("Settings > Task shaping follows its flag live and drives every shaping int
 
   // Reorder within the stage, mirrored in the other window.
   await expect(gatherRows(page)).toHaveText(["Seeded notes", "Repository notes"]);
+  await openShaperDetails(page, "Repository notes");
   await page.getByRole("button", { name: "Move Repository notes up" }).click();
   await expect(gatherRows(page)).toHaveText(["Repository notes", "Seeded notes"]);
   await expect(gatherRows(peer)).toHaveText(["Repository notes", "Seeded notes"]);
@@ -200,6 +202,7 @@ test("Settings > Task shaping follows its flag live and drives every shaping int
   await page.unroute("**/api/shaping");
 
   // Remove asks once more, then goes from both windows.
+  await openShaperDetails(page, "Seeded notes");
   await page.getByRole("button", { name: "Remove Seeded notes" }).click();
   await page.getByRole("button", { name: "Confirm removing Seeded notes" }).click();
   await expect(row(page, "Seeded notes")).toHaveCount(0);
@@ -267,7 +270,9 @@ function modeShaper(id: string, label: string, mode: string, ...args: string[]) 
 }
 
 test("the panel's other paths: switching off, keeping a shaper, a file import, the identity and budget bounds, Reset, a refused save, and dry runs that fail or are closed", async ({ dashboard: page, context, daemon }) => {
-  test.setTimeout(120_000);
+  // Many steps, each opening a row's Details first: under a loaded parallel run it has taken over
+  // two minutes, so its budget leaves room for that.
+  test.setTimeout(180_000);
   await setFlag(daemon, true);
   await putShaping(daemon, { kind: "upsert", shaper: commandShaper("on-notes", "On notes") });
   await putShaping(daemon, { kind: "enable", id: "on-notes", enabled: true });
@@ -292,6 +297,7 @@ test("the panel's other paths: switching off, keeping a shaper, a file import, t
   await expect.poll(async () => (await shapingConfig(daemon)).overrides["on-notes"]).toBe(false);
 
   // Keep, at the removal prompt, removes nothing.
+  await openShaperDetails(page, "On notes");
   await page.getByRole("button", { name: "Remove On notes" }).click();
   await expect(page.getByRole("button", { name: "Confirm removing On notes" })).toBeVisible();
   await row(page, "On notes").getByRole("button", { name: "Keep" }).click();
@@ -414,6 +420,7 @@ test("the panel's other paths: switching off, keeping a shaper, a file import, t
 
   // A dry-run request that fails shows its reason and no result.
   const openDryRun = async (label: string) => {
+    await openShaperDetails(page, `${label}`);
     await page.getByRole("button", { name: `Dry-run ${label}` }).click();
     const dialog = page.getByRole("dialog", { name: `Dry-run ${label}` });
     await expect(dialog.getByLabel("Repository")).not.toHaveValue("");
@@ -464,6 +471,7 @@ test("the panel's other paths: switching off, keeping a shaper, a file import, t
 
   // The same for a removal awaiting confirmation: it was opened for the earlier definition, so it
   // closes rather than deleting the replacement.
+  await openShaperDetails(page, "On notes");
   await page.getByRole("button", { name: "Remove On notes" }).click();
   await expect(page.getByRole("button", { name: "Confirm removing On notes" })).toBeVisible();
   await putShaping(daemon, { kind: "upsert", shaper: commandShaper("on-notes", "On notes") });
@@ -724,6 +732,7 @@ test("a repeated id is listed without controls, and an id like constructor still
   };
   const constructorRevision = (await revisions()).constructor;
   expect(constructorRevision).toMatch(/^[0-9a-f]{16}$/);
+  await openShaperDetails(page, "Constructor notes");
   await page.getByRole("button", { name: "Remove Constructor notes" }).click();
   const removal = page.waitForRequest((request) => request.method() === "PUT" && request.url().endsWith("/api/shaping"));
   await page.getByRole("button", { name: "Confirm removing Constructor notes" }).click();
@@ -731,6 +740,7 @@ test("a repeated id is listed without controls, and an id like constructor still
   await expect(row(page, "Constructor notes")).toHaveCount(0);
 
   // Removing the owner removes its repeat with it.
+  await openShaperDetails(page, "Twin notes");
   await page.getByRole("button", { name: "Remove Twin notes" }).click();
   await page.getByRole("button", { name: "Confirm removing Twin notes" }).click();
   await expect(owner).toHaveCount(0);
@@ -832,7 +842,9 @@ test("a move keeps a hidden shaper's slot and composes with another window's mov
   await expect(selectRows(peer)).toHaveText(["S1 notes", "S2 notes"]);
 
   // This window moves B up; the peer moves S2 up. Each sends where its shaper goes, not an order.
+  await openShaperDetails(page, "B notes");
   await page.getByRole("button", { name: "Move B notes up" }).click();
+  await openShaperDetails(peer, "S2 notes");
   await peer.getByRole("button", { name: "Move S2 notes up" }).click();
   for (const window of [page, peer]) {
     await expect(gatherRows(window)).toHaveText(["B notes", "A notes"]);
@@ -899,7 +911,9 @@ test("an imported row is not offered a dry run until the daemon has answered for
   await reached.opened;
   // Drawn at once, but with no revision of the daemon's yet, so nothing can be run against it.
   await expect(row(page, "Held notes")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Dry-run Held notes" })).toBeDisabled();
+  // The import dialog still covers the list, so its Details cannot be clicked open: the button is
+  // read where it is, inside the row's closed Details.
+  await expect(row(page, "Held notes").getByRole("button", { name: "Dry-run Held notes", includeHidden: true })).toBeDisabled();
   answer.open();
   await expect(row(page, "Held notes")).toHaveCount(0);
   await page.unroute("**/api/shaping");
@@ -1071,8 +1085,9 @@ test("an import whose answer is lost is reported unconfirmed, never refused", as
   await page.route("**/api/shaping", async (route) => {
     if (route.request().method() !== "PUT") return route.fallback();
     await route.fetch();
-    // Only once a frame has brought the stored row: Dry run waits for the daemon's revision.
-    await expect(page.getByRole("button", { name: "Dry-run Lost answer" })).toBeEnabled();
+    // Only once a frame has brought the stored row: Dry run waits for the daemon's revision. The
+    // dialog covers the list, so the button is read inside the row's closed Details.
+    await expect(row(page, "Lost answer").getByRole("button", { name: "Dry-run Lost answer", includeHidden: true })).toBeEnabled();
     await route.abort("connectionreset");
   });
   await panel(page).getByRole("button", { name: "Import manifest…" }).click();
@@ -1291,6 +1306,7 @@ test("a refused removal of a shaper another window removed first is shown above 
     await goes.opened;
     await route.continue();
   });
+  await openShaperDetails(page, "Gone notes");
   await page.getByRole("button", { name: "Remove Gone notes" }).click();
   await page.getByRole("button", { name: "Confirm removing Gone notes" }).click();
   await reached.opened;
@@ -1388,10 +1404,12 @@ test("a view without revisions, as a rolled-back daemon sends, turns revision-bo
     "The daemon did not say which definition each shaper is, so switching, removing and dry runs are unavailable here. Reload the page to load the dashboard that matches it.",
   );
   await expect(pill(page, "Older notes")).toBeDisabled();
+  await openShaperDetails(page, "Older notes");
   await expect(page.getByRole("button", { name: "Remove Older notes" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Dry-run Older notes" })).toBeDisabled();
   // A move from an outdated row could place a replacement, so the arrows are off too.
   await expect(page.getByRole("button", { name: "Move Older notes down" })).toBeDisabled();
+  await openShaperDetails(page, "Older next");
   await expect(page.getByRole("button", { name: "Move Older next up" })).toBeDisabled();
   // The rest of the panel still works.
   await expect(panel(page).getByRole("button", { name: "Import manifest…" })).toBeEnabled();
@@ -1789,6 +1807,7 @@ test("a delayed move keeps its stage's moves locked, so another row's move never
     await route.continue();
   });
   // Moving the first row down is held before the daemon.
+  await openShaperDetails(page, "First row");
   await page.getByRole("button", { name: "Move First row down" }).click();
   await reached.opened;
   // Another window puts the second row first: its frame frees the panel.
@@ -1796,6 +1815,7 @@ test("a delayed move keeps its stage's moves locked, so another row's move never
   await expect(panel(page).getByRole("button", { name: "Import manifest…" })).toBeEnabled();
   await expect(gatherRows(page)).toHaveText(["Second row", "First row"]);
   // No move in that stage is offered until the held one is answered.
+  await openShaperDetails(page, "Second row");
   await expect(page.getByRole("button", { name: "Move Second row down" })).toBeDisabled();
   goes.open();
   expect((await held!.response())?.status()).toBe(200);
@@ -1827,11 +1847,13 @@ test("a held move never places the shaper again once it is reimported into anoth
     await route.continue();
   });
   // Moving it to the top of Gather is held before the daemon.
+  await openShaperDetails(page, "Moved Y");
   await page.getByRole("button", { name: "Move Moved Y up" }).click();
   await reached.opened;
   // Another window imports it again into Select, where it already sorts first: the panel is freed.
   await putShaping(daemon, { kind: "upsert", shaper: commandShaper("moved-y", "Moved Y", { stage: "select" }) });
   await expect(selectRows).toHaveText(["Moved Y", "Select S"]);
+  await openShaperDetails(page, "Select S");
   await expect(page.getByRole("button", { name: "Move Select S up" })).toBeEnabled({ timeout: 3_000 });
   // The operator moves another Select row to the top, and that move is answered.
   const second = page.waitForResponse((response) => response.url().endsWith("/api/shaping") && response.request().method() === "PUT");
@@ -2043,6 +2065,7 @@ test("after an identical reimport answers before its frame, the row waits for th
   await expect(dialog).toHaveCount(0);
   // Anything sent now would name the old revision and be refused, so nothing is offered.
   await expect(pill(page, "Answered first")).toBeDisabled();
+  await openShaperDetails(page, "Answered first");
   await expect(page.getByRole("button", { name: "Dry-run Answered first" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Remove Answered first" })).toBeDisabled();
   // The frame arrives with the new revision, and the switch then goes through.
@@ -2106,6 +2129,7 @@ test("an import whose row another writer moved on meanwhile holds the row until 
   await expect(dialog).toHaveCount(0);
   // The view shows the other writer's revision, which the daemon has moved past: nothing is offered.
   await expect(pill(page, "Passed by")).toBeDisabled();
+  await openShaperDetails(page, "Passed by");
   await expect(page.getByRole("button", { name: "Dry-run Passed by" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Remove Passed by" })).toBeDisabled();
   // The stream reaches the import's commit, and the switch then goes through.
@@ -2390,6 +2414,7 @@ test("an open dry run waits with its row for the revision an accepted import mad
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeEnabled();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);
+  await openShaperDetails(page, "Dry waits");
   await page.getByRole("button", { name: "Dry-run Dry waits" }).click();
   const dryRun = page.getByRole("dialog", { name: "Dry-run Dry waits" });
   await dryRun.getByLabel("Repository").fill(daemon.repo);
@@ -2441,6 +2466,7 @@ test("a manifest that signs in states its sign-in in the review and in its saved
 
   // Saved as a known shaper, with the marker exactly as written, and its row states the same line.
   await expect(pill(page, "Signed guidance")).toHaveAccessibleName("Signed guidance: off");
+  await openShaperDetails(page, "Signed guidance");
   await expect(row(page, "Signed guidance").getByText(`Signs in: ${signsIn}`, { exact: true })).toBeVisible();
   const stored = (await shapingConfig(daemon)).shapers.find((shaper) => shaper.id === "signed-guidance") as
     { unsupported?: string; transport?: { server?: { auth?: unknown } } } | undefined;

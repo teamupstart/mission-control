@@ -561,7 +561,8 @@ make dev           <span class="comment"># then open http://127.0.0.1:5173</span
         </thead>
         <tbody>
           <tr><td>GitHub CLI</td><td>No pull requests, reviews, or repository reads.</td></tr>
-          <tr><td>GitHub authentication</td><td>Everything GitHub fails even with the CLI installed. Fix with <code>gh auth login</code>.</td></tr>
+          <tr><td>GitHub authentication</td><td>Everything GitHub fails even with the CLI installed. Fix with <strong>Sign in with gh</strong> (offered while cloning from GitHub is on, the default), or run <code>gh auth login</code> yourself; with cloning switched off the row links to the authentication guide instead.</td></tr>
+          <tr><td>At least one detected repository</td><td>The Dispatch repo picker offers nothing, and tasks filed by repository name cannot resolve. Fix by <a href="#first-repository">cloning one from GitHub</a>, or by indexing a folder that already holds your checkouts.</td></tr>
           <tr><td>A terminal Mission&nbsp;Control can open</td><td>Agents that run in a terminal cannot start. Any supported terminal satisfies this.</td></tr>
         </tbody>
       </table>
@@ -569,6 +570,59 @@ make dev           <span class="comment"># then open http://127.0.0.1:5173</span
         Two more required rows appear only if something you already installed has broken: the
         <strong>Pi extension</strong>, and the <strong>Claude Code hooks</strong>. A machine that
         never installed them never sees them.
+      </p>
+
+      <h3 id="first-repository">Your first repository</h3>
+      <p>
+        A new install has no repositories yet, and Mission Control dispatches into a checkout on
+        this machine. Cloning from GitHub is on by default, so you can get one without leaving the
+        dashboard. While no repository is indexed, a <strong>Clone your first repository</strong>
+        card appears in Dispatch's Repo step, in <strong>Settings &rarr; Setup &rarr; Repositories</strong>,
+        and behind <strong>Dispatch your first agent</strong> on the empty board.
+      </p>
+      <ol class="steps">
+        <li>
+          <strong>Sign in to GitHub.</strong>
+          The card asks the GitHub CLI about what you type, so <em>GitHub CLI</em> and
+          <em>GitHub authentication</em> must be ready. If you are signed out, press
+          <strong>Sign in with gh</strong>, finish the sign-in in your browser, then press
+          <strong>Re-check</strong>.
+        </li>
+        <li>
+          <strong>Name the repository.</strong>
+          Type <code>owner/name</code> or paste a <code>github.com</code> address. The card shows
+          what it found and where the clone would land, or says why it cannot clone it.
+        </li>
+        <li>
+          <strong>Confirm the clone folder.</strong>
+          One folder serves every owner, and each repository lands in <code>&lt;folder&gt;/&lt;name&gt;</code>, or in <code>&lt;folder&gt;/&lt;owner&gt;-&lt;name&gt;</code> when that name is already taken by something else.
+          The card suggests one, and <strong>Clone</strong> stays off until you press
+          <strong>Use this folder</strong> or change it. You can change it later under
+          <strong>Setup &rarr; Repositories &rarr; Clone folder</strong>.
+        </li>
+        <li>
+          <strong>Choose the trust.</strong>
+          The trust box is ticked only when the owner is your account or one of your organizations,
+          and you can untick it. While Trusted folders is on, ticking it trusts every repository in
+          the clone folder (Foreman, Workflows and GitHub Inspector); otherwise it trusts only the
+          repository you are cloning. It never grants YOLO merges.
+        </li>
+        <li>
+          <strong>Clone, then dispatch.</strong>
+          You can cancel a clone, which removes what it wrote, or retry a failed one. When it
+          finishes, the card lists any agent configuration the repository carries, such as hooks,
+          so you know what the first agent will load. In Dispatch the checkout fills the Repo field.
+        </li>
+      </ol>
+      <p>
+        Once you have repositories, a GitHub name typed into the Repo field offers the same clone
+        in place, and the list shows <strong>On GitHub</strong> under <strong>On this machine</strong>.
+        On a machine with no dashboard, <code>mctl clone owner/name</code> does the same. Prefer
+        your own checkouts? <strong>My checkouts are elsewhere</strong> on the card indexes the
+        folder that holds them, and the card goes away once the index holds a repository (a clone you just made keeps it open until you move on). If you switch cloning off under
+        <strong>Settings &rarr; Feature flags &rarr; Advanced</strong>, the card goes away and the
+        Repo field asks you to set up a directory instead. See
+        <a href="setup.md#your-first-repository">the full first run</a>.
       </p>
 
       <h3>Runtime: bundled and external</h3>

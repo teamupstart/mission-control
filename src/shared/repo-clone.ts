@@ -4,7 +4,7 @@
 // cancelled or retried. Every surface (the first-run card, the Repo field, the GitHub group in the
 // picker, `mctl clone`) is a client of the routes these types describe; none clones or trusts on
 // its own. Browser-safe: no `node:` imports. Later phases add fields here and never rename one.
-// See `docs/configuration.md#clone-repositories-from-github-preview`.
+// See `docs/configuration.md#clone-repositories-from-github`.
 import { z } from "zod";
 
 /**

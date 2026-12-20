@@ -388,6 +388,11 @@ export class WorktreeSweep {
 
   constructor(private readonly deps: WorktreeSweepDeps) {}
 
+  /** The holding area owned by this sweep, shared so operator force-purges serialize with sweeps. */
+  get holding(): WorktreeHolding {
+    return this.deps.holding;
+  }
+
   // ---- the operator's attention ---------------------------------------------------------------
 
   /** What needs the operator now. The one copy: the registry's snapshot reads it from here. */

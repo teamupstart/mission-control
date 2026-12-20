@@ -46,6 +46,7 @@ follow the dashboard's feature and build gates.
 | `feature-flags-enable-all` | 3 | Protected | Feature flag master and clear-disabled-overrides intents can re-enable protected features |
 | `feature-flag-*` | 3 | Read/write or protected | Each flag declares its session policy at its registry entry. Ordinary flags use individual intents. Flags that grant authority or affect workstation capture require the operator. |
 | `task-kind-workflow-defaults` | 3 | Read/write | One effective after-work workflow per launchable task kind. Choose the built-in default, None, or an active published workflow. Execution still requires the existing grants. |
+| `task-shaping-verify` | 3 | Status and actions | Derived from the shaping config, the sign-in list and the tasks. Sign in, Run all (dry runs on operator intent, results kept in the window only) and Open act through their own owners. |
 | `task-shaping-shapers` | 3 | Protected configuration | Shaping owner. Order, enablement, choices, name, kind, endpoint or command, arguments and credential references determine what executes on dispatch. |
 | `task-shaping-import` | 3 | Operational | Shaping owner imports executable manifests and dry-runs registered shapers on operator intent |
 | `task-shaping-identity` | 3 | Protected | Shaping caller identity controls attribution to external services |
@@ -160,6 +161,7 @@ follow the dashboard's feature and build gates.
 
 | Surface | Phase | Disposition | Owner and leaves |
 | --- | --- | --- | --- |
+| Workflow attention | 3 | Read-only | Sessions can find and read `inbox.workflowRuns.stallMinutes` while `workflow-inbox-cards` is enabled. Only the operator can change it through `PUT /api/ui/config` because it sets the attention threshold for all runs. Whole minutes from 5 to 240, default 15. |
 | Display and dashboard chrome | 2 | Read/write | Installation-wide UI config `keybindingHints`, dock and fold state (`residentDrawerPinned`, `conversationRailCollapsed`, `blockedFrameCollapsed`, `collapsedBoardColumns`, `sessionRailFolded`), the Copilot console's `copilot.dock` and `copilot.size` while the `copilot` preview is on, and individual alerts preferences. Expanded Board columns and per-conversation view overrides are window-local. The console's open state, left-dock width and dragged height are saved in `ui.copilot` by the console itself, with no search entries. |
 | Keyboard | 3 | Operational | Reset all shortcuts replaces the full map. Per-chord settings are assigned to phase 2. |
 | Setup and tours | 3 | Read/write and protected | `ui.showToursOnStartup` and `dispatch.launcher.prompt` use their existing owners. The desktop updater owns Alpha, which can enable multiple previews, and install/restart. Tour launch, dismissal and announcements are runtime state. |

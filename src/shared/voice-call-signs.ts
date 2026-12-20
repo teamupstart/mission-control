@@ -10,12 +10,11 @@ import { isReservedCallSign } from "./voice-practice-names.ts";
 import { isVoiceInboxName } from "./voice-inbox-command.ts";
 
 /**
- * The names an automatic call sign is drawn from: a few dozen everyday nouns of two syllables or
+ * The names an automatic call sign is drawn from: 100 everyday nouns of two syllables or
  * more that start with many different sounds, so few pairs can be heard as each other. Every
  * entry passes `validateSpokenName` on its own and no two sound alike (`namesSoundAlike`);
  * `test/voice-call-sign-allocation.test.ts` holds both. Extend by appending a name that keeps
- * both true and is not a voice practice call sign (`VOICE_PRACTICE_RESERVED_CALL_SIGNS`); order
- * carries no meaning.
+ * both true and is neither a voice practice call sign nor a voice inbox command name.
  */
 export const AUTO_CALL_SIGN_DICTIONARY = [
   "Atlas", "Badger", "Banjo", "Bramble", "Cactus", "Cobalt", "Comet", "Delta", "Dynamo",
@@ -23,6 +22,14 @@ export const AUTO_CALL_SIGN_DICTIONARY = [
   "Lantern", "Lotus", "Mango", "Maple", "Marlin", "Mosaic", "Nimbus", "Onyx", "Orchid",
   "Phoenix", "Pixel", "Quasar", "Raven", "Rocket", "Saffron", "Sequoia", "Tango", "Topaz",
   "Tundra", "Velvet", "Voyager", "Walrus", "Yukon",
+  "Apricot", "Anchor", "Albatross", "Avocado", "Bamboo", "Blossom", "Boulder", "Buffalo",
+  "Butterfly", "Caramel", "Cherry", "Clover", "Compass", "Crayon", "Daffodil", "Dolphin",
+  "Dragon", "Eagle", "Firefly", "Fountain", "Freesia", "Geyser", "Goldfish", "Hammock",
+  "Hedgehog", "Hibiscus", "Jellyfish", "Kettle", "Kiwi", "Ladybug", "Lavender", "Leopard",
+  "Lobster", "Magnolia", "Meteor", "Mushroom", "Nectar", "Noodle", "Octopus", "Panda",
+  "Parrot", "Pebble", "Pelican", "Pretzel", "Puffin", "Radish", "Rainbow", "Rosemary",
+  "Salmon", "Sparrow", "Starfish", "Teapot", "Thunder", "Toadstool", "Tulip", "Waffle",
+  "Waterfall", "Woodpecker", "Zinnia",
 ] as const;
 
 /** A name another agent answers to, as the choice weighs it. */

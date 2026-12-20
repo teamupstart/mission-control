@@ -17,6 +17,7 @@ import type { Registry } from "./registry.ts";
 import { verifyScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { logEvent } from "./db.ts";
 import { parseBody } from "./http-body.ts";
+import { withAnswerText } from "./review-answer-text.ts";
 import { SESSION_CONTROL_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { sessionControlAuthorization, type AuthorizeSessionControl } from "./session-control-authorization.ts";
 import { SessionControlRequests } from "./session-control-requests.ts";
@@ -340,10 +341,12 @@ export function registerSessionControlRoutes(
     const target = registry.getSession(sessionId);
     if (!target || target.state === "exited" || target.state === "stopping" || sessionId === caller) return c.json({ error: "No such other live session" }, 404);
     if (registry.sessionResetInProgress(sessionId)) return c.json({ error: "Target session is resetting" }, 409);
+    let routed = command;
     if (command.action === "resolve_review") {
       const review = registry.getReview(command.reviewId);
       if (!review || review.sessionId !== sessionId) return c.json({ error: "Review does not belong to the target session" }, 404);
       if (review.status !== "pending") return c.json({ error: "Review is already resolved" }, 409);
+      routed = { ...command, resolution: withAnswerText(review, command.resolution) };
     }
     const delegate = async (request: { path: string; method: string; body?: unknown }): Promise<Response> => {
       const delegatedRequest = new Request(`http://localhost${request.path}`, {
@@ -358,9 +361,9 @@ export function registerSessionControlRoutes(
         delegatedActors.delete(delegatedRequest);
       }
     };
-    const response = command.action === "complete"
-      ? await completeTarget(registry, sessionId, command, delegate)
-      : await delegate(controlRequest(sessionId, command));
+    const response = routed.action === "complete"
+      ? await completeTarget(registry, sessionId, routed, delegate)
+      : await delegate(controlRequest(sessionId, routed));
     logEvent(sessionId, Date.now(), "session_control_action", { controller: caller, target: sessionId, action: command.action, status: response.status });
     return response;
   });

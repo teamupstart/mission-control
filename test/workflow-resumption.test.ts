@@ -773,7 +773,7 @@ test("auto: an answer after delivered Persona feedback resumes the unchanged che
   const review = new ReviewManager(h.registry).create(sessionId, "input", question, "", null,
     { workflowDecisionEligible: true });
   const resolved = await h.app.request(`/api/reviews/${review.id}/resolve`, {
-    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     body: JSON.stringify({ action: "answer", by: "human", response,
       workflowDecisionRequestId: "a2345678-1234-4234-8234-123456789abc" }),
   });
@@ -1207,7 +1207,7 @@ test("by default an open intent proposal holds a parked workflow until the opera
   assert.equal(withheldReasons(h, h.runId).at(-1), "session_needs_you");
 
   const kept = await h.app.request(`/api/reviews/${proposal.reviewId}/resolve`, {
-    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     body: JSON.stringify({ action: "dismiss", by: "human" }),
   });
   assert.equal(kept.status, 200);

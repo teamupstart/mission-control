@@ -1,6 +1,7 @@
 import { envVar } from "@shared/harness-runtime.mjs";
 import { WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { workflowRunAttention, type WorkflowAttention } from "@shared/workflow-attention.ts";
+import { WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE } from "@shared/workflow-lifecycle.ts";
 import { workflowRunIsOpen, type WorkflowRunDetail, type WorkflowRunSummary } from "@shared/workflow.ts";
 import { recoveryChoicesFor } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -60,9 +61,10 @@ export class WorkflowAttentionProjector {
   present(run: WorkflowRunSummary): WorkflowRunSummary {
     if (!this.enabled() || !candidate(run)) return run;
     const current = this.candidates.get(run.id);
-    // An asynchronous history read may predate the last publication. Never attach the
-    // current stop key to an older phase or round.
-    const sameStop = current && current.status === run.status && current.phase === run.phase
+    // A reattachment can change the owner during a page read without updating the run.
+    const sameStop = current && current.bindingId === run.bindingId && current.bindingState === run.bindingState
+      && current.sessionId === run.sessionId && current.noteKey === run.noteKey
+      && current.status === run.status && current.phase === run.phase
       && current.round === run.round && current.updatedAt === run.updatedAt;
     return { ...run, attention: sameStop ? current.attention : null };
   }
@@ -132,14 +134,17 @@ export class WorkflowAttentionProjector {
       lastActivity: Math.max(owner.lastActivity ?? 0, this.stoppedAt.get(run.id) ?? 0),
     };
     const ctx = { now, session: session ?? null, thresholdMs: this.threshold };
-    // A fresh publication always rechecks the offer, even in the same phase and round.
-    if (!session || run.bindingState !== "active" || run.status !== "blocked" || previous?.need === "hard") {
-      return workflowRunAttention(run, { ...ctx, offerKey: previous?.stopKey });
+    if (!session || run.bindingState !== "active" || run.status !== "blocked") return workflowRunAttention(run, ctx);
+    // Reuse a hard stop's offer between publications. Cleanup still needs its gate to
+    // distinguish automatic retries from explicit requests when the threshold changes.
+    const offerKey = previous?.need === "hard" ? previous.stopKey : undefined;
+    if (offerKey && run.phase !== WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE) {
+      return workflowRunAttention(run, { ...ctx, offerKey });
     }
     const metadata = this.store.getRunMetadata(run.id);
     if (!metadata) return null;
-    const verdict = workflowRunAttention(run, { ...ctx, gateState: metadata.gateState });
-    if (!verdict) return null;
+    const verdict = workflowRunAttention(run, { ...ctx, gateState: metadata.gateState, offerKey });
+    if (!verdict || offerKey) return verdict;
     const detail = this.detail(run.id);
     const choices = detail && recoveryChoicesFor(detail);
     return choices ? { ...verdict, stopKey: choices.key } : verdict;

@@ -32,13 +32,18 @@ function fixture() {
   return { state, detail, projector };
 }
 
-test("the sweep crosses the strict threshold once, session work clears and restarts the clock", t => {
+function thresholdOverride(t: test.TestContext) {
   const prior = process.env.MISSION_WORKFLOW_STALL_MS;
-  process.env.MISSION_WORKFLOW_STALL_MS = "100";
   t.after(() => {
     if (prior === undefined) delete process.env.MISSION_WORKFLOW_STALL_MS;
     else process.env.MISSION_WORKFLOW_STALL_MS = prior;
   });
+  return (ms: number) => { process.env.MISSION_WORKFLOW_STALL_MS = String(ms); };
+}
+
+test("the sweep crosses the strict threshold once, session work clears and restarts the clock", t => {
+  const setThreshold = thresholdOverride(t);
+  setThreshold(100);
   const { state, projector } = fixture();
   state.run = projector.stamp(state.run);
   assert.equal(state.run.attention, null);
@@ -88,7 +93,7 @@ test("a hard stop carries the exact recovery offer and avoids repeat detail read
   assert.equal(state.reads, 1);
 });
 
-test("present reuses the current stop only when status, phase, round and update time all match", () => {
+test("present reuses the current stop only for the same binding, conversation and run state", () => {
   const { state, detail, projector } = fixture();
   const run: WorkflowRunSummary = { ...detail.summary, bindingState: "active" };
   const stamped = projector.stamp(run);
@@ -96,6 +101,10 @@ test("present reuses the current stop only when status, phase, round and update 
   assert.deepEqual(projector.present({ ...run }), stamped);
 
   const stale: Partial<WorkflowRunSummary>[] = [
+    { bindingId: "old-binding" },
+    { bindingState: "paused" },
+    { sessionId: "previous-session" },
+    { noteKey: "previous-note" },
     { status: "running" },
     { phase: "persona_review" },
     { round: run.round - 1 },
@@ -190,6 +199,26 @@ test("off skips evaluation, live enable stamps and disable removes even explicit
   projector.tick();
   assert.equal("attention" in state.run, false);
   assert.equal(state.events.length, 2);
+});
+
+test("raising the threshold clears an automatic cleanup block but keeps an explicit request", t => {
+  const setThreshold = thresholdOverride(t);
+  for (const attention of [null, "remove checkout"]) {
+    setThreshold(100);
+    const { state, detail, projector } = fixture();
+    detail.run.currentPhase = "check_cleanup_unresolved";
+    detail.run.gateState = { nodeId: "check", attempts: 1, error: "busy", attention };
+    const run = { ...detail.summary, phase: detail.run.currentPhase, bindingState: "active" as const };
+    state.now = run.updatedAt + 101;
+    assert.equal(projector.stamp(run).attention?.need, "hard");
+    setThreshold(200);
+    projector.tick();
+    assert.deepEqual(state.events.map(event => event.attention), attention ? [] : [null]);
+    assert.equal(state.reads, 1);
+    state.now = run.updatedAt + 201;
+    projector.tick();
+    assert.equal(projector.present(run).attention?.need, "hard");
+  }
 });
 
 test("readiness and check cleanup get a bounded hold unless cleanup explicitly requires help", () => {

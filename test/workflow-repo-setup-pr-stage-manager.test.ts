@@ -265,3 +265,31 @@ test("a setup draft read's window opens at its first unanswered read, not at an 
     assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes("GitHub did not say whether")), "fails once its own window passes");
   } finally { await h.stop(); }
 });
+
+test("a setup Pull Request packet whose immediate send a pause deferred checks the push again when the pause lifts", async () => {
+  const h = await harness("repo-setup-paused-send", { pullRequest: true });
+  try {
+    const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+    const asked: string[] = [];
+    let originOnGitHub = true;
+    options.repoSetupPrePush = async () => { asked.push("check"); return originOnGitHub ? null : REPO_SETUP_STAGE_NO_GITHUB; };
+    const taskId = "repo-setup-paused-send-task";
+    openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+    h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo" }));
+    // Paused before the packet is prepared: its immediate send is deferred, the packet stays prepared.
+    h.registry.setSessionPause(h.sessionId, { reason: "operator", phase: "frozen", since: 1, stopped: true, interrupted: null });
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((d) => d.kind === "session_action" && d.state === "prepared"), "the packet was not prepared");
+    const packet = h.store.listDeliveries(runId).find((d) => d.kind === "session_action")!;
+    assert.deepEqual(asked, ["check"], "checked once, at preparation");
+    assert.equal(h.injected.filter((payload) => payload.includes("## Agent setup pull request")).length, 0, "nothing typed while paused");
+    // Origin moves off GitHub during the pause; then the pause lifts and the packet is offered again.
+    originOnGitHub = false;
+    h.registry.setSessionPause(h.sessionId, null);
+    await (h.manager as unknown as { deliverPrepared(id: string, retry: boolean): Promise<void> }).deliverPrepared(packet.id, false);
+    await waitFor(() => asked.length >= 2, "the resumed send did not check the push again");
+    assert.notEqual(h.store.getDelivery(packet.id)?.state, "delivered");
+    assert.equal(h.injected.filter((payload) => payload.includes("## Agent setup pull request")).length, 0, "no push was asked for");
+    assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes(REPO_SETUP_STAGE_NO_GITHUB)));
+  } finally { await h.stop(); }
+});

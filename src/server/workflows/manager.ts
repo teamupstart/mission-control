@@ -11067,6 +11067,10 @@ export class WorkflowManager {
   }
 
   private async deliverPrepared(deliveryId: string, explicitRetry: boolean): Promise<void> {
+    // Consumed first, before any early return: the mark vouches only for the send that follows
+    // preparation at once. A send deferred by a pause, a block or a stop leaves no mark behind,
+    // so the later send checks the setup push again.
+    const setupPrePushJustChecked = this.repoSetupPrePushChecked.delete(deliveryId);
     const delivery = this.store.getDelivery(deliveryId);
     if (!delivery || transferForNote(delivery.noteKey)) return;
     if (delivery.state !== "prepared" && !(explicitRetry && delivery.state === "refused")) return;
@@ -11126,7 +11130,7 @@ export class WorkflowManager {
     // for this very send, `origin` and the branch it names are checked again before it is typed:
     // a packet held by a pause or a restart must not ask for a push the stage would now refuse.
     // Every other packet is untouched and never waits here.
-    if (actionAttemptId && delivery.payload.includes(REPO_SETUP_PACKET_HEADING) && !this.repoSetupPrePushChecked.delete(delivery.id)) {
+    if (actionAttemptId && delivery.payload.includes(REPO_SETUP_PACKET_HEADING) && !setupPrePushJustChecked) {
       const problem = await this.repoSetupSendProblem(delivery.sessionId, actionAttemptId, delivery.payload);
       const still = this.store.getDelivery(delivery.id);
       if (!still || (still.state !== "prepared" && !(explicitRetry && still.state === "refused"))) return;

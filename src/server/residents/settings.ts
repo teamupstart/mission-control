@@ -1,7 +1,7 @@
-import { RESIDENT_LOOP_SETTINGS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { REMOTE_CONTROL_FLAG_ID, RESIDENT_LOOP_SETTINGS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { residentLoopScheduleFields } from "@shared/resident-loop-schedule.ts";
 import { ResidentScheduleSectionSchema } from "@shared/resident-schedule.ts";
-import { ResidentWakeDelaySecondsSchema, type ResidentProfile } from "@shared/residents.ts";
+import { isSystemResident, residentRemoteControlOn, ResidentWakeDelaySecondsSchema, type ResidentProfile } from "@shared/residents.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import type { Registry } from "../registry.ts";
 import { InvalidSettingValue, type SettingDescriptor } from "../settings-dispatcher.ts";
@@ -56,4 +56,30 @@ export function residentLoopSettings(
       },
     };
   });
+}
+
+/** The stable key of "Remote Control on while running" (`docs/session-settings-inventory.md`). */
+export const RESIDENT_REMOTE_CONTROL_SETTING_KEY = "residents.remoteControl.onWhileRunning";
+
+/**
+ * "Remote Control on while running" for every live profile resident, Copilot excluded (D27): one
+ * key whose value maps each profile id to whether its current revision turns Remote Control on.
+ *
+ * Readable by any session through `mission_settings`, and never writable through it: it exposes
+ * the session to every device signed in to the operator's claude.ai account (source plan 5.2), so
+ * no agent, including one a phone user is steering, may turn it on. The operator changes it in the
+ * resident profile editor (Authority), where saving it on asks for confirmation, and the profile
+ * routes refuse anyone else turning it on. Offered while the `remote-control` preview is on.
+ */
+export function residentRemoteControlSettings(): SettingDescriptor[] {
+  if (!featureEnabled(REMOTE_CONTROL_FLAG_ID)) return [];
+  return [{
+    key: RESIDENT_REMOTE_CONTROL_SETTING_KEY,
+    label: "Resident Remote Control on while running",
+    keywords: ["resident", "remote control", "phone", "claude.ai", "claude app", "while running"],
+    access: "read-only",
+    read: () => Object.fromEntries(listLiveResidentProfiles()
+      .filter((profile) => !isSystemResident(profile))
+      .map((profile) => [profile.id, residentRemoteControlOn(profile.settings)])),
+  }];
 }

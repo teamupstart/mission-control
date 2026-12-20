@@ -694,11 +694,14 @@ do not enable previews. See [Feature flags](feature-flags.md).
 **Task shaping** (`#/settings/task-shaping`) sits after Tasks and exists only while the
 `task-shaping` preview flag is on. It appears and disappears in the rail, the panel, settings
 search and the palette of every open window the moment the flag changes, with no reload. It
-lists the registered shapers by stage, imports a reviewed manifest switched off, switches each
-on or off, orders, dry-runs and removes them, and holds the caller identity and the two shaping
-budgets. Its settings are the `shaping` backup domain. See [Task shaping](task-shaping.md#settings).
+opens on **Is task shaping working?**, a checklist of the flags, the shapers found and switched
+on, sign-ins, unset environment variables, a **Run all** dry run of every switched-on shaper and
+the last shaped launch, each with its fix beside it. Below it, one compact line per shaper
+carries its on or off switch, and **Details** holds the rest of the row. It imports a reviewed
+manifest switched off, switches each shaper on or off, orders, dry-runs and removes them, and
+holds the caller identity and the two shaping budgets. Its settings are the `shaping` backup domain. See [Task shaping](task-shaping.md#settings).
 While the `shaper-sign-in` preview flag is also on, a shaper that signs in to an OAuth-protected
-server shows its sign-in in its row, with **Sign in** and **Sign out**, and the state follows a
+server shows its sign-in in its row's Details and in the checklist, with **Sign in** and **Sign out**, and the state follows a
 sign-in finished in another tab live. With the flag off the row says sign-in is switched off and
 offers no control. Tokens are never part of a settings backup. See
 [Signing in from Settings](task-shaping.md#signing-in-from-settings).
@@ -718,8 +721,8 @@ popover's old **Agent reports are listed in the inbox** switch. The categories a
 `ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
-(today's dark look), the light **Daylight** and **Paper** skins, and the dark **Blueprint**
-and **Neon Dusk** skins. A tile applies the moment it is picked,
+(today's dark look), the light **Daylight**, **Paper** and **Orca Light** skins, and the dark
+**Blueprint**, **Neon Dusk** and **Orca Dark** skins. A tile applies the moment it is picked,
 repainting the page behind the settings and persisting per machine in `app_config.ui.skin`,
 which settings backup carries with the rest of Display. See [Skins](ui.md#skins).
 
@@ -806,6 +809,8 @@ the one you are editing, instead of a drill-in that hid the other three while yo
 the one that failed. Adding a source is an inline form above that list; it still resolves the
 repo before the source exists, and the source still starts switched off.
 
+### Standing instructions
+
 **Standing instructions** is where an operator writes text that every session Mission
 Control opens into a given checkout receives. It fills the intersection nothing else covered:
 `AGENTS.md` is per-repository but committed, so it reaches every teammate on every machine,
@@ -822,6 +827,16 @@ Resolution selects the longest matching canonical repo-rooted path, so a package
 takes the place of its monorepo entry while still keeping the default. Clearing a package
 entry keeps only the default; removing it can reveal the monorepo's addition again.
 Subdirectories are legitimate keys.
+
+With the **Resident standing instructions** preview enabled, the **Every Resident** editor
+sits between **Every repository** and **Repositories**. It accepts up to 8,000 characters
+of Markdown and applies to new resident sessions, including residents without repositories.
+Mission Control sends repository instructions first, then this shared text, then the resident's
+role. Task sessions never receive the resident text. Save an empty box to clear it.
+Running residents keep the instructions shown in **See standing instructions**. To apply a
+save to a running resident, use **Restart resident** in its **Resident controls**, or
+**Restart on new profile** if a newer profile revision is available. The replacement receives
+the saved text and the previous session remains available to complete.
 
 Each card carries a **reach** block, and it is not decoration. It states, per harness *and*
 runtime, which sessions get the text and by which mechanism - a system-prompt append on

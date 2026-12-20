@@ -2239,6 +2239,7 @@ test("dirty work, head mismatch, pending review, and error/backoff never read as
     () => (error.store.getRun(error.ids.run)?.gateState as { waitReason?: string })?.waitReason === "review_backoff",
     "backed-off failure did not remain waiting",
   );
+  assert.equal(error.store.runSummary(error.ids.run)?.wakeAt, getInspectorPr(error.key)?.nextAttemptAt);
   await error.manager.stop();
 });
 

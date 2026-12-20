@@ -12,7 +12,10 @@ cannot act on the shortcut.
 
 A text box can own the shortcut for its own button while it has focus: in the attention inbox an
 open report's default is **Mark read**, but **Cmd+Enter** typed in its reply box sends the reply
-(or does nothing while the box is empty) rather than marking the report read. Under
+(or does nothing while the box is empty) rather than marking the report read. On the
+[Worktree cleanup](worktrees-and-checks.md#operator-attention) inbox card, destructive cleanup
+buttons never bind **Cmd+Enter**; typing a non-empty question illuminates **Respond with question**
+and binds **Cmd+Enter** to start the read-only inspection. Under
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a grouped multi-reply summary
 never binds **Cmd+Enter** to bulk **Mark N read**: expand **Show N originals** and select one
 original reply to bind **Cmd+Enter** and singular voice commands to that individual item. A box names its
@@ -1618,6 +1621,8 @@ when the skin was chosen in a browser tab and the desktop app has never run.
 | **Paper** | light | Warm cream and ink, tuned for long reading. Headings, card titles and the Line's stage names are set in a serif. |
 | **Blueprint** | dark | An engineering drawing: deep cobalt surfaces with a faint 20px drafting grid behind the panels, crisp light linework, and headings in upper-case monospace. |
 | **Neon Dusk** | dark | A late-night synth palette: violet surfaces on a violet-to-indigo backdrop, and a magenta glow on the board's keyboard cursor, on a session tile or Line stage that needs you, and on a focused text field. Some tiles keep what they already draw in place of it: a resident's tile its own marker glow, selected or not; an expanded workflow tile that needs you its ring; and the tile a drag is aimed at its drop highlight. The Dispatch button is a magenta-to-cyan gradient. Foreman, cost and held sessions read magenta. |
+| **Orca Dark** | dark | Quiet achromatic dark chrome after Orca IDE: near-black canvas, neutral grey panels and hairlines on a flat backdrop, and a light monochrome primary button. Colour is kept for session state. |
+| **Orca Light** | light | The same quiet chrome in light: white surfaces on a light grey frame, crisp grey hairlines, and an ink-black primary button. Its state colours are deepened so each still reads on white. |
 
 A skin is CSS only. It changes how the dashboard looks, never what it shows: no skin adds,
 hides or reorders a control, and every session-state colour keeps its meaning. A skin never
@@ -1631,6 +1636,13 @@ not followed; a skin is always an explicit choice. A skin chosen in one browser 
 another open tab on its next reload. Every skin's text and state colours meet WCAG contrast
 on the surfaces they are drawn on; [Adding a skin](agent-guides/change-contracts.md#adding-a-skin)
 states the contract.
+
+Every skin shares the same controls. Buttons, fields, dropdowns, context menus, tooltips,
+toasts and dialogs use neutral hairline borders and a neutral hover wash, and floating
+surfaces sit on one soft shadow. Each skin paints them in its own palette. The primary button
+takes its skin's primary colour: blue in Default, Daylight, Paper, Blueprint and Neon Dusk, and
+monochrome in the two Orca skins. Text is set in Geist, which ships with the dashboard, so it
+renders offline without requesting a font.
 
 ## Message formatting
 

@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { GitFork } from "lucide-react";
 import type { Session } from "@shared/types.ts";
 import { hasSubagents, subagentCountLabel, subagentCounts } from "@shared/subagents.ts";
 import { useNow } from "../../useNow.ts";
 import { backgroundAgentsHeadline } from "../BackgroundAgentsTray.tsx";
+import { Icon } from "../Icon.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { SubagentRow } from "./SubagentTree.tsx";
 
@@ -143,8 +145,8 @@ export function SubagentChip({ session }: { session: Pick<Session, "name" | "sub
             setOpen((v) => !v);
           }}
         >
-          <span className="tf-agents-glyph" aria-hidden>
-            ⑂
+          <span className="tf-agents-glyph" aria-hidden="true">
+            <Icon icon={GitFork} size="xs" />
           </span>
           <span className="tf-agents-label">{label}</span>
           {summary.agents.length > 0 && (
@@ -170,8 +172,8 @@ export function SubagentChip({ session }: { session: Pick<Session, "name" | "sub
             onDoubleClick={(event) => event.stopPropagation()}
           >
             <p className="sp-head">
-              <span className="sp-glyph" aria-hidden>
-                ⑂
+              <span className="sp-glyph" aria-hidden="true">
+                <Icon icon={GitFork} size="sm" />
               </span>
               {backgroundAgentsHeadline(session)}
             </p>

@@ -168,6 +168,9 @@ export const claudeRunner: LlmRunner = {
 
   async run(prompt: string, opts: LlmRunOptions = {}): Promise<string> {
     const grant = opts.grant ?? null;
+    if (opts.isolated && (grant || opts.reviewConversation || (opts.images && opts.images.length > 0))) {
+      throw new Error("claude runner refused isolated call with unsupported options");
+    }
     if (grant) {
       const refusal = grantRefusal(claudeRunner.sandbox, grant);
       // Refused BEFORE the spawn, and loudly. A grant this runner would only partly honour
@@ -194,6 +197,7 @@ export const claudeRunner: LlmRunner = {
       timeoutMs: opts.timeoutMs,
       schema: opts.schema ? JSON.stringify(opts.schema) : undefined,
       images: opts.images,
+      ...(opts.isolated ? { isolated: true } : {}),
       ...(grant
         ? { tools: grant.tools.join(","), cwd: grant.cwd, settings: claudeGrantSettings(grant) }
         : {}),
@@ -273,6 +277,10 @@ export const claudeRunner: LlmRunner = {
    * which is where transforms and refinements no JSON Schema can express get applied.
    */
   structuredOutput: { guaranteesInputShape: true },
+
+  // Both `sdk` and `print` enforce zero tools, no connectors/MCP, no hooks, no session
+  // persistence, and content-free failure errors when `opts.isolated === true`.
+  isolatedCallSupported: true,
 
   sandbox: CLAUDE_SANDBOX,
 

@@ -17,6 +17,7 @@ import {
   filedPlanReceipt,
   isAgentAsk,
   isFiledGate,
+  isOutstandingReview,
   isRequestInputQuestion,
   MAX_OPEN_QUESTIONS,
   questionHoldsCompletion,
@@ -24,6 +25,7 @@ import {
   withdrawnByItsAgent,
 } from "@shared/async-input.ts";
 import { isStandingFollowUp } from "./plans/publication.ts";
+import { isWorkflowAuthoringCard } from "@shared/workflow-authoring-cards.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import {
   snoozableAsk,
@@ -202,6 +204,7 @@ export class ReviewManager {
   private continuationDelivery: ContinuationDelivery | null = null;
   private owedContinuationSessions = new Set<string>();
   private continuationAddenda: Array<(review: ReviewItem) => string | null> = [];
+  private withdrawalListeners: Array<(review: ReviewItem, reason: string) => void> = [];
 
   /** Told after a question or decision form commits; spoken announcements, when wired. */
   private readonly announcements: InboxAnnouncements;
@@ -437,6 +440,12 @@ export class ReviewManager {
        * is withdrawn in the same transaction as this form is inserted.
        */
       revises?: string;
+      /**
+       * The caller decides reuse itself, so an open review with the same text is never handed
+       * back. A workflow authoring card: its proposal store reuses a card only for the same
+       * payload, and two different payloads can render the same text.
+       */
+      noReuse?: boolean;
     } = {},
   ): ReviewItem {
     // An MCP process may still be running a previous build. Compare retries using the form
@@ -449,7 +458,7 @@ export class ReviewManager {
     // With `revises`, only the revision this same request already filed is that ask: a retry of it
     // is handed back, and any other identical open form is not, so a new revision is always
     // validated, linked and numbered, and its open target withdrawn.
-    const existing = this.registry
+    const existing = options.noReuse === true ? undefined : this.registry
       .outstandingReviews(sessionId)
       .find((r) => r.kind === kind && r.title === title && r.body === body && sameDecisions(r.decisions, decisions)
         && (kind !== "input" || (r.workflowDecisionEligible ?? (r.snoozable === true)) === workflowDecisionEligible)
@@ -483,7 +492,10 @@ export class ReviewManager {
       ...(options.snoozable === true && kind === "input" ? { snoozable: true } : {}),
       ...(kind === "input" ? { workflowDecisionEligible } : {}),
       ...(owningTaskId ? { taskId: owningTaskId } : {}),
-      ...(options.waitMode === "message" && ((options.snoozable === true && kind === "input") || kind === "plan-decisions")
+      // A workflow authoring card is the daemon's, filed for a carded request: its call returned a
+      // receipt, so it is message mode without being a snoozable question.
+      ...(options.waitMode === "message" && ((options.snoozable === true && kind === "input") || kind === "plan-decisions"
+        || isWorkflowAuthoringCard({ kind, decisions }))
         ? { waitMode: "message" as const } : {}),
       // Only a filed question keeps it: a question its agent waits on inside the call must not
       // tell the operator the agent is carrying on.
@@ -603,6 +615,37 @@ export class ReviewManager {
   }
 
   /**
+   * Durable state settled with an agent's withdrawal of its own ask, inside the withdrawal's
+   * transaction: an authoring card's proposal is settled `withdrawn` with its card.
+   */
+  onAgentWithdrawal(listener: (review: ReviewItem, reason: string) => void): void {
+    this.withdrawalListeners.push(listener);
+  }
+
+  /**
+   * Close an open review because a newer request for the same thing replaced it: settled
+   * `superseded` with no actor, the way orphaning settles, so no answer is delivered for it. Never
+   * `withdrawn`, which only the asking agent's own withdrawal writes; the newer request may be
+   * another session's. In two halves like `mergeClosure`: `persist` must run inside the caller's
+   * transaction, and `publish` only after it commits. Null when the review is no longer open.
+   */
+  closeSuperseded(id: string): { persist: () => void; publish: () => void } | null {
+    const review = this.registry.getReview(id);
+    if (!review || !isOutstandingReview(review)) return null;
+    let settled: ReviewItem | null = null;
+    return {
+      persist: () => {
+        const resolvedAt = Date.now();
+        updateReviewStatus(review.id, "superseded", null, resolvedAt, null, null);
+        settled = { ...review, status: "superseded", response: null, resolvedAt, resolvedBy: null, selections: null };
+      },
+      publish: () => {
+        if (settled) this.publishSettled(settled);
+      },
+    };
+  }
+
+  /**
    * `withdraw_question`: the asking agent taking back its own filed ask, a question or a plan form.
    * One of the two entries to the agent withdrawal (`agentWithdrawal`), the one place that writes
    * the status `withdrawn`. It admits only the calling session's own ask and refuses a call-mode
@@ -642,6 +685,7 @@ export class ReviewManager {
         // Withdraw the question and its still-unclaimed instruction together. Claimed deliveries
         // may already have reached the agent, so keep their records for delivery reconciliation.
         noteKey = cancelUnclaimedSnoozeInstruction(review.id);
+        for (const listener of this.withdrawalListeners) listener(review, reason);
         withdrawn = { ...review, status: "withdrawn", response: reason, resolvedAt, resolvedBy: null, selections: null };
       },
       publish: () => {
@@ -1124,7 +1168,12 @@ export class ReviewManager {
    */
   private orphanReviewsFor(sessionId: string): void {
     if (transferForSource(sessionId)) return;
-    for (const r of this.registry.outstandingReviews(sessionId)) this.settle(r, "orphaned", null);
+    for (const r of this.registry.outstandingReviews(sessionId)) {
+      // A workflow authoring card outlives its requester: an approved write still applies, and
+      // the Inbox lists the card on its own once the session has gone.
+      if (isWorkflowAuthoringCard(r)) continue;
+      this.settle(r, "orphaned", null);
+    }
   }
 
   /**
@@ -1213,6 +1262,8 @@ export class ReviewManager {
   private orphanReviewsWithNoLiveSession(recoveryTask?: (sessionId: string) => string | undefined): void {
     for (const r of this.registry.outstandingReviews()) {
       if (this.registry.getSession(r.sessionId) || transferForSource(r.sessionId)) continue;
+      // Exempt as in `orphanReviewsFor`: the card stays answerable after its requester has gone.
+      if (isWorkflowAuthoringCard(r)) continue;
       const taskId = recoveryTask?.(r.sessionId);
       if (taskId) {
         this.awaitingStartupRecovery.set(r.sessionId, taskId);

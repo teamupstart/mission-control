@@ -46,6 +46,7 @@ follow the dashboard's feature and build gates.
 | `feature-flags-enable-all` | 3 | Protected | Feature flag master and clear-disabled-overrides intents can re-enable protected features |
 | `feature-flag-*` | 3 | Read/write or protected | Each flag declares its session policy at its registry entry. Ordinary flags use individual intents. Flags that grant authority or affect workstation capture require the operator. |
 | `task-kind-workflow-defaults` | 3 | Read/write | One effective after-work workflow per launchable task kind. Choose the built-in default, None, or an active published workflow. Execution still requires the existing grants. |
+| `task-shaping-verify` | 3 | Status and actions | Derived from the shaping config, the sign-in list and the tasks. Sign in, Run all (dry runs on operator intent, results kept in the window only) and Open act through their own owners. |
 | `task-shaping-shapers` | 3 | Protected configuration | Shaping owner. Order, enablement, choices, name, kind, endpoint or command, arguments and credential references determine what executes on dispatch. |
 | `task-shaping-import` | 3 | Operational | Shaping owner imports executable manifests and dry-runs registered shapers on operator intent |
 | `task-shaping-identity` | 3 | Protected | Shaping caller identity controls attribution to external services |
@@ -90,16 +91,19 @@ follow the dashboard's feature and build gates.
 | `skills-always-draft-pr` | 2 | Read/write | Skills config `alwaysDraftPr` |
 | `skills-pull-request-writing` | 2 | Protected | `skills.pullRequestSkillMarkdown` is offered while the `pull-request-writing` flag is on. Only the operator edits it in Settings > Skills so an author session cannot change the writing requirements for its own review. |
 | `standing-instructions-default` | 3 | Protected | Standing-instructions owner, operator-authored instructions injected into launches |
+| `standing-instructions-residents` | 3 | Protected | `instructions.standing.residents`, operator-authored text injected into future resident launches while the preview is enabled |
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
 | `inbox-written-detail` | 3 | Protected | UI config `ui.inbox.writtenDetail` (`concise` or `detailed`), offered while the `focused-inbox` preview is on. Sessions can find and read it; only the operator can change it in Settings > Inbox because it changes Report writing guidance for future sessions. |
+| `inbox-automatic-summaries` | 3 | Protected | UI config `ui.inbox.automaticSummaries` (`true` by default while `focused-inbox` is on, with operator opt-out). Sessions can find and read it; only the operator can change it in Settings > Inbox because enabling it releases eligible written Reply text to the verified original provider and can incur model usage. |
 | `inbox-sessionControl` | 2 | Read/write | UI config `inbox.categories.sessionControl`, offered while the `inbox-title-bar` flag is on |
 | `inbox-parkedMenus` | 2 | Read/write | UI config `inbox.categories.parkedMenus`, offered while the `inbox-title-bar` flag is on |
 | `inbox-ensembleGates` | 2 | Read/write | UI config `inbox.categories.ensembleGates`, offered while the `inbox-title-bar` flag is on |
 | `inbox-pipelines` | 2 | Read/write | UI config `inbox.categories.pipelines`, offered while the `inbox-title-bar` flag is on |
 | `inbox-stuck` | 2 | Read/write | UI config `inbox.categories.stuck`, offered while the `inbox-title-bar` flag is on |
 | `inbox-waitingOnYou` | 2 | Read/write | UI config `inbox.categories.waitingOnYou`, offered while the `inbox-title-bar` flag is on |
+| `inbox-worktreeCleanup` | 2 | Read/write | UI config `inbox.categories.worktreeCleanup`, offered while the `inbox-title-bar` flag is on; drawn and searchable only while the `automatic-worktree-cleanup` flag is on |
 | `inbox-replies` | 2 | Read/write | UI config `inbox.categories.replies`, offered while the `inbox-title-bar` flag is on; drawn and searchable only while the `voice-inbox-replies` flag is on |
 | `inbox-reports` | 2 | Read/write | UI config `inbox.categories.reports`, offered while the `inbox-title-bar` flag is on |
 | `achievements-show` | 2 | Read/write | UI config `ui.achievementsEnabled`, the Achievements off switch, offered while the `achievements` flag is on. Off hides every achievements surface; tracking continues. Operational, so no settings backup carries it. |
@@ -160,6 +164,7 @@ follow the dashboard's feature and build gates.
 
 | Surface | Phase | Disposition | Owner and leaves |
 | --- | --- | --- | --- |
+| Workflow attention | 3 | Read-only | Sessions can find and read `inbox.workflowRuns.stallMinutes` while `workflow-inbox-cards` is enabled. Only the operator can change it through `PUT /api/ui/config` because it sets the attention threshold for all runs. Whole minutes from 5 to 240, default 15. |
 | Display and dashboard chrome | 2 | Read/write | Installation-wide UI config `keybindingHints`, dock and fold state (`residentDrawerPinned`, `conversationRailCollapsed`, `blockedFrameCollapsed`, `collapsedBoardColumns`, `sessionRailFolded`), the Copilot console's `copilot.dock` and `copilot.size` while the `copilot` preview is on, and individual alerts preferences. Expanded Board columns and per-conversation view overrides are window-local. The console's open state, left-dock width and dragged height are saved in `ui.copilot` by the console itself, with no search entries. |
 | Keyboard | 3 | Operational | Reset all shortcuts replaces the full map. Per-chord settings are assigned to phase 2. |
 | Setup and tours | 3 | Read/write and protected | `ui.showToursOnStartup` and `dispatch.launcher.prompt` use their existing owners. The desktop updater owns Alpha, which can enable multiple previews, and install/restart. Tour launch, dismissal and announcements are runtime state. |
@@ -181,6 +186,7 @@ follow the dashboard's feature and build gates.
 | Topbar and app preferences | 3 | Read/write and operational | Away stall detection and its three thresholds use Away config. Away presence, Keep Awake, pause, focus and priority are live machine actions. Expanded Board columns and view overrides belong to the window that created them. A session supplies no dashboard window identity. |
 | Library and resident configuration | 3 | Protected and operational | Resident skill paths choose instructions loaded into future sessions. MCP commands, env values, profiles, permissions and Library definitions have dedicated authority and lifecycle flows. |
 | Resident loop schedule | 3 | Read/write for the owning resident, read-only otherwise | With `resident-loop-settings` enabled, `residents.<profile-id>.loopSchedule` exposes active hours and default wake cadence. Profile revisions version the replacement. Built-in self-edits save schedule-only overrides on their shipped defaults. |
+| Resident Remote Control on while running | 3 | Read-only | With `remote-control` enabled, `residents.remoteControl.onWhileRunning` maps each live profile resident's id to whether its current revision turns Remote Control on as each run starts (`ResidentProfileRevision.remoteControl.onWhileRunning`). Copilot is not listed. It is never writable from a session: it exposes the session to every device signed in to the operator's claude.ai account. The operator turns it on in the resident profile editor under Authority, where the save asks for confirmation, and the profile routes refuse any caller that is not the dashboard's own page. |
 
 ## Implementation decisions
 

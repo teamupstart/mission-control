@@ -1,6 +1,7 @@
 import { invalidateSettingsConfig } from "./lib/settings-config-refresh.ts";
 import { dispatchCopilotSession } from "./copilot/store.ts";
 import type { ReportItem, ReportMute } from "@shared/reports.ts";
+import type { InboxReplyGroupSummary, InboxSummaryFallbackReason } from "@shared/inbox/automatic-summaries.ts";
 import type { ReplyMute, VoiceReplyDeliveryFailure, VoiceReplyItem } from "@shared/voice-replies.ts";
 import {
   preserveReplyDraftIfActive,
@@ -156,6 +157,10 @@ export interface MissionState {
   replyMutes: ReplyMute[];
   /** Content-free Reply storage failure notices (bounded to 32). Never holds reply text. */
   voiceReplyDeliveryFailures: VoiceReplyDeliveryFailure[];
+  /** Validated automatic Inbox Reply summaries keyed by opaque groupKey (`focused-inbox` Phase 5). */
+  inboxReplySummaries: ReadonlyMap<string, InboxReplyGroupSummary>;
+  /** Safe content-free fallback reason codes keyed by opaque groupKey (`focused-inbox` Phase 5). */
+  inboxReplySummaryReasons: ReadonlyMap<string, InboxSummaryFallbackReason>;
   tasks: Task[];
   personas: PersonaView[];
   /** The SessionAction catalog, archived rows included so a node can always name its source. */
@@ -403,6 +408,9 @@ export function useEventStream(): MissionState {
   const [voiceReplies, setVoiceReplies] = useState<ReadonlyMap<string, VoiceReplyItem>>(new Map());
   const [replyMutes, setReplyMutes] = useState<ReplyMute[]>([]);
   const [voiceReplyDeliveryFailures, setVoiceReplyDeliveryFailures] = useState<ReadonlyMap<string, VoiceReplyDeliveryFailure>>(new Map());
+  const [inboxReplySummaries, setInboxReplySummaries] = useState<ReadonlyMap<string, InboxReplyGroupSummary>>(new Map());
+  const [inboxReplySummaryReasons, setInboxReplySummaryReasons] = useState<ReadonlyMap<string, InboxSummaryFallbackReason>>(new Map());
+  const inboxSummaryGenerationRef = useRef(0);
   const [tasks, setTasks] = useState<Map<string, Task>>(new Map());
   const [personas, setPersonas] = useState<Map<string, PersonaView>>(new Map());
   const [sessionActions, setSessionActions] = useState<Map<string, SessionAction>>(new Map());
@@ -699,6 +707,19 @@ export function useEventStream(): MissionState {
           setVoiceReplyDeliveryFailures(
             new Map((msg.voiceReplyDeliveryFailures ?? []).map((failure) => [failure.id, failure])),
           );
+          if (msg.inboxReplySummaries) {
+            inboxSummaryGenerationRef.current = msg.inboxReplySummaries.generation;
+            setInboxReplySummaries(
+              new Map(msg.inboxReplySummaries.summaries.map((summary) => [summary.groupKey, summary])),
+            );
+            setInboxReplySummaryReasons(
+              new Map(Object.entries(msg.inboxReplySummaries.reasons) as Array<[string, InboxSummaryFallbackReason]>),
+            );
+          } else {
+            inboxSummaryGenerationRef.current = 0;
+            setInboxReplySummaries(new Map());
+            setInboxReplySummaryReasons(new Map());
+          }
           setTasks(new Map(msg.tasks.map((t) => [t.id, t])));
           setPersonas(new Map(msg.personas.map((persona) => [persona.id, persona])));
           setSessionActions(new Map(msg.sessionActions.map((action) => [action.id, action])));
@@ -891,6 +912,43 @@ export function useEventStream(): MissionState {
           break;
         case "reply_mutes":
           setReplyMutes(msg.mutes);
+          break;
+        case "inbox_reply_summary_upsert":
+          if (msg.summary.generation < inboxSummaryGenerationRef.current) break;
+          inboxSummaryGenerationRef.current = msg.summary.generation;
+          setInboxReplySummaries((prev) => new Map(prev).set(msg.summary.groupKey, msg.summary));
+          setInboxReplySummaryReasons((prev) => {
+            if (!prev.has(msg.summary.groupKey)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.summary.groupKey);
+            return next;
+          });
+          break;
+        case "inbox_reply_summary_remove":
+          if (msg.generation < inboxSummaryGenerationRef.current) break;
+          inboxSummaryGenerationRef.current = msg.generation;
+          setInboxReplySummaries((prev) => {
+            if (!prev.has(msg.groupKey)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.groupKey);
+            return next;
+          });
+          setInboxReplySummaryReasons((prev) => {
+            if (msg.reason) {
+              if (prev.get(msg.groupKey) === msg.reason) return prev;
+              return new Map(prev).set(msg.groupKey, msg.reason);
+            }
+            if (!prev.has(msg.groupKey)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.groupKey);
+            return next;
+          });
+          break;
+        case "inbox_reply_summaries_clear":
+          if (msg.generation < inboxSummaryGenerationRef.current) break;
+          inboxSummaryGenerationRef.current = msg.generation;
+          setInboxReplySummaries(new Map());
+          setInboxReplySummaryReasons(new Map());
           break;
         case "task_upsert":
           setTasks((prev) => new Map(prev).set(msg.task.id, msg.task));
@@ -1340,6 +1398,8 @@ export function useEventStream(): MissionState {
     voiceReplies: voiceRepliesList,
     replyMutes,
     voiceReplyDeliveryFailures: voiceReplyDeliveryFailuresList,
+    inboxReplySummaries,
+    inboxReplySummaryReasons,
     tasks: tasksList,
     personas: personasList,
     sessionActions: sessionActionsList,

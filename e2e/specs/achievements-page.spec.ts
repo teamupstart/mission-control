@@ -34,7 +34,7 @@ import type { Session, Task } from "../../src/shared/types.ts";
  */
 
 const EVIDENCE = artifactsDir("achievements-page");
-const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk"] as const;
+const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk", "orca-dark", "orca-light"] as const;
 const CHORD = "Meta+k";
 
 async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
@@ -130,8 +130,9 @@ async function openPalette(page: Page, query: string): Promise<void> {
 
 test("the ✦ glyph opens the Career track, and a completed chat task unlocks First chat live", async ({ dashboard: page, daemon }) => {
   await enable(page, daemon);
-  // A tooltip names it, and it carries no level, count or dot.
-  await expect(glyph(page)).toHaveText("✦");
+  // A tooltip names it, and it carries a decorative icon with no level, count or dot.
+  await expect(glyph(page).locator("svg[aria-hidden='true']")).toHaveCount(1);
+  await expect(glyph(page)).toHaveText("");
   await glyph(page).click();
   await expect(page).toHaveURL(/#\/achievements$/);
   const main = achievementsPage(page);

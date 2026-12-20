@@ -360,6 +360,14 @@ for (const observation of ["gone", "unavailable", "unreadable"] as const) {
   });
 }
 
+test("Continue in terminal stops the embedded session as a session end, turning Remote Control off (D17)", async (t) => {
+  const f = transferFixture(t);
+  const stop = t.mock.method(f.supervisor, "stop");
+  const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps);
+  assert.ok(result.ok);
+  assert.deepEqual(stop.mock.calls.map((call) => call.arguments), [[f.source.id, { endRemoteControl: true }]]);
+});
+
 test("detachment preserves task edits made while terminal preparation is pending", async (t) => {
   const f = transferFixture(t);
   const prepare = f.deps.prepare!;

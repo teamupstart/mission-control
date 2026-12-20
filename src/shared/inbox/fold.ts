@@ -22,11 +22,13 @@ import { reportAuthorLabel, reportToRead, type ReportItem } from "../reports.ts"
 import type { VoiceReplyItem } from "../voice-replies.ts";
 import { legacyStallFingerprint, type ObservedStall, type Stall } from "../stall.ts";
 import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-failure.ts";
+import type { WorktreeCleanupAttentionState } from "../worktree-automatic-cleanup.ts";
 import { stateDisplay, type StateDisplay } from "./tone.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./questions.ts";
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
 import { filterVisibleReplies, projectVisibleReplyGroups } from "./reply-groups.ts";
 import { projectReportReplyPairs, standaloneReplyMembershipRevision } from "./report-pairs.ts";
+import { isWorkflowAuthoringCard } from "../workflow-authoring-cards.ts";
 
 /**
  * The one display rule for a session correlated with a Pipeline commission.
@@ -107,6 +109,25 @@ export type AttentionItem =
        * each question's wait from the same answer the order did.
        */
       residentPaused: boolean;
+    }
+  | {
+      /**
+       * A workflow authoring card (`docs/workflows.md`) whose requesting session is settling or
+       * gone. Section (2) groups questions under a live session and drops the rest, but a card
+       * outlives its requester (it is exempt from orphaning) and an approved write still applies,
+       * so it is listed here, answerable in place, until the operator answers it. A card whose
+       * requester is live stays in its session's group. Not behind the authoring flag: a card
+       * raised while it was on still needs an answer after it is turned off.
+       */
+      kind: "authoring_card";
+      /** `authoring-card:<review id>`. */
+      id: string;
+      review: ReviewItem;
+      /**
+       * The requester as the fleet still shows it while it settles, or null once it has gone. Not
+       * `session`: a row with a `session` is one the list groups and focuses under a live session.
+       */
+      requester: Session | null;
     }
   | {
       kind: "session_dialog";
@@ -204,6 +225,17 @@ export type AttentionItem =
     }
   | {
       /**
+       * Worktrees automatic cleanup left alone because only the operator can decide. One
+       * consolidated item in To answer (counted as 1 in `total`) while at least one issue is
+       * flagged and no Q&A investigation is in flight (`pendingQuestion === null`). Claims no
+       * session.
+       */
+      kind: "worktree_cleanup";
+      id: "worktree-cleanup";
+      state: WorktreeCleanupAttentionState;
+    }
+  | {
+      /**
        * A dispatch that did not start: one open launch-failure group (`openLaunchFailureGroups`),
        * under the `inbox-launch-failures` flag. Claims no session and is never in `total`: the
        * top bar already counts it as `did not start`, and an answer is not what it is owed.
@@ -271,6 +303,7 @@ export type AttentionItem =
 export const INBOX_SECTION_ORDER = [
   "ensemble_decision",
   "session_reviews",
+  "authoring_card",
   "session_control_request",
   "session_dialog",
   "pipeline_commission",
@@ -279,6 +312,7 @@ export const INBOX_SECTION_ORDER = [
   "session_stuck",
   "session_context",
   "parked_finalization",
+  "worktree_cleanup",
   "launch_failure",
   "voice_replies",
   "agent_reports",
@@ -306,9 +340,12 @@ export const INBOX_CATEGORY_OF_KIND = {
   pipeline_halt: "pipelines",
   session_stuck: "stuck",
   session_blocked: "waitingOnYou",
+  worktree_cleanup: "worktreeCleanup",
   voice_replies: "replies",
   agent_reports: "reports",
   session_reviews: null,
+  // An approval only the operator can give, like an agent's question.
+  authoring_card: null,
   launch_failure: null,
   // A session that cannot take another turn until someone changes what it sends: never hidden.
   session_context: null,
@@ -454,6 +491,12 @@ export interface AttentionInput {
    */
   launchFailures?: boolean;
   /**
+   * Live automatic worktree cleanup attention state (`WorktreeSweep.attentionState()`). Absent, or
+   * with no flagged issues or a question currently in flight, the fold emits no `worktree_cleanup`
+   * item.
+   */
+  worktreeCleanupAttention?: WorktreeCleanupAttentionState;
+  /**
    * The inbox categories the operator turned off (`InboxCategories`). A missing key, or no
    * record at all, means on. A category set to `false` leaves its rows out of the list, `total`
    * and `toRead`, without resolving, dismissing or reading anything. Agents' questions are not a
@@ -521,6 +564,9 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
   switch (item.kind) {
     case "session_reviews":
       return item.reviews.map((review) => ({ itemId: reviewDismissalId(review.id), occurrence: questionOccurrence(review) }));
+    case "authoring_card":
+      // The question's own key, so a card dismissed while its requester was live stays dismissed.
+      return [{ itemId: reviewDismissalId(item.review.id), occurrence: questionOccurrence(item.review) }];
     case "ensemble_decision":
       return [{ itemId: item.id, occurrence: "" }];
     case "session_dialog": {
@@ -545,6 +591,12 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
       return [{ itemId: item.id, occurrence: occurrenceOf(item.session.state, item.activity) }];
     case "parked_finalization":
       return [{ itemId: item.id, occurrence: occurrenceOf(item.error) }];
+    case "worktree_cleanup": {
+      const sorted = [...item.state.issues]
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .flatMap((issue) => [issue.id, issue.reason, issue.cleanable ? "1" : "0"]);
+      return [{ itemId: item.id, occurrence: occurrenceOf(String(item.state.resurfaceRevision), ...sorted) }];
+    }
     case "session_control_request":
       // The inbox is the only answer surface. Decline settles the waiting MCP call.
       return [];
@@ -816,10 +868,17 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // every question was dismissed is amber, and leaving it unclaimed would let the backstop in
   // section (6) redraw it as "Waiting on you" - the dismissed row popping back under a new name.
   const bySession = new Map<string, ReviewItem[]>();
+  const strandedCards: AttentionItem[] = [];
   for (const review of input.reviews) {
     if (review.status !== "pending") continue;
     const session = reviewSessionById.get(review.sessionId);
-    if (!session || isSettling(session)) continue;
+    if (!session || isSettling(session)) {
+      // A workflow authoring card outlives its requester: its own row, so it stays answerable.
+      if (isWorkflowAuthoringCard(review) && !isReviewDismissed(review, dismissed)) {
+        strandedCards.push({ kind: "authoring_card", id: `authoring-card:${review.id}`, review, requester: session ?? null });
+      }
+      continue;
+    }
     if (isReviewDismissed(review, dismissed)) {
       represented.add(session.id);
       continue;
@@ -859,6 +918,14 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       residentPaused: group.residentPaused,
     });
   }
+
+  // Oldest card first. They claim no session: a settling requester has no fleet amber to claim.
+  strandedCards.sort((a, b) => {
+    const left = (a as Extract<AttentionItem, { kind: "authoring_card" }>).review;
+    const right = (b as Extract<AttentionItem, { kind: "authoring_card" }>).review;
+    return left.createdAt - right.createdAt || (left.id < right.id ? -1 : 1);
+  });
+  items.push(...strandedCards);
 
   for (const item of controlRequestItems(input.sessions)) {
     represented.add(item.session.id);
@@ -1041,6 +1108,17 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     });
   }
 
+  // (8b) Worktrees automatic cleanup left alone because only the operator can decide. One
+  // consolidated row while at least one issue is flagged and no Q&A investigation is in flight.
+  const worktreeCleanup = input.worktreeCleanupAttention;
+  if (worktreeCleanup && worktreeCleanup.issues.length > 0 && worktreeCleanup.pendingQuestion === null) {
+    items.push({
+      kind: "worktree_cleanup",
+      id: "worktree-cleanup",
+      state: worktreeCleanup,
+    });
+  }
+
   // (9) Dispatches that did not start, oldest failure first like every other section.
   if (input.launchFailures) {
     for (const group of openLaunchFailureGroups(input.tasks ?? []).reverse()) {
@@ -1171,7 +1249,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       ? listed
       // Report rows are never dismissed: Mark read is how a report leaves, and their empty key
       // list must never be read as "every key dismissed" by a later change to `isDismissed`.
-      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "agent_reports" || item.kind === "voice_replies" ||
+      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "authoring_card" || item.kind === "agent_reports" || item.kind === "voice_replies" ||
         item.kind === "launch_failure" || !isDismissed(item, dismissed, input.inboxRules));
   let total = 0;
   let toRead = 0;

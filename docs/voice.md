@@ -2728,7 +2728,7 @@ adds "More is in your inbox." after the budget check, the way it adds the call s
 line. With the preview off every line is unchanged.
 
 **Settings.** **Settings > Voice > Spoken replies > Inbox replies** holds three settings, above the **Muted replies** list.
-When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length** independent of **Written detail**.
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length**, spoken routing consent, and private announcement wording independent of **Written detail** and **Automatic Inbox summaries**.
 `mission_settings` can find and read them, and only the dashboard changes them, because they
 decide what operator reply text is stored and for how long.
 
@@ -3257,10 +3257,11 @@ normally be addressed by voice. When every safe name is taken, the fallback belo
 task without one. Assignment happens whether or not Voice is on, so the name is already settled
 when Voice is turned on. A call sign you typed, or one set through `create_task` or `update_task`, is
 always kept. The name is drawn from `AUTO_CALL_SIGN_DICTIONARY` in `src/shared/voice-call-signs.ts`:
-a few dozen two-syllable everyday nouns such as Badger, Juniper and Topaz, each of which passes
+100 everyday nouns of two syllables or more such as Badger, Juniper and Topaz, each of which passes
 `validateSpokenName` on its own, and no two of which sound alike. A test holds both rules for every
-entry. No voice practice name is in it, and `chooseAutoCallSign` skips one even in a dictionary it is
-handed. When a reserved name is the only one left, the task launches without a call sign.
+entry. The dictionary excludes voice practice call signs and voice inbox command names, and
+`chooseAutoCallSign` skips both even in a dictionary it is handed. When a reserved name is the
+only one left, the task launches without a call sign.
 
 The choice (`chooseAutoCallSign`) skips any name that draws a `validateSpokenName` warning
 against a name already spoken for: a resident's name or reference name, the call sign of every

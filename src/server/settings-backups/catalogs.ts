@@ -16,6 +16,7 @@ import {
   WorkflowCompletionPolicySchema,
   WorkflowDraftGraphSchema,
   WorkflowEvidenceReadinessPolicySchema,
+  WorkflowPublishedBySchema,
   WorkflowResumptionPolicySchema,
 } from "@shared/protocol.ts";
 import {
@@ -132,6 +133,8 @@ export const SettingsBackupWorkflowVersionSchema = z.object({
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicySchema.default("off"),
   bindingDefaults: WorkflowBindingDefaultsSchema,
   publishedAt: timestamp,
+  // Who published it. Optional, so an export taken before attribution existed still restores.
+  publishedBy: WorkflowPublishedBySchema.optional(),
 }).strict();
 
 /**

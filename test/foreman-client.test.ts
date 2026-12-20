@@ -6,6 +6,7 @@ import { InjectError } from "../src/server/foreman/queue-apply.ts";
 import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 import { resolveForemanModel } from "../src/shared/foreman-models.ts";
 import { withProcessEnv } from "./helpers/process-env.ts";
+import { ensureToken } from "../src/shared/harness-runtime.mjs";
 
 // The worker's config read is the one daemon response it can't afford to take on trust: it
 // decides whether Foreman acts and how. These stub `fetch` to stand in for the daemon, since
@@ -36,6 +37,25 @@ test("inject preserves drain only when the HTTP refusal confirms nothing landed"
   pasted = true;
   await assert.rejects(client.inject("session", "queued work"), (error: unknown) =>
     error instanceof InjectError && error.mayHaveLanded && error.code === undefined);
+});
+
+test("resolveReview carries the machine token, and the worker's other requests do not", async (t) => {
+  // The resolve route records `foreman` only with the token (docs/plans/remote-control-sdk-sessions
+  // 8.3). On any other request it would make Foreman an agent caller and fail `isForemanCaller`.
+  const token = ensureToken();
+  const seen: Array<{ path: string; headers: Record<string, string> }> = [];
+  t.mock.method(globalThis, "fetch", async (...[input, init]: Parameters<typeof fetch>) => {
+    seen.push({ path: new URL(String(input)).pathname, headers: (init?.headers ?? {}) as Record<string, string> });
+    return Response.json({ ok: true, pasted: true });
+  });
+  await client.resolveReview("r 1", "answer", "biome");
+  await client.inject("session", "queued work");
+  const [resolve, inject] = seen;
+  assert.equal(resolve!.path, "/api/reviews/r%201/resolve");
+  assert.equal(resolve!.headers["x-harness-token"], token);
+  assert.equal(resolve!.headers["x-mission-operation-actor"], "foreman");
+  assert.equal(Object.hasOwn(inject!.headers, "x-harness-token"), false);
+  assert.equal(inject!.headers["x-mission-operation-actor"], "foreman");
 });
 
 test("Foreman resolves deep and balanced roles from the daemon's Codex catalog", async () => {

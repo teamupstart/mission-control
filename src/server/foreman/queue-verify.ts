@@ -5,6 +5,7 @@ import type { VerifyInput } from "./queue-prompt.ts";
 import { llmRunner, DEFAULT_LLM_RUNNER_ID } from "../llm/index.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
+import { operatorTurn } from "@shared/types.ts";
 import { nullAsAbsent, providerJsonSchema } from "../llm/json-schema.ts";
 import { parseModelJson, runStructured, parseModelReply } from "../llm/structured.ts";
 import { FOREMAN_MODEL_SPECS } from "@shared/foreman-models.ts";
@@ -230,7 +231,7 @@ export async function verifyItem(
 
 /** Whether the operator's own words (a user turn no automation or unknown sender wrote) came after `at`. */
 function operatorSpokeSince(transcript: VerifyInput["transcript"], at: number): boolean {
-  return transcript.some((m) => m.role === "user" && m.origin === undefined && !m.originUnresolved && m.ts > at);
+  return transcript.some((m) => operatorTurn(m) && m.ts > at);
 }
 
 /**

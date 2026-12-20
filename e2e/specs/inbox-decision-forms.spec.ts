@@ -392,6 +392,46 @@ test("free-text-only request_input gives the textarea room and puts action butto
   expect(result.response).toBe("Faster Inbox decisions with direct free-form answers\n\nIncludes live voice above Inbox.");
 });
 
+test("only the dashboard answers a card: a session's shell posting to the resolve route is refused", async ({
+  dashboard,
+  daemon,
+}) => {
+  await setDirectAnswersFlag(daemon, true);
+  await dispatch(dashboard, daemon);
+  const question = "Which release branch should this ship on?";
+  const id = await ask(daemon, { kind: "input", title: question, body: question });
+  const inbox = await openInbox(dashboard);
+  await expect(inbox.getByText(question).first()).toBeVisible();
+
+  // What a session's shell can send: a bare local request, the machine token, a Foreman label.
+  const post = (headers: Record<string, string>, body: Record<string, unknown>) =>
+    fetch(`${daemon.baseURL}/api/reviews/${id}/resolve`, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+    });
+  for (const [headers, body, sentence] of [
+    [{}, { action: "answer", response: "release-15" }, "Only the Mission Control dashboard can answer this card."],
+    [{}, { action: "dismiss" }, "Only the Mission Control dashboard can answer this card."],
+    [{ "x-harness-token": token(daemon) }, { action: "answer", response: "release-15", by: "human" },
+      "Only the Mission Control dashboard can answer this card."],
+    [{ "x-mission-operation-actor": "foreman" }, { action: "answer", response: "release-15", by: "foreman" },
+      "Only Foreman can answer this card as Foreman."],
+  ] as const) {
+    const refused = await post(headers, body);
+    expect(refused.status, JSON.stringify(body)).toBe(403);
+    expect(await refused.json()).toEqual({ error: sentence });
+  }
+
+  // The card is still the operator's, and their click answers it.
+  const textarea = inbox.getByRole("textbox", { name: "Your answer" });
+  await expect(textarea).toBeVisible();
+  await textarea.fill("release-16");
+  await inbox.getByRole("button", { name: "Send answer" }).click();
+  await expect(inbox).toBeHidden();
+  const result = await agentResult(daemon, id);
+  expect(result.status).toBe("answered");
+  expect(result.response).toBe("release-16");
+});
+
 test("live voice transcription remains visible above the Inbox in center capsule and corner placements without obscuring controls", async ({
   dashboard,
   daemon,

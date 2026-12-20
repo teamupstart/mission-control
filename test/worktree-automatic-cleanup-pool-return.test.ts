@@ -76,7 +76,7 @@ test("a task that ends gets its clean pool slot back in the pool with no Run now
   const sweep = createDaemonWorktreeSweep({
     registry, worktrees: manager, tasks,
     operations: { leftoverInventoryForSweep: async () => null, automaticLeftover: async () => ({ kind: "skipped", reasons: ["none"], targets: [] }), exclusive: (work) => work() },
-    notice: () => {}, holdingRoot: join(home, "worktree-holding"),
+    holdingRoot: join(home, "worktree-holding"),
   });
   tasks.useCheckoutHolding(sweep.checkoutHolding());
   const swept: Array<{ trigger: string; summary: SweepSummary | null }> = [];

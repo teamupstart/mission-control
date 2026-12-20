@@ -2432,7 +2432,7 @@ test("confirmed SDK relay advances the exact task Goal through idle Foreman and 
       return "started";
     } } as Pick<import("../src/server/sdk/supervisor.ts").SdkSupervisor, "send"> as import("../src/server/sdk/supervisor.ts").SdkSupervisor,
   });
-  const post = (path: string, body: unknown, h = headers) => app.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
+  const post = (path: string, body: unknown, h: Record<string, string> = headers) => app.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
   const act = (command: unknown) => post("/mcp/session-control/act", { sessionId, command }, agent);
   const propose = () => act({ action: "propose_goal_amendment", text: instruction, edit: { replaces: "two minutes", replacement: "five minutes" } });
   applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: false });
@@ -2457,7 +2457,8 @@ test("confirmed SDK relay advances the exact task Goal through idle Foreman and 
   assert.equal(d.workflows.store.latestRunForBinding(d.bindingId), null);
   assert.equal(registry.getGoal(sessionId)?.promptRevision, 1);
   const resolution = { action: "answer", by: "human", selections: [{ decisionId: GOAL_AMENDMENT_DECISION, selected: ["confirm"], other: null }] };
-  const resolve = (click?: string, reviewId = id) => post(`/api/reviews/${reviewId}/resolve`, { ...resolution, goalAmendmentClick: click });
+  const resolve = (click?: string, reviewId = id) => post(`/api/reviews/${reviewId}/resolve`, { ...resolution, goalAmendmentClick: click },
+    { ...headers, "sec-fetch-site": "same-origin" });
   assert.equal((await act({ action: "resolve_review", reviewId: id, resolution })).status, 403);
   assert.equal((await resolve(crypto.randomUUID())).status, 403);
   const confirm = (reviewId = id) => {

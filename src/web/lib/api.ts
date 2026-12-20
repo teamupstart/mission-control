@@ -497,6 +497,18 @@ export const restoreHeldCheckout = (id: string) =>
   worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
     "/api/worktrees/automatic-cleanup/held/" + encodeURIComponent(id) + "/restore", "POST", {});
 
+/** Direct snapshot-bound cleanup for flagged worktrees shown in the Attention Inbox. */
+export const cleanupInboxWorktrees = (itemIds: readonly string[]) =>
+  worktreeRequest<import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeCleanupResult>(
+    "/api/worktrees/inbox-cleanup", "POST", { itemIds: [...itemIds] });
+
+/** Ask a read-only question about flagged worktrees shown in the Attention Inbox. */
+export const askInboxWorktreeQuestion = (
+  payload: import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeQuestionRequest,
+) =>
+  worktreeRequest<import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeQuestionAccepted>(
+    "/api/worktrees/inbox-cleanup/question", "POST", payload);
+
 export const dismissWorktreeOperation = (id: string) =>
   worktreeRequest<Record<string, never>>(`/api/worktrees/operations/${encodeURIComponent(id)}/dismiss`, "POST", {});
 
@@ -2764,6 +2776,15 @@ export const api = {
     ),
   setModel: (id: string, model: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/model`, { model }),
+  /** Turn Remote Control on or off for a live Agent SDK session (`remote-control` preview). */
+  setRemoteControl: (id: string, enabled: boolean) =>
+    post<ActionResult & { state?: "on" | "off"; url?: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/remote-control`,
+      { enabled },
+    ),
+  /** Type the harness's `/remote-control` into a terminal session at its prompt. */
+  sendRemoteControlCommand: (id: string) =>
+    post<ActionResult & { message?: string }>(`/api/sessions/${encodeURIComponent(id)}/remote-control/terminal`),
   reset: (id: string, clear = true) =>
     post(`/api/sessions/${encodeURIComponent(id)}/reset`, { clear }),
   /**
@@ -3411,8 +3432,8 @@ export const api = {
       "DELETE", `/api/voice/decision-key?provider=${encodeURIComponent(provider)}`, undefined, keyWriteRequest(options)),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
-  getShaping: () =>
-    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping"),
+  getShaping: (signal?: AbortSignal) =>
+    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping", undefined, { signal }),
   /**
    * Start a sign-in for a shaper that carries the `auth` marker (404 while `shaper-sign-in` is
    * off). The reply's `authorizationUrl` is the one place the link appears: the sign-in list

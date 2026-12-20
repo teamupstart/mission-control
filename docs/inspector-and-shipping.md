@@ -895,13 +895,14 @@ or the current default branch after a merge into default or a close without merg
 A parent squash merge into default with branch
 deletion therefore does not strand capture or its resubmit probe, even before the dependency
 watcher records satisfaction. The dispatch-time stack fields remain as lineage provenance.
-When no parent PR URL has been recorded yet, capture uses the recorded parent branch and
-still refreshes and verifies its remote tip. A recorded PR that cannot be read remains an
-error rather than taking this branch-only path.
-If a successful remote listing confirms the selected base is absent in these cases, capture
-instead fetches and verifies the current default branch, including while the parent still
-appears open or an adopted child PR still names the deleted base. Network failures, denied
-access, timeouts and unverifiable defaults remain errors; they do not establish deletion.
+
+Without a parent PR URL, capture refreshes and verifies the recorded parent branch.
+If that branch is missing, capture fails. An unreadable recorded PR also blocks capture.
+
+Capture can fall back to the default branch reported by GitHub if a successful remote
+listing confirms that the open parent's head branch or the adopted child's base branch
+is missing. Capture must still fetch and verify the default branch. Network failures,
+denied access and timeouts do not establish deletion.
 
 **When the parent merged into another stack branch**, capture before a child PR exists
 follows the Inspector's recorded parent links, up to the stack depth limit. It reads each

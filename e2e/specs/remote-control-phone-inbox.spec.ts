@@ -123,21 +123,27 @@ test.describe("the phone inbox", () => {
     expect(question.status).toBe("pending");
     const staging = question.decisions![0]!.options.find((option) => option.label === "Staging")!;
 
-    // 2. "Use staging": an answer before the card was shown to a phone turn is refused; listed,
-    //    it is accepted as the operator's.
-    const ANSWER_PROMPT = "go through my cards: use staging";
-    const answerSteps = await phoneTurn(daemon, ANSWER_PROMPT, [
-      { tool: "remote_inbox_answer", arguments: { id: question.id, action: "answer", selections: [{ decisionId: question.decisions![0]!.id, selected: [staging.id] }] } },
+    // 2. "Anything waiting?": an answer before the card was shown to a phone turn is refused; the
+    //    list shows it, and an answer in the turn that showed it is refused too (the operator has
+    //    not seen it yet). "Use staging", the operator's next message, is accepted as theirs.
+    const pick = { id: question.id, action: "answer", selections: [{ decisionId: question.decisions![0]!.id, selected: [staging.id] }] };
+    const listSteps = await phoneTurn(daemon, "anything waiting for me?", [
+      { tool: "remote_inbox_answer", arguments: pick },
       { tool: "remote_inbox_list" },
-      { tool: "remote_inbox_answer", arguments: { id: question.id, action: "answer", selections: [{ decisionId: question.decisions![0]!.id, selected: [staging.id] }] } },
+      { tool: "remote_inbox_answer", arguments: pick },
     ]);
-    expect(answerSteps[0]!.isError).toBe(true);
-    expect(answerSteps[0]!.text).toContain("was not shown in a Remote Control turn");
-    expect(answerSteps[1]!.text).toContain(question.id);
-    expect(answerSteps[1]!.text).toContain(QUESTION);
-    expect(answerSteps[2]!.isError).toBe(false);
+    expect(listSteps[0]!.isError).toBe(true);
+    expect(listSteps[0]!.text).toContain("was not shown in a Remote Control turn");
+    expect(listSteps[1]!.text).toContain(question.id);
+    expect(listSteps[1]!.text).toContain(QUESTION);
+    expect(listSteps[2]!.isError).toBe(true);
+    expect(listSteps[2]!.text).toContain("first shown in this turn");
+    expect((await review(daemon, question.id)).status).toBe("pending");
+    const ANSWER_PROMPT = "use staging";
+    const answerSteps = await phoneTurn(daemon, ANSWER_PROMPT, [{ tool: "remote_inbox_answer", arguments: pick }]);
+    expect(answerSteps[0]!.isError).toBe(false);
     // The selection alone reaches the asker as the chosen option.
-    expect(answerSteps[2]!.text).toContain("Staging");
+    expect(answerSteps[0]!.text).toContain("Staging");
     await expect.poll(async () => (await review(daemon, question.id)).via?.clientPlatform, { timeout: 30_000 }).toBe("android");
     const answered = await review(daemon, question.id);
     expect(answered.status).toBe("answered");
@@ -166,8 +172,9 @@ test.describe("the phone inbox", () => {
     // The phone turn was not held: the session went back to idle with the card still open.
     expect((await onlySession(daemon)).state).toBe("idle");
 
-    // 4. "Yes": the phone answers the relayed card (filed in a phone turn, so already shown), and
-    //    the retry runs once. A second identical call asks again.
+    // 4. "Yes", the operator's next message: the phone answers the relayed card (filed in the
+    //    earlier phone turn, so already shown), and the retry runs once. A second identical call
+    //    asks again.
     const YES = "yes, run it";
     const retried = await phoneTurn(daemon, YES, [
       { tool: "remote_inbox_answer", arguments: { id: cardId, action: "answer", selections: [{ decisionId: "remote-approval", selected: ["allow"] }] } },

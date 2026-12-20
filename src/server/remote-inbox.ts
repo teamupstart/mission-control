@@ -101,9 +101,10 @@ export class RemoteInbox {
     return turn;
   }
 
+  /** Record the first Remote Control turn that showed a card; a later showing keeps it. */
   private markShown(sessionId: string, reviewId: string, commandUuid: string): void {
     const cards = this.shown.get(sessionId) ?? new Map<string, string>();
-    cards.set(reviewId, commandUuid);
+    if (!cards.has(reviewId)) cards.set(reviewId, commandUuid);
     this.shown.set(sessionId, cards);
   }
 
@@ -155,14 +156,18 @@ export class RemoteInbox {
     if (!review) return { refusal: REMOTE_INBOX_REFUSALS.unknown, status: 404 };
     if (!this.inScope(session, review)) return { refusal: REMOTE_INBOX_REFUSALS.outOfScope, status: 403 };
     if (review.status !== "pending") return { refusal: REMOTE_INBOX_REFUSALS.notPending, status: 409 };
-    if (!this.shown.get(session.id)?.has(review.id)) return { refusal: REMOTE_INBOX_REFUSALS.notShown, status: 409 };
+    const shownIn = this.shown.get(session.id)?.get(review.id);
+    if (!shownIn) return { refusal: REMOTE_INBOX_REFUSALS.notShown, status: 409 };
+    // The operator answers in a later turn than the one that showed the card: in the same turn the
+    // agent itself could pick the answer (an approval it was just declined, steered by text it read).
+    if (shownIn === turn.commandUuid) return { refusal: REMOTE_INBOX_REFUSALS.sameTurn, status: 409 };
 
     const parsed = ResolveReviewSchema.safeParse({
       action: input.action,
       response: input.response ?? null,
       selections: input.selections ?? null,
     });
-    if (!parsed.success) return { refusal: "That answer is not one this card can take.", status: 409 };
+    if (!parsed.success) return { refusal: REMOTE_INBOX_REFUSALS.invalidAnswer(parsed.error.issues[0]?.message), status: 409 };
     // An answer sent as selections alone reaches the asker as the chosen options.
     const resolution = withAnswerText(review, parsed.data);
     const via: ReviewVia = {
@@ -173,12 +178,13 @@ export class RemoteInbox {
       clientPlatform: turn.clientPlatform,
     };
     const own = review.sessionId === session.id;
-    // The acceptance rule is the proof this is the operator, in place of the desktop's: a workflow
-    // decision, a Goal amendment and an intent card answered here count as answered by them.
+    // The acceptance rule is the proof this is the operator: a workflow decision and an intent card
+    // answered here count as answered by them. Confirming a Goal amendment stays a desktop click
+    // (its own rule), so the phone can keep the current Goal but not confirm the new one.
     const workflowDecision = review.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable === true)
       && resolution.action === "answer" && !!resolution.response?.trim();
     const result = this.deps.resolve(review.id, resolution, "human", {
-      desktopConfirmed: true,
+      desktopConfirmed: false,
       workflowDecisionVerified: workflowDecision,
       intent: { operator: true, surface: "remote" },
       // The asking agent is the one reading this tool result, so nothing is queued to it again.
@@ -195,6 +201,12 @@ export class RemoteInbox {
   private answeredText(review: ReviewItem, own: boolean): string {
     const head = `Card ${review.id} ("${review.title}") is ${review.status}, recorded as the operator's answer via Remote Control.`;
     if (this.approvalCards.has(review.id) || review.decisions?.[0]?.id === REMOTE_APPROVAL_DECISION) {
+      // Another session's call (a resident answering it): the allow is that session's to use.
+      if (!own) {
+        return approvesRemoteCall(review)
+          ? `${head} The allow is for its session's call, not yours: that session is told to make the call again.`
+          : `${head} Its session is told the call stays declined.`;
+      }
       return approvesRemoteCall(review)
         ? `${head} The call is allowed once, for the next 10 minutes: make exactly the same call again now.`
         : `${head} The call stays declined: do not make it.`;

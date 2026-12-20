@@ -3027,9 +3027,11 @@ gets the state without it. See
 
 With Remote Control on, you can ask the session from the phone to go through your Mission
 Control inbox ("anything waiting for me?"). The agent lists cards with `remote_inbox_list`,
-shows them one at a time and records each answer you give with `remote_inbox_answer`. A task
-session sees and answers only the cards it filed. A resident sees the whole inbox. Every kind of
-card can be answered: questions, plan decisions, reviews, goal changes and intent cards.
+shows them one at a time and records the answer you give in your next message with
+`remote_inbox_answer`. A task session sees and answers only the cards it filed. A resident sees
+the whole inbox. Every kind of card can be answered: questions, plan decisions, reviews, intent
+cards and goal changes. A goal change can be kept from the phone, but confirming the new Goal
+stays a click in the desktop app, as it is for every other surface.
 
 The answer is recorded as yours, as if you had clicked it on the dashboard: the asking agent,
 workflows, managed-plan approval and Foreman all read it as the operator's. The answered card
@@ -3043,10 +3045,12 @@ returns one sentence saying why:
 - the call is made inside a turn you typed through Remote Control, and Mission Control has
   that turn's text;
 - the card is still waiting, and the session may answer it;
-- the card was shown in a Remote Control turn of this session, either by a list call or because
-  it was filed in one.
+- the card was shown in an earlier Remote Control turn of this session, either by a list call
+  or because it was filed in one, and this is a later turn.
 
-The last rule means an agent cannot answer a card you never saw: it has to list the card first.
+The last rule means the answer comes from a message you sent after the card was shown to you.
+In the turn that shows a card, the agent cannot answer it, so text it reads while working (a
+file, a web page) cannot make it approve its own call.
 
 **Questions while Remote Control is on.** A question the session files with `request_input`,
 `request_plan_decisions` or `request_review` while Remote Control is on does not hold the turn.
@@ -3061,7 +3065,8 @@ it on the dashboard or from the phone, and the waiting call receives the answer.
 for permission (in Manual, Accept edits or Plan mode) is declined at once instead of holding the
 phone turn. Mission Control files an **Allow Bash?** card (named for the tool) showing your phone
 message and the exact call, and the agent tells you what it wants to run and why. If you agree,
-the agent answers the card with **Allow once** and makes the same call again, which runs. The
+the agent answers the card with **Allow once** in your next message's turn and makes the same
+call again, which runs. The
 allow covers that one session, tool and input (in any key order), once, within 10 minutes; a
 second identical call is declined again. If you say no, the agent answers the card with **Deny**.
 **Deny**, or no answer, stores nothing. Repeating the same call before the card is answered

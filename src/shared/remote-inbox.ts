@@ -29,9 +29,12 @@ export const REMOTE_INBOX_REFUSALS = {
   notRemoteTurn: "Inbox cards can be answered only in a turn the operator typed through Remote Control.",
   promptUnknown: "Mission Control has not received this Remote Control prompt's text yet, so it cannot record the answer as the operator's. Ask the operator to send the answer again.",
   notShown: "This card was not shown in a Remote Control turn of this session. Call remote_inbox_list first, show the card to the operator, then answer it.",
+  sameTurn: "This card was first shown in this turn, so the operator has not answered it yet. Show it to them and record their answer when they reply in their next message.",
   outOfScope: "This session cannot answer that card: a task session answers only the cards it filed.",
   notPending: "That card is no longer waiting for an answer.",
   unknown: "There is no inbox card with that id.",
+  invalidAnswer: (reason: string | undefined) =>
+    `That answer is not one this card can take${reason ? `: ${reason}` : ""}. Correct it and answer again.`,
 } as const;
 
 /** One card as `remote_inbox_list` returns it to the agent. */
@@ -52,8 +55,16 @@ export interface RemoteInboxCard {
  * agent says it to the phone; the phone's "yes" answers the card, and the agent makes the call again.
  */
 export function remoteApprovalRelay(cardId: string): string {
-  return `Approval requested in Mission Control as card ${cardId}. Tell the user what you want to run and why. `
-    + `If they agree, answer the card with ${REMOTE_INBOX_ANSWER_TOOL} choosing allow, then make the same call again. `
+  return `${REMOTE_APPROVAL_RELAY_LEAD} ${cardId}. ${remoteApprovalSteps(REMOTE_INBOX_ANSWER_TOOL)}`;
+}
+
+/** The words a relayed call's message starts with, so the system prompt can name what to look for. */
+export const REMOTE_APPROVAL_RELAY_LEAD = "Approval requested in Mission Control as card";
+
+/** What the agent does with a relayed call, naming the answer tool as the reader addresses it. */
+export function remoteApprovalSteps(answerTool: string): string {
+  return "Tell the user what you want to run and why. "
+    + `If they agree in their next message, answer the card with ${answerTool} choosing allow, then make the same call again. `
     + "If they decline, answer it choosing deny and do not make the call.";
 }
 

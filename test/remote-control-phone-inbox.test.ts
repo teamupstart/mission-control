@@ -66,7 +66,13 @@ function fixture(options: { remote?: boolean } = {}) {
     : reviews.create(sessionId, kind, `A ${kind}`, kind === "diff" ? "--- a\n+++ b\n" : "The plan",
       kind === "plan-decisions" ? [{ id: "path", question: "Path?", options: [{ id: "safe", label: "Safe" }, { id: "fast", label: "Fast" }] }] : null);
   const tick = (ms: number) => { clock += ms; };
-  return { registry, reviews, inbox, phone: registry.getSession(phone.id)!, other: registry.getSession(other.id)!, startTurn, endTurn, ask, delivered, tick,
+  /** The operator's next phone message: the current Remote Control turn ends and a new one starts. */
+  const nextTurn = (text = "use staging, and yes to the rest", id = phone.id) => {
+    const current = registry.currentRemoteTurn(id);
+    if (current) endTurn(current.commandUuid, id);
+    return startTurn(id, undefined, text);
+  };
+  return { registry, reviews, inbox, phone: registry.getSession(phone.id)!, other: registry.getSession(other.id)!, startTurn, endTurn, nextTurn, ask, delivered, tick,
     live: (id: string) => registry.getSession(id)! };
 }
 
@@ -102,10 +108,12 @@ test("a grant key is the input's canonical JSON, whatever order its keys arrive 
 test("a listed card in scope is answered as the operator, via Remote Control, from the phone turn", () => {
   const f = fixture();
   const card = f.ask(f.phone.id);
-  const commandUuid = f.startTurn();
+  f.startTurn();
   const listed = f.inbox.list(f.live(f.phone.id));
   assert.ok(!("refusal" in listed));
   assert.deepEqual(listed.cards.map((c) => [c.id, c.session, c.options.map((o) => o.label)]), [[card.id, "Phone task", ["Staging", "Local"]]]);
+  // The operator reads the card and answers it in their next message.
+  const commandUuid = f.nextTurn();
   const answered = f.inbox.answer(f.live(f.phone.id), pick(card.id));
   assert.ok(!("refusal" in answered), JSON.stringify(answered));
   const saved = loadReview(card.id)!;
@@ -167,6 +175,31 @@ test("each acceptance condition refuses on its own", () => {
     f.startTurn();
     assert.deepEqual(f.inbox.answer(f.live(f.phone.id), pick(card.id)), { refusal: REMOTE_INBOX_REFUSALS.notShown, status: 409 });
   }
+  // Shown in this same turn: the operator has not seen it yet, so the agent cannot answer it.
+  {
+    const f = fixture();
+    const card = f.ask(f.phone.id);
+    f.startTurn();
+    f.inbox.list(f.live(f.phone.id));
+    assert.deepEqual(f.inbox.answer(f.live(f.phone.id), pick(card.id)), { refusal: REMOTE_INBOX_REFUSALS.sameTurn, status: 409 });
+    // Listing it again in a later turn keeps the earlier showing, so that turn may answer.
+    f.nextTurn();
+    f.inbox.list(f.live(f.phone.id));
+    assert.ok(!("refusal" in f.inbox.answer(f.live(f.phone.id), pick(card.id))));
+  }
+  // An answer the card cannot take says why, so the agent can correct it.
+  {
+    const f = fixture();
+    const card = f.ask(f.phone.id);
+    f.startTurn();
+    f.inbox.list(f.live(f.phone.id));
+    f.nextTurn();
+    // The MCP child validates shape too; the daemon's own parse is what this exercises.
+    const selections = [{ decisionId: "", selected: [], other: null }];
+    const refused = f.inbox.answer(f.live(f.phone.id), { id: card.id, action: "answer", selections });
+    assert.ok("refusal" in refused && refused.status === 409);
+    assert.equal(refused.refusal, "That answer is not one this card can take: Too small: expected string to have >=1 characters. Correct it and answer again.");
+  }
   // Out of scope: a task session never sees or answers another session's card.
   {
     const f = fixture();
@@ -184,6 +217,7 @@ test("each acceptance condition refuses on its own", () => {
     f.startTurn();
     f.inbox.list(f.live(f.phone.id));
     f.reviews.resolve(card.id, "answer", "Local", "human");
+    f.nextTurn();
     assert.deepEqual(f.inbox.answer(f.live(f.phone.id), pick(card.id)), { refusal: REMOTE_INBOX_REFUSALS.notPending, status: 409 });
   }
 });
@@ -201,6 +235,7 @@ test("a resident sees and answers the whole inbox; the asking session hears the 
   const ids = new Set(listed.cards.map((c) => c.id));
   assert.ok(ids.has(foreign.id) && ids.has(own.id), "both the resident's own card and another session's");
   assert.equal(listed.cards.find((c) => c.id === foreign.id)?.session, "Other task");
+  f.nextTurn();
   const answered = f.inbox.answer(f.live(f.phone.id), pick(foreign.id, "q", ["1"]));
   assert.ok(!("refusal" in answered));
   assert.equal(loadReview(foreign.id)?.resolvedBy, "human");
@@ -214,6 +249,7 @@ test("a session answering its own message-mode card is not sent the answer a sec
     { snoozable: true, workflowDecisionEligible: true, waitMode: "message" });
   f.startTurn();
   f.inbox.list(f.live(f.phone.id));
+  f.nextTurn();
   const answered = f.inbox.answer(f.live(f.phone.id), pick(own.id));
   assert.ok(!("refusal" in answered));
   assert.match(answered.text, /→ Staging/, "the tool result carries the answer");
@@ -223,7 +259,7 @@ test("a session answering its own message-mode card is not sent the answer a sec
   assert.equal(decision.verified, true);
 });
 
-test("a Goal amendment answered from the phone is confirmed as a desktop click, and records the turn", async (t) => {
+test("a Goal amendment is kept from the phone but confirmed only on the desktop, and the answer records the turn", async (t) => {
   const { RELAYED_GOAL_FLAG } = await import("../src/shared/feature-flag-registry.ts");
   const { GOAL_AMENDMENT_DECISION } = await import("../src/shared/goal.ts");
   const { proposeGoalAmendment, fileAmendment } = await import("../src/server/goal/relayed-amendment.ts");
@@ -240,15 +276,22 @@ test("a Goal amendment answered from the phone is confirmed as a desktop click, 
   assert.ok(typeof delivery !== "string", String(delivery));
   const id = fileAmendment(f.reviews, delivery.proposal, "delivery-phone");
 
-  const command = f.startTurn(f.phone.id, undefined, "confirm the goal change");
+  f.startTurn(f.phone.id, undefined, "anything waiting for me?");
   const listed = f.inbox.list(f.live(f.phone.id));
   assert.ok(!("refusal" in listed) && listed.cards.some((card) => card.id === id), "the amendment is listed to the phone turn");
-  const answered = f.inbox.answer(f.live(f.phone.id), pick(id, GOAL_AMENDMENT_DECISION, ["confirm"]));
+  const command = f.nextTurn("confirm the goal change");
+  // Confirming stays a desktop click: the phone cannot confirm it, and the card stays open.
+  assert.deepEqual(f.inbox.answer(f.live(f.phone.id), pick(id, GOAL_AMENDMENT_DECISION, ["confirm"])),
+    { refusal: "Confirm the amendment in the desktop app.", status: 409 });
+  assert.equal(f.registry.getReview(id)?.status, "pending");
+  assert.equal(f.registry.getGoal(f.phone.id)?.objective, "Limit voice to two minutes.");
+  // Keeping the current Goal is the operator's answer from the phone, recorded with the turn.
+  const answered = f.inbox.answer(f.live(f.phone.id), pick(id, GOAL_AMENDMENT_DECISION, ["decline"]));
   assert.ok(!("refusal" in answered), JSON.stringify(answered));
   const review = f.registry.getReview(id)!;
   assert.equal(review.status, "answered");
   assert.equal(review.resolvedBy, "human");
-  assert.equal(f.registry.getGoal(f.phone.id)?.objective, "Limit voice to five minutes.", "confirmed without a desktop click");
+  assert.equal(f.registry.getGoal(f.phone.id)?.objective, "Limit voice to two minutes.");
   assert.deepEqual(loadReview(id)?.via, {
     channel: "remote-control", sessionId: f.phone.id, commandUuid: command, promptText: "confirm the goal change", clientPlatform: null,
   });
@@ -278,9 +321,10 @@ test("an intent card answered from the phone records the remote surface and the 
   }), { kind: "filed" });
   const id = f.registry.openIntentProposal(noteKeyFor(f.live(phone.id)))!.reviewId;
 
-  const command = f.startTurn(phone.id, undefined, "yes, switch to the docs");
+  f.startTurn(phone.id, undefined, "anything waiting for me?");
   const listed = f.inbox.list(f.live(phone.id));
   assert.ok(!("refusal" in listed) && listed.cards.some((card) => card.id === id), "the intent card is listed to the phone turn");
+  const command = f.nextTurn("yes, switch to the docs");
   const answered = f.inbox.answer(f.live(phone.id), pick(id, INTENT_PROPOSAL_DECISION, ["accept"]));
   assert.ok(!("refusal" in answered), JSON.stringify(answered));
   assert.equal(f.registry.getGoal(phone.id)?.objective, "Write the docs");
@@ -298,6 +342,7 @@ test("every card kind can be answered from the phone (D13)", () => {
   const free = f.reviews.create(f.phone.id, "input", "Anything else?", "Anything else?");
   f.startTurn();
   f.inbox.list(f.live(f.phone.id));
+  f.nextTurn();
   assert.ok(!("refusal" in f.inbox.answer(f.live(f.phone.id), { id: plan.id, action: "approve" })));
   assert.ok(!("refusal" in f.inbox.answer(f.live(f.phone.id), { id: diff.id, action: "reject", response: "Not yet" })));
   assert.ok(!("refusal" in f.inbox.answer(f.live(f.phone.id), pick(form.id, "path", ["fast"]))));
@@ -324,7 +369,13 @@ test("a call in a phone turn is relayed as a card shown to that turn; an approvi
   assert.equal(card.title, "Allow Bash?");
   assert.equal(card.waitMode, "message", "the agent was not held, so the card does not read as a stopped session");
   assert.equal(f.live(f.phone.id).pendingReviews, 0);
-  // Filed in the phone turn, so it counts as shown: the first answer is accepted without a list.
+  // Filed in the phone turn, so it counts as shown; but not answerable in that same turn, where
+  // the agent rather than the operator would be choosing.
+  assert.deepEqual(f.inbox.answer(f.live(f.phone.id), pick(cardId, REMOTE_APPROVAL_DECISION, ["allow"])),
+    { refusal: REMOTE_INBOX_REFUSALS.sameTurn, status: 409 });
+  assert.equal(gate.decide({ toolName: "Bash", input, prompt: "p", remoteTurn: null }), null, "nothing allowed");
+  // The operator's next message answers it without a list call.
+  f.nextTurn("yes, run the migration");
   const answered = f.inbox.answer(f.live(f.phone.id), pick(cardId, REMOTE_APPROVAL_DECISION, ["allow"]));
   assert.ok(!("refusal" in answered), JSON.stringify(answered));
   assert.match(answered.text, /make exactly the same call again/);
@@ -341,11 +392,13 @@ test("a denying answer stores nothing; a different input or another session is n
   const input = { command: "rm -rf build" };
   const denied = gate.decide({ toolName: "Bash", input, prompt: "Claude wants to run rm -rf build", remoteTurn: turn });
   assert.equal(denied?.kind, "relayed");
-  f.inbox.answer(f.live(f.phone.id), pick(denied?.kind === "relayed" ? denied.cardId : "", REMOTE_APPROVAL_DECISION, ["deny"]));
+  f.nextTurn("no");
+  assert.ok(!("refusal" in f.inbox.answer(f.live(f.phone.id), pick(denied?.kind === "relayed" ? denied.cardId : "", REMOTE_APPROVAL_DECISION, ["deny"]))));
   assert.equal(gate.decide({ toolName: "Bash", input, prompt: "p", remoteTurn: null }), null, "nothing stored: outside a phone turn it is held as before");
 
-  const allowed = gate.decide({ toolName: "Bash", input, prompt: "Claude wants to run rm -rf build", remoteTurn: turn });
-  f.inbox.answer(f.live(f.phone.id), pick(allowed?.kind === "relayed" ? allowed.cardId : "", REMOTE_APPROVAL_DECISION, ["allow"]));
+  const allowed = gate.decide({ toolName: "Bash", input, prompt: "Claude wants to run rm -rf build", remoteTurn: f.registry.currentRemoteTurn(f.phone.id) });
+  f.nextTurn("yes");
+  assert.ok(!("refusal" in f.inbox.answer(f.live(f.phone.id), pick(allowed?.kind === "relayed" ? allowed.cardId : "", REMOTE_APPROVAL_DECISION, ["allow"]))));
   assert.equal(gate.decide({ toolName: "Bash", input: { command: "rm -rf /" }, prompt: "p", remoteTurn: null }), null, "a different input is not the allowed call");
   assert.equal(gate.decide({ toolName: "Write", input, prompt: "p", remoteTurn: null }), null, "a different tool is not the allowed call");
   assert.equal(f.inbox.gateFor(f.other.id).decide({ toolName: "Bash", input, prompt: "p", remoteTurn: null }), null, "another session's call is not allowed");
@@ -389,7 +442,7 @@ test("the same call declined again before its card is answered points at that ca
   const cardId = first?.kind === "relayed" ? first.cardId : "";
   const before = f.registry.actionablePendingReviews().length;
   // A later phone turn retries before anyone answered: same card, shown to this turn too.
-  f.startTurn();
+  f.nextTurn();
   assert.deepEqual(gate.decide({ toolName: "Bash", input: { command: "npm run migrate" }, prompt: "again", remoteTurn: f.registry.currentRemoteTurn(f.phone.id) }),
     { kind: "relayed", cardId });
   assert.equal(f.registry.actionablePendingReviews().length, before, "no second card");
@@ -397,6 +450,25 @@ test("the same call declined again before its card is answered points at that ca
   // A different call still gets its own card.
   const other = gate.decide({ toolName: "Bash", input: { command: "npm test" }, prompt: "p", remoteTurn: f.registry.currentRemoteTurn(f.phone.id) });
   assert.ok(other?.kind === "relayed" && other.cardId !== cardId);
+});
+
+test("a resident allowing another session's call is told that session retries, and the grant is that session's", () => {
+  const f = fixture();
+  f.registry.upsertTask(mkTask({ id: `task-resident-${serial}`, kind: "resident", status: "running", sessionId: f.phone.id }));
+  f.registry.applyDriverEvent(f.other.id, { kind: "remote_control", state: "on", url: "https://claude.ai/code/session_o" });
+  const input = { command: "npm run migrate" };
+  f.startTurn(f.other.id);
+  const relayed = f.inbox.gateFor(f.other.id).decide({ toolName: "Bash", input, prompt: "Claude wants to run npm run migrate", remoteTurn: f.registry.currentRemoteTurn(f.other.id) });
+  const cardId = relayed?.kind === "relayed" ? relayed.cardId : "";
+  f.startTurn();
+  f.inbox.list(f.live(f.phone.id));
+  f.nextTurn("allow the migration");
+  const answered = f.inbox.answer(f.live(f.phone.id), pick(cardId, REMOTE_APPROVAL_DECISION, ["allow"]));
+  assert.ok(!("refusal" in answered), JSON.stringify(answered));
+  assert.match(answered.text, /not yours: that session is told to make the call again/);
+  assert.doesNotMatch(answered.text, /make exactly the same call again now/);
+  assert.equal(f.inbox.gateFor(f.phone.id).decide({ toolName: "Bash", input, prompt: "p", remoteTurn: null }), null, "the resident gains nothing");
+  assert.deepEqual(f.inbox.gateFor(f.other.id).decide({ toolName: "Bash", input, prompt: "p", remoteTurn: null }), { kind: "allow" });
 });
 
 test("outside a phone turn, or with the preview off, a call is held for the operator as before", () => {
@@ -502,6 +574,11 @@ test("the MCP routes are token-guarded and answer from the calling session; requ
   const listed = await post("/mcp/remote-inbox/list", { env: {}, sessionId: phone.id });
   assert.equal(listed.status, 200);
   assert.deepEqual((await listed.json() as { cards: Array<{ id: string }> }).cards.map((c) => c.id), [created.id]);
+  const sameTurn = await post("/mcp/remote-inbox/answer", { env: {}, sessionId: phone.id, id: created.id, action: "approve" });
+  assert.equal(sameTurn.status, 409);
+  assert.deepEqual(await sameTurn.json(), { error: REMOTE_INBOX_REFUSALS.sameTurn });
+  registry.applyDriverEvent(phone.id, { kind: "remote_turn", commandUuid: "cmd-route", promptId: "p", text: "approve the rename", clientPlatform: "android", startedAt: 1, endedAt: 2 });
+  registry.applyDriverEvent(phone.id, { kind: "remote_turn", commandUuid: "cmd-route-2", promptId: "p2", text: "approve the rename", clientPlatform: null, startedAt: 3 });
   const answered = await post("/mcp/remote-inbox/answer", { env: {}, sessionId: phone.id, id: created.id, action: "approve" });
   assert.equal(answered.status, 200);
   assert.equal((await answered.json() as { status: string }).status, "approved");

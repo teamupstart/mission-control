@@ -298,11 +298,6 @@ export class ReviewManager {
   }
 
   /**
-   * Let the owner of a review's side effects say what the answer did, in the continuation an
-   * agent receives when its blocking tool call ended before the human answered. The tool would
-   * have reported that itself; a detached wait has nobody left to ask, so the owner says it here.
-   */
-  /**
    * Hear every review settle, after its status is committed and published and before its waiters
    * are released: the phone inbox's one-time grants are stored here, whichever surface answered.
    */
@@ -310,6 +305,11 @@ export class ReviewManager {
     this.settledListeners.push(listener);
   }
 
+  /**
+   * Let the owner of a review's side effects say what the answer did, in the continuation an
+   * agent receives when its blocking tool call ended before the human answered. The tool would
+   * have reported that itself; a detached wait has nobody left to ask, so the owner says it here.
+   */
   addContinuationAddendum(addendum: (review: ReviewItem) => string | null): void {
     this.continuationAddenda.push(addendum);
   }

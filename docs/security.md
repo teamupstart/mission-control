@@ -514,14 +514,20 @@ running Claude session to anyone signed in to the operator's claude.ai account, 
   falls inside a Remote Control turn the driver is tracking now (Phase 4's proof: a turn the CLI
   started for a command Mission Control did not send), and that turn's text is known; the card
   is pending and in scope (a task session's own cards, or any card for a resident); and the card
-  was shown in a Remote Control turn of this session, by a list call or by being filed there.
-  The last rule stops an agent answering a card the operator never saw. Each refusal is one
+  was first shown in an earlier Remote Control turn of this session, by a list call or by being
+  filed there. The daemon keeps the first turn that showed each card and refuses an answer in
+  that same turn, so the answer comes from a later message the operator typed after the card
+  was relayed to them. Without it, an agent steered by text it read could file a declined call
+  and approve its own card in one turn. What remains is the operator's own later message: an
+  agent can still misreport a card or misread an answer, which `reviews.via` keeps auditable
+  (it records the answering prompt). Each refusal is one
   sentence the agent relays. The answer goes through the review manager, never through
   `POST /api/reviews/:id/resolve`, whose caller rules are unchanged, and `control_session`
   answers stay `session:<id>`. Because the phone answer is the operator's, it counts as
-  verified for workflow decisions (on an eligible question answered with text), it confirms a
-  goal amendment as a dashboard click does, and an intent card records it with the surface
-  `remote`. `reviews.via` records the turn (command id, prompt text and device) beside the
+  verified for workflow decisions (on an eligible question answered with text), and an intent
+  card records it with the surface `remote`. It does not confirm a Goal amendment: that keeps
+  its desktop-click rule, so the phone can keep the current Goal but a confirm is refused with
+  "Confirm the amendment in the desktop app." `reviews.via` records the turn (command id, prompt text and device) beside the
   answer.
 - **Relayed approvals.** In a Remote Control turn, a tool call that would hold for permission is
   denied at once and filed as an approval card (the same call repeated while its card is open

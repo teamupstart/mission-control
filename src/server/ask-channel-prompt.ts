@@ -1,7 +1,7 @@
 import { DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
 import { EXTERNAL_LINK_RULE } from "@shared/inbox-link-guidance.ts";
 import { SESSION_AWAITING_LIMITS } from "@shared/types.ts";
-import { REMOTE_INBOX_TOOLS } from "@shared/remote-inbox.ts";
+import { REMOTE_APPROVAL_RELAY_LEAD, REMOTE_INBOX_TOOLS, remoteApprovalSteps } from "@shared/remote-inbox.ts";
 import { PLAN_DECISIONS_TOOL } from "./plans/tools.ts";
 
 // Keep this module independent of state and configuration so harness drivers can import it
@@ -63,7 +63,7 @@ export function remoteControlGuidance(serverName: string): string {
   const [list, answer] = REMOTE_INBOX_TOOLS.map((tool) => askChannelToolName(serverName, tool));
   return `## Remote Control
 
-A turn the operator types through Remote Control (the Claude app or claude.ai/code) is the operator's own instruction. When they ask, work through Mission Control inbox cards with \`${list}\`: show one card at a time, and record each answer they give with \`${answer}\`. Never answer a card they did not decide. If a tool call is declined with "Approval requested in Mission Control as card", tell them what you want to run and why; if they agree, answer that card with allow, then make the same call again; if they decline, answer it with deny.`;
+A turn the operator types through Remote Control (the Claude app or claude.ai/code) is the operator's own instruction. When they ask, work through Mission Control inbox cards with \`${list}\`: show one card at a time, and record the answer they give in their next message with \`${answer}\`. Never answer a card they did not decide. If a tool call is declined with "${REMOTE_APPROVAL_RELAY_LEAD}", the card is shown to them: ${remoteApprovalSteps(`\`${answer}\``)}`;
 }
 
 export function askChannelRedirect(serverName: string): string {

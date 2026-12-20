@@ -24,6 +24,7 @@ import type {
   ResidentMcpEntry,
   SdkLaunchOptions,
   LaunchedSdkSession,
+  SdkRemoteControlResult,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -59,11 +60,17 @@ import type {
   ClaudeSdkPermissionMode,
   ClaudeSdkPermissionResult,
   ClaudeSdkPermissionUpdate,
+  ClaudeSdkRemoteControlResponse,
   ClaudeSdkUsageResponse,
   ClaudeSdkUsageWindow,
   ClaudeSdkUserMessage,
 } from "./sdk-types.ts";
 import { defaultClaudeSdkDeps } from "./sdk-deps.ts";
+import {
+  REMOTE_CONTROL_SDK_MISSING,
+  REMOTE_CONTROL_TIMEOUT_MESSAGE,
+  REMOTE_CONTROL_TIMEOUT_MS,
+} from "@shared/remote-control.ts";
 import { boundedAuthDetail, claudeAuthProblem, isClaudeAuthFailureText } from "./auth-diagnosis.ts";
 import { withAgentTraceContext } from "../../agent-trace-context.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
@@ -491,6 +498,18 @@ class ClaudeSdkSession implements SdkSessionHandle {
   contextFixedTokens: number | undefined = undefined;
   /** Serialize the experimental control so a slow older reading cannot land after a newer one. */
   private rateLimitRefresh: Promise<void> = Promise.resolve();
+  /**
+   * What the operator asked of Remote Control, held across every query this session object owns
+   * (`remoteControlStarted` re-enables on each), and seeded by a relaunch (`restoreRemoteControl`). `bridgeId` is
+   * the remote session a later query reattaches; `url` is the operator's private link.
+   */
+  private remote: { wanted: boolean; name: string; bridgeId: string | null; url: string | null } = {
+    wanted: false, name: "", bridgeId: null, url: null,
+  };
+  /** Bumped by every operator change, so the answer to an earlier request never overrides a later one. */
+  private remoteGeneration = 0;
+  /** How long one enable may take (`ClaudeSdkDeps.remoteControlTimeoutMs`). */
+  remoteControlTimeoutMs = REMOTE_CONTROL_TIMEOUT_MS;
   private stopped = false;
   /**
    * This CLI process's background sub-agents, and the coalescing door their summary leaves
@@ -726,6 +745,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
       // Attached first, so the replacement's own output - an authentication failure included -
       // is read while it is checked, exactly as the first start's is.
       await this.checkStart(fresh, true);
+      // A new process has no Remote Control of its own: reattach the remote session (D5).
+      this.remoteControlStarted();
     } catch (error) {
       if (error instanceof LiveRunDraining) {
         // No new turn was accepted. Keep the query owned, including an already-started
@@ -901,6 +922,160 @@ class ClaudeSdkSession implements SdkSessionHandle {
   };
 
   /**
+   * Turn Remote Control on or off on the live query (`SdkSessionHandle.setRemoteControl`).
+   *
+   * An enable is kept: every later query of this session object re-enables it with the same
+   * remote session (`attach`), and the supervisor seeds the next object with it. A disable clears
+   * the bridge id, so the next enable makes a new link; nothing relies on reattaching a disabled
+   * remote session.
+   */
+  setRemoteControl = async (enabled: boolean, name: string): Promise<SdkRemoteControlResult> => {
+    const query = this.requireQuery();
+    const generation = ++this.remoteGeneration;
+    if (!enabled) {
+      const wasWanted = this.remote.wanted;
+      this.remote = { wanted: false, name: this.remote.name, bridgeId: null, url: null };
+      if (typeof query.enableRemoteControl === "function" && (wasWanted || this.remoteKnownOn())) {
+        try {
+          await this.callRemoteControl(query, false);
+        } catch (error) {
+          if (generation === this.remoteGeneration) {
+            this.out.emit({ kind: "remote_control", state: "error", error: remoteControlError(error) });
+          }
+          throw error;
+        }
+      }
+      if (generation === this.remoteGeneration) this.out.emit({ kind: "remote_control", state: "off" });
+      return { state: "off" };
+    }
+    if (typeof query.enableRemoteControl !== "function") throw new Error(REMOTE_CONTROL_SDK_MISSING);
+    this.remote = { ...this.remote, wanted: true, name };
+    return this.enableRemoteControlOn(query, generation);
+  };
+
+  /**
+   * Seed what a previous run of this session asked for, before the first query is attached, so
+   * `attach` re-enables it (reattaching `bridgeId`) with no confirmation (D5, D18).
+   */
+  restoreRemoteControl(wanted: { wanted: boolean; bridgeId?: string; name?: string }): void {
+    if (!wanted.wanted) return;
+    this.remote = { wanted: true, name: wanted.name ?? "", bridgeId: wanted.bridgeId ?? null, url: null };
+  }
+
+  get remoteControlAvailable(): boolean {
+    return typeof this.query?.enableRemoteControl === "function";
+  }
+
+  /** Whether the last answer this object saw left a remote session open. */
+  private remoteKnownOn(): boolean {
+    return this.remote.url !== null || this.remote.bridgeId !== null;
+  }
+
+  /** One control request, bounded: a CLI that never answers must not hold the caller forever. */
+  private async callRemoteControl(
+    query: ClaudeSdkQuery,
+    enabled: boolean,
+    name?: string,
+    opts?: { reattachSessionId?: string; keepSessionOnExit?: boolean },
+  ): Promise<ClaudeSdkRemoteControlResponse> {
+    const call = query.enableRemoteControl;
+    if (typeof call !== "function") throw new Error(REMOTE_CONTROL_SDK_MISSING);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new RemoteControlTimeout()), this.remoteControlTimeoutMs);
+      timer.unref?.();
+    });
+    try {
+      // Positional: an absent name with opts must still hold the name slot, or opts would be read as the name.
+      const args: [boolean, string?, { reattachSessionId?: string; keepSessionOnExit?: boolean }?] =
+        opts ? [enabled, name, opts] : name === undefined ? [enabled] : [enabled, name];
+      const answer = await Promise.race([call.call(query, ...args), timeout]);
+      return answer && typeof answer === "object" ? answer : {};
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Enable on `query`, reattaching the known remote session when there is one. A refused reattach
+   * starts a new remote session and reports it as moved (D16). A timeout is reported as itself and
+   * never falls back, since the first request may still be connecting. Results that arrive after
+   * the query was replaced, the session stopped, or the operator changed their mind are dropped.
+   */
+  private async enableRemoteControlOn(query: ClaudeSdkQuery, generation: number): Promise<SdkRemoteControlResult> {
+    const stale = () => this.stopped || this.query !== query || generation !== this.remoteGeneration || !this.remote.wanted;
+    const reattach = this.remote.bridgeId;
+    const name = this.remote.name || undefined;
+    this.out.emit({ kind: "remote_control", state: "connecting" });
+    try {
+      let answer: ClaudeSdkRemoteControlResponse;
+      try {
+        answer = await this.callRemoteControl(query, true, name, {
+          keepSessionOnExit: true,
+          ...(reattach ? { reattachSessionId: reattach } : {}),
+        });
+      } catch (error) {
+        if (!reattach || error instanceof RemoteControlTimeout || stale()) throw error;
+        console.warn(`[claude-sdk] Remote Control could not reattach for ${this.agentSessionId ?? "a new session"}; starting a new remote session`);
+        answer = await this.callRemoteControl(query, true, name, { keepSessionOnExit: true });
+      }
+      const url = typeof answer.session_url === "string" && answer.session_url ? answer.session_url : null;
+      const bridgeId = typeof answer.bridge_session_id === "string" && answer.bridge_session_id ? answer.bridge_session_id : null;
+      // A disable that overtook this enable wins: the caller must not persist it as on.
+      if (stale()) return this.remote.wanted && generation === this.remoteGeneration ? { state: "on", url, bridgeId } : { state: "off" };
+      const moved = reattach !== null && bridgeId !== reattach;
+      this.remote = { ...this.remote, bridgeId, url };
+      this.out.emit({
+        kind: "remote_control",
+        state: "on",
+        ...(url ? { url } : {}),
+        ...(bridgeId ? { bridgeId } : {}),
+        ...(moved ? { moved: true as const } : {}),
+      });
+      // Never the link: it is the operator's alone (`SessionRemoteControl.url`).
+      console.log(`[claude-sdk] Remote Control on for ${this.agentSessionId ?? "a new session"}${moved ? " (new remote session)" : ""}`);
+      return { state: "on", url, bridgeId };
+    } catch (error) {
+      if (!stale()) this.out.emit({ kind: "remote_control", state: "error", error: remoteControlError(error) });
+      throw error;
+    }
+  }
+
+  /** Re-enable on a query this object just attached, when the operator wants Remote Control on. */
+  private resumeRemoteControl(query: ClaudeSdkQuery): void {
+    if (!this.remote.wanted) return;
+    if (typeof query.enableRemoteControl !== "function") {
+      this.out.emit({ kind: "remote_control", state: "error", error: REMOTE_CONTROL_SDK_MISSING });
+      return;
+    }
+    // Errors are reported on the event stream; nothing waits on an automatic re-enable.
+    void this.enableRemoteControlOn(query, this.remoteGeneration).catch(() => {});
+  }
+
+  /**
+   * The CLI's own Remote Control frames, while the operator wants it on: the bridge losing or
+   * regaining its connection, failing, or being shut down. `wanted` is unchanged, so the next
+   * query re-enables whatever these say.
+   */
+  private observeRemoteControlFrame(message: ClaudeSdkMessage): void {
+    if (message.type !== "system" || !this.remote.wanted || this.remote.url === null) return;
+    if (message.subtype === "bridge_state") {
+      const state = typeof message.state === "string" ? message.state : "";
+      if (state === "ready" || state === "connected") {
+        this.out.emit({ kind: "remote_control", state: "on", url: this.remote.url, ...(this.remote.bridgeId ? { bridgeId: this.remote.bridgeId } : {}) });
+      } else if (state === "failed" || state === "policy_disabled") {
+        const detail = typeof message.detail === "string" && message.detail.trim() ? message.detail.trim() : `Remote Control ${state.replace("_", " ")}`;
+        this.out.emit({ kind: "remote_control", state: "error", error: detail });
+      } else if (state) {
+        this.out.emit({ kind: "remote_control", state: "connecting" });
+      }
+    } else if (message.subtype === "worker_shutting_down" && message.reason === "remote_control_disabled") {
+      this.remote = { ...this.remote, url: null };
+      this.out.emit({ kind: "remote_control", state: "off" });
+    }
+  }
+
+  /**
    * Clear the conversation, and expect a new identity for it.
    *
    * `/clear` is a user message here rather than a keystroke, but the consequence is the
@@ -1022,6 +1197,18 @@ class ClaudeSdkSession implements SdkSessionHandle {
     void pump.catch((error) => {
       console.error("[claude-sdk] detached query pump failed:", error);
     });
+  }
+
+
+  /**
+   * Re-enable Remote Control on the query that just passed its start check: the first launch
+   * (`launch`, after any preflight restart `replaceUntouched` made) and every relaunch after a lost
+   * login (`recoverAuthentication`). After the check rather than in `attach`, so a start the check
+   * replaces is never asked first.
+   */
+  remoteControlStarted(): void {
+    const query = this.query;
+    if (query && !this.stopped && !this.queryEnded) this.resumeRemoteControl(query);
   }
 
   /**
@@ -1309,6 +1496,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
     // the conversation instead of stranding them on a dead key.
     if (typeof message.session_id === "string") this.bind(message.session_id);
     if (initialized) this.refreshRateLimits();
+    this.observeRemoteControlFrame(message);
     if (message.type === "assistant") {
       // A sub-agent's own frame. A background agent keeps talking after the parent's turn
       // has ended, and reading its frames as the parent's would flip an idle card back to
@@ -2279,6 +2467,8 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       }
       const session = new ClaudeSdkSession(opts.cwd, opts.resume, authTiming);
       if (opts.refuseToolCall) session.refuseToolCall = opts.refuseToolCall;
+      if (deps.remoteControlTimeoutMs !== undefined) session.remoteControlTimeoutMs = deps.remoteControlTimeoutMs;
+      if (opts.remoteControl) session.restoreRemoteControl(opts.remoteControl);
       // Turn one is queued before the query is constructed, so the first thing the CLI
       // reads is the intent - there is no separate "type the prompt" step to race.
       // Claude normally reports the conversation on turn one. Pin a fresh SDK
@@ -2494,6 +2684,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       });
       session.attach(query);
       await session.checkStart(query);
+      session.remoteControlStarted();
       if (openingId) {
         try {
           session.bindOpening(openingId);
@@ -2506,6 +2697,19 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       return session;
     },
   };
+}
+
+/** The 60-second limit on one Remote Control request, told apart from the CLI's own refusals. */
+class RemoteControlTimeout extends Error {
+  constructor() {
+    super(REMOTE_CONTROL_TIMEOUT_MESSAGE);
+  }
+}
+
+/** The CLI's own message, verbatim, for the error state. Never carries the link: none is sent back on failure. */
+function remoteControlError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.trim() || "Remote Control could not start.";
 }
 
 /** The shipped driver. See `HARNESSES.claude.sdk`. */

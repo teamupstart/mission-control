@@ -2946,6 +2946,70 @@ model allowlist; a missing reported cost is never guessed.
 Claude's estimate can include provider-priced server tools such as web search; Codex
 rollouts do not currently expose every separately billed hosted-tool fee.
 
+### Remote Control
+
+Remote Control lets you reach a running Claude Code session from
+[claude.ai/code](https://claude.ai/code) and the Claude app on your phone. It is a preview
+behind the `remote-control` [feature flag](feature-flags.md) and is off for every session until
+you turn it on. Only you can turn it on, from the dashboard: no agent, MCP tool, script or phone
+user can.
+
+**Agent SDK sessions.** A Claude session on the Agent SDK runtime shows a **Remote Control**
+switch in its header, beside the permission mode. It shortens to **Remote** when the header is
+narrow. Switching it on opens a confirmation every time. The confirmation names the session and
+says who can reach it: anyone signed in to your claude.ai account, on any device. It also shows
+the session's permission mode against what a phone user can do in each mode:
+
+| Permission mode | What a phone user can do |
+|---|---|
+| Manual, Accept edits or Plan mode | Chat and steer. Tools that need approval are declined and relayed to the phone, where you can approve them. |
+| Auto | Everything Auto mode allows without asking. |
+| Bypass permissions (full access) | Run any tool, including shell commands, with no approval. |
+
+A mode with no row (Don't ask, or a mode not observed yet) marks none. While it connects, a band
+under the header says **Remote Control connecting…** for up to 60 seconds. Once it is on, the band
+shows the time it came on, the link, **Open** and **Copy link**. If the CLI refuses, the band
+shows the CLI's own message, **Try again** and **Turn off**, and the switch reads off in the
+error tone.
+Switching it off asks no confirmation. The board card's foot line shows **Remote** while it is
+on, **Remote…** while it connects and **Remote failed** after an error.
+
+It stays on across restarts. Each new Agent SDK query of the session (a daemon restart, a wake
+from hibernation, a reopen, a preflight or sign-in recovery) re-enables it, reattaching the same
+remote session, so the phone keeps working. When the CLI refuses to reattach, Mission Control
+starts a new remote session and shows one notice: "Remote Control moved to a new link. The old
+link no longer opens this session." Dismissing the notice hides it for that move in this
+browser. It ends only with the session: when its task completes, is cancelled, rescheduled,
+reclaimed or removed, when you Kill it, and when you **Continue in terminal**, whose
+tooltip says so. Every other stop keeps it for the next launch, among them hibernation, daemon
+and sign-in restarts, dispatch cleanups and a resident's relaunch. Copilot never offers it.
+
+**Terminal sessions.** A Claude terminal session shows **Send /remote-control** in its header
+instead. It types the CLI's own `/remote-control` command into the pane and works only while the
+terminal is at its prompt; while a turn runs it is disabled with "Available when the terminal is
+at its prompt". The result, "Sent: check the terminal for the link.", is a toast that stays until
+you click it or Dismiss it. Mission Control does not track Remote Control in a terminal session.
+
+The link is yours alone: it is never logged or written to reports, telemetry or evidence. Only
+the dashboard's session list and event stream carry it; an agent, a script or any other reader
+gets the state without it. See
+[security](security.md#remote-control).
+
+#### Checking Remote Control by hand
+
+Real Remote Control cannot run in CI. `scripts/manual/remote-control-check.ts` drives the Agent
+SDK directly on your own sign-in (it spends tokens): it enables, waits for phone turns, restarts
+and reattaches, then disables, writing the link only to its own log. Then check the built app:
+
+- **Step 1.** Turn Remote Control on for a real task session; the link opens the session on the
+  phone.
+- **Step 7.** Restart the daemon; the same phone session keeps working.
+- **Step 9.** Turn it off; record what the phone shows. Complete the task; the phone session ends.
+- **Step 10.** On a terminal session, **Send /remote-control** at the prompt; it is refused while
+  a turn runs.
+
+Steps 2 to 6 and 8 arrive with phone-turn visibility, the phone inbox and residents.
+
 ### Let a session steer other sessions
 
 In the Mission Control desktop app, open a session's Conversation tab and open the **Session control** icon menu,

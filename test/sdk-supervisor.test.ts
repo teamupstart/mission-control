@@ -5691,3 +5691,131 @@ test("a late runtime closure cannot confirm a replacement SDK driver", async () 
   upsertSdkSession(row);
   assert.equal(sdkRuntimeClosed(row.id), false);
 });
+
+/** A fake driver that answers Remote Control as the Claude driver does, recording each call. */
+function remoteHandle(calls: boolean[], enable?: () => Promise<void>): FakeHandle {
+  const handle = fakeHandle() as FakeHandle & { setRemoteControl: unknown; remoteControlAvailable: boolean };
+  handle.remoteControlAvailable = true;
+  handle.setRemoteControl = async (enabled: boolean) => {
+    calls.push(enabled);
+    if (!enabled) return { state: "off" as const };
+    await enable?.();
+    return calls.at(-1) === false
+      ? { state: "off" as const }
+      : { state: "on" as const, url: "https://claude.ai/code/session_sup", bridgeId: "cse_sup" };
+  };
+  return handle;
+}
+
+test("Remote Control survives a restart and ends only with the session (D17)", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { REMOTE_CONTROL_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: REMOTE_CONTROL_FLAG_ID, enabled }).ok, true);
+  setFlag(true);
+  t.after(() => setFlag(false));
+  const calls: boolean[] = [];
+  const handles = [remoteHandle(calls), remoteHandle(calls), remoteHandle(calls)];
+  const first = handles[0]!;
+  const fake = withFakeDriver(async () => handles.shift()!);
+  t.after(fake.restore);
+
+  const original = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => original.stopAll());
+  const session = await original.start({ ...START, taskId: null });
+  first.push({ kind: "bound", agentSessionId: "remote-thread", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  assert.equal(original.offersRemoteControl(session.id), true);
+  assert.deepEqual(await original.setRemoteControl(session.id, true), { state: "on", url: "https://claude.ai/code/session_sup", bridgeId: "cse_sup" });
+  assert.equal(getSdkSessionRemoteControl(session.id)?.wanted, true);
+
+  // A daemon restart keeps it: the relaunch is handed the remote session to reattach.
+  await original.stopAll();
+  assert.equal(getSdkSessionRemoteControl(session.id)?.wanted, true);
+  const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => restored.stopAll());
+  await restored.restore();
+  assert.equal(fake.calls[1]?.resume, "remote-thread");
+  // Named as the restored card is named (`restoredName`): a session with no task and no stored
+  // name by its checkout's folder.
+  assert.deepEqual(fake.calls[1]?.remoteControl, { wanted: true, bridgeId: "cse_sup", name: "one" });
+
+  // An ending stop (Kill, a settled task, Continue in terminal) forgets the remote session and
+  // tells the CLI. A plain stop (hibernate, a dispatch cleanup, a resident relaunch) never does.
+  const before = calls.length;
+  await restored.stop(session.id, { endRemoteControl: true });
+  assert.deepEqual(calls.slice(before), [false], "the ending stop turned Remote Control off");
+  const ended = getSdkSessionRemoteControl(session.id);
+  assert.equal(ended?.wanted, false);
+  assert.equal(ended?.bridgeId, null);
+  assert.equal(ended?.url, null);
+});
+
+test("with the flag off a stored Remote Control is inert on relaunch", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { REMOTE_CONTROL_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: REMOTE_CONTROL_FLAG_ID, enabled }).ok, true);
+  setFlag(true);
+  t.after(() => setFlag(false));
+  const calls: boolean[] = [];
+  const handles = [remoteHandle(calls), remoteHandle(calls)];
+  const first = handles[0]!;
+  const fake = withFakeDriver(async () => handles.shift()!);
+  t.after(fake.restore);
+  const original = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => original.stopAll());
+  const session = await original.start({ ...START, taskId: null });
+  first.push({ kind: "bound", agentSessionId: "inert-thread", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  await original.setRemoteControl(session.id, true);
+  await original.stopAll();
+
+  setFlag(false);
+  const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => restored.stopAll());
+  await restored.restore();
+  assert.equal(fake.calls[1]?.resume, "inert-thread");
+  assert.equal(fake.calls[1]?.remoteControl, undefined);
+});
+
+test("turning Remote Control off does not wait behind an enable still connecting", async (t) => {
+  const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
+  const calls: boolean[] = [];
+  const connecting = deferred();
+  const handle = remoteHandle(calls, () => connecting.promise);
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({ ...START, taskId: null });
+  await drain();
+
+  const enabling = supervisor.setRemoteControl(session.id, true);
+  await drain();
+  assert.deepEqual(await supervisor.setRemoteControl(session.id, false), { state: "off" });
+  assert.deepEqual(calls, [true, false]);
+  connecting.resolve();
+  assert.deepEqual(await enabling, { state: "off" }, "the overtaken enable answers off");
+  assert.equal(getSdkSessionRemoteControl(session.id)?.wanted, false);
+});
+
+test("a stop that does not end the session keeps Remote Control for the next launch (D17)", async (t) => {
+  const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
+  const calls: boolean[] = [];
+  const handle = remoteHandle(calls);
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({ ...START, taskId: null });
+  await drain();
+  await supervisor.setRemoteControl(session.id, true);
+  // Hibernation, a dispatch cleanup and a resident relaunch stop like this.
+  await supervisor.stopKeepingRemoteControl(session.id);
+  assert.deepEqual(calls, [true], "the CLI is never told to turn it off");
+  const kept = getSdkSessionRemoteControl(session.id);
+  assert.equal(kept?.wanted, true);
+  assert.equal(kept?.bridgeId, "cse_sup");
+});

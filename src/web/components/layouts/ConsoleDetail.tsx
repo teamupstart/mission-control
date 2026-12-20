@@ -22,6 +22,15 @@ import { useUnstartedWorkflow } from "../../lib/workflow-unstarted.ts";
 import { ActionBar } from "../ActionBar.tsx";
 import { Keycap } from "../Keycap.tsx";
 import { ModePicker } from "../ModePicker.tsx";
+import {
+  RemoteControlBand,
+  RemoteControlConfirm,
+  RemoteControlMovedNotice,
+  RemoteControlSwitch,
+  RemoteControlTerminalButton,
+  RemoteControlToast,
+  useRemoteControl,
+} from "../RemoteControl.tsx";
 import { StandingInstructionsChip } from "../StandingInstructionsChip.tsx";
 import { ShapingChip } from "../ShapingChip.tsx";
 import { SessionScoutsPane } from "../scouts/SessionScoutsPane.tsx";
@@ -504,6 +513,7 @@ export function ConsoleDetail({
     runtimeState,
   );
   const live = session.state !== "exited" && session.state !== "stopping";
+  const remoteControl = useRemoteControl(session, live);
   const canSend = canMessage(session);
   const canRename = canRenameSession(session);
   const dialog = activePaneDialog(session);
@@ -760,12 +770,23 @@ export function ConsoleDetail({
 
             A sibling of `RuntimeMetaRow` rather than a child: that row returns null for a
             session with no model, thinking level or context, and the mode chip must not
-            disappear with it. */}
+            disappear with it.
+
+            Remote Control sits just before it, beside the mode it is read against (picked
+            mock-up view 1); a terminal session gets Send /remote-control there instead (view 7).
+            Both are kept at every rung of the header ladder, since this is the only surface
+            that offers them. */}
+        <RemoteControlSwitch rc={remoteControl} />
+        <RemoteControlTerminalButton session={session} rc={remoteControl} />
         <ModePicker session={session} />
         <RuntimeMetaRow meta={session.meta} session={session} />
         <CostChip cost={session.cost} />
       </header>
       <PrBranchUpdateDetails session={session} />
+      <RemoteControlBand session={session} rc={remoteControl} />
+      {remoteControl.confirmOpen && (
+        <RemoteControlConfirm session={session} onConfirm={remoteControl.confirm} onClose={remoteControl.cancel} />
+      )}
 
       {/* Paused, or the priority session: a band of its own under the header, the way the
           resident and blocker bands sit, with the way back in it. Part of the State badge
@@ -1166,6 +1187,8 @@ export function ConsoleDetail({
       </div>
 
       {live && <div ref={actionFeedbackRef} />}
+      <RemoteControlMovedNotice session={session} rc={remoteControl} />
+      <RemoteControlToast rc={remoteControl} />
       <footer className="detail-foot">
         {/* No ModePicker here: it leads the header cluster now. Keeping a copy in both
             places would be exactly the duplication this band was tightened to remove. */}

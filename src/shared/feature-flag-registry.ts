@@ -203,6 +203,14 @@ export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source"
  */
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
+/**
+ * The one owner of the Remote Control preview's id. While on, the operator can turn Remote Control
+ * on and off for a running Claude Agent SDK session from its header, and a Claude terminal session
+ * offers Send /remote-control. Off, the routes answer 404 and nothing is drawn. See
+ * `docs/sessions.md#remote-control`.
+ */
+export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: REPO_SETUP_FLAG_ID,
@@ -698,6 +706,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["display", "settings", "hub", "overview", "sub-panels", "tabs", "layout", "cards"],
+  },
+  {
+    id: REMOTE_CONTROL_FLAG_ID,
+    label: "Remote Control",
+    description: "Turn Remote Control on for a running Claude Agent SDK session, so you can open and steer it from claude.ai/code and the Claude phone app. Each switch-on asks you to confirm. Claude terminal sessions get a Send /remote-control button.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn Remote Control on for a session.",
+    keywords: ["remote control", "claude.ai", "phone", "mobile", "remote", "steer", "link", "/remote-control"],
   },
   {
     id: WORKFLOW_AUTO_SUBMIT_FLAG_ID,

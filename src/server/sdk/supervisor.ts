@@ -37,7 +37,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkModelSelector, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
+import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkModelSelector, SdkRemoteControlResult, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor, transcriptFor } from "../harness/index.ts";
 import {
   COPILOT_MISSION_MCP_TOOLS,
@@ -50,7 +50,8 @@ import {
   type MissionMcpDescriptor,
 } from "../mission-mcp.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { remoteControlNameForSession, remoteControlSessionName, REMOTE_CONTROL_SDK_MISSING } from "@shared/remote-control.ts";
 import { noteKeyFor, SDK_SESSION_ID_PREFIX } from "../registry.ts";
 import type { LaunchPresentationInput } from "../launch-presentation.ts";
 import { sleep } from "../util/timers.ts";
@@ -102,6 +103,9 @@ import {
   recordSdkSessionContextFixed,
   lowerSdkSessionContextFixed,
   restoreSdkSessionContextFixed,
+  getSdkSessionRemoteControl,
+  noteSdkSessionRemoteBridge,
+  setSdkSessionRemoteControl,
   type SdkSessionRow,
   type SdkSessionStatus,
 } from "./store.ts";
@@ -304,9 +308,14 @@ interface TurnAcceptance {
 // ticks, so a driver's own start can read up to a second after the moment it was observed.
 const PROCESS_START_SLACK_MS = 2_000;
 
+/** How long a session's end waits for its driver to close Remote Control before stopping anyway. */
+const REMOTE_CONTROL_END_MS = 5_000;
+
 export class SdkSupervisor {
   /** Live handles by session id. The only reference to a running driver. */
   private handles = new Map<string, SdkSessionHandle>();
+  /** Remote Control enables queued or waiting on claude.ai, per session (`setRemoteControl`). */
+  private remoteEnabling = new Map<string, number>();
   /**
    * The handle last adopted for each session id, kept past teardown while its process scans
    * finish. A scan may record a lifetime only for its own handle, so a later adoption under
@@ -1281,6 +1290,85 @@ export class SdkSupervisor {
     });
   }
 
+  /** Whether this session's live driver can turn Remote Control on (`SdkSessionHandle.remoteControlAvailable`). */
+  offersRemoteControl(id: string): boolean {
+    const handle = this.handles.get(id);
+    return !!handle?.setRemoteControl && handle.remoteControlAvailable !== false;
+  }
+
+  /**
+   * The operator turned Remote Control on or off (`POST /api/sessions/:id/remote-control`). Asked of
+   * the driver first and persisted only once it answered, like the other live controls: the row is
+   * what `resume` reattaches after a restart, so it must never promise a remote session the CLI
+   * refused. A disable forgets the remote session, so the next enable makes a new link.
+   */
+  setRemoteControl(id: string, enabled: boolean): Promise<SdkRemoteControlResult> {
+    const apply = async (handle: SdkSessionHandle): Promise<SdkRemoteControlResult> => {
+      if (!handle.setRemoteControl) throw new Error(REMOTE_CONTROL_SDK_MISSING);
+      const session = this.registry.getSession(id);
+      const name = session ? remoteControlNameForSession(session) : remoteControlSessionName({ sessionName: id });
+      const result = await handle.setRemoteControl(enabled, name);
+      setSdkSessionRemoteControl(id, result.state === "on"
+        ? { wanted: true, bridgeId: result.bridgeId, url: result.url }
+        : { wanted: false, bridgeId: null, url: null });
+      return result;
+    };
+    // A disable never queues behind an enable still waiting on claude.ai (up to 60 seconds): it
+    // goes straight to the driver, which drops the overtaken enable's answer as off.
+    const handle = this.handles.get(id);
+    if (!enabled && handle && this.remoteEnabling.has(id)) return apply(handle);
+    if (!enabled) return this.serialize(id, apply);
+    this.remoteEnabling.set(id, (this.remoteEnabling.get(id) ?? 0) + 1);
+    return this.serialize(id, apply).finally(() => {
+      const left = (this.remoteEnabling.get(id) ?? 1) - 1;
+      if (left > 0) this.remoteEnabling.set(id, left);
+      else this.remoteEnabling.delete(id);
+    });
+  }
+
+  /**
+   * What a relaunch of this row should re-enable: the stored Remote Control, while the preview flag
+   * is on. Off, a stored value is inert and the session starts without it.
+   */
+  private remoteControlForRelaunch(row: SdkSessionRow): { remoteControl?: { wanted: true; bridgeId?: string; name: string } } {
+    if (!featureEnabled(REMOTE_CONTROL_FLAG_ID)) return {};
+    const stored = getSdkSessionRemoteControl(row.id);
+    if (!stored?.wanted) return {};
+    // The card's own name when it is registered (the same name the operator's enable sent),
+    // else the task's call sign and title, else the stored name.
+    const card = this.registry.getSession(row.id);
+    const task = row.taskId ? this.registry.getTask(row.taskId) : undefined;
+    const name = card
+      ? remoteControlNameForSession(card)
+      : remoteControlSessionName({ callSign: task?.callSign ?? null, taskTitle: task?.title ?? null, sessionName: restoredName(row, task?.title ?? null) });
+    return { remoteControl: { wanted: true, ...(stored.bridgeId ? { bridgeId: stored.bridgeId } : {}), name } };
+  }
+
+  /**
+   * End Remote Control because the session itself is ending (D17): its task completed, was
+   * cancelled, rescheduled, reclaimed or removed, the operator killed it, or it moved to a terminal
+   * (the callers that pass `endRemoteControl`; docs/sessions.md#remote-control). Forgets the remote
+   * session first, so nothing ever reattaches it, then asks the driver to close it, bounded: a driver that does not
+   * answer must not hold the stop. Null when Remote Control was never on, which keeps every
+   * ordinary stop exactly as synchronous as it was.
+   */
+  private endRemoteControl(id: string): Promise<void> | null {
+    const stored = getSdkSessionRemoteControl(id);
+    if (!stored?.wanted && !stored?.bridgeId) return null;
+    setSdkSessionRemoteControl(id, { wanted: false, bridgeId: null, url: null });
+    const handle = this.handles.get(id);
+    if (!handle?.setRemoteControl) return null;
+    const session = this.registry.getSession(id);
+    const name = session ? remoteControlNameForSession(session) : id;
+    const closing = handle.setRemoteControl(false, name).then(() => {}, (error: unknown) => {
+      // Never the link: the CLI's refusal names no URL, and this line names the session alone.
+      console.warn(`[sdk] Remote Control could not be turned off for ${id} as it ended: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    return Promise.race([closing, sleep(REMOTE_CONTROL_END_MS)]).then(() => {
+      console.log(`[sdk] Remote Control off for ${id}: the session ended`);
+    });
+  }
+
   /**
    * The third control, completing the pair above.
    *
@@ -1461,12 +1549,12 @@ export class SdkSupervisor {
    * handle to stop rejects before the handle disappears, put the card back rather than leave
    * a live driver permanently presented as stopping.
    */
-  requestStop(id: string): boolean {
+  requestStop(id: string, options: { endRemoteControl?: boolean } = {}): boolean {
     const handle = this.handles.get(id);
     if (!handle) return false;
     const previous = this.registry.markSessionStopping(id);
     if (!previous) return false;
-    const stopping = this.stop(id);
+    const stopping = this.stop(id, options);
     // A repeated Complete sees the presentation written by the first one. That first caller
     // already owns failure restoration; attaching another handler with `stopping` as its
     // previous state would undo the correct restoration when the shared drain rejects.
@@ -1493,14 +1581,28 @@ export class SdkSupervisor {
    * has to know the harness has finished writing that conversation's file before it hands
    * the id to another process.
    */
-  stop(id: string): Promise<void> {
+  stop(id: string, options: { endRemoteControl?: boolean } = {}): Promise<void> {
     // Every stop - Kill, task completion, handoff, dispatch cleanup - starts by thawing: a
     // stopped child never answers the interrupt `handle.stop()` opens with, so a thaw that did
     // not happen refuses the stop rather than waiting on a driver that cannot answer. Ending
     // the session ends its pause too.
     const stuck = this.deps.pause?.releaseNow(id) ?? null;
     if (stuck) return Promise.reject(new Error(`this session is paused and could not be resumed first: ${stuck}`));
-    return this.drain(id);
+    // Remote Control ends only with the session (D17): the callers that end it say so
+    // (`endRemoteControl`), which are a settled, cancelled, rescheduled or reclaimed task, the
+    // operator's Kill and Continue in terminal. Every other stop keeps the remote session, so a
+    // hibernation, a dispatch cleanup or a resident relaunch reattaches it.
+    const ending = options.endRemoteControl ? this.endRemoteControl(id) : null;
+    return ending ? ending.then(() => this.drain(id)) : this.drain(id);
+  }
+
+  /**
+   * Stop a session's driver while keeping its Remote Control state, named for a caller that starts
+   * the session again and wants the same remote session back (a resident relaunch, Phase 6). The
+   * same as a plain `stop`; it exists so that caller states its intent.
+   */
+  stopKeepingRemoteControl(id: string): Promise<void> {
+    return this.stop(id);
   }
 
   /**
@@ -1550,6 +1652,7 @@ export class SdkSupervisor {
     if (!this.handles.has(id)) throw new Error("its agent is not running here");
     this.hibernating.add(id);
     try {
+      // Hibernation is not the session's end: `wake` reattaches the same remote session.
       await this.stop(id);
     } finally {
       // After the pump has written the row, or after a rejected stop left the driver live.
@@ -1639,6 +1742,7 @@ export class SdkSupervisor {
       let stopFailure: string | null = null;
       if (this.handles.has(id)) {
         try {
+          // A relaunch that did not register is retried; its Remote Control is not over.
           await this.stop(id);
         } catch (error) {
           stopFailure = error instanceof Error ? error.message : String(error);
@@ -2256,6 +2360,9 @@ export class SdkSupervisor {
           ...residentLaunch,
           deferResidentOpening: residentOpeningForTask(row.taskId, row.id, true),
           residentCompaction,
+          // Every relaunch of a session whose operator turned Remote Control on (restore, wake,
+          // reopen) reattaches the same remote session with no confirmation (D5, D18).
+          ...this.remoteControlForRelaunch(row),
           model: row.model,
           effort: row.effort,
           // From the row, not the task: the relaunch renders the flag layer the first launch
@@ -2640,6 +2747,11 @@ export class SdkSupervisor {
           setSdkSessionStatus(id, this.endStatus(id));
         }
         if (evt.kind === "bound") this.noteReportedConversation(id, evt.agentSessionId);
+        // An automatic re-enable (or the new remote session a refused reattach started) is kept, so
+        // the next relaunch reattaches it rather than repeating the refusal and its notice.
+        if (evt.kind === "remote_control" && evt.state === "on" && evt.bridgeId) {
+          noteSdkSessionRemoteBridge(id, evt.bridgeId, evt.url ?? null);
+        }
         if (!this.shuttingDown && !heldIdle) {
           const projected = evt.kind === "permission_mode" && handle.getEffectivePermissionMode
             ? { ...evt, mode: handle.getEffectivePermissionMode() }

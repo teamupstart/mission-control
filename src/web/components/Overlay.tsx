@@ -107,6 +107,9 @@ export const OVERLAY_IDS = {
   // A resident profile's confirmation before a save switches it between a loop and on call,
   // offering to restart its live runs on the new revision. Opened over the Residents editor.
   residentModeChange: "resident-mode-change",
+  // Turning Remote Control on for a session: who can reach it and what the session's
+  // permission mode lets them do. Opened from the console detail header.
+  remoteControlConfirm: "remote-control-confirm",
   // A resident profile's durable state files, read over the Residents editor.
   residentState: "resident-state",
   // Settings > GitHub Inspector's read-only findings for one pull request.

@@ -2738,7 +2738,7 @@ export class TaskManager {
     // requestStop and stopSession join the supervisor's same deduplicated stop promise.
     // A retired card can already be exited or absent while its driver still owes cleanup.
     // Presentation refusal must not prevent stopSession from retrying that live handle.
-    if (session.runtime === "sdk") this.supervisor?.requestStop(session.id);
+    if (session.runtime === "sdk") this.supervisor?.requestStop(session.id, { endRemoteControl: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const budget = new Promise<ActionResult>((resolve) => {
       timer = unref(setTimeout(
@@ -6682,7 +6682,8 @@ export class TaskManager {
     const session = id ? this.registry.getSession(id) : undefined;
     if ((!taskHasRepository(t) || taskHasWorktrees(t) || providerOwnsTaskCompletion(t.kind)) && session?.runtime === "sdk") {
       if (!this.supervisor) throw new Error("this build has no session supervisor");
-      if (this.supervisor.handleFor(session.id)) await this.supervisor.stop(session.id);
+      // Cancel, reschedule, reclaim and remove end the task's session, and with it Remote Control (D17).
+      if (this.supervisor.handleFor(session.id)) await this.supervisor.stop(session.id, { endRemoteControl: true });
     }
     if (!t.homeName) return;
     if (session) {

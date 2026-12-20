@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import type { LlmJobId } from "@shared/llm-jobs.ts";
@@ -15,6 +16,7 @@ import {
 } from "@shared/worktree-automatic-cleanup.ts";
 import { getTask } from "../db.ts";
 import { runJob as defaultRunJob, type JobRunOptions, type JobTextResult } from "../llm/jobs.ts";
+import { executableFilterHold } from "../recovery/return.ts";
 import type { Registry } from "../registry.ts";
 import { unref } from "../util/timers.ts";
 import { sanitizeReason, type WorktreeSweep } from "./automatic-cleanup.ts";
@@ -43,6 +45,7 @@ export const QA_DIFF_STAT_MAX_BYTES = 2 * 1024;
 export const QA_UNTRACKED_FILE_MAX_BYTES = 2 * 1024;
 export const QA_UNTRACKED_PREVIEW_LIMIT = 6;
 export const QA_EVIDENCE_MAX_BYTES = 24 * 1024;
+export const QA_OVERVIEW_MAX_BYTES = 6 * 1024;
 export const QA_ANSWER_MAX_CHARS = 16_000;
 export const QA_FALLBACK_REASON_MAX_CHARS = 500;
 
@@ -50,6 +53,7 @@ const SECRET_EXTENSIONS = [
   ".env",
   ".pem",
   ".key",
+  ".p8",
   ".p12",
   ".pfx",
   ".jks",
@@ -58,6 +62,14 @@ const SECRET_EXTENSIONS = [
   ".crt",
   ".cer",
   ".der",
+  ".tfvars",
+  ".tfstate",
+  ".tfstate.backup",
+  ".gpg",
+  ".asc",
+  ".age",
+  ".kdbx",
+  ".kubeconfig",
 ] as const;
 
 const SECRET_EXACT_NAMES = new Set([
@@ -66,7 +78,12 @@ const SECRET_EXACT_NAMES = new Set([
   ".npmrc",
   ".pypirc",
   ".netrc",
+  ".pgpass",
+  ".htpasswd",
+  ".my.cnf",
+  ".git-credentials",
   "credentials.json",
+  "kubeconfig",
 ]);
 
 const SECRET_NAME_PREFIXES = [
@@ -75,12 +92,16 @@ const SECRET_NAME_PREFIXES = [
   "id_ed25519",
   "id_ecdsa",
   "id_dsa",
+  "kubeconfig.",
 ] as const;
 
 const SECRET_PATH_PATTERNS = [
   /(?:^|\/)\.aws\/credentials$/,
+  /(?:^|\/)\.aws\/config$/,
   /(?:^|\/)\.kube\/config$/,
+  /(?:^|\/)\.docker\/config\.json$/,
   /(?:^|\/)service-account[^/]*\.json$/,
+  /(?:^|\/)kubeconfig(?:\.[^/]+)?$/,
 ] as const;
 
 const SECRET_SUBSTRINGS = ["secret", "token", "credential"] as const;
@@ -246,6 +267,7 @@ export interface InspectedCheckoutEvidence {
   diffStat: string;
   diffSnippet: string;
   diffTruncated: boolean;
+  diffUnavailableReason: string | null;
   omittedSecretDiffPaths: string[];
   untrackedSnippets: UntrackedFileSnippet[];
   unpushedCommits: Array<WorktreeUnpushedCommit & { stat?: string }>;
@@ -408,19 +430,30 @@ async function readSafeUntrackedPreview(
 
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   try {
-    handle = await open(current, "r");
+    // Open with O_NOFOLLOW and verify the opened descriptor via fstat to close the TOCTOU window
+    // if the file is swapped to an external symlink after the path checks above.
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    handle = await open(current, flags);
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile()) {
+      return { path: relPath, bytes: null, kind: "unreadable" };
+    }
     const buffer = Buffer.alloc(QA_UNTRACKED_FILE_MAX_BYTES + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     const slice = buffer.subarray(0, Math.min(bytesRead, QA_UNTRACKED_FILE_MAX_BYTES));
     if (looksBinary(slice)) {
-      return { path: relPath, bytes: info.size, kind: "binary" };
+      return { path: relPath, bytes: fdStat.size, kind: "binary" };
     }
-    const truncated = bytesRead > QA_UNTRACKED_FILE_MAX_BYTES || info.size > QA_UNTRACKED_FILE_MAX_BYTES;
+    const truncated = bytesRead > QA_UNTRACKED_FILE_MAX_BYTES || fdStat.size > QA_UNTRACKED_FILE_MAX_BYTES;
     const raw = slice.toString("utf8");
     // Drop a trailing replacement char if UTF-8 bytes were cut mid-codepoint.
     const preview = truncated ? raw.replace(/\uFFFD+$/, "") : raw;
-    return { path: relPath, bytes: info.size, kind: "text", preview, truncated };
-  } catch {
+    return { path: relPath, bytes: fdStat.size, kind: "text", preview, truncated };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") {
+      return { path: relPath, bytes: null, kind: "symlink" };
+    }
     return { path: relPath, bytes: info.size, kind: "unreadable" };
   } finally {
     await handle?.close().catch(() => {});
@@ -458,65 +491,203 @@ async function listTopLevelDirectory(path: string, limit: number): Promise<{ ent
   return { entries, total: sorted.length };
 }
 
+async function collectBoundedDiff(
+  worktreePath: string,
+  baseArgs: readonly string[],
+  safePaths: readonly string[],
+  timeoutMs: number,
+  omittedSecrets: Set<string>,
+): Promise<{ text: string; truncated: boolean; unavailablePaths: string[]; failedAll: boolean }> {
+  if (safePaths.length === 0) return { text: "", truncated: false, unavailablePaths: [], failedAll: false };
+
+  const batch = await runReadOnlyWorktreeGit(
+    worktreePath,
+    [...baseArgs, "--", ...safePaths],
+    { timeoutMs, maxBuffer: 512 * 1024 },
+  );
+  if (batch.ok) {
+    const filtered = stripSecretDiffSections(batch.stdout);
+    for (const dropped of filtered.droppedPaths) omittedSecrets.add(dropped);
+    const capped = truncateUtf8Bytes(filtered.diff.trim(), QA_DIFF_MAX_BYTES);
+    return { text: capped.text, truncated: capped.truncated, unavailablePaths: [], failedAll: false };
+  }
+
+  // Batch diff failed or overflowed (e.g. one large generated lockfile): inspect files
+  // individually up to QA_DIFF_MAX_BYTES so smaller changes are still preserved.
+  const chunks: string[] = [];
+  const unavailablePaths: string[] = [];
+  let usedBytes = 0;
+  let truncated = false;
+  for (const relPath of safePaths) {
+    if (usedBytes >= QA_DIFF_MAX_BYTES) {
+      truncated = true;
+      break;
+    }
+    const single = await runReadOnlyWorktreeGit(
+      worktreePath,
+      [...baseArgs, "--", relPath],
+      { timeoutMs, maxBuffer: 256 * 1024 },
+    );
+    if (!single.ok) {
+      unavailablePaths.push(relPath);
+      continue;
+    }
+    const filtered = stripSecretDiffSections(single.stdout);
+    for (const dropped of filtered.droppedPaths) omittedSecrets.add(dropped);
+    const trimmed = filtered.diff.trim();
+    if (!trimmed) continue;
+    const remaining = QA_DIFF_MAX_BYTES - usedBytes;
+    const piece = truncateUtf8Bytes(trimmed, remaining);
+    if (piece.text) {
+      chunks.push(piece.text);
+      usedBytes += Buffer.byteLength(piece.text, "utf8") + 1;
+    }
+    if (piece.truncated) {
+      truncated = true;
+      break;
+    }
+  }
+  const combined = chunks.join("\n").trim();
+  return {
+    text: combined,
+    truncated,
+    unavailablePaths,
+    failedAll: combined.length === 0 && unavailablePaths.length > 0,
+  };
+}
+
 async function inspectSafeGitDiff(
   worktreePath: string,
   timeoutMs: number,
-): Promise<{ diffStat: string; diffSnippet: string; diffTruncated: boolean; omittedSecretDiffPaths: string[] }> {
+): Promise<{
+  diffStat: string;
+  diffSnippet: string;
+  diffTruncated: boolean;
+  diffUnavailableReason: string | null;
+  omittedSecretDiffPaths: string[];
+}> {
   const hasHead = (await runReadOnlyWorktreeGit(worktreePath, ["rev-parse", "--verify", "--quiet", "HEAD"], { timeoutMs })).ok;
   const changedPaths = new Set<string>();
-  const collectNames = async (args: readonly string[]) => {
+  const stagedPaths = new Set<string>();
+  const unstagedPaths = new Set<string>();
+  let namesFailed = false;
+
+  const collectNames = async (args: readonly string[], target: Set<string>) => {
     const res = await runReadOnlyWorktreeGit(worktreePath, args, { timeoutMs });
-    if (!res.ok) return;
+    if (!res.ok) {
+      namesFailed = true;
+      return;
+    }
     for (const entry of res.stdout.split("\0")) {
-      if (entry && !entry.startsWith("/")) changedPaths.add(entry);
+      if (entry && !entry.startsWith("/")) {
+        changedPaths.add(entry);
+        target.add(entry);
+      }
     }
   };
+
   if (hasHead) {
-    await collectNames(["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "HEAD"]);
+    await collectNames(["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "HEAD"], changedPaths);
   } else {
-    await collectNames(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv"]);
-    await collectNames(["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv"]);
+    await collectNames(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv"], stagedPaths);
+    await collectNames(["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv"], unstagedPaths);
   }
 
   const omittedSecrets = new Set<string>();
-  const safePaths: string[] = [];
-  for (const rel of changedPaths) {
-    if (isSecretBearingWorktreePath(rel)) omittedSecrets.add(rel);
-    else safePaths.push(rel);
+  const filterSafe = (paths: Iterable<string>): string[] => {
+    const safe: string[] = [];
+    for (const rel of paths) {
+      if (isSecretBearingWorktreePath(rel)) omittedSecrets.add(rel);
+      else safe.push(rel);
+    }
+    return safe.slice(0, QA_STATUS_FILE_LIMIT);
+  };
+
+  let diffStat = "";
+  let statFailed = false;
+  if (hasHead) {
+    const statRes = await runReadOnlyWorktreeGit(worktreePath, ["diff", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"], { timeoutMs });
+    if (statRes.ok) diffStat = truncateUtf8Bytes(statRes.stdout.trim(), QA_DIFF_STAT_MAX_BYTES).text;
+    else statFailed = true;
+  } else {
+    const [cachedStat, unstagedStat] = await Promise.all([
+      runReadOnlyWorktreeGit(worktreePath, ["diff", "--cached", "--stat", "--no-ext-diff", "--no-textconv"], { timeoutMs }),
+      runReadOnlyWorktreeGit(worktreePath, ["diff", "--stat", "--no-ext-diff", "--no-textconv"], { timeoutMs }),
+    ]);
+    if (!cachedStat.ok || !unstagedStat.ok) statFailed = true;
+    const parts: string[] = [];
+    if (cachedStat.ok && cachedStat.stdout.trim()) parts.push(`Staged:\n${cachedStat.stdout.trim()}`);
+    if (unstagedStat.ok && unstagedStat.stdout.trim()) parts.push(`Unstaged:\n${unstagedStat.stdout.trim()}`);
+    diffStat = truncateUtf8Bytes(parts.join("\n\n"), QA_DIFF_STAT_MAX_BYTES).text;
   }
 
-  const statRes = hasHead
-    ? await runReadOnlyWorktreeGit(worktreePath, ["diff", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"], { timeoutMs })
-    : await runReadOnlyWorktreeGit(worktreePath, ["diff", "--cached", "--stat", "--no-ext-diff", "--no-textconv"], { timeoutMs });
-  const diffStat = statRes.ok ? truncateUtf8Bytes(statRes.stdout.trim(), QA_DIFF_STAT_MAX_BYTES).text : "";
+  const safeHeadPaths = hasHead ? filterSafe(changedPaths) : [];
+  const safeStagedPaths = hasHead ? [] : filterSafe(stagedPaths);
+  const safeUnstagedPaths = hasHead ? [] : filterSafe(unstagedPaths);
 
-  if (safePaths.length === 0) {
-    return { diffStat, diffSnippet: "", diffTruncated: false, omittedSecretDiffPaths: [...omittedSecrets] };
+  if (safeHeadPaths.length === 0 && safeStagedPaths.length === 0 && safeUnstagedPaths.length === 0) {
+    return {
+      diffStat,
+      diffSnippet: "",
+      diffTruncated: false,
+      diffUnavailableReason: namesFailed
+        ? "diff unavailable (could not list modified files)"
+        : statFailed
+          ? "diff stat unavailable (git diff failed or timed out)"
+          : null,
+      omittedSecretDiffPaths: [...omittedSecrets],
+    };
   }
 
-  const boundedSafePaths = safePaths.slice(0, QA_STATUS_FILE_LIMIT);
-  const diffRes = hasHead
-    ? await runReadOnlyWorktreeGit(
+  let diffSnippet = "";
+  let diffTruncated = false;
+  const unavailablePaths: string[] = [];
+  let failedAll = false;
+
+  if (hasHead) {
+    const res = await collectBoundedDiff(
       worktreePath,
-      ["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", ...boundedSafePaths],
-      { timeoutMs, maxBuffer: 512 * 1024 },
-    )
-    : await runReadOnlyWorktreeGit(
-      worktreePath,
-      ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--", ...boundedSafePaths],
-      { timeoutMs, maxBuffer: 512 * 1024 },
+      ["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
+      safeHeadPaths,
+      timeoutMs,
+      omittedSecrets,
     );
-
-  if (!diffRes.ok || !diffRes.stdout.trim()) {
-    return { diffStat, diffSnippet: "", diffTruncated: false, omittedSecretDiffPaths: [...omittedSecrets] };
+    diffSnippet = res.text;
+    diffTruncated = res.truncated;
+    unavailablePaths.push(...res.unavailablePaths);
+    failedAll = res.failedAll;
+  } else {
+    const [stagedRes, unstagedRes] = await Promise.all([
+      collectBoundedDiff(worktreePath, ["diff", "--cached", "--no-ext-diff", "--no-textconv"], safeStagedPaths, timeoutMs, omittedSecrets),
+      collectBoundedDiff(worktreePath, ["diff", "--no-ext-diff", "--no-textconv"], safeUnstagedPaths, timeoutMs, omittedSecrets),
+    ]);
+    const parts: string[] = [];
+    if (stagedRes.text) parts.push(`# Staged\n${stagedRes.text}`);
+    if (unstagedRes.text) parts.push(`# Unstaged\n${unstagedRes.text}`);
+    const capped = truncateUtf8Bytes(parts.join("\n\n"), QA_DIFF_MAX_BYTES);
+    diffSnippet = capped.text;
+    diffTruncated = capped.truncated || stagedRes.truncated || unstagedRes.truncated;
+    unavailablePaths.push(...stagedRes.unavailablePaths, ...unstagedRes.unavailablePaths);
+    failedAll = !diffSnippet && (stagedRes.failedAll || unstagedRes.failedAll);
   }
-  const filtered = stripSecretDiffSections(diffRes.stdout);
-  for (const dropped of filtered.droppedPaths) omittedSecrets.add(dropped);
-  const capped = truncateUtf8Bytes(filtered.diff.trim(), QA_DIFF_MAX_BYTES);
+
+  let diffUnavailableReason: string | null = null;
+  if (failedAll) {
+    diffUnavailableReason = "diff unavailable (timed out or too large)";
+  } else if (unavailablePaths.length > 0) {
+    const unique = [...new Set(unavailablePaths)];
+    const shown = unique.slice(0, 5).join(", ");
+    const extra = unique.length > 5 ? ` (+${unique.length - 5} more)` : "";
+    diffUnavailableReason = `diff unavailable for some files (timed out or too large): ${shown}${extra}`;
+  } else if (namesFailed && !diffSnippet) {
+    diffUnavailableReason = "diff unavailable (could not list modified files)";
+  }
+
   return {
     diffStat,
-    diffSnippet: capped.text,
-    diffTruncated: capped.truncated,
+    diffSnippet,
+    diffTruncated,
+    diffUnavailableReason,
     omittedSecretDiffPaths: [...omittedSecrets],
   };
 }
@@ -535,6 +706,7 @@ async function inspectSingleCheckout(
     diffStat: "",
     diffSnippet: "",
     diffTruncated: false,
+    diffUnavailableReason: null,
     omittedSecretDiffPaths: [],
     untrackedSnippets: [],
     unpushedCommits: [],
@@ -568,6 +740,12 @@ async function inspectSingleCheckout(
         ? "Top-level directory listing only (file contents are not read for this target kind)."
         : "Non-Git directory (top-level listing only).",
     };
+  }
+
+  // Never execute repository-configured Git clean/smudge/process filters during read-only QA.
+  const filterHold = await executableFilterHold(checkoutPath).catch(() => "The checkout's Git filter configuration could not be verified.");
+  if (filterHold) {
+    return { ...empty, note: filterHold };
   }
 
   const [status, unpushed, diff] = await Promise.all([
@@ -613,6 +791,7 @@ async function inspectSingleCheckout(
     diffStat: diff.diffStat,
     diffSnippet: diff.diffSnippet,
     diffTruncated: diff.diffTruncated,
+    diffUnavailableReason: diff.diffUnavailableReason,
     omittedSecretDiffPaths: diff.omittedSecretDiffPaths,
     untrackedSnippets,
     unpushedCommits: unpushed.commits,
@@ -770,6 +949,9 @@ function renderInspectedIssueBlock(entry: InspectedIssueEvidence): string {
       if (checkout.omittedSecretDiffPaths.length > 0) {
         lines.push(`- Secret-bearing tracked files omitted from diff snippets: ${checkout.omittedSecretDiffPaths.join(", ")}`);
       }
+      if (checkout.diffUnavailableReason) {
+        lines.push(`- Diff note: ${checkout.diffUnavailableReason}`);
+      }
       if (checkout.diffStat) {
         lines.push("- Diff stat:");
         lines.push("```text");
@@ -820,31 +1002,112 @@ function renderInspectedIssueBlock(entry: InspectedIssueEvidence): string {
   return lines.join("\n");
 }
 
-/** Render collected evidence within the strict 24 KiB UTF-8 byte cap. */
-export function renderQaEvidencePayload(evidence: WorktreeCleanupQaEvidence, maxBytes = QA_EVIDENCE_MAX_BYTES): string {
-  const sections: string[] = [];
-  sections.push("## Flagged worktrees overview");
-  for (const issue of evidence.allIssues) sections.push(renderIssueMetadataLine(issue));
+export interface RenderedQaEvidence {
+  payload: string;
+  /** Ids of priority worktrees whose deep inspection block actually fit into the payload. */
+  includedIds: string[];
+}
 
-  if (evidence.inspected.length > 0) {
-    sections.push("", "## Deep read-only inspection (priority worktrees)");
-    for (const entry of evidence.inspected) {
-      sections.push("", renderInspectedIssueBlock(entry));
+function renderBoundedOverview(issues: readonly WorktreeCleanupIssue[], maxBytes: number): string {
+  const header = "## Flagged worktrees overview";
+  if (Buffer.byteLength(header, "utf8") >= maxBytes) {
+    return truncateUtf8Bytes(header, maxBytes).text;
+  }
+  const lines = [header];
+  let used = Buffer.byteLength(header, "utf8");
+  for (let i = 0; i < issues.length; i += 1) {
+    const line = renderIssueMetadataLine(issues[i]!);
+    const remainingCount = issues.length - i;
+    const omitLine = `- ... (${remainingCount} more flagged worktrees omitted from overview)`;
+    const lineBytes = Buffer.byteLength(line, "utf8") + 1;
+    const reserveForTrailer = i < issues.length - 1 ? Buffer.byteLength(omitLine, "utf8") + 1 : 0;
+    if (used + lineBytes + reserveForTrailer > maxBytes) {
+      if (used + Buffer.byteLength(omitLine, "utf8") + 1 <= maxBytes) {
+        lines.push(omitLine);
+      }
+      break;
     }
+    lines.push(line);
+    used += lineBytes;
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Render collected evidence within `maxBytes` (default 24 KiB UTF-8), reserving a bounded
+ * overview slice and giving each priority worktree its own fair sub-budget so one large
+ * dirty worktree cannot silently crowd out priority worktrees #2..#4. Returns both the
+ * rendered Markdown and the exact `includedIds` whose deep blocks fit.
+ */
+export function renderQaEvidencePayloadWithIds(
+  evidence: WorktreeCleanupQaEvidence,
+  maxBytes = QA_EVIDENCE_MAX_BYTES,
+): RenderedQaEvidence {
+  const hasDeep = evidence.inspected.length > 0;
+  const overviewCap = hasDeep ? Math.min(QA_OVERVIEW_MAX_BYTES, Math.floor(maxBytes * 0.25)) : maxBytes;
+  const overview = renderBoundedOverview(evidence.allIssues, overviewCap);
+  const includedIds: string[] = [];
+
+  if (!hasDeep) {
+    return { payload: truncateUtf8Bytes(overview, maxBytes).text, includedIds };
   }
 
-  const full = sections.join("\n");
-  if (Buffer.byteLength(full, "utf8") <= maxBytes) return full;
+  const deepHeading = "\n\n## Deep read-only inspection (priority worktrees)";
+  let payload = overview;
+  let remaining = maxBytes - Buffer.byteLength(payload, "utf8");
+  const deepHeadingBytes = Buffer.byteLength(deepHeading, "utf8");
+  if (remaining <= deepHeadingBytes + 64) {
+    return { payload: truncateUtf8Bytes(payload, maxBytes).text, includedIds };
+  }
 
-  const trailer = "\n... (evidence truncated at 24 KiB)";
-  const budget = Math.max(0, maxBytes - Buffer.byteLength(trailer, "utf8"));
-  const { text } = truncateUtf8Bytes(full, budget);
-  return `${text}${trailer}`;
+  payload += deepHeading;
+  remaining -= deepHeadingBytes;
+
+  const blockTrailer = "\n... (worktree block truncated to fit budget)";
+  const blockTrailerBytes = Buffer.byteLength(blockTrailer, "utf8");
+  const minBlockBytes = 96;
+
+  for (let i = 0; i < evidence.inspected.length; i += 1) {
+    const left = evidence.inspected.length - i;
+    // Dynamic fair share: leftover bytes from smaller blocks carry forward to later ones.
+    const subBudget = Math.floor(remaining / left);
+    if (subBudget < minBlockBytes) break;
+
+    const entry = evidence.inspected[i]!;
+    const rawBlock = `\n\n${renderInspectedIssueBlock(entry)}`;
+    const rawBytes = Buffer.byteLength(rawBlock, "utf8");
+    let block: string;
+    if (rawBytes <= subBudget) {
+      block = rawBlock;
+    } else {
+      const cutBudget = Math.max(0, subBudget - blockTrailerBytes);
+      const { text } = truncateUtf8Bytes(rawBlock, cutBudget);
+      if (Buffer.byteLength(text.trim(), "utf8") < 24) break;
+      block = `${text}${blockTrailer}`;
+    }
+
+    const blockBytes = Buffer.byteLength(block, "utf8");
+    if (blockBytes > remaining) break;
+    payload += block;
+    remaining -= blockBytes;
+    includedIds.push(entry.issue.id);
+  }
+
+  return { payload, includedIds };
+}
+
+/** Render collected evidence within the strict 24 KiB UTF-8 byte cap. */
+export function renderQaEvidencePayload(evidence: WorktreeCleanupQaEvidence, maxBytes = QA_EVIDENCE_MAX_BYTES): string {
+  return renderQaEvidencePayloadWithIds(evidence, maxBytes).payload;
 }
 
 /** Build the tool-less prompt for the `worktree-cleanup-qa` daemon LLM job. */
-export function buildWorktreeCleanupQaPrompt(question: string, evidence: WorktreeCleanupQaEvidence): string {
-  const renderedEvidence = renderQaEvidencePayload(evidence, QA_EVIDENCE_MAX_BYTES);
+export function buildWorktreeCleanupQaPrompt(
+  question: string,
+  evidence: WorktreeCleanupQaEvidence,
+  renderedEvidence?: string,
+): string {
+  const evidenceText = renderedEvidence ?? renderQaEvidencePayload(evidence, QA_EVIDENCE_MAX_BYTES);
   return [
     "You are a strictly read-only worktree cleanup inspector answering an operator's question in Mission Control's Attention Inbox.",
     "Use ONLY the inspected evidence below. Do not invent files, commits, contents, or outcomes that are not present.",
@@ -861,7 +1124,7 @@ export function buildWorktreeCleanupQaPrompt(question: string, evidence: Worktre
     "</question>",
     "",
     "<evidence>",
-    renderedEvidence,
+    evidenceText,
     "</evidence>",
   ].join("\n");
 }
@@ -912,6 +1175,9 @@ export function formatDeterministicQaFallback(
         }
         if (checkout.omittedSecretDiffPaths.length > 0) {
           lines.push(`- **Secret files omitted from diff:** ${checkout.omittedSecretDiffPaths.map((p) => `\`${p}\``).join(", ")}`);
+        }
+        if (checkout.diffUnavailableReason) {
+          lines.push(`- **Diff note:** ${checkout.diffUnavailableReason}`);
         }
         if (checkout.diffStat) {
           lines.push("- **Diff summary:**");
@@ -1080,13 +1346,14 @@ export class WorktreeCleanupQaService {
       const { priority, rest } = prioritizeQaIssues(input.issues, input.question, input.selectedIds);
       evidence = {
         allIssues: [...input.issues],
-        priorityIds: priority.map((issue) => issue.id),
+        priorityIds: [],
         inspected: [],
         remaining: [...priority, ...rest],
       };
     }
 
-    const prompt = buildWorktreeCleanupQaPrompt(input.question, evidence);
+    const rendered = renderQaEvidencePayloadWithIds(evidence, QA_EVIDENCE_MAX_BYTES);
+    const prompt = buildWorktreeCleanupQaPrompt(input.question, evidence, rendered.payload);
     let answerMarkdown: string;
     let fallbackReason: string | null = null;
     try {
@@ -1110,7 +1377,7 @@ export class WorktreeCleanupQaService {
       id: input.questionId,
       question: input.question,
       answerMarkdown,
-      inspectedIds: evidence.priorityIds,
+      inspectedIds: rendered.includedIds,
       askedAt: input.askedAt,
       answeredAt: this.now(),
       fallbackReason,

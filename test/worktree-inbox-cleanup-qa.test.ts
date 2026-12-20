@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, w
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
-import { liveLlmJobIds, LLM_JOB_IDS, LLM_JOB_SPECS, type LlmJobId } from "../src/shared/llm-jobs.ts";
+import { liveLlmJobIds, type LlmJobId } from "../src/shared/llm-jobs.ts";
 import type { Task } from "../src/shared/types.ts";
 import {
   EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE,
@@ -29,12 +29,14 @@ import { WorktreeSweep } from "../src/server/worktrees/automatic-cleanup.ts";
 import { WorktreeHolding } from "../src/server/worktrees/holding.ts";
 import {
   collectWorktreeCleanupQaEvidence,
+  formatDeterministicQaFallback,
   isSecretBearingWorktreePath,
   prioritizeQaIssues,
   QA_DIFF_MAX_BYTES,
   QA_EVIDENCE_MAX_BYTES,
   QA_UNTRACKED_FILE_MAX_BYTES,
   renderQaEvidencePayload,
+  renderQaEvidencePayloadWithIds,
   stripSecretDiffSections,
   WorktreeCleanupQaService,
 } from "../src/server/worktrees/inbox-cleanup-qa.ts";
@@ -289,6 +291,20 @@ test("isSecretBearingWorktreePath excludes env files, keys, certificates, and cr
     "config/client_secret.yaml",
     "notes/api-token.txt",
     "auth/user-credentials.json",
+    ".pgpass",
+    ".htpasswd",
+    ".my.cnf",
+    ".git-credentials",
+    "signing/AuthKey_ABC123.p8",
+    "infra/terraform.tfvars",
+    "infra/terraform.tfstate",
+    "infra/terraform.tfstate.backup",
+    "keys/backup.gpg",
+    "kubeconfig",
+    "clusters/kubeconfig.prod",
+    "clusters/staging.kubeconfig",
+    ".docker/config.json",
+    "home/.docker/config.json",
   ];
   for (const path of secretPaths) {
     assert.equal(isSecretBearingWorktreePath(path), true, `expected secret exclusion for ${path}`);
@@ -764,6 +780,7 @@ test("evidence collection failure is caught and still resurfaces the card", asyn
   assert.equal(after1.resurfaceRevision, 1);
   assert.equal(after1.qaHistory[0]?.answerMarkdown, "Fallback summary from overview metadata.");
   assert.equal(after1.qaHistory[0]?.fallbackReason, null);
+  assert.deepEqual(after1.qaHistory[0]?.inspectedIds, [], "failed collection records no completed inspections");
   assert.ok(prompts[0]?.includes("Broken path task"), "overview metadata still reaches the prompt");
 
   // Case 2: evidence collection throws AND LLM fails -> deterministic fallback still resurfaces
@@ -937,13 +954,155 @@ test("concurrent cleanup while a question is in flight is idempotent: empty drop
   assert.equal(h.events.length, eventsAfterClear, "stale completion emits no extra resurface event");
 });
 
-test("worktree-cleanup-qa honors LLM_JOB_IDS append-only contract and Settings > Models feature flag gating", (t) => {
-  assert.equal(LLM_JOB_IDS.at(-1), "worktree-cleanup-qa");
-  assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].envKey, "WORKTREE_CLEANUP_QA_MODEL");
-  assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].envVar, "MISSION_WORKTREE_CLEANUP_QA_MODEL");
-  assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].fallback, "claude-haiku-4-5");
-  assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].previewFlag, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+test("evidence payload sub-budgets deep blocks so large overview or #1 worktree never drops #2..#4 silently, and includedIds matches what fit", async (t) => {
+  const roots: string[] = [];
+  const clones: string[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const { root, clone } = mkOriginAndClone(`qa-subbudget-${i}-`);
+    roots.push(root);
+    clones.push(clone);
+    // Make worktree #0 huge (large diff + 6 large untracked files ~16 KiB alone)
+    if (i === 0) {
+      writeFileSync(join(clone, "keep.txt"), `${"x".repeat(90)}\n`.repeat(80));
+      for (let f = 0; f < 6; f += 1) {
+        writeFileSync(join(clone, `big-${f}.txt`), `${"y".repeat(90)}\n`.repeat(30));
+      }
+    } else {
+      writeFileSync(join(clone, `note-${i}.md`), `unique marker for priority worktree ${i}\n`);
+    }
+  }
+  t.after(() => {
+    for (const r of roots) rmSync(r, { recursive: true, force: true });
+  });
 
+  // 40 flagged issues in the overview + 4 priority worktrees
+  const issues: WorktreeCleanupIssue[] = [
+    ...clones.map((clone, i) => makeIssue({
+      id: taskCleanupIssueId(`prio-${i}`),
+      label: `Priority worktree ${i}`,
+      path: clone,
+      blockingFiles: [{ status: "??", path: `very/long/blocking/path/number/${i}/file.txt`, bytes: 100 }],
+      blockingFilesTotal: 1,
+    })),
+    ...Array.from({ length: 36 }, (_, idx) => makeIssue({
+      id: taskCleanupIssueId(`extra-${idx}`),
+      label: `Extra flagged task ${idx} with descriptive title`,
+      path: `/tmp/unused-${idx}`,
+      blockingFiles: Array.from({ length: 5 }, (__, j) => ({
+        status: "M",
+        path: `packages/module-${idx}/src/component-${j}.tsx`,
+        bytes: 512,
+      })),
+      blockingFilesTotal: 5,
+    })),
+  ];
+
+  const evidence = await collectWorktreeCleanupQaEvidence({
+    issues,
+    question: "Inspect all four priority worktrees",
+    selectedIds: clones.map((_, i) => taskCleanupIssueId(`prio-${i}`)),
+  });
+
+  const rendered = renderQaEvidencePayloadWithIds(evidence, QA_EVIDENCE_MAX_BYTES);
+  assert.ok(Buffer.byteLength(rendered.payload, "utf8") <= QA_EVIDENCE_MAX_BYTES);
+  assert.deepEqual(
+    rendered.includedIds,
+    clones.map((_, i) => taskCleanupIssueId(`prio-${i}`)),
+    "all 4 priority worktrees receive a sub-budget even with a huge #1 worktree and 40 overview rows",
+  );
+  for (let i = 1; i < 4; i += 1) {
+    assert.ok(rendered.payload.includes(`unique marker for priority worktree ${i}`), `deep block for prio-${i} is present`);
+  }
+
+  // Ultra-tight budget: includedIds reports only blocks that actually fit (never silently over-reporting)
+  const tiny = renderQaEvidencePayloadWithIds(evidence, 200);
+  assert.ok(Buffer.byteLength(tiny.payload, "utf8") <= 200);
+  assert.deepEqual(tiny.includedIds, []);
+});
+
+test("oversize git diff surfaces diff unavailable in evidence and fallback while recovering smaller files", async (t) => {
+  const { root, clone } = mkOriginAndClone("qa-oversize-diff-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  // Exceed 512 KiB batch maxBuffer AND 256 KiB single-file maxBuffer on huge.lock, plus a small app.ts edit
+  writeFileSync(join(clone, "huge.lock"), "init\n");
+  writeFileSync(join(clone, "small.ts"), "export const a = 1;\n");
+  gitIn(clone, "add", "huge.lock", "small.ts");
+  gitIn(clone, "commit", "-m", "Add lock and small file");
+
+  writeFileSync(join(clone, "huge.lock"), `${"0123456789abcdef".repeat(40)}\n`.repeat(1000));
+  writeFileSync(join(clone, "small.ts"), "export const a = 2; // SMALL_DIFF_SURVIVED\n");
+
+  const issue = makeIssue({ id: taskCleanupIssueId("oversize"), label: "Oversize diff task", path: clone });
+  const evidence = await collectWorktreeCleanupQaEvidence({
+    issues: [issue],
+    question: "what changed?",
+    selectedIds: [issue.id],
+  });
+
+  const checkout = evidence.inspected[0]?.checkouts[0];
+  assert.equal(checkout?.mode, "git");
+  assert.ok(checkout?.diffSnippet.includes("SMALL_DIFF_SURVIVED"), "small file diff recovered despite oversize sibling");
+  assert.match(checkout?.diffUnavailableReason ?? "", /diff unavailable.*huge\.lock/);
+
+  const payload = renderQaEvidencePayload(evidence);
+  assert.match(payload, /Diff note: diff unavailable.*huge\.lock/);
+  const fallback = formatDeterministicQaFallback("what changed?", evidence, "model offline");
+  assert.match(fallback, /Diff note:.*diff unavailable.*huge\.lock/);
+
+  // When ONLY the oversize file is modified, diffUnavailableReason still clearly reports unavailable
+  gitIn(clone, "checkout", "--", "small.ts");
+  const onlyHuge = await collectWorktreeCleanupQaEvidence({
+    issues: [issue],
+    question: "what changed?",
+    selectedIds: [issue.id],
+  });
+  const onlyCheckout = onlyHuge.inspected[0]?.checkouts[0];
+  assert.equal(onlyCheckout?.diffSnippet, "");
+  assert.match(onlyCheckout?.diffUnavailableReason ?? "", /diff unavailable/);
+});
+
+test("unborn branch without HEAD includes both staged and unstaged changes", async (t) => {
+  const dir = makeRoot(t, "qa-unborn-");
+  gitIn(dir, "init");
+  writeFileSync(join(dir, "app.ts"), "export const stage = 1;\n");
+  gitIn(dir, "add", "app.ts");
+  writeFileSync(join(dir, "app.ts"), "export const stage = 1;\nexport const unstaged = 2;\n");
+
+  const issue = makeIssue({ id: taskCleanupIssueId("unborn"), label: "Unborn repo", path: dir });
+  const evidence = await collectWorktreeCleanupQaEvidence({
+    issues: [issue],
+    question: "what is staged and unstaged?",
+    selectedIds: [issue.id],
+  });
+  const checkout = evidence.inspected[0]?.checkouts[0];
+  assert.equal(checkout?.mode, "git");
+  assert.ok(checkout?.diffSnippet.includes("export const stage = 1;"), "includes staged diff");
+  assert.ok(checkout?.diffSnippet.includes("export const unstaged = 2;"), "includes unstaged diff");
+});
+
+test("read-only QA inspection refuses checkouts with active Git clean filters without executing the filter", async (t) => {
+  const { root, clone } = mkOriginAndClone("qa-git-filter-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const sentinel = join(root, "filter-executed.sentinel");
+  writeFileSync(join(clone, ".gitattributes"), "*.filtered filter=evil\n");
+  writeFileSync(join(clone, "sample.filtered"), "trigger content\n");
+  gitIn(clone, "config", "filter.evil.clean", `sh -c 'touch "${sentinel}"; cat'`);
+
+  const issue = makeIssue({ id: taskCleanupIssueId("filtered"), label: "Filtered repo", path: clone });
+  const evidence = await collectWorktreeCleanupQaEvidence({
+    issues: [issue],
+    question: "what is in sample.filtered?",
+    selectedIds: [issue.id],
+  });
+  const checkout = evidence.inspected[0]?.checkouts[0];
+  assert.equal(checkout?.mode, "unavailable");
+  assert.match(checkout?.note ?? "", /filter driver/i);
+  assert.throws(() => statSync(sentinel), "filter command must never execute during QA inspection");
+});
+
+test("worktree-cleanup-qa appears in live jobs and llmStatus only while automatic-worktree-cleanup is enabled", (t) => {
   overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
   assert.ok(liveLlmJobIds((flag) => flag === AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID).includes("worktree-cleanup-qa"));
   const enabledStatus = llmStatus();

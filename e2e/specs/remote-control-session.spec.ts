@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
@@ -167,6 +167,32 @@ test.describe("an Agent SDK task session", () => {
     await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
     const again = page.locator(".console-detail").getByRole("switch", { name: "Remote Control" });
     await expect(again).toHaveAttribute("aria-checked", "true");
+
+    // A refused off is not a failed start: it says so, and Remote Control still reads on.
+    const refuseOff = join(daemon.recordDir, "remote-control-refuse-disable");
+    writeFileSync(refuseOff, "");
+    await again.click();
+    const refusedOff = page.locator(".console-detail").getByRole("alert").filter({ hasText: "Remote Control could not be turned off" });
+    await expect(refusedOff).toContainText("The bridge did not answer");
+    await expect(page.locator(".console-detail").getByText("Remote Control could not start")).toHaveCount(0);
+    await expect(again).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator(".console-detail").getByRole("status").filter({ hasText: "Remote Control on" })).toBeVisible();
+    await capture(page.locator(".console-detail .detail-head").locator(".."), "07-off-refused");
+    // Its retry asks for the off again, and this time the CLI accepts it.
+    rmSync(refuseOff);
+    await refusedOff.getByRole("button", { name: "Try again" }).click();
+    await expect(refusedOff).toHaveCount(0);
+    await expect(again).toHaveAttribute("aria-checked", "false");
+    await expect.poll(() => remoteRequests(daemon).filter((request) => request.enabled === false).length).toBe(2);
+    await expect(page.locator(".console-detail").getByRole("status").filter({ hasText: "Remote Control on" })).toHaveCount(0);
+    const afterRetry = await api<Array<{ remoteControl?: { state: string } }>>(daemon, "/api/sessions");
+    expect(afterRetry[0]?.remoteControl?.state ?? "off").toBe("off");
+
+    // Turned on again, then off from the switch: no confirmation for an off.
+    await again.click();
+    await page.getByRole("dialog", { name: /^Turn on Remote Control for .+\?$/ }).getByRole("button", { name: "Turn on Remote Control" }).click();
+    await expect(again).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator(".console-detail").getByRole("status").filter({ hasText: "Remote Control on" })).toBeVisible();
     await again.click();
     await expect(page.getByRole("dialog", { name: /Turn on Remote Control/ })).toHaveCount(0);
     await expect(again).toHaveAttribute("aria-checked", "false");

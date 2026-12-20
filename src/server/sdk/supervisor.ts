@@ -320,6 +320,13 @@ export class SdkSupervisor {
   /** A session-end close in flight, which a second ending stop awaits rather than cutting off. */
   private remoteEnding = new Map<string, Promise<void>>();
   /**
+   * The order of Remote Control requests per session: the sequence number of the latest enable and
+   * of the latest disable (a session end counts as one). A request overtaken by a newer one of the
+   * other kind neither reaches the driver late nor writes its answer over the newer one's.
+   */
+  private remoteOrder = new Map<string, { enable: number; disable: number }>();
+  private remoteSeq = 0;
+  /**
    * The handle last adopted for each session id, kept past teardown while its process scans
    * finish. A scan may record a lifetime only for its own handle, so a later adoption under
    * the same id never inherits a predecessor's absence proof.
@@ -1306,14 +1313,24 @@ export class SdkSupervisor {
    * refused. A disable forgets the remote session, so the next enable makes a new link.
    */
   setRemoteControl(id: string, enabled: boolean): Promise<SdkRemoteControlResult> {
+    const seq = this.noteRemoteRequest(id, enabled);
+    // A newer request of the other kind owns the stored value from here on.
+    const overtaken = () => {
+      const order = this.remoteOrder.get(id);
+      return !!order && (enabled ? order.disable : order.enable) > seq;
+    };
     const apply = async (handle: SdkSessionHandle): Promise<SdkRemoteControlResult> => {
       if (!handle.setRemoteControl) throw new Error(REMOTE_CONTROL_SDK_MISSING);
+      // An enable that waited in the queue behind a later disable never turns it back on.
+      if (enabled && overtaken()) return { state: "off" };
       const session = this.registry.getSession(id);
       const name = session ? remoteControlNameForSession(session) : remoteControlSessionName({ sessionName: id });
       const result = await handle.setRemoteControl(enabled, name);
-      setSdkSessionRemoteControl(id, result.state === "on"
-        ? { wanted: true, bridgeId: result.bridgeId, url: result.url }
-        : { wanted: false, bridgeId: null, url: null });
+      if (!overtaken()) {
+        setSdkSessionRemoteControl(id, result.state === "on"
+          ? { wanted: true, bridgeId: result.bridgeId, url: result.url }
+          : { wanted: false, bridgeId: null, url: null });
+      }
       return result;
     };
     // A disable never queues behind an enable still waiting on claude.ai (up to 60 seconds): it
@@ -1327,6 +1344,14 @@ export class SdkSupervisor {
       if (left > 0) this.remoteEnabling.set(id, left);
       else this.remoteEnabling.delete(id);
     });
+  }
+
+  /** Record a Remote Control request for `id` as the newest of its kind, and return its number. */
+  private noteRemoteRequest(id: string, enabled: boolean): number {
+    const seq = ++this.remoteSeq;
+    const order = this.remoteOrder.get(id) ?? { enable: 0, disable: 0 };
+    this.remoteOrder.set(id, enabled ? { ...order, enable: seq } : { ...order, disable: seq });
+    return seq;
   }
 
   /**
@@ -1354,14 +1379,20 @@ export class SdkSupervisor {
    * close the remote session, bounded: a driver that does not answer must not hold the stop. The
    * stored value is cleared only once the driver confirms. A close that fails or does not answer in
    * time turns it off but keeps the remote session id, so nothing re-enables it and a later ending
-   * stop can ask again. A second ending stop awaits the close in flight. Null when Remote Control
-   * was never on, which keeps every ordinary stop exactly as synchronous as it was.
+   * stop can ask again. A second ending stop awaits the close in flight. The end counts as the
+   * newest disable, so an enable still waiting neither turns it on nor is stored. Null when Remote
+   * Control was never on and no enable is waiting, which keeps every ordinary stop exactly as
+   * synchronous as it was.
    */
   private endRemoteControl(id: string): Promise<void> | null {
     const inFlight = this.remoteEnding.get(id);
     if (inFlight) return inFlight;
     const stored = getSdkSessionRemoteControl(id);
-    if (!stored?.wanted && !stored?.bridgeId) return null;
+    // An enable still queued or waiting on claude.ai counts: the row says off until it answers.
+    const enabling = this.remoteEnabling.has(id);
+    if (!stored?.wanted && !stored?.bridgeId && !enabling) return null;
+    // The end is the newest request: an enable that answers after it neither runs nor is stored.
+    this.noteRemoteRequest(id, false);
     const handle = this.handles.get(id);
     if (!handle?.setRemoteControl) {
       // No live driver to tell: the remote session cannot be closed now, and must not come back.
@@ -2817,6 +2848,7 @@ export class SdkSupervisor {
       this.pendingLaunchGoalPrompts.delete(id);
       this.launchGoalNoteKeys.delete(id);
       this.pendingContextFixed.delete(id);
+      if (!this.remoteEnabling.has(id)) this.remoteOrder.delete(id);
       // Decided before `stopping` is forgotten: nobody asked this driver to end. Not a stop, a
       // hibernation, a handoff or the daemon going down, so its runtime went away by itself.
       const unexpected = !this.shuttingDown && !this.stopping.has(id) && !this.endsHibernated(id) && !this.handingOff.has(id);

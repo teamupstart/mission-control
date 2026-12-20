@@ -2951,8 +2951,13 @@ rollouts do not currently expose every separately billed hosted-tool fee.
 Remote Control lets you reach a running Claude Code session from
 [claude.ai/code](https://claude.ai/code) and the Claude app on your phone. It is a preview
 behind the `remote-control` [feature flag](feature-flags.md) and is off for every session until
-you turn it on. Only you can turn it on, from the dashboard: no agent, MCP tool, script or phone
-user can.
+you turn it on. It is turned on from the dashboard. No MCP tool turns it on, and the routes
+refuse a caller that carries an agent marker (the machine token, a scout credential or an agent
+actor header), which includes a phone user steering a session. They also refuse a request that
+does not look like the dashboard's own page: a browser's `Sec-Fetch-Site: same-origin`, or an
+`Origin` that names the daemon's address. That is a context check, not authentication, and it
+asks for no desktop click. A local process that sends no agent marker and forges those headers is
+served as the dashboard. See [security](security.md#remote-control).
 
 **Agent SDK sessions.** A Claude session on the Agent SDK runtime shows a **Remote Control**
 switch in its header, beside the permission mode. It shortens to **Remote** when the header is

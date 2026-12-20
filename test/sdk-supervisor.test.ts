@@ -5889,3 +5889,90 @@ test("a close the CLI refuses as the session ends keeps the remote session id an
   assert.ok(lines.some((line) => line.includes("could not be turned off")), lines.join(" | "));
   assert.ok(lines.every((line) => !line.includes("Remote Control off for")), "off is logged only on a confirmed close");
 });
+
+/** A handle whose every Remote Control call waits for its own gate and then answers as asked. */
+function gatedHandle(calls: boolean[]) {
+  const gates: Array<{ enabled: boolean; answer: (result: "on" | "off") => void }> = [];
+  const handle = remoteHandle(calls);
+  handle.setRemoteControl = (enabled: boolean) => {
+    calls.push(enabled);
+    return new Promise((resolve) => {
+      gates.push({
+        enabled,
+        answer: (state) => resolve(state === "on"
+          ? { state: "on", url: "https://claude.ai/code/session_gate", bridgeId: `cse_gate_${gates.length}` }
+          : { state: "off" }),
+      });
+    });
+  };
+  return { handle, gates };
+}
+
+async function remoteSupervisor(t: { after: (fn: () => unknown) => void }, handle: FakeHandle) {
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({ ...START, taskId: null });
+  await drain();
+  return { supervisor, id: session.id };
+}
+
+test("an enable queued behind a later disable never turns Remote Control back on", async (t) => {
+  const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
+  const calls: boolean[] = [];
+  const { handle, gates } = gatedHandle(calls);
+  const { supervisor, id } = await remoteSupervisor(t, handle);
+  const first = supervisor.setRemoteControl(id, true);
+  const queued = supervisor.setRemoteControl(id, true);
+  await drain();
+  const off = supervisor.setRemoteControl(id, false);
+  await drain();
+  gates[1]!.answer("off");
+  assert.deepEqual(await off, { state: "off" });
+  gates[0]!.answer("off");
+  await first;
+  assert.deepEqual(await queued, { state: "off" }, "the queued enable answers off");
+  assert.deepEqual(calls, [true, false], "and never reaches the driver");
+  assert.equal(getSdkSessionRemoteControl(id)?.wanted, false);
+});
+
+test("a disable that answers after a later enable was stored does not overwrite it", async (t) => {
+  const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
+  const calls: boolean[] = [];
+  const { handle, gates } = gatedHandle(calls);
+  const { supervisor, id } = await remoteSupervisor(t, handle);
+  const first = supervisor.setRemoteControl(id, true);
+  await drain();
+  const slowOff = supervisor.setRemoteControl(id, false);
+  const again = supervisor.setRemoteControl(id, true);
+  await drain();
+  gates[0]!.answer("off");
+  await first;
+  await drain();
+  gates[2]!.answer("on");
+  assert.equal((await again).state, "on");
+  assert.equal(getSdkSessionRemoteControl(id)?.wanted, true);
+  gates[1]!.answer("off");
+  await slowOff;
+  const kept = getSdkSessionRemoteControl(id);
+  assert.deepEqual([kept?.wanted, kept?.bridgeId], [true, "cse_gate_3"], "the overtaken disable writes nothing");
+});
+
+test("a session end with an enable still waiting turns it off and never stores the late answer (D17)", async (t) => {
+  const { getSdkSessionRemoteControl } = await import("../src/server/sdk/store.ts");
+  const calls: boolean[] = [];
+  const { handle, gates } = gatedHandle(calls);
+  const { supervisor, id } = await remoteSupervisor(t, handle);
+  const enabling = supervisor.setRemoteControl(id, true);
+  await drain();
+  const stopping = supervisor.stop(id, { endRemoteControl: true });
+  await drain();
+  assert.deepEqual(calls, [true, false], "the end asks the driver to close even though the row still says off");
+  gates[1]!.answer("off");
+  await stopping;
+  gates[0]!.answer("on");
+  await enabling;
+  const ended = getSdkSessionRemoteControl(id);
+  assert.deepEqual([ended?.wanted, ended?.bridgeId], [false, null], "the late enable is not stored");
+});

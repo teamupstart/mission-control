@@ -2650,8 +2650,9 @@ rl.on("line", (line) => {
     // Remote Control, answered in the real CLI's shape (`session_url`, `bridge_session_id`,
     // `keeps_session_on_exit`) with a fixed fake link per remote session. `enabled: false` closes
     // it. A `remote-control-refuse-reattach` marker in the record dir makes a reattach fail the
-    // way a CLI refuses one, so a spec can drive the new-link path (D16). Every request is
-    // recorded under `claude-remote-control/`.
+    // way a CLI refuses one, so a spec can drive the new-link path (D16). A
+    // `remote-control-refuse-disable` marker makes a disable fail and leaves the remote session
+    // open. Every request is recorded under `claude-remote-control/`.
     if (frame.request?.subtype === "remote_control") {
       const request = frame.request;
       if (recordDir) {
@@ -2662,6 +2663,10 @@ rl.on("line", (line) => {
         );
       }
       if (!request.enabled) {
+        if (recordDir !== undefined && existsSync(join(recordDir, "remote-control-refuse-disable"))) {
+          emit({ type: "control_response", response: { subtype: "error", request_id: frame.request_id, error: "The bridge did not answer" } });
+          return;
+        }
         remoteBridge = null;
         emit({ type: "system", subtype: "worker_shutting_down", reason: "remote_control_disabled", uuid: randomUUID(), session_id: SESSION_ID });
         ok(frame.request_id, {});

@@ -98,7 +98,12 @@ export function registerRemoteControlRoutes(app: Hono, deps: RemoteControlRouteD
     if (!ready.ok) return c.json({ ok: false, error: ready.error ?? `${REMOTE_CONTROL_TERMINAL_BUSY}.` }, 409);
     // Typed and submitted the way the harness's `/clear` is (`sendText`), not pasted: a slash
     // command is a keystroke command, and a bracketed paste of one is text in the composer.
-    const sent = await sendText(session, command, true, paneDeps);
+    // Re-read at each write, not from the snapshot above: a turn that started while the pane was
+    // probed must stop both the typed command and its Enter.
+    const sent = await sendText(session, command, true, paneDeps, () => {
+      const live = registry.getSession(session.id);
+      return live && terminalAtPrompt(live) ? null : `${REMOTE_CONTROL_TERMINAL_BUSY}.`;
+    });
     if (!sent.ok) return c.json({ ok: false, error: sent.error ?? "The command could not be typed." }, 409);
     return c.json({ ok: true, message: REMOTE_CONTROL_TERMINAL_SENT });
   });

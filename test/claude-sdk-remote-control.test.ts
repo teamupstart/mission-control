@@ -317,13 +317,13 @@ test("a disable the CLI does not accept keeps Remote Control wanted, and the nex
   const handle = await spec.launch(launchOptions());
   await handle.setRemoteControl!(true, "Nova");
   await assert.rejects(handle.setRemoteControl!(false, "Nova"), { message: "The bridge did not answer" });
-  const failed = await remoteEvents(handle.events, (event) => event.state === "error");
-  assert.equal(failed.at(-1)!.error, "The bridge did not answer");
   // Turn off again: the CLI is asked, not skipped, and only its answer reads as off.
   failDisable = false;
   assert.deepEqual(await handle.setRemoteControl!(false, "Nova"), { state: "off" });
   assert.deepEqual(starts[0]!.remoteCalls.map((call) => call.enabled), [true, false, false]);
-  assert.deepEqual((await remoteEvents(handle.events, (event) => event.state === "off")).map((event) => event.state), ["off"]);
+  // The refused disable changed no state: the session read on until the CLI accepted the off.
+  const events = await remoteEvents(handle.events, (event) => event.state === "off");
+  assert.deepEqual(events.map((event) => event.state), ["connecting", "on", "off"]);
   await handle.stop();
 });
 

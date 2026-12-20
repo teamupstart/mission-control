@@ -88,8 +88,10 @@ export const REMOTE_CONTROL_TERMINAL_BUSY = "Available when the terminal is at i
 
 /**
  * Whether a terminal session is at its prompt right now: idle, and no menu or question on screen.
- * The dashboard's Send /remote-control button and the route that types it share this rule.
+ * Idle only: a session awaiting input or review may be showing a question the pane scan did not
+ * see, and the typed command and its Enter would answer it. The dashboard's Send /remote-control
+ * button and the route that types it share this rule.
  */
 export function terminalAtPrompt(session: Session): boolean {
-  return !agentActive(session) && session.state !== "exited" && session.state !== "stopping" && !activePaneDialog(session);
+  return session.state === "idle" && !agentActive(session) && !activePaneDialog(session);
 }

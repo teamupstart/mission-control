@@ -165,6 +165,9 @@ test("Send /remote-control waits for the terminal's prompt and is refused on an 
   const busy = mkSession({ id: "t1", runtime: "terminal", terminals: pane, state: "working" });
   assert.equal(terminalAtPrompt(busy), false);
   assert.equal(terminalAtPrompt({ ...busy, state: "idle" }), true);
+  // Idle only: a session waiting on the operator may show a question the pane scan missed.
+  assert.equal(terminalAtPrompt({ ...busy, state: "awaiting_input" }), false);
+  assert.equal(terminalAtPrompt({ ...busy, state: "awaiting_review" }), false);
   const { hono } = app([busy, mkSession()]);
   const refused = await post(hono, "/api/sessions/t1/remote-control/terminal");
   assert.equal(refused.status, 409);
@@ -207,6 +210,35 @@ test("Send /remote-control types the CLI's own command into an idle terminal and
   assert.deepEqual(pane.input, ["/remote-control"]);
   assert.ok(pane.argv.every((line) => !/ -p\b/.test(line)), `never a bracketed paste: ${pane.argv.join(" | ")}`);
   assert.match(pane.argv.at(-1) ?? "", /send-keys .*\bEnter$/, `submitted last: ${pane.argv.join(" | ")}`);
+});
+
+test("Send /remote-control types nothing into a terminal that is waiting on the operator", async () => {
+  setFlag(true);
+  const waiting = mkSession({ id: "t1", runtime: "terminal", terminals: [mkMuxHandle({ session: "dev", windowName: "@1" })], state: "awaiting_input" });
+  const pane = scriptedPane();
+  const { hono } = app([waiting], undefined, pane.deps);
+  const response = await post(hono, "/api/sessions/t1/remote-control/terminal");
+  assert.equal(response.status, 409);
+  assert.equal((await response.json() as { error: string }).error, `${REMOTE_CONTROL_TERMINAL_BUSY}.`);
+  assert.deepEqual(pane.input, []);
+});
+
+test("Send /remote-control re-reads the session at the write: a turn that started meanwhile stops it", async () => {
+  setFlag(true);
+  const idle = mkSession({ id: "t1", runtime: "terminal", terminals: [mkMuxHandle({ session: "dev", windowName: "@1" })], state: "idle" });
+  const sessions = [idle];
+  const pane = scriptedPane();
+  // The agent takes a turn while the pane is being probed, after the route read its snapshot.
+  const probe = pane.deps.pane;
+  pane.deps = { ...pane.deps, pane: (session) => {
+    sessions[0] = { ...idle, state: "working" } as Session;
+    return probe(session);
+  } };
+  const { hono } = app(sessions, undefined, pane.deps);
+  const response = await post(hono, "/api/sessions/t1/remote-control/terminal");
+  assert.equal(response.status, 409);
+  assert.deepEqual(pane.input, [], "neither the command nor its Enter was typed");
+  assert.ok(pane.argv.every((line) => !/send-keys .*\bEnter$/.test(line)), pane.argv.join(" | "));
 });
 
 test("Send /remote-control reports a failed write as a refusal, never as sent", async () => {

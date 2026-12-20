@@ -32982,7 +32982,9 @@ span.line-run-prov {
        was degraded - the same fixed 14px, and the only way from the header to the card that
        says what went wrong;
      - `.rc-switch` at "Remote" and `.rc-send` at its glyph, for the bind chip's reason: the
-       console detail is the only surface that turns Remote Control on;
+       console detail is the only surface that turns Remote Control on. A busy terminal's
+       `.rc-send` is disabled, so `Tooltip` wraps it in a `.tt-anchor`; that one anchor is kept
+       too (and no other), so the button and the reason it waits stay on the row;
      - `.detail-head-spacer`, which is zero width and holds the cluster's edge;
      - `.tt-desc`, which is Tooltip's hidden sentence and is what `aria-describedby` RESOLVES
        TO. `display: none` on those would take every explanation in this row out of the
@@ -32990,7 +32992,7 @@ span.line-run-prov {
    Everything on that list is either the session's identity or a fixed width, so past this
    rung the header's requirement no longer depends on what the session is carrying at all.
    That is what makes the fit provable rather than measured per fixture. */
-.detail-head[data-rung~="7"] > *:not(.agent-dot):not(.tk-tile):not(.detail-title):not(.badge):not(.workflow-bind-chip):not(.si-session-chip):not(.shaping-head-mark):not(.rc-switch):not(.rc-send):not(.detail-head-spacer):not(.tt-desc) {
+.detail-head[data-rung~="7"] > *:not(.agent-dot):not(.tk-tile):not(.detail-title):not(.badge):not(.workflow-bind-chip):not(.si-session-chip):not(.shaping-head-mark):not(.rc-switch):not(.rc-send):not(.tt-anchor:has(> .rc-send)):not(.detail-head-spacer):not(.tt-desc) {
   display: none;
 }
 

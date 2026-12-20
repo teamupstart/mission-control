@@ -951,10 +951,10 @@ class ClaudeSdkSession implements SdkSessionHandle {
         } catch (error) {
           if (generation === this.remoteGeneration) {
             // The CLI was not told: keep what was asked for, so a retry asks it again rather
-            // than reporting off over a remote session that may still be open.
+            // than reporting off over a remote session that may still be open. No state event:
+            // the session's Remote Control is what it was, and the refusal goes to the caller.
             this.remote = before;
             this.remoteUncertain = true;
-            this.out.emit({ kind: "remote_control", state: "error", error: remoteControlError(error) });
           }
           throw error;
         }

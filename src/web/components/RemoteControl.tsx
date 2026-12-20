@@ -76,6 +76,8 @@ export interface RemoteControlController {
   checked: boolean;
   /** The route's own refusal, shown in the band when the session carries no error of its own. */
   requestError: string | null;
+  /** Which change the route refused: a refused off leaves Remote Control on, and says so. */
+  failedChange: "on" | "off" | null;
   busy: boolean;
   confirmOpen: boolean;
   toast: { text: string; ok: boolean } | null;
@@ -97,6 +99,7 @@ export function useRemoteControl(session: Session, live: boolean): RemoteControl
   const state: RemoteControlState = session.remoteControl?.state ?? "off";
   const [pending, setPending] = useState<"on" | "off" | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
+  const [failedChange, setFailedChange] = useState<"on" | "off" | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; ok: boolean } | null>(null);
   const sessionId = session.id;
@@ -105,6 +108,7 @@ export function useRemoteControl(session: Session, live: boolean): RemoteControl
   useEffect(() => {
     setPending(null);
     setRequestError(null);
+    setFailedChange(null);
     setConfirmOpen(false);
     setToast(null);
   }, [sessionId]);
@@ -116,10 +120,14 @@ export function useRemoteControl(session: Session, live: boolean): RemoteControl
     const mine = ++seq.current;
     setPending(on ? "on" : "off");
     setRequestError(null);
+    setFailedChange(null);
     void api.setRemoteControl(sessionId, on).then((result) => {
       if (mine !== seq.current) return;
       setPending(null);
-      if (!result.ok) setRequestError(result.error ?? "Remote Control could not be changed.");
+      if (!result.ok) {
+        setRequestError(result.error ?? "Remote Control could not be changed.");
+        setFailedChange(on ? "on" : "off");
+      }
     });
   }, [sessionId]);
 
@@ -130,6 +138,7 @@ export function useRemoteControl(session: Session, live: boolean): RemoteControl
     state,
     checked,
     requestError,
+    failedChange,
     busy: pending !== null,
     confirmOpen,
     toast,
@@ -160,7 +169,7 @@ export function useRemoteControl(session: Session, live: boolean): RemoteControl
 /** View 1: the header switch. Its label shortens to "Remote" on the header ladder's rung 2. */
 export function RemoteControlSwitch({ rc }: { rc: RemoteControlController }): React.JSX.Element | null {
   if (!rc.offered) return null;
-  const failed = !rc.checked && (rc.state === "error" || rc.requestError !== null);
+  const failed = !rc.checked && (rc.state === "error" || (rc.requestError !== null && rc.failedChange !== "off"));
   const label = rc.checked
     ? "Turn Remote Control off. The claude.ai link stops opening this session."
     : "Turn on Remote Control: steer this session from claude.ai/code and the Claude app";
@@ -216,7 +225,34 @@ export function RemoteControlBand({ session, rc }: { session: Session; rc: Remot
   const copy = useCopyFeedback({ resetOn: session.remoteControl?.url ?? null });
   if (!rc.offered) return null;
   const remote = session.remoteControl;
-  const error = rc.state === "error" ? (remote?.error ?? rc.requestError) : rc.requestError;
+  // A refused off is not a failed start: Remote Control is still on, so its band stays and the
+  // refusal is said above it, with a retry of the off.
+  const offRefused = rc.failedChange === "off" && rc.requestError !== null && !rc.busy;
+  const startError = rc.failedChange === "off" ? null : rc.requestError;
+  const error = rc.state === "error" ? (remote?.error ?? startError) : startError;
+  const status = remoteControlStatusBand(session, rc, error, copy);
+  if (!offRefused) return status;
+  return (
+    <>
+      <div className="rc-band error" role="alert">
+        <span className="rc-lab"><span className="rc-dot error" aria-hidden />Remote Control could not be turned off</span>
+        <span className="rc-msg">{rc.requestError}</span>
+        <Tooltip label="Ask the CLI to turn it off again">
+          <button type="button" className="btn" onClick={rc.turnOff}>Try again</button>
+        </Tooltip>
+      </div>
+      {status}
+    </>
+  );
+}
+
+function remoteControlStatusBand(
+  session: Session,
+  rc: RemoteControlController,
+  error: string | null | undefined,
+  copy: ReturnType<typeof useCopyFeedback>,
+): React.JSX.Element | null {
+  const remote = session.remoteControl;
   if (error && !rc.busy) {
     return (
       <div className="rc-band error" role="alert">

@@ -6266,8 +6266,8 @@ body.is-pane-resizing {
    is selected as the flex item to clip behind its neighbours. */
 @container file-main (max-width: 560px) {
   .file-main > .file-toolbar {
-    gap: 4px;
-    padding-inline: 6px;
+    gap: 3px;
+    padding-inline: 5px;
   }
   .file-main > .file-toolbar .file-path {
     flex: 1 1 0;
@@ -6286,10 +6286,16 @@ body.is-pane-resizing {
   .file-main > .file-toolbar .file-comment-toggle,
   .file-main > .file-toolbar .file-publish,
   .file-main > .file-toolbar .open-in-btn {
-    padding-inline: 6px;
+    padding-inline: 5px;
+    gap: 3px;
   }
   .file-main > .file-toolbar .file-comment-controls {
-    gap: 4px;
+    gap: 3px;
+  }
+  .file-main > .file-toolbar .file-extract {
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
   }
 }
 .open-in { position: relative; flex: none; }
@@ -10819,6 +10825,7 @@ kbd {
   border-color: var(--focus-ring);
 }
 .transcript-input {
+  --textarea-block-chrome: 8px;
   flex: 1;
   min-width: 0;
   resize: vertical;
@@ -11795,6 +11802,7 @@ mark.find-hit.is-current {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-2);
+  --working-row-surface: var(--bg-2);
 }
 .pty-frame > .find-split {
   padding: 0 10px;
@@ -12189,7 +12197,7 @@ mark.find-hit.is-current {
 .transcript[data-view="terminal"] .compose-row {
   /* A multiline command still begins at the prompt. Centering this row put `mission (s) >`
      beside line three once the textarea grew to five lines. */
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 4px 8px;
   background: var(--control-surface);
@@ -12395,8 +12403,8 @@ mark.find-hit.is-current {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 26px;
-  height: 26px;
+  min-height: 28px;
+  height: 28px;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -32940,9 +32948,17 @@ span.line-run-prov {
   min-width: 0;
   margin: 8px;
   background: var(--bg-2);
+  --working-row-surface: var(--bg-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   overflow: hidden;
+}
+/* Board drill-in with "Show all sessions in sidebar" shares the Board's edge-to-edge track,
+   matching .board-detail so the detail fills the viewport height flush to the bottom edge. */
+.board-all-sessions > .console > .console-detail {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
 }
 .console-empty {
   margin: auto;
@@ -33432,7 +33448,7 @@ span.line-run-prov {
 /* Rung 2: the view and control menus already use icons. Tighten their spacing before
    the launchers give up their words. */
 .detail-tabs[data-rung~="2"] .conv-launch { gap: 4px; }
-.detail-tabs[data-rung~="2"] .foreman-rail { margin-left: 2px; }
+.detail-tabs[data-rung~="2"] .foreman-rail { margin-left: 0; }
 .detail-tabs[data-rung~="2"] .session-toolbar-btn { padding-inline: 6px; }
 /* Rung 3: the two launchers drop to their glyphs, giving up their keycaps and carets with
    the word - a chord hint floating beside a bare glyph reads as a second glyph, and the
@@ -34610,6 +34626,7 @@ span.line-run-prov {
   flex-grow: 1;
   min-width: 440px;
   background: var(--bg-2);
+  --working-row-surface: var(--bg-2);
 }
 /* Lay out the reader at its destination width while the outer track reveals it.
    Measuring a transcript inside the growing track starts at almost zero width, then
@@ -34677,6 +34694,7 @@ span.line-run-prov {
   background: var(--bg-2);
 }
 .board-col-head {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -40995,9 +41013,9 @@ body.foreman-sidecar-open .modal-backdrop {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 26px;
-  height: 26px;
-  margin-left: 4px;
+  min-height: 28px;
+  height: 28px;
+  margin-left: 3px;
   padding: 0 9px;
   background: var(--control-surface);
   border: 1px solid var(--border);

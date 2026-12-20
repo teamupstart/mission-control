@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test, expect } from "../fixtures/test.ts";
 
@@ -44,7 +44,11 @@ test("dispatch during drain explains the refusal and can still save to backlog",
   await page.keyboard.press("Escape");
   await dialog.getByPlaceholder("What should this agent do?").fill("Save this task for the next startup");
   await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
-  writeFileSync(join(daemon.home, "step-daemon-uptime"), String(60 * 60 * 1000));
+  // Publish by rename: the daemon switches clocks the first time the marker exists, and a
+  // half-written file would read as a step of 0 and leave the window open for the whole hour.
+  const step = join(daemon.home, "step-daemon-uptime.tmp");
+  writeFileSync(step, String(60 * 60 * 1000));
+  renameSync(step, join(daemon.home, "step-daemon-uptime"));
   await expect.poll(async () => {
     const health = await page.request.get(`${daemon.baseURL}/api/health`);
     return (await health.json()).liveRun;

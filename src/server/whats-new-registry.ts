@@ -2,6 +2,7 @@ import {
   ACHIEVEMENTS_FLAG_ID,
   COPILOT_FLAG_ID,
   INBOX_TITLE_BAR_FLAG_ID,
+  RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
   WORKFLOW_MCP_AUTHORING_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -9,6 +10,14 @@ import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
 export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
+  {
+    id: "resident-standing-instructions-preview",
+    introducedIn: "2.8.0",
+    featureFlag: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+    title: "Give every resident shared instructions",
+    body: "Write shared guidance in Every Resident under Settings > Standing instructions. It reaches resident launches only, and you can restart a running resident to apply an edit.",
+    action: { label: "Open Standing instructions", target: "settings/standing-instructions" },
+  },
   {
     id: "daemon-timed-live-runs",
     introducedIn: "2.7.0",
@@ -53,7 +62,15 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     introducedIn: "2.7.0",
     featureFlag: WORKFLOW_MCP_AUTHORING_FLAG_ID,
     title: "Sessions can read your workflow library",
-    body: "With the Workflow authoring through MCP preview on, a session can list and inspect your workflows, published versions, Personas, Session Actions and Commands through one MCP tool, and check a draft for errors without saving it. Sessions cannot change workflows yet.",
+    body: "With the Workflow authoring through MCP preview on, a session can list and inspect your workflows, published versions, Personas, Session Actions and Commands through one MCP tool, and check a draft for errors without saving it.",
+    illustration: "library",
+  },
+  {
+    id: "workflow-library-mcp-writes-preview",
+    introducedIn: "2.7.0",
+    featureFlag: WORKFLOW_MCP_AUTHORING_FLAG_ID,
+    title: "Sessions can draft workflows for you",
+    body: "With the Workflow authoring through MCP preview on, a session can create and edit workflow drafts, custom Personas that nothing uses, and custom Session Actions through the same MCP tool, and an open Workflow Builder shows its changes. Publishing a workflow is still yours to do.",
     illustration: "library",
   },
 ];

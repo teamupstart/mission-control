@@ -921,6 +921,12 @@ export interface Session {
    */
   connectorsNotice?: SessionContextNotice;
   /**
+   * Remote Control on an Agent SDK session (`remote-control` preview): off, connecting, on with
+   * its claude.ai link, or the CLI's error. Absent for a session that never had it turned on and
+   * for every terminal session. The link is the operator's alone; see `SessionRemoteControl`.
+   */
+  remoteControl?: import("./remote-control.ts").SessionRemoteControl;
+  /**
    * Every terminal pane this session is reachable through, in naming-priority order and at
    * most one per backend. Empty for an unintegrated terminal or an SDK runtime.
    *
@@ -4302,6 +4308,11 @@ export type ServerEvent =
        * `docs/voice.md` for notice triggers.
        */
       voiceReplyDeliveryFailures?: import("./voice-replies.ts").VoiceReplyDeliveryFailure[];
+      /**
+       * Bounded in-memory automatic Inbox Reply summaries (`focused-inbox` Phase 5), at most 100
+       * groups / 4 KiB each, plus safe content-free fallback reason codes. Absent when off.
+       */
+      inboxReplySummaries?: import("./inbox/automatic-summaries-types.ts").InboxReplySummarySnapshot;
       tasks: Task[];
       personas: PersonaView[];
       /**
@@ -4481,6 +4492,12 @@ export type ServerEvent =
        */
       storageHealth?: import("./storage-health.ts").StorageHealth | null;
       /**
+       * Worktrees automatic cleanup left for the operator, read live from the daemon's sweep.
+       * The empty state while `automatic-worktree-cleanup` is off. Optional so a snapshot from
+       * an older daemon still parses; absent reads as nothing flagged.
+       */
+      worktreeCleanupAttention?: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState;
+      /**
        * The latest committed restore marker, or null when this daemon has restored nothing.
        * Bounded to the same three public scalars as the incremental event. A fresh browser
        * baselines it; a reconnect compares it with the marker seen before the stream gap.
@@ -4514,6 +4531,12 @@ export type ServerEvent =
   | { type: "voice_reply_delivery_failure_remove"; id: string }
   /** The whole list of speakers whose Replies are muted, after a mute or an unmute. */
   | { type: "reply_mutes"; mutes: import("./voice-replies.ts").ReplyMute[] }
+  /** Validated automatic AI summary for one Inbox Reply group (`focused-inbox` Phase 5). */
+  | { type: "inbox_reply_summary_upsert"; summary: import("./inbox/automatic-summaries-types.ts").InboxReplyGroupSummary }
+  /** Invalidate one Inbox Reply group's AI summary and optionally record a safe local reason. */
+  | { type: "inbox_reply_summary_remove"; groupKey: string; generation: number; reason?: import("./inbox/automatic-summaries-types.ts").InboxSummaryFallbackReason }
+  /** Clear all derived Inbox Reply summaries (e.g. opt-out, flag rollback, or generation reset). */
+  | { type: "inbox_reply_summaries_clear"; generation: number }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
   | { type: "persona_upsert"; persona: PersonaView }
@@ -4735,6 +4758,12 @@ export type ServerEvent =
    */
   | { type: "worktrees_changed"; source?: "automatic_cleanup" }
   /**
+   * What automatic worktree cleanup has flagged for the operator changed: a sweep finished, a
+   * flagged worktree was resolved elsewhere, or a question about them was asked or answered.
+   * Carries the whole bounded state (at most 128 records), replaced whole by the receiver.
+   */
+  | { type: "worktree_cleanup_changed"; state: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState }
+  /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing
    * leaves the aggregate unchanged and publishes no frame.
@@ -4888,6 +4917,11 @@ export interface TranscriptMessage {
    */
   originSession?: TurnOriginSession;
   /**
+   * The device a Remote Control turn (`origin: "remote"`) was typed on, as Claude Code recorded it
+   * on the turn's row (`clientPlatform`: `android`, `ios`, `web`). Present only beside that origin.
+   */
+  clientPlatform?: string;
+  /**
    * True when this user turn may be a delegated message whose sender could not be established
    * (its words raced another send, or the send boundary was unknown). It carries no `origin`,
    * so it reads unlabelled; readers that count the operator's own words must skip it.
@@ -4972,8 +5006,36 @@ export type TranscriptPresentation =
  * The transcript file records all of them exactly as it records a person's typing, so without this the log credits the human
  * with instructions they never wrote - and hides the machinery doing its job. `intent` is the
  * notice the daemon sends when a session's intent changes (`src/server/intent/notice.ts`).
+ *
+ * `remote` is the one origin that IS the operator: a message typed into a Remote Control session
+ * from the Claude app or claude.ai/code, which Claude Code records on its own row
+ * (`origin.kind: "human"` with a `clientPlatform`). It is labelled so the dashboard can say where
+ * it came from, and counted as the operator's own steering everywhere else (`operatorTurn`).
+ * Appended last: the values are append-only.
  */
-export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent";
+export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent" | "remote";
+
+/** The origins Mission Control itself delivers a turn under; `remote` is typed on another device. */
+export type DeliveredTurnOrigin = Exclude<TurnOrigin, "remote">;
+
+/**
+ * Whether a user turn is the operator's own words: no other sender attributed, or typed by the
+ * operator through Remote Control. The ONE rule every reader that counts the operator's steering
+ * (Goal, Foreman, workflows, retros, the dashboard's "Yours") applies, so a new operator channel
+ * is added here rather than at each reader.
+ */
+export function operatorTurn(message: Pick<TranscriptMessage, "role" | "origin" | "originUnresolved">): boolean {
+  return message.role === "user" && operatorOrigin(message.origin) && !message.originUnresolved;
+}
+
+/**
+ * Whether a turn's origin is the operator's own: none attributed, or typed through Remote Control.
+ * `operatorTurn` and every reader that looks at an origin alone use it, so a new operator channel
+ * is added here once.
+ */
+export function operatorOrigin(origin: TurnOrigin | undefined): origin is undefined | "remote" {
+  return origin === undefined || origin === "remote";
+}
 
 /** The session that typed a delegated turn: its id, and its name when the turn was sent. */
 export interface TurnOriginSession {

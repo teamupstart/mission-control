@@ -48,6 +48,14 @@ export interface CallHoldSummary {
   active: boolean;
   /** When the current hold began, or null outside a call. */
   since: number | null;
+  /**
+   * A call is detected and spoken replies are muted now, whether or not lines are held. Set only on
+   * the voice state's summary, where it tells the held list that Play would be refused. Absent
+   * elsewhere, and absent means not known to be muting.
+   */
+  muting?: boolean;
+  /** A call is detected now, whatever it does to spoken replies. Set only on the voice state's summary. */
+  call?: boolean;
   /** Lines still waiting to be played: the tray's count. */
   unread: number;
   /** Every line the list shows, read or not. */

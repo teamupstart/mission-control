@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
+import { openShaperDetails } from "../fixtures/shaping-details.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { startFakeOAuthServer, type FakeOAuthServer } from "../../test/fixtures/fake-oauth-server.mjs";
@@ -38,6 +39,7 @@ async function capture(window: Page, name: string): Promise<void> {
 
 /** Dry-run the shaper against the daemon's repository and hand back the result region. */
 async function dryRun(window: Page, daemon: DaemonHandle): Promise<{ dialog: Locator; result: Locator }> {
+  await openShaperDetails(window, "Signed guidance");
   await window.getByRole("button", { name: "Dry-run Signed guidance" }).click();
   const dialog = window.getByRole("dialog", { name: "Dry-run Signed guidance" });
   await expect(dialog).toBeVisible();
@@ -70,6 +72,7 @@ test("an operator signs a shaper in and out from Settings, sees each state live,
   }, null, 2));
   await dialog.getByRole("button", { name: "Save switched off" }).click();
   await expect(dialog).toHaveCount(0);
+  await openShaperDetails(page, "Signed guidance");
   await expect(row(page)).toContainText(`Signs in: OAuth, scope mcp:context, at ${new URL(fake.issuer).origin}`);
   await expect(signIn(page)).toContainText("Not signed in.");
   await expect(signIn(page).getByRole("button")).toHaveCount(1);
@@ -111,6 +114,7 @@ test("an operator signs a shaper in and out from Settings, sees each state live,
 
   // A reload drops the link this window held.
   await page.reload();
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Waiting for the browser. Started in another window, or before this page was reloaded.");
   await expect(page.getByRole("button", { name: "Sign in Signed guidance" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Cancel sign-in for Signed guidance" })).toBeVisible();
@@ -204,7 +208,9 @@ test("a window whose pending sign-in another window replaced stops offering its 
   const other = await page.context().newPage();
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
   await other.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
+  await openShaperDetails(other, "Signed guidance");
   await expect(signIn(other)).toContainText("Not signed in.");
 
   // The first window starts a sign-in and holds its link.
@@ -279,7 +285,9 @@ test("an older sign-in reply that lands after a newer attempt on the same connec
     status: 200, contentType: "text/html", body: "<!doctype html><title>Held</title><p>Held by the test.</p>",
   }));
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed twin");
   const twin = panel(page).getByRole("group", { name: "Sign-in for Signed twin" });
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
   await expect(twin).toContainText("Not signed in.");
 
@@ -318,6 +326,7 @@ test("an older sign-in reply that lands after a newer attempt on the same connec
   await page.unroute("**/api/shaping/sign-in");
   await expect(page.getByRole("button", { name: "Open the sign-in page for Signed guidance" })).toBeEnabled();
   for (const label of ["Signed guidance", "Signed twin"]) {
+    await openShaperDetails(page, `${label}`);
     const rowSignIn = panel(page).getByRole("group", { name: `Sign-in for ${label}` });
     await expect(rowSignIn).toContainText("Waiting for the browser.");
     await expect(rowSignIn).not.toContainText("Started in another window");
@@ -381,7 +390,9 @@ test("two sign-in replies on one connection that land before either list frame, 
   });
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
   await page.reload();
+  await openShaperDetails(page, "Signed twin");
   const twin = panel(page).getByRole("group", { name: "Sign-in for Signed twin" });
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
   await expect(twin).toContainText("Not signed in.");
   // Every page either reply opens: only B's may open one, since A's URL is the replaced attempt's.
@@ -428,6 +439,7 @@ test("two sign-in replies on one connection that land before either list frame, 
   // The daemon's frames arrive in the order it sent them: A's attempt pending, then B's.
   await page.evaluate(() => { (window as unknown as { signInFrames: { release: () => void } }).signInFrames.release(); });
   for (const label of ["Signed guidance", "Signed twin"]) {
+    await openShaperDetails(page, `${label}`);
     const rowSignIn = panel(page).getByRole("group", { name: `Sign-in for ${label}` });
     await expect(rowSignIn).toContainText("Waiting for the browser.");
     await expect(rowSignIn).not.toContainText("Started in another window");
@@ -460,6 +472,7 @@ test("a refused sign-in, an unsafe sign-in link and a refused sign-out each show
   });
   expect(registered.status).toBe(200);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
   // Any tab the dashboard opens is counted: none may open for a refusal or an unsafe link.
   let tabs = 0;
@@ -569,6 +582,7 @@ test("Sign out on a sign-in no shaper uses ends that connection's sign-in only, 
 
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
   const unused = panel(page).getByRole("group", { name: "Sign-ins no shaper uses" });
+  await openShaperDetails(page, "context-guidance");
   await expect(panel(page).getByRole("group", { name: "Sign-in for context-guidance" })).toContainText("Signed in");
   await expect(unused).toHaveCount(0);
 
@@ -641,6 +655,7 @@ test("a sign-out refusal that lands after another window signed the connection o
   expect((await fetch(authorizationUrl)).status).toBe(200);
 
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Signed in until Mission Control restarts. Kept in memory.");
 
   // This window's Sign out is held in flight, to be refused when released.
@@ -691,6 +706,7 @@ test("in the desktop app the sign-in page goes to the desktop bridge, and a brid
   expect(put.status).toBe(200);
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
   let tabs = 0;
   page.on("popup", () => { tabs++; });
@@ -768,6 +784,7 @@ test("a sign-in reply that lands after shaper-sign-in was switched off opens no 
   await setFlag(daemon, "shaper-sign-in", true);
   await registerSignedGuidance(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
   let tabs = 0;
   page.on("popup", () => { tabs++; });
@@ -812,6 +829,7 @@ test("a desktop bridge failure that lands after another window cancelled the sig
   await setFlag(daemon, "shaper-sign-in", true);
   await registerSignedGuidance(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
 
   // A desktop bridge whose call stays open until the test fails it.
@@ -854,6 +872,7 @@ test("a desktop bridge failure that lands after another window replaced the pend
   await setFlag(daemon, "shaper-sign-in", true);
   await registerSignedGuidance(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
 
   // A desktop bridge whose call stays open until the test fails it.
@@ -901,6 +920,7 @@ test("a sign-in refusal that lands after the flag went off and on again is not s
   await setFlag(daemon, "shaper-sign-in", true);
   await registerSignedGuidance(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
 
   // The Sign in is held in flight, to be refused when released.
@@ -941,6 +961,7 @@ test("a sign-out refusal that lands after another window changed the shaper's sc
   const { authorizationUrl } = await started.json() as { authorizationUrl: string };
   expect((await fetch(authorizationUrl)).status).toBe(200);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Signed in until Mission Control restarts. Kept in memory.");
 
   // This window's Sign out is held in flight, to be refused when released.
@@ -987,6 +1008,7 @@ test("a sign-in reply that lands after another window changed the shaper's scope
   await setFlag(daemon, "shaper-sign-in", true);
   await registerSignedGuidance(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
   let tabs = 0;
   page.on("popup", () => { tabs++; });
@@ -998,6 +1020,7 @@ test("a sign-in reply that lands after another window changed the shaper's scope
       } }),
     });
     expect(put.status).toBe(200);
+    await openShaperDetails(page, "Signed guidance");
     await expect(row(page)).toContainText(`Signs in: OAuth, scope ${scope}`);
   };
   /**
@@ -1022,6 +1045,7 @@ test("a sign-in reply that lands after another window changed the shaper's scope
   };
 
   const refused = await holdSignIn({ refuse: "Refused for this test: about the old scope." });
+  await openShaperDetails(page, "Signed guidance");
   await page.getByRole("button", { name: "Sign in Signed guidance" }).click();
   await refused.arrived;
   await rescope("mcp:other");
@@ -1052,6 +1076,7 @@ test("a desktop bridge failure that lands after another window changed the shape
   await setFlag(daemon, "shaper-sign-in", true);
   await registerSignedGuidance(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
 
   // A desktop bridge whose call stays open until the test fails it.
@@ -1112,6 +1137,7 @@ test("a refusal shown on a row goes once another window changes what the shaper 
   await setFlag(daemon, "shaper-sign-in", true);
   await registerSignedGuidance(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Not signed in.");
 
   await page.route("**/api/shaping/sign-in", (route) => route.request().method() !== "POST" ? route.fallback()
@@ -1160,6 +1186,7 @@ test("the row shows a sign-in kept in the Keychain, and one being renewed with i
   // A hash-only navigation keeps the document, so reload for the init script to take hold.
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
   await page.reload();
+  await openShaperDetails(page, "Signed guidance");
   await expect(signIn(page)).toContainText("Signed in until Mission Control restarts. Kept in memory.");
   await expect.poll(() => page.evaluate(() => Boolean((window as unknown as { signInStream?: EventSource }).signInStream))).toBe(true);
   const listed = await (await fetch(`${daemon.baseURL}/api/shaping`)).json() as { signIns: Array<Record<string, unknown> & { shapers: string[] }> };

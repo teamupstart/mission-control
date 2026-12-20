@@ -10,7 +10,8 @@ import type { ReviewComparison } from "./review-comparison.ts";
 import { inspectorProgress } from "./local-inspector-recovery.ts";
 import { assertInspectorDispatch } from "./local-inspector-ledger.ts";
 import type { EvidenceRef, PersonaVerdict, WorkflowJudgeRepairPolicy, WorkflowRunEndedReason } from "@shared/workflow.ts";
-import { WORKFLOW_RUN_ENDED_REASONS } from "@shared/workflow.ts";
+import { WORKFLOW_RUN_ENDED_REASONS, type WorkflowPublishedBy } from "@shared/workflow.ts";
+import { WorkflowPublishedBySchema } from "@shared/protocol.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema, SpendReportSchema } from "@shared/protocol.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
@@ -227,6 +228,7 @@ import type {
   WorkflowCommandArtifactDescriptor,
   WorkflowAssetReferenceSet,
   WorkflowRunIntentProvenance,
+  PublishedWorkflowGraph,
 } from "@shared/workflow.ts";
 import {
   freezeWorkflowRunIntent,
@@ -1456,7 +1458,22 @@ const WorkflowVersionRowSchema = z.object({
     .nullable().optional().default(null),
   binding_defaults_json: nonempty,
   published_at: integer,
+  published_by_json: nullableText.optional().default(null),
 });
+
+/**
+ * A stored attribution, or none. An unreadable value reads as none rather than failing the row:
+ * attribution is history shown beside a version, never something a run depends on.
+ */
+function readPublishedBy(value: string | null): { publishedBy?: WorkflowPublishedBy } {
+  if (value === null) return {};
+  try {
+    const parsed = WorkflowPublishedBySchema.safeParse(JSON.parse(value));
+    return parsed.success ? { publishedBy: parsed.data } : {};
+  } catch {
+    return {};
+  }
+}
 
 export function parseWorkflowVersionRow(value: unknown): WorkflowVersion {
   const row = parseShape("workflow_versions", WorkflowVersionRowSchema, value);
@@ -1483,6 +1500,7 @@ export function parseWorkflowVersionRow(value: unknown): WorkflowVersion {
       WorkflowBindingDefaultsSchema,
     ),
     publishedAt: row.published_at,
+    ...readPublishedBy(row.published_by_json),
   };
 }
 
@@ -1515,6 +1533,7 @@ export function parseWorkflowVersionMetadataRow(value: unknown): WorkflowVersion
     ),
     ...(row.read_personas ? { readPersonaIds: JSON.parse(row.read_personas) as string[] } : {}),
     publishedAt: row.published_at,
+    ...readPublishedBy(row.published_by_json),
   };
 }
 
@@ -2939,6 +2958,24 @@ export type WorkflowPublishWrite =
   | {
       ok: false;
       reason: "not_found" | "revision_conflict" | "publish_request_id_required" | "archived" | "validation" | "builtin";
+      current: WorkflowDefinition | null;
+      diagnostics?: WorkflowDiagnostic[];
+    };
+
+/** What `publishPreview` says a publish of this draft would produce. It writes nothing. */
+export type WorkflowPublishPreview =
+  | {
+      ok: true;
+      workflow: WorkflowDefinition;
+      /** The version an apply would insert, or the existing one when `alreadyPublished`. */
+      version: number;
+      fingerprint: string;
+      graph: PublishedWorkflowGraph;
+      alreadyPublished: boolean;
+    }
+  | {
+      ok: false;
+      reason: "not_found" | "revision_conflict" | "archived" | "validation" | "builtin";
       current: WorkflowDefinition | null;
       diagnostics?: WorkflowDiagnostic[];
     };
@@ -4745,13 +4782,16 @@ export class WorkflowStore {
       `INSERT INTO workflow_versions (
          id, workflow_id, version, source_draft_revision, source_snapshot_fingerprint, graph_json,
          completion_policy_json, resumption_policy, evidence_readiness_policy,
-         binding_defaults_json, published_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         binding_defaults_json, published_at, published_by_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+    // Attribution is history beside the version, not part of what it froze: an export taken
+    // before attribution existed still matches the same version stored with it.
+    const frozen = ({ publishedBy: _publishedBy, ...version }: WorkflowVersion) => canonical(version);
     for (const row of staged.workflowVersions) {
       const byId = this.db.prepare(`SELECT * FROM workflow_versions WHERE id = ?`).get(row.id);
       if (byId) {
-        if (canonical(parseWorkflowVersionRow(byId)) !== canonical(row)) {
+        if (frozen(parseWorkflowVersionRow(byId)) !== frozen(row)) {
           throw new Error(`Immutable workflow version ${row.id} changed during restore`);
         }
         continue;
@@ -4773,6 +4813,7 @@ export class WorkflowStore {
         row.evidenceReadinessPolicy,
         JSON.stringify(row.bindingDefaults),
         row.publishedAt,
+        row.publishedBy ? JSON.stringify(row.publishedBy) : null,
       );
     }
 
@@ -4823,7 +4864,10 @@ export class WorkflowStore {
     }
     for (const row of staged.workflowVersions) {
       const restored = this.getWorkflowVersionById(row.id);
-      if (!restored || canonical(restored) !== canonical(row)) {
+      // An export without attribution matches a version stored with it; one that names it must
+      // find it unchanged.
+      if (!restored || frozen(restored) !== frozen(row)
+        || (row.publishedBy !== undefined && canonical(restored.publishedBy ?? null) !== canonical(row.publishedBy))) {
         throw new Error(`Workflow version ${row.id} failed final restore validation`);
       }
     }
@@ -5308,7 +5352,7 @@ export class WorkflowStore {
     const rows = this.db.prepare(
       `SELECT id, workflow_id, version, source_draft_revision,
               completion_policy_json, resumption_policy, evidence_readiness_policy,
-              binding_defaults_json, published_at,
+              binding_defaults_json, published_at, published_by_json,
               (SELECT json_group_array(json_extract(n.value,'$.persona.sourcePersonaId'))
                FROM json_each(CASE WHEN json_valid(graph_json) THEN graph_json END,'$.nodes') n
                WHERE CASE WHEN n.type='object' THEN json_extract(n.value,'$.kind')='persona'
@@ -5334,12 +5378,106 @@ export class WorkflowStore {
     try { return parseWorkflowVersionRow(row); } catch (error) { diagnose(error); return null; }
   }
 
+  /**
+   * The graph a publish of this draft would freeze, read from these exact catalogs, with its
+   * fingerprint. One builder for `publishWorkflow` and `publishPreview`, so the fingerprint a card
+   * shows is the one its apply compares.
+   */
+  private publishSnapshot(
+    workflow: WorkflowDefinition,
+    personas: readonly Persona[],
+    sessionActions: readonly SessionAction[],
+  ): { ok: true; graph: PublishedWorkflowGraph; fingerprint: string } | { ok: false; diagnostics: WorkflowDiagnostic[] } {
+    const validation = this.validateDraft(workflow, { personas: [...personas], sessionActions: [...sessionActions] });
+    if (!validation.valid) return { ok: false, diagnostics: validation.diagnostics };
+    const personaMap = new Map(personas.map((persona) => [persona.id, persona]));
+    const actionMap = new Map(sessionActions.map((action) => [action.id, action]));
+    const graph = {
+      nodes: workflow.draft.nodes.map((node) => {
+        if (node.kind === "session_action") {
+          const action = actionMap.get(node.sessionActionId);
+          if (!action || action.archivedAt !== null) {
+            throw new Error(
+              `validated session action ${node.sessionActionId} disappeared during Publish`,
+            );
+          }
+          return {
+            id: node.id,
+            kind: "session_action" as const,
+            position: node.position,
+            action: sessionActionSnapshotOf(action),
+          };
+        }
+        if (node.kind !== "persona") return node;
+        const persona = personaMap.get(node.personaId);
+        if (!persona || persona.archivedAt !== null) {
+          throw new Error(`validated Persona ${node.personaId} disappeared during Publish`);
+        }
+        return {
+          id: node.id,
+          kind: "persona" as const,
+          position: node.position,
+          persona: personaSnapshotOf(persona),
+          // Copied BESIDE the snapshot, from the draft node rather than from the Persona
+          // row, and only when the draft had one. That separation is what a published
+          // version needs to keep answering: the snapshot says what the Persona
+          // recommended when this version was cut, this says what the workflow chose, and
+          // a version that merged them could never tell an operator which of the two they
+          // are looking at.
+          ...withExecutionOverride(node.executionOverride),
+          ...withRecheckAfterRepair(node.recheckAfterRepair),
+        };
+      }),
+      edges: workflow.draft.edges,
+    } as PublishedWorkflowGraph;
+    return { ok: true, graph, fingerprint: workflowGraphFingerprint(graph) };
+  }
+
+  /** The version number the next publish of a row workflow would insert. */
+  private nextVersionNumber(id: string): number {
+    return Number((this.db.prepare(
+      `SELECT COALESCE(MAX(version), 0) AS value FROM workflow_versions WHERE workflow_id = ?`,
+    ).get(id) as { value: number }).value) + 1;
+  }
+
+  /**
+   * What publishing this draft now would produce, writing nothing: the same validation and
+   * snapshot build as `publishWorkflow`. `alreadyPublished` follows the rule a publish with a
+   * `requestId` applies, never the legacy one: true only when a version of this workflow already
+   * has this source draft revision AND this exact snapshot fingerprint. So an unchanged draft
+   * whose frozen Persona or Action changed since its last version is not already published, and
+   * would become a new version. `version` is that existing version's number, or the next one.
+   */
+  publishPreview(id: string, expectedDraftRevision: number): WorkflowPublishPreview {
+    const shipped = this.builtinWorkflowById(id);
+    if (shipped) return { ok: false, reason: "builtin", current: shipped.definition };
+    const workflow = this.getWorkflow(id);
+    if (!workflow) return { ok: false, reason: "not_found", current: null };
+    if (workflow.archivedAt !== null) return { ok: false, reason: "archived", current: workflow };
+    if (workflow.draftRevision !== expectedDraftRevision) return { ok: false, reason: "revision_conflict", current: workflow };
+    const snapshot = this.publishSnapshot(workflow, this.listPersonasInTransaction(), this.listSessionActionsInTransaction());
+    if (!snapshot.ok) return { ok: false, reason: "validation", current: workflow, diagnostics: snapshot.diagnostics };
+    const existing = this.db.prepare(
+      `SELECT version FROM workflow_versions WHERE workflow_id = ? AND source_draft_revision = ? AND source_snapshot_fingerprint = ?`,
+    ).get(id, expectedDraftRevision, snapshot.fingerprint) as { version: number } | undefined;
+    return {
+      ok: true,
+      workflow,
+      version: existing ? Number(existing.version) : this.nextVersionNumber(id),
+      fingerprint: snapshot.fingerprint,
+      graph: snapshot.graph,
+      alreadyPublished: existing !== undefined,
+    };
+  }
+
   publishWorkflow(
     id: string,
     expectedDraftRevision: number,
     versionId: string,
     publishedAt = Date.now(),
     requestId?: string,
+    /** Who is publishing, stored on a version this call inserts. A version reused is unchanged. */
+    publishedBy?: WorkflowPublishedBy,
   ): WorkflowPublishWrite {
     return this.mutate(() => {
       // A built-in arrives published. Refusing here rather than at the route is what stops a
@@ -5372,53 +5510,11 @@ export class WorkflowStore {
       // these exact lists. Re-reading either after validation would open the window this
       // whole method exists to close: an action archived between the two reads would pass
       // validation and then be frozen into an immutable version as a live source.
-      const personas = this.listPersonasInTransaction();
-      const sessionActions = this.listSessionActionsInTransaction();
-      const validation = this.validateDraft(workflow, { personas, sessionActions });
-      if (!validation.valid) {
-        return { ok: false, reason: "validation", current: workflow, diagnostics: validation.diagnostics };
+      const snapshot = this.publishSnapshot(workflow, this.listPersonasInTransaction(), this.listSessionActionsInTransaction());
+      if (!snapshot.ok) {
+        return { ok: false, reason: "validation", current: workflow, diagnostics: snapshot.diagnostics };
       }
-      const personaMap = new Map(personas.map((persona) => [persona.id, persona]));
-      const actionMap = new Map(sessionActions.map((action) => [action.id, action]));
-      const graph = {
-        nodes: workflow.draft.nodes.map((node) => {
-          if (node.kind === "session_action") {
-            const action = actionMap.get(node.sessionActionId);
-            if (!action || action.archivedAt !== null) {
-              throw new Error(
-                `validated session action ${node.sessionActionId} disappeared during Publish`,
-              );
-            }
-            return {
-              id: node.id,
-              kind: "session_action" as const,
-              position: node.position,
-              action: sessionActionSnapshotOf(action),
-            };
-          }
-          if (node.kind !== "persona") return node;
-          const persona = personaMap.get(node.personaId);
-          if (!persona || persona.archivedAt !== null) {
-            throw new Error(`validated Persona ${node.personaId} disappeared during Publish`);
-          }
-          return {
-            id: node.id,
-            kind: "persona" as const,
-            position: node.position,
-            persona: personaSnapshotOf(persona),
-            // Copied BESIDE the snapshot, from the draft node rather than from the Persona
-            // row, and only when the draft had one. That separation is what a published
-            // version needs to keep answering: the snapshot says what the Persona
-            // recommended when this version was cut, this says what the workflow chose, and
-            // a version that merged them could never tell an operator which of the two they
-            // are looking at.
-            ...withExecutionOverride(node.executionOverride),
-            ...withRecheckAfterRepair(node.recheckAfterRepair),
-          };
-        }),
-        edges: workflow.draft.edges,
-      };
-      const fingerprint = workflowGraphFingerprint(graph);
+      const { graph, fingerprint } = snapshot;
       const publishResult = (version: WorkflowVersion, idempotent: boolean) => {
         if (requestId) this.db.prepare(`INSERT INTO workflow_publish_requests(workflow_id,request_id,version_id)
           VALUES(?,?,?)`).run(id, requestId, version.id);
@@ -5434,15 +5530,13 @@ export class WorkflowStore {
         }
         return publishResult(version, true);
       }
-      const next = Number((this.db.prepare(
-        `SELECT COALESCE(MAX(version), 0) AS value FROM workflow_versions WHERE workflow_id = ?`,
-      ).get(id) as { value: number }).value) + 1;
+      const next = this.nextVersionNumber(id);
       this.db.prepare(
         `INSERT INTO workflow_versions (
            id, workflow_id, version, source_draft_revision, source_snapshot_fingerprint, graph_json,
            completion_policy_json, resumption_policy, evidence_readiness_policy,
-           binding_defaults_json, published_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           binding_defaults_json, published_at, published_by_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         versionId,
         id,
@@ -5457,6 +5551,7 @@ export class WorkflowStore {
         workflow.evidenceReadinessPolicy,
         JSON.stringify(workflow.bindingDefaults),
         publishedAt,
+        publishedBy ? JSON.stringify(publishedBy) : null,
       );
       this.db.prepare(
         `UPDATE workflow_definitions SET current_version_id = ?, updated_at = ? WHERE id = ?`,
@@ -6459,18 +6554,39 @@ export class WorkflowStore {
       typeof row.latest_submission_id === "string" ? [row.latest_submission_id] : []);
     const { attemptsBySubmission, corruptSubmissionIds } =
       this.summaryAttemptsForSubmissions(submissionIds);
-    return rows.flatMap((row) => {
+    const backoffs = new Map<string, WorkflowRunSummary[]>();
+    const summaries = rows.flatMap((row) => {
       const submissionId = typeof row.latest_submission_id === "string"
         ? row.latest_submission_id
         : null;
       if (submissionId && corruptSubmissionIds.has(submissionId)) return [];
-      const summary = this.runSummaryFromRow(
+      const result = this.runSummaryFromRow(
         row,
         submissionId ? attemptsBySubmission.get(submissionId) ?? [] : [],
         externalDecisionRefresh,
       );
-      return summary ? [summary] : [];
+      if (!result) return [];
+      const { summary, backoffKey } = result;
+      if (backoffKey) {
+        const waiting = backoffs.get(backoffKey) ?? [];
+        waiting.push(summary);
+        backoffs.set(backoffKey, waiting);
+      }
+      return [summary];
     });
+    // Use the decoded gates so nested gate records and bare gates share one lookup.
+    if (backoffs.size) {
+      const deadlines = this.db.prepare(`SELECT key, next_attempt_at FROM inspector_prs
+        WHERE key IN (SELECT value FROM json_each(?)) AND next_attempt_at IS NOT NULL`)
+        .all(JSON.stringify([...backoffs.keys()]));
+      for (const { key, next_attempt_at: deadline } of deadlines) {
+        if (typeof deadline !== "number") continue;
+        for (const run of backoffs.get(String(key)) ?? []) {
+          if (deadline > (run.wakeAt ?? 0)) run.wakeAt = deadline;
+        }
+      }
+    }
+    return summaries;
   }
 
   private summaryAttemptsForSubmissions(submissionIds: string[]): {
@@ -6520,7 +6636,7 @@ export class WorkflowStore {
     row: Record<string, unknown>,
     submissionAttempts: WorkflowNodeAttempt[],
     externalDecisionRefresh: boolean,
-  ): WorkflowRunSummary | null {
+  ): { summary: WorkflowRunSummary; backoffKey: string | null } | null {
     try {
       const run = parseRunMetadata(row);
       const claim = externalSourceFromRow(row);
@@ -6538,6 +6654,12 @@ export class WorkflowStore {
       const activeSessionActionAttempts = attempts.filter((attempt) =>
         attempt.sessionAction && attempt.state === "waiting");
       const gateState = inspectorGateState(run);
+      const mapping = workflowPreparationRecovery(runLifecycleRecord(run));
+      const backoffKey = run.currentPhase === "inspector_review_backoff" ? gateState?.prKey ?? null : null;
+      const wakeAt = Math.max(
+        mapping?.kind === "mapping" && mapping.state === "pending" ? mapping.retryAt ?? 0 : 0,
+        ...attempts.map(attempt => attempt.state === "retry_wait" ? attempt.retryAt ?? 0 : 0),
+      );
       const gatePrNumber = gateState?.prKey
         ? Number(gateState.prKey.match(/#(\d+)$/)?.[1] ?? NaN)
         : NaN;
@@ -6561,7 +6683,7 @@ export class WorkflowStore {
           diagnose(error);
         }
       }
-      return {
+      const summary: WorkflowRunSummary = {
         id: run.id,
         bindingId: run.bindingId,
         workflowId: typeof row.workflow_id === "string"
@@ -6593,6 +6715,8 @@ export class WorkflowStore {
           : {}),
         status: run.status,
         phase: run.currentPhase,
+        bindingState: recoveryBinding.state,
+        wakeAt: wakeAt || null,
         recovery: projectWorkflowRecovery({
           captureRetryAvailable: repositoryCaptureRetryAvailable(run),
           status: run.status,
@@ -6695,6 +6819,7 @@ export class WorkflowStore {
         startedAt: run.startedAt,
         updatedAt: run.updatedAt,
       };
+      return { summary, backoffKey };
     } catch (error) {
       diagnose(error);
       return null;

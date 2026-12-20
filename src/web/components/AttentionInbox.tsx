@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure } from "@shared/voice-replies.ts";
+import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { dismissPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
 import { PreviewLinksContext } from "./Markdown.tsx";
 import { InboxFilePreview, type InboxFile } from "./InboxFilePreview.tsx";
@@ -61,6 +61,7 @@ import {
 } from "../lib/inbox-split.ts";
 import { StuckCard } from "./StuckCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
+import { WorktreeCleanupInboxCard } from "./WorktreeCleanupInboxCard.tsx";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { fullTaskTitle } from "@shared/title.ts";
 import {
@@ -109,6 +110,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   ensemble_decision: "Decisions",
   session_control_request: "Session control requests",
   session_reviews: "Questions from agents",
+  authoring_card: "Workflow library approvals",
   session_dialog: "Parked on a menu",
   pipeline_halt: "Pipeline halts",
   pipeline_commission: "Pipeline lifecycle",
@@ -116,6 +118,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   session_stuck: "Stuck",
   session_context: "Did not fit",
   parked_finalization: "Stuck finalizations",
+  worktree_cleanup: "Worktree cleanup",
   launch_failure: "Did not start",
   voice_replies: "Replies",
   agent_reports: "Reports",
@@ -147,6 +150,8 @@ export interface InboxReportControls extends ReportEntryControls {
   publishStateFor: (report: ReportItem) => ReportPublishState;
   /** Go to its published archive. */
   onOpenArchive: (report: ReportItem) => void;
+  /** Explicitly labeled transactional joint read for a visible Report + paired Reply. */
+  onMarkReadWithReply?: (report: ReportItem, reply: VoiceReplyItem) => Promise<string | null>;
 }
 
 /**
@@ -184,6 +189,7 @@ export function AttentionInbox({
   onDismiss,
   onOpenEnsemble,
   onOpenSession,
+  onOpenWorktreeSettings,
   onOpenPipelineCommission = () => undefined,
   onShowLaunchFailure,
   reports,
@@ -235,6 +241,8 @@ export function AttentionInbox({
   onOpenEnsemble: (runId: string) => void;
   /** Open the session in its usual dashboard surface. */
   onOpenSession: (sessionId: string) => void;
+  /** Open Settings > Worktrees from a worktree cleanup card. */
+  onOpenWorktreeSettings?: () => void;
   onOpenPipelineCommission?: (commissionId: string) => void;
   /** Show a Did not start row's failure where the fleet draws it. The inbox closes first. */
   onShowLaunchFailure?: (taskId: string) => void;
@@ -439,9 +447,18 @@ export function AttentionInbox({
               onOpenSession(sessionId);
             }),
             liveSessionIds: replies.liveSessionIds ?? liveSessionIds,
+            ...(onOpenInboxSettings
+              ? {
+                  onOpenInboxSettings: () =>
+                    onOpenInboxSettings({
+                      ...(captureViewRef.current?.() ?? { tab: "all", selected: null, detail: false, listScrollTop: 0, paneScrollTop: 0 }),
+                      focusTarget: "inbox-settings",
+                    }),
+                }
+              : {}),
           }
         : undefined,
-    [replies, onClose, onOpenSession, liveSessionIds],
+    [replies, onClose, onOpenSession, liveSessionIds, onOpenInboxSettings],
   );
   // One row's card and its refused dismissal, drawn in the pane for the selected entry, narrowed
   // to its one question or report.
@@ -461,6 +478,7 @@ export function AttentionInbox({
         dismissButton={<DismissButton item={item} onDismiss={dismiss(item)} />}
         onOpenEnsemble={(runId) => leave(() => onOpenEnsemble(runId))()}
         onOpenSession={(sessionId) => leave(() => onOpenSession(sessionId))()}
+        onOpenWorktreeSettings={onOpenWorktreeSettings && (() => leave(onOpenWorktreeSettings)())}
         onOpenPipelineCommission={(commissionId) => leave(() => onOpenPipelineCommission(commissionId))()}
         onShowLaunchFailure={onShowLaunchFailure && ((taskId) => leave(() => onShowLaunchFailure(taskId))())}
         onOpenRun={(runId) => leave(() => onOpenRun(runId))()}
@@ -538,8 +556,8 @@ export function AttentionInbox({
               you less than it has. */}
           <span className="dim">
             {replies
-              ? " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, replies and reports"
-              : " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations and reports"}
+              ? " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup, replies and reports"
+              : " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
           {focusedInbox && replyDeliveryFailures.length > 0 && (
@@ -786,6 +804,7 @@ const KIND_GLYPHS: Partial<Record<AttentionItem["kind"], string>> = {
   pipeline_halt: "⇶",
   ensemble_decision: "⧉",
   parked_finalization: "⧉",
+  worktree_cleanup: "⑂",
   launch_failure: "⊘",
 };
 
@@ -901,6 +920,8 @@ function inboxSubject(item: AttentionItem): string {
     case "ensemble_decision":
     case "parked_finalization":
       return item.summary.title;
+    case "worktree_cleanup":
+      return "Worktree cleanup";
     case "pipeline_halt":
       return item.run.slug;
     case "agent_reports":
@@ -910,6 +931,8 @@ function inboxSubject(item: AttentionItem): string {
       const latest = latestLaunchFailure(item.group);
       return fullTaskTitle(latest.title, latest.intent);
     }
+    case "authoring_card":
+      return item.requester?.name || "A session that has ended";
     case "session_control_request":
     case "session_reviews":
     case "session_dialog":
@@ -966,6 +989,7 @@ function InboxItem({
   dismissButton,
   onOpenEnsemble,
   onOpenSession,
+  onOpenWorktreeSettings,
   onOpenPipelineCommission,
   onShowLaunchFailure,
   onOpenRun,
@@ -992,6 +1016,7 @@ function InboxItem({
   dismissButton: React.ReactNode;
   onOpenEnsemble: (runId: string) => void;
   onOpenSession: (sessionId: string) => void;
+  onOpenWorktreeSettings?: () => void;
   onOpenPipelineCommission: (commissionId: string) => void;
   onShowLaunchFailure?: (taskId: string) => void;
   onOpenRun: (runId: string) => void;
@@ -1107,6 +1132,27 @@ function InboxItem({
             questionTitleRef={questionTitleRef}
             files={files}
             onOpenPath={onOpenPath}
+          />
+        </section>
+      );
+    case "authoring_card":
+      // The requester is settling or gone, so there is no session to open: the card is answered
+      // here, and an approved change still applies (`docs/workflows.md`).
+      return (
+        <section className="inbox-item inbox-reviews">
+          <InboxHead
+            subject={subject}
+            facts={[relativeTime(item.review.createdAt), kind]}
+            actions={dismissButton}
+          />
+          <p className="inbox-line">
+            The session that asked for this has ended. Approving it still makes the change.
+          </p>
+          <ReviewCard
+            review={item.review}
+            namesAsker={false}
+            titleRef={item.review.id === initialQuestionId ? questionTitleRef : undefined}
+            session={item.requester}
           />
         </section>
       );
@@ -1271,6 +1317,15 @@ function InboxItem({
           <p className="inbox-line inbox-error">{item.error}</p>
         </section>
       );
+    case "worktree_cleanup":
+      return (
+        <WorktreeCleanupInboxCard
+          state={item.state}
+          dismissButton={dismissButton}
+          onOpenSession={onOpenSession}
+          onOpenWorktreeSettings={onOpenWorktreeSettings}
+        />
+      );
     case "launch_failure":
       // Draws the launch failure's own actions, Dismiss included, so dismissing here dismisses
       // the failure itself and the board and `did not start` clear with it.
@@ -1322,6 +1377,10 @@ function InboxItem({
               error={readRefused.get(report.id) ?? null}
               onDismiss={onDismissReport?.(report)}
               mutesNotifyOnly={rules !== undefined}
+              pairedReply={focusedInbox ? item.pairedReplies?.[report.id] ?? null : null}
+              replyControls={replies}
+              onMarkReadWithReply={reports.onMarkReadWithReply}
+              deepLinkReplyId={deepLinkReplyId}
             />
           ))}
         </section>

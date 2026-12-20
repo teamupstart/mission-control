@@ -1,0 +1,79 @@
+/* Orca Dark: pure achromatic dark chrome, after Orca IDE's dark theme.
+
+   Token overrides only, no decoration. Neutral surfaces carry almost all of the UI and colour is
+   kept for state: the state tones are Orca's, lifted so each clears 4.5:1 on the lightest surface
+   (`test/skins.test.ts` measures it). The two backdrop glows are set to --bg, so the shell paints
+   a flat canvas through the shared `body` rule without a rule of its own here.
+
+   The values follow the approved reference, `docs/plans/orca-restyle/mockups/console-dark.html`.
+   The swatches in `src/shared/skins.ts` must equal the values here. */
+
+:root[data-skin="orca-dark"] {
+  color-scheme: dark;
+
+  /* Surfaces, lines and the text ramp: canvas, inset, card and raised control. */
+  --bg: #0a0a0a;
+  --bg-2: #141414;
+  --panel: #171717;
+  --panel-2: #262626;
+  --border: #2a2a2a;
+  --border-soft: #1f1f1f;
+  --border-strong: #383838;
+  --fg: #f0f0f0;
+  --fg-strong: #ffffff;
+  --muted: #acacac;
+  --dim: #969696;
+
+  /* Session states and the tones that ride on them. */
+  --voice-listening: #4ade80;
+  --voice-muted: #969696;
+  --voice-call: #fb923c;
+  --voice-talk: #60a5fa;
+
+  --working: #60a5fa;
+  --idle: #4ade80;
+  --attention: #fb923c;
+  --danger: #ff6b6e;
+  --exited: #7a7a7a;
+  --neutral: #a3a3a3;
+  --select: #4ade80;
+  --find: #facc15;
+  --achievement-ink: #facc15;
+  --purple: #b891fa;
+
+  --radius: 8px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(0, 0, 0, 0.4);
+
+  /* Inks and the deepened tones solid buttons rest on. */
+  --scrim-ink: #000000;
+  --working-deep: #1e3a5f;
+  --attention-deep: #431f05;
+
+  /* A solid destructive button: Orca's red, white text at 4.8:1. */
+  --danger-fill: #dc2626;
+  --danger-fill-hover: #b91c1c;
+
+  /* A flat canvas: both glows are the canvas itself. */
+  --backdrop-glow-right: #0a0a0a;
+  --backdrop-glow-left: #0a0a0a;
+  --panel-deep: #141414;
+
+  /* The dropdown chevron, restated in this skin's --muted (#acacac). */
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23acacac' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+
+  /* Shared chrome roles, at the reference's values. */
+  --shell-frame: #222222;
+  --surface-hover: rgb(255 255 255 / 0.055);
+  --surface-active: rgb(255 255 255 / 0.095);
+  --surface-active-border: rgb(255 255 255 / 0.12);
+  --control-surface: #141414;
+  --control-lift: none;
+  --focus-ring: #737373;
+  --primary-fill: #e5e5e5;
+  --primary-ink: #171717;
+  --primary-fill-hover: #d4d4d4;
+  --dialog-surface: #171717;
+  --dialog-border: #383838;
+  --dialog-rim: rgb(255 255 255 / 0.06);
+  --elevation-floating: 0 24px 72px rgb(0 0 0 / 0.58);
+}

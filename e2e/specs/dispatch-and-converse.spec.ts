@@ -1487,7 +1487,7 @@ test("a shaped managed launch shows the request, then a task context card that h
   // section: the contract composed around the request stays out of both.
   await expect(yours.locator(".turn-text")).toHaveText(HUMAN_REQUEST);
   const card = yours.getByRole("group", { name: "Task context" });
-  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries · /, { timeout: 30_000 });
+  await expect(card.locator("summary")).toHaveText(/^Task context · Acme guidance e2e-1 added 2 entries · /, { timeout: 30_000 });
   await card.locator("summary").click();
   const text = card.getByRole("region", { name: "Task context as delivered" });
   await expect(text).toContainText("### Acme guidance: Idempotent charges");

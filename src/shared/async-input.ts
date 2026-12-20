@@ -10,6 +10,7 @@ import { isGoalAmendmentReview } from "./goal.ts";
 import { isIntentProposalReview } from "./intent.ts";
 import { inputReviewFullBody } from "./request-input.ts";
 import { reviewToolResult } from "./review-item.ts";
+import { isWorkflowAuthoringCard } from "./workflow-authoring-cards.ts";
 import type { ReviewItem, ReviewKind, Session } from "./types.ts";
 
 /** A wait response carries the receipt only to a child that offered to return it. */
@@ -102,8 +103,13 @@ export function agentKeepsWorking(review: Pick<ReviewItem, "kind" | "waitMode">)
  * What an agent can list and withdraw as its own ask: a `request_input` question, or a filed
  * plan form. The ten-question limit still reads `isRequestInputQuestion` alone.
  */
-export function isAgentAsk(review: Pick<ReviewItem, "kind" | "snoozable" | "waitMode">): boolean {
-  return isRequestInputQuestion(review) || isFiledGate(review);
+export function isAgentAsk(
+  review: Pick<ReviewItem, "kind" | "snoozable" | "waitMode"> & Partial<Pick<ReviewItem, "decisions">>,
+): boolean {
+  // A workflow authoring card is the daemon's, raised for the session's own carded request, so the
+  // session can list it and take it back with `withdraw_question` like its own question.
+  return isRequestInputQuestion(review) || isFiledGate(review)
+    || (isWorkflowAuthoringCard(review) && review.waitMode === "message");
 }
 
 /**

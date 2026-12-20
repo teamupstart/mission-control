@@ -178,9 +178,18 @@ const spokenReplyFields = {
   speakerOverlay: z.boolean(),
   liveCaptions: z.boolean(),
   /**
-   * While a call is detected, keep every line a session or resident would speak in the held list
-   * (`src/server/voice/call-holds.ts`) to play after the call, instead of dropping it. Nothing is
-   * spoken during a call either way.
+   * "Mute spoken replies during calls". On, nothing a session, a resident or Mission Control would
+   * say is spoken while a call is detected. Off, every line plays during a call exactly as it does
+   * outside one, so the call can hear it. It is a separate switch from `autoMuteDuringCalls`,
+   * which mutes the listener.
+   */
+  muteDuringCalls: z.boolean(),
+  /**
+   * "Hold muted replies for after the call": while `muteDuringCalls` is on, keep every line a
+   * session or resident would speak in the held list (`src/server/voice/call-holds.ts`) to play
+   * after the call, instead of dropping it. Always false while `muteDuringCalls` is off: playing
+   * during a call and queueing for after it are exclusive (`normalizeCallReplies`). The key
+   * predates `muteDuringCalls`, when it was the one "Hold spoken replies during calls" switch.
    */
   holdDuringCalls: z.boolean(),
   replyFiling: z.enum(REPLY_FILING_MODES),
@@ -189,7 +198,43 @@ const spokenReplyFields = {
   /** Spoken answer length (`voice-answer-length`): how long a direct answer spoken aloud may be. */
   answerLength: z.enum(SPOKEN_ANSWER_LEVELS),
 };
-const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
+
+/**
+ * The one place the old single switch becomes the pair. A stored object with no `muteDuringCalls`
+ * key predates it: its `holdDuringCalls` meant "keep what a call silences" when on, and, off,
+ * "drop it" - which the operator read as "play during calls". On becomes mute and hold; off becomes
+ * play. The key's presence decides, never its value, because every voice write stores the whole
+ * object, so most stored rows carry `holdDuringCalls` whether or not anyone chose it.
+ */
+export function migrateCallReplies(stored: unknown): unknown {
+  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return stored;
+  const object = stored as Record<string, unknown>;
+  if ("muteDuringCalls" in object || typeof object.holdDuringCalls !== "boolean") return stored;
+  return { ...object, muteDuringCalls: object.holdDuringCalls };
+}
+
+/** Playing during a call and holding for after it cannot both be stored: muting off means nothing is held. */
+function normalizeCallReplies<T extends { muteDuringCalls: boolean; holdDuringCalls: boolean }>(replies: T): T {
+  return replies.muteDuringCalls || !replies.holdDuringCalls ? replies : { ...replies, holdDuringCalls: false };
+}
+
+/** Why holding replies for after a call cannot be on while they play during it. */
+export const HOLD_NEEDS_MUTE_REASON = "Holding replies for after the call needs muting during calls. Turn on Mute spoken replies during calls first.";
+
+/**
+ * Why a change would ask for play and queue together, or null. A patch that turns holding on is
+ * refused when muting is, or becomes, off: a refusal, never a silent drop of the hold, so a caller
+ * is told the value it asked for cannot be stored.
+ */
+export function callRepliesConflict(
+  stored: Pick<VoiceConfig["spokenReplies"], "muteDuringCalls">,
+  patch: { muteDuringCalls?: boolean; holdDuringCalls?: boolean } | undefined,
+): string | null {
+  if (patch?.holdDuringCalls !== true) return null;
+  return (patch.muteDuringCalls ?? stored.muteDuringCalls) ? null : HOLD_NEEDS_MUTE_REASON;
+}
+
+const SpokenRepliesObject = z.object(spokenReplyFields).extend({
   workStarted: spokenReplyFields.workStarted.default(false),
   completionAcknowledgment: spokenReplyFields.completionAcknowledgment.default(false),
   directAnswers: spokenReplyFields.directAnswers.default(true),
@@ -201,12 +246,14 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   sayCallSign: spokenReplyFields.sayCallSign.default(false),
   speakerOverlay: spokenReplyFields.speakerOverlay.default(true),
   liveCaptions: spokenReplyFields.liveCaptions.default(false),
+  muteDuringCalls: spokenReplyFields.muteDuringCalls.default(true),
   holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
   replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
   replyScope: spokenReplyFields.replyScope.default("voice"),
   replyRetentionDays: spokenReplyFields.replyRetentionDays.default(REPLY_RETENTION_DAYS.default),
   answerLength: spokenReplyFields.answerLength.default("brief"),
-}).prefault({});
+});
+const SpokenRepliesSchema = z.preprocess(migrateCallReplies, SpokenRepliesObject.transform(normalizeCallReplies)).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);
 const TranscriptCorner = z.enum(["bottom-right", "bottom-left"]);

@@ -160,6 +160,15 @@ export const INBOX_ACTIONS = [
   { id: "open-conversation", label: "Open conversation", spoken: null, clickOnly: "navigation" },
   { id: "select-original", label: "Select original", spoken: null, clickOnly: "disclosure" },
   { id: "confirm-handoff", label: "Confirm handoff", spoken: null, clickOnly: "disclosure" },
+  // Focused Inbox Phase 4: explicit joint read for a paired Report + Reply and disclosure of a
+  // paired original Reply beside a Report.
+  { id: "mark-pair-read", label: "Mark report and reply read", spoken: null, clickOnly: "section-wide" },
+  { id: "toggle-paired-original", label: "Show original", spoken: null, clickOnly: "disclosure" },
+  // Focused Inbox Phase 5: immediate opt-out, settings jump, and dismissal of the first-exposure
+  // automatic summaries disclosure inside a conversation summary card.
+  { id: "disable-automatic-summaries", label: "Turn off automatic summaries", spoken: null, clickOnly: "dismissal" },
+  { id: "open-inbox-settings", label: "Inbox settings", spoken: null, clickOnly: "navigation" },
+  { id: "dismiss-summary-notice", label: "Got it", spoken: null, clickOnly: "dismissal" },
 ] as const satisfies readonly InboxActionSpec[];
 
 export type InboxActionId = (typeof INBOX_ACTIONS)[number]["id"];

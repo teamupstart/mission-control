@@ -999,9 +999,84 @@ The answer can be changed at any time, and withdrawn back to unanswered while th
 While the preview is on, a checkout retention removes goes to the holding area. With the preview
 off, retention removes checkouts as described above and nothing else is swept.
 
-When a sweep in On skips something only the operator can resolve, such as local work on a
-finished task, a state quarantine or a lease whose task was deleted, it posts one Mission
-Control notice to the inbox's Reports. It posts again only when that set changes.
+When a sweep skips something only the operator can resolve, such as local work on a finished task,
+a state quarantine, a lease whose task was deleted, an ownerless dirty leftover, an unknown
+repository folder, or a stuck holding-area entry, it surfaces one live **Worktree cleanup** item
+in the Attention Inbox under **To answer** (counting `1` in **to answer** / desktop tray asks).
+Legacy static Markdown notices (`Worktree cleanup needs you` under Reports) are retired; on daemon
+startup, any previously unread legacy cleanup notice is marked read automatically while keeping
+report history intact.
+
+#### Operator attention
+
+Each sweep in On or Dry run keeps one structured record per thing only the operator can resolve,
+so the Attention Inbox can name, inspect, and act on it directly. The daemon's `WorktreeSweep`
+holds the one copy, persisted as `attention` in the `worktreeSweep` app config entry, at most
+128 records. A record names its target by a deterministic id:
+
+| Id | Target |
+| --- | --- |
+| `task:<taskId>` | A task's checkouts that retention refused for local work or unpublished commits. All of a multi-repository task's checkouts are one record. |
+| `slot:<slotId>` | A pool slot in an operator quarantine, or leased to a deleted task. |
+| `leftover:<root>/<name>` | An ownerless folder with files no commit holds. |
+| `registered:<root>/<name>` | An ownerless checkout Git still registers, refused by its proofs. |
+| `unknown:<root>/<name>` | An orphaned folder of a repository Mission Control does not know. |
+| `holding:<id>` | A holding-area entry stuck mid-move, mid-restore or mid-purge. |
+
+Each record carries its owner (the task's title, status, session and pull request, a deleted
+task, or no owner), the repository, branch, path and size, the skip reason without absolute
+paths, and a read-only preview: at most 10 blocking files, relative to the checkout, and at most
+5 commits that `HEAD --not --remotes=origin` names, with totals. The previews run Git with
+`--no-optional-locks` and `core.fsmonitor=false`, five seconds per command, and read as nothing
+found on any failure, including a checkout whose `git status` fails or times out. Only a folder
+with no `.git` lists its top-level entries instead. A record is cleanable only when it has no task or its task is `done`,
+`failed` or `cancelled` (`isInboxCleanableTaskStatus`), and only a `done` task's record is
+selected by default.
+
+Between sweeps, a task change or removal, or a worktree change the sweep did not make, re-validates
+the records within two seconds without Git: a record whose task was returned or proved, whose slot
+left its quarantine, whose folder is gone or whose holding entry is no longer stuck leaves, and a
+task's status and pull request are refreshed. A record leaves only on a read that proves it
+resolved: a leftover whose proof threw or could not read process occupancy, a leftover under a root the inventory listed only in part
+or could not read, and a holding entry while the holding area or its manifest cannot be read all
+keep the record they already had. When the last record leaves, any question about
+them, its answers and the saved selection go with it, and the Inbox item auto-withdraws
+immediately. While anything is still flagged, a pending question stays pending and the saved
+selection keeps only the records that are still cleanable. An answer re-validates the records
+first. It is dropped when nothing is flagged any more or its question is no longer the pending one;
+otherwise it keeps only the records that are still there. A question still pending when the daemon
+starts is cleared, because the daemon that was answering it is gone.
+
+The registry reads the records live into the SSE snapshot as `worktreeCleanupAttention` and
+broadcasts every change as `worktree_cleanup_changed`, carrying the whole state. A sweep that
+moves only `lastSweepAt` is stored without a broadcast; the next snapshot carries it. Both carry the
+empty state while `automatic-worktree-cleanup` is off. Both the dashboard (`useEventStream().worktreeCleanupAttention`)
+and the daemon's desktop inbox figures fold the same state under the **Worktree cleanup** category
+in **Settings > Inbox** (`inbox.categories.worktreeCleanup`, on by default while
+`automatic-worktree-cleanup` is on).
+
+In the Attention Inbox, the live card renders as a compact 5-column triage table (**Sel**,
+**Task / Worktree**, **Task Status**, **Why Automatic Cleanup Skipped**, and **Size**):
+
+- **Defaults and active-task lock:** Only completed (`done`) tasks are pre-checked by default;
+  incomplete terminal (`failed` / `cancelled`) tasks and unowned/edge leftovers stay unchecked, and
+  non-terminal (`running`, `dispatching`, `hibernated`, `backlog`) tasks render with a disabled
+  checkbox, an **Open session** (or **Settings > Worktrees**) link, and are excluded from bulk
+  cleanup.
+- **Expandable details (zero LLM tokens):** Expanding any row reveals bounded blocking files,
+  unpushed commit SHAs and subjects, and the worktree path inline.
+- **Single-click direct cleanup:** **Clean up selected** and **Clean up all flagged (N)** call
+  `POST /api/worktrees/inbox-cleanup` with the exact snapshot-bound list of rendered cleanable IDs
+  (never a wildcard, and never touching newly flagged worktrees or active tasks). Removal executes
+  directly without routing through the 3-day holding area and without a second confirmation click,
+  accompanied by an inline red warning describing permanent removal.
+- **Read-only Q&A (`Respond with question`):** Typing a freeform question illuminates **Respond
+  with question** and binds **Cmd+Enter** (**Ctrl+Enter**). Submitting calls
+  `POST /api/worktrees/inbox-cleanup/question`, preserves checked rows, temporarily clears the card
+  from **To answer** while the daemon runs read-only Git/FS inspection (excluding secret-bearing
+  file contents) and the `worktree-cleanup-qa` daemon LLM job (falling back to deterministic Git/FS
+  findings if the model is unavailable), and then resurfaces the card in **To answer** with the
+  answer attached inline and selections restored.
 
 The settings MCP reads and sets `worktrees.automaticCleanup.mode`,
 `worktrees.automaticCleanup.holdDays` and `worktrees.automaticCleanup.pauseRetention`. It reads `worktrees.automaticCleanup.summary`, which is

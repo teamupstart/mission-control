@@ -57,19 +57,21 @@ test("the tab opens on Playback and offers only the sections whose previews are 
   assert.equal(selected(all), "Playback");
   assert.match(all, /role="tablist" aria-label="Spoken replies sections"/);
   assert.match(panel(all), /^role="tabpanel" id="spoken-replies-panel-playback" aria-labelledby="spoken-replies-tab-playback"/);
-  for (const label of ["Speak replies aloud", "Play sample", "Speech speed", "Hold spoken replies during calls"]) {
+  for (const label of ["Speak replies aloud", "Play sample", "Speech speed", "Mute spoken replies during calls", "Hold muted replies for after the call"]) {
     assert.ok(panel(all).includes(label), `Playback shows ${label}`);
   }
   assert.ok(!all.includes("Direct answers"), "other sections are not rendered");
   assert.deepEqual(tabs(render(NO_LENGTH_NO_INBOX)), ["Playback", "Answers", "Announcements", "Names &amp; captions"]);
   const off = render(ANNOUNCEMENTS_OFF);
   assert.deepEqual(tabs(off), ["Playback", "Answers", "Names &amp; captions"], "Spoken inbox announcements off removes its sections");
-  assert.ok(!off.includes("Hold spoken replies during calls"), "and the rows that need it");
+  assert.ok(off.includes("Mute spoken replies during calls"), "but muting gates every spoken line, so its switch stays offered");
+  assert.ok(off.includes("Hold muted replies for after the call") && off.includes("Needs Spoken inbox announcements."),
+    "and the hold is shown, with the reason it is off");
 });
 
 test("every control is drawn in the section a deep link to it opens", () => {
   const sections: [string, string, string[]][] = [
-    ["voice/speech-speed", "Playback", ["Speak replies aloud", "Voice", "Play sample", "Speech speed", "Hold spoken replies during calls"]],
+    ["voice/speech-speed", "Playback", ["Speak replies aloud", "Voice", "Play sample", "Speech speed", "Mute spoken replies during calls", "Hold muted replies for after the call"]],
     ["voice/plan-forms", "Answers", ["Direct answers", "When to answer aloud", "Addressed messages", "Spoken answer length", "Answering by voice", "Plan forms by voice"]],
     ["voice/inbox-announcements", "Announcements", ["Your task", "Work started", "Completion acknowledgment", "New inbox items",
       "Announce inbox questions", "Announce reports", "Private inbox announcements"]],

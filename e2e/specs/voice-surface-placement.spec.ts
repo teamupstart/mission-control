@@ -804,7 +804,8 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
         }).toBe(true);
 
         // C6 with active Speaker overlay: existing C5 cards consolidate into compactLane clearing both overlay and floating mic
-        await page.setViewportSize({ width: 480, height: 480 });
+        // (430px accounts for the compact 39px topbar moving .speaker-overlay upward).
+        await page.setViewportSize({ width: 480, height: 430 });
         const compactLane = page.locator('.voice-card-stack[data-compact-lane="true"]');
         await expect(compactLane).toBeVisible();
         await expect.poll(async () => {

@@ -99,7 +99,9 @@ import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
-import { createDaemonWorktreeSweep } from "./worktrees/automatic-cleanup-daemon.ts";
+import { createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
+import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
@@ -187,6 +189,7 @@ import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderMode
 import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
 import { ReplyManager } from "./voice-replies.ts";
+import { InboxSummaryScheduler } from "./inbox-summary-scheduler.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
 import {
@@ -505,6 +508,7 @@ const replies = new ReplyManager(registry, {
   speechParts: () => voiceStateStore.speechParts(),
   callHolds: () => voiceStateStore.callHolds,
 });
+const inboxSummaries = new InboxSummaryScheduler(registry, replies);
 // Voice intake connects its coordinator when the routes are built below.
 const conversation = () => voiceStateStore.conversation;
 const directAnswerScan = setInterval(() => {
@@ -1038,7 +1042,23 @@ let stopPoller = () => {};
 // ensemble recovery register before retention, so their reconciliation starts first.
 // Automatic worktree cleanup rides retention's schedule and task-end nudges: no timer of its own.
 const worktreeSweep = createDaemonWorktreeSweep({
-  registry, worktrees, operations: worktreeOperations, tasks, notice: (notice) => { reports.postNotice(notice); },
+  registry, worktrees, operations: worktreeOperations, tasks,
+});
+const worktreeInboxCleanup = createDaemonWorktreeInboxCleanup({
+  registry, tasks, operations: worktreeOperations, sweep: worktreeSweep,
+});
+// A question the previous daemon was answering is never answered: bring its card back. Then the
+// registry's snapshot reads the sweep's attention state live, and task and worktree changes
+// re-validate it between sweeps. Mark any retired static cleanup notices read so they do not
+// duplicate the live Attention Inbox card.
+worktreeSweep.clearStalePendingOnBoot();
+reports.markLegacyWorktreeCleanupNoticesRead();
+registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState());
+const stopCleanupAttention = subscribeCleanupAttention(registry, worktreeSweep);
+const worktreeCleanupQa = createDaemonWorktreeCleanupQa({
+  worktreeSweep,
+  registry,
+  holdingRoot: WORKTREE_HOLDING_DIR,
 });
 // Retention's removal of a finished task's checkout goes to the sweep's holding area while the
 // preview is on.
@@ -1322,6 +1342,8 @@ const app = buildApp({
   worktrees,
   worktreeOperations,
   worktreeSweep,
+  worktreeInboxCleanup,
+  worktreeCleanupQa,
   modelCatalogs,
   productIssues,
   fileComments,
@@ -1714,6 +1736,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  inboxSummaries.stop();
   replies.stop();
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
@@ -1734,6 +1757,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   // reading checkouts the allocator is about to reconcile, and one still running past that
   // would report "unreadable" about trees that were healthy when it started.
   stopNativeLeaseNudges();
+  stopCleanupAttention();
   await retentionObserver.stop();
   await managedReturns.stop();
   await recovery.stop();

@@ -40,7 +40,7 @@ const panel = (page: Page, name: SpokenRepliesSection) => page.getByRole("tabpan
 const CONTROLS: Record<SpokenRepliesSection, (scope: Locator) => Locator[]> = {
   "Playback": scope => [scope.getByRole("checkbox", { name: "Speak replies aloud" }), scope.getByRole("combobox", { name: "Voice", exact: true }),
     scope.getByRole("button", { name: "Play sample" }), scope.getByRole("slider", { name: "Speech speed" }),
-    scope.getByRole("checkbox", { name: "Hold spoken replies during calls" })],
+    scope.getByRole("checkbox", { name: "Mute spoken replies during calls" }), scope.getByRole("checkbox", { name: "Hold muted replies for after the call" })],
   "Answers": scope => [scope.getByRole("checkbox", { name: "Direct answers" }), scope.getByLabel("When to answer aloud"),
     scope.getByLabel("Addressed messages"), scope.getByLabel("Spoken answer length"), scope.getByRole("checkbox", { name: "Plan forms by voice" })],
   "Announcements": scope => [scope.getByRole("checkbox", { name: "Work started" }), scope.getByRole("checkbox", { name: "Completion acknowledgment" }),
@@ -143,7 +143,8 @@ test("a section or row whose preview is off is not offered, and appears when the
   // Without Spoken inbox announcements, only what works without it is offered.
   await setFlag(daemon, "voice-spoken-replies", false);
   await expect(strip(page).getByRole("tab")).toHaveText(["Playback", "Answers", "Names & captions"]);
-  await expect(page.getByRole("checkbox", { name: "Hold spoken replies during calls" })).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: "Hold muted replies for after the call" })).toBeDisabled();
+  await expect(page.getByRole("checkbox", { name: "Mute spoken replies during calls" })).toBeEnabled();
   await openSpokenRepliesSection(page, "Answers");
   await expect(page.getByRole("checkbox", { name: "Direct answers" })).toHaveCount(0);
   await expect(panel(page, "Answers").getByRole("checkbox", { name: "Plan forms by voice" })).toBeChecked();

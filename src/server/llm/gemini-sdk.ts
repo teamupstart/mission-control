@@ -264,6 +264,10 @@ export async function runGeminiSdkOneShot(
       response = await untilAborted(client.models.generateContent(request), controller.signal);
     } catch (error) {
       if (timedOut) throw new Error("gemini sdk run timed out");
+      if (opts.isolated) {
+        if (controller.signal.aborted) throw new Error("gemini sdk run aborted");
+        throw new Error("gemini sdk isolated request failed");
+      }
       throw geminiSdkError(error, controller.signal.aborted);
     }
     if (timedOut) throw new Error("gemini sdk run timed out");

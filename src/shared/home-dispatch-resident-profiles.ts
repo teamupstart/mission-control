@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { ResidentProfileDefaultsSchema, ResidentProfileSchema } from "./residents.ts";
+import {
+  RESIDENT_RESTART_REQUEST_ID_REFUSAL,
+  ResidentProfileDefaultsSchema,
+  ResidentProfileSchema,
+  isResidentRestartRequestId,
+} from "./residents.ts";
 
 /**
  * Wire contract of the two routes behind `mctl resident create`. `mctl` sends only the settings a
@@ -69,7 +74,9 @@ export const CliResidentLaunchRequestSchema = z
       .string()
       .min(1)
       .max(200)
-      .regex(/^[A-Za-z0-9._:-]+$/, "request id must be a token"),
+      .regex(/^[A-Za-z0-9._:-]+$/, "request id must be a token")
+      // Only the restart route builds a restart's request id; as on the dashboard's launch.
+      .refine((requestId) => !isResidentRestartRequestId(requestId), RESIDENT_RESTART_REQUEST_ID_REFUSAL),
     repoRoot: z.string().trim().min(1).nullable().optional(),
     instructions: z.string().optional(),
     controlSessions: z.boolean().default(false),

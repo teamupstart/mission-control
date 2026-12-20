@@ -1,4 +1,6 @@
+import { ArrowUpRight, Loader2 } from "lucide-react";
 import { ResidentLoopControls, ResidentLoopStatusLine, type ResidentLoopFeedbackBinding } from "../../residents/ResidentLoopControls.tsx";
+import { Icon } from "../Icon.tsx";
 import { RESIDENT_LOOP_CONTROLS_LABEL } from "../../residents/loop-presentation.ts";
 import { SessionToolbarMenu } from "../SessionToolbarMenu.tsx";
 import {
@@ -53,6 +55,7 @@ import { ShapingTileFlag } from "../ShapingChip.tsx";
 import { LaunchFailureNotice } from "../LaunchFailures.tsx";
 import { Keycap } from "../Keycap.tsx";
 import { ModePicker } from "../ModePicker.tsx";
+import { RemoteControlTileMark } from "../RemoteControl.tsx";
 import { canAcceptTask, dropTaskOnSession } from "./BacklogColumn.tsx";
 import { TaskKindMark } from "../TaskKindMark.tsx";
 import { CallSignMark } from "./CallSignMark.tsx";
@@ -570,7 +573,7 @@ export function SessionTile({
                 aria-label="Open blocker link"
                 onClick={(e) => e.stopPropagation()}
               >
-                ↗
+                <Icon icon={ArrowUpRight} size="xs" />
               </a>
             </Tooltip>
           )}
@@ -625,8 +628,8 @@ export function SessionTile({
       {session.pause?.phase === "frozen" && <PausedActivityLine session={session} />}
       {shown("activity") && ticker && session.pause?.phase !== "frozen" && (
         <span className="tile-activity">
-          <span className="ta-glyph" aria-hidden>
-            ⟳
+          <span className="ta-glyph" aria-hidden="true">
+            <Icon icon={Loader2} size="xs" />
           </span>
           <span className="ta-txt">{ticker}</span>
         </span>
@@ -815,6 +818,8 @@ export function SessionTile({
               <span className="tile-worktree">{repoLeaf(workspaceRoot)}</span>
             </Tooltip>
           )}
+          {/* Remote Control, beside the branch (picked mock-up view 5): nothing while it is off. */}
+          <RemoteControlTileMark session={session} />
           {shown("lastSeen") && (
             <span className="tile-seen">
               {session.lastActivity ? relativeTime(session.lastActivity) : uptime(session.startedAt)}

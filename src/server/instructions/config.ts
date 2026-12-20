@@ -9,10 +9,11 @@ import {
   type StandingInstructionsConfig,
 } from "@shared/standing-instructions.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { normalizeRunInstructions } from "@shared/residents.ts";
 import { getAppConfig, setAppConfig } from "../db.ts";
 
-// The durable half of repository standing instructions: one machine-wide default plus a
-// per-repository map, held in the `app_config` KV.
+// The durable standing-instructions document holds the repository default, repository
+// additions and shared resident instructions in the `app_config` KV.
 //
 // Modelled directly on `src/server/foreman/instructions.ts`, which is the closest existing
 // thing - an operator's prose, edited as a document, guarded by a compare-and-swap token so
@@ -57,6 +58,11 @@ function instructionsEtag(config: StandingInstructionsConfig): string {
     part(key);
     part(config.repositories[key] ?? "");
   }
+  // Preserve validators for existing documents until they acquire resident text.
+  if (config.residents) {
+    hash.update("\0residents", "utf8");
+    part(config.residents);
+  }
   return `standing-instructions-v1:${hash.digest("hex")}`;
 }
 
@@ -72,7 +78,7 @@ export function standingInstructionsConfig(): StandingInstructionsConfig {
   const parsed = StandingInstructionsConfigSchema.safeParse(
     getAppConfig(CONFIG_ENTRY) ?? {},
   );
-  return parsed.success ? parsed.data : { default: "", repositories: {} };
+  return parsed.success ? parsed.data : { default: "", residents: "", repositories: {} };
 }
 
 function viewOf(config: StandingInstructionsConfig): StandingInstructionsView {
@@ -120,6 +126,7 @@ export function updateStandingInstructions(
   }
   const next: StandingInstructionsConfig = {
     default: update.default ?? current.default,
+    residents: update.residents === undefined ? current.residents : normalizeRunInstructions(update.residents),
     repositories,
   };
   setAppConfig(CONFIG_ENTRY, next);

@@ -165,6 +165,10 @@ export async function runClaudeSdkOneShot(
   // Validation opens and hashes every descriptor before the binary is resolved or a
   // provider query is constructed. Empty and omitted lists both leave the old string
   // prompt untouched.
+  const isolated = opts.isolated === true;
+  if (isolated && (grant || opts.reviewConversation || (opts.images && opts.images.length > 0))) {
+    throw new Error("Claude Agent SDK refused isolated call with unsupported options");
+  }
   const images = validateLlmImages(opts.images);
 
   opts.signal?.throwIfAborted();
@@ -254,8 +258,8 @@ export async function runClaudeSdkOneShot(
       options: {
         ...(opts.reviewConversation?.resume ? { resume: opts.reviewConversation.resume } : {}),
         tools: grant ? [...grant.tools] : [],
-        settings: form ? PRIVATE_CLAUDE_SETTINGS : claudeOneShotSettings(grant),
-        ...(form ? { persistSession: false as const, extraArgs: { "disable-slash-commands": null, "no-chrome": null } } : {}),
+        settings: form || isolated ? PRIVATE_CLAUDE_SETTINGS : claudeOneShotSettings(grant),
+        ...(form || isolated ? { persistSession: false as const, extraArgs: { "disable-slash-commands": null, "no-chrome": null } } : {}),
         settingSources: [],
         // No `mcpServers`, on purpose: strict mode with none admits no MCP server at all.
         strictMcpConfig: true,
@@ -314,7 +318,16 @@ export async function runClaudeSdkOneShot(
         // because their schemas alone can exceed a small model's context (see
         // `CLAUDE_AI_CONNECTORS_ENV`). A grant holds only built-in tools, so no run here needs
         // a connector.
-        env: { ...subprocessEnv, MISSION_HEADLESS: "1", [CLAUDE_AI_CONNECTORS_ENV]: "false" },
+        env: {
+          ...subprocessEnv,
+          MISSION_HEADLESS: "1",
+          [CLAUDE_AI_CONNECTORS_ENV]: "false",
+          ...(isolated ? {
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+            CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+            ENABLE_TOOL_SEARCH: "false",
+          } : {}),
+        },
         abortController: controller,
         stderr: (data) => {
           stderr = (stderr + data).slice(-4_096);
@@ -338,7 +351,7 @@ export async function runClaudeSdkOneShot(
       cliVersion ??= claudeInitVersion(frame);
       if (frame.type !== "result") continue;
       if (frame.subtype !== "success" || frame.is_error === true) {
-        throw form ? privateClaudeFailure(frame, rateLimitAt) : resultFailure(frame);
+        throw form || isolated ? privateClaudeFailure(frame, rateLimitAt) : resultFailure(frame);
       }
       const text = resultText(frame, opts.schema !== undefined);
       if (form && Buffer.byteLength(text) > FORM_RUN_REPLY_LIMIT) throw new Error("Form subscription reply exceeds the limit");
@@ -356,7 +369,7 @@ export async function runClaudeSdkOneShot(
   } catch (error) {
     if (cancelError) throw cancelError;
     if (error instanceof LiveRunDraining) throw error;
-    if (form) throw error instanceof ProviderFailure ? error : privateFormFailure(stderr);
+    if (form || isolated) throw error instanceof ProviderFailure ? error : privateFormFailure(stderr);
     throw diagnostic(error, stderr);
   } finally {
     timer.clear();

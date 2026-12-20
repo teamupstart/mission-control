@@ -94,6 +94,7 @@ import { agentLaunchAction } from "@shared/session-launch.ts";
 import { sessionTransferUnresolved } from "@shared/session-transfer.ts";
 import { api, acknowledgeTelemetryOrganizationNotice, fetchReport, fetchRepos } from "./lib/api.ts";
 import { pinnedToShow, placeReport, reportToShow, resolvedReport, type ReportPlacement } from "./lib/report-notification.ts";
+import { reportPairSnapshotToken } from "@shared/inbox/report-pairs.ts";
 import { markAllReportsRead } from "./lib/report-state.ts";
 import { markReplyGroupRead } from "./lib/reply-batch.ts";
 import type { ReportItem } from "@shared/reports.ts";
@@ -157,7 +158,7 @@ import { settingsGearDot } from "./lib/settings-dots.ts";
 import { WORKFLOW_LAUNCH_FIX_DOORS } from "./lib/workflow-fix.ts";
 import type { WorkflowLaunchFix } from "@shared/workflow.ts";
 import type { EnvironmentCheckId } from "@shared/environment-checks.ts";
-import { SETUP_REPOSITORY_ANCHORS, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { SETUP_REPOSITORY_ANCHORS, setupFamilyFlagOn, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
 import { setupReportsNoRepositories } from "@shared/setup-banner.ts";
 import { ShipLogPage } from "./components/ShipLogPage.tsx";
 import { ScoutsPage } from "./components/scouts/ScoutsPage.tsx";
@@ -303,9 +304,13 @@ import { UpdateDialog } from "./components/UpdateDialog.tsx";
 import { SettingsRestoredBanner } from "./components/SettingsRestoredBanner.tsx";
 import { WhatsNew } from "./components/WhatsNew.tsx";
 import { SetupBanner } from "./components/SetupBanner.tsx";
+import { ShaperSignInLapseBanner } from "./components/ShaperSignInLapseBanner.tsx";
 import { StorageBanner, useStorageNotifications } from "./components/StorageBanner.tsx";
 import { OrganizationTelemetryNotice } from "./components/OrganizationTelemetryNotice.tsx";
 import { useSetupChecks } from "./useSetupChecks.ts";
+import { ShaperSignInProvider } from "./useShaperSignIn.ts";
+import { ShapingRunAllProvider } from "./useShapingRunAll.ts";
+import { shapingSetupKey } from "./lib/shaping-sign-ins.ts";
 import { useGuidedDispatch } from "./lib/guided-dispatch.ts";
 import { activateDeleteShortcut, deleteShortcutMatchesChord } from "./lib/delete-shortcut.ts";
 import { GuidedTourController } from "./tour/GuidedTourController.tsx";
@@ -511,6 +516,8 @@ export function App(): React.JSX.Element {
     voiceReplies,
     replyMutes,
     voiceReplyDeliveryFailures,
+    inboxReplySummaries,
+    inboxReplySummaryReasons,
     tasks: streamTasks,
     personas,
     sessionActions,
@@ -545,6 +552,7 @@ export function App(): React.JSX.Element {
     storageHealth,
     harnessesRevision,
     worktreesRevision,
+    worktreeCleanupAttention,
     repoCloneRevision,
     storageConfigRevision,
     attentionDismissalsRevision,
@@ -709,7 +717,12 @@ export function App(): React.JSX.Element {
     () => (hasSnapshot ? setupReadingFlags((id) => resolveFeatureFlag(id, featureFlags)) ?? "" : null),
     [hasSnapshot, featureFlags],
   );
-  const setup = useSetupChecks(true, liveSetupFlags);
+  // What Setup's Sign-ins row depends on in the shaping config, only while the row can exist: both flags on.
+  const signInsSetupKey = useMemo(
+    () => (hasSnapshot && setupFamilyFlagOn("sign-ins", (id) => resolveFeatureFlag(id, featureFlags)) ? shapingSetupKey(shaping) : null),
+    [hasSnapshot, featureFlags, shaping],
+  );
+  const setup = useSetupChecks(true, liveSetupFlags, signInsSetupKey);
   // Owned here for the same reason as `cost` above: two surfaces read one answer. The Library
   // shelf badges reviewer cards with it and the Persona editor badges the open row, and a copy
   // per surface would mean two requests and two chances to disagree about the same file.
@@ -914,8 +927,14 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
       sessionNameFor: (sessionId: string) => streamSessions.find((session) => session.id === sessionId)?.name ?? null,
+      aiSummaryFor: (groupKey: string, snapshotToken: string, detail) => {
+        const candidate = inboxReplySummaries.get(groupKey);
+        if (!candidate || candidate.snapshotToken !== snapshotToken || candidate.detail !== detail) return null;
+        return candidate;
+      },
+      summaryReasonFor: (groupKey: string) => inboxReplySummaryReasons.get(groupKey) ?? null,
     };
-  }, [playingReplyJob, voice, streamSessions, residentRuns]);
+  }, [playingReplyJob, voice, streamSessions, residentRuns, inboxReplySummaries, inboxReplySummaryReasons]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
@@ -977,6 +996,21 @@ export function App(): React.JSX.Element {
       if (!report.publishedArchiveKey) return;
       setInbox(null);
       navigate({ page: "scouts", archiveKey: report.publishedArchiveKey });
+    },
+    onMarkReadWithReply: async (report, reply) => {
+      const pairToken = reportPairSnapshotToken(report, reply);
+      const result = await api.markReportReadWithReply(report.id, {
+        reportVersion: report.version,
+        replyId: reply.id,
+        pairToken,
+      });
+      if (!result.ok) {
+        if (result.timedOut) refreshPinned(report.id);
+        return result.error ?? "Could not mark the report and reply read together";
+      }
+      setOpenReportId((current) => (current === report.id ? null : current));
+      refreshPinned(report.id);
+      return null;
     },
   }), [reportEntryControls, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1535,7 +1569,7 @@ export function App(): React.JSX.Element {
   const [resetSessionId, setResetSessionId] = useState<string | null>(null);
   const [completeSessionId, setCompleteSessionId] = useState<string | null>(null);
   /** Set while the Complete dialog is Restart's offer, so it can say why it opened. */
-  const [restartPromptSessionId, setRestartPromptSessionId] = useState<string | null>(null);
+  const [restartPrompt, setRestartPrompt] = useState<{ sessionId: string; sameProfile: boolean } | null>(null);
   const [killSessionId, setKillSessionId] = useState<string | null>(null);
   const [requeueSessionId, setRequeueSessionId] = useState<string | null>(null);
   // The session the Return to backlog confirm was showing when it sent its request. Requeueing
@@ -1811,18 +1845,18 @@ export function App(): React.JSX.Element {
   }, [followUpRequest]);
   const closeComplete = useCallback(() => {
     setCompleteSessionId(null);
-    setRestartPromptSessionId(null);
+    setRestartPrompt(null);
   }, []);
   /**
-   * Restart on new profile succeeded somewhere - a card menu, the band, the dock or the
+   * Restart succeeded somewhere - a card menu, the band, the dock or the
    * Residents page - and left the original task open. Offer to complete it now, with the
    * ordinary Complete dialog over whatever page the operator is on; Cancel keeps it open, and
    * the replaced session's band keeps the offer afterwards.
    */
-  const promptRestartCompletion = useCallback((replacedTaskId: string) => {
+  const promptRestartCompletion = useCallback((replacedTaskId: string, sameProfile: boolean) => {
     const session = sessionsRef.current.find((candidate) => candidate.task?.id === replacedTaskId);
     if (!session) return;
-    setRestartPromptSessionId(session.id);
+    setRestartPrompt({ sessionId: session.id, sameProfile });
     setCompleteSessionId(session.id);
   }, []);
   /**
@@ -3754,7 +3788,10 @@ export function App(): React.JSX.Element {
   // `did not start` figure opening the inbox on the newest one instead of the board.
   const inboxLaunchFailures = resolveFeatureFlag(INBOX_LAUNCH_FAILURES_FLAG_ID, featureFlags);
   const inboxCategories = useUiConfig().inbox.categories;
-  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules);
+  // Read only once the daemon's flag snapshot is applied. Before it, `inboxRules` is the registry
+  // stage (default-on), which a stored off contradicts; the daemon answers a read it gates with a
+  // 404, so asking early logs a console error on every load of an install with the flag off.
+  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules && hasSnapshot);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
   // inbox holds back as it does for unknown dismissals.
   const attentionHeld = attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null);
@@ -4059,6 +4096,7 @@ export function App(): React.JSX.Element {
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
             ...(inboxLaunchFailures ? { launchFailures: true } : {}),
             ...(focusedInbox ? { focusedInbox: true } : {}),
+            worktreeCleanupAttention,
             ...inboxReplies,
           },
     [
@@ -4081,6 +4119,7 @@ export function App(): React.JSX.Element {
       attentionSnoozes.snoozes,
       inboxLaunchFailures,
       focusedInbox,
+      worktreeCleanupAttention,
       inboxReplies,
     ],
   );
@@ -6218,6 +6257,8 @@ export function App(): React.JSX.Element {
   return (
     <OverlayHost value={overlays}>
       <FeatureFlagsContext.Provider value={featureFlags}>
+      <ShaperSignInProvider signIns={shapingSignIns} config={shaping}>
+      <ShapingRunAllProvider>
       <RepoCloneRevisionContext.Provider value={repoCloneRevision}>
       <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
@@ -6361,6 +6402,7 @@ export function App(): React.JSX.Element {
           onReload={() => window.location.reload()}
         />
         <SetupBanner view={setup.view} onDismiss={setup.dismissBanner} />
+        <ShaperSignInLapseBanner setup={setup.view} />
         <FleetPauseBanner />
         <StorageBanner health={storageHealth} />
         <OrganizationTelemetryNotice
@@ -6594,7 +6636,6 @@ export function App(): React.JSX.Element {
               voiceConfig={voiceConfig}
               featureFlagsSettings={featureFlagsSettings}
               shapingSettings={shapingSettings}
-              shapingSignIns={shapingSignIns}
               reportMutes={reportMutes}
               replyMutes={repliesOn ? replyMutes : undefined}
               voice={voice}
@@ -6637,6 +6678,8 @@ export function App(): React.JSX.Element {
                 focusSession(sessionId);
                 setIntentTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
               }}
+              // Task shaping's last shaped launch: the fleet, that session.
+              onOpenSession={(sessionId) => focusSession(sessionId)}
               onOpenForemanProfile={() => navigate({
                 page: "library",
                 shelf: "personas",
@@ -6949,7 +6992,7 @@ export function App(): React.JSX.Element {
           )}
           overlays={(
             <>
-              {/* In the slot every page shares: Restart on new profile offers it from the
+              {/* In the slot every page shares: Restart offers it from the
                   Residents page and the dock as well as the fleet. */}
               {completeSession && (
                 <CompleteModal
@@ -6958,8 +7001,10 @@ export function App(): React.JSX.Element {
                   tourOutcome={
                     completeSession.task?.id === seeWorkTourTaskId ? "Tour demo" : undefined
                   }
-                  lead={restartPromptSessionId === completeSession.id
-                    ? "Restart ended this session's run and is moving the resident to its new profile revision. This session stays open: complete it now, or cancel to keep it - its band keeps this offer."
+                  lead={restartPrompt?.sessionId === completeSession.id
+                    ? restartPrompt.sameProfile
+                      ? "Restart ended this session's run and is starting a replacement. You can complete this session now or leave it open and complete it later from its resident banner."
+                      : "Restart ended this session's run and is moving the resident to its new profile revision. This session stays open: complete it now, or cancel to keep it - its band keeps this offer."
                     : undefined}
                   resident={completeResident}
                   onCompleted={() => { episodeHistory.refresh(); onKilled(completeSession.id); }}
@@ -7029,6 +7074,7 @@ export function App(): React.JSX.Element {
                     if (sessionId === copilotSession?.id) openCopilotConsole();
                     else focusSession(sessionId);
                   }}
+                  onOpenWorktreeSettings={() => openSettingsAnchor("worktrees", "worktrees/automatic-cleanup")}
                   onOpenPipelineCommission={openPipelineCommission}
                   onShowLaunchFailure={showLaunchFailure}
                   onComplete={setCompleteSessionId}
@@ -7323,6 +7369,8 @@ export function App(): React.JSX.Element {
       </FleetPauseContext.Provider>
       </ModelCatalogProvider>
       </RepoCloneRevisionContext.Provider>
+      </ShapingRunAllProvider>
+      </ShaperSignInProvider>
       </FeatureFlagsContext.Provider>
     </OverlayHost>
   );

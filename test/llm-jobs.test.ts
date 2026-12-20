@@ -46,6 +46,23 @@ test("the shipped model for each background job is pinned", () => {
   // other job ships - a comparison the operator has not tuned must not silently spend the priciest
   // one. A judging Persona's own model, or a Settings value, is what replaces it.
   assert.equal(LLM_JOB_SPECS["ensemble-comparison"].fallback, "claude-haiku-4-5");
+  assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].fallback, "claude-haiku-4-5");
+  assert.equal(LLM_JOB_SPECS["inbox-summary"].fallback, "claude-haiku-4-5");
+});
+
+test("LLM_JOB_IDS keeps existing ids in append-only order with worktree-cleanup-qa and inbox-summary appended", () => {
+  assert.deepEqual([...LLM_JOB_IDS], [
+    "task-title",
+    "goal",
+    "away-digest",
+    "workflow-context",
+    "ensemble-comparison",
+    "voice-routing",
+    "worktree-cleanup-qa",
+    "inbox-summary",
+  ]);
+  assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].previewFlag, "automatic-worktree-cleanup");
+  assert.equal(LLM_JOB_SPECS["inbox-summary"].previewFlag, "focused-inbox");
 });
 
 test("each job reads the same env var it always did", () => {
@@ -56,6 +73,7 @@ test("each job reads the same env var it always did", () => {
   assert.equal(LLM_JOB_SPECS["away-digest"].envKey, "AWAY_DIGEST_MODEL");
   assert.equal(LLM_JOB_SPECS["workflow-context"].envKey, "WORKFLOW_CONTEXT_MODEL");
   assert.equal(LLM_JOB_SPECS["ensemble-comparison"].envKey, "ENSEMBLE_COMPARISON_MODEL");
+  assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].envKey, "WORKTREE_CLEANUP_QA_MODEL");
 });
 
 test("the env name the panel PRINTS is the one the daemon looks up", () => {

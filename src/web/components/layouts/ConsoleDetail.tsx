@@ -1,4 +1,6 @@
+import { ChevronLeft, Plus } from "lucide-react";
 import { InboxReplyBoxesContext } from "../../lib/inbox-reply-boxes.ts";
+import { Icon } from "../Icon.tsx";
 import { SessionControlToggle } from "../SessionControlToggle.tsx";
 import { SpeakerToggle } from "../SpeakerToggle.tsx";
 import { BadgePauseHalf, PausedBand, PauseToolbarButton } from "../PauseControls.tsx";
@@ -659,7 +661,7 @@ export function ConsoleDetail({
         {onBack && (
           <Tooltip label="Back to the board (Esc)">
             <button className="board-back" aria-label="Back to the board" onClick={onBack}>
-              ‹
+              <Icon icon={ChevronLeft} size="sm" />
             </button>
           </Tooltip>
         )}
@@ -1314,7 +1316,7 @@ export function ForemanRail({
               button is drawn as once the tab row's ladder takes the word - the offer
               survives as a purple ＋ with its tooltip and accessible name intact. */}
           <span className="fr-plus" aria-hidden="true">
-            ＋
+            <Icon icon={Plus} size="xs" />
           </span>
           <span className="fr-word">Invite foreman</span>
         </button>

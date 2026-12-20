@@ -133,6 +133,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
     description: "A session waiting on you that nothing else in the inbox accounts for.",
     keywords: ["waiting", "blocked", "amber", "needs you"],
   },
+  worktreeCleanup: {
+    label: "Worktree cleanup",
+    description: "Worktrees automatic cleanup skipped because they need your decision.",
+    keywords: ["worktree", "cleanup", "dirty", "unpushed", "orphan", "disk"],
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+  },
   replies: {
     label: "Replies",
     description: "Written replies to voice requests that were not fully spoken.",

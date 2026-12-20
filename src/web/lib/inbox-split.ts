@@ -67,6 +67,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   session_stuck: "Stuck",
   session_context: "Did not fit",
   parked_finalization: "Stuck finalization",
+  worktree_cleanup: "Worktree cleanup",
   launch_failure: "Did not start",
   voice_replies: "Reply",
   agent_reports: "Report",
@@ -166,6 +167,10 @@ function itemTitle(item: AttentionItem): string {
       return "Its last turn did not fit the model's context window";
     case "parked_finalization":
       return item.error;
+    case "worktree_cleanup": {
+      const count = item.state.issues.length;
+      return `${count} ${count === 1 ? "worktree needs" : "worktrees need"} your decision`;
+    }
     case "launch_failure":
       return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
     case "voice_replies":
@@ -179,6 +184,13 @@ function itemAt(item: AttentionItem): number | null {
   if (item.kind === "workflow_run") return item.attention.since;
   if (item.kind === "session_stuck") return item.stall.since ?? null;
   if (item.kind === "session_context") return item.notice.at;
+  if (item.kind === "worktree_cleanup") {
+    const earliestDetected = item.state.issues.reduce<number | null>(
+      (min, issue) => (min === null || issue.detectedAt < min ? issue.detectedAt : min),
+      null,
+    );
+    return item.state.qaHistory.at(-1)?.answeredAt ?? earliestDetected ?? item.state.lastSweepAt ?? null;
+  }
   if (item.kind === "authoring_card") return item.review.createdAt;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
   return null;

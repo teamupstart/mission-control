@@ -2001,6 +2001,7 @@ export class Registry extends EventEmitter {
       replyMutes: this.listReplyMutes(),
       focusedInbox: featureEnabled(FOCUSED_INBOX_FLAG_ID),
       ...(stalls ? { stalls } : {}),
+      worktreeCleanupAttention: this.worktreeCleanupAttention(),
       ui: getUiConfig(false),
       readDismissals: sources.readDismissals,
       readSnoozes: sources.readSnoozes,

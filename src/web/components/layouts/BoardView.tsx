@@ -1,4 +1,16 @@
 import { Fragment, useState } from "react";
+import {
+  AlertCircle,
+  Archive,
+  CheckCircle2,
+  ChevronLeft,
+  CircleDot,
+  Play,
+  ShieldAlert,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { Icon } from "../Icon.tsx";
 import { Keycap } from "../Keycap.tsx";
 import { reviewShortcutTarget } from "../../lib/review-shortcut.ts";
 import { askDots, asksHeldBy } from "../../lib/inbox-title-bar.ts";
@@ -73,6 +85,15 @@ import { Tooltip } from "../Tooltip.tsx";
 import { useTourTargetRef } from "../../tour/target-context.tsx";
 import { RestoringSessionsColumn } from "../RestoringSessionsColumn.tsx";
 import { BlockedColumnAge, BlockedFrameHead, BlockedLane, BlockedRailHead } from "../BlockedGroup.tsx";
+
+const BOARD_LANE_ICONS: Record<FleetColumnId, LucideIcon> = {
+  attention: AlertCircle,
+  working: Play,
+  idle: CheckCircle2,
+  exited: Archive,
+  blocked: ShieldAlert,
+  neutral: CircleDot,
+};
 
 /**
  * Whether a cluster frame is one an operator has to do something about.
@@ -728,11 +749,13 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
                       aria-label="Back to the board"
                       onClick={props.onDeselect}
                     >
-                      ‹
+                      <Icon icon={ChevronLeft} size="sm" />
                     </button>
                   </Tooltip>
                 )}
-                <span className="board-swatch" aria-hidden />
+                <span className="board-lane-icon" aria-hidden="true">
+                  <Icon icon={BOARD_LANE_ICONS[c.id]} size="sm" />
+                </span>
                 <h2>{c.label}</h2>
                 {/* Remind the operator of the attention shortcut when this column has a review. */}
                 {c.id === "attention" && g !== null && reviewShortcutTarget(g.sessions, null) && (
@@ -858,7 +881,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
           {dropError}
           <Tooltip label="Dismiss this message">
             <button onClick={() => setDropError(null)} aria-label="Dismiss">
-              ×
+              <Icon icon={X} size="sm" />
             </button>
           </Tooltip>
         </p>

@@ -324,8 +324,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
   // Workflow cards add workflowRuns to GET /api/ui/config and workflow-run to POST /api/attention/snoozes.
+  // Actionable worktree cleanup Phase 4 adds `inbox.categories.worktreeCleanup` (default true) to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "8bbc779345163d5ef8df36df004ce355ede70219629f4843a6baf6b306d28bdb");
+    "9df43d04241863b3679045175539e102f8a9a0dc537e862662292b4ca73de72c");
 });
 
 function sourceFiles(dir: string): string[] {

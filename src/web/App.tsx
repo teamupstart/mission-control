@@ -553,6 +553,7 @@ export function App(): React.JSX.Element {
     storageHealth,
     harnessesRevision,
     worktreesRevision,
+    worktreeCleanupAttention,
     repoCloneRevision,
     storageConfigRevision,
     attentionDismissalsRevision,
@@ -4110,6 +4111,7 @@ export function App(): React.JSX.Element {
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
             ...(inboxLaunchFailures ? { launchFailures: true } : {}),
             ...(focusedInbox ? { focusedInbox: true } : {}),
+            worktreeCleanupAttention,
             ...inboxReplies,
           },
     [
@@ -4135,6 +4137,7 @@ export function App(): React.JSX.Element {
       attentionSnoozes.snoozes,
       inboxLaunchFailures,
       focusedInbox,
+      worktreeCleanupAttention,
       inboxReplies,
     ],
   );
@@ -7095,6 +7098,7 @@ export function App(): React.JSX.Element {
                     if (sessionId === copilotSession?.id) openCopilotConsole();
                     else focusSession(sessionId);
                   }}
+                  onOpenWorktreeSettings={() => openSettingsAnchor("worktrees", "worktrees/automatic-cleanup")}
                   onOpenPipelineCommission={openPipelineCommission}
                   onShowLaunchFailure={showLaunchFailure}
                   onComplete={setCompleteSessionId}

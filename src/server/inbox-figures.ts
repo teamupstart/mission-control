@@ -30,6 +30,7 @@ import { residentMarker, type ResidentRunSummary } from "@shared/residents.ts";
 import { isAwaiting } from "@shared/session.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { MissionReport, ReviewItem, Session, Task } from "@shared/types.ts";
+import type { WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { workflowRunIsOpen, type WorkflowRunSummary } from "@shared/workflow.ts";
 
 /** The figures `MissionReport.counts.inbox` publishes. */
@@ -58,6 +59,8 @@ export interface InboxFiguresInputs {
   focusedInbox?: boolean;
   /** The daemon's current stalls. Absent means not detected yet: no Stuck rows. */
   stalls?: readonly Stall[];
+  /** Live automatic worktree cleanup attention state. Absent means no worktree cleanup row. */
+  worktreeCleanupAttention?: WorktreeCleanupAttentionState;
   /** The UI config fields the fold and the Board order read. */
   ui: Pick<UiConfig, "inbox" | "residentPlacement" | "groupBoardByRepo" | "blockedPlacement">;
   /** The stored dismissals (`attention_dismissals`). A throw folds held. */
@@ -208,6 +211,7 @@ function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boo
       snoozes,
       now,
       ...(inputs.stalls ? { stalls: inboxStalls(inputs.stalls, stalledDrawn) } : {}),
+      ...(inputs.worktreeCleanupAttention ? { worktreeCleanupAttention: inputs.worktreeCleanupAttention } : {}),
     });
   }
 

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { ArrowRight } from "lucide-react";
 import type { InspectorInspection } from "@shared/types.ts";
+import { Icon } from "../Icon.tsx";
 import { fetchInspectorPrs } from "../../lib/api.ts";
 import { relativeTime } from "../../lib/format.ts";
 import {
@@ -220,7 +222,7 @@ export function ShippedDrawer({
           )}
           <Tooltip label="Open the Ship log - every repo, the week's KPIs, and the ledger by day">
             <button type="button" className="btn btn-ghost" onClick={onOpenShipLog}>
-              Ship log <span aria-hidden>→</span>
+              Ship log <Icon icon={ArrowRight} size="xs" />
             </button>
           </Tooltip>
         </>

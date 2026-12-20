@@ -279,7 +279,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // request that is not a trusted loopback JSON request with 403.
   // Remote Control adds POST /api/sessions/:id/remote-control and /remote-control/terminal, which
   // answer 404 with `remote-control` off (and 403 without the dashboard's own origin once it is on).
-  assert.equal(others.length, 645);
+  // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question, which
+  // refuses a non-loopback request with 403, and adds the `worktree-cleanup-qa` job to GET /api/llm/status.
+  assert.equal(others.length, 646);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -312,11 +314,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
+  // GET /api/instructions includes the saved resident instructions in the shared document.
   // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup (403 without trusted loopback JSON).
   // Remote Control's two session routes answer 404 with `remote-control` off.
   // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
+  // Inbox worktree cleanup Q&A (Phase 3) adds POST /api/worktrees/inbox-cleanup/question (403 off-loopback)
+  // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f8a6fbb74ed0a7148e1243b978dbf82c1d14233fab7f9f602d4677546c165d94");
+    "3c4119a7dc7845a9af6e04bb4988af6e031964376a503afa1561314448216d81");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -571,10 +571,11 @@ let checkpointer: WalCheckpointer | undefined;
 // 172: Remote Control on Agent SDK sessions: `sdk_sessions.remote_control_wanted` (default 0),
 //      `remote_control_bridge_id`, `remote_control_url` and `remote_control_changed_at`, all nullable
 //      with no backfill. Every older row reads as never turned on.
-// 173: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
+// 173: the shared standing instructions pinned to each resident run for launch and compaction.
+// 174: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
 //      published each workflow version (`workflow_versions.published_by_json`), nullable with
 //      no backfill: a version published before it existed shows no attribution.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 173;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 174;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -5058,7 +5059,7 @@ function migrate(d: DatabaseSync): void {
   d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
   addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
-  // Who published a version (schema 173): `{source: "library"}` or an approved session request.
+  // Who published a version (schema 174): `{source: "library"}` or an approved session request.
   // Nullable with no backfill: an older version has no attribution and shows none.
   addColumn(d, "workflow_versions", "published_by_json", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
@@ -5103,6 +5104,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "tasks", "workspace_kind", "TEXT");
   addColumn(d, "tasks", "hibernation", "TEXT");
   addColumn(d, "resident_runs", "workspace_dir", "TEXT");
+  addColumn(d, "resident_runs", "shared_instructions", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "resident_runs", "launch_repo_spelling", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "resident_runs", "launch_extra_repo_spellings", "TEXT NOT NULL DEFAULT '[]'");
   addColumn(d, "resident_runs", "loop_state", "TEXT NOT NULL DEFAULT 'waiting'");
@@ -5151,7 +5153,7 @@ function migrate(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_resident_instruction_proposals_profile
       ON resident_instruction_proposals(profile_id, created_at);
   `);
-  // A session's request for a human-approved workflow library write (schema 173,
+  // A session's request for a human-approved workflow library write (schema 174,
   // `src/server/workflows/authoring-proposals.ts`), bound to the review card that shows it. The
   // card is what the operator answers; this row is what the answer applies. `outcome_json` and
   // `settled_at` are written once, in the transaction that settles the card. The partial unique

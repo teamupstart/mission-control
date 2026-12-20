@@ -20,15 +20,16 @@ import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environm
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
 import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
+import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
-import { HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -993,7 +994,7 @@ const FOREMAN_INSTRUCTIONS_BODY_MAX_BYTES =
  *
  * `StandingInstructionsUpdateSchema` permits up to `STANDING_INSTRUCTIONS_MAX_REPOSITORIES`
  * keys in one request, each a key of up to `STANDING_INSTRUCTIONS_MAX_KEY_LENGTH` and a box
- * of up to `STANDING_INSTRUCTIONS_MAX_LENGTH`, plus the machine-wide default. Budgeting for
+ * of up to `STANDING_INSTRUCTIONS_MAX_LENGTH`, plus the default and resident boxes. Budgeting for
  * a single box and a single key made a bulk write - eleven full repositories is enough - a
  * 413 BEFORE the schema it satisfies was ever consulted, which is the worst kind of refusal:
  * the API says yes and the transport says no, with no way for a caller to tell which limit it
@@ -1007,7 +1008,7 @@ const STANDING_INSTRUCTIONS_BODY_MAX_BYTES =
   (STANDING_INSTRUCTIONS_MAX_LENGTH + STANDING_INSTRUCTIONS_MAX_KEY_LENGTH) *
     STANDING_INSTRUCTIONS_MAX_REPOSITORIES *
     6 +
-  STANDING_INSTRUCTIONS_MAX_LENGTH * 6 +
+  STANDING_INSTRUCTIONS_MAX_LENGTH * 2 * 6 +
   16 * 1024;
 /**
  * The same ×6 headroom as a Persona's, and derived from the prompt ceiling rather than
@@ -1629,6 +1630,8 @@ export interface RouteDeps {
   worktreeSweep?: WorktreeSweep;
   /** Snapshot-bound direct cleanup for the Attention Inbox. */
   worktreeInboxCleanup?: WorktreeInboxCleanup;
+  /** Read-only Q&A inspector for flagged worktrees in the Attention Inbox. */
+  worktreeCleanupQa?: WorktreeCleanupQaService;
   /** Daemon-owned model discovery/cache service. */
   modelCatalogs?: HarnessModelCatalogService;
   /** Daemon-owned public issue writer. */
@@ -1732,6 +1735,7 @@ export const ROUTE_DEP_NAMES = [
   "worktreeOperations",
   "worktreeSweep",
   "worktreeInboxCleanup",
+  "worktreeCleanupQa",
   "modelCatalogs",
   "productIssues",
   "fileComments",
@@ -2083,6 +2087,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     worktreeOperations,
     worktreeSweep,
     worktreeInboxCleanup,
+    worktreeCleanupQa,
     modelCatalogs,
     productIssues,
     fileComments,
@@ -2511,6 +2516,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, InboxWorktreeCleanupRequestSchema);
     if (!parsed.ok) return parsed.res;
     return c.json(await cleanup.run(parsed.data.itemIds));
+  });
+
+  // Strictly read-only worktree Q&A investigation from the Attention Inbox: saves checked rows,
+  // advances the card out of To answer immediately, inspects flagged worktrees read-only, and
+  // resurfaces the card with the answer or deterministic Git/FS fallback findings.
+  app.post("/api/worktrees/inbox-cleanup/question", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeCleanupQa) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const parsed = await parseBody(c, InboxWorktreeQuestionRequestSchema);
+    if (!parsed.ok) return parsed.res;
+    const outcome = worktreeCleanupQa.ask(parsed.data);
+    if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+    return c.json(outcome.accepted, 202);
   });
 
   // Leftover checkouts alone, for Settings > Storage's overview: no native pool observation.
@@ -5517,6 +5537,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     async (c) => {
       const parsed = await parseBody(c, StandingInstructionsUpdateSchema);
       if (!parsed.ok) return parsed.res;
+      if (parsed.data.residents !== undefined) {
+        if (sessionControlCallerRefusal(c) !== null) {
+          return c.json({ error: "Only the operator can edit resident standing instructions." }, 403);
+        }
+        const disabled = disabledFeatureResponse(c, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID);
+        if (disabled) return disabled;
+      }
 
       // Every repository key is canonicalized HERE, on the way in, and the stored key is
       // `.path` and never `.repoRoot`. The two differ in exactly the way that breaks this
@@ -5542,6 +5569,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const result = updateStandingInstructions({
         expectedEtag: parsed.data.expectedEtag,
         ...(parsed.data.default !== undefined ? { default: parsed.data.default } : {}),
+        ...(parsed.data.residents !== undefined ? { residents: parsed.data.residents } : {}),
         ...(parsed.data.repositories !== undefined ? { repositories } : {}),
       });
       if (result.ok) return c.json(result.view);

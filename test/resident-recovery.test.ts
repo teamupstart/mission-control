@@ -33,6 +33,7 @@ function run(over: Partial<StoredResidentRun["run"]> = {}): StoredResidentRun {
     run: { id: "run-a", profileId: "profile-a", taskId: "task-a", launchState: "launched", endedAt: null,
       runInstructions: "watch the queue", ...over } as StoredResidentRun["run"],
     launchInput: null,
+    sharedInstructions: "",
   };
 }
 

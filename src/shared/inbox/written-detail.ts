@@ -27,11 +27,12 @@ export function mergeInboxConfig<
   TInbox extends { writtenDetail: InboxWrittenDetail; categories: TCategories },
 >(
   base: TInbox,
-  patch: { writtenDetail?: InboxWrittenDetail; categories?: Partial<TCategories> } | undefined,
+  patch: { workflowRuns?: { stallMinutes: number }; writtenDetail?: InboxWrittenDetail; categories?: Partial<TCategories> } | undefined,
 ): TInbox {
   if (!patch) return base;
   return {
     ...base,
+    ...(patch.workflowRuns && { workflowRuns: patch.workflowRuns }),
     ...(patch.writtenDetail !== undefined ? { writtenDetail: patch.writtenDetail } : {}),
     categories: patch.categories ? { ...base.categories, ...patch.categories } : base.categories,
   };

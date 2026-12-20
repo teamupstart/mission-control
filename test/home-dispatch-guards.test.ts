@@ -309,8 +309,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
   // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
   // Actionable worktree cleanup Phase 2 adds POST /api/worktrees/inbox-cleanup (403 without trusted loopback JSON).
+  // Workflow attention adds the 15-minute default for inbox.workflowRuns.stallMinutes to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "bc543e46098e1ea40dc6457354b9b15b8531bc0f5267d30703e32e0cf4fc4ecc");
+    "23bb5953ea405c0b2909130747e72ea010cade5d586deb1b610267dd7422fd29");
 });
 
 function sourceFiles(dir: string): string[] {

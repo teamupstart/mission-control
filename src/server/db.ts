@@ -1906,7 +1906,7 @@ function createSchemaObjects(d: DatabaseSync): void {
     -- Created here rather than in migrate(), so a fresh database gains it inside the one schema
     -- transaction instead of in commits of its own.
     CREATE TABLE IF NOT EXISTS workflow_authoring_proposals (
-      review_id TEXT PRIMARY KEY,
+      review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
       session_id TEXT NOT NULL,
       kind TEXT NOT NULL,
       target_id TEXT NOT NULL,

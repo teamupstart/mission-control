@@ -339,3 +339,11 @@ test("a card's diff keeps distant edits in their own hunks, and a change too lar
   assert.equal(lineDiff("same", "same"), "  (no change to the text)");
   assert.equal(lineDiff("", "new"), "- \n+ new");
 });
+
+test("a proposal row must name a review that exists", async () => {
+  const { openDb } = await import("../src/server/db.ts");
+  const insert = () => openDb().prepare(`INSERT INTO workflow_authoring_proposals
+    (review_id, session_id, kind, target_id, payload_json, created_at) VALUES (?, 's', 'publish', 't', '{}', 1)`)
+    .run(`missing-${randomUUID()}`);
+  assert.throws(insert, /FOREIGN KEY constraint failed/);
+});

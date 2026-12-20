@@ -883,8 +883,12 @@ work (while the shared `spoken_reply` tool description and `covers` field guidan
 fences in-flight held-playback callbacks, and clears persisted held proofs without deleting
 existing filed Replies, held audio lines, or saved preferences.
 
-Turning **Focused Inbox** off immediately restores the prior Inbox presentation, Settings > Inbox
-layout, and new-session Report guidance without erasing saved `ui.inbox.writtenDetail`, category,
-Reply filing, retention, mute, or custom guidance preferences. See
+Turning **Focused Inbox** off immediately stops automatic summary scheduling, aborts queued and
+in-flight summary jobs, clears derived AI summaries across all windows, hides `inbox-summary`
+from Models and `PUT /api/llm/config`, and restores the prior Inbox presentation, Settings > Inbox
+layout, and new-session Report guidance without erasing saved `ui.inbox.writtenDetail`,
+`ui.inbox.automaticSummaries`, category, Reply filing, retention, mute, or custom guidance
+preferences. Re-enabling **Focused Inbox** starts a fresh activation epoch so pre-disable Replies
+are never sent retroactively. See
 [Agent reports](sessions.md#agent-reports) for when Report guidance changes take effect for MCP
 sessions.

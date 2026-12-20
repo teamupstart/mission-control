@@ -211,6 +211,16 @@ const uiFields = [
       throw new ProtectedSettingValue(controlMetadata("inbox-written-detail").destination);
     },
   }),
+  // Automatic Inbox summaries (`true` by default under `focused-inbox`).
+  // Sessions can find and read it; writes are reserved for the operator because enabling it
+  // transmits written Reply text to the verified original provider and can incur model usage.
+  uiField("inbox.automaticSummaries", "inbox-automatic-summaries", {
+    label: "Automatic Inbox summaries",
+    available: () => featureEnabled(FOCUSED_INBOX_FLAG_ID),
+    patch: () => {
+      throw new ProtectedSettingValue(controlMetadata("inbox-automatic-summaries").destination);
+    },
+  }),
   ...(["blockingQuestions", "filedQuestions", "reports", "stuck"] as const).map(id =>
     uiField(`alerts.notify.${id}`, "alert-preferences", {
       label: `Notifications: ${id}`,
@@ -262,7 +272,9 @@ export function typedSettings(
     ...LLM_JOB_IDS.flatMap(job => {
       const spec = LLM_JOB_SPECS[job];
       return ["models", "runners", "efforts"].filter(id =>
-        !(id === "models" && spec.fixedModels) && !(id === "efforts" && spec.fixedThinking),
+        !(id === "models" && spec.fixedModels)
+        && !(id === "efforts" && spec.fixedThinking)
+        && !(id === "runners" && spec.originalProviderOnly),
       ).map(id => field("llm", `${id}.${job}`, "llm-jobs", {
         label: `${job} ${id}`,
         available: () => !spec.previewFlag || featureEnabled(spec.previewFlag),

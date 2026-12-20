@@ -68,6 +68,39 @@ requests. Audio stays with the listener.
   including when there is no key, **Decision model** is **Off**, or the key provider fails.
   Turn **Voice addressing** off in **Feature flags > Advanced** to stop both paths and Voice.
 
+### Automatic Inbox summaries
+
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is enabled,
+`ui.inbox.automaticSummaries` defaults on with an explicit operator-only opt-out in **Settings >
+Inbox** and at first exposure in the Inbox. It is separate from spoken routing consent and
+private announcement wording:
+
+- **Strict original-provider pinning.** At Reply verification, each harness capability verifies
+  that the session is a daemon-managed embedded (`sdk`) Claude, Codex, or Gemini session launched
+  directly from the daemon environment (with no conflicting saved agent-environment overrides for
+  that provider's auth, config directory, or endpoint), checks the turn's generation metadata, and
+  hashes the provider and account/endpoint scope into an opaque digest (`provider_provenance`);
+  raw credentials, API keys, and endpoint URLs are never persisted or sent to the browser. Before
+  running `inbox-summary`, the daemon rechecks that every eligible Reply shares the exact same
+  verified provider and live daemon digest, that no conflicting saved agent-environment override
+  was added, and that the provider's active transport proves an isolated, tool-free, non-persistent
+  call (Claude SDK/print with `persistSession: false` / `--no-session-persistence`, Codex `exec`
+  with `--ephemeral` and `history.persistence="none"`, or Gemini Gen AI SDK). Terminal sessions
+  (whose shell environment the daemon cannot inspect), Pi sessions (which use Pi's own auth store),
+  Factory Droid sessions, mixed/proxied routes, and non-isolated transports stay on the local
+  preview without cross-provider fallback.
+- **Activation boundary and bounded input.** A durable activation epoch prevents pre-activation,
+  legacy, or pre-opt-out Replies from being sent retroactively on enable, restart, restore, or
+  unmute. Only sanitized written Reply bodies and temporary source ordinals (2 to 12 complete
+  Replies, up to 24 KiB combined) are sent; transcripts, Reports, attachments, questions, forms,
+  audio, request markers, validated `<spoken>` blocks, and locally detected secrets stay out.
+- **Extractive validation and ephemeral storage.** Before caching or publishing, the daemon checks
+  every returned paragraph verbatim against the live snapshot and requires all distinct updates
+  and corrections intact. Summaries live only in bounded daemon memory (at most 100 groups, 4 KiB
+  each), never in SQLite, backups, persistent browser storage, or diagnostics. Diagnostics record
+  only counts, safe reason codes, runner ids, and latency. Opting out aborts in-flight jobs and
+  clears derived text immediately, though text already sent to a provider cannot be recalled.
+
 ### Saved voice decision keys
 
 The daemon stores keys saved in Voice settings in `<state home>/voice/decision-key.json`.

@@ -325,8 +325,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // and registers `worktree-cleanup-qa` in GET /api/llm/status under `automatic-worktree-cleanup`.
   // Workflow cards add workflowRuns to GET /api/ui/config and workflow-run to POST /api/attention/snoozes.
   // Actionable worktree cleanup Phase 4 adds `inbox.categories.worktreeCleanup` (default true) to GET /api/ui/config.
+  // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "9df43d04241863b3679045175539e102f8a9a0dc537e862662292b4ca73de72c");
+    "c7d1e432db837edb7572d38a374672a7eed22c637d1e09a828da274c5164e080");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -451,9 +451,18 @@ export function AttentionInbox({
               onOpenSession(sessionId);
             }),
             liveSessionIds: replies.liveSessionIds ?? liveSessionIds,
+            ...(onOpenInboxSettings
+              ? {
+                  onOpenInboxSettings: () =>
+                    onOpenInboxSettings({
+                      ...(captureViewRef.current?.() ?? { tab: "all", selected: null, detail: false, listScrollTop: 0, paneScrollTop: 0 }),
+                      focusTarget: "inbox-settings",
+                    }),
+                }
+              : {}),
           }
         : undefined,
-    [replies, onClose, onOpenSession, liveSessionIds],
+    [replies, onClose, onOpenSession, liveSessionIds, onOpenInboxSettings],
   );
   // One row's card and its refused dismissal, drawn in the pane for the selected entry, narrowed
   // to its one question or report.

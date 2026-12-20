@@ -519,6 +519,8 @@ export function App(): React.JSX.Element {
     voiceReplies,
     replyMutes,
     voiceReplyDeliveryFailures,
+    inboxReplySummaries,
+    inboxReplySummaryReasons,
     tasks: streamTasks,
     personas,
     sessionActions,
@@ -928,8 +930,14 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
       sessionNameFor: (sessionId: string) => streamSessions.find((session) => session.id === sessionId)?.name ?? null,
+      aiSummaryFor: (groupKey: string, snapshotToken: string, detail) => {
+        const candidate = inboxReplySummaries.get(groupKey);
+        if (!candidate || candidate.snapshotToken !== snapshotToken || candidate.detail !== detail) return null;
+        return candidate;
+      },
+      summaryReasonFor: (groupKey: string) => inboxReplySummaryReasons.get(groupKey) ?? null,
     };
-  }, [playingReplyJob, voice, streamSessions, residentRuns]);
+  }, [playingReplyJob, voice, streamSessions, residentRuns, inboxReplySummaries, inboxReplySummaryReasons]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.

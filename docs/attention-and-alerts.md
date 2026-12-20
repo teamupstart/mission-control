@@ -770,8 +770,28 @@ length independent.
   than retargeting, and reading one source separately never clears the other by inference. Turning
   `focused-inbox` off restores legacy Report substitution for new work only while leaving already
   retained independent Replies accessible under source rules until handled or expired.
+- **Automatic summaries (`ui.inbox.automaticSummaries`).** Defaults on while `focused-inbox` is
+  enabled, with an explicit opt-out in **Settings > Inbox** and at first exposure inside a
+  multi-reply conversation card. When 2 to 12 complete, visible, standalone unread Replies in one
+  verified conversation accumulate within the active activation epoch (up to 24 KiB combined input
+  and a minimal valid serialized summary within the 4 KiB output cap, after a 15-second quiet
+  period, at most one call per conversation per minute, two concurrent daemon jobs, 32 waiting
+  groups, and one 20-second attempt), Mission Control invokes the isolated `inbox-summary` job on
+  that conversation's verified original provider only. Pre-activation or legacy Replies stay local (and are rendered in a separate **Earlier (local only)** outline for
+  mixed groups). Unknown, mixed, disabled, or non-isolated providers, sensitive payloads,
+  truncated Replies, and Report-attached extras stay on the deterministic **Local preview**. Before
+  any cache write or display, the daemon validates every returned paragraph verbatim against the
+  current snapshot, requires every distinct reply and the newest reply intact (skipping only
+  earlier exact consecutive repeats with matching metadata), rejects conflicting outcomes or
+  over-budget output (> 4 KiB), and discards the whole candidate on any failure without retry.
+  Validated summaries live only in daemon memory (at most 100 groups, 4 KiB each), carry a safe
+  **AI summary** label with the provider name, and never alter counts, actions, or originals.
+  Turning automatic summaries off cancels queued and in-flight jobs and clears AI text across all
+  windows immediately (prior transmissions cannot be recalled).
 - **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
-  `ui.inbox.writtenDetail` session read and operator-only write rules, and
+  `ui.inbox.writtenDetail` and `ui.inbox.automaticSummaries` session read and operator-only write
+  rules, [Models](models.md#the-background-jobs) for the `inbox-summary` job constraints,
+  [Security](security.md#automatic-inbox-summaries) for provider verification and isolation, and
   [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.
 
 ### Did not start

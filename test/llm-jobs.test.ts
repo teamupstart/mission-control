@@ -47,9 +47,10 @@ test("the shipped model for each background job is pinned", () => {
   // one. A judging Persona's own model, or a Settings value, is what replaces it.
   assert.equal(LLM_JOB_SPECS["ensemble-comparison"].fallback, "claude-haiku-4-5");
   assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].fallback, "claude-haiku-4-5");
+  assert.equal(LLM_JOB_SPECS["inbox-summary"].fallback, "claude-haiku-4-5");
 });
 
-test("LLM_JOB_IDS keeps existing ids in append-only order with worktree-cleanup-qa appended", () => {
+test("LLM_JOB_IDS keeps existing ids in append-only order with worktree-cleanup-qa and inbox-summary appended", () => {
   assert.deepEqual([...LLM_JOB_IDS], [
     "task-title",
     "goal",
@@ -58,8 +59,10 @@ test("LLM_JOB_IDS keeps existing ids in append-only order with worktree-cleanup-
     "ensemble-comparison",
     "voice-routing",
     "worktree-cleanup-qa",
+    "inbox-summary",
   ]);
   assert.equal(LLM_JOB_SPECS["worktree-cleanup-qa"].previewFlag, "automatic-worktree-cleanup");
+  assert.equal(LLM_JOB_SPECS["inbox-summary"].previewFlag, "focused-inbox");
 });
 
 test("each job reads the same env var it always did", () => {

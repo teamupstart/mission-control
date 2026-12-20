@@ -35,3 +35,18 @@ export function useInboxWrittenDetail(): [InboxWrittenDetail, typeof setInboxWri
   const set = useCallback(setInboxWrittenDetail, []);
   return [writtenDetail, set];
 }
+
+/**
+ * Save `inbox.automaticSummaries` (`true` or `false`) under the `focused-inbox` preview.
+ * Sends only `automaticSummaries` so concurrent category and detail edits stay intact.
+ */
+export function setInboxAutomaticSummaries(automaticSummaries: boolean): Promise<boolean> {
+  return updateUiConfig({ inbox: { automaticSummaries } });
+}
+
+/** Current `inbox.automaticSummaries` preference and its shared setter. */
+export function useInboxAutomaticSummaries(): [boolean, typeof setInboxAutomaticSummaries] {
+  const automaticSummaries = useUiConfig().inbox.automaticSummaries;
+  const set = useCallback(setInboxAutomaticSummaries, []);
+  return [automaticSummaries, set];
+}

@@ -73,6 +73,7 @@ import type { StallKind } from "./stall.ts";
 import { isWorkflowItemId, isWorkflowSnoozeId } from "./inbox/workflow-keys.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
+import { DEFAULT_INBOX_AUTOMATIC_SUMMARIES } from "./inbox/automatic-summaries-types.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
@@ -5039,6 +5040,7 @@ export const UI_CONFIG_DEFAULTS = {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
     workflowRuns: { stallMinutes: 15 },
     writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
+    automaticSummaries: DEFAULT_INBOX_AUTOMATIC_SUMMARIES as boolean,
   },
   /**
    * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
@@ -5296,6 +5298,10 @@ export const UiConfigSchema = z.object({
       writtenDetail: InboxWrittenDetailSchema
         .default(UI_CONFIG_DEFAULTS.inbox.writtenDetail)
         .catch(UI_CONFIG_DEFAULTS.inbox.writtenDetail),
+      automaticSummaries: z
+        .boolean()
+        .default(UI_CONFIG_DEFAULTS.inbox.automaticSummaries)
+        .catch(UI_CONFIG_DEFAULTS.inbox.automaticSummaries),
     })
     .prefault({}),
   /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
@@ -5564,8 +5570,8 @@ export const UiConfigPatchSchema = z.preprocess(
     voice: VoiceUiConfigPatchSchema.optional(),
     // Strict for the same reason: an unknown size or side is a 400, never a stored default.
     copilot: CopilotConsoleConfigPatchSchema.optional(),
-    // Partial inbox update: preserves untouched sibling categories and `writtenDetail`, while
-    // rejecting unknown `writtenDetail` values instead of silently defaulting them.
+    // Partial inbox update: preserves untouched sibling categories, `writtenDetail`, and
+    // `automaticSummaries`, while rejecting invalid values instead of silently defaulting them.
     inbox: z
       .object({
         categories: z
@@ -5579,10 +5585,15 @@ export const UiConfigPatchSchema = z.preprocess(
           .optional(),
         workflowRuns: z.object({ stallMinutes: WorkflowStallMinutesSchema }).strict().optional(),
         writtenDetail: InboxWrittenDetailSchema.optional(),
+        automaticSummaries: z.boolean().optional(),
       })
       .strict()
       .refine(
-        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined || o.workflowRuns !== undefined,
+        (o) =>
+          (o.categories !== undefined && Object.keys(o.categories).length > 0)
+          || o.writtenDetail !== undefined
+          || o.automaticSummaries !== undefined
+          || o.workflowRuns !== undefined,
         { message: "empty inbox config update" },
       )
       .optional(),

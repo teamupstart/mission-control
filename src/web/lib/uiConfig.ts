@@ -53,6 +53,7 @@ let hydrationRetryTimer: ReturnType<typeof setTimeout> | null = null;
 const writeGeneration = new Map<keyof UiConfig, number>();
 let inboxDetailGeneration = 0;
 let workflowGeneration = 0;
+let inboxAutomaticGeneration = 0;
 const inboxCategoryGeneration = new Map<string, number>();
 let confirmedSkin = current.skin;
 let confirmedInbox: UiConfig["inbox"] = {
@@ -284,6 +285,7 @@ export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal)
   }
   const workflowGen = inboxPatch?.workflowRuns ? ++workflowGeneration : undefined;
   const detailGen = inboxPatch?.writtenDetail !== undefined ? ++inboxDetailGeneration : undefined;
+  const automaticGen = inboxPatch?.automaticSummaries !== undefined ? ++inboxAutomaticGeneration : undefined;
   const catGens = new Map<string, number>();
   if (inboxPatch?.categories) {
     for (const [category, value] of Object.entries(inboxPatch.categories)) {
@@ -331,6 +333,7 @@ export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal)
       if (key === "inbox" && inboxPatch) {
         const nextCategories = { ...rollback.inbox.categories };
         let nextDetail = rollback.inbox.writtenDetail;
+        let nextAutomatic = rollback.inbox.automaticSummaries;
         let inboxChanged = false;
         if (workflowGen !== undefined && workflowGen === workflowGeneration
             && rollback.inbox.workflowRuns.stallMinutes === inboxPatch.workflowRuns?.stallMinutes) {
@@ -338,6 +341,10 @@ export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal)
         }
         if (detailGen !== undefined && inboxDetailGeneration === detailGen && nextDetail === inboxPatch.writtenDetail) {
           nextDetail = confirmedInbox.writtenDetail;
+          inboxChanged = true;
+        }
+        if (automaticGen !== undefined && inboxAutomaticGeneration === automaticGen && nextAutomatic === inboxPatch.automaticSummaries) {
+          nextAutomatic = confirmedInbox.automaticSummaries;
           inboxChanged = true;
         }
         for (const [category, gen] of catGens) {
@@ -348,7 +355,12 @@ export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal)
           }
         }
         if (inboxChanged) {
-          rollback.inbox = { ...rollback.inbox, writtenDetail: nextDetail, categories: nextCategories };
+          rollback.inbox = {
+            ...rollback.inbox,
+            writtenDetail: nextDetail,
+            automaticSummaries: nextAutomatic,
+            categories: nextCategories,
+          };
         }
         continue;
       }

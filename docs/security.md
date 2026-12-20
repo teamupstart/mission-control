@@ -221,7 +221,10 @@ into the same handlers the dashboard uses. It verifies review ownership before r
 retains item ownership and revision guards, and stamps the controller's identity itself.
 Delegated review and prompt attribution is attached to the exact in-process request after
 verification, never accepted from HTTP headers or a `by: "session:..."` body. Direct answer
-routes retain their human/Foreman grammar. Delegated single-option selections require the
+routes retain their human/Foreman grammar. A delegated answer that sends a form's selections
+without response text has that text written by the daemon, in the same wording the dashboard
+sends, so the asking agent reads the options that were chosen rather than "(no answer given)".
+Text the controller wrote is delivered as written. Delegated single-option selections require the
 request id returned by the target read, so an identical option on a replacement prompt does
 not accept a stale answer. Message routes likewise reject a caller-supplied `origin: "session"`;
 only the verified internal request receives the delegated message label.

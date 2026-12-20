@@ -143,6 +143,12 @@ boot's Setup and model-catalog probes running in the daemon, multiplying subproc
 work across four workers. `fixture-startup.spec.ts` measures one application navigation while
 checking that the ordinary dashboard preferences still apply.
 
+`live-duration.spec.ts` keeps the dashboard open across the daemon restart. Before clicking
+**Dispatch**, it waits for the new Pi session in the Fleet rail and checks that the fixture's
+stored flags have removed Inbox and Achievements from the title bar. The row proves the
+dashboard received data from the restarted daemon. The toolbar checks cover the controls
+whose disappearance can move Dispatch during the click after a reload.
+
 cmux `capabilities` and Herdr `status server --json` are native CLI health reads. Their fixture
 entry points answer through a small shell launcher; recorded terminal commands and Herdr's
 socket server still run through the existing Node runtime. Herdr's runtime and health reply
@@ -184,6 +190,14 @@ Feature flags panel itself, sets `test.use({ shippedFlagDefaults: true })`, whic
 A spec about the first enable's backfill seeds its history through `startOnHistory` in
 `fixtures/achievements.ts`. Guided tours in Setup is not seeded: a spec that starts a tour from
 the sidebar's Help & tours links calls `pinSidebarTourLinks` in `fixtures/tours.ts`.
+
+A timed live run's window counts from process start, so a restarted fixture daemon on a loaded
+runner can spend most of a short window booting. In two failing CI jobs the timed restart took
+7.5 to 9.5 seconds to listen, and a 12-second window expired before the Pi session that should
+hold it open had launched; the daemon drained with nothing in flight and exited. A spec that
+needs a drain while work is running opens a long window with `fixtures/daemon-uptime-step.mjs`
+in `NODE_OPTIONS`, waits for the work, checks the run is still `live`, and then writes a step
+in milliseconds to `step-daemon-uptime` in the daemon home to move its uptime past the deadline.
 
 The native-probe fixture test asserts the production one-second probe request separately from
 its bounded child execution budget. It verifies JavaScript refusal and status classification,

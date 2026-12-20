@@ -123,6 +123,7 @@ import type {
   PlanDecisionAnswer,
   ReviewActor,
   ReviewItem,
+  ReviewVia,
   ReviewKind,
   ReviewSnooze,
   ReviewClosedReason,
@@ -581,7 +582,9 @@ let checkpointer: WalCheckpointer | undefined;
 //      nullable `scan_generation_json` on `operator_request_deliveries`, with no retroactive
 //      backfill so pre-activation and legacy rows stay local.
 // 176: durable, per-request PR handoffs survive the cancellation of their workflow.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 176;
+// 177: Remote Control phone inbox: nullable `reviews.via`, the JSON record of an answer typed in a
+//      Remote Control turn. No backfill: every older answer reads as answered from the dashboard.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 177;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6449,6 +6452,11 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "reviews", "revision", "INTEGER");
   d.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_revises ON reviews(revises_review_id) WHERE revises_review_id IS NOT NULL");
 
+  // `via`: how the operator's answer reached Mission Control when it was not the dashboard, as
+  // JSON (`ReviewVia`): a turn typed through Remote Control. Nullable with no default: every
+  // existing row was answered from the dashboard, or not at all.
+  addColumn(d, "reviews", "via", "TEXT");
+
   // `resolved_by`: who decided the episode, split back out of `sent_by`. Unlike the
   // ALTERs above this covers a window rather than a shipped release - `foreman_episodes`
   // is new enough that the only dbs carrying it are the ones this feature was developed
@@ -8225,6 +8233,7 @@ interface ReviewRow {
   closed_reason?: string | null;
   revises_review_id?: string | null;
   revision?: number | null;
+  via?: string | null;
 }
 
 function rowToReview(r: ReviewRow): ReviewItem {
@@ -8270,6 +8279,8 @@ function rowToReview(r: ReviewRow): ReviewItem {
     // it always did.
     ...(r.revises_review_id && typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 2
       ? { revision: { number: r.revision, previousId: r.revises_review_id } } : {}),
+    // Spread only when it parses, so a row answered from the dashboard decodes as it always did.
+    ...(() => { const via = parseReviewVia(r.via); return via ? { via } : {}; })(),
     createdAt: r.created_at,
     resolvedAt: r.resolved_at,
   };
@@ -8507,6 +8518,39 @@ export function updateReviewStatus(
     )
     .run(status, response, resolvedAt, jsonArrayColumn(selections), resolvedBy, closedReason,
       Number(Boolean(workflowDecisionVerified)), Number(workflowDecisionVerified === "recovery"), id);
+}
+
+/** A stored `reviews.via`, or null when absent or unreadable (read as answered from the dashboard). */
+function parseReviewVia(raw: string | null | undefined): ReviewVia | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<ReviewVia>;
+    if (value?.channel !== "remote-control" || typeof value.sessionId !== "string" || typeof value.commandUuid !== "string"
+      || typeof value.promptText !== "string") return null;
+    return {
+      channel: "remote-control", sessionId: value.sessionId, commandUuid: value.commandUuid, promptText: value.promptText,
+      clientPlatform: typeof value.clientPlatform === "string" ? value.clientPlatform : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write how a review's answer arrived (`ReviewItem.via`). Called inside the settle's transaction,
+ * and again when the Remote Control turn's transcript row names the device.
+ */
+export function updateReviewVia(id: string, via: ReviewVia): void {
+  openDb().prepare("UPDATE reviews SET via = ? WHERE id = ?").run(JSON.stringify(via), id);
+}
+
+/**
+ * Mark a review's answer as already delivered to its agent, with no outbox turn: the asking
+ * session answered its own card from a Remote Control turn, so the tool result it is reading is
+ * the delivery. Inside the settle's transaction, so the outbox never sees the answer as owed.
+ */
+export function markReviewAnswerDeliveredInCall(id: string, at: number): void {
+  openDb().prepare("UPDATE reviews SET continuation_queued_at = COALESCE(continuation_queued_at, ?) WHERE id = ?").run(at, id);
 }
 
 /**

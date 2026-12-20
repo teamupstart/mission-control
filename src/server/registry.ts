@@ -12949,6 +12949,8 @@ export class Registry extends EventEmitter {
     // Only its own ending clears it: a later phone message may already have started a new turn
     // while this one's transcript row was being read.
     if (this.remoteTurns.get(s.id)?.commandUuid === turn.commandUuid) this.remoteTurns.delete(s.id);
+    // The phone inbox completes the answers this turn gave with the device its row named.
+    this.emit("remote_turn_ended", { sessionId: s.id, turn } satisfies RemoteTurnEnded);
     if (!turn.text) return;
     // The operator's own prompt hook may have captured these words first (an older bridge, or a
     // hook that beat the driver's pairing); then they are in Goal already.
@@ -15479,6 +15481,12 @@ function metaFromStatusLine(ingest: StatusLineIngest, now: number): SessionMeta 
 export function prNumberFromUrl(url: string): number | null {
   const m = /\/pull\/(\d+)/.exec(url);
   return m ? Number(m[1]) : null;
+}
+
+/** `remote_turn_ended`: a Remote Control turn's last `remote_turn`, after its transcript row was read. */
+export interface RemoteTurnEnded {
+  sessionId: string;
+  turn: SdkRemoteTurn;
 }
 
 /** How many `prompt_id`s per session `rememberPromptId` keeps: a phone prompt pairs within seconds. */

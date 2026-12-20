@@ -8,11 +8,14 @@ import type {
   ReviewItem,
   ReviewKind,
   ReviewStatus,
+  ReviewVia,
 } from "@shared/types.ts";
 import { isHumanResolvedReview, deliversContinuation, reviewToolResult } from "@shared/review-item.ts";
 import {
   asyncInputAnswer,
   asyncInputReceipt,
+  filedDiffAnswer,
+  filedDiffReceipt,
   filedPlanAnswer,
   filedPlanReceipt,
   isAgentAsk,
@@ -54,6 +57,8 @@ import {
   cancelUnclaimedSnoozeInstruction,
   snoozeReviewRow,
   updateReviewStatus,
+  updateReviewVia,
+  markReviewAnswerDeliveredInCall,
   wakeReviewRow,
   isStoredIntentCard,
 } from "./db.ts";
@@ -90,9 +95,20 @@ export const PARALLEL_ASK_WINDOW_MS = 30_000;
 
 export type ReviewAction = "approve" | "reject" | "answer" | "dismiss";
 
+/**
+ * An answer given from a Remote Control turn (`remote_inbox_answer`): `via` is recorded on the
+ * review, and `deliveredInCall` says the answering agent is the asking one, so the answer is not
+ * also queued to it as a message.
+ */
+export interface RemoteAnswer {
+  via?: ReviewVia;
+  deliveredInCall?: boolean;
+}
+
 type Waiter = { convertible: boolean; finish: (r: ReviewWaitResponse) => void };
 
 export function filedReviewReceipt(review: ReviewItem): string {
+  if (review.kind === "diff") return filedDiffReceipt(review);
   if (!isFiledGate(review)) return asyncInputReceipt(review);
   // A re-filing of a form the operator snoozed: "Filed, not answered" would read as news, so it
   // hears that the plan is not approved, when it comes back, and to keep holding.
@@ -206,6 +222,7 @@ export class ReviewManager {
   private owedContinuationSessions = new Set<string>();
   private continuationAddenda: Array<(review: ReviewItem) => string | null> = [];
   private withdrawalListeners: Array<(review: ReviewItem, reason: string) => void> = [];
+  private readonly settledListeners: Array<(review: ReviewItem) => void> = [];
 
   /** Told after a question or decision form commits; spoken announcements, when wired. */
   private readonly announcements: InboxAnnouncements;
@@ -296,6 +313,14 @@ export class ReviewManager {
   }
 
   /**
+   * Hear every review settle, after its status is committed and published and before its waiters
+   * are released: the phone inbox's one-time grants are stored here, whichever surface answered.
+   */
+  onSettled(listener: (review: ReviewItem) => void): void {
+    this.settledListeners.push(listener);
+  }
+
+  /**
    * Let the owner of a review's side effects say what the answer did, in the continuation an
    * agent receives when its blocking tool call ended before the human answered. The tool would
    * have reported that itself; a detached wait has nobody left to ask, so the owner says it here.
@@ -325,7 +350,9 @@ export class ReviewManager {
     const answer = review.waitMode === "message" && deliversContinuation(review);
     // A filed plan form's agent stopped on it, so its answer restates the plan and each decision
     // rather than reconciling work done meanwhile.
-    const text = !answer ? `${lead}\n\n${result.text}` : isFiledGate(review) ? filedPlanAnswer(review) : asyncInputAnswer(review);
+    const text = !answer ? `${lead}\n\n${result.text}`
+      : isFiledGate(review) ? filedPlanAnswer(review)
+        : review.kind === "diff" ? filedDiffAnswer(review) : asyncInputAnswer(review);
     return text + addenda.map((addendum) => `\n\n${addendum}`).join("");
   }
 
@@ -450,6 +477,12 @@ export class ReviewManager {
       /** The caller can recover a receipt committed by spoken conversion. */
       convertible?: boolean;
       /**
+       * Filed for a session with Remote Control on (D14, `decideWaitMode` with `remote`): a
+       * `waitMode: "message"` is kept for every kind, not only `request_input`'s own asks and plan
+       * forms, so nothing the phone is waiting on holds its agent inside a call.
+       */
+      remote?: boolean;
+      /**
        * The review id of the filed plan form this one revises (`request_plan_decisions`). Checked
        * by `revisionFor`, which refuses with `RevisionRefusal` and writes nothing; an open target
        * is withdrawn in the same transaction as this form is inserted.
@@ -508,13 +541,15 @@ export class ReviewManager {
       ...(kind === "input" ? { workflowDecisionEligible } : {}),
       ...(owningTaskId ? { taskId: owningTaskId } : {}),
       // A workflow authoring card is the daemon's, filed for a carded request: its call returned a
-      // receipt, so it is message mode without being a snoozable question.
+      // receipt, so it is message mode without being a snoozable question. With Remote Control on
+      // (`remote`), any kind a receipt-capable child files waits as a message too.
       ...(options.waitMode === "message" && ((options.snoozable === true && kind === "input") || kind === "plan-decisions"
-        || isWorkflowAuthoringCard({ kind, decisions }))
+        || isWorkflowAuthoringCard({ kind, decisions }) || options.remote === true)
         ? { waitMode: "message" as const } : {}),
       // Only a filed question keeps it: a question its agent waits on inside the call must not
       // tell the operator the agent is carrying on.
-      ...(options.meanwhile && options.waitMode === "message" && options.snoozable === true && kind === "input"
+      ...(options.meanwhile && options.waitMode === "message" && (options.snoozable === true || options.remote === true)
+        && kind === "input"
         ? { meanwhile: options.meanwhile } : {}),
       ...(options.question && kind === "input" && !decisions?.length ? { question: options.question } : {}),
       ...(options.bodyIsContext === true && kind === "input" && decisions?.[0]?.id === "q" ? { bodyIsContext: true } : {}),
@@ -1150,6 +1185,12 @@ export class ReviewManager {
     persistWith?: () => void,
     workflowDecisionVerified: boolean | "recovery" = false,
     afterCommit?: () => void,
+    /**
+     * How a Remote Control turn's answer arrived (`ReviewItem.via`), and whether the answering
+     * agent is the asking agent itself, whose tool result is the delivery, so no outbox turn
+     * repeats it (`remote_inbox_answer` on its own card).
+     */
+    remote: RemoteAnswer = {},
   ): ReviewItem | null {
     const cur = this.registry.getReview(id);
     if (!cur) return null;
@@ -1170,7 +1211,21 @@ export class ReviewManager {
     // The schema already clears them on a dismiss; this covers the approve/reject actions
     // it does not, and holds whether or not the request came through that schema.
     const storedSelections = action === "answer" ? selections : null;
-    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith, workflowDecisionVerified, afterCommit);
+    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith, workflowDecisionVerified, afterCommit, remote);
+  }
+
+  /**
+   * Record, or complete, how a settled review's answer arrived (`ReviewItem.via`) and publish it:
+   * a Goal amendment or intent card answered from a Remote Control turn, whose own resolvers
+   * settle it, and the device a Remote Control turn's transcript row named after its answers.
+   */
+  recordVia(id: string, via: ReviewVia): ReviewItem | null {
+    const cur = this.registry.getReview(id);
+    if (!cur) return null;
+    updateReviewVia(id, via);
+    const updated = { ...cur, via };
+    this.registry.upsertReview(updated);
+    return updated;
   }
 
   /**
@@ -1322,12 +1377,19 @@ export class ReviewManager {
     persistWith?: () => void,
     workflowDecisionVerified: boolean | "recovery" = false,
     afterCommit?: () => void,
+    remote: RemoteAnswer = {},
   ): ReviewItem {
     const resolvedAt = Date.now();
-    const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy, null, workflowDecisionVerified);
-    if (persistWith) inTransaction(() => { write(); persistWith(); });
+    const { via, deliveredInCall } = remote;
+    const write = () => {
+      updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy, null, workflowDecisionVerified);
+      if (via) updateReviewVia(cur.id, via);
+      if (deliveredInCall) markReviewAnswerDeliveredInCall(cur.id, resolvedAt);
+    };
+    if (persistWith || via || deliveredInCall) inTransaction(() => { write(); persistWith?.(); });
     else write();
     const updated = { ...cur, status, response, resolvedAt, resolvedBy, selections,
+      ...(via ? { via } : {}),
       ...(workflowDecisionVerified === "recovery" ? { workflowDecisionEligible: false, workflowDecisionVerified: true } : {}) };
     if (!afterCommit) return this.publishSettled(updated);
     return this.registry.publishCommittedReview(cur.id, () => {
@@ -1344,6 +1406,13 @@ export class ReviewManager {
   private publishSettled(updated: ReviewItem): ReviewItem {
     const { resolvedBy } = updated;
     this.registry.upsertReview(updated);
+    for (const listener of this.settledListeners) {
+      try {
+        listener(updated);
+      } catch (error) {
+        console.error(`A settled-review listener failed for ${updated.id}:`, error);
+      }
+    }
 
     // You decided this yourself, so Foreman's pinned note about the same review is spent.
     //

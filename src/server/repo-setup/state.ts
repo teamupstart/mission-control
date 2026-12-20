@@ -165,6 +165,25 @@ export function isRepoSetupTask(taskId: string): boolean {
   return openDb().prepare("SELECT 1 FROM repo_setup_tasks WHERE task_id = ?").get(taskId) !== undefined;
 }
 
+/** The repository a setup task was filed for (its row's `repo_root`), or null for any other task. */
+export function repoSetupTaskRepoKey(taskId: string): string | null {
+  const row = openDb().prepare("SELECT repo_root FROM repo_setup_tasks WHERE task_id = ?").get(taskId) as { repo_root: string } | undefined;
+  return row?.repo_root ?? null;
+}
+
+/**
+ * The merge commit of every merged pull request recorded for a task, current and historical
+ * bindings both, or null for a merge GitHub reported without one.
+ */
+export function repoSetupMergeCommits(taskId: string): Array<string | null> {
+  const rows = openDb().prepare(
+    `SELECT merge_commit_sha FROM task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL AND merged_at IS NOT NULL
+     UNION ALL
+     SELECT merge_commit_sha FROM historical_task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL AND merged_at IS NOT NULL`,
+  ).all(taskId, taskId) as Array<{ merge_commit_sha: string | null }>;
+  return [...new Set(rows.map((row) => row.merge_commit_sha ?? null))];
+}
+
 /** Every recorded setup task id for a repository, newest first. */
 function repoSetupTaskIds(key: string): string[] {
   const rows = openDb()

@@ -118,14 +118,25 @@ test("a reset while a setup task is open answers the cleared-choices receipt wit
   assert.equal(reset.view.prompt.hiddenBecause, "task-open");
 });
 
-test("start answers 503 unavailable in the refusal shape until the setup task ships", async () => {
+test("start without a GitHub origin answers 503 unavailable in the refusal shape and files nothing", async () => {
   const repo = needsSetup();
   const res = await choose({ repoRoot: repo, choice: "start" });
   assert.equal(res.status, 503);
   const refusal = contract.RepoSetupRefusalSchema.parse(await res.json());
   assert.equal(refusal.kind, "unavailable");
-  assert.equal(refusal.error, "start is not available in this build");
+  assert.equal(refusal.error, contract.REPO_SETUP_GITHUB_ORIGIN_REASON);
+  assert.equal(refusal.receipt, contract.repoSetupReceipt({ kind: "unavailable", repoName: repo.split("/").at(-1)!, reason: contract.REPO_SETUP_GITHUB_ORIGIN_REASON }));
   assert.deepEqual(events, [], "nothing was recorded");
+});
+
+test("start on a directory that stopped being a git checkout answers 409 not-applicable with its receipt", async () => {
+  const dir = join(home, `gone-${++counter}`);
+  mkdirSync(dir);
+  const res = await choose({ repoRoot: dir, choice: "start" });
+  assert.equal(res.status, 409);
+  const refusal = contract.RepoSetupRefusalSchema.parse(await res.json());
+  assert.equal(refusal.kind, "not-applicable");
+  assert.equal(refusal.receipt, contract.repoSetupReceipt({ kind: "not-applicable", repoName: dir.split("/").at(-1)! }));
 });
 
 test("a cross-site write is refused before anything is recorded", async () => {
@@ -200,7 +211,7 @@ test("later and never from a home session record for the session's repository, n
   assert.deepEqual(list.repos.map((r) => r.repoRoot), [repoSetupKey(repo)]);
 });
 
-test("start from a home session answers 503; reset and an unregistered session are refused", async () => {
+test("start from a home session without a GitHub origin answers 503; reset and an unregistered session are refused", async () => {
   const repo = needsSetup();
   await homeSession(repo, "home-2");
   const start = await press({ sessionId: "home-2", choice: "start" });

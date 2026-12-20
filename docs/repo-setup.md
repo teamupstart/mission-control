@@ -7,10 +7,11 @@ setup task it files. It folds all of that into one answer, the view, that every 
 draw as it is.
 
 **What exists today.** This is the backend and the contract: the check, the stored choices, the
-routes, the `repo_setup_changed` event and the Claude Code registration block. Nothing draws the
-nudge yet. The setup task (Start), the dashboard's note in the new-task form with its Settings
-list, and the Claude Code row above the prompt are later phases of
-[the plan](plans/repo-setup-detection-and-nudge/plan.md), each built on the contract below.
+routes, the `repo_setup_changed` event, the Claude Code registration block and
+[the setup task](#the-setup-task) that Start files. Nothing draws the nudge yet. The dashboard's
+note in the new-task form with its Settings list, and the Claude Code row above the prompt are
+later phases of [the plan](plans/repo-setup-detection-and-nudge/plan.md), each built on the
+contract below.
 
 **What the flag gates.** The `repo-setup` preview flag ("Agent setup prompts" in
 [Feature flags](feature-flags.md)), off by default, gates the routes and the registration block.
@@ -20,7 +21,10 @@ answer sit behind `headless-mode` too, which is checked first (see [Routes](#rou
 anyone sees: the schema 171 migration, which creates three empty tables; the shared
 contract in `src/shared/repo-setup.ts`; the gatherer's `checkRepositorySetup` entry point; the
 move of the tree readers to `src/server/util/git-tree.ts`; and `deleteTask` saving a setup
-task's unmerged pull request URLs, which can only happen for a task a later phase filed.
+task's unmerged pull request URLs. Only Start files a setup task, and Start is gated, but a task
+it filed stays a setup task after the flag goes off: deleting it still saves its URLs, and its
+launch recheck, dispatch-door skill gate, requeue lock and Pull Request stage checks still apply,
+because they follow the task's `repo_setup_tasks` row, not the flag.
 
 ## The setup check
 
@@ -137,9 +141,9 @@ passes that gate does it answer 404 `{ "feature": "repo-setup" }` while `repo-se
 | Route | Answer |
 | --- | --- |
 | `GET /api/repos/setup?repo=<root>` | The `RepoSetupView`. 400 for a missing or relative `repo`. |
-| `POST /api/repos/setup` `{ repoRoot, choice }` | `later`, `never` or `reset`: 200 `{ view, outcome: "recorded", receipt }`. `start` answers 503 `{ error, kind: "unavailable", receipt }` until the setup task ships. A browser write: a request that is not `application/json`, or carries a foreign `Origin`, is refused 403 before its body is read. |
+| `POST /api/repos/setup` `{ repoRoot, choice }` | `later`, `never` or `reset`: 200 `{ view, outcome: "recorded", receipt }`. `start` files [the setup task](#the-setup-task): 200 `{ view, outcome: "filed" \| "existing", receipt, task }`, or a refusal in the shared shape. A browser write: a request that is not `application/json`, or carries a foreign `Origin`, is refused 403 before its body is read. |
 | `GET /api/repos/setup/never` | `{ repos: [{ repoRoot, repoName, neverAt }] }`, newest first. |
-| `POST /dispatch/repo-setup` `{ sessionId, choice }` | The Claude Code row's door, also behind `headless-mode`. The repository is the registered session's, never the body's. `later` and `never` answer 200 `{ choice, outcome: "recorded", receipt }`; `start` 503 as above. `reset` is the dashboard's alone. |
+| `POST /dispatch/repo-setup` `{ sessionId, choice }` | The Claude Code row's door, also behind `headless-mode`. The repository is the registered session's, never the body's. `later` and `never` answer 200 `{ choice, outcome: "recorded", receipt }`; `start` files the same setup task, stamped `home-session`, and answers `{ choice, outcome, receipt, task }` or the same refusals. `reset` is the dashboard's alone. |
 
 Every recorded choice emits `repo_setup_changed { repoRoot }`, content-free, naming the
 repository's main checkout. In the browser the event stream turns it into a per-repository
@@ -159,6 +163,111 @@ the event loop past the budget. The budget bounds what the block adds; the regis
 repository lookup (`resolveRepoRoot`), which runs before it with the flag on or off, is unchanged.
 The mod does not draw the block yet; its row is a later phase. See
 [headless mode](headless-mode.md).
+
+## The setup task
+
+**Start** files one separate `ship` task per repository, titled `Set up agent context in
+{repoName}` and labelled `agent-setup`, that runs the setup skill (`skills/setup`) and ends in a
+draft pull request on its own branch, or, when it leaves the checkout unchanged, completes with
+none (see **The Pull Request stage** below). Both Starts, the dashboard's `POST /api/repos/setup` and
+Claude Code's `POST /dispatch/repo-setup`, call one filer, `fileRepoSetupTask` in
+`src/server/repo-setup/task.ts`, which is the only writer of `repo_setup_tasks`.
+
+**One filing at a time.** The filer holds a per-repository lock, keyed by the main checkout, from
+its first check through the dispatch door's answer, so two Starts for one repository from either
+surface run one after the other and the second is decided by what the first left. A requeue of a
+setup task (`POST /api/tasks/:id/requeue`) and every launch decision take the same lock, so a
+requeue lands before or after a filing or launch decision, never between its check and what it
+decides.
+
+**The preflight.** The first step that answers decides:
+
+| Step | Answer |
+| --- | --- |
+| The check is `not-applicable`, or the repository has no commit | 409 `not-applicable` or `no-commits` |
+| The check is `error` | 503 `unavailable` |
+| The check says `set-up`, even while a setup task is open | 409 `set-up` |
+| A setup task for the repository is open | 200 `existing` with that task, nothing filed |
+| `origin` is missing or not on GitHub | 503 `unavailable`: "Agent setup needs a GitHub origin to check for an earlier setup pull request" |
+| An earlier setup run's pull request is open on GitHub | 409 `open-pr` with its URL |
+| `gh` fails or times out, lists 1000 open pull requests with no match, or cuts one pull request's file list (GitHub returns at most 100 files) with no match | 503 `unavailable` |
+| The setup skill cannot run for the harness, or the workflow cannot be armed | 503 `unavailable` with the fix |
+| The task cannot be created | 503 `unavailable`, no `task` |
+
+The pull request lookup (`findPreviousSetupRun` in `src/server/repo-setup/open-pr.ts`) lists the
+open pull requests of origin's repository once
+(`gh pr list --repo github.com/<owner/name> --state open --limit 1000 --json url,headRefName,body,files,changedFiles`;
+named with its host, because gh's own choice in a fork with an `upstream` remote is the parent,
+and an unqualified name follows an inherited `GH_HOST`)
+and counts one as an earlier setup run when any of four signals holds (one table,
+`REPO_SETUP_PR_SIGNAL_RULES`, states each signal once as a field, an operator and an operand; the
+daemon's matcher and the agent's jq filter are both generated from it): its URL is one Mission
+Control recorded for a setup task, its description carries the `mission-control-agent-setup`
+marker, its head branch starts with `harness/set-up-agent-context-in-`, or it changes a setup
+file (`AGENTS.md` or `CLAUDE.md` at any depth, `.agents/repo-facts.json`, or anything under
+`.agents/memory/`). A recorded URL alone never refuses, because the record reads a pull request
+closed unmerged as open. A pull request whose listed files fall short of its `changedFiles` count
+may hide a setup file past GitHub's first 100, so with no other match it makes the list
+unreadable (`list-cut`), never clear.
+
+**Filing.** The `repo_setup_tasks` row is written first, under a new task id, and the task is then
+created under that id as a backlog task, so no setup task exists without its row. Its workflow is
+the operator's `ship` default when that workflow's current version has a Pull Request action, and
+otherwise the built-in No-Mistakes Review. Start then dispatches it. A launch the dispatch door
+holds (the launch hold, the setup skill gate) leaves the task in the backlog, and Start still
+answers 200 `filed` with a receipt naming the hold.
+
+**The launch recheck.** Before anything is provisioned, every launch of a setup task asks again,
+under the lock: the setup skill gate, that the task's repository is still the one it was filed
+for (a backlog edit that moved it is refused, so the lock, the open-task exclusion and the lookup
+always name one repository), then the same lookup with the task's own open status left
+out and its own recorded pull request kept as a candidate. Another open setup task, a matching
+pull request, or a lookup that cannot answer lands the task in `failed` with the reason on its
+card and no worktree. Otherwise turn one carries a block with the same lookup as one `gh` command,
+and the task's first step runs it and stops with `report_blocker` if it prints a URL or
+`list-cut`.
+
+**The Pull Request stage.** For a setup task only, the Pull Request action:
+
+- fails before any push when `origin` is no longer on GitHub ("Agent setup opens its draft pull
+  request on GitHub only; the changes are on the task branch");
+- fails before any push when origin's push destination is not its own GitHub repository: every
+  URL `git remote get-url --push --all origin` reports (separate push URLs included) must name
+  it;
+- fails before any push when the branch it would name is origin's advertised HEAD branch or the
+  local default branch, and fails closed when origin cannot be asked. The check runs when the
+  packet is prepared and again when a held packet is sent later (after a pause, a restart or a
+  retry), so a stored push instruction is never typed after origin changed. The later check
+  validates the branch the stored packet names, read back from the packet, and refuses the
+  packet when the checkout is no longer on that branch;
+- asks for a draft and names only the task's branch, whatever the workflow and `alwaysDraftPr`
+  (the pull request policy reader answers `alwaysDraftPr: true` for a setup task's session);
+- when it publishes a pull request, completes only on a draft ("Agent setup pull request must be
+  a draft"; the no-change case below completes with none); while
+  GitHub does not say whether it is one, the stage asks again, and fails after 10 minutes,
+  counted from that first unanswered read;
+- fails, beside that draft or as unchanged, when setup work reached origin's default branch
+  outside a pull request. This is read by content, not by the task's commit ids, which a
+  cherry-pick or rebase changes: every commit on the default branch since the task's base that
+  changed a setup file (a merge commit counts when its change against its first parent touches
+  one, as a conflict resolution that writes `AGENTS.md` does) must have been brought there by a
+  pull request's merge commit, one that is itself on the default branch and that the commit was
+  not already on the default branch before. The task's own merged pull requests come from
+  Mission Control's record; anyone else's from GitHub (`gh api repos/{repo}/commits/{sha}/pulls`,
+  merged into the default branch), each confirmed in git the same way, so another person's
+  `AGENTS.md` change merged through their own pull request does not block the task. A direct
+  push, a cherry-picked copy, a checkout reset after a push, a change GitHub lists only in a later
+  pull request, or one excused only by a merge into another branch fails the stage. Upstream
+  commits the task merged or rebased onto do not count unless they changed a setup file. When
+  GitHub, git or a recorded merge commit cannot answer, the stage waits, then fails;
+- completes an unchanged checkout with no pull request, once that content check finds no setup
+  work on the default branch. It does not ask whether the head moved: a head fast-forwarded or
+  rebased onto newer upstream commits with nothing written is unchanged too. An unchanged
+  outcome says only that the checkout has nothing to publish, not why: the skill may have had
+  nothing to write, or may not have written anything.
+
+Each refusal parks the run in Runs, **Needs you**. Every status change of a setup task, and its
+removal, emits `repo_setup_changed` for its repository (`src/server/repo-setup/task-events.ts`).
 
 ## Contract
 

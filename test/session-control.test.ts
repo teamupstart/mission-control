@@ -629,6 +629,40 @@ test("a delegated answer sent as selections alone reaches the asker as the chose
   assert.equal(f.registry.getReview(written.id)?.response, "Safe, because it is reversible");
 });
 
+test("with Remote Control on, the asker's question waits as a message and a delegated session answer still reaches it through the outbox with the chosen options", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { REMOTE_CONTROL_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: REMOTE_CONTROL_FLAG_ID, enabled: true });
+  try {
+    const f = fixture(); await f.grant(true);
+    f.registry.applyDriverEvent(f.target.id, { kind: "remote_control", state: "on", url: "https://claude.ai/code/session_x" });
+    // Not a `request_input` question (no snooze): without Remote Control a receipt-capable child
+    // would wait inside its call. With it on, it is filed (D14).
+    const filed = await f.request("/mcp/reviews", {
+      env: {}, sessionId: f.target.id, cwd: null, kind: "input", title: "Which path?", body: "Which path?",
+      decisions: [{ id: "path", question: "Which path?", options: [{ id: "safe", label: "Safe" }, { id: "fast", label: "Fast" }] }],
+      asyncCapable: true,
+    }, { ...f.headers, "x-harness-token": ensureToken() });
+    assert.equal(filed.status, 200);
+    const created = await filed.json() as { id: string; wait: string };
+    assert.equal(created.wait, "message");
+    assert.equal(f.registry.getReview(created.id)?.waitMode, "message");
+
+    const selections = [{ decisionId: "path", selected: ["fast"], other: null }];
+    assert.equal((await f.act({ action: "resolve_review", reviewId: created.id, resolution: { action: "answer", response: null, selections, by: "human" } })).status, 200);
+    const saved = f.registry.getReview(created.id)!;
+    assert.equal(saved.resolvedBy, `session:${f.caller.id}`, "still the controlling session's answer, not the operator's");
+    assert.equal(saved.via, undefined, "no Remote Control channel is recorded on a session-control answer");
+    const turns = f.registry.getSession(f.target.id)?.pendingTurns ?? [];
+    assert.equal(turns.length, 1, "the answer is queued to the asker through the continuation outbox");
+    const queued = listPendingTurns(noteKeyFor(f.registry.getSession(f.target.id)!));
+    assert.match(queued.at(-1)?.text ?? "", /Delegated response from session/);
+    assert.match(queued.at(-1)?.text ?? "", /→ Fast/);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: REMOTE_CONTROL_FLAG_ID, enabled: false });
+  }
+});
+
 for (const [action, status] of [["approve", "approved"], ["reject", "rejected"], ["dismiss", "dismissed"]] as const) {
   test(`delegated review ${action} persists ${status} with controller attribution outside human history`, async () => {
     const f = fixture(); await f.grant(true);

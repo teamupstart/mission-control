@@ -312,3 +312,255 @@ function receiptSentence(input: RepoSetupReceiptInput): string {
 
 /** The reason `start` answers 503 with until the setup task ships. */
 export const REPO_SETUP_START_UNAVAILABLE_REASON = "start is not available in this build";
+
+/* ------------------------------------------------------------ the setup task (plan 4.3) */
+
+/** The title every setup task is filed under. Fixed after the setup task ships. */
+export function repoSetupTaskTitle(repoName: string): string {
+  return `Set up agent context in ${repoName}`;
+}
+
+/**
+ * The head branch prefix Mission Control's git-fallback branch name (`harness/<slugify(title)>-<id>`)
+ * gives a setup task. A native lease names its own branch, which the other signals cover.
+ */
+export const REPO_SETUP_TASK_BRANCH_PREFIX = "harness/set-up-agent-context-in-";
+
+/**
+ * The files the setup skill writes, and so the files a previous setup run's pull request changes:
+ * `AGENTS.md` or `CLAUDE.md` at any depth, `.agents/repo-facts.json`, and anything under
+ * `.agents/memory/`. The pull request lookup and the agent's first-step command are both
+ * generated from these, so a rule changes in one place.
+ */
+export const REPO_SETUP_PATHS = {
+  /** A file of one of these names, in any directory. */
+  anyDepth: ["AGENTS.md", "CLAUDE.md"],
+  /** These paths from the repository root. */
+  exact: [".agents/repo-facts.json"],
+  /** Anything under these directories from the repository root. */
+  under: [".agents/memory/"],
+} as const;
+
+/** Whether a repository-relative path is a setup file (`REPO_SETUP_PATHS`). */
+export function isRepoSetupPath(path: string): boolean {
+  const normalized = path.replace(/^\.\//, "").replace(/^\/+/, "");
+  const name = normalized.split("/").at(-1) ?? "";
+  return (REPO_SETUP_PATHS.anyDepth as readonly string[]).includes(name)
+    || (REPO_SETUP_PATHS.exact as readonly string[]).includes(normalized)
+    || REPO_SETUP_PATHS.under.some((dir) => normalized.startsWith(dir));
+}
+
+/** How many open pull requests one lookup lists. A full page with no match may be cut short. */
+export const REPO_SETUP_PR_LIST_LIMIT = 1000;
+
+/** What the first-step command prints for a full page of open pull requests with no match. */
+export const REPO_SETUP_LIST_CUT = "list-cut";
+
+/**
+ * The `gh pr list` arguments both the daemon's lookup and the agent's first step run, for
+ * `repository` (`owner/name`, origin's, which is always on github.com). Always named, host included:
+ * a bare `gh pr list` lets gh choose the base repository, which in a fork with an `upstream`
+ * remote is the parent, not origin, and an unqualified name follows an inherited `GH_HOST`.
+ */
+export function repoSetupPrListArgs(repository: string): string[] {
+  // Host-qualified: an inherited GH_HOST (an Enterprise host) must not redirect the check.
+  return ["pr", "list", "--repo", `github.com/${repository}`, "--state", "open", "--limit", String(REPO_SETUP_PR_LIST_LIMIT), "--json", "url,headRefName,body,files,changedFiles"];
+}
+
+/** The reason a setup task cannot be filed or launched without a GitHub `origin` (D8). */
+export const REPO_SETUP_GITHUB_ORIGIN_REASON = "Agent setup needs a GitHub origin to check for an earlier setup pull request";
+
+/** The skill gate's fix, when the setup skill cannot be invoked for the task's harness. */
+export const REPO_SETUP_SKILL_FIX = "Enable Skills and the setup skill before starting an agent setup task.";
+
+/** The two description lines a setup pull request carries, built from `REPO_SETUP_PR_MARKER`. */
+export const REPO_SETUP_PR_MARKER_LINES = [`<!-- ${REPO_SETUP_PR_MARKER} -->`, REPO_SETUP_PR_MARKER] as const;
+
+/** A JSON value as a jq literal: JSON is jq syntax. */
+const jqLiteral = (value: unknown) => JSON.stringify(value);
+
+/** One open pull request, as `gh pr list --json url,headRefName,body,files` lists it. */
+export interface RepoSetupListedPr {
+  url: string;
+  headRefName?: string | null;
+  body?: string | null;
+  files?: Array<{ path?: string | null }> | null;
+  /** How many files the pull request changes. `files` holds at most GitHub's first 100 of them. */
+  changedFiles?: number | null;
+}
+
+/** Which signal marked an open pull request as a previous setup run. */
+export type RepoSetupPrSignal = "candidate" | "marker" | "branch" | "setup-file";
+
+/**
+ * A recorded pull request URL in the one form both matchers compare: lowercased, and for a GitHub
+ * pull request URL with a trailing path (`/files`, a fragment) cut back to
+ * `https://github.com/{owner}/{repo}/pull/{n}`, the form `gh pr list` reports.
+ */
+export function repoSetupCandidateUrl(url: string): string {
+  const trimmed = url.trim().toLowerCase();
+  const pull = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/.exec(trimmed);
+  return pull ? `https://github.com/${pull[1]}/${pull[2]}/pull/${pull[3]}` : trimmed;
+}
+
+/**
+ * How a pull request is matched: each signal is data, a field of the listed pull request, an
+ * operator and its operand, and nothing else. The daemon's lookup (`repoSetupPrSignal`) and the
+ * agent's first-step command (`repoSetupPrJqFilter`) are both generated from this table, by one
+ * interpreter per operator, so a signal's meaning is written once. The setup-file operator reads
+ * `REPO_SETUP_PATHS` the same way. The shared fixture table (`test/fixtures/repo-setup-pr-lists.ts`)
+ * runs every row through both forms.
+ */
+export const REPO_SETUP_PR_SIGNAL_RULES = [
+  { signal: "candidate", field: "url", op: "in-candidates" },
+  { signal: "marker", field: "body", op: "contains", operand: REPO_SETUP_PR_MARKER },
+  { signal: "branch", field: "headRefName", op: "starts-with", operand: REPO_SETUP_TASK_BRANCH_PREFIX },
+  { signal: "setup-file", field: "files", op: "any-setup-path" },
+] as const satisfies ReadonlyArray<{
+  signal: RepoSetupPrSignal;
+  field: keyof RepoSetupListedPr;
+  op: "in-candidates" | "contains" | "starts-with" | "any-setup-path";
+  operand?: string;
+}>;
+type RepoSetupPrSignalRule = (typeof REPO_SETUP_PR_SIGNAL_RULES)[number];
+
+/** One path rule of `REPO_SETUP_PATHS` at a time: what kind, and its values. */
+const SETUP_PATH_RULES = [
+  { kind: "name-at-any-depth", values: REPO_SETUP_PATHS.anyDepth },
+  { kind: "exact", values: REPO_SETUP_PATHS.exact },
+  { kind: "under", values: REPO_SETUP_PATHS.under },
+] as const;
+
+/** The daemon's interpreter: whether one listed pull request matches one rule. */
+function ruleMatches(rule: RepoSetupPrSignalRule, pr: RepoSetupListedPr, candidates: readonly string[]): boolean {
+  switch (rule.op) {
+    case "in-candidates":
+      return candidates.includes(String(pr[rule.field] ?? "").toLowerCase());
+    case "contains":
+      return String(pr[rule.field] ?? "").includes(rule.operand);
+    case "starts-with":
+      return String(pr[rule.field] ?? "").startsWith(rule.operand);
+    case "any-setup-path":
+      return (pr[rule.field] ?? []).some((file) => isRepoSetupPath(file.path ?? ""));
+  }
+}
+
+/** The agent's interpreter: the same rule as a jq test over one element of `gh pr list`. */
+function ruleJq(rule: RepoSetupPrSignalRule, candidates: readonly string[]): string {
+  const field = `(.${rule.field} // "")`;
+  switch (rule.op) {
+    case "in-candidates":
+      return `(${field} | ascii_downcase) as $v | (${jqLiteral(candidates)} | index([$v]) != null)`;
+    case "contains":
+      return `${field} | contains(${jqLiteral(rule.operand)})`;
+    case "starts-with":
+      return `${field} | startswith(${jqLiteral(rule.operand)})`;
+    case "any-setup-path": {
+      const pathTests = SETUP_PATH_RULES.flatMap((path) => {
+        switch (path.kind) {
+          case "name-at-any-depth":
+            return [`((split("/") | last) as $n | ${jqLiteral(path.values)} | index([$n]) != null)`];
+          case "exact":
+            return [`(. as $p | ${jqLiteral(path.values)} | index([$p]) != null)`];
+          case "under":
+            return path.values.map((dir) => `startswith(${jqLiteral(dir)})`);
+        }
+      }).join(" or ");
+      return `any((.${rule.field} // [])[]; (.path // "") | sub("^\\\\./"; "") | (${pathTests}))`;
+    }
+  }
+}
+
+/**
+ * Whether GitHub returned only part of a pull request's changed files: `gh pr list --json files`
+ * lists at most the first 100, so a setup file past them is not seen. Such a pull request, with
+ * no signal among what was returned, makes the list unreadable (`list-cut`), never clear. Both
+ * forms, side by side like the rules: the daemon's, and the agent's jq test on one element.
+ */
+export function repoSetupPrFilesCut(pr: RepoSetupListedPr): boolean {
+  return (pr.files ?? []).length < (pr.changedFiles ?? 0);
+}
+const filesCutJq = `(((.files // []) | length) < (.changedFiles // 0))`;
+
+/** The first signal an open pull request matches, or null: the daemon's form of the rules. */
+export function repoSetupPrSignal(pr: RepoSetupListedPr, candidates: readonly string[]): RepoSetupPrSignal | null {
+  const normalized = candidates.map(repoSetupCandidateUrl);
+  return REPO_SETUP_PR_SIGNAL_RULES.find((rule) => ruleMatches(rule, pr, normalized))?.signal ?? null;
+}
+
+/**
+ * The jq filter over `gh pr list --json url,headRefName,body,files` that prints each previous
+ * setup run's pull request URL, or `list-cut` for a full page, or a page with a pull request whose files were cut, with no match: the agent's form of
+ * the same rules (`REPO_SETUP_PR_SIGNAL_RULES`).
+ */
+export function repoSetupPrJqFilter(candidates: readonly string[]): string {
+  const normalized = candidates.map(repoSetupCandidateUrl);
+  const signal = REPO_SETUP_PR_SIGNAL_RULES.map((rule) => `(${ruleJq(rule, normalized)})`).join(" or ");
+  return `. as $prs | [$prs[] | select(${signal}) | .url] as $m`
+    + ` | if ($m | length) > 0 then $m[]`
+    + ` elif ($prs | length) >= ${REPO_SETUP_PR_LIST_LIMIT} or ($prs | any(.[]; ${filesCutJq})) then ${jqLiteral(REPO_SETUP_LIST_CUT)}`
+    + " else empty end";
+}
+
+/**
+ * The git pathspecs of the setup files (`REPO_SETUP_PATHS`), for asking git which commits changed
+ * one: a name at any depth, an exact path, everything under a directory.
+ */
+export function repoSetupGitPathspecs(): string[] {
+  return [
+    ...REPO_SETUP_PATHS.anyDepth.map((name) => `:(glob)**/${name}`),
+    ...REPO_SETUP_PATHS.exact.map((path) => `:(literal)${path}`),
+    ...REPO_SETUP_PATHS.under.map((dir) => `:(glob)${dir}**`),
+  ];
+}
+
+/** One POSIX shell word. */
+function shellWord(value: string): string {
+  return /^[A-Za-z0-9_./=,:-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The previous-run check the setup task's first step runs: plan 4.3 step 4's open pull request
+ * list, filtered on all four signals with these candidates. It prints each matching URL, or
+ * `list-cut`, and nothing when no open pull request is a previous setup run.
+ */
+export function repoSetupPrCheckCommand(candidates: readonly string[], repository: string): string {
+  const argv = ["gh", ...repoSetupPrListArgs(repository), "--jq", repoSetupPrJqFilter(candidates)];
+  return argv.map(shellWord).join(" ");
+}
+
+/** The heading of the turn-one block the setup task's first step points to. */
+export const REPO_SETUP_FIRST_STEP_HEADING = "## Agent setup: check for an earlier pull request";
+
+/**
+ * The turn-one block the launch recheck writes from its own `none` answer: the list command over
+ * the candidates that answer checked.
+ */
+export function repoSetupFirstStepBlock(candidates: readonly string[], repository: string): string {
+  return [
+    REPO_SETUP_FIRST_STEP_HEADING,
+    "Run this from the repository checkout before anything else:",
+    `~~~sh\n${repoSetupPrCheckCommand(candidates, repository)}\n~~~`,
+    `It prints the URL of each open pull request an earlier agent setup run opened, or \`${REPO_SETUP_LIST_CUT}\` when GitHub returned ${REPO_SETUP_PR_LIST_LIMIT} open pull requests and none of them matched. It prints nothing when there is no earlier run.`,
+  ].join("\n\n");
+}
+
+/**
+ * The setup task's intent, identical from the dashboard and from home dispatch. `invocation` is
+ * the setup skill's invocation for the task's harness, rendered by the server
+ * (`skillInvocationForAgent`), never hand-written.
+ */
+export function repoSetupTaskIntent(input: { repoName: string; invocation: string }): string {
+  const [hidden, visible] = REPO_SETUP_PR_MARKER_LINES;
+  return [
+    `Set up agent context in ${input.repoName} by running the setup skill on this repository.`,
+    `1. First, run the command in "${REPO_SETUP_FIRST_STEP_HEADING.replace(/^#+\s*/, "")}" below. If it prints a pull request URL, call \`report_blocker\` with that URL. If it prints \`${REPO_SETUP_LIST_CUT}\`, or \`gh\` fails, call \`report_blocker\` saying so. Either way, stop without editing anything. If it prints nothing, go on.`,
+    "2. Run the setup skill on this repository:",
+    input.invocation,
+    "Leave every change in the worktree. Change no file the setup skill does not write.",
+    "3. Rules for the later pull request step:",
+    "- Open the pull request as a draft.",
+    `- Put these two lines in its description: \`${hidden}\` and \`${visible}\`.`,
+    "- Push only this task's own branch, never the default branch.",
+  ].join("\n\n");
+}

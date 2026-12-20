@@ -1113,6 +1113,8 @@ async function checkDelayedDelivery(page: Page, daemon: DaemonHandle, refresh: "
 
 type HeldPlaybackEvents = Window & {
   playbackStream: EventSource;
+  headProbes?: { started: number; inFlight: number };
+  handshakeMs?: number;
   replayActive?(): void;
   holdOptIn?: boolean;
   releaseOptIn?(): void;
@@ -1141,11 +1143,29 @@ async function withHeldPlaybackEvents(page: Page, daemon: DaemonHandle,
     await api(daemon, "/api/voice/config", { listeningMode: "push-to-talk", spokenReplies: { liveCaptions } }, "PUT");
     await page.addInitScript(() => {
       const win = window as HeldPlaybackEvents;
+      // Count the overlay's clock probes, so a test can pause the page clock between two of them.
+      const probes = win.headProbes = { started: 0, inFlight: 0 };
+      const nativeFetch = window.fetch;
+      window.fetch = (input, init) => {
+        const response = nativeFetch(input, init);
+        if (init?.method === "HEAD" && String(input) === "/api/voice/config") {
+          probes.started++;
+          probes.inFlight++;
+          const done = () => { probes.inFlight--; };
+          response.then(done, done);
+        }
+        return response;
+      };
       window.EventSource = class extends EventSource {
         constructor(url: string | URL, options?: EventSourceInit) {
           super(url, options);
           if (String(url) !== "/events") return;
           win.playbackStream = this;
+          // How long the first snapshot took to arrive. The overlay's own reading is never shorter.
+          const opened = performance.now();
+          this.addEventListener("message", event => {
+            if (win.handshakeMs === undefined && JSON.parse(event.data).type === "snapshot") win.handshakeMs = performance.now() - opened;
+          });
           let heldStop: VoiceState["speech"]["overlay"];
           this.addEventListener("message", event => {
             const frame = JSON.parse(event.data);
@@ -1412,6 +1432,53 @@ async function waitForCaptionTimings(daemon: DaemonHandle) {
   }, { timeout: 2500, intervals: [10, 25] }).toBeGreaterThan(1);
 }
 
+// The overlay calibrates its clock offset from the stream handshake. A handshake wider than 100 ms
+// (the daemon's stamp is read over a round trip of that length) leaves the offset uncertain, so the
+// overlay starts a short chain of HEAD probes with a 100 ms pause between them. Pause the page clock
+// while one is in flight and the chain continues on the paused clock: its pause becomes a fake timer
+// that only the test's first `runFor` fires, so the next probe is sent and answered on a clock that
+// has fallen behind the daemon by however long the runner took to get there. That probe is accepted,
+// pulls the offset low by the lag, and the speaker's fade deadline then lands in the past, so the
+// pill is removed the moment its stop arrives. On a slow runner the handshake is wide and the first
+// probe straddles the install, so this failed in CI and passed on a quick machine.
+//
+// Leave the handshake as the runner makes it, and pause only once calibration is done or was never
+// needed. The first probe is sent in the same commit that shows the session count, so by then the
+// chain has either started or been skipped. A handshake this helper measured over 98 ms is always
+// wider than the overlay's 100 ms (its own reading starts earlier and ends later), so the chain must
+// have started and the helper keeps waiting for it. Then the chain must have finished: none in
+// flight and none started across a window longer than the pause between probes.
+//
+// These numbers restate the overlay's own rules, which this spec cannot import. Change them with the
+// product: `VoiceCardClock.observe` in src/web/lib/voice-card-clock.ts calls an offset uncertain
+// when `upper - lower > 100`, with `lower = sent - stamp - 1` and `upper = received - stamp + 1`,
+// so a round trip over 98 ms is uncertain. `useOverlayOffset` in src/web/components/SpeakerOverlay.tsx
+// passes the delays `[0, 100]` to `refineVoiceCardClock`, so a probe follows the first after 100 ms.
+const OVERLAY_UNCERTAIN_OFFSET_MS = 100;
+const OVERLAY_INTERVAL_SLACK_MS = 2;
+const OVERLAY_PROBE_HANDSHAKE_MS = OVERLAY_UNCERTAIN_OFFSET_MS - OVERLAY_INTERVAL_SLACK_MS;
+const OVERLAY_PROBE_PAUSE_MS = 100;
+// Longer than the pause between probes, with room for a busy runner's timer to fire.
+const OVERLAY_PROBE_QUIET_MS = OVERLAY_PROBE_PAUSE_MS + 150;
+
+async function settleClockProbes(page: Page) {
+  await expect(page.getByRole("navigation", { name: "The Line" }).getByRole("button", { name: /^Working, 1 session/ })).toBeVisible();
+  const read = () => page.evaluate(() => ({ ...(window as HeldPlaybackEvents).headProbes!, handshakeMs: (window as HeldPlaybackEvents).handshakeMs }));
+  await expect.poll(async () => {
+    const before = await read();
+    if (before.handshakeMs === undefined || (before.handshakeMs > OVERLAY_PROBE_HANDSHAKE_MS && before.started === 0)) return false;
+    if (before.inFlight > 0) return false;
+    await page.evaluate(ms => new Promise<void>(resolve => setTimeout(resolve, ms)), OVERLAY_PROBE_QUIET_MS);
+    const after = await read();
+    return after.inFlight === 0 && after.started === before.started;
+  }, { message: "the overlay's clock calibration should finish, or be skipped, before the page clock is paused. If the overlay's uncertainty threshold or probe delays in useOverlayOffset or VoiceCardClock changed, update the OVERLAY_* constants above." }).toBe(true);
+}
+
+async function pausePlaybackClockSettled(page: Page) {
+  await settleClockProbes(page);
+  await pausePlaybackClock(page);
+}
+
 // The daemon keeps running while the browser clock is paused. Account for
 // that gap before simulating transit from a freshly sampled stop.
 async function delayStopResponse(page: Page, transitMs: number) {
@@ -1637,7 +1704,7 @@ test("speaker overlay renews a delayed settings wait after the stream and progre
   await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
     const overlay = page.getByRole("complementary", { name: "Current speaker" });
     const release = Promise.withResolvers<void>();
-    await pausePlaybackClock(page);
+    await pausePlaybackClockSettled(page);
     await page.route(playbackWait, async route => {
       const response = await route.fetch();
       await release.promise;
@@ -1706,7 +1773,7 @@ async function checkStaleOffResponse(page: Page, daemon: DaemonHandle, arrival: 
     const release = Promise.withResolvers<void>();
     const held = Promise.withResolvers<APIResponse>();
     const send = Promise.withResolvers<void>();
-    await pausePlaybackClock(page);
+    await pausePlaybackClockSettled(page);
     await page.route(playbackWait, async route => {
       if (arrival === "during") await send.promise;
       const response = await route.fetch();
@@ -1833,7 +1900,7 @@ test("speaker overlay fades on the playback wait when its clock probes were stam
 
 // Each scenario states how it pauses the clock and what hold the fade is left with once the stop arrives.
 type FinishScenario = { pause: (page: Page) => Promise<void>; label: string; expectDelay: (delay: number) => void };
-const calibratedFinish: FinishScenario = { pause: pausePlaybackClock, label: "wait-finished",
+const calibratedFinish: FinishScenario = { pause: pausePlaybackClockSettled, label: "wait-finished",
   expectDelay: delay => expect(delay).toBeLessThan(500) };
 
 async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFirst: boolean, scenario = calibratedFinish) {

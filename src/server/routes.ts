@@ -112,6 +112,10 @@ import {
   withoutRemoteControlLink,
 } from "./session-control.ts";
 import { registerRemoteControlRoutes, residentRemoteControlSaveRefusal } from "./remote-control-routes.ts";
+import { RemoteInbox } from "./remote-inbox.ts";
+import { registerRemoteInboxRoutes } from "./remote-inbox-routes.ts";
+import { remoteControlOn } from "@shared/remote-control.ts";
+import { REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
 import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
@@ -178,7 +182,9 @@ import {
   recordLaunchFailureReport,
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
-import { registerRepoSetupRoutes } from "./repo-setup/routes.ts";
+import { registerRepoSetupRoutes, repoSetupFilerDeps } from "./repo-setup/routes.ts";
+import type { RepoSetupStartContext } from "./repo-setup/choice.ts";
+import { repoSetupPullRequestPolicy } from "./repo-setup/guards.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
@@ -1539,6 +1545,8 @@ function ensembleSubmitResponse(result: EnsembleSubmitResult): { status: 200 | 4
  */
 export interface RouteDeps {
   registry: Registry;
+  /** Seams for the setup task filer (`fileRepoSetupTask`): a fake `gh` and test hooks. */
+  repoSetupFiler?: Partial<RepoSetupStartContext["deps"]>;
   reviews: ReviewManager;
   tasks: TaskManager;
   queues: QueueManager;
@@ -1755,6 +1763,7 @@ export const ROUTE_DEP_NAMES = [
   "focusTerminals",
   "systemDefaultTerminal",
   "voiceDecider",
+  "repoSetupFiler",
 ] as const satisfies readonly (keyof RouteDeps)[];
 
 export type RouteDepName = (typeof ROUTE_DEP_NAMES)[number];
@@ -5080,7 +5089,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // Agent setup for a repository (`docs/repo-setup.md`), behind the `repo-setup` preview.
-  registerRepoSetupRoutes(app, registry);
+  registerRepoSetupRoutes(app, registry, repoSetupFilerDeps(deps));
   // Resolve a typed path to its canonical git repo root, so the Foreman allowlist
   // picker stores what the server actually gates on (a realpath'd top-level) and
   // rejects a non-repo path instead of letting a typo sit inertly on the list.
@@ -5868,16 +5877,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     // How this ask waits, decided once here and said in the response. `call` is the long poll;
     // `message` returns the receipt for the MCP child to hand the agent at once.
+    // Remote Control on (D14): every kind a receipt-capable child asks waits as a message.
+    const remote = featureEnabled(REMOTE_CONTROL_FLAG_ID) && remoteControlOn(session);
     const wait = decideWaitMode({
       kind,
       snoozable: snoozable === true,
       asyncCapable: parsed.data.asyncCapable === true,
       messageable: canMessage(session),
+      remote,
     });
     // `revises` rides with the wait: every branch below that files a form passes it, and the
     // review manager validates it and withdraws an open target with the insert.
     const waitOptions = {
       ...(wait === "message" ? { waitMode: "message" as const } : {}),
+      ...(wait === "message" && remote ? { remote: true } : {}),
       callerPolls: parsed.data.asyncCapable !== true,
       convertible: parsed.data.convertible === true,
       ...(revises !== undefined ? { revises } : {}),
@@ -8097,6 +8110,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Remote Control (`remote-control` preview): the operator's switch on an Agent SDK session, and
   // Send /remote-control for a terminal one.
   registerRemoteControlRoutes(app, { registry, sdkSessions });
+  // The phone inbox (Phase 5): a Remote Control turn lists and answers inbox cards through two
+  // Mission tools, and a tool call that would hold a phone turn is declined and relayed. Guarded
+  // like the resident instruction changes above, because route tests build the app without reviews.
+  if (reviews) {
+    const remoteInbox = new RemoteInbox({ registry, reviews, resolve: resolveReview });
+    sdkSessions?.registerRemoteApprovals?.((id) => remoteInbox.gateFor(id));
+    registerRemoteInboxRoutes(app, { registry, inbox: remoteInbox, authed });
+  }
 
   app.post("/api/sessions/:id/model", async (c) => {
     const parsed = await parseBody(c, SetSessionModelSchema);
@@ -9302,7 +9323,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       ?? pullRequestRefreshProblem(session ?? null, handoff ?? null, { kind: "create", version: c.req.query("writingVersion") });
     if (problem) return c.json({ error: problem }, 409);
     const policy = readLivePullRequestPolicy();
-    return "error" in policy ? c.json(policy, 409) : c.json(policy);
+    if ("error" in policy) return c.json(policy, 409);
+    // An agent setup task's pull request is always a draft, whatever this machine's preference.
+    const setupTask = session ? registry.taskForSession(session.id, session.cwd) : undefined;
+    return c.json(repoSetupPullRequestPolicy(policy, setupTask?.id));
   });
 
   const readPullRequestWritingSettings = () => {

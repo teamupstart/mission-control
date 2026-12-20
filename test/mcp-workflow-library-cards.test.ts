@@ -318,6 +318,9 @@ test("the round-limit card changes a built-in's limits on a human's answer, and 
   assert.equal(f.workflows.store.getWorkflow(builtin.id)!.bindingDefaults.maxRepairRounds, before === 3 ? 4 : 3);
 });
 
+// Longer than any clip a card once applied, so a card showing it whole shows every character.
+const LONG_DESCRIPTION = `${"Reads each diff twice and checks its tests. ".repeat(10)}Ends here.`;
+
 test("an edit to a Persona a task uses waits for the operator, then updates it and announces it", async (t) => {
   overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
   const f = await fixture(t);
@@ -330,11 +333,11 @@ test("an edit to a Persona a task uses waits for the operator, then updates it a
   assert.match(oversized.message ?? "", /too large to show whole on an approval card/);
 
   const requested = await f.library("update_persona", { personaId: persona.id, expectedRevision: persona.revision,
-    description: "Reads diffs twice.", guidanceMarkdown: "# Review\nRead twice.\n" });
+    description: LONG_DESCRIPTION, guidanceMarkdown: "# Review\nRead twice.\n" });
   assert.equal(requested.status, "pending_approval", JSON.stringify(requested));
   const card = f.registry.getReview(requested.reviewId)!;
   assert.match(card.body ?? "", /Task Uses the reviewer/);
-  assert.match(card.body ?? "", /\*\*Changed fields:\*\*[\s\S]*description: Reads diffs\. → Reads diffs twice\./);
+  assert.ok((card.body ?? "").includes(`description: Reads diffs. → ${LONG_DESCRIPTION}`), "the card shows the whole new description");
   assert.match(card.body ?? "", /- Read carefully\.\n\+ Read twice\./);
   assert.equal(f.personas.get(persona.id)!.revision, persona.revision);
 

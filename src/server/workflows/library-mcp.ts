@@ -659,14 +659,14 @@ const DIFFED_FIELDS = new Set(["guidanceMarkdown", "promptMarkdown"]);
 
 /**
  * Each changed field as `field: old → new`, for a card to quote: the operator approves values, not
- * field names. Values are one line and clipped; the card quotes the lines in a fence, since a
- * name or description is session-written.
+ * field names. Values are one line and never clipped, so a value too long to show whole fails
+ * `fitsOnCard` and the request is refused; the card quotes the lines in a fence, since a name or
+ * description is session-written.
  */
 function fieldChanges(fields: readonly string[], before: object, after: object): string[] {
   const shown = (value: unknown): string => {
     const text = value === null || value === undefined ? "(none)" : typeof value === "string" ? value : JSON.stringify(value);
-    const flat = text.replace(/\s+/g, " ").trim();
-    return flat.length > 200 ? `${flat.slice(0, 199)}…` : flat || "(empty)";
+    return text.replace(/\s+/g, " ").trim() || "(empty)";
   };
   return fields.filter((field) => !DIFFED_FIELDS.has(field)).map((field) =>
     `${field}: ${shown((before as Record<string, unknown>)[field])} → ${shown((after as Record<string, unknown>)[field])}`);

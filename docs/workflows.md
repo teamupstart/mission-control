@@ -3416,6 +3416,13 @@ With the preview off, both entry points refuse the new action with HTTP 409
 
 ### Recovery from a session
 
+With `workflow-inbox-cards` enabled, the Inbox card asks the operator. The recovery note
+tells the session to carry on or wait, and `recoveryChoices.ask` is null. Enabling the preview
+withdraws open marked message questions across sessions. Call-mode questions remain with
+their calls. Late marked questions receive `409 recovery_offer_stale`.
+
+The following describes recovery with the Inbox preview off.
+
 With **Workflow recovery from sessions** (`workflow-session-recovery`) on, a run that stops and
 offers at least one recovery move is handled where its session is, not only in the dashboard. The
 flag is on by default; switch it off under **Settings > Feature flags > Advanced**. With it off no

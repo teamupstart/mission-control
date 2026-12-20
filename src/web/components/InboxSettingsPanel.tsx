@@ -9,7 +9,7 @@ import { INBOX_CATEGORY_COPY, inboxCategoryAvailable } from "@shared/settings-co
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
-import { WorkflowStallMinutesSchema } from "@shared/protocol.ts";
+import { WorkflowAlertsSchema, WorkflowStallMinutesSchema } from "@shared/protocol.ts";
 import { useUiConfig, updateUiConfig } from "../lib/uiConfig.ts";
 import { useAlertSettings } from "../lib/alertSettings.ts";
 import { useInboxAutomaticSummaries, useInboxCategories, useInboxWrittenDetail } from "../lib/inbox-categories.ts";
@@ -25,6 +25,30 @@ const WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
 };
 
 const VOLUME_CATEGORIES: readonly InboxCategory[] = ["replies", "reports"];
+
+function WorkflowAlertsControl(): React.JSX.Element {
+  const alerts = useUiConfig().inbox.workflowRuns.alerts;
+  const [failed, setFailed] = useState(false);
+  return (
+    <div data-anchor="inbox/workflow-alerts">
+      <label className="settings-toggle">
+        <select aria-label="Workflow desktop alerts" value={alerts} onChange={async event => {
+          const value = WorkflowAlertsSchema.parse(event.target.value);
+          setFailed(!await updateUiConfig({ inbox: { workflowRuns: { alerts: value } } }));
+        }}>
+          <option value="off">Off</option>
+          <option value="hard">Hard blocks</option>
+          <option value="all">Hard blocks and stalls</option>
+        </select>
+        <span className="settings-toggle-text">
+          <span className="settings-toggle-label">Workflow desktop alerts</span>
+          <span className="settings-toggle-desc">Hard blocks include runs waiting for your action. Open cards still appear in the Away digest.</span>
+        </span>
+      </label>
+      {failed && <p className="settings-error" role="alert">Could not save workflow desktop alerts.</p>}
+    </div>
+  );
+}
 
 function WorkflowThreshold(): React.JSX.Element {
   const minutes = useUiConfig().inbox.workflowRuns.stallMinutes;
@@ -182,7 +206,7 @@ export function InboxSettingsPanel({
             onChange={(checked) => handleCategoryChange(category, checked)}
           />
         ))}
-        {visibleCategories.includes("workflowRuns") && <WorkflowThreshold />}
+        {visibleCategories.includes("workflowRuns") && <><WorkflowThreshold /><WorkflowAlertsControl /></>}
       </section>
     );
   }
@@ -473,7 +497,7 @@ export function InboxSettingsPanel({
               onChange={(checked) => handleCategoryChange(category, checked)}
             />
           ))}
-          {otherCategories.includes("workflowRuns") && <WorkflowThreshold />}
+          {otherCategories.includes("workflowRuns") && <><WorkflowThreshold /><WorkflowAlertsControl /></>}
         </section>
       )}
     </section>

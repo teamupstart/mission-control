@@ -629,6 +629,13 @@ Other idle work keeps its own rules.
 In **Settings > Inbox**, the workflow stall threshold defaults to 15 minutes. Choose a whole
 number from 5 to 240. Time the session spends working does not count toward a stall.
 
+**Workflow desktop alerts** in the same panel defaults to **Off**. **Hard blocks** includes
+blocked and failed runs, repeated review failures, uncertain deliveries, Inspector enablement
+and waits that need your action. **Hard blocks and stalls** also alerts when a run stalls.
+The dashboard applies this preference while `workflow-inbox-cards` is on. The Away digest
+lists each open Workflow runs card with its workflow, session and cause, even with desktop
+alerts off. Hiding the category, dismissing a stop or snoozing it removes it from that list.
+
 ### Inbox categories
 
 With the `inbox-title-bar` [flag](feature-flags.md#shipped-flags) on, you choose what reaches the

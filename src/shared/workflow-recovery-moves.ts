@@ -654,7 +654,7 @@ export interface RecoveryChoices {
    */
   key: string;
   choices: RecoveryChoice[];
-  /** No question when the only moves require the dashboard. */
+  /** No question when the Inbox owns the stop or the only moves require the dashboard. */
   ask: {
     question: string;
     context: string;
@@ -802,7 +802,7 @@ function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): Recover
  * Built from exactly the moves the dashboard draws (`runNextMove` and `captureAlternativeMove`),
  * so the two surfaces differ only in whether a move can be run without the dashboard.
  */
-export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices | null {
+export function recoveryChoicesFor(detail: WorkflowRunDetail, inboxCards = false): RecoveryChoices | null {
   if (detail.run.status !== "blocked") return null;
   // A second question can hold the very session whose repair the engine is awaiting.
   if (workflowPreparationRecovery({ status: detail.run.status, phase: detail.run.currentPhase,
@@ -821,6 +821,9 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
   const round = detail.summary.round;
   const tag = recoveryOfferTag(detail);
   const key = `${recoveryKey(detail.run.id, phase, round)}:${choices.map((choice) => choice.id.replaceAll(/\s/g, "_")).join("+")}${tag ? `@${tag}` : ""}`;
+  if (inboxCards) {
+    return { runId: detail.run.id, phase, round, key, choices, ask: null, instructions: INBOX_HANDOFF };
+  }
   const runnable = choices.filter((choice) => choice.mode === "session");
   const dashboardOnly = choices.filter((choice) => choice.mode === "dashboard-only");
   if (!runnable.length) {
@@ -877,16 +880,19 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
  * The words of the hidden note, sent once per stop to the session that owns the run.
  *
  * It names the run and says where the choices are; it never carries a move to run. The agent
- * reads the run, asks the operator, and acts only on their answer.
+ * follows the current instructions, leaving the question to the Inbox when cards are enabled.
  */
 export function recoveryNoteText(choices: RecoveryChoices, workflowName: string): string {
   return `Mission Control note: your workflow run "${workflowName}" (run ${choices.runId}) stopped in round`
     + ` ${choices.round} and offers ${choices.choices.length === 1 ? "a recovery move" : "recovery moves"}.`
     + " Read it with get_workflow_run; follow the current `recoveryChoices.instructions`."
-    + (choices.ask === null ? " If still dashboard-only, give the operator directions without filing a question."
+    + (choices.instructions === INBOX_HANDOFF ? ` ${INBOX_HANDOFF}`
+      : choices.ask === null ? " If still dashboard-only, give the operator directions without filing a question."
       : " Only if `recoveryChoices.ask` is present, use it with request_input and run only the move they choose.")
     + " Do nothing else about this note.";
 }
+
+const INBOX_HANDOFF = "Your operator has been asked in the Mission Control Inbox. Do not file a recovery question; carry on or wait.";
 
 // `recoveryNoteText`'s fixed words, with the run's name, id and round left open.
 const RECOVERY_NOTE_SHAPE = new RegExp("^Mission Control note: your workflow run \"[\\s\\S]*\" \\(run [^\\s)]+\\)"

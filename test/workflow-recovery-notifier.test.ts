@@ -252,3 +252,27 @@ for (const kind of ["capture", "mapping", "pr_draft"] as const) {
     assert.equal(h.sent.length, 1);
   });
 }
+
+test("Inbox takeover replaces marked message asks across runs, rejects late asks and keeps calls", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { isRecoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { notifier, questions, withdrawn, sent, world } = harness({ state: detail("round_limit", 50) });
+  const key = recoveryChoicesFor(world.current)!.key;
+  const body = recoveryQuestionMarker(key);
+  questions.push({ id: "old", body, waitMode: "message" }, { id: "call", body, waitMode: "call" },
+    { id: "unrelated", body: "Which build?", waitMode: "message" });
+  applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-cards", enabled: true });
+  try {
+    notifier.withdrawReplaced();
+    assert.deepEqual(withdrawn, ["old"]);
+    assert.equal(staleRecoveryMarker(body, null), key);
+    assert.equal(recoveryChoicesFor(world.current, true)!.ask, null);
+    questions.push({ id: "other", body: recoveryQuestionMarker("other:phase:2"), sessionId: "other", waitMode: "message" });
+    notifier.consider("run-1");
+    assert.deepEqual(withdrawn, ["old", "other"]);
+    assert.match(sent[0]!.text, /Your operator has been asked in the Mission Control Inbox. Do not file a recovery question; carry on or wait./);
+    assert.ok(isRecoveryNoteText(sent[0]!.text));
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-cards", enabled: false });
+  }
+});

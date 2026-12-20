@@ -1374,9 +1374,13 @@ export class WorkflowManager {
       this.publishRun(delivery.runId);
     }
     if (!this.unsubscribe) {
+      this.recoveryNotifier.withdrawReplaced();
       this.attentionUnsubscribe = onUiConfigChanged(() => this.attention.tick());
       this.unsubscribe = this.registry.subscribe((event) => {
-        if (event.type === "feature_flags") this.attention.flagsChanged();
+        if (event.type === "feature_flags") {
+          this.recoveryNotifier.withdrawReplaced();
+          this.attention.flagsChanged();
+        }
         if (event.type === "workflow_run_remove") this.attention.forget(event.id);
         if (event.type === "session_remove") this.attention.sessionChanged(event.id);
         if (event.type === "task_upsert") {

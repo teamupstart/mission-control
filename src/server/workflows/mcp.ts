@@ -77,7 +77,7 @@ async function withRecoveryChoices(response: Response, mayAct: boolean, registry
   const headers = { "content-type": response.headers.get("content-type") ?? "application/json" };
   try {
     const detail = JSON.parse(text) as WorkflowRunDetail;
-    const choices = legacy && recoveryChoicesFor(detail);
+    const choices = legacy && recoveryChoicesFor(detail, cards);
     const owner = detail.binding.sessionId && registry.getSession(detail.binding.sessionId);
     const moves = cards && detail.summary.attention && workflowAttentionMoves(detail, {
       publishable: detail.summary.publishable ?? null, canMessage: !!owner && canMessage(owner),

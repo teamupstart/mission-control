@@ -296,7 +296,7 @@ test("isSecretBearingWorktreePath excludes env files, keys, certificates, and cr
 
   const safePaths = [
     "README.md",
-    "src/server/index.ts",
+    "src/server/app.ts",
     "notes.md",
     "scratch/debug.log",
     "docs/environment.md",
@@ -835,10 +835,10 @@ test("completeQuestion rejection logs the error and clears matching pendingQuest
   // Matching pendingQuestion id: clears pendingQuestion and logs error
   const first = qa.ask({ question: "what happened?", itemIds: [issue.id], selectedIds: [issue.id] });
   assert.equal(first.ok, true);
-  assert.equal(state.pendingQuestion?.id, "throw-q-1");
+  assert.equal(sweepStub.attentionState().pendingQuestion?.id, "throw-q-1");
   await qa.waitForIdle();
 
-  assert.equal(state.pendingQuestion, null, "card is never left stuck hidden");
+  assert.equal(sweepStub.attentionState().pendingQuestion, null, "card is never left stuck hidden");
   assert.equal(clearCalls, 1);
   assert.equal(logged.length, 1);
   assert.match(String(logged[0]?.[0] ?? ""), /failed to complete cleanup Q&A investigation/);
@@ -851,7 +851,7 @@ test("completeQuestion rejection logs the error and clears matching pendingQuest
   await qa.waitForIdle();
 
   assert.equal(clearCalls, 1, "does not clear a newer unrelated pendingQuestion");
-  assert.equal(state.pendingQuestion?.id, "newer-question");
+  assert.equal(sweepStub.attentionState().pendingQuestion?.id, "newer-question");
   assert.equal(logged.length, 2);
 });
 

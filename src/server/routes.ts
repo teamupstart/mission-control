@@ -27,7 +27,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -10323,6 +10323,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.voice?.placements !== undefined) {
       const placementDisabled = disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
       if (placementDisabled) return placementDisabled;
+    }
+    if (parsed.data.inbox?.workflowRuns !== undefined) {
+      if (operatorRefusal(c)) return c.json({ error: "Only the operator can change the workflow stall threshold." }, 403);
+      const disabled = disabledFeatureResponse(c, WORKFLOW_INBOX_CARDS_FLAG_ID);
+      if (disabled) return disabled;
     }
     // `ui.inbox.writtenDetail` shapes future agents' Report guidance, so only the operator can
     // write it, and only while `focused-inbox` is enabled.

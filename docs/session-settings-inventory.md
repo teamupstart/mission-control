@@ -160,6 +160,7 @@ follow the dashboard's feature and build gates.
 
 | Surface | Phase | Disposition | Owner and leaves |
 | --- | --- | --- | --- |
+| Workflow attention | 3 | Read-only | Sessions can find and read `inbox.workflowRuns.stallMinutes` while `workflow-inbox-cards` is enabled. Only the operator can change it through `PUT /api/ui/config` because it sets the attention threshold for all runs. Whole minutes from 5 to 240, default 15. |
 | Display and dashboard chrome | 2 | Read/write | Installation-wide UI config `keybindingHints`, dock and fold state (`residentDrawerPinned`, `conversationRailCollapsed`, `blockedFrameCollapsed`, `collapsedBoardColumns`, `sessionRailFolded`), the Copilot console's `copilot.dock` and `copilot.size` while the `copilot` preview is on, and individual alerts preferences. Expanded Board columns and per-conversation view overrides are window-local. The console's open state, left-dock width and dragged height are saved in `ui.copilot` by the console itself, with no search entries. |
 | Keyboard | 3 | Operational | Reset all shortcuts replaces the full map. Per-chord settings are assigned to phase 2. |
 | Setup and tours | 3 | Read/write and protected | `ui.showToursOnStartup` and `dispatch.launcher.prompt` use their existing owners. The desktop updater owns Alpha, which can enable multiple previews, and install/restart. Tour launch, dismissal and announcements are runtime state. |

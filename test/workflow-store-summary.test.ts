@@ -208,3 +208,20 @@ test("currentRound reads the same round the run summary reports", () => {
   assert.equal(store.runSummary("run")?.round, 2);
   assert.equal(store.currentRound("run"), 2);
 });
+
+test("attempt retries and evidence mapping project scheduled wake times without a detail read", () => {
+  clearWorkflowTables(db);
+  seedVersion();
+  const store = new WorkflowStore(db);
+  seedRun(store, "Scheduled review");
+  assert.equal(store.runSummary("run")?.bindingState, "active");
+  assert.equal(store.runSummary("run")?.wakeAt, null);
+  store.insertAttempt({ id: "local", nodeId: "local", submissionId: "sub", attempt: 1, state: "retry_wait",
+    persona: null, inputFingerprint: "fixture", retryAt: 10000, now: 4 });
+  assert.equal(store.runSummary("run")?.wakeAt, 10000);
+  store.finishAttempt("local", { state: "error" }, 5);
+  store.setRunState("run", "blocked", "evidence_reconciliation_error", {
+    preparationRecovery: { kind: "mapping", state: "pending", attempts: 1, limit: 3, submissionId: "sub", retryAt: 30005 },
+  }, 5);
+  assert.equal(store.runSummary("run")?.wakeAt, 30005);
+});

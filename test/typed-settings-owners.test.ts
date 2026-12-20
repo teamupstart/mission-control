@@ -99,3 +99,24 @@ test("repairing a malformed row keeps siblings inside merged fields", () => {
     group: { nested: { enabled: true, futureOption: true } },
   });
 });
+
+test("workflow stall minutes are preview-only, session readable and operator writable", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { typedSettings } = await import("../src/server/session-settings-owners.ts");
+  const { getUiConfig, setUiConfig } = await import("../src/server/ui-config.ts");
+  const catalog = typedSettings({
+    harnesses: unused, foreman: unused, inspector: unused, llm: unused,
+    shipping: unused, skills: unused, cost: unused, workflows: unused,
+  })();
+  const key = "inbox.workflowRuns.stallMinutes";
+  const get = () => dispatchSetting({ operation: "get", key }, catalog, () => null);
+  assert.deepEqual(get(), settingsFailure("unknown_key"));
+  applyFeatureFlagIntent({ kind: "flag", id: "workflow-inbox-cards", enabled: true });
+  const result = get();
+  assert.ok(result.ok && result.operation === "get");
+  assert.equal(result.value, 15);
+  assert.deepEqual(dispatchSetting({ operation: "set", key, value: 20 }, catalog, () => null), settingsFailure("read_only"));
+  setUiConfig({ inbox: { workflowRuns: { stallMinutes: 20 } } });
+  setUiConfig({ inbox: { categories: { stuck: false } } });
+  assert.equal(getUiConfig(false).inbox.workflowRuns.stallMinutes, 20);
+});

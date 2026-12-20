@@ -6538,6 +6538,14 @@ export class WorkflowStore {
       const activeSessionActionAttempts = attempts.filter((attempt) =>
         attempt.sessionAction && attempt.state === "waiting");
       const gateState = inspectorGateState(run);
+      const mapping = workflowPreparationRecovery(runLifecycleRecord(run));
+      const backoff = run.currentPhase === "inspector_review_backoff" && gateState?.prKey
+        ? getInspectorPr(gateState.prKey, this.db)?.nextAttemptAt : null;
+      const wakeAt = Math.max(
+        mapping?.kind === "mapping" && mapping.state === "pending" ? mapping.retryAt ?? 0 : 0,
+        backoff ?? 0,
+        ...attempts.map(attempt => attempt.state === "retry_wait" ? attempt.retryAt ?? 0 : 0),
+      );
       const gatePrNumber = gateState?.prKey
         ? Number(gateState.prKey.match(/#(\d+)$/)?.[1] ?? NaN)
         : NaN;
@@ -6593,6 +6601,8 @@ export class WorkflowStore {
           : {}),
         status: run.status,
         phase: run.currentPhase,
+        bindingState: recoveryBinding.state,
+        wakeAt: wakeAt || null,
         recovery: projectWorkflowRecovery({
           captureRetryAvailable: repositoryCaptureRetryAvailable(run),
           status: run.status,

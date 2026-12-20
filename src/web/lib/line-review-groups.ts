@@ -1,5 +1,5 @@
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
-import { workflowRunIsOpen, workflowRunWaitsOnOperator } from "@shared/workflow.ts";
+import { workflowRunInReview, workflowRunStalled, workflowRunWaitsOnOperator } from "@shared/workflow.ts";
 import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
 import {
   runRemedy,
@@ -92,7 +92,7 @@ export type ReviewRow = ReviewRunRow | ReviewGroupRow;
  * all still read it - this only decides which of the two sorts first.
  */
 function triageRank(run: WorkflowRunSummary): number {
-  if (workflowRunWaitsOnOperator(run) && run.status !== "blocked") return 2;
+  if (workflowRunWaitsOnOperator(run) && !workflowRunStalled(run)) return 2;
   if (run.status === "blocked") return 1;
   return 0;
 }
@@ -100,7 +100,7 @@ function triageRank(run: WorkflowRunSummary): number {
 /** Newest first, and the rows that want a person first of all. */
 export function triageOrder(runs: readonly WorkflowRunSummary[]): WorkflowRunSummary[] {
   return runs
-    .filter((run) => workflowRunIsOpen(run.status))
+    .filter(workflowRunInReview)
     .slice()
     .sort((a, b) => triageRank(b) - triageRank(a) || b.updatedAt - a.updatedAt);
 }
@@ -134,7 +134,7 @@ export function groupReviewRuns(
   // first, because the decision is about the PILE and cannot be made one row at a time.
   const blockedByPhase = new Map<string, WorkflowRunSummary[]>();
   for (const run of ordered) {
-    if (run.status !== "blocked") continue;
+    if (!workflowRunStalled(run)) continue;
     const seen = blockedByPhase.get(run.phase);
     if (seen) seen.push(run);
     else blockedByPhase.set(run.phase, [run]);
@@ -143,7 +143,7 @@ export function groupReviewRuns(
   const emitted = new Set<string>();
   const rows: ReviewRow[] = [];
   for (const run of ordered) {
-    const pile = run.status === "blocked" ? blockedByPhase.get(run.phase) ?? [] : [];
+    const pile = workflowRunStalled(run) ? blockedByPhase.get(run.phase) ?? [] : [];
     if (pile.length < REVIEW_GROUP_MIN) {
       rows.push(row(run));
       continue;

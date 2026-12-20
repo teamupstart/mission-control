@@ -224,6 +224,7 @@ import type {
   WorkflowPersonaReviewInput,
   WorkflowEvidenceRepositoryScope,
   WorkflowJson,
+  WorkflowPublishedBy,
 } from "./workflow.ts";
 import {
   ENSEMBLE_ARTIFACT_KINDS,
@@ -7522,6 +7523,18 @@ export const WorkflowJudgeRepairPolicySchema = z.object({
   maxRounds: WorkflowRepairRoundCountSchema,
   exhaustion: z.enum(WORKFLOW_JUDGE_EXHAUSTION_ACTIONS),
 }).strict();
+
+/** A stored version attribution (`WorkflowPublishedBy`), as backups and the store read it. */
+export const WorkflowPublishedBySchema = z.union([
+  z.strictObject({ source: z.literal("library") }),
+  z.strictObject({
+    source: z.literal("session"),
+    sessionId: z.string().min(1).max(200),
+    sessionName: z.string().max(400),
+    reviewId: z.string().min(1).max(200),
+    approvedBy: z.literal("human"),
+  }),
+]) satisfies z.ZodType<WorkflowPublishedBy>;
 
 export const WorkflowBindingDefaultsSchema = z.object({
   triggerMode: z.enum(WORKFLOW_TRIGGER_MODES),

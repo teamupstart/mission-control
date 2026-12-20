@@ -172,6 +172,21 @@ see [workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp
 **Resumes automatically** or **Waits for a manual resubmit**. The builder has no control for it.
 Sessions and the API can change it.
 
+### Version attribution
+
+While the `workflow-mcp-authoring` flag is on, each row of a workflow's **Published versions**
+list, and the version's detail below it, says who published it:
+
+- **Published from the Library** for a version published with the builder's **Publish**;
+- **Requested by <session name> · approved by you** for a version a session asked for with
+  `request_publish` and you approved on its Inbox card. The name is the session's when it asked,
+  and stays after the session ends.
+
+A version published before attribution was recorded shows neither. Attribution is history kept
+beside the version, not part of what it froze: a settings backup carries it, and an export taken
+before it existed still restores. See
+[approval cards](workflows.md#approval-cards).
+
 ### Getting back out of an authoring surface
 
 Every authoring rail begins with a **← Library** row, above its own heading, so the way back is

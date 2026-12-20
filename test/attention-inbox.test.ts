@@ -516,11 +516,12 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
 });
 
 test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they are derived in", () => {
-  // R24: Decisions, Questions from agents, Parked on a menu, Pipeline lifecycle, Pipeline halts,
+  // R24: Decisions, Questions from agents, Workflow library approvals, Parked on a menu, Pipeline lifecycle, Pipeline halts,
   // Waiting on you, Stuck, Did not fit, Stuck finalizations, Did not start, Replies, Reports.
   assert.deepEqual([...INBOX_SECTION_ORDER], [
     "ensemble_decision",
     "session_reviews",
+    "authoring_card",
     "session_control_request",
     "session_dialog",
     "pipeline_commission",
@@ -564,7 +565,13 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
       mkSession({ id: "s-quiet", name: "Quiet", state: "idle" }),
       mkSession({ id: "s-full", name: "Full", state: "idle", contextNotice: { kind: "turn_overflow", message: "This turn stopped.", at: 2 } }),
     ],
-    reviews: [review({ id: "r-1", sessionId: "s-ask" })],
+    reviews: [
+      review({ id: "r-1", sessionId: "s-ask" }),
+      // A workflow authoring card whose requester has gone keeps its own row.
+      review({ id: "card-1", sessionId: "s-gone", decisions: [{ id: "workflow-authoring", question: "Publish version 1?", options: [
+        { id: "apply", label: "Publish v1" }, { id: "decline", label: "Don't publish" },
+      ] }] }),
+    ],
     stalls: [stall("s-quiet")],
     ensembles: [
       mkEnsembleSummary({ id: "run-stuck", status: "finalizing", error: "ref vanished" }),
@@ -1234,4 +1241,37 @@ test("a turn refused as too long is one Did not fit row per session, replaced by
   const dismissed = new Map([[key!.itemId, key!.occurrence]]);
   assert.deepEqual(fold({}, dismissed).items.map((item) => item.id), []);
   assert.deepEqual(fold({ contextNotice: { ...notice, at: 6 } }, dismissed).items.map((item) => item.id), ["context:s-full"]);
+});
+
+test("a workflow authoring card whose requester is settling or gone keeps its own answerable row", () => {
+  const decisions = [{ id: "workflow-authoring", question: "Publish version 2?", options: [
+    { id: "apply", label: "Publish v2" }, { id: "decline", label: "Don't publish" },
+  ] }];
+  const live = mkSession({ id: "s-live", name: "Live" });
+  const stopping = mkSession({ id: "s-stopping", name: "Stopping", state: "exited" });
+  const result = fold({
+    sessions: [live, stopping],
+    reviews: [
+      review({ id: "card-live", sessionId: "s-live", decisions, createdAt: 3000 }),
+      review({ id: "card-stopping", sessionId: "s-stopping", decisions, createdAt: 2000 }),
+      review({ id: "card-gone", sessionId: "s-gone", decisions, createdAt: 1000 }),
+      // An ordinary question of a gone session is still dropped.
+      review({ id: "plain-gone", sessionId: "s-gone" }),
+    ],
+  });
+  assert.deepEqual(result.items.map((item) => item.kind), ["session_reviews", "authoring_card", "authoring_card"]);
+  const [group, oldest, next] = result.items;
+  assert.ok(group?.kind === "session_reviews");
+  assert.deepEqual(group.reviews.map((r) => r.id), ["card-live"], "a live requester's card stays in its session group");
+  assert.ok(oldest?.kind === "authoring_card" && next?.kind === "authoring_card");
+  assert.deepEqual([oldest.review.id, oldest.requester], ["card-gone", null], "oldest first, and a gone requester is null");
+  assert.deepEqual([next.review.id, next.requester?.id], ["card-stopping", "s-stopping"]);
+  assert.equal(result.total, 3, "each card is one answer owed");
+
+  // Dismissed, it leaves the list and the total, by the same key a question uses.
+  const dismissed = new Map(attentionDismissalKeys(oldest).map((key) => [key.itemId, key.occurrence]));
+  const after = foldAttention({ sessions: [live, stopping], reviews: [review({ id: "card-gone", sessionId: "s-gone", decisions })], ensembles: [], dismissed });
+  assert.deepEqual(after.items, []);
+  assert.equal(after.total, 0);
+  assert.ok(INBOX_SECTION_ORDER.indexOf("authoring_card") === INBOX_SECTION_ORDER.indexOf("session_reviews") + 1);
 });

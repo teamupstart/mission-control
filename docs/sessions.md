@@ -1855,6 +1855,11 @@ still on its way, so either turn could have arrived first - the message is left 
 rather than credited to the wrong sender, and it then reads like an ordinary turn. See
 [Let a session steer other sessions](#let-a-session-steer-other-sessions) for the exact cases.
 
+A message you typed on the phone or on claude.ai/code into a [Remote Control](#remote-control)
+session is still your voice: it stays under "you", drawn in the Remote Control cyan with a
+**via Remote Control (Android)** tag naming the device, and `you@claude.ai` on the terminal
+rendering's shell host.
+
 What the CLI writes into the conversation on its own behalf is not one of those voices and
 never reaches the dashboard: the note it leaves in place of a pasted image, the payload it
 attaches when a skill loads, its own resume nudge. The CLI marks those records as its own
@@ -2995,6 +3000,24 @@ terminal is at its prompt; while a turn runs it is disabled with "Available when
 at its prompt". The result, "Sent: check the terminal for the link.", is a toast that stays until
 you click it or Dismiss it. Mission Control does not track Remote Control in a terminal session.
 
+**Messages from the phone.** A message you type on the phone or on claude.ai/code into a session
+with Remote Control on is your own steering. The conversation shows it as yours ("you"), in the
+Remote Control cyan, tagged **via Remote Control (Android)** with the device Claude Code names
+(Android, iOS or Web). In the terminal view its host is `you@claude.ai`. The card works while
+its turn runs and goes idle when the turn ends. Goal takes it as your instruction, and Foreman
+reconciles it like a message you sent from the dashboard. What the CLI does with a phone
+message sent while a turn is already running has not been checked on a real phone yet (step 5
+below). Mission Control handles both shapes it could take: a turn of its own that starts after
+the running one, or a queued message taken into the running turn, which is kept and tagged.
+With the `remote-control` preview off the same turn reads as your plain message, untagged.
+
+Mission Control tells a phone message from its own by the ids on what it sends: every message
+the dashboard, the outbox or the daemon writes to the session carries one. A turn the CLI starts
+for any other command is the phone's. Its text comes from the CLI's prompt hook while it runs and
+from the transcript row Claude Code writes for it, which records it as typed by a person on
+another device, once it ends. The row's words are the ones Goal keeps. If your own
+`~/.claude/settings.json` prompt hook also reports the message, it is captured into Goal once.
+
 The link is yours alone: it is never logged or written to reports, telemetry or evidence. Only
 the dashboard's session list and event stream carry it; an agent, a script or any other reader
 gets the state without it. See
@@ -3008,12 +3031,19 @@ and reattaches, then disables, writing the link only to its own log. Then check 
 
 - **Step 1.** Turn Remote Control on for a real task session; the link opens the session on the
   phone.
+- **Step 2.** From the phone, send "reply with pong". The conversation shows it tagged
+  **via Remote Control (Android)**, the card works and then idles, and Goal and Foreman show it as
+  your instruction.
+- **Step 5.** Send a phone message while a dashboard turn runs; record what happens.
+- **Step 6.** Send a dashboard message; record whether it shows on the phone.
 - **Step 7.** Restart the daemon; the same phone session keeps working.
 - **Step 9.** Turn it off; record what the phone shows. Complete the task; the phone session ends.
 - **Step 10.** On a terminal session, **Send /remote-control** at the prompt; it is refused while
   a turn runs.
 
-Steps 2 to 6 and 8 arrive with phone-turn visibility, the phone inbox and residents.
+The script logs each phone message as the daemon parses it (`remote turn ...` lines), and walks
+steps 2, 5 and 6 at the SDK level before you check them in the app. Steps 3, 4 and 8 arrive with
+the phone inbox and residents.
 
 ### Let a session steer other sessions
 

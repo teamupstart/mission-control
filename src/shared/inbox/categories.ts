@@ -13,6 +13,7 @@ export const INBOX_CATEGORIES = [
   "waitingOnYou",
   "replies",
   "reports",
+  "workflowRuns",
 ] as const;
 
 export type InboxCategory = (typeof INBOX_CATEGORIES)[number];

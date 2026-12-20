@@ -236,6 +236,16 @@ test("one request is bounded: the largest request is stored whole, one key more 
   assert.equal(events.length, before, "nothing announced");
 });
 
+test("only workflow-run dismissals accept occurrences longer than 64 characters, up to 2048", () => {
+  for (const [itemId, limit] of [["review:r-1", 64], ["workflow-run:run-1", 2048]] as const) {
+    const accepts = (length: number) => DismissAttentionItemsSchema.safeParse({
+      items: [{ itemId, occurrence: "x".repeat(length), basis: 0 }],
+    }).success;
+    assert.equal(accepts(limit), true, itemId);
+    assert.equal(accepts(limit + 1), false, itemId);
+  }
+});
+
 test("the request schema refuses an oversized array without parsing its elements", () => {
   // GHSA-mrhx-c7xc-m3w5: Zod 3 parsed every element of a `z.array` - one issue per bad one -
   // before its length check. From Zod 4.6.6 the `.max()` runs first, so an oversized request of

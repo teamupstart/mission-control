@@ -1,3 +1,5 @@
+import type { SnoozedWorkflowRow } from "@shared/inbox/fold.ts";
+import { repoLeaf } from "./format.ts";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { inboxListPreview } from "@shared/inbox/preview.ts";
 import {
@@ -55,6 +57,7 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
 export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedStuck" | "pinned", string> = {
   ensemble_decision: "Decision",
   session_reviews: "Question",
+  workflow_run: "Workflow run",
   session_control_request: "Permission",
   session_dialog: "Parked on a menu",
   pipeline_commission: "Pipeline",
@@ -100,7 +103,7 @@ export type InboxSplitEntry =
   | (EntryBase & { type: "snoozed"; group: "snoozed"; snoozed: SnoozedQuestion })
   // A Stuck row set aside with Remind me later, under the `inbox-title-bar` flag. The fold lists
   // it (`snoozedStuck`) only while its stall persists and the Stuck category is on.
-  | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
+  | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow | SnoozedWorkflowRow })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
 
 /**
@@ -141,6 +144,8 @@ function itemTitle(item: AttentionItem): string {
   switch (item.kind) {
     case "ensemble_decision":
       return "Every candidate has settled";
+    case "workflow_run":
+      return [item.run.workflowName, item.run.repoRoot && repoLeaf(item.run.repoRoot), item.attention.cause].filter(Boolean).join(" · ");
     case "session_reviews":
       return item.reviews[0]?.title ?? "Question";
     case "session_control_request":
@@ -169,6 +174,7 @@ function itemTitle(item: AttentionItem): string {
 }
 
 function itemAt(item: AttentionItem): number | null {
+  if (item.kind === "workflow_run") return item.attention.since;
   if (item.kind === "session_stuck") return item.stall.since ?? null;
   if (item.kind === "session_context") return item.notice.at;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
@@ -347,14 +353,15 @@ export function inboxSplitEntries(
     title: entry.review.title,
     at: entry.review.createdAt,
   }));
-  for (const stuck of fold.snoozedStuck ?? []) {
+  const reminders = [...fold.snoozedStuck ?? [], ...fold.snoozedWorkflowRuns ?? []];
+  for (const stuck of reminders.sort((a, b) => a.until - b.until)) {
     later.push({
       type: "snoozedStuck",
       key: `snoozed:${stuck.id}`,
       group: "snoozed",
       stuck,
-      title: STUCK_RULE_LABELS[stuck.stall.kind],
-      at: stuck.stall.since ?? null,
+      title: "run" in stuck ? stuck.run.workflowName : STUCK_RULE_LABELS[stuck.stall.kind],
+      at: "run" in stuck ? stuck.attention.since : stuck.stall.since ?? null,
     });
   }
   // One row per report: a notification's report the Reports rows already hold (its chain is
@@ -512,6 +519,7 @@ export interface InitialSplitOptions {
 /** The kinds of row that hold an action for one session (`item.session`). */
 const SESSION_ACTION_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "session_reviews",
+  "workflow_run",
   "session_control_request",
   "session_dialog",
   "session_blocked",

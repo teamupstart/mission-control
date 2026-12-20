@@ -148,6 +148,8 @@ export interface Stall {
    * session leaves you to find which of its runs stopped.
    */
   workflowRunId?: string;
+  /** Idle-only navigation to the run that replaced the stall. */
+  inboxItemId?: string;
   /**
    * What the rule observed, by kind, for a surface that offers the fix in place (the inbox's
    * Stuck row). Structured so nothing has to parse `reason`, whose wording is pinned and whose
@@ -252,7 +254,7 @@ function parkedRunFor(
   s: Session,
   runs: readonly WorkflowRunSummary[],
 ): WorkflowRunSummary | null {
-  return runs.find((run) => run.sessionId === s.id && workflowRunParkedOnSession(run.status))
+  return runs.find((run) => run.sessionId === s.id && !run.attention && workflowRunParkedOnSession(run.status))
     ?? null;
 }
 

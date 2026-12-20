@@ -59,6 +59,7 @@ import {
   type InboxSplitEntry,
   type InboxViewBookmark,
 } from "../lib/inbox-split.ts";
+import { WorkflowRunCard } from "./WorkflowRunCard.tsx";
 import { StuckCard } from "./StuckCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
@@ -111,6 +112,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   session_reviews: "Questions from agents",
   session_dialog: "Parked on a menu",
   pipeline_halt: "Pipeline halts",
+  workflow_run: "Workflow runs",
   pipeline_commission: "Pipeline lifecycle",
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
@@ -203,6 +205,7 @@ export function AttentionInbox({
   files,
   onOpenPath,
   rules,
+  workflowRules = rules,
   initialView = null,
   onOpenInboxSettings,
 }: {
@@ -279,6 +282,7 @@ export function AttentionInbox({
   onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** The `inbox-title-bar` flag's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
+  workflowRules?: InboxRulesControls;
   /** Restored split-view state when returning from Settings > Inbox. */
   initialView?: InboxViewBookmark | null;
   /** Open Settings > Inbox with a return path back to the current Inbox state. */
@@ -472,7 +476,7 @@ export function AttentionInbox({
         onOpenPath={openInboxPath}
         onDismiss={dismiss(item)}
         onLeave={onClose}
-        rules={rules}
+        rules={item.kind === "workflow_run" ? workflowRules : rules}
         onDismissReport={dismissReport}
       />
       {saysNothingNew(item, refused.get(item.id)?.said) && (
@@ -495,7 +499,7 @@ export function AttentionInbox({
   const [writtenDetail] = useInboxWrittenDetail();
   const [dismissFailureError, setDismissFailureError] = useState<string | null>(null);
   const captureViewRef = useRef<(() => InboxViewBookmark) | null>(null);
-  const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0);
+  const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0) + (fold.snoozedWorkflowRuns?.length ?? 0);
   const didNotStart = fold.items.filter((item) => item.kind === "launch_failure").length;
   const emptyText = snoozedCount > 0
     ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
@@ -712,7 +716,7 @@ export function AttentionInbox({
         renderEntry={(entry) => {
           if (entry.type === "item") return itemNode(entry.item);
           if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
-          if (entry.type === "snoozedStuck") return <SnoozedStuckInboxRow row={entry.stuck} onShowNow={rules?.onShowNow} />;
+          if (entry.type === "snoozedStuck") return <SnoozedStuckInboxRow row={entry.stuck} onShowNow={("run" in entry.stuck ? workflowRules : rules)?.onShowNow} />;
           return (
             <section aria-label="Opened from a notification">
               {pinnedCard(entry.report)}
@@ -912,6 +916,7 @@ function inboxSubject(item: AttentionItem): string {
       const latest = latestLaunchFailure(item.group);
       return fullTaskTitle(latest.title, latest.intent);
     }
+    case "workflow_run":
     case "session_control_request":
     case "session_reviews":
     case "session_dialog":
@@ -1021,6 +1026,9 @@ function InboxItem({
           <SessionControlRequestCard sessionId={item.session.id} request={item.request} />
         </section>
       );
+    case "workflow_run":
+      return <WorkflowRunCard key={item.attention.stopKey} item={item} subject={subject} onOpenRun={onOpenRun}
+        onLeave={onLeave} onDismiss={onDismiss} rules={rules} />;
     case "session_stuck":
       // Draws its own Dismiss, like every other control on it, from the action registry.
       return (

@@ -1,3 +1,4 @@
+import { ladderDetail } from "./helpers/workflow-ladder.ts";
 /**
  * What is at stake: ONE place to drain everything that needs a person.
  *
@@ -521,6 +522,7 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
   assert.deepEqual([...INBOX_SECTION_ORDER], [
     "ensemble_decision",
     "session_reviews",
+    "workflow_run",
     "session_control_request",
     "session_dialog",
     "pipeline_commission",
@@ -565,6 +567,8 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
       mkSession({ id: "s-full", name: "Full", state: "idle", contextNotice: { kind: "turn_overflow", message: "This turn stopped.", at: 2 } }),
     ],
     reviews: [review({ id: "r-1", sessionId: "s-ask" })],
+    workflowRuns: [{ ...ladderDetail("changes").summary, id: "wf", sessionId: "s-ask",
+      attention: { need: "owed", cause: "waiting", since: 1000, stopKey: "wf:owed:review:2" } }],
     stalls: [stall("s-quiet")],
     ensembles: [
       mkEnsembleSummary({ id: "run-stuck", status: "finalizing", error: "ref vanished" }),

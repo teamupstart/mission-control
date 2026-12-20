@@ -30,6 +30,7 @@ import { useAgentName } from "../lib/agent-names.ts";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import { useSessionSubject } from "../lib/inbox-subject.ts";
+import type { SnoozedWorkflowRow } from "@shared/inbox/fold.ts";
 import type { SnoozedStuckRow } from "@shared/inbox/index.ts";
 import { STUCK_RULE_LABELS } from "../lib/stall-actions.ts";
 
@@ -351,7 +352,7 @@ export function SnoozedStuckInboxRow({
   row,
   onShowNow,
 }: {
-  row: SnoozedStuckRow;
+  row: SnoozedStuckRow | SnoozedWorkflowRow;
   /** Absent draws no Show now. Resolves to why the daemon refused, or null. */
   onShowNow?: (itemId: string) => Promise<string | null>;
 }): React.JSX.Element {
@@ -359,7 +360,7 @@ export function SnoozedStuckInboxRow({
   const [err, setErr] = useState<string | null>(null);
   const name = useAgentName(row.session);
   const subject = useSessionSubject(row.session);
-  const rule = STUCK_RULE_LABELS[row.stall.kind];
+  const rule = "run" in row ? row.run.workflowName : STUCK_RULE_LABELS[row.stall.kind];
   const showNow = onShowNow && (() => {
     setBusy(true);
     setErr(null);
@@ -369,7 +370,7 @@ export function SnoozedStuckInboxRow({
     });
   });
   return (
-    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} is stuck`}>
+    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} ${"run" in row ? rule : "is stuck"}`}>
       <InboxHead
         subject={subject}
         lead={<AgentDot agent={row.session.agent} />}
@@ -379,13 +380,13 @@ export function SnoozedStuckInboxRow({
             action="show-now"
             name={name.name}
             className="btn"
-            tooltip="Bring this stuck row back now, ahead of its reminder"
+            tooltip="Bring this row back now, ahead of its reminder"
             disabled={busy}
             onClick={showNow}
           />
         )}
       />
-      <p className="inbox-line">{row.stall.reason}</p>
+      <p className="inbox-line">{"run" in row ? row.attention.cause : row.stall.reason}</p>
       {err && <p className="inbox-line inbox-error" role="alert">{err}</p>}
     </section>
   );

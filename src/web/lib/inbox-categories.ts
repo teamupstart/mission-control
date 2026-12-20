@@ -5,11 +5,13 @@ import { uiConfig, updateUiConfig, useUiConfig } from "./uiConfig.ts";
 
 /**
  * Turn one inbox category on or off (`app_config.ui.inbox.categories`), under the
- * `inbox-title-bar` flag. Sends only the toggled category so sibling categories and
- * `inbox.writtenDetail` are preserved across concurrent edits.
+ * `inbox-title-bar` flag. The preview category is written separately so
+ * normal category changes never write a disabled or operator-only preference.
  */
 export function setInboxCategory(category: InboxCategory, on: boolean): Promise<boolean> {
-  return updateUiConfig({ inbox: { categories: { ...uiConfig().inbox.categories, [category]: on } } });
+  const { workflowRuns: _, ...categories } = uiConfig().inbox.categories;
+  return updateUiConfig({ inbox: { categories: category === "workflowRuns"
+    ? { workflowRuns: on } : { ...categories, [category]: on } } });
 }
 
 /** The categories as this browser holds them, with the shared setter. */

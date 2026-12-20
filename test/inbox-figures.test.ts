@@ -200,6 +200,7 @@ function browserFigures(f: ReturnType<typeof fixture>) {
   ).groups);
   const attention = shared.foldAttention({
     sessions: fleetSessions,
+    workflowRuns: f.workflowRuns,
     reviewSessions: f.sessions,
     reviews: f.reviews.filter((r) => r.status === "pending"),
     residentRuns: f.residentRuns,
@@ -658,4 +659,20 @@ test("a Stuck snooze the sweep clears, and a question it wakes, raise the figure
     await stream.close();
     flag(false);
   }
+});
+
+test("tray and dock count each stamped run once and follow the category and verdict", () => {
+  const f = fixture();
+  const before = computeInboxFigures(daemonInputs(f));
+  const held = f.workflowRuns[0]!;
+  const attention = { need: "hard" as const, cause: "Stopped", stopKey: "stop", since: T };
+  f.workflowRuns = [{ ...held, attention }, { ...held, id: "second", attention }];
+  const after = computeInboxFigures(daemonInputs(f));
+  assert.equal(after.asks, browserFigures(f).figures.asks);
+  assert.deepEqual(after, { ...before, asks: before.asks + 2, blocking: before.blocking + 2, needYou: before.needYou + 2 });
+  f.ui.inbox = { ...f.ui.inbox, categories: { ...f.ui.inbox.categories, workflowRuns: false } };
+  assert.deepEqual(computeInboxFigures(daemonInputs(f)), before);
+  f.ui.inbox.categories.workflowRuns = true;
+  f.workflowRuns = [{ ...held, attention: null }];
+  assert.deepEqual(computeInboxFigures(daemonInputs(f)), before);
 });

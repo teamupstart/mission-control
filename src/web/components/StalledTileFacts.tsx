@@ -1,4 +1,4 @@
-import { Fragment, useId, useState } from "react";
+import { createContext, useContext, Fragment, useId, useState } from "react";
 import { canMessage } from "@shared/pane.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { Session } from "@shared/types.ts";
@@ -7,6 +7,8 @@ import { api } from "../lib/api.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { InboxActionButton } from "./AgentName.tsx";
 import { parkedStep, STUCK_RULE_LABELS, useStallActions } from "../lib/stall-actions.ts";
+
+export const WorkflowInboxContext = createContext<((key: string) => void) | null>(null);
 
 type StalledFactsProps = {
   session: Session;
@@ -48,7 +50,7 @@ export function StalledTileFacts(props: StalledFactsProps): React.JSX.Element | 
       aria-label={`Why ${name} stalled`}
       onClick={(event) => event.stopPropagation()}
     >
-      <StalledFactList rows={stalledFactRows(session, stall)} />
+      {(!stall.inboxItemId || stall.facts) && <StalledFactList rows={stalledFactRows(session, stall)} />}
       {actions}
       {feedback}
     </div>
@@ -83,6 +85,12 @@ function useStalledFixes({
   onDismiss,
 }: StalledFactsProps): { actions: React.JSX.Element; feedback: React.JSX.Element | null } {
   const { busy, error, done, run, fixed } = useStallActions(session.id, stall);
+  const openInbox = useContext(WorkflowInboxContext);
+  const key = stall.inboxItemId;
+  const link = key && openInbox && (
+    <button type="button" className="btn" onClick={() => openInbox(key)}>In your Inbox</button>
+  );
+  if (link && !stall.facts) return { actions: link, feedback: null };
   const facts = stall.facts ?? null;
   const name = session.name || "this session";
   const messageable = canMessage(session) && session.state !== "exited";
@@ -102,6 +110,7 @@ function useStalledFixes({
 
   const actions = (
     <div className="stalled-actions">
+      {link}
       {stall.kind === "unfinished-work" && messageable && (
         <InboxActionButton
           action="nudge"

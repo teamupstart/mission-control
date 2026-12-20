@@ -327,7 +327,7 @@ test("an edit to a Persona a task uses waits for the operator, then updates it a
   const oversized = await f.library("update_persona", { personaId: persona.id, expectedRevision: persona.revision,
     guidanceMarkdown: Array.from({ length: 60 }, (_, line) => `Step ${line}.`).join("\n") });
   assert.equal(oversized.code, "invalid_input", JSON.stringify(oversized));
-  assert.match(oversized.message, /too large to show whole on an approval card/);
+  assert.match(oversized.message ?? "", /too large to show whole on an approval card/);
 
   const requested = await f.library("update_persona", { personaId: persona.id, expectedRevision: persona.revision,
     description: "Reads diffs twice.", guidanceMarkdown: "# Review\nRead twice.\n" });

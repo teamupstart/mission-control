@@ -1,4 +1,6 @@
+import { ExternalLink, RefreshCw, Upload } from "lucide-react";
 import { taskHasRepository } from "@shared/task.ts";
+import { Icon } from "./Icon.tsx";
 import {
   memo,
   useCallback,
@@ -2260,7 +2262,11 @@ function FileWorkspaceBody({
             placeholder="Filter files…"
             aria-label="Filter session files"
           />
-          <Tooltip label="Re-read this checkout's file list"><button className="icon-btn" onClick={() => controller.refresh(session.id)} aria-label="Refresh files">↻</button></Tooltip>
+          <Tooltip label="Re-read this checkout's file list">
+            <button className="icon-btn" onClick={() => controller.refresh(session.id)} aria-label="Refresh files">
+              <Icon icon={RefreshCw} size="sm" />
+            </button>
+          </Tooltip>
         </div>
         <div className="file-list" role="listbox" aria-label="Session files">
           {state?.listState === "loading" && files.length === 0 && <p className="file-empty">Loading files…</p>}
@@ -2400,8 +2406,8 @@ function FileWorkspaceBody({
                 disabled={!publish.ok || publishingHere}
                 onClick={() => { void publishArtifact(); }}
               >
-                {/* The glyph stays when a narrow toolbar drops the word; the name is aria-label's. */}
-                <span aria-hidden>⇪</span>
+                {/* The icon stays when a narrow toolbar drops the word; the name is aria-label's. */}
+                <Icon icon={Upload} size="xs" />
                 <span className="file-publish-label">{publishingHere ? "Publishing…" : "Publish"}</span>
               </button>
             </Tooltip>
@@ -2415,7 +2421,11 @@ function FileWorkspaceBody({
             onChoose={openIn}
           />
           {!extracted && onExtract && (
-            <Tooltip label="Extract to a movable window"><button className="icon-btn file-extract" onClick={() => { controller.flush(session.id); onExtract(); }} aria-label="Extract files window">↗</button></Tooltip>
+            <Tooltip label="Extract to a movable window">
+              <button className="icon-btn file-extract" onClick={() => { controller.flush(session.id); onExtract(); }} aria-label="Extract files window">
+                <Icon icon={ExternalLink} size="sm" />
+              </button>
+            </Tooltip>
           )}
         </header>
 

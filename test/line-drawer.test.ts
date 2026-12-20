@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { LineStrip } from "../src/web/components/LineStrip.tsx";
+import { LINE_STAGE_ICONS, LineStrip } from "../src/web/components/LineStrip.tsx";
+import { Icon } from "../src/web/components/Icon.tsx";
 import { ReviewDrawer } from "../src/web/components/line/ReviewDrawer.tsx";
 import { DecideDrawer } from "../src/web/components/line/DecideDrawer.tsx";
 import { IntakeDrawer } from "../src/web/components/line/IntakeDrawer.tsx";
@@ -1413,4 +1414,25 @@ test("Review puts live blocks and failures under Needs you and leaves a lost ses
   ]);
   assert.match(html, /2 need you · 1 stalled/);
   assert.equal(html.match(/line-run-row is-waiting/g)?.length, 2);
+});
+
+test("every Line drawer header renders the exact shared icon from LINE_STAGE_ICONS", () => {
+  const frames: [LineDrawerStage, string][] = [
+    ["review", reviewDrawer([run()])],
+    ["decide", decideDrawer([{ id: "a" }])],
+    ["intake", intakeDrawer([{ id: "m1" }])],
+    ["shipped", shippedDrawer()],
+    ["backlog", backlogDrawer([backlogTask({ id: "t", title: "Queued" })])],
+  ];
+  assert.deepEqual(frames.map(([stage]) => stage).sort(), [...LINE_DRAWER_STAGES].sort());
+  for (const [stage, html] of frames) {
+    const glyph = /<span class="line-drawer-glyph" aria-hidden="true">(<svg[\s\S]*?<\/svg>)<\/span>/.exec(
+      html,
+    );
+    assert.ok(glyph, `${stage} drawer must render .line-drawer-glyph with decorative SVG`);
+    const expected = renderToStaticMarkup(
+      createElement(Icon, { icon: LINE_STAGE_ICONS[stage], size: "md" }),
+    );
+    assert.equal(glyph[1], expected, `${stage} drawer must reuse LINE_STAGE_ICONS[${stage}]`);
+  }
 });

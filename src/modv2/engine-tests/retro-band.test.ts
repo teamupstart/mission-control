@@ -337,17 +337,20 @@ test("the banner's Retros button counts reviews waiting plus retros worth runnin
 
 test("opening the retro band closes the workflow band, and opening the workflow band closes the retro band", async ($, on) => {
   const { clock } = world(on);
+  const workflowBandEmpty = /No live bound sessions or workflow runs to show/;
   await start($, clock);
+  const ui = await $.ui.mount(BAND);
   await $.command.run({ command: "mission-control-workflows", args: "" });
   await clock.settle();
+  expect(await text(ui, workflowBandEmpty)).toBeDefined();
   await $.command.run({ command: "mission-control-retros", args: "" });
   await clock.settle();
-  const ui = await $.ui.mount(BAND);
   expect(await text(ui, /Needs your review/)).toBeDefined();
-  expect(await text(ui, /No workflow run has a live session/)).toBeUndefined();
+  expect(await text(ui, workflowBandEmpty)).toBeUndefined();
   await $.command.run({ command: "mission-control-workflows", args: "" });
   await clock.settle();
   expect(await text(ui, /Needs your review/)).toBeUndefined();
+  expect(await text(ui, workflowBandEmpty)).toBeDefined();
   await ui.unmount();
 });
 

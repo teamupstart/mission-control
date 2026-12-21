@@ -543,13 +543,20 @@ test("issue #2361 contrast: a live Claude terminal session still blocks on reloa
   setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
   setSessionBundleSessions(() => registry.sessionList());
 
-  // Ensure pull-request is globally linked for a hand-discovered terminal session and generation > 0.
-  const cfg = getSkillsDeliveryConfig();
-  assert.ok(cfg.generation > 0, "generation is above 0 from live skills reconciliation");
+  // Establish global skill installation and a real generation bump within this test so it
+  // passes when run alone or reordered.
   const globalPrLink = join(claudeGlobal, missionSkillDirName(PULL_REQUEST_SKILL));
-  if (!existsSync(globalPrLink)) {
-    symlinkSync(join(process.cwd(), "skills", PULL_REQUEST_SKILL), globalPrLink, "dir");
-  }
+  rmSync(globalPrLink, { recursive: true, force: true });
+  const synced = applySkillsConfig({
+    enabled: true,
+    globalInstall: true,
+    skills: { [PULL_REQUEST_SKILL]: true },
+  }, Date.now() + 60_000);
+  assert.deepEqual(synced.refused, [], "terminal skills sync succeeded");
+  assert.equal(synced.changed, true, "creating the global pull-request link advanced generation");
+  const cfg = synced.config;
+  assert.ok(cfg.generation > 0, "generation is above 0 from live skills reconciliation");
+  assert.equal(existsSync(globalPrLink), true, "global pull-request symlink is installed");
 
   const termStartedAt = cfg.generationAt - 30_000;
   const termId = "proc:ttys2361:2361:2000";

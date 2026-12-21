@@ -48,9 +48,13 @@ interface MacScript {
   processes?: () => string;
   /** What `open` does: for the target, register its launch as the real app would. */
   open?: (args: string[]) => void;
+  /** `open`'s exit status; non-zero is LaunchServices refusing to open the app. */
+  openCode?: () => number;
+  /** How long the process snapshot takes; a budget shorter than this is killed, as the real ops do. */
+  psMs?: number;
   lsregisterCode?: number;
   /** How long `lsappinfo` takes; a budget shorter than this is killed, as the real ops do. */
-  lsappinfoMs?: number | (() => number);
+  lsappinfoMs?: number | ((timeout: number | undefined) => number);
   /** `lsappinfo`'s exit status at a given (scripted) time; non-zero is an inspection failure, not a time limit. */
   lsappinfoCode?: (now: number) => number;
   /** The kernel's argv per pid: undefined once exited, null when unreadable. A function sees each read in order. */
@@ -92,13 +96,13 @@ function scriptedMac(script: MacScript) {
     run: async (command, args, timeout) => {
       calls.push(`${command.split('/').at(-1)} ${args.join(' ')}`);
       if (command.endsWith('/lsappinfo')) {
-        const cost = typeof script.lsappinfoMs === 'function' ? script.lsappinfoMs() : script.lsappinfoMs ?? 0;
+        const cost = typeof script.lsappinfoMs === 'function' ? script.lsappinfoMs(timeout) : script.lsappinfoMs ?? 0;
         const code = script.lsappinfoCode?.(now) ?? 0;
         if (code !== 0) { now += cost; return {code, stdout: ''}; }
         if (timeout !== undefined && cost > timeout) {
           now += timeout;
           // As the real ops report a command they killed for running past its budget.
-          throw Object.assign(new Error('Could not inspect macOS launch state within the time limit (lsappinfo).'), {timedOut: true});
+          throw Object.assign(new Error('Could not inspect macOS launch state within the time limit (lsappinfo).'), {timedOut: true, budget: timeout});
         }
         now += cost;
         return {code: 0, stdout: script.apps()};
@@ -119,10 +123,18 @@ function scriptedMac(script: MacScript) {
         });
         return {code: 0, stdout: snapshot(`1 Ss Mon Dec 21 07:01:29 2026 /sbin/launchd\n${rows.map((row) => `${row}\n`).join('')}`)};
       }
-      if (command === '/bin/ps') return {code: 0, stdout: snapshot(`1 0 S /sbin/launchd\n${script.processes?.() ?? ''}`)};
+      if (command === '/bin/ps') {
+        const cost = script.psMs ?? 0;
+        if (timeout !== undefined && cost > timeout) {
+          now += timeout;
+          throw Object.assign(new Error('Could not inspect macOS launch state within the time limit (ps).'), {timedOut: true, budget: timeout});
+        }
+        now += cost;
+        return {code: 0, stdout: snapshot(`1 0 S /sbin/launchd\n${script.processes?.() ?? ''}`)};
+      }
       if (command === '/bin/launchctl' && args[0] === 'list') return {code: 0, stdout: 'PID\tStatus\tLabel\n'};
       if (command === '/bin/launchctl') return {code: 1, stdout: ''};
-      if (command === '/usr/bin/open') { script.open?.(args); return {code: 0, stdout: ''}; }
+      if (command === '/usr/bin/open') { script.open?.(args); return {code: script.openCode?.() ?? 0, stdout: ''}; }
       throw new Error(`unexpected macOS command ${command}`);
     },
   };
@@ -761,4 +773,79 @@ test('a launch whose conflicting record vanishes before it is read still publish
   assert.equal(published.nonce, f.plan.nonce, 'the launch went on without publishing its identity');
   assert.equal(published.pid, process.pid);
   assert.equal(published.identity, processIdentity(process.pid));
+});
+
+
+for (const reader of ['the launch publishing its record', 'recovery\'s first look']) test(`a record that vanishes between its stat and its read is absent to ${reader}`, async (t) => {
+  const f = inPlaceFixture(t);
+  await interruptedAtLaunch(f);
+  const record = join(f.stateDirectory, MIGRATION_LAUNCH);
+  writeFileSync(record, JSON.stringify(obsoleteRecord(f.plan)), {mode: 0o600});
+  // The earlier startup that left the record withdraws it after the reader saw it on disk and
+  // before the reader opened it.
+  const read = fs.readFileSync;
+  let withdrawn = false;
+  t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+    if (!withdrawn && String(args[0]) === record) {
+      withdrawn = true;
+      fs.rmSync(record);
+    }
+    return read(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    if (reader.startsWith('the launch')) {
+      recordMigrationLaunch(f.plan);
+    } else {
+      const {mac} = scriptedMac({apps: () => ''});
+      assert.equal((await recoverMigration(f.stateDirectory, launchPorts(f, mac)))?.stage, 'restored');
+    }
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.ok(withdrawn, 'the record was never read');
+  if (reader.startsWith('the launch')) {
+    const published = readMigrationJson(record);
+    assert.equal(published.nonce, f.plan.nonce, 'the launch went on without publishing its identity');
+    assert.equal(published.identity, processIdentity(process.pid));
+  } else {
+    assertRestored(f);
+  }
+});
+
+test('a ps the deadline starved inside a probe that began with time to spare does not hide the running instance', async () => {
+  const bundle = '/Users/test/Applications/Mission Control.app';
+  // One probe starts with 1.3s left, lsappinfo uses all but 10ms of it, and the process snapshot
+  // that follows is killed for that sliver.
+  const {mac} = scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`,
+    lsappinfoMs: (timeout) => (timeout !== undefined && timeout >= 1_000 && timeout < 1_500 ? timeout - 10 : 0), psMs: 50});
+  await assert.rejects(prepareAppLaunch(bundle, mac), /still running \(pid 42\)/);
+});
+
+test('a restored app that registers while the first relaunch lookup fails counts as reopened', async (t) => {
+  const f = inPlaceFixture(t);
+  const app = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: 'ignore'});
+  t.after(() => { app.kill('SIGKILL'); });
+  await new Promise((resolve) => app.once('spawn', resolve));
+  let lookups = 0;
+  const {mac, calls} = scriptedMac({apps: () => registration(f.plan.source, app.pid!), lsappinfoCode: () => (++lookups === 1 ? 1 : 0),
+    processes: () => `${app.pid} 1 S ${f.plan.source}/Contents/MacOS/Mission Control\n`});
+  const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
+  await ports.launchSource(f.plan.source);
+  assert.ok(lookups >= 2);
+  assert.ok(!calls.some((call) => call.startsWith('open ')), calls.join('\n'));
+});
+
+test('a restored app that registers while open fails counts as reopened, and an open that fails alone still fails', async (t) => {
+  const f = inPlaceFixture(t);
+  const app = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: 'ignore'});
+  t.after(() => { app.kill('SIGKILL'); });
+  await new Promise((resolve) => app.once('spawn', resolve));
+  // The person opens the app as the helper's own `open` reports a failure.
+  let opened = false;
+  const {mac} = scriptedMac({apps: () => (opened ? registration(f.plan.source, app.pid!) : ''), open: () => { opened = true; }, openCode: () => 1,
+    processes: () => (opened ? `${app.pid} 1 S ${f.plan.source}/Contents/MacOS/Mission Control\n` : '')});
+  await migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root}).launchSource(f.plan.source);
+  assert.ok(opened);
+  const alone = scriptedMac({apps: () => '', openCode: () => 1});
+  await assert.rejects(migrationRuntimePorts({port: 1, timeout: 2_000, mac: alone.mac, ld: refusingLaunchd, home: f.root}).launchSource(f.plan.source),
+    {message: 'LaunchServices could not open the migration app.'});
 });

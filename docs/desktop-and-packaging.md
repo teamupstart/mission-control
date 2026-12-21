@@ -660,7 +660,9 @@ publishing its own, and the scan still finds whatever process wrote it. Only the
 journal names clears anything: to a late startup of an earlier attempt, the current attempt's own
 record reads as obsolete, so that startup refuses before it touches the path. And a clearing
 removes only the exact record it read. It renames the record aside and links back whatever else it
-took, so a record another writer of this attempt published a moment earlier is never removed. A target that published its
+took, so a record another writer of this attempt published a moment earlier is never removed. A
+record that is withdrawn while it is being read, or between a failed publish and that read, counts
+as absent, and the writer publishes again; a path that keeps changing hands is not published. A target that published its
 record reads the journal again: if a rollback archived it meanwhile, or finished it, the target
 withdraws its record and refuses to start. The rollback archives the journal before it removes
 its claim, so a launch that resumes after that cannot register.
@@ -668,11 +670,11 @@ its claim, so a launch that resumes after that cannot register.
 After a verified restore the helper reopens the previous app. The bundle's own app executable,
 registered as a Foreground app and running, counts as reopened whoever opened it and whenever it
 appears, including while the relaunch checks run: recovery runs in the helper, never inside the
-app it relaunches. A helper or tool inside the bundle does not count. A relaunch check can fail
-because the restored app is starting at that moment: `lsregister` or a LaunchServices read fails
-while it registers, or the launch-conflict sweep sees its main process before it is listed and
-refuses it as unregistered. A failed check is forgiven when the app has registered by then, and
-otherwise its own error stands. A reopen that fails leaves the rollback's outcome
+app it relaunches. A helper or tool inside the bundle does not count. Any relaunch step can fail
+because the restored app is starting at that moment: the first LaunchServices lookup or
+`lsregister` fails while it registers, the launch-conflict sweep sees its main process before it is
+listed and refuses it as unregistered, or `open` reports a failure as the person's own open wins.
+A failed step is forgiven when the app has registered by then, and otherwise its own error stands. A reopen that fails leaves the rollback's outcome
 in place, adds why the app did not reopen and asks the operator to open Mission Control. It is not
 reported as a failed recovery. Recovery advice for in-place and app-name transactions names only
 the one app: quit Mission Control and open it again. Only a protocol-1 relocation sends the
@@ -852,10 +854,12 @@ row when three in-place updates in a row waited it out on 2026-12-21 was not est
 launches a fresh instance while such a row remains, and LaunchServices then replaces the row with
 the new pid. A timeout names the pid that
 is still running. When a wait's last probe is cut short by the little that remains of its deadline,
-the wait reports what still held rather than that probe's time limit. Only a probe handed less
-than a second, and killed for running past it, gives way like this. A probe that had a fair budget
-and still ran out hung, which says nothing about what an earlier probe saw, so it is reported as a
-time limit, and any other inspection failure is reported as itself, however close to the deadline. The helper then rechecks
+the wait reports what still held rather than that probe's time limit. Only a command handed less
+than a second, and killed for running past it, gives way like this. A probe runs `lsappinfo` and
+then `ps` on what `lsappinfo` left, so the budget that counts is the one the command that ran out
+was given. A command that had a fair budget and still ran out hung, which says nothing about what
+an earlier probe saw, so it is reported as a time limit, and any other inspection failure is
+reported as itself, however close to the deadline. The helper then rechecks
 launch conflicts and calls `open` on the exact bundle. It never directly executes the application
 binary or requests a new instance with `open -n`.
 

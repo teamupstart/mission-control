@@ -149,7 +149,14 @@ function readLaunchRecord(plan) {
   if (!stats) return null;
   if (!stats.isFile() || stats.isSymbolicLink() || stats.size > MAX_LAUNCH_RECORD_BYTES) throw new Error("The migration record is not a bounded regular file.");
   // One read, kept with what it decided, so a removal can prove it removes exactly this record.
-  const text = readFileSync(path, "utf8");
+  let text;
+  try { text = readFileSync(path, "utf8"); }
+  catch (error) {
+    // Withdrawn between the stat and the read - an earlier attempt's startup removing its own
+    // record. It is absent, as if the stat had not found it.
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
   let record;
   try { record = JSON.parse(text); }
   catch (error) {
@@ -379,10 +386,11 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
       // row whose process exited, or a helper or tool inside the bundle.
       const reopened = (row) => row.id === APP_ID && row.type === "Foreground" && row.main && !/[TZUX]/.test(row.state);
       const isOpen = async () => (await runningRegistrations(source, mac)).some(reopened);
-      // A check can fail because the restored app is starting at that moment: `lsregister` or a
-      // LaunchServices read fails while it registers, or the sweep sees its main process before
-      // LaunchServices lists it and refuses it as unregistered. A failed check is therefore
-      // forgiven when the app has registered by then; otherwise the check's own error stands.
+      // Any step can fail because the restored app is starting at that moment: a LaunchServices
+      // read or `lsregister` fails while it registers, the sweep sees its main process before
+      // LaunchServices lists it and refuses it as unregistered, or `open` reports a failure as
+      // the person's own open wins. A failed step is therefore forgiven when the app has
+      // registered by then; otherwise the step's own error stands.
       const settled = async (check) => {
         try { return await check(); }
         catch (error) {
@@ -390,10 +398,10 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
           throw error;
         }
       };
-      if (await isOpen()) return;
+      if (await settled(isOpen)) return;
       if (await settled(() => prepareAppLaunch(source, mac, undefined, {accept: reopened}))) return;
       if (await settled(async () => { await assertSafeAppLaunch(source, mac, MIGRATION_TIMEOUT_MS); return isOpen(); })) return;
-      await openMigrationApp(source, [], mac);
+      await settled(async () => { await openMigrationApp(source, [], mac); return true; });
     },
   };
 }

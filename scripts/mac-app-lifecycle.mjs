@@ -57,9 +57,10 @@ export function realMacAppOps(directory) {
           // Name the executable, never its arguments: `launchctl print gui/<uid>/<label>` and
           // `lsregister -f <bundle>` carry a job label and a bundle path, and this message is
           // written to update.log. The name is what tells one probe's timeout from another's.
-          // `timedOut` marks a command killed for running past its budget, the one failure a
-          // wait may read as "still not settled" (see `poll`); any other failure is reported.
-          reject(Object.assign(new Error(`Could not inspect macOS launch state within the time limit (${basename(command)}).`), {timedOut: error.killed === true}));
+          // `timedOut` marks a command killed for running past its budget, and `budget` is the
+          // budget it was killed for: a wait may read only a starved one as "still not settled"
+          // (see `poll`); any other failure is reported.
+          reject(Object.assign(new Error(`Could not inspect macOS launch state within the time limit (${basename(command)}).`), {timedOut: error.killed === true, budget: timeout}));
         } else resolve({code: error?.code ?? 0, stdout});
       });
     }),
@@ -654,10 +655,13 @@ async function poll(ops, timeout, check, message) {
       // The last probe can get only the sliver of the deadline left after the final sleep - often
       // less than a healthy `lsappinfo` takes - and a probe out of time rejects. Once an earlier
       // probe has answered, that one rejection means only that the condition still held at the
-      // deadline, so the wait's own message, which says what held, is the one reported. A probe
-      // that had a fair budget and still ran out of it hung, which says nothing about what an
-      // earlier probe saw, and is reported as itself, as is any other failure.
-      if (error?.timedOut === true && answered && budget < STARVED_PROBE_MS) break;
+      // deadline, so the wait's own message, which says what held, is the one reported. What
+      // counts is the budget of the command that ran out: a probe runs several in turn, each on
+      // what the one before left, so a probe that began with time to spare can still starve its
+      // last command. A command that had a fair budget and still ran out hung, which says nothing
+      // about what an earlier probe saw, and is reported as itself, as is any other failure.
+      const starvedOf = Number.isFinite(error?.budget) ? error.budget : budget;
+      if (error?.timedOut === true && answered && starvedOf < STARVED_PROBE_MS) break;
       throw error;
     }
     if (done) return;

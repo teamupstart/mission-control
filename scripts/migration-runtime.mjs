@@ -127,6 +127,9 @@ export function migrationRecoveryAdvice(plan) {
 /** The same bound `readMigrationJson` holds every migration record to. */
 const MAX_LAUNCH_RECORD_BYTES = 256 * 1024;
 
+/** How often a launch-record publish is tried while the path keeps changing hands. */
+const PUBLISH_TRIES = 4;
+
 /** Stages at which the new build is in place and this attempt may have opened it. */
 const LAUNCHABLE_STAGES = ["target-staged", "target-launching"];
 
@@ -188,7 +191,9 @@ function publishLaunchRecord(plan, value) {
  */
 function claimLaunchRecord(plan) {
   const record = publishOverObsolete(plan, {nonce: plan.nonce, abandoned: true, pid: process.pid});
-  return record?.abandoned || record?.obsolete ? null : record;
+  // Only another launch's own record is something to stop by its identity; for anything else the
+  // argv scan decides.
+  return record && !record.abandoned && !record.obsolete && !record.contended ? record : null;
 }
 
 /**
@@ -202,17 +207,25 @@ function claimLaunchRecord(plan) {
  * attempt may have cleared it and published in between (`removeIfUnchanged`).
  */
 function publishOverObsolete(plan, value) {
-  for (let attempt = 0; ; attempt++) {
+  let cleared = false;
+  for (let tries = 0; tries < PUBLISH_TRIES; tries++) {
     try {
       publishLaunchRecord(plan, value);
       return null;
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
       const current = readLaunchRecord(plan);
-      if (!current?.obsolete || attempt > 0) return current;
+      // Whatever held the path left it between the failed publish and this read - an earlier
+      // attempt's startup withdrawing its record. Nothing holds it now, so publish again; a
+      // null here must never read as "published".
+      if (current === null) continue;
+      if (!current.obsolete || cleared) return current;
       removeIfUnchanged(plan, current.text);
+      cleared = true;
     }
   }
+  // The path kept changing hands: this record was not published.
+  return {contended: true};
 }
 
 /**
@@ -312,6 +325,16 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
     stopTarget: async (journal) => {
       const {plan} = journal;
       if (journal.targetProcess) return stopMigrationProcess(journal.targetProcess, plan);
+      // A protocol-1 relocation keeps its own safeguard: a launch recorded as intended with no
+      // process identity preserves both bundles, and recovery refuses to relaunch the system app
+      // until the target's launch record appears.
+      if (!plan.kind) {
+        if (journal.stage !== "target-launching") return;
+        const recorded = readLaunchRecord(plan);
+        if (!recorded) throw new Error("The personal app launch has no recorded process identity yet. Close the personal app, then reopen the retained system app to recover.");
+        if (recorded.obsolete || recorded.abandoned) throw new Error("The personal app launch identity does not match this attempt.");
+        return stopMigrationProcess(recorded, plan);
+      }
       // Before the new build is in place there is nothing of this attempt to launch.
       if (!LAUNCHABLE_STAGES.includes(journal.stage)) return;
       // The new build is in place and no target process is recorded. At `target-launching`

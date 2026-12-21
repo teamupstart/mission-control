@@ -736,3 +736,29 @@ test('clearing an obsolete record never removes a record another writer of this 
   assert.ok(raced, 'the launch never read the obsolete record');
   assert.equal(readFileSync(record, 'utf8'), claim, 'the claim recovery published was removed as obsolete');
 });
+
+test('a launch whose conflicting record vanishes before it is read still publishes its own identity', async (t) => {
+  const f = inPlaceFixture(t);
+  await interruptedAtLaunch(f);
+  const record = join(f.stateDirectory, MIGRATION_LAUNCH);
+  writeFileSync(record, JSON.stringify(obsoleteRecord(f.plan)), {mode: 0o600});
+  // The earlier startup that left this record withdraws it just after this launch's exclusive
+  // publish failed against it, and before this launch reads what held the path.
+  const lstat = fs.lstatSync;
+  let withdrawn = false;
+  t.mock.method(fs, 'lstatSync', (...args: Parameters<typeof fs.lstatSync>) => {
+    if (!withdrawn && String(args[0]) === record) {
+      withdrawn = true;
+      fs.rmSync(record);
+    }
+    return lstat(...args);
+  });
+  syncBuiltinESMExports();
+  try { recordMigrationLaunch(f.plan); }
+  finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.ok(withdrawn, 'the launch never read the record that held the path');
+  const published = readMigrationJson(record);
+  assert.equal(published.nonce, f.plan.nonce, 'the launch went on without publishing its identity');
+  assert.equal(published.pid, process.pid);
+  assert.equal(published.identity, processIdentity(process.pid));
+});

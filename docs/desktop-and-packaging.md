@@ -622,8 +622,9 @@ window, because it must leave the bundle before the helper can restore it, so it
 notice "Mission Control is restoring the previous version after an interrupted update. It will
 reopen on its own." instead of quitting with no sign.
 
-Every check that can refuse the new build's launch runs before the journal records
-`target-launching`: `lsregister`, the LaunchServices wait and the launchd sweep. A refusal leaves
+In an in-place or app-name transaction, every check that can refuse the new build's launch runs
+before the journal records `target-launching`: `lsregister`, the LaunchServices wait and the
+launchd sweep. A refusal leaves
 `target-staged` with nothing spawned. `target-launching` is published immediately before `open`,
 so an attempt interrupted there, or an `open` that fails, can have started the target without its
 launch record. At either stage, with the new build in place and no target process recorded,
@@ -1025,13 +1026,14 @@ Before the receipt commits, the target checks its packaged modules and native lo
 starting a daemon or agents. A failure stops the verified attempt-owned process, removes only
 its owned target, and reopens the unchanged system app. Reopen the system app after an interrupted
 pre-commit attempt to run recovery. Invalid records stop startup with a recovery message.
-Launch intent is durable immediately before `open`, after the launch checks, and the target
-records its own process identity before readiness checks. If neither process record is available
-after an interruption, recovery claims the launch record and looks for a process carrying the
-attempt's launch argument, as [in-place recovery](#where-the-work-happens-and-why-it-splits) does. It stops
-such a process by its identity and restores when none exists. While a bundle process's arguments
-cannot be read it preserves both bundles and refuses to relaunch the system app. A failed recovery records the original failure and
-the recovery failure together when the state directory remains writable.
+Launch intent is durable before spawning, and the target records its own process identity
+before readiness checks. If neither process record is available after an interruption,
+recovery preserves both bundles and refuses to relaunch the system app. Close the personal
+app and reopen the system app after its launch record appears; if it never appears, inspect
+the interrupted installation manually. A failed recovery records the original failure and
+the recovery failure together when the state directory remains writable. This relocation
+safeguard is unchanged by the [in-place recovery](#where-the-work-happens-and-why-it-splits)
+scan, which applies only to in-place and app-name transactions.
 
 Receipt commitment is the recovery boundary. After that, open or reinstall the personal app;
 Mission Control will not automatically start an older system runtime against potentially upgraded

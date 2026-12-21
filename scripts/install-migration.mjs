@@ -557,11 +557,14 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
       validateMigrationTarget(plan);
       // The new build is in place: its service comes back before the app does, so the app attaches to it.
       await startService(journal, ports, plan.target, "restarted-from-target", plan.source);
-      // Every check that can refuse the launch runs before the launch is recorded as intended, so
-      // a refusal leaves `target-staged` with nothing spawned. Recovery still proves that, with the
-      // same launch scan it runs at `target-launching`, before it restores.
-      await ports.prepareTargetLaunch?.(plan);
+      // In an in-place or app-name transaction, every check that can refuse the launch runs before
+      // the launch is recorded as intended, so a refusal leaves `target-staged` with nothing
+      // spawned. Recovery still proves that, with the same launch scan it runs at
+      // `target-launching`, before it restores. A protocol-1 relocation keeps its checks after the
+      // launch is recorded, and with them its refusal to restore without a launch record.
+      if (plan.kind) await ports.prepareTargetLaunch?.(plan);
       publish("target-launching");
+      if (!plan.kind) await ports.prepareTargetLaunch?.(plan);
       journal.targetProcess = await ports.launchTarget(plan);
       ports.checkpoint?.("target-launched");
       publish("target-staged");

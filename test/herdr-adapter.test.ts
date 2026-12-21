@@ -143,7 +143,7 @@ function standardReply(request: HerdrRequest, socket: import("node:net").Socket)
 }
 
 test("Herdr is registered in exact inner-to-outer order with declared null capabilities", () => {
-  assert.deepEqual(MULTIPLEXER_IDS, ["tmux", "herdr", "cmux"]);
+  assert.deepEqual(MULTIPLEXER_IDS, ["tmux", "herdr", "herdr-app", "cmux"]);
   assert.equal(MULTIPLEXERS.herdr.id, "herdr");
   assert.equal(MULTIPLEXERS.herdr.label, "Herdr");
   assert.equal(MULTIPLEXERS.herdr.glyph, "▦");

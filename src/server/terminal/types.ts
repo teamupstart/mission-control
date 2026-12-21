@@ -231,6 +231,9 @@ export interface HostProcessSpec {
  */
 export interface PasteResult extends TerminalResult {
   submitted: boolean;
+  /** A submitting backend's own evidence that the program took the turn, such as herdr-core
+   *  seeing it go to work. Absent or false leaves the submit unverified. */
+  submitVerified?: boolean;
 }
 
 /**
@@ -411,6 +414,17 @@ export interface Multiplexer {
    * someone looks at it. See the composition rule in `registry.ts`.
    */
   select: ((target: MuxTarget) => Promise<TerminalResult>) | null;
+  /**
+   * Put this pane in front of the human, for a backend that draws its own window
+   * (`attachArgv: null`). Opens the window when it is closed and focuses the pane. Null when the
+   * backend cannot raise itself.
+   */
+  raise: ((target: MuxTarget) => Promise<TerminalResult>) | null;
+  /**
+   * True when Automatic dispatch must never choose this backend; only an explicit Terminal
+   * choice uses it. Absent on the backends Automatic has always walked.
+   */
+  optIn?: true;
   sessions: MuxSessions | null;
 }
 

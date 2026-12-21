@@ -59,3 +59,17 @@ test("a read superseded while in the air never writes its answer into the memo",
   assert.equal(gate.calls(), 2, "the refreshed answer was memoized, so no third request ran");
   forgetTerminalTargets();
 });
+
+test("a memo filled under other preview flags is never served", async () => {
+  forgetTerminalTargets();
+  let reads = 0;
+  const read = async () => {
+    reads += 1;
+    return { targets: [view(reads === 1 ? "tmux" : "herdr-app")] };
+  };
+  assert.deepEqual((await loadTerminalTargets(read, "0"))?.map((t) => t.id), ["tmux"]);
+  assert.deepEqual((await loadTerminalTargets(read, "0"))?.map((t) => t.id), ["tmux"]);
+  assert.deepEqual((await loadTerminalTargets(read, "1"))?.map((t) => t.id), ["herdr-app"]);
+  assert.equal(reads, 2);
+  forgetTerminalTargets();
+});

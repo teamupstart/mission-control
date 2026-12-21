@@ -12,7 +12,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Workflow attention](workflows.md#workflow-attention-preview) (`workflow-inbox-cards`),
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
-[Background service](background-service.md#the-preview-flag) (`background-service`) and
+[Background service](background-service.md#the-preview-flag) (`background-service`),
+[Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) (`herdr-desktop`, opt-in) and
 [Remote Control](sessions.md#remote-control) (`remote-control`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),

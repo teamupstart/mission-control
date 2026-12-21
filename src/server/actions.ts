@@ -1192,8 +1192,8 @@ async function injectPromptLocked(
   // whatever the turn it just started has put on screen - a permission dialog answered on
   // the operator's behalf. Reported unverified because it is: the backend's word that it
   // wrote a CR is the same class of evidence as `ok`, and nothing here watched the paste
-  // leave the composer.
-  if (pasted.submitted) return { ok: true, pasted: true, submitVerified: false };
+  // leave the composer. A backend that saw the program start the turn says so itself.
+  if (pasted.submitted) return { ok: true, pasted: true, submitVerified: pasted.submitVerified === true };
   await deps.sleep(settleMs);
   const wasPending = await pasteIsCollapsed(session, text, control, deps);
   // Re-probed per Enter rather than trusting the pre-paste check: the settle window and
@@ -2308,17 +2308,13 @@ async function raiseOutward(
   //    workspace is drawn by the cmux app from the moment it exists, and step 1 already
   //    selected it there, so the session is showing what it should be showing. That is the
   //    same claim `attached` makes below for a terminal we cannot raise, arrived at by
-  //    declaration instead of by observation.
-  //
-  //    What is NOT claimed is that anything was brought to the FRONT. Raising a
-  //    self-hosting multiplexer's own window is a capability this interface still does not
-  //    have; cmux can do it (`focus-window`) and the adapter deliberately did not invent a
-  //    slot for it. It stays uninvented HERE too, because the rule that kept it out of the
-  //    adapter is the same one that governs this file - a capability gets designed against a
-  //    live backend, and there is no cmux on the machine this was written on to point one at.
-  //    Recorded as an open gap on the plan rather than guessed at.
+  //    declaration instead of by observation. A backend that can raise its own window is asked
+  //    to; one that cannot ends the walk without claiming anything came to the front.
   const attachArgv = mux.sessions?.attachArgv;
-  if (mux.sessions && !attachArgv) return { ok: true };
+  if (mux.sessions && !attachArgv) {
+    if (!mux.raise) return { ok: true };
+    return fromTerminal(await mux.raise(inside), `${mux.label} could not bring that pane forward`);
+  }
 
   // 4. Nothing hosts it yet: open it in a fresh tab, titled with the session name, running
   //    the multiplexer's own attach argv. A backend that cannot say what it opened still

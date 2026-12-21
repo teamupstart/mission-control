@@ -22,6 +22,7 @@ import { launchPreparedResume, type ManagedResumeLaunch } from "./resume-launch.
 import { readLaunchProcess, type LaunchProcess } from "./launch-process.ts";
 import type { TerminalBackendId, TerminalTargetView } from "@shared/terminal.ts";
 import { MULTIPLEXER_IDS, EMULATOR_IDS } from "@shared/terminal.ts";
+import { terminalPreviewOff } from "./previews.ts";
 import type {
   DetachedSessionSpec,
   Multiplexer,
@@ -193,7 +194,8 @@ function emulatorView(
  * Every registered backend, in `TERMINAL_BACKEND_IDS` order, each saying whether it can be
  * used and why not.
  *
- * Unavailable rows are RETURNED, not filtered. The browser renders them disabled with the
+ * Unavailable rows are RETURNED, not filtered, with one exception: a preview backend whose flag
+ * is off (`terminal-previews.ts`) is left out. The browser renders the rest disabled with the
  * sentence, because "we found no terminal" and "we did not look" read identically as an
  * empty menu, and the fix for the first is a sentence away.
  *
@@ -207,7 +209,7 @@ export function terminalTargetViews(
   const views: TerminalTargetView[] = [];
   for (const id of MULTIPLEXER_IDS) {
     const mux = deps.multiplexers[id];
-    if (mux) views.push({ id, ...multiplexerView(mux, deps) });
+    if (mux && !terminalPreviewOff(id)) views.push({ id, ...multiplexerView(mux, deps) });
   }
   for (const id of EMULATOR_IDS) {
     const emulator = deps.emulators[id];

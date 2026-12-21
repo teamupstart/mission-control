@@ -260,6 +260,8 @@ export function ReviewCard({
   const voicePlan = review.kind === "plan-decisions" && !!voiceAnswers && voiceAnswers.planFormsByVoice !== false;
   const drawnQuestion = question && voiceAnswers !== null && !snoozing;
   const voiceQuestion = drawnQuestion && (decisions?.length ?? 0) <= 1;
+  const call = voiceAnswers?.conversation;
+  const { exchange, cancel: cancelConversationQuestion, cancelFailed } = voiceAnswers?.questionFor?.(review) ?? {};
   const pendingAnswer = voiceQuestion ? voiceAnswers.answers.get(review.id) : undefined;
   const speaker = useContext(VoiceRosterContext).find(row => row.sessionId === review.sessionId);
   // The daemon owns the deadline. Once the operator edits this preview, the draft
@@ -295,6 +297,7 @@ export function ReviewCard({
     if (!result.ok) setVoiceError({ id: pendingAnswer.id, message: result.error ?? "This answer is no longer pending." });
   };
   function cancelForManualEdit() {
+    void cancelConversationQuestion?.();
     if (!preview || !origin) return;
     updateDraft(d => ({ ...d, voiceEditOrigin: origin }));
     void cancelEdited(preview.id, origin);
@@ -762,7 +765,22 @@ export function ReviewCard({
         </div>
       )}
       {/* Practice always teaches its own phrase, even when unnamed card fill is enabled. */}
-      {voiceQuestion && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={directAnswers ? formDecisions?.[0] : decisions?.[0]}
+      {(exchange || cancelFailed) && <div className="av-foot">
+        <div className="av-foot-row">
+          <span className="av-grow" role="status">{exchange ? {
+            asking: "Voice is reading this question.",
+            listening: "Voice is listening for your answer.",
+            queued: "Wait for Voice to read back your answer.",
+            confirming: "Say yes to send your spoken answer, or say no to cancel.",
+          }[exchange.phase] : "Voice may still ask this question."}</span>
+          <button type="button" className="btn" onClick={() => void cancelConversationQuestion?.()}>
+            {exchange ? "Cancel voice answer" : "Retry cancellation"}
+          </button>
+        </div>
+        {cancelFailed &&
+          <span role="alert">Could not cancel. Try again or end the conversation.</span>}
+      </div>}
+      {voiceQuestion && !call?.target && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={directAnswers ? formDecisions?.[0] : decisions?.[0]}
         mode={speaker?.practice ? "practice" : cardFill ? "unnamed" : "named"} directAnswers={directAnswers} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
       {err && (!sessionOnlyConfirmation || sendSessionOnly) && <p className="review-err" role="alert">{err}</p>}

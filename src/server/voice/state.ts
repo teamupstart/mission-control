@@ -460,7 +460,7 @@ export class VoiceStateStore {
     return listener?.ownerId && listener.speechInstance ? JSON.stringify([listener.ownerId, listener.speechInstance, route]) : null;
   }
 
-  connectConversation(ports: Pick<ConversationPorts, "registry" | "operatorName" | "submit" | "retract">) {
+  connectConversation(ports: Pick<ConversationPorts, "registry" | "operatorName" | "submit" | "retract" | "questions">) {
     // Route construction only wires ports. Listener and shortcut reports publish availability.
     this.conversation?.dispose();
     this.conversation = new VoiceConversationCoordinator({
@@ -1916,6 +1916,11 @@ export class VoiceStateStore {
           now - endMs * 1000 > 60_000_000 || conflict) {
         this.publish();
         return { kind: "rejected" };
+      }
+      // The physical onset can precede the last frame even when recognition
+      // arrives on the resumed grant. Carry only the authenticated overlap.
+      if (phrase.overlapJob && phrase.stoppedUs !== undefined && onsetUs < phrase.stoppedUs) {
+        this.conversation?.input.interrupt(onsetUs, phrase.overlapJob);
       }
       return { kind: "current" };
     }

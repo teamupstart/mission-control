@@ -865,3 +865,89 @@ test("projection recovery after a failed post-commit refresh removes obsolete wi
     ws.dispose();
   }
 });
+
+test("TaskManager.update revalidates workStreamId right before commit if destination stream is archived or deleted during async preparation", async () => {
+  resetTables();
+  setFlag(true);
+
+  let releaseTools: (() => void) | null = null;
+  let toolsEntered: (() => void) | null = null;
+  const registry = new Registry();
+  const ws = new WorkStreamManager(registry);
+  registry.setWorkStreams(ws);
+  const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, {
+    missionTools: async () => {
+      toolsEntered?.();
+      await new Promise<void>((resolve) => {
+        releaseTools = resolve;
+      });
+      return { available: true, reason: null };
+    },
+  });
+  tasks.setWorkStreams(ws);
+
+  try {
+    ws.reconcileOnStartup();
+    const sDelete = ws.create({ name: "Deleted Mid Update", color: REPO_PALETTE[0] });
+    const sArchive = ws.create({ name: "Archived Mid Update", color: REPO_PALETTE[1] });
+    assert.equal(sDelete.ok && sArchive.ok, true);
+    if (!sDelete.ok || !sArchive.ok) return;
+
+    const t1 = tasks.create({
+      repoRoot: repo,
+      intent: "move into deleted",
+      title: "Move into deleted",
+      kind: "ship",
+      agent: "claude",
+      workflowId: null,
+      backlog: true,
+    });
+
+    // 1. Delete target stream while prepareUpdate awaits missionTools
+    const enteredDelete = new Promise<void>((resolve) => {
+      toolsEntered = resolve;
+    });
+    const updateDeletePromise = tasks.update(t1.id, {
+      kind: "scout",
+      workStreamId: sDelete.stream.id,
+    });
+    await enteredDelete;
+    const deleted = ws.delete(sDelete.stream.id);
+    assert.equal(deleted.ok, true);
+    releaseTools!();
+
+    const deleteRaceRes = await updateDeletePromise;
+    assert.equal(deleteRaceRes.ok, false, "update must refuse destination deleted during async preparation");
+    assert.equal(db.getTask(t1.id)?.workStreamId, null, "no dangling workStreamId may be persisted");
+
+    // 2. Archive target stream while prepareUpdate awaits missionTools
+    const enteredArchive = new Promise<void>((resolve) => {
+      toolsEntered = resolve;
+    });
+    const updateArchivePromise = tasks.update(t1.id, {
+      kind: "scout",
+      workStreamId: sArchive.stream.id,
+    });
+    await enteredArchive;
+    const detailArchive = ws.getDetail(sArchive.stream.id)!;
+    const archived = await ws.complete(
+      sArchive.stream.id,
+      { revision: detailArchive.completion.revision, closeSessions: false },
+      { cancelTask: async () => ({ ok: true }), closeSession: async () => ({ ok: true }) },
+    );
+    assert.equal(archived.ok, true);
+    assert.equal(getWorkStreamRow(sArchive.stream.id)?.status, "archived");
+    releaseTools!();
+
+    const archiveRaceRes = await updateArchivePromise;
+    assert.equal(archiveRaceRes.ok, false, "update must refuse destination archived during async preparation");
+    assert.equal(db.getTask(t1.id)?.workStreamId, null, "task membership must stay untouched");
+    assert.equal(
+      getWorkStreamRow(sArchive.stream.id)?.status,
+      "archived",
+      "refused update must not reopen the archived stream",
+    );
+  } finally {
+    ws.dispose();
+  }
+});

@@ -5232,6 +5232,10 @@ export class TaskManager {
       if (current === prepared.base) {
         // Checked in the same synchronous step as the write, so nothing can land in between.
         if (options.commitIf && !options.commitIf(current)) return { ok: false, error: COMMIT_PRECONDITION_FAILED };
+        if (!patch.previewOnly && "workStreamId" in patch && patch.workStreamId !== undefined) {
+          const checked = this.validateExplicitWorkStream(patch.workStreamId);
+          if (!checked.ok) return { ok: false, error: checked.error };
+        }
         if (!patch.previewOnly) this.registry.upsertTask(prepared.task);
         return { ok: true, task: prepared.task, ...(patch.previewOnly ? { before: prepared.base } : {}) };
       }

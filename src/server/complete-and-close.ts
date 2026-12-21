@@ -5,6 +5,7 @@ import { isTerminalTask } from "@shared/task-status.ts";
 import type { Session } from "@shared/types.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { parseBody } from "./http-body.ts";
+import { getSessionBoundTask } from "./work-streams/store.ts";
 
 /** The note recorded with a task when the operator gives none. The one owner of the default. */
 export const DEFAULT_COMPLETION_OUTCOME = "completed";
@@ -49,17 +50,25 @@ export async function closeTerminalBoundSession(
   session: Session,
   expectedTaskId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const { task } = sessionEndActions(session, featureEnabled("managed-session-completion"));
-  const boundTask = task && task.id === expectedTaskId
-    ? task
-    : session.task?.boundToSession && session.task.id === expectedTaskId
-      ? session.task
-      : null;
-  if (!boundTask) {
+  // Prefer durable `tasks.session_id` because `Registry.activeTaskFor` omits `cancelled`
+  // and pruned terminal tasks from `session.task`.
+  const durable = getSessionBoundTask(session.id);
+  const status = durable && durable.taskId === expectedTaskId
+    ? durable.status
+    : (() => {
+        const { task } = sessionEndActions(session, featureEnabled("managed-session-completion"));
+        const boundTask = task && task.id === expectedTaskId
+          ? task
+          : session.task?.boundToSession && session.task.id === expectedTaskId
+            ? session.task
+            : null;
+        return boundTask?.status ?? null;
+      })();
+  if (!status) {
     return { ok: false, error: "session is no longer bound to the expected finished task" };
   }
-  if (!isTerminalTask(boundTask.status)) {
-    return { ok: false, error: `bound task is ${boundTask.status}, not finished` };
+  if (!isTerminalTask(status)) {
+    return { ok: false, error: `bound task is ${status}, not finished` };
   }
   const killed = await callApi(c, app, "/api/sessions/" + encodeURIComponent(session.id) + "/kill", {});
   if (killed.status !== 200) {

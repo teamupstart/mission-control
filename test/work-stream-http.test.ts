@@ -775,3 +775,137 @@ test("Mark complete blocks active/hibernated, rejects stale same-count swaps, ha
     ws.dispose();
   }
 });
+
+test("HTTP POST /api/work-streams/:id/complete closes genuinely bound terminal sessions via closeTerminalBoundSession and /api/sessions/:id/kill while preserving failed and cancelled outcomes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  setFlag(true);
+  const d = db.openDb();
+  clearEnsembleTables(d);
+  d.exec("DELETE FROM task_repos; DELETE FROM tasks; DELETE FROM work_streams;");
+  const registry = new Registry();
+  const ws = new WorkStreamManager(registry);
+  registry.setWorkStreams(ws);
+  const tasks = new TaskManager(registry);
+  tasks.setWorkStreams(ws);
+
+  const stopCalls: Array<{ sessionId: string; endRemoteControl?: boolean }> = [];
+  const refusedSessionIds = new Set<string>();
+  const sdkSessions = {
+    requestStop(sessionId: string, opts?: { endRemoteControl?: boolean }): boolean {
+      stopCalls.push({ sessionId, endRemoteControl: opts?.endRemoteControl });
+      if (refusedSessionIds.has(sessionId)) return false;
+      registry.applyDriverEvent(sessionId, { kind: "exited", reason: "stopped", resumable: false });
+      return true;
+    },
+  };
+  const app = buildApp({
+    registry,
+    reviews: {} as ReviewManager,
+    tasks,
+    queues: {} as QueueManager,
+    sdkSessions: sdkSessions as never,
+    workStreams: ws,
+  });
+
+  const removedSessionIds: string[] = [];
+  const unsub = registry.subscribe((ev) => {
+    if (ev.type === "session_remove") removedSessionIds.push(ev.id);
+  });
+
+  try {
+    ws.reconcileOnStartup();
+    const created = ws.create({ name: "Real Close Stream", color: REPO_PALETTE[0] });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const sid = created.stream.id;
+
+    // Bind one failed task (with preserved error text) and one cancelled task to live SDK sessions,
+    // plus one refused-stop session to confirm HTTP failure reporting without un-archiving.
+    const failedTask = seedTask(registry, sid, "failed", {
+      title: "Failed build",
+      error: "preserved failure text",
+      outcome: "failed",
+    });
+    const cancelledTask = seedTask(registry, sid, "cancelled", {
+      title: "Cancelled rollout",
+      outcome: "cancelled",
+    });
+    const refusedTask = seedTask(registry, sid, "done", {
+      title: "Done stubborn",
+      outcome: "shipped",
+    });
+
+    const sessFailed = `sdk:1-failed-${randomUUID()}`;
+    const sessCancelled = `sdk:2-cancelled-${randomUUID()}`;
+    const sessRefused = `sdk:3-refused-${randomUUID()}`;
+    refusedSessionIds.add(sessRefused);
+
+    registry.registerSdkSession({ id: sessFailed, agent: "claude", name: "Failed Sess", cwd: repoA });
+    registry.registerSdkSession({ id: sessCancelled, agent: "claude", name: "Cancelled Sess", cwd: repoA });
+    registry.registerSdkSession({ id: sessRefused, agent: "claude", name: "Refused Sess", cwd: repoA });
+    registry.upsertTask({ ...failedTask, sessionId: sessFailed, updatedAt: Date.now() + 1 });
+    registry.upsertTask({ ...cancelledTask, sessionId: sessCancelled, updatedAt: Date.now() + 2 });
+    registry.upsertTask({ ...refusedTask, sessionId: sessRefused, updatedAt: Date.now() + 3 });
+
+    const detailRes = await req(app, `/api/work-streams/${sid}`);
+    assert.equal(detailRes.status, 200);
+    const detail = (await detailRes.json()) as WorkStreamDetail;
+    assert.equal(detail.completion.openSessions.length, 3);
+
+    const completeRes = await req(app, `/api/work-streams/${sid}/complete`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        revision: detail.completion.revision,
+        closeSessions: true,
+      }),
+    });
+    assert.equal(completeRes.status, 200);
+    const body = (await completeRes.json()) as {
+      ok: true;
+      stream: { status: string };
+      closedSessions: string[];
+      sessionCloseFailures: Array<{ sessionId: string; taskId: string; error: string }>;
+    };
+
+    assert.equal(body.ok, true);
+    assert.equal(body.stream.status, "archived");
+    assert.deepEqual(body.closedSessions, [sessFailed, sessCancelled]);
+    assert.equal(body.sessionCloseFailures.length, 1);
+    assert.equal(body.sessionCloseFailures[0]!.sessionId, sessRefused);
+    assert.match(body.sessionCloseFailures[0]!.error, /no live embedded driver/);
+
+    // Verify real /api/sessions/:id/kill -> requestSessionStop -> Registry.beginEviction ran
+    assert.deepEqual(
+      stopCalls,
+      [
+        { sessionId: sessFailed, endRemoteControl: true },
+        { sessionId: sessCancelled, endRemoteControl: true },
+        { sessionId: sessRefused, endRemoteControl: true },
+      ],
+    );
+    assert.equal(registry.getSession(sessFailed)?.state, "exited", "failed task's session must enter eviction");
+    assert.equal(registry.getSession(sessCancelled)?.state, "exited", "cancelled task's session must enter eviction");
+    t.mock.timers.tick(8_000);
+    assert.equal(registry.getSession(sessFailed), undefined, "failed task's session must be evicted");
+    assert.equal(registry.getSession(sessCancelled), undefined, "cancelled task's session must be evicted");
+    assert.ok(removedSessionIds.includes(sessFailed));
+    assert.ok(removedSessionIds.includes(sessCancelled));
+    assert.ok(registry.getSession(sessRefused), "refused stop session remains live");
+
+    // Verify terminal task statuses and errors were NOT rewritten by closeTerminalBoundSession
+    const storedFailed = db.getTask(failedTask.id);
+    assert.equal(storedFailed?.status, "failed");
+    assert.equal(storedFailed?.error, "preserved failure text");
+    assert.equal(storedFailed?.outcome, "failed");
+    assert.equal(storedFailed?.workStreamId, sid);
+
+    const storedCancelled = db.getTask(cancelledTask.id);
+    assert.equal(storedCancelled?.status, "cancelled");
+    assert.equal(storedCancelled?.outcome, "cancelled");
+    assert.equal(storedCancelled?.workStreamId, sid);
+  } finally {
+    unsub();
+    ws.dispose();
+  }
+});

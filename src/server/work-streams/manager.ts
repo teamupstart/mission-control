@@ -321,17 +321,14 @@ export class WorkStreamManager {
       if (reopenMap.size === 0) return;
       const windowById = new Map<string, WorkStreamSummary>();
       for (const s of [...next.open, ...next.archived]) windowById.set(s.id, s);
+      const envelope = this.windowEnvelope(next);
       for (const autoReopen of reopenMap.values()) {
         const summary = windowById.get(autoReopen.streamId);
         this.registry.emitWorkStreamEvent({
           type: "work_stream_upsert",
           ...(summary ? { stream: summary } : {}),
           affectedId: autoReopen.streamId,
-          defaultCounts: next.defaultCounts,
-          totals: next.totals,
-          openCursor: next.openCursor,
-          archivedCursor: next.archivedCursor,
-          offPageNeedsYou: next.offPageNeedsYou,
+          ...envelope,
           invalidatePages: true,
           autoReopen,
         });
@@ -339,91 +336,7 @@ export class WorkStreamManager {
       return;
     }
 
-    const prevById = new Map<string, WorkStreamSummary>();
-    if (prevPublished) {
-      for (const s of prevPublished.open) prevById.set(s.id, s);
-      for (const s of prevPublished.archived) prevById.set(s.id, s);
-    }
-    const nextById = new Map<string, WorkStreamSummary>();
-    for (const s of next.open) nextById.set(s.id, s);
-    for (const s of next.archived) nextById.set(s.id, s);
-
-    // 1. Remove any stream from the previously published window that is absent from `next`
-    // (deleted, archived off-page, or reopened beyond the 50-open cap) before seeding upserts.
-    if (prevPublished) {
-      for (const id of prevById.keys()) {
-        if (nextById.has(id)) continue;
-        const stillExists = getWorkStreamRow(id) !== null;
-        this.registry.emitWorkStreamEvent({
-          type: "work_stream_remove",
-          id,
-          reason: stillExists ? "evicted" : "deleted",
-          defaultCounts: next.defaultCounts,
-          totals: next.totals,
-          openCursor: next.openCursor,
-          archivedCursor: next.archivedCursor,
-          offPageNeedsYou: next.offPageNeedsYou,
-          invalidatePages: true,
-        });
-      }
-    }
-
-    // 2. Seed current window members, emitting status transitions first so browser reducers
-    // vacate a departing status window before refilling its cap slot.
-    const allWindowStreams = [...next.open, ...next.archived];
-    if (allWindowStreams.length === 0) {
-      this.registry.emitWorkStreamEvent({
-        type: "work_stream_upsert",
-        affectedId: null,
-        defaultCounts: next.defaultCounts,
-        totals: next.totals,
-        openCursor: next.openCursor,
-        archivedCursor: next.archivedCursor,
-        offPageNeedsYou: next.offPageNeedsYou,
-        invalidatePages: true,
-      });
-    } else {
-      const statusTransitions: WorkStreamSummary[] = [];
-      const steadyOrNew: WorkStreamSummary[] = [];
-      for (const summary of allWindowStreams) {
-        const before = prevById.get(summary.id);
-        if (before && before.status !== summary.status) {
-          statusTransitions.push(summary);
-        } else {
-          steadyOrNew.push(summary);
-        }
-      }
-      for (const summary of [...statusTransitions, ...steadyOrNew]) {
-        const autoReopen = reopenMap.get(summary.id);
-        if (autoReopen) reopenMap.delete(summary.id);
-        this.registry.emitWorkStreamEvent({
-          type: "work_stream_upsert",
-          stream: summary,
-          affectedId: summary.id,
-          defaultCounts: next.defaultCounts,
-          totals: next.totals,
-          openCursor: next.openCursor,
-          archivedCursor: next.archivedCursor,
-          offPageNeedsYou: next.offPageNeedsYou,
-          invalidatePages: true,
-          ...(autoReopen ? { autoReopen } : {}),
-        });
-      }
-    }
-    // 3. Emit one-time auto-reopen notifications for any reconciled/deferred stream landing beyond page 1.
-    for (const autoReopen of reopenMap.values()) {
-      this.registry.emitWorkStreamEvent({
-        type: "work_stream_upsert",
-        affectedId: autoReopen.streamId,
-        defaultCounts: next.defaultCounts,
-        totals: next.totals,
-        openCursor: next.openCursor,
-        archivedCursor: next.archivedCursor,
-        offPageNeedsYou: next.offPageNeedsYou,
-        invalidatePages: true,
-        autoReopen,
-      });
-    }
+    this.publishWindowDiff(prevPublished, next, reopenMap, { fullWindow: true });
   }
 
   // ---- transactional task write observer ----
@@ -760,18 +673,33 @@ export class WorkStreamManager {
     };
   }
 
-  private refreshAndEmit(
-    dirty: Set<string | null>,
-    reopens: Map<string, WorkStreamAutoReopenReason>,
-  ): void {
-    // Never rebuild or publish projections while the preview flag is off (e.g. an in-flight
-    // async operation completing after the operator disabled Work streams).
-    if (!this.isEnabled()) return;
-    const prev = this.cachedSnapshot ?? this.lastPublishedSnapshot;
-    const next = this.computeSnapshot();
-    this.cachedSnapshot = next;
-    this.lastPublishedSnapshot = next;
+  private windowEnvelope(snapshot: WorkStreamSnapshot) {
+    return {
+      defaultCounts: snapshot.defaultCounts,
+      totals: snapshot.totals,
+      openCursor: snapshot.openCursor,
+      archivedCursor: snapshot.archivedCursor,
+      offPageNeedsYou: snapshot.offPageNeedsYou,
+    };
+  }
 
+  /**
+   * Single live-window reconciliation publisher shared by ordinary delta refreshes
+   * (`refreshAndEmit`) and full-window live seeds / recovery (`reconcileNow`).
+   *
+   * Ordering invariant:
+   * 1. Emit `work_stream_remove` for ids in `prev` absent from `next` (evicted or deleted).
+   * 2. Emit `work_stream_upsert` for status-changing transitions BEFORE steady/new refills so
+   *    browser reducers vacate departing status windows before applying the 50/20 cap.
+   * 3. Emit one-time off-page `autoReopen` notices (`!nextById.has(id)`).
+   * 4. Emit off-page dirty invalidations or an empty/envelope-only upsert when needed.
+   */
+  private publishWindowDiff(
+    prev: WorkStreamSnapshot | null,
+    next: WorkStreamSnapshot,
+    reopens: Map<string, WorkStreamAutoReopenReason>,
+    options: { fullWindow: boolean; dirty?: Set<string | null> },
+  ): void {
     const prevById = new Map<string, WorkStreamSummary>();
     if (prev) {
       for (const s of prev.open) prevById.set(s.id, s);
@@ -781,6 +709,7 @@ export class WorkStreamManager {
     for (const s of next.open) nextById.set(s.id, s);
     for (const s of next.archived) nextById.set(s.id, s);
 
+    const envelope = this.windowEnvelope(next);
     const envelopeChanged =
       !prev ||
       JSON.stringify(prev.defaultCounts) !== JSON.stringify(next.defaultCounts) ||
@@ -791,6 +720,7 @@ export class WorkStreamManager {
       prev.offPageNeedsYou !== next.offPageNeedsYou;
 
     const membershipChanged =
+      options.fullWindow ||
       !prev ||
       prev.totals.open !== next.totals.open ||
       prev.totals.archived !== next.totals.archived ||
@@ -809,11 +739,7 @@ export class WorkStreamManager {
           type: "work_stream_remove",
           id,
           reason: stillExists ? "evicted" : "deleted",
-          defaultCounts: next.defaultCounts,
-          totals: next.totals,
-          openCursor: next.openCursor,
-          archivedCursor: next.archivedCursor,
-          offPageNeedsYou: next.offPageNeedsYou,
+          ...envelope,
           invalidatePages: true,
         });
         emittedIds.add(id);
@@ -821,10 +747,8 @@ export class WorkStreamManager {
       }
     }
 
-    // 2. Upserts for every changed or newly entered summary in the bounded window.
-    // Emit status-changing transitions FIRST (e.g., an on-page open stream moving to archived, or
-    // vice versa) so browser reducers vacate the departing status window BEFORE any newly admitted
-    // replacement stream arrives and gets truncated by the 50-open / 20-archived window cap.
+    // 2. Upserts for the bounded window, emitting status-changing transitions FIRST so browser
+    // reducers vacate departing status windows before refilling cap slots.
     const nextWindowSummaries = [...next.open, ...next.archived];
     const statusTransitions: WorkStreamSummary[] = [];
     const steadyOrNew: WorkStreamSummary[] = [];
@@ -839,17 +763,17 @@ export class WorkStreamManager {
     for (const summary of [...statusTransitions, ...steadyOrNew]) {
       const before = prevById.get(summary.id);
       const reopen = reopens.get(summary.id);
-      const changed = !before || JSON.stringify(before) !== JSON.stringify(summary) || Boolean(reopen);
+      const changed =
+        options.fullWindow ||
+        !before ||
+        JSON.stringify(before) !== JSON.stringify(summary) ||
+        Boolean(reopen);
       if (!changed) continue;
       this.registry.emitWorkStreamEvent({
         type: "work_stream_upsert",
         stream: summary,
         affectedId: summary.id,
-        defaultCounts: next.defaultCounts,
-        totals: next.totals,
-        openCursor: next.openCursor,
-        archivedCursor: next.archivedCursor,
-        offPageNeedsYou: next.offPageNeedsYou,
+        ...envelope,
         invalidatePages: membershipChanged,
         ...(reopen ? { autoReopen: reopen } : {}),
       });
@@ -863,11 +787,7 @@ export class WorkStreamManager {
       this.registry.emitWorkStreamEvent({
         type: "work_stream_upsert",
         affectedId: id,
-        defaultCounts: next.defaultCounts,
-        totals: next.totals,
-        openCursor: next.openCursor,
-        archivedCursor: next.archivedCursor,
-        offPageNeedsYou: next.offPageNeedsYou,
+        ...envelope,
         invalidatePages: true,
         autoReopen: reopen,
       });
@@ -876,35 +796,43 @@ export class WorkStreamManager {
     }
 
     // 4. Off-page dirty stream invalidations so paged UI lists refresh even if page 1 didn't change.
-    for (const dirtyId of dirty) {
-      if (dirtyId === null || nextById.has(dirtyId) || emittedIds.has(dirtyId)) continue;
-      this.registry.emitWorkStreamEvent({
-        type: "work_stream_upsert",
-        affectedId: dirtyId,
-        defaultCounts: next.defaultCounts,
-        totals: next.totals,
-        openCursor: next.openCursor,
-        archivedCursor: next.archivedCursor,
-        offPageNeedsYou: next.offPageNeedsYou,
-        invalidatePages: true,
-      });
-      emittedIds.add(dirtyId);
-      emittedAny = true;
+    if (options.dirty) {
+      for (const dirtyId of options.dirty) {
+        if (dirtyId === null || nextById.has(dirtyId) || emittedIds.has(dirtyId)) continue;
+        this.registry.emitWorkStreamEvent({
+          type: "work_stream_upsert",
+          affectedId: dirtyId,
+          ...envelope,
+          invalidatePages: true,
+        });
+        emittedIds.add(dirtyId);
+        emittedAny = true;
+      }
     }
 
-    // 5. Default-only / envelope-only delta when no named summary changed.
-    if (!emittedAny && envelopeChanged) {
+    // 5. Empty-window seed or Default/envelope-only delta when no named summary was emitted.
+    if (options.fullWindow ? nextWindowSummaries.length === 0 : !emittedAny && envelopeChanged) {
       this.registry.emitWorkStreamEvent({
         type: "work_stream_upsert",
         affectedId: null,
-        defaultCounts: next.defaultCounts,
-        totals: next.totals,
-        openCursor: next.openCursor,
-        archivedCursor: next.archivedCursor,
-        offPageNeedsYou: next.offPageNeedsYou,
+        ...envelope,
         invalidatePages: membershipChanged,
       });
     }
+  }
+
+  private refreshAndEmit(
+    dirty: Set<string | null>,
+    reopens: Map<string, WorkStreamAutoReopenReason>,
+  ): void {
+    // Never rebuild or publish projections while the preview flag is off (e.g. an in-flight
+    // async operation completing after the operator disabled Work streams).
+    if (!this.isEnabled()) return;
+    const prev = this.cachedSnapshot ?? this.lastPublishedSnapshot;
+    const next = this.computeSnapshot();
+    this.cachedSnapshot = next;
+    this.lastPublishedSnapshot = next;
+    this.publishWindowDiff(prev, next, reopens, { fullWindow: false, dirty });
   }
 
   // ---- explicit target validation (used by TaskManager & EnsembleManager) ----

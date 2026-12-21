@@ -239,8 +239,8 @@ test("every step passes by voice through the real router, and Practise again sta
 
 test("a granted listener starts practice despite an unavailable shell, listener loss keeps the same agents for typing, and Voice off closes them", async ({ dashboard: page, daemon }, testInfo) => {
   // Failure only: when the typed line never appears, say whether the daemon lapsed the listener
-  // and whether the page's stream carried it. Kinds and statuses only, never a body or page text.
-  const trail = recordTrail(page, path => path === "/events" || path === "/api/voice/mute");
+  // and whether the page's stream carried it. Neither route needs request body inspection.
+  const trail = recordTrail(page, new Map([["/events", null], ["/api/voice/mute", null]]));
   await setupCards(page, daemon, 1);
   const listener = await beListener(daemon, live);
   let listenerStoppedAt = 0;

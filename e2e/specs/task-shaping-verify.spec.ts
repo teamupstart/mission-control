@@ -243,8 +243,8 @@ test("a folder shaper replaced on disk after it answered no longer counts once t
   dropShaperFolder(daemon, "it-notes", "IT notes", "ok");
   await page.goto(`${daemon.baseURL}/#/settings/task-shaping`);
   const repository = check(page, "dry-run").getByRole("combobox", { name: "Repository for Run all" });
-  await repository.fill(daemon.repo);
-  await page.keyboard.press("Escape");
+  // The repo list supplies the default. Filling while it arrives can append a second copy.
+  await expect(repository).toHaveValue(daemon.repo);
   await check(page, "dry-run").getByRole("button", { name: "Run all" }).click();
   const line = checkLines(page, "dry-run").filter({ hasText: "IT notes" });
   // It answered, and once the folder is read after the run it counts.

@@ -144,6 +144,7 @@ passes that gate does it answer 404 `{ "feature": "repo-setup" }` while `repo-se
 | `POST /api/repos/setup` `{ repoRoot, choice }` | `later`, `never` or `reset`: 200 `{ view, outcome: "recorded", receipt }`. `start` files [the setup task](#the-setup-task): 200 `{ view, outcome: "filed" \| "existing", receipt, task }`, or a refusal in the shared shape. A browser write: a request that is not `application/json`, or carries a foreign `Origin`, is refused 403 before its body is read. |
 | `GET /api/repos/setup/never` | `{ repos: [{ repoRoot, repoName, neverAt }] }`, newest first. |
 | `POST /dispatch/repo-setup` `{ sessionId, choice }` | The Claude Code row's door, also behind `headless-mode`. The repository is the registered session's, never the body's. `later` and `never` answer 200 `{ choice, outcome: "recorded", receipt }`; `start` files the same setup task, stamped `home-session`, and answers `{ choice, outcome, receipt, task }` or the same refusals. `reset` is the dashboard's alone. |
+| `POST /dispatch/repo-setup/pending` `{ sessionId }` | The one read after a registration answered `repoSetupPending: true` (see below), also behind `headless-mode`. The repository is the registered session's, never the body's. It waits a bounded time (3 s) for the setup view the registration let finish, and answers 200 `{ repoSetup }` with the same block a registration carries only when that view finished and says `show`. Every other case answers 200 `{}`: the view says hide, it has not finished, its short-lived result is gone, the session's registration was not eligible, the session is not registered, or it registered again from another repository while the read waited. It answers 404 `{ "feature": "repo-setup" }` while `repo-setup` is off, whatever the session. |
 
 Every recorded choice emits `repo_setup_changed { repoRoot }`, content-free, naming the
 repository's main checkout. In the browser the event stream turns it into a per-repository
@@ -154,14 +155,24 @@ its view when it moves.
 A Claude Code session's registration (`POST /dispatch/sessions`) carries an optional
 `repoSetup` block `{ repoName, reasons, line }` only while the flag is on, only on the
 registration that created the session's row from an interactive `startup` before its first
-prompt, and only when the view says `show`. The view has 500 ms: the launcher waits for this
-answer, so a slower or failed check omits the block, stops its git calls, and never fails the
-registration. That covers finding the main checkout too: the view and the check resolve it with
+prompt, and only when the view says `show`. The view has 500 ms inline: the launcher waits for
+this answer, so a failed check omits the block and never fails the registration. A view still
+running at the deadline is not aborted. The answer carries `repoSetupPending: true` instead of
+the block, the view finishes in the daemon, and its result is kept in memory under the session's
+id for 30 s (`src/server/repo-setup/pending-view.ts`); only an eligible first registration stores
+one. The mod makes one read, `POST /dispatch/repo-setup/pending`, which waits up to 3 s and
+answers the block only when the view finished and says `show`. No count evicts or refuses an
+entry: the 30 s are the only bound, so every eligible session gets its read even in a burst of
+registrations. The operator accepted the cost: views are not limited or shared, so a very large burst
+of sessions starting inside 30 s runs one check each at once. When the 30 s end, or a new eligible registration under the same id replaces the
+entry, it leaves and every git call the view still has running is stopped, so none outlives its
+stored result. Finding the main checkout is covered
+too: the view and the check resolve it with
 `mainRepoRootAsync`, whose file reads are asynchronous and whose one git fallback (a config only
-Git can parse, such as one with an `include`) the deadline stops, so nothing on this path blocks
-the event loop past the budget. The budget bounds what the block adds; the registration's own
+Git can parse, such as one with an `include`) the entry's end stops, so nothing on this path
+blocks the event loop past the budget. The budget bounds what the block adds; the registration's own
 repository lookup (`resolveRepoRoot`), which runs before it with the flag on or off, is unchanged.
-The mod does not draw the block yet; its row is a later phase. See
+The mod does not draw the block or make the pending read yet; its row is a later phase. See
 [headless mode](headless-mode.md).
 
 ## The setup task
@@ -284,7 +295,10 @@ removal, emits `repo_setup_changed` for its repository (`src/server/repo-setup/t
   and `REPO_SETUP_TASK_LABEL`.
 - The schemas: the check, the view, the choice request and answer, the refusal shape for 409 and
   503 (`not-applicable`, `set-up`, `open-pr`, `no-commits`, `unavailable`), the never list, the
-  `/dispatch/repo-setup` request and answer, and the registration block.
+  `/dispatch/repo-setup` request and answer, the registration block, and the
+  `/dispatch/repo-setup/pending` request and answer. The registration answer's optional
+  `repoSetupPending: true` (in `src/shared/home-dispatch.ts`) stands in for the block while the
+  view is still running.
 - `repoSetupCopy({ repoName, reasons })`, the nudge's words: `line`
   (`{repoName} is not set up for agents: no AGENTS.md · no memory index`), `start`
   ("Start agent setup"), `later` ("Not now"), `laterHint` ("Hide for 7 days") and `never`

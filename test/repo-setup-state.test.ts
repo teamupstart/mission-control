@@ -18,6 +18,7 @@ process.env.MISSION_HOME = home;
 
 const db = await import("../src/server/db.ts");
 const state = await import("../src/server/repo-setup/state.ts");
+const pendingView = await import("../src/server/repo-setup/pending-view.ts");
 const { REPO_SETUP_QUIET_MS } = await import("../src/shared/repo-setup.ts");
 const { clearRepositorySetupCache } = await import("../src/server/shaping/builtin/repository-files.ts");
 
@@ -312,34 +313,304 @@ test("a linked worktree shares its main checkout's key and dismissal", async () 
   assert.equal((await state.repoSetupView(repo, { now: NOW })).prompt.hiddenBecause, "never");
 });
 
-test("the registration view gives up within its budget and stops its git calls", async () => {
-  const repo = checkout();
-  const fast = await state.repoSetupViewWithin(repo, 5_000, { now: NOW });
-  assert.equal(fast?.prompt.show, true);
-  assert.equal(await state.repoSetupViewWithin(repo, 0, { now: NOW }), null);
-
-  // The check's first git call (the checkout probe) hangs for 30 s: a real child that records its
-  // pid and keeps it (`exec sleep`), started through the same runner, with the same options and
-  // signal, as the real call. The deadline therefore always falls while that child runs.
-  const pidFile = join(home, `hang-${++counter}.pid`);
-  const hanging: typeof run = (bin, args, opts) =>
-    args.includes("--is-inside-work-tree")
-      ? run("/bin/sh", ["-c", 'echo $$ > "$0"; exec sleep 30', pidFile], opts)
-      : run(bin, args, opts);
-  const started = Date.now();
-  assert.equal(await state.repoSetupViewWithin(repo, 1_000, { now: NOW, run: hanging }), null);
-  assert.ok(Date.now() - started < 3_000, `answered at the budget, after ${Date.now() - started} ms`);
-  // `echo $$ > file` creates the file before it writes the pid, so an empty or partial read waits.
-  const pid = await until(() => {
+/** The pid a hanging child recorded in `pidFile`, once it has. `echo $$ > file` creates the file before it writes, so an empty or partial read waits. */
+async function recordedPid(pidFile: string): Promise<number | null> {
+  return until(() => {
     const value = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : Number.NaN;
     return Number.isInteger(value) && value > 0 ? value : null;
   }, 5_000);
-  assert.ok(pid !== null && pid > 0, "the hanging child was started");
-  const gone = await until(() => (alive(pid) ? null : true), 5_000);
-  assert.equal(gone, true, `the git call (pid ${pid}) was stopped at the deadline`);
+}
+
+test("the registration view answers within its budget, or goes pending instead of aborting", async () => {
+  const repo = checkout();
+  const fast = await pendingView.repoSetupViewOrPending("fast-view", repo, 5_000, { now: NOW });
+  assert.equal(fast.pending, false);
+  assert.equal(fast.pending ? null : fast.view?.prompt.show, true);
+  assert.equal(pendingView.hasPendingRepoSetupView("fast-view"), false, "a view that finished in time stores nothing");
+
+  const late = await pendingView.repoSetupViewOrPending("late-view", repo, 0, { now: NOW });
+  assert.deepEqual(late, { pending: true });
+  // The view was not aborted at the deadline: it finishes, and the read gets it.
+  const finished = await pendingView.readPendingRepoSetupView("late-view", repo);
+  assert.equal(finished?.prompt.show, true);
+  assert.equal((await pendingView.readPendingRepoSetupView("late-view", repo))?.prompt.show, true, "a second read gets the same result");
+  assert.equal(await pendingView.readPendingRepoSetupView("late-view", join(repo, "other")), null, "another repository's read gets nothing");
+  assert.equal(await pendingView.readPendingRepoSetupView("never-registered", repo), null);
+  pendingView.dropPendingRepoSetupView("late-view");
+  assert.equal(await pendingView.readPendingRepoSetupView("late-view", repo), null, "a dropped entry is gone");
 });
 
-test("the registration view gives up within its budget when finding the main checkout itself stalls", async () => {
+test("a view past its budget keeps running until its entry leaves, then its git calls stop", async () => {
+  const repo = checkout();
+  // The check's first git call (the checkout probe) hangs for 30 s: a real child that records its
+  // pid and keeps it (`exec sleep`), started through the same runner, with the same options and
+  // signal, as the real call. Each call's signal is kept, so the lifetime's end is observed too.
+  const pidFile = join(home, `hang-${++counter}.pid`);
+  const signals: AbortSignal[] = [];
+  const hanging: typeof run = (bin, args, opts) => {
+    if (opts?.signal) signals.push(opts.signal);
+    return args.includes("--is-inside-work-tree")
+      ? run("/bin/sh", ["-c", 'echo $$ > "$0"; exec sleep 30', pidFile], opts)
+      : run(bin, args, opts);
+  };
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 300 });
+  try {
+    const started = Date.now();
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("hang-view", repo, 1_000, { now: NOW, run: hanging }), { pending: true });
+    assert.ok(Date.now() - started < 3_000, `answered at the budget, after ${Date.now() - started} ms`);
+    const pid = await recordedPid(pidFile);
+    assert.ok(pid !== null && pid > 0, "the hanging child was started");
+    assert.equal(alive(pid), true, "the git call keeps running past the budget");
+    assert.equal(signals.some((signal) => signal.aborted), false, "nothing was aborted at the deadline");
+    const waited = Date.now();
+    assert.equal(await pendingView.readPendingRepoSetupView("hang-view", repo), null, "a view still running at the read wait answers nothing");
+    assert.ok(Date.now() - waited < 2_000, "the read waited only its bound");
+    assert.equal(pendingView.hasPendingRepoSetupView("hang-view"), true, "an unfinished read leaves the entry for a retry");
+    assert.equal(alive(pid), true);
+
+    pendingView.dropPendingRepoSetupView("hang-view");
+    assert.equal(await until(() => (alive(pid) ? null : true), 5_000), true, `the git call (pid ${pid}) was stopped with the entry`);
+    assert.ok(signals.length > 0 && signals.every((signal) => signal.aborted));
+  } finally {
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("hang-view");
+  }
+});
+
+test("the lifetime ends a pending view: the entry goes and its git calls stop", async () => {
+  const repo = checkout();
+  const signals: AbortSignal[] = [];
+  const hanging: typeof run = (bin, args, opts) => {
+    if (opts?.signal) signals.push(opts.signal);
+    return args.includes("--is-inside-work-tree") ? run("/bin/sh", ["-c", "exec sleep 30"], opts) : run(bin, args, opts);
+  };
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 400 });
+  try {
+    // A budget long enough that the view has reached its first git call (which hangs) before the
+    // deadline, so the lifetime's end always has a running call to stop.
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("expiring-view", repo, 2_500, { now: NOW, run: hanging }), { pending: true });
+    assert.ok(signals.length > 0, "the view reached git before the deadline");
+    assert.equal(pendingView.hasPendingRepoSetupView("expiring-view"), true);
+    assert.equal(await until(() => (pendingView.hasPendingRepoSetupView("expiring-view") ? null : true), 5_000), true, "the entry expired");
+    assert.ok(signals.every((signal) => signal.aborted), "every git call the view started was told to stop");
+    assert.equal(await pendingView.readPendingRepoSetupView("expiring-view", repo), null, "an expired result answers nothing");
+  } finally {
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("expiring-view");
+  }
+});
+
+test("a read in flight when its entry expires, is dropped or is replaced answers no view, even if the view then settles", async () => {
+  const repo = checkout();
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 300, readWaitMs: 20_000 });
+  const open = gate();
+  try {
+    // The runner ignores the abort signal, so the view still settles with a real view after its entry left.
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("read-expires", repo, 5, { now: NOW, run: gatedRun(open.promise) }), { pending: true });
+    const started = Date.now();
+    const expiring = pendingView.readPendingRepoSetupView("read-expires", repo);
+    assert.equal(await expiring, null, "the lifetime ended during the read");
+    assert.ok(Date.now() - started < 5_000, `the read stopped waiting when the entry left, after ${Date.now() - started} ms`);
+    open.resolve();
+    assert.equal(await pendingView.readPendingRepoSetupView("read-expires", repo), null);
+
+    pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 20_000 });
+    const second = gate();
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("read-dropped", repo, 5, { now: NOW, run: gatedRun(second.promise) }), { pending: true });
+    const dropped = pendingView.readPendingRepoSetupView("read-dropped", repo);
+    // The entry leaves and the view settles in the same turn: the read must still answer nothing.
+    pendingView.dropPendingRepoSetupView("read-dropped");
+    second.resolve();
+    assert.equal(await dropped, null, "a dropped entry answers nothing even when its view settles");
+
+    const third = gate();
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("read-replaced", repo, 5, { now: NOW, run: gatedRun(third.promise) }), { pending: true });
+    const replaced = pendingView.readPendingRepoSetupView("read-replaced", repo);
+    third.resolve();
+    // A new eligible registration under the same id replaces the entry while the first read waits.
+    const next = await pendingView.repoSetupViewOrPending("read-replaced", repo, 5_000, { now: NOW });
+    assert.equal(next.pending, false);
+    assert.equal(await replaced, null, "a read of the replaced entry answers nothing");
+  } finally {
+    open.resolve();
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    for (const id of ["read-expires", "read-dropped", "read-replaced"]) pendingView.dropPendingRepoSetupView(id);
+  }
+});
+
+test("a view that completes and wins the read's race is still discarded when its entry leaves before the read continues", async () => {
+  const repo = checkout();
+  const real = await state.repoSetupView(repo, { now: NOW });
+  assert.equal(real.prompt.show, true);
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 20_000 });
+  const realClearTimeout = globalThis.clearTimeout;
+  try {
+    for (const leaves of ["dropped", "replaced"] as const) {
+      const id = `race-${leaves}`;
+      let result!: (view: typeof real) => void;
+      const viewPromise = new Promise<typeof real>((done) => { result = done; });
+      assert.deepEqual(await pendingView.repoSetupViewOrPending(id, repo, 5, { view: () => viewPromise }), { pending: true });
+      const read = pendingView.readPendingRepoSetupView(id, repo);
+      // The read clears its wait timer in the step right after its race settles with the view and
+      // right before it decides whether to answer it: the entry leaves exactly there, after the
+      // view completed and won the race, so only the final identity check can discard the view.
+      let armed = true;
+      globalThis.clearTimeout = ((handle?: Parameters<typeof clearTimeout>[0]) => {
+        if (armed) {
+          armed = false;
+          if (leaves === "dropped") pendingView.dropPendingRepoSetupView(id);
+          else void pendingView.repoSetupViewOrPending(id, repo, 5_000, { view: async () => real });
+        }
+        return realClearTimeout(handle);
+      }) as typeof clearTimeout;
+      result(real);
+      assert.equal(await read, null, `a completed view whose entry was ${leaves} before the read continued is not answered`);
+      assert.equal(armed, false, "the entry left inside the read's own continuation");
+      globalThis.clearTimeout = realClearTimeout;
+    }
+  } finally {
+    globalThis.clearTimeout = realClearTimeout;
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    for (const id of ["race-dropped", "race-replaced"]) pendingView.dropPendingRepoSetupView(id);
+  }
+});
+
+test("registering a session id again stops its earlier pending view", async () => {
+  const repo = checkout();
+  const signals: AbortSignal[] = [];
+  const hanging: typeof run = (bin, args, opts) => {
+    if (opts?.signal) signals.push(opts.signal);
+    return args.includes("--is-inside-work-tree") ? run("/bin/sh", ["-c", "exec sleep 30"], opts) : run(bin, args, opts);
+  };
+  try {
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("again-view", repo, 50, { now: NOW, run: hanging }), { pending: true });
+    // The view resolves the repository before its first git call, so wait for that call to start.
+    assert.equal(await until(() => (signals.length > 0 ? true : null), 5_000), true, "the view reached git");
+    const first = [...signals];
+    const second = await pendingView.repoSetupViewOrPending("again-view", repo, 5_000, { now: NOW });
+    assert.equal(second.pending, false);
+    assert.ok(first.every((signal) => signal.aborted), "the earlier view was stopped");
+  } finally {
+    pendingView.dropPendingRepoSetupView("again-view");
+  }
+});
+
+/** A promise a test settles by hand. */
+function gate(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+/** A runner whose every git call waits for `gate` first, and keeps each call's signal. */
+function gatedRun(open: Promise<void>, signals: AbortSignal[] = []): typeof run {
+  return async (bin, args, opts) => {
+    if (opts?.signal) signals.push(opts.signal);
+    await open;
+    return run(bin, args, opts);
+  };
+}
+
+test("the deadline splits an inline answer from a pending one, and registration never waits for a view past it", async () => {
+  assert.equal(state.REPO_SETUP_REGISTRATION_BUDGET_MS, 500, "the real budget stays 500 ms: the start menu waits only 1.5 s");
+  const repo = checkout();
+
+  // Just within the budget: the first git call is held for 100 ms, the budget is 5 s.
+  const early = gate();
+  setTimeout(() => early.resolve(), 100);
+  const inline = await pendingView.repoSetupViewOrPending("deadline-inline", repo, 5_000, { now: NOW, run: gatedRun(early.promise) });
+  assert.equal(inline.pending, false);
+  assert.equal(inline.pending ? null : inline.view?.prompt.show, true);
+  assert.equal(pendingView.hasPendingRepoSetupView("deadline-inline"), false);
+
+  // Past the budget: the view cannot finish until this test opens the gate, which it does only
+  // after the call returned. An implementation that waited for the view would never return.
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 10_000 });
+  const late = gate();
+  try {
+    const started = Date.now();
+    const result = await pendingView.repoSetupViewOrPending("deadline-late", repo, 300, { now: NOW, run: gatedRun(late.promise) });
+    assert.deepEqual(result, { pending: true });
+    assert.ok(Date.now() - started < 3_000, `answered at the 300 ms budget, after ${Date.now() - started} ms`);
+    late.resolve();
+    assert.equal((await pendingView.readPendingRepoSetupView("deadline-late", repo))?.prompt.show, true, "the view finished after the deadline");
+  } finally {
+    late.resolve();
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("deadline-late");
+  }
+});
+
+/** A view that finishes with `real` once `open` does, and keeps the signal the store gave it. */
+function heldView(open: Promise<void>, real: Awaited<ReturnType<typeof state.repoSetupView>>, signals: AbortSignal[] = []) {
+  return (_repoRoot: string, options: { signal?: AbortSignal }) => {
+    if (options.signal) signals.push(options.signal);
+    return open.then(() => real);
+  };
+}
+
+test("a burst of registrations keeps every eligible session's view: running views are never evicted or refused", async () => {
+  const repo = checkout();
+  const real = await state.repoSetupView(repo, { now: NOW });
+  const open = gate();
+  const signals: AbortSignal[] = [];
+  const ids = Array.from({ length: 150 }, (_, n) => `burst-${n}`);
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 10_000 });
+  try {
+    for (const id of ids) assert.deepEqual(await pendingView.repoSetupViewOrPending(id, repo, 1, { view: heldView(open.promise, real, signals) }), { pending: true }, id);
+    for (const id of ids) assert.equal(pendingView.hasPendingRepoSetupView(id), true, `${id} is kept while running`);
+    assert.ok(signals.length === 150 && signals.every((signal) => !signal.aborted), "no running view was stopped or refused for room");
+    open.resolve();
+    for (const id of ids) assert.equal((await pendingView.readPendingRepoSetupView(id, repo))?.prompt.show, true, `${id}'s read returns its block`);
+  } finally {
+    open.resolve();
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    for (const id of ids) pendingView.dropPendingRepoSetupView(id);
+  }
+});
+
+test("a finished result stays readable for its lifetime however many registrations follow it", async () => {
+  const repo = checkout();
+  const real = await state.repoSetupView(repo, { now: NOW });
+  const ids = Array.from({ length: 50 }, (_, n) => `kept-${n}`);
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 10_000 });
+  try {
+    // Each finishes 20 ms after it starts, past the 1 ms budget: stored, then finished.
+    const soon = () => new Promise<typeof real>((resolve) => setTimeout(() => resolve(real), 20));
+    for (const id of ids) assert.deepEqual(await pendingView.repoSetupViewOrPending(id, repo, 1, { view: soon }), { pending: true });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    for (const id of ids) assert.equal((await pendingView.readPendingRepoSetupView(id, repo))?.prompt.show, true, `${id} is still readable`);
+  } finally {
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    for (const id of ids) pendingView.dropPendingRepoSetupView(id);
+  }
+});
+
+test("a view that fails answers no view before the deadline, and no block through the read after it", async () => {
+  const repo = checkout();
+  const failing = (async () => { throw new Error("git is gone"); }) as unknown as typeof run;
+  const before = await pendingView.repoSetupViewOrPending("fail-early", repo, 5_000, { now: NOW, run: failing });
+  assert.deepEqual(before, { pending: false, view: null });
+  assert.equal(pendingView.hasPendingRepoSetupView("fail-early"), false);
+
+  const hold = gate();
+  const failsLater: typeof run = async () => {
+    await hold.promise;
+    throw new Error("git is gone");
+  };
+  pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 60_000, readWaitMs: 10_000 });
+  try {
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("fail-late", repo, 100, { now: NOW, run: failsLater }), { pending: true });
+    hold.resolve();
+    assert.equal(await pendingView.readPendingRepoSetupView("fail-late", repo), null, "a view that failed after the deadline answers no view");
+  } finally {
+    hold.resolve();
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("fail-late");
+  }
+});
+
+test("the registration view goes pending within its budget when finding the main checkout itself stalls", async () => {
   // A config only Git can parse (an include) sends the main-checkout lookup to git. A git on
   // PATH that hangs on exactly that lookup, `config --get core.bare`, stalls identity resolution
   // itself, before the setup check reads anything. Run synchronously, that lookup would block the
@@ -365,17 +636,16 @@ exec ${sq(realGit)} "$@"
   process.env.MISSION_GIT_BIN = join(bin, "git");
   try {
     const started = Date.now();
-    assert.equal(await state.repoSetupViewWithin(repo, 1_000, { now: NOW }), null);
+    assert.deepEqual(await pendingView.repoSetupViewOrPending("identity-view", repo, 1_000, { now: NOW }), { pending: true });
     const elapsed = Date.now() - started;
     assert.ok(elapsed < 2_500, `answered at the 1 s budget, after ${elapsed} ms`);
-    const pid = await until(() => {
-      const value = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : Number.NaN;
-      return Number.isInteger(value) && value > 0 ? value : null;
-    }, 5_000);
+    const pid = await recordedPid(pidFile);
     assert.ok(pid !== null && pid > 0, "the identity lookup reached git");
+    pendingView.dropPendingRepoSetupView("identity-view");
     const gone = await until(() => (alive(pid) ? null : true), 5_000);
-    assert.equal(gone, true, `the identity lookup's git call (pid ${pid}) was stopped at the deadline`);
+    assert.equal(gone, true, `the identity lookup's git call (pid ${pid}) was stopped with the entry`);
   } finally {
+    pendingView.dropPendingRepoSetupView("identity-view");
     process.env.PATH = path;
     if (override === undefined) delete process.env.MISSION_GIT_BIN;
     else process.env.MISSION_GIT_BIN = override;

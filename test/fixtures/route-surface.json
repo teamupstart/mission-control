@@ -549,6 +549,7 @@
   "POST /dispatch/launcher/repos": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/launcher/trust": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/repo-setup": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
+  "POST /dispatch/repo-setup/pending": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/residents/:runId/:action": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/residents/profiles": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/residents/profiles/:id/launch": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",

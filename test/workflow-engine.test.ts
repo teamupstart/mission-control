@@ -1189,6 +1189,63 @@ for (const scenario of ["live", "legacy blocked", "fallback exhausted"] as const
   });
 }
 
+test("Claude weekly usage fallback from an automatic retry restores the correction budget", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const preview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "workflow-persona-model-fallback", enabled });
+  preview(true);
+  t.after(() => preview(false));
+  const id = "weekly-auto-infra";
+  const store = seedSubmission(id, providerRetryGraph);
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  let now = Date.now();
+  let claudeCalls = 0;
+  const codexPrompts: string[] = [];
+  const engine = new WorkflowEngine(store, () => {}, {
+    now: () => now,
+    hostSuspend: scriptedSuspend().clock,
+    infrastructureAutoRetry: () => true,
+    runnerFor: (runner) => providerRetryRunner(async (prompt) => {
+      if (runner === "claude") {
+        if (++claudeCalls <= 2) throw new Error("Claude Agent SDK one-shot timed out");
+        throw new ProviderFailure("You've hit your weekly limit", "api_error");
+      }
+      assert.equal(runner, "codex");
+      codexPrompts.push(prompt);
+      if (codexPrompts.length === 1) return "incomplete verdict";
+      return JSON.stringify({ verdict: "pass", summary: "Approved", confidence: 1,
+        approvalDetails: { reason: "Intent is met", evidence: [] } });
+    }),
+  });
+  try {
+    engine.start();
+    engine.activateSubmission(submissionId);
+    await waitFor(() => store.runSummary(runId)?.infrastructureFailure?.retryAt === now + 300_000);
+    now += 300_000;
+    engine.retryPausedInfrastructure();
+    await waitFor(() => store.getRun(runId)?.status === "completed");
+
+    const automatic = store.attemptForNode(submissionId, "p", 2)!;
+    const fallback = store.latestAttemptForNode(submissionId, "p")!;
+    assert.equal(automatic.reviewInput?.autoInfrastructureRetry, true);
+    assert.equal(automatic.runner, "claude");
+    assert.equal(fallback.runner, "codex");
+    assert.ok(fallback.reviewInput);
+    assert.equal(fallback.reviewInput.autoInfrastructureRetry, undefined);
+    assert.notEqual(fallback.reviewInput.operationId, automatic.reviewInput.operationId);
+    assert.equal(store.personaOperationCorrectionCalls(fallback.reviewInput.operationId), 2);
+    assert.equal(claudeCalls, 3);
+    assert.equal(codexPrompts.length, 2);
+    assert.match(codexPrompts[1]!, /Correction required:/);
+    assert.equal(store.latestSubmission(runId)?.id, submissionId);
+    assert.equal(store.infrastructureAutoRetries(runId, submissionId), 1);
+    assert.equal(store.listEvents(runId).filter(event => event.kind === "persona_model_fallback").length, 1);
+  } finally {
+    store.cancelRun(runId, "test_cleanup", now);
+    await engine.stop();
+  }
+});
+
 test("enabling workflow fallback resumes both quota-stopped judges at their existing join", async (t) => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const preview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "workflow-persona-model-fallback", enabled });
@@ -2010,6 +2067,7 @@ for (const fixture of [
   { id: "connection", name: "connection failure", code: "persona_provider_connection", error: "stream disconnected before completion: upstream closed" },
   { id: "manual", name: "unrelated provider refusal", code: "persona_provider_retryable", error: "Provider configuration is missing" },
   { id: "authentication", name: "authentication failure", code: "provider_authentication_required", error: "Provider sign-in expired" },
+  { id: "turn-limit", name: "turn limit", code: "persona_turn_limit", error: "Claude Agent SDK error_max_turns: Reached maximum number of turns (3)" },
 ] as const) {
   test(`restart settles a recorded ${fixture.name} from an automatic call`, async () => {
     const id = `auto-infra-restart-refusal-${fixture.id}`;
@@ -2036,7 +2094,7 @@ for (const fixture of [
       assert.equal(automatic.reviewInput?.autoInfrastructureRetry, true);
       assert.equal(calls, 2);
 
-      // The call settled durably just before the daemon could block the running attempt.
+      // The call settled durably just before the daemon could handle the result.
       store.claimAttempt(automatic.id, "claude", "fake", now);
       const callId = `${id}-call`;
       store.insertLlmCall({ id: callId, runId, submissionId, nodeAttemptId: automatic.id,
@@ -2047,21 +2105,34 @@ for (const fixture of [
       assert.equal(store.getAttempt(automatic.id)?.state, "running");
       engine = createEngine();
       engine.start();
-      await waitFor(() => store.getRun(runId)?.currentPhase === "infrastructure_error");
       const deadline = fixture.id === "connection" ? now + 900_000 : null;
-      const summary = store.runSummary(runId);
-      assert.deepEqual(summary?.infrastructureFailure, {
-        cause: fixture.id === "connection" ? "Provider lost its connection" : `Provider could not finish. ${fixture.error}`,
-        retryAt: deadline,
-      });
-      assert.equal(store.latestAttemptForNode(submissionId, "p")?.id, automatic.id);
-      if (fixture.id === "authentication") {
-        assert.equal(store.getAttempt(automatic.id)?.error, fixture.error);
-        assert.equal(store.lastPersonaCallErrorCode(automatic.id), fixture.code);
-        assert.equal(summary?.recovery?.primary, null);
-        assert.ok(summary?.recovery?.operations.includes("retry"));
+      if (fixture.id === "turn-limit") {
+        await waitFor(() => store.getRun(runId)?.status === "waiting_for_session");
+        const recovered = store.getAttempt(automatic.id)!;
+        assert.equal(recovered.state, "completed");
+        assert.equal(recovered.verdict, null);
+        assert.ok(recovered.error?.includes(fixture.error));
+        assert.equal(store.getRun(runId)?.currentPhase, "persona_feedback");
+        assert.equal(store.latestSubmission(runId)?.id, submissionId);
+        assert.ok(store.listReceipts(submissionId).some(receipt => receipt.edgeId === "p-fail" && receipt.sourceAttemptId === automatic.id));
+        assert.deepEqual(personaCallCodes(runId), ["persona_transport_timeout", "persona_transport_timeout", fixture.code]);
+        assert.equal(store.runSummary(runId)?.infrastructureFailure, undefined);
+      } else {
+        await waitFor(() => store.getRun(runId)?.currentPhase === "infrastructure_error");
+        const summary = store.runSummary(runId);
+        assert.deepEqual(summary?.infrastructureFailure, {
+          cause: fixture.id === "connection" ? "Provider lost its connection" : `Provider could not finish. ${fixture.error}`,
+          retryAt: deadline,
+        });
+        if (fixture.id === "authentication") {
+          assert.equal(store.getAttempt(automatic.id)?.error, fixture.error);
+          assert.equal(store.lastPersonaCallErrorCode(automatic.id), fixture.code);
+          assert.equal(summary?.recovery?.primary, null);
+          assert.ok(summary?.recovery?.operations.includes("retry"));
+        }
+        assert.equal(store.getSubmission(submissionId)?.status, "failed");
       }
-      assert.equal(store.getSubmission(submissionId)?.status, "failed");
+      assert.equal(store.latestAttemptForNode(submissionId, "p")?.id, automatic.id);
       assert.equal(store.listEvents(runId).some(event => event.kind === "persona_retry_scheduled"), false);
       now = deadline === null ? now + 900_001 : deadline - 1;
       engine.retryPausedInfrastructure();

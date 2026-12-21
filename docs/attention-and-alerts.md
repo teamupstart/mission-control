@@ -23,10 +23,12 @@ obligation:
    whoever answers can tell they are steering one competitor of a comparison.
 3. **Session control requests** - each request shows who asked and why.
    **Accept** grants control from the desktop app. **Decline** answers the session from any dashboard.
-4. **Parked on a menu** - a session sitting on a terminal
-   [option menu](sessions.md#answer-a-sessions-menu-from-the-dashboard). Listed, not answered in the
-   inbox: it deep-links to the session detail, while an ensemble member's live lane in the run
-   detail also renders the verified pane dialog in place.
+4. **Permission requests** and **Parked on a menu** - choose the action directly in the
+   inbox. Clicking a permission notification selects the session's live prompt, even if
+   another inbox tab is open. **Open session** is available for more context.
+   The [session menu](sessions.md#answer-a-sessions-menu-from-the-dashboard) uses the same
+   checks in both places. A notification alone, without a live request or a verified
+   terminal menu, provides no safe choices to send.
 5. **Pipeline lifecycle** - a [Pipeline](pipelines.md) commission whose provider lifecycle needs
    you: a launch blocked on readiness, a failure, lifecycle evidence that conflicts with the task,
    a missing workspace, or a held Engineer. **Open Pipeline** opens the commission.
@@ -553,7 +555,7 @@ shortcut for its reply.
 
 ### Dismiss a row without resolving it
 
-Most rows have a **Dismiss** button. Session control requests stay visible until answered or withdrawn,
+Most rows have a **Dismiss** button. Permissions and session control requests stay until answered or withdrawn,
 and reports have **Mark read**. **Dismiss** takes the row out of the inbox and out of the
 **to answer** count without resolving anything: no answer is sent, the agent keeps waiting, and a
 halted pipeline stays halted. For an agent question, dismissing it in the inbox also clears that
@@ -597,7 +599,7 @@ Alerts are unaffected: [Alerts and Away mode](#alerts--away-mode) still decide w
 
 A dismissal never expires and is never pruned, however many you make or however long ago. A
 row that goes away and later returns saying exactly what it said when you dismissed it stays
-dismissed; the same session asking for the same permission again is one example.
+dismissed. Earlier menu dismissals cannot hide a live permission prompt.
 
 When the same row is dismissed more than once - it came back reporting something new and was
 dismissed again, in this window or another - the newest dismissal is the one kept. A window that
@@ -662,7 +664,12 @@ ensemble decisions, pipelines, stuck sessions, waiting on you, worktree cleanup 
 you turn it off. A category that is off leaves the list, the tabs and the
 [Inbox mark](#inbox-in-the-title-bar)'s figures, and nothing is
 answered, resolved or marked read, so turning it on again shows the same rows. Questions from
-agents belong to no category and always show. The Reports category replaces the alert popover's
+agents always show. **Parked on a menu** controls optional forms and questions.
+Permissions, trust checks, plan approvals and prompts that can only be answered in the inbox
+stay visible until answered or withdrawn, even while dismissals load. Terminal menus lack a
+reliable prompt type, so every single-choice terminal menu stays visible too.
+
+The Reports category replaces the alert popover's
 **Agent reports are listed in the inbox** switch: the first time the daemon sees the flag on, it
 copies that switch into the Reports category, once, and the popover then links to Settings > Inbox.
 On an install that never chose, that first time is the first daemon start after the upgrade that

@@ -200,6 +200,13 @@ async function postAndStop(daemon: DaemonHandle, session: Session, body: Record<
 async function setup(page: Page, daemon: DaemonHandle, title: string): Promise<Session> {
   await captureToasts(page);
   await api(daemon, "/api/ui/config", { alerts: { notifications: true, sound: false } }, "PUT");
+  const session = await startIdleSession(daemon, title);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible({ timeout: 30_000 });
+  return session;
+}
+
+async function startIdleSession(daemon: DaemonHandle, title: string): Promise<Session> {
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title, intent: title.toLowerCase(), kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
   });
@@ -208,8 +215,6 @@ async function setup(page: Page, daemon: DaemonHandle, title: string): Promise<S
     session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
     return session?.agentSessionId ? session.state : null;
   }, { timeout: 60_000 }).toBe("idle");
-  await page.reload();
-  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible({ timeout: 30_000 });
   return session;
 }
 
@@ -239,6 +244,147 @@ const band = (inbox: Locator) => inbox.getByRole("region", { name: "Opened from 
 /** The inbox list's section of report rows. */
 const reportRows = (inbox: Locator) =>
   inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("group", { name: "Reports", exact: true });
+
+test("permission prompts open and resolve in Inbox even with parked menus off", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await setFeatureFlag(daemon.baseURL, "inbox-title-bar", true);
+  const session = await setup(page, daemon, "Check the test suite");
+  await page.goto(`${daemon.baseURL}/#/settings/inbox`);
+  await page.getByRole("checkbox", { name: "Parked on a menu", exact: true }).uncheck();
+  const path = `/api/sessions/${encodeURIComponent(session.id)}`;
+  const inbox = inboxOf(page);
+  const mark = page.getByRole("button", { name: /^Inbox, 1 to answer/ });
+  const tag = `input:${session.id}`;
+  let previousId: string | undefined;
+  for (const [number, label] of [[1, "Yes"], [2, "No"]] as const) {
+    await api(daemon, `${path}/send`, { text: "ask permission to run the suite", submit: true, origin: "human" });
+    await expect.poll(async () => (await toasts(page)).filter(t => t.tag === tag).length).toBe(number);
+    await expect(mark).toBeVisible();
+    if (number === 2) {
+      await mark.click();
+      await expect(inbox.getByRole("button", { name: "2 No" })).toBeVisible();
+      await inbox.getByRole("tab", { name: /^To read/ }).click();
+      await expect(inbox.getByRole("button", { name: "2 No" })).toBeHidden();
+    }
+    await page.evaluate(key => (window as unknown as ToastWindow).__toastByTag[key]?.onclick?.(), tag);
+    await expect(inbox).toBeVisible();
+    await expectContentClearsBorder(inbox);
+    const pane = inbox.getByRole("region", { name: "Selected item" });
+    await expect(inbox.getByRole("group", { name: "Permission requests" }).getByRole("option")).toHaveCount(1);
+    await expect(pane).toContainText("Claude wants to run npm test");
+    await expect(pane.getByRole("button", { name: /^Dismiss/ })).toHaveCount(0);
+    const dialog = (await api<Session[]>(daemon, "/api/sessions")).find(s => s.id === session.id)?.paneDialog;
+    expect(dialog?.requestId).toBeTruthy();
+    expect(dialog?.requestId).not.toBe(previousId);
+    previousId = dialog?.requestId;
+    if (number === 1) await capture(inbox, "permission-in-inbox", page);
+    const answered = page.waitForResponse(response => response.url().endsWith(`${path}/select-option`));
+    await pane.getByRole("button", { name: `${number} ${label}`, exact: true }).click();
+    const response = await answered;
+    expect(response.ok()).toBe(true);
+    expect(response.request().postDataJSON()).toMatchObject({ number, label, requestId: dialog?.requestId });
+    await expect(pane).not.toContainText("Claude wants to run npm test");
+    await expect.poll(() => stateOf(daemon, session.id)).toBe("idle");
+    if (await inbox.isVisible()) await page.keyboard.press("Escape");
+    await expect(inbox).toBeHidden();
+    await expect(page.getByRole("button", { name: /^Inbox, 0 to answer/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Inbox categories" })).toBeVisible();
+  }
+});
+
+async function pendingRequestId(daemon: DaemonHandle, session: Session): Promise<string> {
+  const live = (await api<Session[]>(daemon, "/api/sessions")).find(s => s.id === session.id);
+  const id = live?.paneDialog?.requestId;
+  if (!id) throw new Error("Expected a pending SDK permission request");
+  return id;
+}
+
+test("a resolved permission notification cannot open another session's pending approval", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await setFeatureFlag(daemon.baseURL, "inbox-title-bar", true);
+  const first = await setup(page, daemon, "Check the first suite");
+  const other = await startIdleSession(daemon, "Check the other suite");
+  await page.goto(`${daemon.baseURL}/#/settings/inbox`);
+  const ask = async (session: Session) => {
+    const path = `/api/sessions/${encodeURIComponent(session.id)}`;
+    await api(daemon, `${path}/send`, { text: "ask permission to run the suite", submit: true, origin: "human" });
+    await expect.poll(async () => (await toasts(page)).map(t => t.tag)).toContain(`input:${session.id}`);
+    return pendingRequestId(daemon, session);
+  };
+  const firstId = await ask(first);
+  const otherId = await ask(other);
+  await expect(page.getByRole("button", { name: /^Inbox, 2 to answer/ })).toBeVisible();
+  // A peer answers before the original desktop notification is clicked.
+  await api(daemon, `/api/sessions/${encodeURIComponent(first.id)}/select-option`, {
+    number: 2, label: "No", requestId: firstId,
+  });
+  await expect.poll(() => stateOf(daemon, first.id)).toBe("idle");
+  await expect(page.getByRole("button", { name: /^Inbox, 1 to answer/ })).toBeVisible();
+  await page.evaluate(async tag => {
+    const click = (window as unknown as ToastWindow).__toastByTag[tag]?.onclick;
+    if (!click) throw new Error("Missing retained permission notification");
+    click();
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  }, `input:${first.id}`);
+  await expect(inboxOf(page)).toBeHidden();
+  await expect(page.getByRole("button", { name: "1 Yes", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Inbox categories" })).toBeVisible();
+  expect(await pendingRequestId(daemon, other)).toBe(otherId);
+});
+
+test("a queued permission replaces the open prompt before the first response returns", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "inbox-title-bar", true);
+  const session = await setup(page, daemon, "Check tests and lint");
+  const path = `/api/sessions/${encodeURIComponent(session.id)}`;
+  await api(daemon, `${path}/send`, {
+    text: "ask permission for tests and lint together", submit: true, origin: "human",
+  });
+  await page.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+  const inbox = inboxOf(page);
+  await expect(inbox).toBeVisible();
+  await expectContentClearsBorder(inbox);
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  await expect(pane).toContainText("Claude wants to run npm test");
+  await expect(pane.getByRole("button", { name: "2 No", exact: true })).toBeVisible();
+  const firstId = await pendingRequestId(daemon, session);
+  const originalPane = await pane.elementHandle();
+  // Let the daemon advance its real queue over SSE but keep the first button busy.
+  const release = Promise.withResolvers<void>();
+  const url = `${daemon.baseURL}${path}/select-option`;
+  await page.route(url, async route => {
+    const response = await route.fetch();
+    await release.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const answerFor = (id: string) => page.waitForResponse(r =>
+    r.url() === url && r.request().postDataJSON().requestId === id);
+  const firstResponse = answerFor(firstId);
+  try {
+    await pane.getByRole("button", { name: "1 Yes", exact: true }).click();
+    await expect(pane).toContainText("Claude wants to run npm run lint");
+    expect(await originalPane.evaluate(node => node.isConnected)).toBe(true);
+    await expect(pane).not.toContainText("Claude wants to run npm test");
+    await expect(pane.getByRole("button", { name: "2 No", exact: true })).toHaveCount(0);
+    await expect(pane.getByRole("button", { name: /Yes, and don't ask again/ })).toBeEnabled();
+    const decline = pane.getByRole("button", { name: "3 No", exact: true });
+    await expect(decline).toBeEnabled();
+    const replacementId = await pendingRequestId(daemon, session);
+    expect(replacementId).not.toBe(firstId);
+    await capture(inbox, "replacement-permission", page);
+    const replacement = answerFor(replacementId);
+    await decline.click();
+    const response = await replacement;
+    expect(response.ok()).toBe(true);
+    expect(response.request().postDataJSON()).toMatchObject({ number: 3, label: "No", requestId: replacementId });
+  } finally {
+    release.resolve();
+  }
+  const first = await firstResponse;
+  expect(first.ok()).toBe(true);
+  expect(first.request().postDataJSON()).toMatchObject({ number: 1, label: "Yes", requestId: firstId });
+  await expect.poll(() => stateOf(daemon, session.id)).toBe("idle");
+  await expect(pane.getByRole("button", { name: "3 No", exact: true })).toHaveCount(0);
+});
 
 test("a report toast says who is back or still working, opens its row, and its switch silences only it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);

@@ -104,7 +104,7 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
   },
   parkedMenus: {
     label: "Parked on a menu",
-    description: "A session parked on a terminal or permission menu.",
+    description: "Optional questions and forms. Permission prompts and single-choice terminal menus always appear.",
     keywords: ["menu", "tui", "permission prompt", "dialog"],
   },
   ensembleGates: {

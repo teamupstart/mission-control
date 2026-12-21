@@ -346,6 +346,22 @@ test("a row that opens elsewhere is never an empty pane: it says what is waiting
   }
 });
 
+test("a selected wait gains its live permission choices instead of moving to another session", () => {
+  const waiting = mkSession({ id: "waiting", name: "First", state: "awaiting_input" });
+  const other = mkSession({ id: "other", name: "Next", state: "awaiting_input" });
+  const entries = (first: typeof waiting) =>
+    inboxSplitEntries(foldAttention({ sessions: [first, other], reviews: [], ensembles: [] }), [], null);
+  const before = entries(waiting).map(entry => entry.key);
+  assert.deepEqual(before, ["blocked:waiting", "blocked:other"]);
+  const after = entries({ ...waiting, paneDialog: {
+    kind: "approval", source: "driver", requestId: "new", prompt: "Run tests?",
+    highlighted: 0, options: [{ number: 1, label: "Yes" }, { number: 2, label: "No" }],
+  } });
+  const change = nextSplitSelection({ selected: before[0]!, seenOpenReportId: null }, after, after, before, null);
+  assert.equal(change?.selection.selected, "dialog:waiting");
+  assert.equal(change?.movedOn, false);
+});
+
 test("a parked menu is answered in the split pane with its numbered options", async () => {
   const parked = mkSession({
     id: "s-menu",

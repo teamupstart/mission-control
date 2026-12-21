@@ -576,7 +576,7 @@ export function App(): React.JSX.Element {
   } = useEventStream();
   // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
   // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox uses `streamSessions`
-  // to join questions and find live reply targets, including Copilot.
+  // to join questions, required dialogs and live reply targets, including Copilot.
   // The mark is the task's own (`Task.systemResident`), so it outlives the run.
   const systemResidentTaskIds = useMemo(
     () => new Set(streamTasks.filter((task) => task.systemResident).map((task) => task.id)),
@@ -691,6 +691,12 @@ export function App(): React.JSX.Element {
     // unknown (null) until its first answer, so a report stamped during page load waits for it.
     away: away === null ? null : away.away || returningFromAway,
     onOpenReport: (reportId) => openReportFromNotification.current(reportId),
+    onOpenInput: sessionId => {
+      // The click can arrive after the session has moved on. Only open a live wait.
+      const row = notificationReads.current.attention.items.find(item =>
+        (item.kind === "session_dialog" || item.kind === "session_blocked") && item.session.id === sessionId);
+      if (row) setInbox({ focusSessionId: sessionId, dialogTarget: { key: row.id } });
+    },
     muted: mutedReportAuthors,
   });
   const { bindings } = useKeybindings();
@@ -4161,6 +4167,7 @@ export function App(): React.JSX.Element {
         // Under the preview the categories decide instead, and mutes hide nothing.
         ? inboxRules
           ? foldWhileDismissalsUnknown(reports, sessions, undefined, {
+            reviewSessions: streamSessions,
             categories: inboxCategories,
             inboxRules: true,
             ...(focusedInbox ? { focusedInbox: true } : {}),
@@ -4172,13 +4179,14 @@ export function App(): React.JSX.Element {
             sessions,
             mutedReportAuthors,
             {
+              reviewSessions: streamSessions,
               ...(focusedInbox ? { focusedInbox: true } : {}),
               ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
               ...inboxReplies,
             },
           )
         : foldAttention(attentionInput),
-    [attentionInput, inboxRules, focusedInbox, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
+    [attentionInput, inboxRules, focusedInbox, reports, sessions, streamSessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
       inboxLaunchFailures, tasks, inboxReplies],
   );
   const voiceNavigation = useVoiceNavigation(!activeTour && !overlays.anyOpen && !workflowDirty ? formClient : undefined,
@@ -7099,6 +7107,7 @@ export function App(): React.JSX.Element {
                   voiceFill={inboxClient && voiceInbox ? { client: inboxClient, instance: voiceInbox } : undefined}
                   fold={attention}
                   focusSessionId={inbox.focusSessionId}
+                  dialogTarget={inbox.dialogTarget}
                   {...(inbox.focusItemId ? { focusItemId: inbox.focusItemId } : {})}
                   {...(inbox.focusEntryKey ? { focusEntryKey: inbox.focusEntryKey } : {})}
                   sessionTargeted={inboxRules && inbox.sessionTargeted === true}

@@ -307,6 +307,7 @@ const ASK_TURN = "ask me which linter to use";
  * on a launch with no Mission MCP; a permission ask reaches the driver on every launch.
  */
 const PERMISSION_TURN = "ask permission to run the suite";
+const PARALLEL_PERMISSIONS_TURN = "ask permission for tests and lint together";
 /**
  * The prompt that makes this CLI leave deterministic tool activity in its transcript:
  * one assistant turn carrying prose AND a tool call, then a tool-only turn, then the
@@ -1921,11 +1922,11 @@ function ask(prompt) {
 /** `PERMISSION_TURN`: a `Bash` call the CLI wants approved before it runs. */
 const PERMISSION_INPUT = { command: "npm test", description: "Run the test suite" };
 
-function askPermission(prompt) {
+function askPermission(prompt, input = PERMISSION_INPUT, suggestions = []) {
   const requestId = `ask-${++turn}`;
   asked.set(requestId, prompt);
   appendTurn("assistant", [
-    { type: "tool_use", id: requestId, name: "Bash", input: PERMISSION_INPUT },
+    { type: "tool_use", id: requestId, name: "Bash", input },
   ]);
   emit({
     type: "control_request",
@@ -1933,9 +1934,9 @@ function askPermission(prompt) {
     request: {
       subtype: "can_use_tool",
       tool_name: "Bash",
-      input: PERMISSION_INPUT,
-      title: "Claude wants to run npm test",
-      permission_suggestions: [],
+      input,
+      title: `Claude wants to run ${input.command}`,
+      permission_suggestions: suggestions,
     },
   });
 }
@@ -1966,7 +1967,8 @@ function answerAsked(requestId, response) {
         : "ok - 0 failures",
     },
   ]);
-  answer([prompt]);
+  // Parallel callbacks belong to one turn. Only the last answer releases it.
+  if (asked.size === 0) answer([prompt]);
 }
 
 /** How many `result` frames this fake has emitted, for UUIDs and cumulative query totals. */
@@ -3000,7 +3002,7 @@ rl.on("line", (line) => {
     if (subtype !== "success" || response?.behavior !== "allow") {
       const prompt = asked.get(requestId);
       asked.delete(requestId);
-      answer([prompt]);
+      if (asked.size === 0) answer([prompt]);
       return;
     }
     answerAsked(requestId, response);
@@ -3210,6 +3212,14 @@ rl.on("line", (line) => {
     // answer comes back down, so the card stays "waiting on you" for the spec to act on.
     if (prompt === PERMISSION_TURN) {
       askPermission(prompt);
+      return;
+    }
+    if (prompt === PARALLEL_PERMISSIONS_TURN) {
+      askPermission(prompt);
+      askPermission(prompt, { command: "npm run lint", description: "Run the linter" }, [{
+        type: "addRules", behavior: "allow", destination: "session",
+        rules: [{ toolName: "Bash", ruleContent: "npm run lint" }],
+      }]);
       return;
     }
     if (prompt === MOCKUPS_THEN_ASK_TURN) {

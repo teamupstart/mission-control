@@ -279,6 +279,58 @@ test("every item id is unique, so no review can be drawn into the document twice
   assert.deepEqual(reviewIds, ["r-1", "r-2"]);
 });
 
+test("permission prompts survive menu filters, previous dismissals and an unavailable dismissal store", () => {
+  const options = [{ number: 1, label: "Yes" }, { number: 2, label: "No" }];
+  const menu = { prompt: "Allow this command?", options, highlighted: 1 };
+  const categories = { parkedMenus: false, waitingOnYou: false };
+  const base = { reviews: [], ensembles: [] };
+  const question = mkSession({ id: "asking", paneDialog: { ...menu, kind: "question", source: "driver" } });
+  const ordinary = foldAttention({ ...base, sessions: [question] }).items[0]!;
+  const dismissed = new Map(attentionDismissalKeys(ordinary).map(key => [key.itemId, key.occurrence]));
+  assert.equal(foldAttention({ ...base, sessions: [question], categories }).total, 0);
+  for (const paneDialog of [
+    ...(["permission", "approval", "trust", "plan"] as const).map(kind =>
+      ({ ...menu, kind, source: "driver" as const, requestId: "pending" })),
+    { ...menu, kind: "question" as const, operatorInboxOnly: true as const },
+    menu, // A numbered terminal menu has no reliable kind.
+  ]) {
+    const session = mkSession({ id: "asking", state: "awaiting_input", paneDialog });
+    const input = { ...base, sessions: [session], categories, dismissed };
+    const fold = foldAttention(input);
+    assert.deepEqual(fold.items.map(row => row.kind), ["session_dialog"]);
+    assert.equal(fold.total, 1);
+    assert.deepEqual(attentionDismissalKeys(fold.items[0]!), []);
+    assert.deepEqual(foldWhileDismissalsUnknown([], [session], undefined, { categories }).items, fold.items);
+    assert.deepEqual(foldAttention({ ...input, sessions: [], reviewSessions: [session] }).items, fold.items);
+    for (const state of ["exited", "stopping"] as const) {
+      assert.equal(foldAttention({ ...input, sessions: [{ ...session, state }] }).total, 0);
+    }
+  }
+});
+
+test("only a nonempty single-choice terminal menu survives filtering and cannot be dismissed", () => {
+  const option = { number: 1, label: "Continue" };
+  for (const { name, paneDialog, required } of [
+    { name: "empty", paneDialog: { options: [], highlighted: 0 }, required: false },
+    { name: "one choice", paneDialog: { options: [option], highlighted: 1 }, required: true },
+    { name: "multi-select", paneDialog: {
+      options: [{ ...option, checked: false }, { number: 2, label: "Retry", checked: true }],
+      highlighted: 1, multiSelect: true as const,
+    }, required: false },
+  ]) {
+    const session = mkSession({ id: "terminal", state: "awaiting_input", paneDialog });
+    const input = { sessions: [session], reviews: [], ensembles: [] };
+    const initial = foldAttention(input);
+    assert.deepEqual(initial.items.map(row => row.kind), ["session_dialog"], name);
+    const keys = attentionDismissalKeys(initial.items[0]!);
+    assert.equal(keys.length, required ? 0 : 1, name);
+    const dismissed = new Map(keys.map(key => [key.itemId, key.occurrence]));
+    const expected = required ? initial.items : [];
+    assert.deepEqual(foldAttention({ ...input, categories: { parkedMenus: false } }).items, expected, name);
+    assert.deepEqual(foldAttention({ ...input, dismissed }).items, expected, name);
+  }
+});
+
 test("EVERY session parked on a pane dialog is listed, and a dead session's menu is not", () => {
   // Reverses phase-4 5.1(c), which listed only ensemble members on the reasoning that an
   // ordinary session parked on a menu "is already amber on the fleet and is not duplicated

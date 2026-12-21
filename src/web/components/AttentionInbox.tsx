@@ -49,7 +49,8 @@ import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
 import { InboxSplitView } from "./InboxSplitView.tsx";
 import {
-  INBOX_SPLIT_KIND_LABELS,
+  inboxItemLabel,
+  type InboxOpen,
   entryHoldsReply,
   deepLinkReplyUnavailable,
   extractReplyDeepLinkId,
@@ -91,13 +92,10 @@ import {
  *
  * Reviews are answered HERE, inline, through the same `ReviewCard` the per-session modal draws -
  * `api.resolveReview` is all it needs, and two agents' questions in one document stay separate
- * because the card names its radio group after the review id. A pane dialog is deliberately NOT
- * answered here: it is a transient TUI fact - a cursor on a row of a screen re-read every poll -
- * answered by keystrokes aimed at that pane, and the two wire protocols are not unified behind
- * one button without deciding what a stale menu does to it. It gets a row saying who is stuck
- * and a click through to the card that can answer it.
+ * because the card names its radio group after the review id. Live menus use the same
+ * request-bound or screen-verified PaneDialogPrompt as the session.
  *
- * Most rows can be dismissed before they are resolved. Control requests stay until answered or withdrawn. Some rows have
+ * Most rows can be dismissed. Required prompts and control requests stay until answered or withdrawn. Some rows have
  * nothing to answer here at all - a Pipeline lifecycle problem, a halt the engine's own CLI
  * clears - and a queue that could only be drained by fixing everything in it kept showing them
  * on every open. Dismiss removes the row from this list and from the `to answer` count, and the
@@ -184,6 +182,7 @@ export function AttentionInbox({
   focusSessionId,
   focusItemId,
   focusEntryKey,
+  dialogTarget,
   sessionTargeted = false,
   titleBar = false,
   snoozed = [],
@@ -221,6 +220,7 @@ export function AttentionInbox({
   focusItemId?: string;
   /** The entry to select on open when it is listed (`InboxOpen.focusEntryKey`). */
   focusEntryKey?: string;
+  dialogTarget?: InboxOpen["dialogTarget"];
   /** A session-targeted open (`InboxOpen.sessionTargeted`), which selects by that order. */
   sessionTargeted?: boolean;
   /**
@@ -720,13 +720,14 @@ export function AttentionInbox({
       )}
       <InboxSplitView
         entries={splitEntries}
+        dialogTarget={dialogTarget}
         voiceFill={preview ? undefined : voiceFill}
         initialView={initialView}
         captureViewRef={captureViewRef}
         initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId, {
           focusReviewId: focusItemId ?? null,
           sessionTargeted,
-          focusEntryKey: focusEntryKey ?? null,
+          focusEntryKey: dialogTarget?.key ?? focusEntryKey ?? null,
         })}
         focusOnOpen={titleBar}
         held={held}
@@ -779,6 +780,7 @@ function splitHeading(entry: InboxSplitEntry): string {
     case "notice":
       return SECTION_TITLES.launch_failure;
     case "answer":
+      if (entry.type === "item" && entry.item.kind === "session_dialog" && entry.item.policy === "permission") return "Permission requests";
       return entry.type === "item" ? SECTION_TITLES[entry.item.kind] : "";
   }
 }
@@ -1045,7 +1047,7 @@ function InboxItem({
 }): React.JSX.Element {
   const subject = useItemSubject(item);
   const spokenView = useInboxSubject(item, "spoken");
-  const kind = INBOX_SPLIT_KIND_LABELS[item.kind];
+  const kind = inboxItemLabel(item);
   switch (item.kind) {
     case "session_control_request":
       return (
@@ -1181,25 +1183,17 @@ function InboxItem({
             facts={[kind]}
             actions={
               <>
-                <Tooltip label="Focus this session - a terminal menu is answered on its card">
+                <Tooltip label="Open this session for more context">
                   <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
                     Open session
                   </button>
                 </Tooltip>
-                {dismissButton}
+                {item.policy === "optional" && dismissButton}
               </>
             }
           />
-          {dialog ? (
-            <PaneDialogPrompt inInbox sessionId={item.session.id} dialog={dialog} note={item.session.note} />
-          ) : (
-            <p className="inbox-line">
-              {item.prompt ? `Parked on: ${item.prompt}` : "Parked on a menu in its terminal."}
-              {/* The agent's own text ends without punctuation, so the aside used to butt
-                  straight onto it ("...use Bash Answered on the session card"). The app's
-                  separator rather than a full stop, because the clause is a different voice. */}
-              <span className="dim"> · Answered on the session card, not here.</span>
-            </p>
+          {dialog && (
+            <PaneDialogPrompt key={dialog.requestId} inInbox sessionId={item.session.id} dialog={dialog} note={item.session.note} />
           )}
         </section>
       );

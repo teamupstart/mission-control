@@ -1,4 +1,4 @@
-import type { SnoozedReminder } from "@shared/inbox/fold.ts";
+import { blockedSessionItemId, type SnoozedReminder } from "@shared/inbox/fold.ts";
 import { repoLeaf } from "./format.ts";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { inboxListPreview } from "@shared/inbox/preview.ts";
@@ -75,6 +75,16 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   snoozedReminder: "Snoozed",
   pinned: "Report",
 };
+
+export function inboxItemLabel(item: AttentionItem): string {
+  return item.kind === "session_dialog" && item.policy === "permission"
+    ? "Permission request"
+    : INBOX_SPLIT_KIND_LABELS[item.kind];
+}
+
+export function inboxEntryLabel(entry: InboxSplitEntry): string {
+  return entry.type === "item" ? inboxItemLabel(entry.item) : INBOX_SPLIT_KIND_LABELS[entry.type];
+}
 
 interface EntryBase {
   /** Stable across updates of the same thing, so the selection survives a re-fold. */
@@ -517,6 +527,8 @@ export interface InboxOpen {
   sessionTargeted?: boolean;
   /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
   focusEntryKey?: string;
+  /** Each notification click is a new selection, even for another prompt on the same session. */
+  dialogTarget?: { key: string };
   /** Restored split-view state when returning from Settings > Inbox. */
   restoreView?: InboxViewBookmark;
 }
@@ -797,6 +809,11 @@ export function nextSplitSelection(
   const keys = listed.map((entry) => entry.key);
   let emptied = false;
   if (selected !== null && !keys.includes(selected)) {
+    // The hook can precede the menu. Keep the operator on the same wait when its
+    // verified choices arrive, even if there are other rows below it.
+    const dialog = listed.find(entry => entry.type === "item" && entry.item.kind === "session_dialog" &&
+      blockedSessionItemId(entry.item.session.id) === selected);
+    if (dialog) return { selection: { selected: dialog.key, seenOpenReportId: openReportId }, movedOn: false, showAll, emptied };
     selected = successorKey(drawn, selected, keys);
     if (selected === null && all.length > 0) {
       selected = all[0]!.key;

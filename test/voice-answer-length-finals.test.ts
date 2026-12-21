@@ -66,7 +66,7 @@ interface Request {
   kind?: "information" | "work";
   policy?: string | null;
   level?: SpokenAnswerLevel | null;
-  takeaway?: string;
+  takeaway?: string | null;
   spokenAnswer?: string;
   /** The spoken answer the Replies owner stores, when it differs from the one speech keeps in memory. */
   storedAnswer?: string;
@@ -84,9 +84,9 @@ function request(f: Fixture, id: string, options: Request = {}) {
   assert.equal(turn.answerLevel ?? null, level, "the level queued with the message reaches its claim");
   retireDeliveredPendingTurnKey(id, turn.revision, Date.now(), null, f.sessionId, f.identity);
   openDb().prepare("UPDATE operator_request_deliveries SET channel = 'voice' WHERE request_id = ?").run(id);
-  const reply = { requestId: id, kind, final: true, takeaway, ...(spokenAnswer && { spokenAnswer }), ...(covers && { covers }) } as const;
+  const reply = { requestId: id, kind, final: true, ...(takeaway ? { takeaway } : {}), ...(spokenAnswer && { spokenAnswer }), ...(covers && { covers }) } as const;
   const receipt = stageWrittenReply(f.sessionId, f.identity, reply)?.receipt;
-  f.replies.stage(f.sessionId, id, { takeaway, covers, spokenAnswer: storedAnswer, level });
+  f.replies.stage(f.sessionId, id, { ...(takeaway ? { takeaway } : {}), covers, spokenAnswer: storedAnswer, level });
   const native = toMessage({ type: "assistant", uuid: id + "-final", message: { role: "assistant",
     content: written + (receipt ? "\n\n[mission-control:final receipt=" + receipt + "]" : ""), stop_reason: "end_turn" } })!;
   assert.equal(bindWrittenReply(f.identity, native), id);
@@ -206,4 +206,57 @@ test("Play says when only a long answer was stored and this listener cannot play
   assert.equal(f.replies.playUnavailable("long-only"), null);
   setFlags({ "voice-answer-length": false });
   assert.equal(f.replies.playUnavailable("long-only"), NO_SPOKEN_VERSION, "with the preview off no stored version may be said");
+});
+
+test("under focused-inbox and unspoken, realistic Detailed spoken answers with covers suppress, including spokenAnswer-only staging", async t => {
+  const f = await fixture(t, { filing: true });
+  setFlags({ "focused-inbox": true });
+  t.after(() => setFlags({ "focused-inbox": false }));
+
+  // Exact Sidekick confirmation pattern: natural spoken paraphrase + filename in written final.
+  const sidekickSpoken = "Done. I opened the archived Local Inspector failure investigation scout report in your default browser.";
+  const sidekickWritten = "Opened the archived Investigate recent Local Inspector failures scout report (report.html) in your default browser.";
+  const sidekick = play(request(f, "sidekick-report", {
+    takeaway: "Opened the archived scout report.",
+    spokenAnswer: sidekickSpoken,
+    covers: true,
+    written: sidekickWritten,
+  })!, "finished");
+  assert.deepEqual(sidekick, { line: sidekickSpoken, budget: "detailed" }, "no More is in your inbox tail");
+  assert.equal(filed("sidekick-report"), undefined, "completed detailed reply with covers suppresses under unspoken");
+
+  // Staging spokenAnswer with covers: true and no separate takeaway still attests and suppresses.
+  const spokenOnly = "All twelve unit checks passed on the branch with no warnings.";
+  const spokenOnlyResult = play(request(f, "spoken-only-attested", {
+    takeaway: null,
+    spokenAnswer: spokenOnly,
+    covers: true,
+    written: "All 12 checks passed on `main` ([PR #42](https://github.com/org/repo/pull/42)).",
+  })!, "finished");
+  assert.deepEqual(spokenOnlyResult, { line: spokenOnly, budget: "detailed" });
+  assert.equal(filed("spoken-only-attested"), undefined, "spokenAnswer-only staging attests covers when spoken-answer finishes");
+
+  // Mismatched spokenAnswer-only attestation (takeaway: null, covers: true, queued !== stored) must NOT suppress.
+  const mismatchedSpokenOnly = play(request(f, "spoken-only-mismatched", {
+    takeaway: null,
+    spokenAnswer: "First spoken answer kept in memory.",
+    storedAnswer: "Later restaged spoken answer stored in replies.",
+    covers: true,
+    written: "First spoken answer kept in memory.",
+  })!, "finished");
+  assert.deepEqual(
+    mismatchedSpokenOnly,
+    { line: `First spoken answer kept in memory. ${REPLY_MORE_IN_INBOX}`, budget: "detailed" },
+    "mismatched spokenAnswer-only staging must not be treated as attested",
+  );
+  assert.equal(filed("spoken-only-mismatched"), "filed", "mismatched spokenAnswer-only reply must file in the Inbox");
+
+  // A written visual block (fenced code) still vetoes covers and files.
+  const withFence = play(request(f, "detailed-fence", {
+    spokenAnswer: sidekickSpoken,
+    covers: true,
+    written: sidekickWritten + "\n```\nopen report.html\n```",
+  })!, "finished");
+  assert.deepEqual(withFence, { line: `${sidekickSpoken} ${REPLY_MORE_IN_INBOX}`, budget: "detailed" });
+  assert.equal(filed("detailed-fence"), "filed");
 });

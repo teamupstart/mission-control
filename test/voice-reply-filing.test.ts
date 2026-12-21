@@ -43,12 +43,19 @@ test("always files even a complete reply; unspoken files an incomplete one with 
   request(f, "incomplete", { takeaway: "CI passed on the branch." });
   assert.equal(play(f.jobs[0]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX);
   assert.equal(state("incomplete"), "filed", "covers absent");
-  request(f, "vetoed", { takeaway: "CI passed on the branch.", covers: true, written: "CI passed. The log is at https://ci.example.com/1." });
+  request(f, "vetoed", { takeaway: "CI passed on the branch.", covers: true, written: "CI passed.\n```\nnpm test\n```" });
   assert.equal(play(f.jobs[1]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("vetoed"), "filed", "covers vetoed by a link");
+  assert.equal(state("vetoed"), "filed", "covers vetoed by a fenced code block");
+  request(f, "formatted-complete", {
+    takeaway: "Done. I opened the archived scout report in your default browser.",
+    covers: true,
+    written: "Opened the archived scout report (report.html) in your default browser via [the link](https://ci.example.com/1).",
+  });
+  assert.equal(play(f.jobs[2]!, "finished"), "Done. I opened the archived scout report in your default browser.");
+  assert.equal(state("formatted-complete"), undefined, "formatted written reply with covers suppresses under unspoken");
   setVoiceConfig({ spokenReplies: { replyFiling: "always" } });
   request(f, "always", { takeaway: "CI passed on the branch.", covers: true });
-  assert.equal(play(f.jobs[2]!, "finished"), "CI passed on the branch.");
+  assert.equal(play(f.jobs[3]!, "finished"), "CI passed on the branch.");
   assert.equal(state("always"), "filed");
 });
 
@@ -67,13 +74,13 @@ test("the generic cue names the inbox and files; covers cannot make a cue comple
 
 test("completeness is judged on the whole written final, not the stored 64 KiB", async t => {
   const f = await fixture(t);
-  const long = "CI passed on the branch. ".repeat(3000) + "The log is at https://ci.example.com/1.";
+  const long = "CI passed on the branch. ".repeat(3000) + "\n```\nnpm test\n```";
   request(f, "long", { takeaway: "CI passed on the branch.", covers: true, written: long });
-  assert.equal(play(f.jobs[0]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX, "the link past the cut still vetoes covers");
+  assert.equal(play(f.jobs[0]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX, "a fenced block past the cut still vetoes covers");
   assert.equal(state("long"), "filed");
   const stored = f.replies.get("long")!;
   assert.equal(stored.truncated, true);
-  assert.ok(!stored.text.includes("https://"), "the stored text keeps only its first 64 KiB");
+  assert.ok(!stored.text.includes("```"), "the stored text keeps only its first 64 KiB");
 });
 
 test("a Replies mute made while a line waits changes where the line points, and the Reply still files", async t => {

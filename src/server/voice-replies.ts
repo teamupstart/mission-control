@@ -991,21 +991,20 @@ export class ReplyManager {
         { takeaway: string | null; spoken_answer: string | null; spoken_level: string | null; covers: number } | undefined;
     // Confirmed once already (a retried notification) or past staging: the first decision stands.
     if (!stored) return { kind: "dropped" };
-    // `covers` attests the takeaway it was staged with. Phase 1 keeps the first takeaway it was
-    // given, which may predate this row (staged while the preview was off): the attestation counts
-    // only when the line queued is that takeaway's. Conversation mode attests the validated <spoken>
-    // paragraph (1-3 short sentences, checked via `conversationLine`).
+    // `covers` attests the spoken version it was staged with. Phase 1 keeps the first spoken text
+    // it was given, which may predate this row (staged while the preview was off): the attestation
+    // counts only when the line queued matches what was staged (including `spoken_answer`-only
+    // staging when no separate `takeaway` was supplied). Conversation mode attests the validated
+    // <spoken> paragraph (1-3 short sentences, checked via `conversationLine`).
     const attested = options.conversation
       ? stored.takeaway !== null && queuedLine !== "" && conversationLine(stored.takeaway) === queuedLine
-      : stored.takeaway !== null && directAnswerLine(stored.takeaway) === queuedLine
-        && (stored.spoken_answer === null || stored.spoken_answer === queuedAnswer);
+      : stored.spoken_answer !== null
+        ? stored.spoken_answer === queuedAnswer
+          && (stored.takeaway === null || directAnswerLine(stored.takeaway) === queuedLine)
+        : stored.takeaway !== null && directAnswerLine(stored.takeaway) === queuedLine;
     const versions = { takeaway: stored.takeaway, spokenAnswer: stored.spoken_answer, covers: !!stored.covers && attested };
     const coverageText = options.coverageText ?? final.text;
-    // Preserve strict coverage through settlement for any Reply confirmed while Focused Inbox was
-    // active, so rolling back Focused Inbox mid-playback cannot downgrade coverage and drop a caveat.
-    const strictAtConfirm = focusedInboxEnabled();
-    const isComplete = (version: ReplySpokenVersion) =>
-      replyComplete(versions, version, coverageText, { strict: strictAtConfirm || focusedInboxEnabled() });
+    const isComplete = (version: ReplySpokenVersion) => replyComplete(versions, version, coverageText);
     const visible = () => this.repliesVisibleInInbox(speaker.sourceKey);
     const visibleReport = () => this.visibleBoundReport(requestId);
     const deadline = now + ANNOUNCEMENT_FRESH_MS + REPLY_OUTCOME_MARGIN_MS;

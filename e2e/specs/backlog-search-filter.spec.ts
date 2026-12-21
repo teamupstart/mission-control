@@ -652,3 +652,90 @@ test("searching the backlog filters hibernated tasks on both the Board and the L
   await expect(drawerCount).toHaveText("1 of 2 shown");
   await expect(drawer.getByRole("status")).toHaveText("1 task hidden by search and filters. Clear");
 });
+
+test("quoted phrases match exact sequences and highlight as phrases on both the Board and the Line", async ({
+  dashboard,
+  daemon,
+}) => {
+  await file(daemon, "Fix Multiple words handling", { intent: "Routine backlog cleanup." });
+  await file(daemon, "Multiple changes to words", {
+    intent: "Ensure the exact Multiple words phrase is matched in task text.",
+  });
+  await file(daemon, "Multiple unrelated words", { intent: "Words appear separately here." });
+  await file(daemon, "Words before multiple", { intent: "Reversed order should not match." });
+  await file(daemon, "Multiple", { intent: "Handle words in another field." });
+
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await dashboard.reload();
+
+  const column = dashboard.locator("section.board-backlog");
+  const cards = column.locator(".bl-card");
+  const count = column.locator(".board-col-n");
+  await expect(cards).toHaveCount(5);
+
+  await column.getByRole("button", { name: "Search the backlog" }).click();
+  const search = column.getByRole("textbox", { name: "Search backlog tasks" });
+
+  // Unquoted keywords match all five tasks (any order, any gap, any field).
+  await search.fill("Multiple words");
+  await expect(cards).toHaveCount(5);
+  await expect(count).toHaveText("5 of 5");
+
+  // An opening quote alone does not hide tasks or falsely mark the filter active.
+  await search.fill('"');
+  await expect(cards).toHaveCount(5);
+  await expect(count).toHaveText("5");
+
+  // Double quotes require the exact phrase within a single field.
+  await search.fill('"Multiple words"');
+  await expect.poll(() => titles(column, ".bl-title")).toEqual([
+    "Fix Multiple words handling",
+    "Multiple changes to words",
+  ]);
+  await expect(count).toHaveText("2 of 5");
+  await expect(column.getByRole("status")).toHaveText("3 tasks hidden by search and filters. Clear");
+
+  // Title match marks the whole phrase once and needs no excerpt.
+  const exactCard = column.locator(".bl-card", { hasText: "Fix Multiple words handling" });
+  await expect(exactCard.locator(".bl-title mark.bl-hit")).toHaveCount(1);
+  await expect(exactCard.locator(".bl-title mark.bl-hit")).toHaveText("Multiple words");
+  await expect(exactCard.locator(".bl-excerpt")).toHaveCount(0);
+
+  // Intent-only phrase match leaves split words in the title unmarked and marks the phrase in Task text.
+  const intentCard = column.locator(".bl-card", { hasText: "Multiple changes to words" });
+  await expect(intentCard.locator(".bl-title mark.bl-hit")).toHaveCount(0);
+  await expect(intentCard.locator(".bl-excerpt")).toBeVisible();
+  await expect(intentCard.locator(".bl-excerpt mark.bl-hit")).toHaveText("Multiple words");
+  await dashboard.setViewportSize({ width: 1280, height: 960 });
+  await shoot(column, "board-quoted-phrase-search");
+
+  // Quoted phrases combine with unquoted keywords.
+  await search.fill('"Multiple words" handling');
+  await expect.poll(() => titles(column, ".bl-title")).toEqual(["Fix Multiple words handling"]);
+  await expect(count).toHaveText("1 of 5");
+
+  // The same quoted-phrase search works in the Line's Backlog drawer.
+  await dashboard
+    .getByRole("navigation", { name: "The Line" })
+    .getByRole("button", { name: /^Backlog,/ })
+    .click();
+  const drawer = dashboard.getByRole("region", { name: "Backlog drawer" });
+  const drawerCount = drawer.locator(".line-drawer-count");
+  await expect(drawer.locator(".line-bl-title")).toHaveCount(5);
+
+  await drawer.getByRole("button", { name: "Search the backlog" }).click();
+  const drawerSearch = drawer.getByRole("textbox", { name: "Search backlog tasks" });
+  await drawerSearch.fill('"Multiple words"');
+  await expect.poll(() => titles(drawer, ".line-bl-title")).toEqual([
+    "Fix Multiple words handling",
+    "Multiple changes to words",
+  ]);
+  await expect(drawerCount).toHaveText("2 of 5 shown");
+  const drawerExact = drawer.locator(".line-bl-row", { hasText: "Fix Multiple words handling" });
+  await expect(drawerExact.locator(".line-bl-title mark.bl-hit")).toHaveText("Multiple words");
+  await expect(drawerExact.locator(".line-bl-excerpt")).toHaveCount(0);
+  const drawerIntent = drawer.locator(".line-bl-row", { hasText: "Multiple changes to words" });
+  await expect(drawerIntent.locator(".line-bl-title mark.bl-hit")).toHaveCount(0);
+  await expect(drawerIntent.locator(".line-bl-excerpt mark.bl-hit")).toHaveText("Multiple words");
+  await shoot(drawer, "line-drawer-quoted-phrase-search");
+});

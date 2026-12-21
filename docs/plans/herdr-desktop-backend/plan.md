@@ -48,11 +48,11 @@ Control runs inside an hc terminal; they would make requests on that terminal's 
 | `list` | Live terminals labelled `herdr.space`. `panePid` is the terminal's root pid, `tty` null (shell-ancestry join). Unlabelled hc workers are not listed: Herdr Desktop does not show them, so Mission Control could not focus them. |
 | `write.keys` | `terminal.keys` with a `Record<Key, string>`. |
 | `write.paste` | `terminal.send`, reported as `submitted: true` (the cmux rule), so prompt delivery skips its own Enter. A `blocked` program is refused, never forced. |
-| `write.text` | Single line plus trailing newline only, through `terminal.send`. Anything else is refused with a reason, because hc cannot type without submitting. |
+| `write.text` | `terminal.keys`, typed key by key, with no Enter added. Only ASCII letters, digits, spaces, tabs, newlines and unshifted punctuation are accepted; anything else is refused with a reason, because a shifted symbol's key depends on a keyboard layout the core does not know. |
 | `capture` | `terminal.read`, visible screen. |
 | `paneMode` | null. hc owns the pty and Herdr Desktop has no copy mode. |
-| `select` | `pane.focus --terminal`. |
-| `raise` (new, nullable) | Bare `herdr-app`, then wait for its control socket. Focus step 3 calls it for a self-drawn backend. Every other adapter declares null, which keeps cmux's gap honest. |
+| `select` | `pane.focus --terminal`, only when the window places the terminal in the recorded space, after re-checking the pane. Otherwise left to `raise`. |
+| `raise` (new, nullable) | Bare `herdr-app`, wait for its control socket and for the window to show the terminal in its space, re-check the pane, then `pane.focus`. A window showing another core is refused. Focus step 3 calls it for a self-drawn backend. Every other adapter declares null, which keeps cmux's gap honest. |
 | `clients` | null. |
 | `sessions.spawnDetached` | `space.new --focus false`, verify the returned terminal on our core carries the returned space label, confirm the program started (foreground pid differs from the root pid), side pane by `pane.split`. A window attached to a different core is refused and its space closed. |
 | `kill` / `rename` | `space.close --confirmed true` / `space.rename`. |

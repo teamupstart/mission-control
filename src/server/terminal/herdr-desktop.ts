@@ -140,6 +140,25 @@ function placements(spaces: readonly AppSpace[]): Map<string, Placement> {
   return out;
 }
 
+// Space ids are random, so a window whose local terminals the core never places in those spaces
+// is drawing another core. A window showing no local terminal cannot say, and is not refused.
+function showsAnotherCore(spaces: readonly AppSpace[], terminals: readonly CoreTerminal[]): boolean {
+  const ours = new Set(terminals.map((terminal) => `${terminal.address} ${terminal.labels[SPACE_LABEL] ?? ""}`));
+  let local = 0;
+  for (const space of spaces) {
+    for (const tab of space.tabs) {
+      for (const shown of tab.terminals) {
+        if (shown.terminal.includes("/")) continue;
+        local += 1;
+        if (ours.has(`${shown.terminal} ${space.id}`)) return false;
+      }
+    }
+  }
+  return local > 0;
+}
+
+const ANOTHER_CORE_ERROR = "Herdr Desktop is open, but its window shows a different herdr-core session than the one Mission Control reads. Check that the app and Mission Control use the same HC_SESSION.";
+
 function whereParts(terminal: CoreTerminal): { space: string | null; tab: string | null } {
   const where = terminal.labels.where;
   if (!where) return { space: null, tab: null };
@@ -322,6 +341,9 @@ export function herdrDesktopMultiplexer(
       if (placements(shown.value).get(ours.value)?.spaceId !== target.session) {
         return { ok: true, outcomeUnknown: false };
       }
+      // The core can restart while the window answers; re-check just before focusing.
+      const rechecked = await stillOurs(target);
+      if (!rechecked.ok) return asTerminal(rechecked);
       const focused = await client.focusTerminal(ours.value);
       if (!focused.ok && focused.code === WINDOW_CLOSED) return { ok: true, outcomeUnknown: false };
       return asTerminal(focused);
@@ -334,6 +356,8 @@ export function herdrDesktopMultiplexer(
       if (!raised.ok) return raised;
       const placed = await waitForPlacement(ours.value, target.session);
       if (!placed.ok) return placed;
+      const rechecked = await stillOurs(target);
+      if (!rechecked.ok) return asTerminal(rechecked);
       return asTerminal(await client.focusTerminal(ours.value));
     },
 
@@ -433,6 +457,12 @@ export async function herdrDesktopProbe(
   const core: HerdrDesktopProbe["core"] = status.ok
     ? { state: "ready", version: status.value.version }
     : status.code === CORE_STOPPED ? { state: "stopped" } : { state: "failed", error: status.error };
+  if (status.ok && shown.ok) {
+    const listed = await client.list();
+    if (listed.ok && showsAnotherCore(shown.value, listed.value)) {
+      return { core, window: { failed: ANOTHER_CORE_ERROR } };
+    }
+  }
   const window: HerdrDesktopProbe["window"] = shown.ok
     ? "open"
     : shown.code === WINDOW_CLOSED ? "closed" : { failed: shown.error };
@@ -456,7 +486,13 @@ export async function herdrDesktopOpen(
   const deadline = now() + OPEN_CORE_WAIT_MS;
   for (;;) {
     const status = await client.hello();
-    if (status.ok) return { ok: true, outcomeUnknown: false };
+    if (status.ok) {
+      const [shown, listed] = await Promise.all([client.spaces(), client.list()]);
+      if (shown.ok && listed.ok && showsAnotherCore(shown.value, listed.value)) {
+        return { ok: false, outcomeUnknown: false, error: ANOTHER_CORE_ERROR };
+      }
+      return { ok: true, outcomeUnknown: false };
+    }
     if (status.code !== CORE_STOPPED) {
       return { ok: false, outcomeUnknown: false, error: status.error };
     }

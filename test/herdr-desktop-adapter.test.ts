@@ -551,12 +551,69 @@ test("Setup's probe reads the core and the window separately", async () => {
     await asMac(() => herdrDesktopProbe(fakeApp({ ls: CLOSED }), deps(missing))),
     { core: { state: "stopped" }, window: "closed" },
   );
-  const core = await fakeCore([]);
+  const core = await fakeCore([terminal()]);
   try {
     assert.deepEqual(
       await asMac(() => herdrDesktopProbe(fakeApp({ ls: () => LS() }), deps(core.path))),
       { core: { state: "ready", version: "0.1.23" }, window: "open" },
     );
+    const empty = () => run(JSON.stringify({ spaces: [] }));
+    assert.equal((await asMac(() => herdrDesktopProbe(fakeApp({ ls: empty }), deps(core.path)))).window, "open");
+  } finally {
+    await core.close();
+  }
+});
+
+test("Setup and the Open repair refuse a window that shows another core", async () => {
+  const otherCore = () => run(JSON.stringify({
+    spaces: [{ id: OTHER_SPACE, name: "elsewhere", tabs: [{ id: "tb9", name: "main", terminals: [
+      { terminal: "t3", pane: "p1" }, { terminal: "mini/t1", pane: "p2" },
+    ] }] }],
+  }));
+  const core = await fakeCore([terminal()]);
+  try {
+    const probe = await asMac(() => herdrDesktopProbe(fakeApp({ ls: otherCore }), deps(core.path)));
+    assert.equal(probe.core.state, "ready");
+    assert.match(typeof probe.window === "object" ? probe.window.failed : "", /different herdr-core session.*HC_SESSION/);
+
+    const opened = await asMac(() => herdrDesktopOpen(
+      fakeApp({ status: () => run(JSON.stringify({ open: true })), ls: otherCore }),
+      deps(core.path),
+    ));
+    assert.equal(opened.ok, false);
+    assert.equal(opened.outcomeUnknown, false);
+    assert.match(opened.error ?? "", /different herdr-core session/);
+
+    const remoteOnly = () => run(JSON.stringify({
+      spaces: [{ id: OTHER_SPACE, name: "ssh", tabs: [{ id: "tb9", name: "main", terminals: [{ terminal: "mini/t1", pane: "p2" }] }] }],
+    }));
+    const remote = await asMac(() => herdrDesktopProbe(fakeApp({ ls: remoteOnly }), deps(core.path)));
+    assert.equal(remote.window, "open", "terminals on another machine say nothing about this core");
+  } finally {
+    await core.close();
+  }
+});
+
+test("focus re-checks the pane after the window answers, so a restored shell is never focused", async () => {
+  const terminals = [terminal()];
+  const core = await fakeCore(terminals);
+  try {
+    for (const action of ["select", "raise"] as const) {
+      terminals[0] = terminal();
+      const calls: AppCall[] = [];
+      const mux = herdrDesktopMultiplexer(fakeApp({
+        status: () => run(JSON.stringify({ open: true })),
+        ls: () => {
+          terminals[0] = terminal({ pid: 101 });
+          return LS();
+        },
+        "do pane.focus": OK_DO,
+      }, calls), deps(core.path));
+      const result = await asMac(() => mux[action]!(TARGET));
+      assert.equal(result.ok, false, action);
+      assert.match(result.error ?? "", /no longer the pane Mission Control recorded/);
+      assert.equal(calls.some((call) => call.args[1] === "pane.focus"), false, `${action} never focuses the replacement`);
+    }
   } finally {
     await core.close();
   }
@@ -881,7 +938,7 @@ test("herdrDesktopOpen waits for core startup after window opens and fails fast 
       }),
     ));
     assert.deepEqual(result, { ok: true, outcomeUnknown: false });
-    assert.equal(connects, 3);
+    assert.equal(connects, 4, "three tries for the core, then one read to compare it with the window");
   } finally {
     await core.close();
   }

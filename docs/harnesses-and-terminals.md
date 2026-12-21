@@ -631,15 +631,17 @@ screen.
 Focus calls `pane.focus` only when the window places the terminal in its recorded space, and
 otherwise leaves the pane to the raise step. Raise runs a bare `herdr-app` detached, which brings
 an open window forward or opens a closed one. It waits up to 10 seconds for the window to answer
-and up to 2 seconds for it to show the terminal in its space, then focuses the pane. A window that
+and up to 2 seconds for it to show the terminal in its space, re-checks the pane, then focuses it. A window that
 still shows another space is refused with an error naming `HC_SESSION`. It needs no
 terminal app, so its Setup row shows **Needs no terminal**. Rename renames the space, and close
 closes the space and every terminal in it.
 
 The Herdr Desktop row in **Settings > Setup** is satisfied only when both `herdr-app` and `hc` are
-found, the core Mission Control addresses answers, and the window is open. A closed window or a
+found, the core Mission Control addresses answers, and the window is open and draws that core.
+Space ids are random, so a window showing local terminals that the core does not place in the same
+spaces is reported as showing another `HC_SESSION`. A window showing no local terminal is accepted. A closed window or a
 stopped core offers **Open Herdr Desktop**, which opens the app and reports success only once that
-core answers, waiting up to 3 seconds for it. Mission Control never starts the core itself.
+core answers, waiting up to 3 seconds for it, and the window does not show another core. Mission Control never starts the core itself.
 
 Not covered: other machines Herdr Desktop reaches over SSH, Linux and Windows hosts, `hc`
 terminals the window does not show, and raising the window from another macOS Space.

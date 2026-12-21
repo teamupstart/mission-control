@@ -979,6 +979,64 @@ for (const scheduled of [false, true]) {
     });
   }
 }
+
+test("default dispatch applies auto permission mode across Claude, Codex, and Gemini", async () => {
+  // No setHarnessesConfig or feature-flag overrides: shipped defaults govern runtime
+  // selection, Gemini availability, and autoModeOnDispatch.
+  const registry = new Registry();
+  for (const agent of ["claude", "codex", "gemini"] as const) {
+    registry.upsertTask(
+      mkTask({
+        id: `task-default-auto-${agent}`,
+        status: "dispatching",
+        repoRoot: seedRepo(`default-auto-${agent}-repo`),
+        agent,
+      }),
+    );
+  }
+  const supervisor = fakeSupervisor(registry);
+  const dispatcher = new Dispatcher(registry, async () => {}, {
+    supervisor,
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+
+  await dispatcher.dispatch("task-default-auto-claude");
+  await dispatcher.dispatch("task-default-auto-codex");
+  await dispatcher.dispatch("task-default-auto-gemini");
+
+  const modesByAgent = new Map(supervisor.starts.map((start) => [start.agent, start.permissionMode]));
+  assert.equal(modesByAgent.get("claude"), "auto");
+  assert.equal(modesByAgent.get("codex"), "approveForMe");
+  assert.equal(modesByAgent.get("gemini"), "auto");
+
+  // Explicitly disabling autoModeOnDispatch clears permissionMode for all three harnesses.
+  setHarnessesConfig({ autoModeOnDispatch: false });
+  const disabledRegistry = new Registry();
+  const disabledSupervisor = fakeSupervisor(disabledRegistry);
+  const disabledDispatcher = new Dispatcher(disabledRegistry, async () => {}, {
+    supervisor: disabledSupervisor,
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  for (const agent of ["claude", "codex", "gemini"] as const) {
+    disabledRegistry.upsertTask(
+      mkTask({
+        id: `task-disabled-auto-${agent}`,
+        status: "dispatching",
+        repoRoot: seedRepo(`disabled-auto-${agent}-repo`),
+        agent,
+      }),
+    );
+    await disabledDispatcher.dispatch(`task-disabled-auto-${agent}`);
+    assert.equal(disabledRegistry.getTask(`task-disabled-auto-${agent}`)?.status, "running");
+  }
+  assert.equal(disabledSupervisor.starts.length, 3);
+  for (const start of disabledSupervisor.starts) {
+    assert.equal(start.permissionMode, null, `${start.agent} should receive null when autoModeOnDispatch is false`);
+  }
+});
+
 test("dispatching a shelved Gemini task with an effort-suffixed model normalizes to base model and effort while honoring explicit overrides", async (t) => {
   applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: true });
   t.after(() => {

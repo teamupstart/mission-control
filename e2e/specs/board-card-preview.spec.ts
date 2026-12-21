@@ -72,9 +72,10 @@ test("the preview redraws as items are toggled, and never navigates", async ({
   await expect(card.locator(".tile-goal")).toBeVisible();
   await expect(card.locator(".rt-model")).toBeVisible();
   await expect(card.locator(".tile-branch")).toBeVisible();
-  // ...and the one item that ships off, which the preview reports honestly rather than
+  // ...and the items that ship off, which the preview reports honestly rather than
   // showing the operator a card they do not have.
   await expect(card.locator(".tile-worktree")).toHaveCount(0);
+  await expect(card.locator(".mode")).toHaveCount(0);
 
   if (process.env.MC_E2E_EVIDENCE === "1") {
     mkdirSync(EVIDENCE, { recursive: true });
@@ -128,15 +129,16 @@ test("the preview redraws as items are toggled, and never navigates", async ({
   await expect(card.locator(".wf-tile-peek-name")).toContainText("No-Mistakes Review");
   expect(runReads, "the preview fetched a workflow run that does not exist").toEqual([]);
 
-  // Conversation header and Working indicator live in the Conversation sub-panel (4 more items).
+  // Conversation header and Working indicator live in the Conversation sub-panel (5 more items).
   await openDisplaySection(page, "Conversation");
   const convHeader = page.locator('[data-anchor="display/conversation-header"]');
   const workingInd = page.locator('[data-anchor="display/working-indicator"]');
   await expect(convHeader.getByRole("heading", { name: "Conversation header" })).toBeVisible();
   await expect(convHeader.getByRole("checkbox", { name: "Git branch", exact: true })).toBeVisible();
+  await expect(convHeader.getByRole("checkbox", { name: "Session permission mode", exact: true })).toBeVisible();
   await expect(workingInd.getByRole("heading", { name: "Working indicator" })).toBeVisible();
   await expect(workingInd.getByRole("checkbox", { name: "Reply box progress bar", exact: true })).toBeVisible();
-  await expect(convHeader.getByRole("checkbox")).toHaveCount(2);
+  await expect(convHeader.getByRole("checkbox")).toHaveCount(3);
   await expect(workingInd.getByRole("checkbox")).toHaveCount(2);
 });
 

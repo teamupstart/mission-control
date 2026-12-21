@@ -144,7 +144,7 @@ export const DISPLAY_ITEMS = [
     group: "card",
     label: "Permission mode",
     description:
-      "What this session is allowed to do right now, as a control you can change from the board. Hidden, the mode is still shown and changeable in the console detail.",
+      "What this session is allowed to do right now, as a control you can change from the board. It ships OFF so auto mode stays out of the way; check it to show and change the mode on board cards. Independent of the conversation header's Session permission mode item.",
   },
   {
     id: "cost",
@@ -256,6 +256,15 @@ export const DISPLAY_ITEMS = [
     // would not be able to either.
     description:
       "The git branch above the conversation. Independent of the card's Branch item, so you can keep the branch on the card and drop it here.",
+  },
+  {
+    id: "detailMode",
+    group: "conversation",
+    label: "Session permission mode",
+    // Distinct from the card's "Permission mode" label so each checkbox keeps a unique
+    // accessible name, mirroring "Branch" / "Git branch" and "Worktree" / "Working directory".
+    description:
+      "The permission mode badge and picker in the conversation header. It ships OFF so auto mode stays out of the way; check it to see or change the session's permission mode from the console header. Independent of the board card's Permission mode item.",
   },
   /**
    * The conversation's working indicator, beyond its base row.

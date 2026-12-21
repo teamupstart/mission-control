@@ -223,6 +223,7 @@ interface Line {
   job?: string;
   start?: number;
   finish?: number;
+  overlapOnsetUs?: number;
   stopped?: boolean;
 }
 
@@ -361,6 +362,16 @@ export class ConversationQuestions {
     this.play(e, lines[0]!);
   }
 
+  // Always-on can recognize speech over the last frames after playback
+  // finishes naturally. Bind that verified onset only to this readback.
+  readbackOverlap(onsetUs: number, job: string) {
+    const line = this.active?.line;
+    if (this.active?.proposal && line?.job === job && line.start !== undefined &&
+        line.finish !== undefined && onsetUs >= line.start && onsetUs < line.finish) {
+      line.overlapOnsetUs = onsetUs;
+    }
+  }
+
   accept(turn: ConversationTurn): boolean {
     const at = turn.pressedAtUs;
     if (at <= this.retiredThrough) return true;
@@ -388,7 +399,7 @@ export class ConversationQuestions {
     const after = line.finish !== undefined && at > line.finish;
     const interrupt = line.start !== undefined && at >= line.start && turn.interruptedJob === line.job &&
       (line.stopped || line.finish !== undefined) && line.job !== undefined;
-    if (!after && !(e.proposal && interrupt)) {
+    if (!after && !(e.proposal && (interrupt || line.overlapOnsetUs === at))) {
       // A stop with no matching capture cannot leave a later, unrelated yes armed.
       if (line.stopped && !turn.interruptedJob) this.repeat(e);
       return true;

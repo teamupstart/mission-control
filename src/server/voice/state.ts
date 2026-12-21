@@ -1920,7 +1920,7 @@ export class VoiceStateStore {
       // The physical onset can precede the last frame even when recognition
       // arrives on the resumed grant. Carry only the authenticated overlap.
       if (phrase.overlapJob && phrase.stoppedUs !== undefined && onsetUs < phrase.stoppedUs) {
-        this.conversation?.input.interrupt(onsetUs, phrase.overlapJob);
+        this.conversation?.readbackOverlap(onsetUs, phrase.overlapJob);
       }
       return { kind: "current" };
     }

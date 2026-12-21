@@ -773,9 +773,11 @@ export function ReviewCard({
             queued: "Wait for Voice to read back your answer.",
             confirming: "Say yes to send your spoken answer, or say no to cancel.",
           }[exchange.phase] : "Voice may still ask this question."}</span>
-          <button type="button" className="btn" onClick={() => void cancelConversationQuestion?.()}>
-            {exchange ? "Cancel voice answer" : "Retry cancellation"}
-          </button>
+          <Tooltip label="Stop Voice from answering this question and keep your draft in the inbox">
+            <button type="button" className="btn" onClick={() => void cancelConversationQuestion?.()}>
+              {exchange ? "Cancel voice answer" : "Retry cancellation"}
+            </button>
+          </Tooltip>
         </div>
         {cancelFailed &&
           <span role="alert">Could not cancel. Try again or end the conversation.</span>}

@@ -157,6 +157,7 @@ for (const [mode, layout] of [["push-to-talk", "console"], ["always-on", "board"
       await queuedDraft.fill("New England");
       await expect(queuedError).toContainText("Try again or end the conversation.");
       await expect(retry).toBeEnabled();
+      await expect(retry).toHaveAccessibleDescription("Stop Voice from answering this question and keep your draft in the inbox");
       await expect(queuedDraft).toHaveValue("New England");
       await capture("voice-conversation-answers", region, layout + "-queued-retry");
       const withdrawn = page.waitForResponse(cancelUrl);

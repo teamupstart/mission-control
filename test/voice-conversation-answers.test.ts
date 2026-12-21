@@ -93,6 +93,23 @@ test("guest requires fresh physical onset after the complete question, then a se
   assert.deepEqual(outcomes.map(o => o.result), ["submitted"]);
 });
 
+test("naturally finished readback accepts only the verified overlapping onset without a playback interruption", async t => {
+  const { exchange, review, event, capture, say, answers, last, play } = fixture(t);
+  assert.ok(exchange.offer(review));
+  play();
+  await say("Green");
+  event("started");
+  const unrelated = capture("yes");
+  const overlap = capture("yes");
+  event("finished");
+  exchange.readbackOverlap(unrelated.onsetUs, "other job");
+  await say(unrelated);
+  assert.equal(answers.length, 0);
+  exchange.readbackOverlap(overlap.onsetUs, last().job);
+  await say(overlap);
+  assert.deepEqual(answers, [{ reviewId: review.id, text: "Green", selections: null }]);
+});
+
 test("Yes is a choice before it can be confirmation, correction fences delayed recognition and stale jobs", async t => {
   const { exchange, review, last, play, say, event, capture, answers } = fixture(t, question(["Yes", "Green"]));
   exchange.offer(review);

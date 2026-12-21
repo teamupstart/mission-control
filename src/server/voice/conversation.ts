@@ -71,6 +71,10 @@ export class VoiceConversationCoordinator {
   private readonly questions?: ConversationQuestions;
   private readonly outcomes = new Set<(event: ExchangeOutcome) => void>();
 
+  readbackOverlap(onsetUs: number, job: string) {
+    this.questions?.readbackOverlap(onsetUs, job);
+  }
+
   cancelQuestion(request: ConversationCancellation): "cancelled" | "inactive" | "conflict" {
     if (this.questions?.cancel(request)) return "cancelled";
     // Edits can also target inbox-only reviews. Distinguish confirmed absence

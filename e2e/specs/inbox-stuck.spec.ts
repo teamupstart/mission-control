@@ -158,7 +158,7 @@ async function seedParkedRun(page: Page, daemon: DaemonHandle, name: string): Pr
   const published = await api<{ version: { id: string } }>(
     daemon, `/api/workflows/${workflow.workflow.id}/publish`, { expectedDraftRevision: 1 });
   const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
-    workflowVersionId: published.version.id, sessionId, deliveryMode: "preview",
+    workflowVersionId: published.version.id, sessionId, deliveryMode: "preview", maxRepairRounds: 4,
   });
   const submitted = await api<{ run: { id: string } }>(
     daemon, `/api/workflow-bindings/${binding.id}/submit`, { requestId: `e2e-stuck-${name}` });
@@ -197,14 +197,6 @@ test("Resubmit on a real parked run's Stalled card reopens that run through the 
   await expect(row.getByRole("button", { name: "Continue" })).toHaveCount(0);
   await capture(row, "07-real-parked-resubmit", page);
 
-  // Nothing changed since the round: the daemon refuses until someone confirms an unchanged
-  // resubmission, which only the run's own page offers, so the card says to go there.
-  await row.getByRole("button", { name: "Resubmit", exact: true }).click();
-  await expect(row.getByRole("alert")).toHaveText(
-    "The repository has not changed since round 1; confirm an unchanged resubmission to review it anyway. Open run to confirm it there.");
-  expect((await runOf(daemon, runId)).round).toBe(parked.round);
-  await capture(row, "08-real-parked-unchanged", page);
-
   // Open run leaves the Board for that run's page on the Runs page.
   await row.getByRole("button", { name: "Open run", exact: true }).click();
   await expect.poll(() => new URL(page.url()).hash).toBe(`#/runs/${encodeURIComponent(runId)}`);
@@ -212,6 +204,39 @@ test("Resubmit on a real parked run's Stalled card reopens that run through the 
   await page.goBack();
   await expect(row).toBeVisible({ timeout: 15_000 });
 
+  // One Stalled action starts a review on the same head.
+  const submitted = page.waitForResponse(`**/api/workflow-runs/${runId}/resubmit`);
+  await row.getByRole("button", { name: "Resubmit", exact: true }).click();
+  expect((await submitted).ok()).toBe(true);
+  await expect.poll(async () => (await runOf(daemon, runId)).round).toBe(parked.round + 1);
+  await expect(row.getByRole("alert")).toHaveCount(0);
+
+  // The Inbox evidence composer can also start a review on the unchanged checkout.
+  const preview = (enabled: boolean) => api(daemon, "/api/feature-flags",
+    { kind: "flag", id: "workflow-inbox-cards", enabled }, "PUT");
+  await preview(true);
+  const inboxLink = row.getByRole("button", { name: "In your Inbox" });
+  await expect(inboxLink).toBeVisible({ timeout: 20_000 });
+  await expect(row.getByRole("button", { name: /Dismiss .* from Stalled/ })).toHaveCount(0);
+  await expect(row.getByRole("button", { name: "Resubmit", exact: true })).toHaveCount(0);
+  await inboxLink.click();
+  const card = page.getByRole("region", { name: "Workflow run: Stuck review" });
+  await expect(page.getByRole("option").filter({ hasText: "Stuck review" })).toHaveCount(1);
+  await card.getByRole("button", { name: "Preview fresh evidence", exact: true }).click({ timeout: 20_000 });
+  await card.getByRole("button", { name: "Submit fresh capture" }).click();
+  await expect.poll(async () => {
+    const next = await runOf(daemon, runId);
+    return next.round === parked.round + 2 && next.status === "waiting_for_session";
+  }, { timeout: 60_000 }).toBe(true);
+  await expect(card.getByRole("button", { name: "Preview unchanged", exact: true })).toHaveCount(0);
+  await preview(false);
+  await expect(card).toBeHidden();
+  await page.keyboard.press("Escape");
+
+  // The next parked round again offers the ordinary Stalled action with the flag off.
+  const resubmit = row.getByRole("button", { name: "Resubmit", exact: true });
+  await expect(resubmit).toBeVisible({ timeout: 30_000 });
+  await expect(row.getByRole("button", { name: "In your Inbox" })).toHaveCount(0);
   // The session's fix lands in its checkout, as it does when an agent fixed the findings and
   // went quiet. Now Resubmit opens the next round.
   const cwd = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.id === sessionId)!.cwd!;
@@ -221,11 +246,11 @@ test("Resubmit on a real parked run's Stalled card reopens that run through the 
   // Keep the previous round in every stall poll so only a live run update can retire its controls.
   const previousRound = await api(daemon, "/api/away/stalls");
   await page.route("**/api/away/stalls", route => route.fulfill({ json: previousRound }));
-  await row.getByRole("button", { name: "Resubmit", exact: true }).click();
+  await resubmit.click();
 
   // The daemon opened the next round on the same run.
-  await expect.poll(async () => (await runOf(daemon, runId)).round, { timeout: 60_000 }).toBe(parked.round + 1);
+  await expect.poll(async () => (await runOf(daemon, runId)).round, { timeout: 60_000 }).toBe(parked.round + 3);
   // And the session is no longer stalled on that round.
-  await expect(page.getByRole("group").filter({ hasText: `Stuck review repair round ${parked.round} never reopened` }))
+  await expect(row.filter({ hasText: `Stuck review round ${parked.round + 2} never reopened` }))
     .toHaveCount(0, { timeout: 30_000 });
 });

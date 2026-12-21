@@ -56,12 +56,18 @@ function refuseUnsupported(opts: LlmRunOptions): void {
 
 async function runGemini(prompt: string, opts: LlmRunOptions = {}): Promise<string> {
   refuseUnsupported(opts);
+  if (opts.isolated && (opts.grant || opts.reviewConversation || (opts.images && opts.images.length > 0))) {
+    throw new Error("gemini runner refused isolated call with unsupported options");
+  }
   // Resolved per call so a Settings edit reaches the next run rather than the next restart.
   if (resolveGeminiTransport() === "sdk") {
     // Spend is reported by the SDK call itself, before its blocked and empty-reply checks.
     const result = await runGeminiSdkOneShot(prompt, opts, geminiSdkDeps, (runId, models) =>
       reportGeminiSpend(opts, runId, models));
     return result.text.trim();
+  }
+  if (opts.isolated) {
+    throw new Error("gemini headless agy transport cannot guarantee an isolated tool-free call");
   }
   return runAgyOneShot(withPromptSchema(prompt, opts.schema), opts, (runId, models) => reportGeminiSpend(opts, runId, models));
 }
@@ -121,6 +127,9 @@ export const geminiRunner: LlmRunner = {
    */
   get structuredOutput(): LlmStructuredOutputSpec | null {
     return resolveGeminiTransport() === "sdk" ? SDK_STRUCTURED_OUTPUT : null;
+  },
+  get isolatedCallSupported(): boolean {
+    return resolveGeminiTransport() === "sdk";
   },
   sandbox: null,
   // Each headless run keeps agy's conversation, transcript and logs in its own private

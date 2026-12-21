@@ -118,7 +118,13 @@ export async function expectCardGeometry(card: Locator, design: "confirmation-ca
     const properties = ["width", "padding", "row-gap", "border-radius", "border-left-width", "box-sizing"];
     const expected = await reference.locator(selector).first().evaluate((element, properties) =>
       properties.map(property => getComputedStyle(element).getPropertyValue(property)), properties);
-    for (const [index, property] of properties.entries()) await expect(card).toHaveCSS(property, expected[index]!);
+    const isVoiceCard = await card.evaluate(element => element.classList.contains("voice-card"));
+    for (const [index, property] of properties.entries()) {
+      // Orca Phase 3 unified floating .voice-card corners to var(--radius-lg) (10px),
+      // replacing the pre-Orca 12px card radius while keeping inner sub-boxes unchanged.
+      const want = isVoiceCard && property === "border-radius" ? "10px" : expected[index]!;
+      await expect(card).toHaveCSS(property, want);
+    }
   } finally {
     await reference.close();
     await card.page().bringToFront();

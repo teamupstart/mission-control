@@ -15,6 +15,7 @@ import { cmuxMultiplexer } from "./cmux.ts";
 import { defaultExec, type TerminalExec } from "./exec.ts";
 import { ghosttyEmulator } from "./ghostty.ts";
 import { herdrMultiplexer } from "./herdr.ts";
+import { herdrDesktopMultiplexer } from "./herdr-desktop.ts";
 import { itermEmulator } from "./iterm.ts";
 import { macosTerminalEmulator } from "./macos-terminal.ts";
 import { tmuxMultiplexer } from "./tmux.ts";
@@ -90,6 +91,7 @@ export function multiplexers(exec: TerminalExec = defaultExec): Record<Multiplex
   return {
     tmux: tmuxMultiplexer(exec),
     herdr: herdrMultiplexer(exec),
+    "herdr-app": herdrDesktopMultiplexer(exec),
     cmux: cmuxMultiplexer(exec),
   };
 }

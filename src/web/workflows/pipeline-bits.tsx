@@ -1,6 +1,8 @@
+import { ArrowRight, Check, Flag, Play, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import type { WorkflowCompletionPolicy } from "@shared/workflow.ts";
 import type { PipelineStatus } from "@shared/workflow-stage-status.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { duration } from "../lib/format.ts";
 
@@ -413,7 +415,7 @@ export function CarriedProvenance({
 }): React.JSX.Element {
   const body = (
     <>
-      <span className="wf-carried-tick" aria-hidden>✓</span>
+      <span className="wf-carried-tick" aria-hidden="true"><Icon icon={Check} size="xs" /></span>
       <span className="wf-carried-text">Passed in {roundLabel}</span>
     </>
   );
@@ -427,7 +429,7 @@ export function CarriedProvenance({
         aria-label={`Passed in ${roundLabel}. Show that round.`}
       >
         {body}
-        <span className="wf-carried-go" aria-hidden>→</span>
+        <span className="wf-carried-go" aria-hidden="true"><Icon icon={ArrowRight} size="xs" /></span>
       </button>
     </Tooltip>
   );
@@ -453,7 +455,7 @@ export function StageSeam({
       <span className="wf-pipeline-gate-slot">
         {gate && <span className="wf-pipeline-gate">{gate}</span>}
       </span>
-      <span className="wf-pipeline-seam-line" aria-hidden>→</span>
+      <span className="wf-pipeline-seam-line" aria-hidden="true"><Icon icon={ArrowRight} size="md" /></span>
       {children}
     </div>
   );
@@ -475,7 +477,9 @@ export function TerminusCard({
 }): React.JSX.Element {
   return (
     <section className={`wf-pipeline-terminus is-${kind}`} {...itemAttributes(item)}>
-      <span className="wf-pipeline-terminus-mark" aria-hidden>{kind === "session" ? "◇" : "◆"}</span>
+      <span className="wf-pipeline-terminus-mark" aria-hidden="true">
+        <Icon icon={kind === "session" ? Play : Flag} size="sm" />
+      </span>
       <span className="wf-pipeline-terminus-body">
         <span className="wf-pipeline-terminus-name">{name}</span>
         {subtitle && <span className="wf-pipeline-terminus-sub">{subtitle}</span>}
@@ -526,7 +530,7 @@ export function InspectorFooter({
         className="wf-pipeline-inspector"
         aria-label="GitHub Inspector, the fixed completion policy after End"
       >
-        <span className="wf-pipeline-inspector-mark" aria-hidden>✦</span>
+        <span className="wf-pipeline-inspector-mark" aria-hidden="true"><Icon icon={Sparkles} size="sm" /></span>
         <span className="wf-pipeline-inspector-body">
           <span className="wf-pipeline-inspector-name">
             GitHub Inspector

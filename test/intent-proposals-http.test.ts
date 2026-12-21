@@ -51,6 +51,8 @@ const app = buildApp({
 });
 const operator = { host: "127.0.0.1:7317", "content-type": "application/json" };
 const agent = { ...operator, "x-harness-token": ensureToken() };
+/** The operator's dashboard fetch, which the browser marks same-origin: the only `human` answerer. */
+const dashboard = { ...operator, "sec-fetch-site": "same-origin" };
 const cli = { ...agent, "x-harness-surface": "cli" };
 const sent: string[] = [];
 bindIntentNoticeOutbox({ submitIntentNotice: (_id, text) => (sent.push(text), { ok: true }) });
@@ -87,7 +89,7 @@ function card(session: Session, proposed = "Write the docs"): ReviewItem {
 
 const post = (path: string, body: unknown, headers: Record<string, string> = operator, method = "POST") =>
   app.request(path, { method, headers, body: JSON.stringify(body) });
-const resolve = (id: string, choice: "accept" | "keep", extra: Record<string, unknown> = {}, headers: Record<string, string> = operator) =>
+const resolve = (id: string, choice: "accept" | "keep", extra: Record<string, unknown> = {}, headers: Record<string, string> = dashboard) =>
   post(`/api/reviews/${id}/resolve`, {
     action: "answer", by: "human",
     selections: [{ decisionId: INTENT_PROPOSAL_DECISION, selected: [choice], other: null }], ...extra,
@@ -99,7 +101,7 @@ test("only the operator answers a card through the review route; an armed click 
   const review = card(session);
   const refused = await resolve(review.id, "accept", {}, agent);
   assert.equal(refused.status, 403);
-  const foreman = await resolve(review.id, "accept", {}, { ...operator, "x-mission-operation-actor": "foreman" });
+  const foreman = await resolve(review.id, "accept", {}, { ...dashboard, "x-mission-operation-actor": "foreman" });
   assert.equal(foreman.status, 403);
   assert.equal(registry.getReview(review.id)?.status, "pending");
 

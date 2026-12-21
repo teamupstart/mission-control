@@ -505,6 +505,8 @@ export function tmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
       return selected;
     },
 
+    raise: null,
+
     sessions: {
       async serverStopped() {
         // The default server, which is where a legacy home with a plain name was created.

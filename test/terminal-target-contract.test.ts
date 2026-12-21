@@ -20,6 +20,7 @@ import type {
   TerminalResult,
 } from "../src/server/terminal/types.ts";
 import { PLAIN_NAMES } from "../src/server/terminal/names.ts";
+import { setTerminalPreviewFlagReader } from "../src/server/terminal/previews.ts";
 import { EMU_BIN, FAIL, MUX_BIN, OK, fakeEmulator, fakeMultiplexer } from "./helpers/terminal-fakes.ts";
 
 // What is at stake: every row of the terminal menu is a PROMISE that pressing it puts a
@@ -119,11 +120,15 @@ const emuOnly = (spec: BinSpec): boolean => spec === EMU_BIN;
 const nothingInstalled = (): boolean => false;
 
 test("every registered backend gets a row, multiplexers first, unavailable ones included", () => {
+  // Every preview on, so "every registered backend" means every one.
+  setTerminalPreviewFlagReader(() => true);
   const views = terminalTargetViews(
     deps({
       multiplexers: {
         tmux: recordingMux().backend,
         herdr: recordingMux({ mux: { id: "herdr", label: "Herdr" } }).backend,
+        "herdr-app": recordingMux({ sessions: { attachArgv: null }, mux: { id: "herdr-app", label: "Herdr Desktop" } })
+          .backend,
         cmux: recordingMux({ sessions: { attachArgv: null }, mux: { id: "cmux", label: "cmux" } })
           .backend,
       },
@@ -139,6 +144,7 @@ test("every registered backend gets a row, multiplexers first, unavailable ones 
     }),
   );
 
+  setTerminalPreviewFlagReader(() => false);
   assert.deepEqual(views.map((v) => v.id), [...TERMINAL_BACKEND_IDS]);
   // Order is not incidental: it is the order the menu draws in, and it is one array's, not
   // this module's. A nesting rule read off `@shared/terminal.ts` rather than restated here.
@@ -176,6 +182,25 @@ test("an uninstalled emulator says so, and nothing is spawned to find out", () =
   // The menu is drawn from the filesystem, never by trying it: a probe that opened a window
   // to discover whether it could would be a menu that opens four terminals to draw itself.
   assert.deepEqual(emu.opened, [], "asking whether a backend is available must launch nothing");
+});
+
+test("a preview backend is left out of the menu while its flag is off, and shown once on", () => {
+  // Unlike an uninstalled backend, a preview that is off is not this machine's to fix.
+  const desktop = fakeMultiplexer({
+    id: "herdr-app", label: "Herdr Desktop", sessions: sessions({ attachArgv: null }),
+  });
+  const machine = deps({ multiplexers: { "herdr-app": desktop } });
+  try {
+    setTerminalPreviewFlagReader(() => false);
+    assert.deepEqual(terminalTargetViews(machine).map((view) => view.id), []);
+    setTerminalPreviewFlagReader(() => true);
+    const [view] = terminalTargetViews(machine);
+    assert.equal(view?.id, "herdr-app");
+    assert.equal(view?.unavailable, null);
+    assert.equal(view?.needsTerminalApp, false);
+  } finally {
+    setTerminalPreviewFlagReader(() => false);
+  }
 });
 
 test("an emulator that cannot be launched into is a different sentence from an absent one", () => {

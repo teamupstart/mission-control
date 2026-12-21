@@ -2,7 +2,7 @@ import type { HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-d
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import { TASK_KIND_INFO } from "../../shared/task.ts";
 import { STATE_GLYPH, span, type PaneRole, type PaneSpan } from "../../mod/pane/roles.ts";
-import { clip, plain } from "../../mod/pane/text.ts";
+import { clip, plain, wrap } from "../../mod/pane/text.ts";
 import { ENDED_RUN, fit, fitSpans, shortFailureName, workflowLines } from "../../mod/pane/workflow-block.ts";
 import { PENDING_LABEL, autopilotOn, dotted, durationLabel, hasRunnableFix } from "./inbox-model.ts";
 
@@ -243,6 +243,7 @@ export function waitingOn(item: HomeDispatchInboxItem): PaneSpan {
     // A form the pane walks in place is dashboard-only to an older mod, not to this one.
     return span(item.pending.dashboardOnly && !item.pending.form ? `${label} ↗` : label, "waiting");
   }
+  if (item.run?.attention) return span(plain(item.run.attention.cause), "blocked");
   if (item.run?.blockedReason) return span(`blocked · ${plain(item.run.blockedReason)}`, "blocked");
   return span(item.state, item.state === "blocked" || item.state === "failed" ? "blocked" : "waiting");
 }
@@ -256,13 +257,18 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
   const waited = now > item.changedAt ? `waited ${durationLabel(now - item.changedAt)}` : null;
   const question = item.pending?.question ?? item.pending?.summary ?? null;
   const facts = [span(dotted([waited, elsewhere(item)]), "meta"), ...(waited || elsewhere(item) ? [span(" · ", "meta")] : []), waitingOn(item)];
+  const stop = !item.pending && item.run?.attention;
+  const description = stop
+    ? wrap(dotted([plain(stop.cause) + (stop.need === "stall" ? ` for ${durationLabel(now - stop.since)}` : ""), elsewhere(item)]), columns)
+      .map(line => [span(line, "blocked")])
+    : [facts];
   // A run blocked on its budget shows its rounds, so the fixes under the card read against them.
   const rounds = fixAware && item.run ? roundsLine(item.run, true) : null;
   return {
     key: `needs:${item.taskId}`,
     label: `${plain(item.title)}, needs you`,
     heading: heading(glyphFor("waiting"), item.title, columns),
-    lines: [facts, ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
+    lines: [...description, ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
     attention: true,
     follow: { taskId: item.taskId, title: item.title },
   };

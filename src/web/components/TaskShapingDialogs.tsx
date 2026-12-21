@@ -8,8 +8,9 @@ import {
   shaperReceives,
 } from "../lib/shaping-settings.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
+import { AttachedRepoChips } from "./AttachedRepoChips.tsx";
 import { RepoCombobox } from "./RepoCombobox.tsx";
-import { RoutedSkills } from "./ShapingChip.tsx";
+import { OverlapNote, RoutedSkills } from "./ShapingChip.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const STAGE_LABEL: Record<string, string> = { gather: "Gather", select: "Select", route: "Route" };
@@ -23,7 +24,7 @@ const MANIFEST_INPUT_MAX_CHARS = 4 * SHAPING_LIMITS.entryJsonBytes;
 
 /** Runs one dry run for the dialog. A failed request, as opposed to a failed shaper, is `ok: false`. */
 export type ShapingTestRunner = (
-  request: { id: string; repository: string; prompt: string; expect?: string },
+  request: { id: string; repository: string; additionalRepositories?: string[]; prompt: string; expect?: string; manifest?: string },
   signal: AbortSignal,
 ) => Promise<{ ok: true; run: ShapingRun } | { ok: false; aborted: boolean; reason: string }>;
 
@@ -253,6 +254,13 @@ export function ShapingImportDialog({ config, busy, locked, saving, error, earli
   );
 }
 
+/** What running a shaper over several repositories means, by the stage it serves. */
+const SEVERAL_REPOSITORIES_NOTE: Record<string, string> = {
+  select: "With more than one repository, an entry is kept only when every repository chose it.",
+  route: "With more than one repository, a skill is kept only when every repository routed it.",
+  gather: "A gatherer's entries are each repository's own text, so every one is kept, labelled by repository.",
+};
+
 const OUTCOME_LABEL: Record<string, string> = {
   ok: "OK", degraded: "Degraded", failed: "Failed", timed_out: "Timed out", invalid: "Invalid reply", unavailable: "Unavailable",
 };
@@ -261,12 +269,19 @@ const OUTCOME_LABEL: Record<string, string> = {
  * Dry-run one shaper against a repository Mission Control knows: whatever its stored choice,
  * nothing is saved, and closing the dialog stops the run.
  */
-export function ShapingTestDialog({ id, label, revision, current, waiting = false, repositories, onTest, onClose }: {
+export function ShapingTestDialog({ id, label, stage = null, revision, manifest = null, current, waiting = false, repositories, onTest, onClose }: {
   id: string;
   label: string;
-  /** The daemon's revision of the definition the operator chose to dry-run. Sent with the run. */
+  /** The shaper's stage, so a note about several repositories says the rule that stage follows. */
+  stage?: string | null;
+  /** The daemon's revision of the registered definition the operator chose to dry-run. Sent with the run. */
   revision: string | null;
-  /** The revision stored for this id now, or null once it is gone. */
+  /**
+   * For a shaper found in the shapers folder, the hash of the manifest the operator chose to
+   * dry-run, sent in place of a revision. The daemon refuses the run once the folder holds another.
+   */
+  manifest?: string | null;
+  /** What this id is bound to now, of the same kind: its revision, or a folder shaper's manifest hash. Null once it is gone. */
   current: string | null;
   /**
    * A write to this shaper was accepted, but the revision it made has not reached the view: `current`
@@ -279,6 +294,10 @@ export function ShapingTestDialog({ id, label, revision, current, waiting = fals
 }): React.JSX.Element {
   const [repos, setRepos] = useState<string[]>([]);
   const [repository, setRepository] = useState("");
+  // Further checkouts the same shaper is run against, as a task with several repositories would be.
+  const [additional, setAdditional] = useState<string[]>([]);
+  // How many checkouts the result on screen was run over, so each entry can say which one it is for.
+  const [ranOver, setRanOver] = useState(1);
   const [prompt, setPrompt] = useState("");
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<ShapingRun | null>(null);
@@ -303,15 +322,23 @@ export function ShapingTestDialog({ id, label, revision, current, waiting = fals
     setResult(null);
     // Bound to the definition this dialog was opened for: the daemon refuses the run if it has
     // been replaced since, so a replacement is never run under this name.
-    const answer = await onTest({ id, repository: repository.trim(), prompt, ...(revision ? { expect: revision } : {}) }, abort.signal);
+    const binding = manifest ? { manifest } : revision ? { expect: revision } : {};
+    // Over several checkouts the path is sent as chosen: `repo ` and `repo` are two checkouts there, and
+    // trimming one would make them one. A single checkout is trimmed, as a typed path always was.
+    const answer = await onTest({
+      id, repository: additional.length > 0 ? repository : repository.trim(), prompt,
+      ...(additional.length > 0 ? { additionalRepositories: additional } : {}), ...binding,
+    }, abort.signal);
     if (abort.signal.aborted) return;
     setRunning(false);
+    setRanOver(1 + additional.length);
     if (answer.ok) setResult(answer.run);
     else setError(answer.reason);
   };
   const summary = result?.summary?.shapers.find((entry) => entry.id === id) ?? result?.summary?.shapers[0] ?? null;
-  // Another window replaced or removed this shaper while the dialog was open.
-  const replaced = current !== revision;
+  // Another window replaced or removed this shaper while the dialog was open, or its folder now
+  // holds another manifest.
+  const replaced = current !== (manifest ?? revision);
   return (
     <Overlay id={OVERLAY_IDS.shapingTest} className="modal shaping-dialog" role="dialog" ariaModal ariaLabel={`Dry-run ${label}`}
       onClose={onClose}>
@@ -325,6 +352,12 @@ export function ShapingTestDialog({ id, label, revision, current, waiting = fals
           <label htmlFor="shaping-test-repo">Repository</label>
           <RepoCombobox id="shaping-test-repo" repos={repos} value={repository} onChange={setRepository}
             disabled={running} placeholder="/path/to/repository" />
+          <AttachedRepoChips primary={repository} attached={additional} repos={repos} onChange={setAdditional} disabled={running} exact
+            attachLabel="Run the shaper against this repository too"
+            addLabel="Run the shaper against another repository too, as a task with several repositories would" />
+          {additional.length > 0 && SEVERAL_REPOSITORIES_NOTE[stage ?? ""] && (
+            <p className="shaping-note">{SEVERAL_REPOSITORIES_NOTE[stage ?? ""]}</p>
+          )}
         </div>
         <label className="shaping-field" htmlFor="shaping-test-prompt">
           <span>Prompt (optional)</span>
@@ -334,8 +367,12 @@ export function ShapingTestDialog({ id, label, revision, current, waiting = fals
         {replaced && (
           <p role="alert" className="shaping-refusal">
             {current === null
-              ? `${label} was removed in another window, so it cannot be dry-run.`
-              : `${label} was replaced in another window since this dialog opened. Close it and dry-run the new definition from its row.`}
+              ? manifest
+                ? `${label} is no longer readable in the shapers folder, so it cannot be dry-run.`
+                : `${label} was removed in another window, so it cannot be dry-run.`
+              : manifest
+                ? `${label} changed in the shapers folder since this dialog opened. Close it and dry-run it again from its row.`
+                : `${label} was replaced in another window since this dialog opened. Close it and dry-run the new definition from its row.`}
           </p>
         )}
         {error && <p role="alert" className="shaping-refusal">{error}</p>}
@@ -353,6 +390,7 @@ export function ShapingTestDialog({ id, label, revision, current, waiting = fals
               </p>
             ) : <p className="shaping-note">It did not apply to this repository.</p>}
             {summary?.reason && <p className="shaping-reason">{summary.reason}</p>}
+            {result.summary && <OverlapNote record={result.summary} />}
             {result.skills && result.skills.length > 0 && (
               <RoutedSkills skills={result.skills} shapers={result.summary?.shapers ?? []} afterWork={undefined} />
             )}
@@ -366,6 +404,7 @@ export function ShapingTestDialog({ id, label, revision, current, waiting = fals
                 <header>
                   <strong>{entry.title ?? entry.id}</strong>
                   <code>{entry.id}</code>
+                  {ranOver > 1 && <span>{`for ${entry.repo}`}</span>}
                   {entry.truncated && <span>{`truncated, ${entry.omittedBytes.toLocaleString()} bytes omitted`}</span>}
                 </header>
                 <pre>{entry.body}</pre>

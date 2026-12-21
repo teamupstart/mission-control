@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { TurnOrigin, WorkCycleSummary } from "@shared/types.ts";
+import type { DeliveredTurnOrigin, WorkCycleSummary } from "@shared/types.ts";
 import { isRecoveryNoteText } from "@shared/workflow-recovery-moves.ts";
 
 /**
@@ -74,7 +74,7 @@ export interface RecordedRecoveryNoteEvidence {
 }
 
 interface RememberedInjection {
-  origin: TurnOrigin;
+  origin: DeliveredTurnOrigin;
   /** Receipt for one unambiguous prompt echo; never retained after consumption. */
   onEcho?: InjectionEchoObserver;
   /** Echoes delivered and not yet claimed by the Goal path. Incremented per delivery. */
@@ -91,7 +91,7 @@ interface RememberedInjection {
    */
   delivered: boolean;
   /** Number of confirmed deliveries per origin for this fingerprint (bounds recovery-note exclusion). */
-  deliveredByOrigin: Partial<Record<TurnOrigin, number>>;
+  deliveredByOrigin: Partial<Record<DeliveredTurnOrigin, number>>;
   /** True when this remembered entry is a daemon-authored workflow recovery note. */
   isRecoveryNote?: boolean;
   /** Turn-level delivery anchors for workflow recovery notes that identify exact transcript occurrences. */
@@ -126,7 +126,7 @@ export function injectionFingerprint(text: string): string {
 }
 
 /** Told about every recorded non-human delivery, after it is remembered here. */
-export type InjectionObserver = (sessionId: string, text: string, origin: TurnOrigin) => void;
+export type InjectionObserver = (sessionId: string, text: string, origin: DeliveredTurnOrigin) => void;
 
 let observer: InjectionObserver | null = null;
 
@@ -167,7 +167,7 @@ export function observeInjections(fn: InjectionObserver | null): void {
  * restart continuation, the skills broadcast, the retro packet), a resident's scheduled wake and
  * an intent notice. Not `session`: a controlling session is another agent speaking, like a person would.
  */
-const AUTOMATED_ORIGINS: ReadonlySet<TurnOrigin> = new Set<TurnOrigin>(["foreman", "workflow", "harness", "resident", "intent"]);
+const AUTOMATED_ORIGINS: ReadonlySet<DeliveredTurnOrigin> = new Set<DeliveredTurnOrigin>(["foreman", "workflow", "harness", "resident", "intent"]);
 
 /**
  * Every delivery Mission Control's automation has claimed into each session and not given back,
@@ -420,7 +420,7 @@ function withdrawAutomatedClaim(sessionId: string, key: string): void {
 }
 
 /** Write the label and count one owed echo. `landed` marks the label permanent. */
-function remember(sessionId: string, text: string, origin: TurnOrigin, landed: boolean, onEcho?: InjectionEchoObserver): void {
+function remember(sessionId: string, text: string, origin: DeliveredTurnOrigin, landed: boolean, onEcho?: InjectionEchoObserver): void {
   if (AUTOMATED_ORIGINS.has(origin)) noteAutomatedClaim(sessionId, injectionFingerprint(text), landed);
   let byText = seen.get(sessionId);
   if (!byText) {
@@ -438,7 +438,7 @@ function remember(sessionId: string, text: string, origin: TurnOrigin, landed: b
   const key = injectionFingerprint(text);
   const prior = byText.get(key);
   byText.delete(key);
-  const deliveredByOrigin: Partial<Record<TurnOrigin, number>> = { ...prior?.deliveredByOrigin };
+  const deliveredByOrigin: Partial<Record<DeliveredTurnOrigin, number>> = { ...prior?.deliveredByOrigin };
   if (landed) {
     deliveredByOrigin[origin] = (deliveredByOrigin[origin] ?? 0) + 1;
   }
@@ -503,7 +503,7 @@ function remember(sessionId: string, text: string, origin: TurnOrigin, landed: b
  * on a waiting session's wait (`onAutomatedDelivery`). Nothing is reserved then, and the sender
  * types nothing: it handles the throw as positive evidence that nothing was delivered.
  */
-export function reserveInjection(sessionId: string, text: string, origin: TurnOrigin, onEcho?: InjectionEchoObserver): void {
+export function reserveInjection(sessionId: string, text: string, origin: DeliveredTurnOrigin, onEcho?: InjectionEchoObserver): void {
   remember(sessionId, text, origin, false, onEcho);
 }
 
@@ -555,7 +555,7 @@ export function releaseInjection(sessionId: string, text: string): void {
  * no prompt row publishes a truncated trail, while a session with no label misreads automation
  * as a person.
  */
-function notifyObserver(sessionId: string, text: string, origin: TurnOrigin): void {
+function notifyObserver(sessionId: string, text: string, origin: DeliveredTurnOrigin): void {
   try {
     observer?.(sessionId, text, origin);
   } catch {
@@ -585,7 +585,7 @@ function upsertRecoveryEvidence(entry: RememberedInjection, evidence: InjectionT
 
 function attachRecoveryEvidence(
   entry: RememberedInjection | undefined,
-  origin: TurnOrigin,
+  origin: DeliveredTurnOrigin,
   text: string,
   evidence?: InjectionTurnEvidence,
 ): void {
@@ -603,7 +603,7 @@ function attachRecoveryEvidence(
 export function recordInjection(
   sessionId: string,
   text: string,
-  origin: TurnOrigin,
+  origin: DeliveredTurnOrigin,
   evidence?: InjectionTurnEvidence,
 ): void {
   remember(sessionId, text, origin, true);
@@ -624,7 +624,7 @@ export function recordInjection(
 export function confirmReservedInjection(
   sessionId: string,
   text: string,
-  origin: TurnOrigin,
+  origin: DeliveredTurnOrigin,
   evidence?: InjectionTurnEvidence,
 ): void {
   // The one thing it changes about the entry: this send really happened, so the label is now
@@ -719,7 +719,7 @@ export function cancelDeferredRecoveryNoteEvidence(
  * question about the same turn every time it renders, and an answer that decayed on first read
  * would relabel automation as the operator on the second scroll past it.
  */
-export function claimInjectionEcho(sessionId: string, text: string, hook?: InjectionEchoHook): TurnOrigin | undefined {
+export function claimInjectionEcho(sessionId: string, text: string, hook?: InjectionEchoHook): DeliveredTurnOrigin | undefined {
   const byText = seen.get(sessionId);
   const prior = byText?.get(injectionFingerprint(text));
   if (!prior || prior.pending <= 0) return undefined;
@@ -733,7 +733,7 @@ export function claimInjectionEcho(sessionId: string, text: string, hook?: Injec
 /** Who typed this exact text into this session, or undefined for "the human, as far as
  *  we know" - the answer that leaves a turn reading the way it always has. Non-consuming:
  *  see `claimInjectionEcho` for why the two readers cannot share one answer. */
-export function originOf(sessionId: string, text: string): TurnOrigin | undefined {
+export function originOf(sessionId: string, text: string): DeliveredTurnOrigin | undefined {
   return seen.get(sessionId)?.get(injectionFingerprint(text))?.origin;
 }
 
@@ -742,7 +742,7 @@ export function originOf(sessionId: string, text: string): TurnOrigin | undefine
  * reservation for) `text` in this session. Used so pre-window recovery-note exclusion drops only
  * the delivered recovery note(s) and preserves any verbatim operator repeat of the same words.
  */
-function deliveredOriginCount(sessionId: string, text: string, origin: TurnOrigin): number {
+function deliveredOriginCount(sessionId: string, text: string, origin: DeliveredTurnOrigin): number {
   const entry = seen.get(sessionId)?.get(injectionFingerprint(text));
   if (!entry) return 0;
   const confirmed = entry.deliveredByOrigin[origin] ?? 0;

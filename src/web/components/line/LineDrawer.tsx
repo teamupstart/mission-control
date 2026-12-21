@@ -1,7 +1,9 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { X } from "lucide-react";
 import { LINE_STAGE_LABELS } from "@shared/line.ts";
 import type { LineDrawerStage } from "../../lib/line-drawer.ts";
-import { LINE_DRAWER_DOM_ID } from "../LineStrip.tsx";
+import { Icon } from "../Icon.tsx";
+import { LINE_DRAWER_DOM_ID, LINE_STAGE_ICONS } from "../LineStrip.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 
 /**
@@ -23,15 +25,6 @@ import { Tooltip } from "../Tooltip.tsx";
  *     the ✕ closes - and all three land the keyboard back on the stage button that opened it.
  *     `esc` is App's, because it has to lose to any overlay above it; the other two are here.
  */
-
-/** The glyphs the strip uses, repeated in the drawer head so the two read as one surface. */
-const DRAWER_GLYPHS: Record<LineDrawerStage, string> = {
-  intake: "⇊",
-  backlog: "☰",
-  review: "⌁",
-  decide: "⧉",
-  shipped: "⚑",
-};
 
 export function LineDrawer({
   stage,
@@ -101,7 +94,9 @@ export function LineDrawer({
     >
       <header className="line-drawer-head">
         <h2 className="line-drawer-title">
-          <span className="line-drawer-glyph" aria-hidden>{DRAWER_GLYPHS[stage]}</span>
+          <span className="line-drawer-glyph" aria-hidden="true">
+            <Icon icon={LINE_STAGE_ICONS[stage]} size="md" />
+          </span>
           {title}
         </h2>
         <p className="line-drawer-count">
@@ -117,7 +112,7 @@ export function LineDrawer({
             onClick={onClose}
             aria-label={`Close the ${title} drawer`}
           >
-            <span aria-hidden>✕</span>
+            <Icon icon={X} size="sm" />
             <kbd>esc</kbd>
           </button>
         </Tooltip>

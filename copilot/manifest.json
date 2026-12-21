@@ -123,7 +123,7 @@
     {
       "id": "flags",
       "title": "Feature flags",
-      "budgetTokens": 4900,
+      "budgetTokens": 5200,
       "source": { "registry": "flags" }
     },
     {

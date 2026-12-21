@@ -7,7 +7,9 @@ import {
 } from "./environment-checks.ts";
 import type { PipelineProviderId } from "./pipeline.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
-import { FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, REPOSITORY_CLONE_FLAG_ID } from "./feature-flag-registry.ts";
+import {
+  FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HERDR_DESKTOP_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, SHAPER_SIGN_IN_FLAG_ID, TASK_SHAPING_FLAG_ID,
+} from "./feature-flag-registry.ts";
 import { VOICE_FLAG } from "./voice.ts";
 
 // External tooling Mission Control can explain, split from the daemon probes for the same
@@ -54,6 +56,7 @@ export const SETUP_DEPENDENCY_IDS = [
   "agy-cli",
   "agy-auth",
   "agy-mcp-trust",
+  "herdr-app",
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
@@ -91,6 +94,7 @@ export const SETUP_FAMILY_IDS = [
   "runtime",
   "voice",
   "factory-droid",
+  "sign-ins",
 ] as const;
 
 export type SetupFamilyId = (typeof SETUP_FAMILY_IDS)[number];
@@ -104,6 +108,14 @@ export interface SetupFamilyInfo {
    * neither probed nor listed, and the rail does not draw the family.
    */
   flag?: FeatureFlagId;
+  /** A second preview flag the family also needs, so it follows both. Absent for every family but Sign-ins. */
+  alsoFlag?: FeatureFlagId;
+  /**
+   * Opt in to a family that is drawn only while it has rows. Absent, a family always draws, so
+   * Repositories still shows while its read is loading; Sign-ins has nothing to show before the
+   * daemon names a connection, so it stays out of the rail until then.
+   */
+  hideWhenEmpty?: true;
 }
 
 export const SETUP_FAMILY_INFO: Record<SetupFamilyId, SetupFamilyInfo> = {
@@ -159,6 +171,14 @@ export const SETUP_FAMILY_INFO: Record<SetupFamilyId, SetupFamilyInfo> = {
     description: "Readiness preview only. Mission Control cannot dispatch Factory Droid sessions yet.",
     flag: FACTORY_DROID_PREVIEW_FLAG_ID,
   },
+  "sign-ins": {
+    id: "sign-ins",
+    label: "Sign-ins",
+    description: "Services your task shaping signs in to. Your organization's shaping file names them.",
+    flag: SHAPER_SIGN_IN_FLAG_ID,
+    alsoFlag: TASK_SHAPING_FLAG_ID,
+    hideWhenEmpty: true,
+  },
 };
 
 /**
@@ -172,8 +192,9 @@ export function setupFamilyFlagOn(
   family: SetupFamilyId,
   flagOn?: (flag: FeatureFlagId) => boolean,
 ): boolean {
-  const flag = SETUP_FAMILY_INFO[family].flag;
-  return flag === undefined || flagOn === undefined || flagOn(flag);
+  const { flag, alsoFlag } = SETUP_FAMILY_INFO[family];
+  if (flagOn === undefined) return true;
+  return (flag === undefined || flagOn(flag)) && (alsoFlag === undefined || flagOn(alsoFlag));
 }
 
 export type SetupRequirement = "required" | "recommended" | "optional";
@@ -203,6 +224,7 @@ export const SETUP_SERVICE_IDS = [
   "claude-mcp-trust",
   "codex-mcp-trust",
   "agy-mcp-trust",
+  "herdr-app-open",
 ] as const;
 
 export type SetupServiceId = (typeof SETUP_SERVICE_IDS)[number];
@@ -249,6 +271,14 @@ export const SETUP_SERVICE_INFO: Record<
     started: "The Herdr server is running.",
     refused: "The Herdr server could not be started.",
     retry: "Start it yourself in a terminal, then press Re-check.",
+  },
+  "herdr-app-open": {
+    id: "herdr-app-open",
+    label: "Herdr Desktop",
+    started: "Herdr Desktop is open, and herdr-core is answering.",
+    refused: "Herdr Desktop could not be opened.",
+    retry: "Open Herdr Desktop yourself, then press Re-check.",
+    flag: HERDR_DESKTOP_FLAG_ID,
   },
   "cmux-app": {
     id: "cmux-app",
@@ -348,6 +378,17 @@ export const CMUX_APP_REMEDY: SetupRemedy = {
   service: "cmux-app",
   label: "Open cmux",
   note: "Open the cmux app and wait for its control socket, which is how Mission Control reaches it.",
+};
+
+/**
+ * Open Herdr Desktop, offered while both CLIs are installed and the window or its core is not
+ * answering. Opening the app starts the core it shows, so one repair covers both readings.
+ */
+export const HERDR_DESKTOP_OPEN_REMEDY: SetupRemedy = {
+  kind: "service",
+  service: "herdr-app-open",
+  label: "Open Herdr Desktop",
+  note: "Open Herdr Desktop, or bring its window forward, and wait for it to answer.",
 };
 
 /**
@@ -773,6 +814,16 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
       note: "Add mcp(mission-control/*) to permissions.allow in ~/.gemini/antigravity-cli/settings.json, preserving other settings and a recovery copy. Restart Gemini sessions to apply.",
     },
   },
+  "herdr-app": {
+    id: "herdr-app",
+    label: "Herdr Desktop",
+    family: "terminals",
+    requirement: "optional",
+    flag: HERDR_DESKTOP_FLAG_ID,
+    after: "herdr",
+    enables: "Adds Herdr Desktop spaces as an opt-in terminal backend on macOS: launch into a visible pane, type, paste, read the screen and focus the exact pane. Needs the herdr-app and hc command-line tools.",
+    remedy: { kind: "link", url: "https://herdr.dev/download/", label: "Download Herdr Desktop" },
+  },
 };
 
 /**
@@ -789,7 +840,7 @@ export function setupDependencyFlagOn(
 }
 
 /**
- * The `gh-auth` row's remedy while the `repository-clone` preview is on: one click opens
+ * The `gh-auth` row's remedy while the `repository-clone` flag is on: one click opens
  * `gh auth login --web` in a visible terminal. The catalog's own remedy stays the guide link, so
  * with the flag off nothing about the row differs.
  */
@@ -823,7 +874,7 @@ export function setupRemedyFor(
  * Setup when any of these changes, so a row never reports a flag as it was before the switch.
  */
 export const SETUP_FLAG_INPUTS: readonly FeatureFlagId[] = [...new Set<FeatureFlagId>([
-  ...Object.values(SETUP_FAMILY_INFO).flatMap((family) => (family.flag ? [family.flag] : [])),
+  ...Object.values(SETUP_FAMILY_INFO).flatMap((family) => [...(family.flag ? [family.flag] : []), ...(family.alsoFlag ? [family.alsoFlag] : [])]),
   ...Object.values(SETUP_DEPENDENCY_INFO).flatMap((dep) => (dep.flag ? [dep.flag] : [])),
   ENTERPRISE_PACKAGES_FLAG,
   // The `gh-auth` row's remedy follows this flag (`setupRemedyFor`).
@@ -888,7 +939,7 @@ export type SetupStatus =
   | { state: "unknown"; why: string; evidence: string | null; source?: string };
 
 /** Rows the daemon derives from composed state rather than from one dependency probe. */
-export const SETUP_DERIVED_ROW_IDS = ["terminal-pair", "indexed-repositories"] as const;
+export const SETUP_DERIVED_ROW_IDS = ["terminal-pair", "indexed-repositories", "shaper-sign-ins"] as const;
 
 export type SetupDerivedRowId = (typeof SETUP_DERIVED_ROW_IDS)[number];
 
@@ -927,6 +978,12 @@ export interface SetupRowView {
   remedy: SetupRemedy;
   guide?: SetupGuideLink;
   status: SetupStatus;
+  /**
+   * The `shaper-sign-ins` row only: the ids of the connections the row lists, which the panel
+   * draws a sub-row for from the live sign-in list. Computed by the daemon, which holds both the
+   * stored config and the shapers folder scan. An older dashboard ignores it.
+   */
+  signInConnections?: string[];
 }
 
 export interface SetupChecksView {
@@ -1098,6 +1155,25 @@ export const INDEXED_REPOSITORIES_INFO = {
 } as const satisfies Omit<SetupRowView, "status">;
 
 /**
+ * The recommended row derived from shaper sign-in: one row for every connection a switched-on
+ * shaper names. Present only while `task-shaping` and `shaper-sign-in` are both on and such a
+ * connection exists. Its sub-rows read the live sign-in list, so a sign-in made or ended in any
+ * window moves them without a new reading.
+ *
+ * Recommended, never required: tasks start without it, and a shaper that is not signed in is
+ * not called. Setup's banner counts required rows only, which is why a lapse has a banner of
+ * its own (`ShaperSignInLapseBanner`).
+ */
+export const SHAPER_SIGN_INS_INFO = {
+  rowId: { source: "derived", id: "shaper-sign-ins" },
+  label: "Sign in to your task shaping services",
+  family: "sign-ins",
+  requirement: "recommended",
+  enables: "A shaper whose server asks you to sign in is called only while you are signed in. Your organization's shaping file names these services.",
+  remedy: { kind: "link", url: "#/settings/task-shaping", label: "Open Task shaping settings" },
+} as const satisfies Omit<SetupRowView, "status">;
+
+/**
  * Anchors inside the Repositories family's directory editor, so a deep link to one of them
  * selects that family before the page waits for the control to mount.
  */
@@ -1105,7 +1181,7 @@ export const SETUP_REPOSITORY_ANCHORS = {
   directories: "setup/repositories-directories",
   add: "setup/repositories-add",
   rescan: "setup/repositories-rescan",
-  /** The Clone folder row (`repository-clone` preview); the settings search control points here. */
+  /** The Clone folder row (`repository-clone` flag); the settings search control points here. */
   cloneFolder: "setup/repositories-clone-folder",
 } as const;
 

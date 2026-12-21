@@ -18,6 +18,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
+import { setTerminalPreviewFlagReader } from "./terminal/previews.ts";
 import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { unstartedProjections } from "./workflow-unstarted.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
@@ -99,7 +100,9 @@ import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
-import { createDaemonWorktreeSweep } from "./worktrees/automatic-cleanup-daemon.ts";
+import { createDaemonWorktreeSweep, subscribeCleanupAttention, WORKTREE_HOLDING_DIR } from "./worktrees/automatic-cleanup-daemon.ts";
+import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
+import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
@@ -110,6 +113,7 @@ import { startAgentsShadow } from "./discovery/agents-shadow.ts";
 import { CheckLeaseManager, CheckLeaseStore } from "./workflows/check-lease.ts";
 import { CheckRuntime } from "./workflows/check-runtime.ts";
 import { WorkflowCommandArtifactService } from "./workflows/command-artifacts.ts";
+import { subscribeRepoSetupTaskEvents } from "./repo-setup/task-events.ts";
 import { startPrPoller } from "./pr.ts";
 import { reobserveInspectorPr, startInspector } from "./inspector/worker.ts";
 import { refreshRuntimeMeta, startRuntimeMetaPoller } from "./runtime-meta.ts";
@@ -186,6 +190,7 @@ import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderMode
 import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
 import { ReplyManager } from "./voice-replies.ts";
+import { InboxSummaryScheduler } from "./inbox-summary-scheduler.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
 import {
@@ -284,6 +289,7 @@ sweepUploads();
 // The reconciler leaves a preview harness's skills directory alone until it is told the flag.
 setPreviewHarnessGate(() => featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
 configureFactoryPreview(featureEnabled);
+setTerminalPreviewFlagReader(featureEnabled);
 // Terminal sessions outlive a restart, and none is known until discovery's first pass: until
 // then the global skill cleanup removes no folder's links (see `setSessionBundleSessions` below).
 setSessionBundleSessions(null);
@@ -504,6 +510,7 @@ const replies = new ReplyManager(registry, {
   speechParts: () => voiceStateStore.speechParts(),
   callHolds: () => voiceStateStore.callHolds,
 });
+const inboxSummaries = new InboxSummaryScheduler(registry, replies);
 // Voice intake connects its coordinator when the routes are built below.
 const conversation = () => voiceStateStore.conversation;
 const directAnswerScan = setInterval(() => {
@@ -748,6 +755,7 @@ const workflows = new WorkflowManager(registry, personas.store, {
   // The hidden recovery note rides the composer's outbox; the question it prompts is withdrawn
   // through the review manager once the run moves on (`workflow-session-recovery`).
   recoveryNoteOutbox: () => pendingTurns,
+  publishOutbox: () => pendingTurns,
   recoveryReviews: () => reviews,
   trackCiFailures: () => getForemanConfig().trackCiFailures,
   afterWorkSkills,
@@ -1037,7 +1045,23 @@ let stopPoller = () => {};
 // ensemble recovery register before retention, so their reconciliation starts first.
 // Automatic worktree cleanup rides retention's schedule and task-end nudges: no timer of its own.
 const worktreeSweep = createDaemonWorktreeSweep({
-  registry, worktrees, operations: worktreeOperations, tasks, notice: (notice) => { reports.postNotice(notice); },
+  registry, worktrees, operations: worktreeOperations, tasks,
+});
+const worktreeInboxCleanup = createDaemonWorktreeInboxCleanup({
+  registry, tasks, operations: worktreeOperations, sweep: worktreeSweep,
+});
+// A question the previous daemon was answering is never answered: bring its card back. Then the
+// registry's snapshot reads the sweep's attention state live, and task and worktree changes
+// re-validate it between sweeps. Mark any retired static cleanup notices read so they do not
+// duplicate the live Attention Inbox card.
+worktreeSweep.clearStalePendingOnBoot();
+reports.markLegacyWorktreeCleanupNoticesRead();
+registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState());
+const stopCleanupAttention = subscribeCleanupAttention(registry, worktreeSweep);
+const worktreeCleanupQa = createDaemonWorktreeCleanupQa({
+  worktreeSweep,
+  registry,
+  holdingRoot: WORKTREE_HOLDING_DIR,
 });
 // Retention's removal of a finished task's checkout goes to the sweep's holding area while the
 // preview is on.
@@ -1111,6 +1135,8 @@ const stopSkillsReloader = startSkillsReloader(registry);
 // eviction path. Folders whose owner is gone, from a crash or an earlier daemon, are swept once
 // the first discovery pass has said which sessions exist.
 setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
+// Every status change of an agent setup task re-reads its repository's setup view.
+const stopRepoSetupTaskEvents = subscribeRepoSetupTaskEvents(registry);
 // The global skill cleanup keeps a folder's links while a session Mission Control started reads
 // them with no folder of its own; once such a session leaves, the cleanup is tried again. The
 // session list is handed over only after discovery's first pass (below), so a startup pass can't
@@ -1319,6 +1345,8 @@ const app = buildApp({
   worktrees,
   worktreeOperations,
   worktreeSweep,
+  worktreeInboxCleanup,
+  worktreeCleanupQa,
   modelCatalogs,
   productIssues,
   fileComments,
@@ -1424,6 +1452,11 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   () => void shutdown("duration"));
   // First, so a stall anywhere in the startup work below is already observed.
   startDaemonLoopWatchdog();
+  // Reading checkout previews can take minutes. Start only after binding, with
+  // the registry ready to publish the completed inspection to early clients.
+  if (worktreeSweep.recoveryEnabled()) {
+    void worktreeSweep.revalidateAttention().catch(error => console.error("[worktrees] startup inspection failed", error));
+  }
   if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
   // Restoration remains serial, but is no longer on the listener's critical path. Terminal
   // discovery and every first-observation reconciliation still wait for every prepared SDK
@@ -1711,6 +1744,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  inboxSummaries.stop();
   replies.stop();
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
@@ -1731,6 +1765,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   // reading checkouts the allocator is about to reconcile, and one still running past that
   // would report "unreadable" about trees that were healthy when it started.
   stopNativeLeaseNudges();
+  stopCleanupAttention();
   await retentionObserver.stop();
   await managedReturns.stop();
   await recovery.stop();
@@ -1740,6 +1775,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   await worktrees.stop();
   stopSkillsReloader();
   stopSessionBundleRelease();
+  stopRepoSetupTaskEvents();
   stopTaskSources();
   // Awaited, unlike its siblings: an in-flight tick may be mid-`gh` on a row it has
   // not settled yet, and exiting there would deliver that row again on the next boot.

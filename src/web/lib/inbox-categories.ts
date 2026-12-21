@@ -5,11 +5,13 @@ import { uiConfig, updateUiConfig, useUiConfig } from "./uiConfig.ts";
 
 /**
  * Turn one inbox category on or off (`app_config.ui.inbox.categories`), under the
- * `inbox-title-bar` flag. Sends only the toggled category so sibling categories and
- * `inbox.writtenDetail` are preserved across concurrent edits.
+ * `inbox-title-bar` flag. The preview category is written separately so
+ * normal category changes never write a disabled or operator-only preference.
  */
 export function setInboxCategory(category: InboxCategory, on: boolean): Promise<boolean> {
-  return updateUiConfig({ inbox: { categories: { ...uiConfig().inbox.categories, [category]: on } } });
+  const { workflowRuns: _, ...categories } = uiConfig().inbox.categories;
+  return updateUiConfig({ inbox: { categories: category === "workflowRuns"
+    ? { workflowRuns: on } : { ...categories, [category]: on } } });
 }
 
 /** The categories as this browser holds them, with the shared setter. */
@@ -32,4 +34,19 @@ export function useInboxWrittenDetail(): [InboxWrittenDetail, typeof setInboxWri
   const writtenDetail = useUiConfig().inbox.writtenDetail;
   const set = useCallback(setInboxWrittenDetail, []);
   return [writtenDetail, set];
+}
+
+/**
+ * Save `inbox.automaticSummaries` (`true` or `false`) under the `focused-inbox` preview.
+ * Sends only `automaticSummaries` so concurrent category and detail edits stay intact.
+ */
+export function setInboxAutomaticSummaries(automaticSummaries: boolean): Promise<boolean> {
+  return updateUiConfig({ inbox: { automaticSummaries } });
+}
+
+/** Current `inbox.automaticSummaries` preference and its shared setter. */
+export function useInboxAutomaticSummaries(): [boolean, typeof setInboxAutomaticSummaries] {
+  const automaticSummaries = useUiConfig().inbox.automaticSummaries;
+  const set = useCallback(setInboxAutomaticSummaries, []);
+  return [automaticSummaries, set];
 }

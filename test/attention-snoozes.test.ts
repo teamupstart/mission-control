@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { isWorkflowItemId, isWorkflowSnoozeId, workflowItemId, workflowSnoozeId } from "../src/shared/inbox/workflow-keys.ts";
 import type { ServerEvent } from "../src/shared/types.ts";
 import type { ReviewManager as ReviewManagerType } from "../src/server/reviews.ts";
 import type { QueueManager } from "../src/server/queue.ts";
@@ -28,7 +29,8 @@ const { buildApp } = await import("../src/server/routes.ts");
 const snoozes = await import("../src/server/attention-snoozes.ts");
 const dismissals = await import("../src/server/attention-dismissals.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { SnoozeAttentionItemSchema } = await import("../src/shared/protocol.ts");
 const { reviewSnoozeDelay } = await import("../src/shared/review-snooze.ts");
 const { stallRuleDismissalKey } = await import("../src/shared/inbox/index.ts");
 
@@ -45,6 +47,9 @@ const clear = () => {
 const flag = (enabled: boolean) => {
   const result = applyFeatureFlagIntent({ kind: "flag", id: INBOX_TITLE_BAR_FLAG_ID, enabled });
   assert.ok(result.ok);
+};
+const workflowFlag = (enabled: boolean) => {
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_INBOX_CARDS_FLAG_ID, enabled }).ok);
 };
 
 function setup() {
@@ -161,7 +166,28 @@ test("an identified agent can neither snooze a Stuck row nor bring one back", as
   flag(false);
 });
 
-test("the snooze body is strict: only a Stuck row, a known rule and a preset", async () => {
+test("workflow snoozes require a run and stop, and Stuck rules keep their own prefix and length limit", () => {
+  const accepts = (rule: string, itemId: string) =>
+    SnoozeAttentionItemSchema.safeParse({ itemId, rule, delay: "15m" }).success;
+  const workflow = workflowSnoozeId("one", "one:stall:waiting_for_pr:1");
+  assert.equal(workflow, "workflow-run:one:one:stall:waiting_for_pr:1");
+  assert.equal(isWorkflowItemId(workflowItemId("one")), true);
+  assert.equal(isWorkflowItemId(workflow), false);
+  assert.equal(isWorkflowSnoozeId(workflowItemId("one")), false);
+  assert.equal(accepts("workflow-run", workflow), true);
+  const longest = "workflow-run:".padEnd(511, "r") + ":" + "x".repeat(2048);
+  assert.equal(accepts("workflow-run", longest), true);
+  assert.equal(accepts("workflow-run", longest + "x"), false);
+  for (const id of ["stuck:one", "workflow-run:one", "workflow-run::stop", "workflow-run:one:"]) {
+    assert.equal(accepts("workflow-run", id), false, id);
+  }
+  assert.equal(accepts("workflow-parked", workflow), false);
+  const stuck = "stuck:".padEnd(512, "s");
+  assert.equal(accepts("workflow-parked", stuck), true);
+  assert.equal(accepts("workflow-parked", stuck + "s"), false);
+});
+
+test("the snooze body requires a supported row, a known rule and a preset", async () => {
   clear();
   flag(true);
   const { call } = setup();
@@ -241,4 +267,90 @@ test("the launch settings: unset gives the shipped interval and presets, and set
   assert.equal(snoozes.attentionSnoozeDelayOverride({ MISSION_ATTENTION_SNOOZE_DELAY_MS: "nope" }), null);
   assert.equal(snoozes.attentionSnoozeLengthMs("2h", null), reviewSnoozeDelay("2h").ms);
   assert.equal(snoozes.attentionSnoozeLengthMs("2h", 3000), 3000);
+});
+
+test("workflow reminders are gated independently and terminal publication or eviction forgets only that run", async () => {
+  clear();
+  flag(true);
+  const { registry, call } = setup();
+  new ReviewManager(registry);
+  const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
+  const post = (id: string) => call("POST", "/api/attention/snoozes",
+    { itemId: workflowSnoozeId(id, "this-stop"), rule: "workflow-run", delay: "15m" });
+  assert.equal((await post("one")).status, 404);
+  flag(false);
+  workflowFlag(true);
+  try {
+    const runs = ["one", "one-more"].map(id => ({ ...ladderDetail("changes").summary, id, sessionId: id }));
+    registry.initializeWorkflowRuns(runs);
+    for (const run of runs) {
+      assert.equal((await post(run.id)).status, 200);
+      dismissals.dismissAttentionItems([{ itemId: workflowItemId(run.id), occurrence: "before", basis: 0 }], Date.now());
+    }
+    registry.upsertWorkflowRun({ ...runs[0]!, status: "completed" });
+    assert.deepEqual(snoozes.listAttentionSnoozes().map(row => row.itemId), ["workflow-run:one-more:this-stop"]);
+    assert.deepEqual(dismissals.listAttentionDismissals().map(row => row.itemId), ["workflow-run:one-more"]);
+    registry.emit("event", { type: "session_remove", id: "one-more" });
+    assert.deepEqual(snoozes.listAttentionSnoozes(), []);
+    assert.deepEqual(dismissals.listAttentionDismissals(), []);
+  } finally {
+    workflowFlag(false);
+    flag(true);
+  }
+});
+
+test("a workflow reminder cannot be cleared by an agent or through the Stuck gate alone", async () => {
+  clear();
+  flag(true);
+  const { call, changes } = setup();
+  const itemId = "workflow-run:one:stop";
+  const path = "/api/attention/snoozes/" + encodeURIComponent(itemId);
+  workflowFlag(true);
+  try {
+    const body = { itemId, rule: "workflow-run", delay: "15m" };
+    const agent = { "x-mission-operation-actor": "agent" };
+    assert.equal((await call("POST", undefined, body, agent)).status, 403);
+    assert.equal((await call("POST", undefined, body)).status, 200);
+    assert.equal((await call("DELETE", path, undefined, agent)).status, 403);
+    workflowFlag(false);
+    const disabled = await call("DELETE", path);
+    assert.equal(disabled.status, 404);
+    assert.equal(disabled.body.feature, WORKFLOW_INBOX_CARDS_FLAG_ID);
+    assert.deepEqual(snoozes.listAttentionSnoozes().map(row => row.itemId), [itemId]);
+    assert.equal(changes(), 1);
+  } finally {
+    workflowFlag(false);
+  }
+});
+
+test("failed runs retain snoozes and dismissals until archive, orphaning or removal, while cancellation clears both", async () => {
+  clear();
+  const { registry, changes } = setup();
+  new ReviewManager(registry);
+  const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
+  const summary = ladderDetail("changes").summary;
+  const now = Date.now();
+  for (const end of ["archived", "orphaned", "removed", "cancelled"] as const) {
+    const run = { ...summary, id: end, bindingState: "active" as const };
+    registry.upsertWorkflowRun(run);
+    const snooze = { itemId: workflowSnoozeId(run.id, "stop"), rule: "workflow-run" as const, snoozedAt: now, until: now + HOUR };
+    snoozes.snoozeAttentionItem(snooze);
+    const key = { itemId: workflowItemId(run.id), occurrence: "stop" };
+    dismissals.dismissAttentionItems([{ ...key, basis: 0 }], now);
+    const before = changes();
+    if (end === "cancelled") {
+      registry.upsertWorkflowRun({ ...run, status: "cancelled" });
+    } else {
+      const failed = { ...run, status: "failed" as const };
+      registry.upsertWorkflowRun(failed);
+      assert.deepEqual(snoozes.listAttentionSnoozes(), [snooze]);
+      assert.deepEqual(dismissals.listAttentionDismissals().map(({ itemId, occurrence }) => ({ itemId, occurrence })), [key]);
+      assert.equal(changes(), before);
+      if (end === "removed") registry.removeWorkflowRun(run.id);
+      else registry.upsertWorkflowRun({ ...failed, bindingState: end });
+    }
+    assert.deepEqual(snoozes.listAttentionSnoozes(), [], end);
+    assert.deepEqual(dismissals.listAttentionDismissals(), [], end);
+    assert.equal(changes(), before + 1, end);
+  }
 });

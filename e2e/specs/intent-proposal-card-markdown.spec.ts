@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { GOAL_OPERATOR_HANDOFF_ONLY, resolvedSessionIntent } from "../../src/shared/goal.ts";
-import type { ReviewItem, SessionGoal } from "../../src/shared/types.ts";
+import { GOAL_OPERATOR_HANDOFF_ONLY } from "../../src/shared/goal.ts";
+import type { ReviewItem } from "../../src/shared/types.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { api, dispatch, intentRead, openIntentCards, sendMessage, sendReplace, setFlag, settled } from "../fixtures/intent.ts";
+import { api, dispatch, intentRead, openIntentCards, resolvedIntent, sendMessage, sendReplace, setFlag, settled } from "../fixtures/intent.ts";
 
 // The intent card's free text, as the operator reads it in the title-bar Inbox
 // (docs/plans/editable-intent). Two things went wrong on a real card:
@@ -161,12 +161,13 @@ test("both decisions stay enabled while summarizing and Keep settles the collaps
 async function fileForemanProposal(dashboard: Page, daemon: DaemonHandle, current: string, proposed: string, gap: string) {
   const id = await startInboxSession(dashboard, daemon, current);
   const url = `/api/sessions/${encodeURIComponent(id)}`;
-  const goal = await api<SessionGoal>(daemon, url + "/goal");
-  expect(goal.objective).toBe(current);
+  // The prompt revision resolves a moment after dispatch, and the mismatch route refuses an unresolved intent.
+  const expectedIntent = await resolvedIntent(daemon, id);
+  expect(expectedIntent.objective).toBe(current);
   const filed = await dashboard.request.post(daemon.baseURL + url + "/intent/mismatch", {
     headers: { "x-mission-operation-actor": "foreman" },
     data: {
-      expectedIntent: resolvedSessionIntent(goal), trigger: "stale", proposedIntent: proposed,
+      expectedIntent, trigger: "stale", proposedIntent: proposed,
       reason: "The deliverable changed.", gaps: [gap],
     },
   });

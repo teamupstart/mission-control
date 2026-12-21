@@ -198,6 +198,23 @@ test("a submitted paste is reported unverified rather than assumed", async () =>
   assert.equal(r.submitVerified, false);
 });
 
+test("a submitting backend that saw the turn start reports the submit verified, with no Enter", async () => {
+  // Herdr Desktop's core presses Enter itself and reports whether the program went to work.
+  const { deps, events } = harness();
+  const bind = deps.pane;
+  deps.pane = (session) => {
+    const pane = bind(session);
+    const write = pane?.write;
+    const paste = write?.paste;
+    if (!pane || !write || !paste) return pane;
+    return { ...pane, write: { ...write, paste: async (text, before) => ({ ...(await paste(text, before)), submitVerified: true }) } };
+  };
+  const r = await injectPrompt(cmuxSession(), "a\nb", deps);
+  assert.equal(r.ok, true);
+  assert.equal(r.submitVerified, true);
+  assert.equal(argvs(events).filter((a) => a.includes("surface.send_key")).length, 0, "still no Enter of our own");
+});
+
 test("the delivery is verified against the pane, not assumed from tmux's exit code", async () => {
   // tmux reports that bytes were written, never what the TUI did with them - a pty
   // swallows an Enter as happily as it delivers one. The read-back is the only evidence.

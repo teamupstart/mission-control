@@ -1,3 +1,5 @@
+import { Plus, X } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { useWorkflowCommandSlots } from "./useWorkflowCommandSlots.ts";
 import { useMemo, useRef, useState } from "react";
 import {
@@ -918,7 +920,7 @@ export function PipelineEditor({
           aria-label={label}
           onClick={() => setInsertAt(at)}
         >
-          ＋ Stage
+          <Icon icon={Plus} size="xs" /> Stage
         </button>
       </Tooltip>
     )
@@ -1188,7 +1190,7 @@ export function PipelineEditor({
                                   aria-label={`Remove ${memberRef}`}
                                   onClick={() => confirmRemoveMember(ref)}
                                 >
-                                  ✕
+                                  <Icon icon={X} size="xs" />
                                 </button>
                               </Tooltip>
                             )}

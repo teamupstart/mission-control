@@ -1,6 +1,7 @@
 import { featureAction, featureVisit, endFeatureVisit } from "../lib/experience.ts";
 import { isAchievementsPaletteTarget } from "../achievements/telemetry.ts";
 import { useEffect, useId, useRef, useState } from "react";
+import { Search } from "lucide-react";
 import {
   nextPaletteKind,
   PALETTE_KIND_INFO,
@@ -10,6 +11,7 @@ import {
   type PaletteStores,
   type PaletteTarget,
 } from "../lib/palette-index.ts";
+import { Icon } from "./Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -201,7 +203,7 @@ export function Palette({
     >
       <div className="pal-in">
         <span className="pal-glass" aria-hidden>
-          ⌕
+          <Icon icon={Search} size="md" />
         </span>
         <input
           ref={inputRef}
@@ -269,7 +271,7 @@ export function Palette({
                       onClick={() => activate(index)}
                     >
                       <span className="pal-row-icon" aria-hidden>
-                        {row.glyph ?? info.glyph}
+                        <Icon icon={row.icon ?? info.icon} size="md" />
                       </span>
                       <span className="pal-row-text">
                         <span className="pal-row-label">{row.title}</span>

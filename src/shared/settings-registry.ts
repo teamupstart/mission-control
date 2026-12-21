@@ -14,7 +14,7 @@
 
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { ACHIEVEMENTS_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 
 /**
  * The groups, in rail order, and the order the whole registry is read in.
@@ -261,8 +261,8 @@ export const SETTINGS_CATEGORIES = [
     group: "sessions",
     scope: "machine",
     keywords: ["inbox", "categories", "to answer", "pipelines", "stuck", "waiting on you", "reports", "replies", "written detail", "concise", "detailed", "permission", "menus", "ensemble"],
-    // Drawn while either the title-bar inbox or the Focused Inbox preview is on.
-    anyFlags: [INBOX_TITLE_BAR_FLAG_ID, FOCUSED_INBOX_FLAG_ID],
+    // Workflow alerts remain configurable even without the title-bar category controls.
+    anyFlags: [INBOX_TITLE_BAR_FLAG_ID, FOCUSED_INBOX_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID],
   },
   {
     id: "voice",

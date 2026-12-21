@@ -232,6 +232,16 @@ test("an explicit emulator choice bypasses installed multiplexers", async () => 
   assert.deepEqual(opened, ["wezterm"]);
 });
 
+test("an opt-in multiplexer is never Automatic's pick, and is the whole answer when chosen", async () => {
+  const machine = deps(fakeMultiplexer({ sessions: sessions() }), fakeEmulator());
+  machine.multiplexers["herdr-app"] = fakeMultiplexer({
+    id: "herdr-app", label: "Herdr Desktop", optIn: true, sessions: sessions(),
+  });
+
+  assert.equal(homeBackends(machine).some((backend) => backend.id === "herdr-app"), false);
+  assert.deepEqual(homeBackends(machine, "herdr-app").map((backend) => backend.id), ["herdr-app"]);
+});
+
 test("an unavailable explicit choice fails instead of silently choosing another terminal", async () => {
   const machine = deps(
     fakeMultiplexer({ sessions: sessions() }),
@@ -302,13 +312,18 @@ test("a dispatch that skipped the spawn seam cannot reach a real backend either"
 });
 
 test("a machine with nothing installed is told what would fix it", async () => {
-  const r = await launchHome(SPEC, deps(fakeMultiplexer(), fakeEmulator(), () => false));
+  const machine = deps(fakeMultiplexer(), fakeEmulator(), () => false);
+  machine.multiplexers["herdr-app"] = fakeMultiplexer({
+    id: "herdr-app", label: "Herdr Desktop", optIn: true, sessions: sessions(),
+  });
+  const r = await launchHome(SPEC, machine);
 
   assert.equal(r.ok, false);
   assert.match(r.error ?? "", /no terminal backend can host a dispatched agent/);
   // Names the backends rather than leaving the operator to guess which of the two axes.
   assert.match(r.error ?? "", /tmux/);
   assert.match(r.error ?? "", /wezterm/);
+  assert.doesNotMatch(r.error ?? "", /herdr-app/, "opt-in and preview-off backends are never suggested for Automatic");
 });
 
 test("a launch that fails reports the backend's own words, not ours", async () => {

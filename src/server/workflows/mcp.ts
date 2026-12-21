@@ -1,3 +1,7 @@
+import { canMessage } from "@shared/pane.ts";
+import { recoveryRoute } from "@shared/workflow-actions.ts";
+import { recoveryReceipt } from "./recovery-receipt.ts";
+import { mcpRecoveryOrigin } from "./recovery-move.ts";
 import { redactUnverifiedForSession, redactUnverifiedResponse } from "./session-redaction.ts";
 import type { Context, Hono } from "hono";
 import type { z } from "zod";
@@ -9,8 +13,8 @@ import {
   type WorkflowActionRequestSchema, workflowActionPath,
 } from "@shared/workflow-mcp.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
-import { HEADLESS_MODE_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { recoveryChoicesFor, recoveryOfferIsStale } from "@shared/workflow-recovery-moves.ts";
+import { HEADLESS_MODE_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { recoveryChoicesFor, recoveryOfferIsStale, workflowAttentionMoves } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { checkToken } from "../auth.ts";
 import { logEvent } from "../db.ts";
@@ -63,16 +67,23 @@ function actionIsOwned(
  * dashboard's moves come from. Absent with the preview flag off, and for a run that is not
  * stopped with a move on offer, so the read is unchanged there.
  */
-async function withRecoveryChoices(response: Response, mayAct: boolean): Promise<Response> {
+async function withRecoveryChoices(response: Response, mayAct: boolean, registry: Registry): Promise<Response> {
   // A read-only grant may see the run but not run its moves, so it is offered neither the
   // executable requests nor a question the operator could only answer into a denial.
-  if (!mayAct || !response.ok || !featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)) return response;
+  const legacy = featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID);
+  const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
+  if (!mayAct || !response.ok || (!legacy && !cards)) return response;
   const text = await response.text();
   const headers = { "content-type": response.headers.get("content-type") ?? "application/json" };
   try {
-    const choices = recoveryChoicesFor(JSON.parse(text) as WorkflowRunDetail);
-    if (!choices) return new Response(text, { status: response.status, headers });
-    return new Response(JSON.stringify({ ...JSON.parse(text), recoveryChoices: choices }), { status: response.status, headers });
+    const detail = JSON.parse(text) as WorkflowRunDetail;
+    const choices = legacy && recoveryChoicesFor(detail, cards);
+    const owner = detail.binding.sessionId && registry.getSession(detail.binding.sessionId);
+    const moves = cards && detail.summary.attention && workflowAttentionMoves(detail, {
+      publishable: detail.summary.publishable ?? null, canMessage: !!owner && canMessage(owner),
+    });
+    return new Response(JSON.stringify({ ...detail, ...(choices && { recoveryChoices: choices }),
+      ...(moves && { attentionMoves: moves }) }), { status: response.status, headers });
   } catch {
     return new Response(text, { status: response.status, headers });
   }
@@ -135,7 +146,7 @@ export function registerWorkflowMcpRoutes(
     const mayAct = ownsBinding(registry, caller,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""))
       || registry.sessionControlEnabled(caller);
-    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct);
+    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct, registry);
   });
 
   app.post("/mcp/workflows/read-command-output", async (c) => {
@@ -238,11 +249,18 @@ export function registerWorkflowMcpRoutes(
     if (!own && !registry.sessionControlEnabled(caller)) return denied(c);
     // A recovery request names the offer it was made under. If the run now offers something else
     // (a push changed the Inspector verdict), it is refused rather than run on a stale reading.
-    if (featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID) && "runId" in request
+    const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
+    const route = recoveryRoute(request.action);
+    if (route?.preview && !cards) {
+      return c.json({ code: "feature_disabled", error: "Workflow attention is disabled." }, 409);
+    }
+    if ((cards || featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)) && "runId" in request
       && "requestId" in request.parameters && typeof request.parameters.requestId === "string") {
       const found = manager.run(request.runId);
-      if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId,
-        manager.runRecordedRequest(request.runId, request.parameters.requestId))) {
+      if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId, {
+        accepted: !!recoveryReceipt(manager.store, request.runId, request.parameters.requestId, route?.receipt),
+        action: cards ? request.action : undefined,
+      })) {
         return c.json({ error: "Already handled: the run no longer offers this move. Read it again with get_workflow_run.",
           code: "recovery_offer_stale" }, 409);
       }
@@ -267,6 +285,10 @@ export function registerWorkflowMcpRoutes(
       method: "POST", headers: { host: "localhost", "content-type": "application/json",
         "x-mission-operation-surface": "mcp", "x-mission-operation-actor": "agent" },
       body: JSON.stringify(request.parameters),
+    }, {
+      workflowOrigin: cards ? mcpRecoveryOrigin(registry, caller) : undefined,
+      workflowAuthorized: () => callerFor(c, registry).caller === caller
+        && (actionIsOwned(manager, registry, caller, request) || registry.sessionControlEnabled(caller)),
     });
     logEvent(caller, Date.now(), "workflow_mcp_action", {
       controller: caller, action: request.action, delegated: !own, status: response.status,

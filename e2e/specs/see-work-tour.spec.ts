@@ -168,7 +168,16 @@ test("the tour dispatches the live Sol default, pauses for a review, and complet
   await expect(dialog).toContainText("Step 1 of 14");
   const progressRail = dialog.getByRole("progressbar", { name: "See the work tour progress" });
   await expect(progressRail).toHaveAttribute("aria-valuenow", "1");
-  await expect(dialog).toHaveCSS("background-image", /linear-gradient/);
+  const dialogSurface = await dashboard.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--dialog-surface)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  });
+  await expect(dialog).toHaveCSS("background-image", "none");
+  await expect(dialog).toHaveCSS("background-color", dialogSurface);
   await expectTourButtonsCentered(dialog);
   const highlightedLine = dashboard.getByRole("navigation", { name: "The Line" });
   await expect(highlightedLine).toHaveCSS("outline-width", "2px");

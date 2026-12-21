@@ -12,6 +12,10 @@ process.env.MISSION_HOME = home;
 // EXISTS will leave it alone, so only migrate() can add the nullable provenance column.
 const raw = new DatabaseSync(join(home, "harness.db"));
 raw.exec(`
+  CREATE TABLE workflow_evidence_owners (
+    note_key TEXT PRIMARY KEY, generation INTEGER NOT NULL, all_generation INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  INSERT INTO workflow_evidence_owners VALUES ('legacy-note', 1, 1, 1);
   CREATE TABLE workflow_evidence_staging (
     id                    TEXT PRIMARY KEY,
     note_key              TEXT NOT NULL,
@@ -63,6 +67,11 @@ test("an upgraded evidence table gains a nullable intent-episode stamp", () => {
   const episode = columns.find((column) => column.name === "episode_key");
   assert.ok(episode, "migrate() must add episode_key to an existing staging table");
   assert.equal(episode.notnull, 0, "legacy rows must remain representable without invented provenance");
+});
+
+test("upgrading an existing evidence owner preserves its generation without inventing a refusal", () => {
+  assert.deepEqual({ ...db.prepare("SELECT generation, artifact_aggregate_refusal FROM workflow_evidence_owners WHERE note_key = 'legacy-note'").get() },
+    { generation: 1, artifact_aggregate_refusal: null });
 });
 
 test("legacy unstamped evidence remains readable and explicitly has no episode", () => {

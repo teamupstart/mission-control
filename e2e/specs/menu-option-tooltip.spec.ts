@@ -266,8 +266,8 @@ test("a side tooltip taller than the room below its row slides up to stay on scr
   await dispatch(dashboard, daemon, "low view menu tooltips");
   const detail = await openConsoleDetail(dashboard, daemon, /Low View Menu Tooltips/i);
   // A short window leaves the menu's rows in its lower part, so there is less room below
-  // the Terminal row than above it.
-  await dashboard.setViewportSize({ width: 1280, height: 640 });
+  // the Terminal row than above it (580px accounts for the compact 39px topbar).
+  await dashboard.setViewportSize({ width: 1280, height: 580 });
   const { menu, chat, terminal } = await openViewMenu(dashboard, detail);
   const viewport = dashboard.viewportSize()!;
   const row = await box(terminal);

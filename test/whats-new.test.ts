@@ -6,7 +6,7 @@ import { RETIRED_WHATS_NEW_CARD_IDS, WHATS_NEW_CARDS } from "../src/server/whats
 import { releasedCards } from "../src/server/whats-new-release.ts";
 import { freshUiConfigSeed, readUiConfigSeed } from "../src/server/ui-config-seed.ts";
 import { parseReleaseVersion } from "../src/shared/update.ts";
-import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
+import { FEATURE_FLAGS, HERDR_DESKTOP_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import { availableCardCategory, cardEnabled, WhatsNewAckAllSchema, type WhatsNewCard } from "../src/shared/whats-new.ts";
 import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG } from "../src/shared/voice.ts";
@@ -19,6 +19,7 @@ const { closeDb, setAppConfig } = await import("../src/server/db.ts");
 const { getUiConfig, setUiConfig, uiConfigView } = await import("../src/server/ui-config.ts");
 const { acknowledgeCard, acknowledgeCards, whatsNewSnapshot } = await import("../src/server/whats-new.ts");
 const { RELEASED_CARDS } = await import("../src/server/whats-new-release.ts");
+const { SERVICE_VERSION } = await import("../src/server/version.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { UiConfigPatchSchema, UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
 after(closeDb);
@@ -29,6 +30,13 @@ const KEPT_2_6_CARD_IDS = [
   "inbox-title-bar-default-on",
   "voice-on-by-default",
 ] as const;
+
+// The daemon binds its released set to the package version once at load, so these expectations
+// follow the installed version instead of freezing the 2.6.x card list. A card shipped in a later
+// release joins the fresh-install seed and the unseen deck without editing this file.
+const RELEASED_CARD_IDS = RELEASED_CARDS.map(card => card.id);
+const ENABLED_RELEASED_CARD_IDS = RELEASED_CARDS.filter(card => cardEnabled(card, FEATURE_FLAGS_DEFAULTS)).map(card => card.id);
+const unseenEnabledIds = (seen: readonly string[]) => ENABLED_RELEASED_CARD_IDS.filter(id => !seen.includes(id));
 
 test("shipped cards have unique ids, valid release and flag references, no retired-id reuse, and bounded reconnect copy", () => {
   assert.ok(Buffer.byteLength(JSON.stringify(WHATS_NEW_CARDS)) < 64 * 1024);
@@ -65,6 +73,30 @@ test("the timed live run card waits for its shipping release and needs no featur
   assert.match(card.body, /waiting for your input can keep the run open/);
 });
 
+test("the resident instructions announcement waits for its release and preview", () => {
+  const card = WHATS_NEW_CARDS.find(c => c.id === "resident-standing-instructions-preview");
+  assert.ok(card);
+  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.7.0").includes(card));
+  assert.ok(releasedCards(WHATS_NEW_CARDS, "2.8.0").includes(card));
+  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), false);
+  const enabled = {
+    ...FEATURE_FLAGS_DEFAULTS,
+    overrides: { [RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID]: true },
+  };
+  assert.equal(cardEnabled(card, enabled), true);
+  assert.equal(availableCardCategory(card, enabled), "standing-instructions");
+});
+
+test("the Herdr Desktop announcement waits for its release and opt-in preview", () => {
+  const card = WHATS_NEW_CARDS.find(c => c.id === "herdr-desktop-backend-preview");
+  assert.ok(card);
+  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.7.0").includes(card));
+  assert.ok(releasedCards(WHATS_NEW_CARDS, "2.8.0").includes(card));
+  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), false);
+  const enabled = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [HERDR_DESKTOP_FLAG_ID]: true } };
+  assert.equal(cardEnabled(card, enabled), true);
+  assert.equal(availableCardCategory(card, enabled), "setup");
+});
 
 test("skipped-version upgrades to 2.6.1 only release the kept 2.6.0 subset and never retired cards", () => {
   assert.deepEqual(releasedCards(WHATS_NEW_CARDS, "2.5.0"), []);
@@ -93,14 +125,21 @@ test("skipped-version upgrades to 2.6.1 only release the kept 2.6.0 subset and n
 });
 
 test("fresh installs seed kept ids and already-upgraded 2.6.0 installs preserve seen state with retired ids", () => {
-  // Fresh 2.6.1 install: seeded with the kept card ids, unconfigured, nothing shown.
-  assert.deepEqual(getUiConfig(false).whatsNewSeen, [...KEPT_2_6_CARD_IDS]);
+  // The released set is exactly what the installed version ships, and it always includes the kept 2.6.0 cards.
+  assert.deepEqual(RELEASED_CARD_IDS, releasedCards(WHATS_NEW_CARDS, SERVICE_VERSION).map(card => card.id));
+  for (const id of KEPT_2_6_CARD_IDS) assert.ok(RELEASED_CARD_IDS.includes(id), id);
+
+  // Fresh install: seeded with every released card id, unconfigured, nothing shown.
+  assert.deepEqual(getUiConfig(false).whatsNewSeen, RELEASED_CARD_IDS);
   assert.equal(uiConfigView().configured, false);
   assert.deepEqual(whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS), { whatsNew: [] });
 
-  // Skipped-version upgrade from <2.6.0: no whatsNewSeen stored -> only the 4 kept cards show.
+  // Skipped-version upgrade from <2.6.0: no whatsNewSeen stored -> every enabled released card shows,
+  // which always includes the 4 kept cards.
   setAppConfig(APP_CONFIG_ENTRIES.ui, { richText: false } as never);
-  assert.deepEqual(whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id), [...KEPT_2_6_CARD_IDS]);
+  const upgradedFromBelow260 = whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id);
+  assert.deepEqual(upgradedFromBelow260, ENABLED_RELEASED_CARD_IDS);
+  for (const id of KEPT_2_6_CARD_IDS) assert.ok(upgradedFromBelow260?.includes(id), id);
 
   // Already upgraded to 2.6.0 with mixed kept + retired dismissals: dismissed kept cards stay
   // hidden, unread kept cards remain visible, and retired ids stay harmlessly recorded.
@@ -111,21 +150,27 @@ test("fresh installs seed kept ids and already-upgraded 2.6.0 installs preserve 
     "setup-skill-every-package",
   ];
   setAppConfig(APP_CONFIG_ENTRIES.ui, { richText: false, whatsNewSeen: partial260Seen } as never);
-  assert.deepEqual(
-    whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id),
-    ["achievements-default-on", "voice-on-by-default"],
-  );
+  const unseenAfterPartial = whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id);
+  assert.deepEqual(unseenAfterPartial, unseenEnabledIds(partial260Seen));
+  assert.ok(unseenAfterPartial?.includes("achievements-default-on"));
+  assert.ok(unseenAfterPartial?.includes("voice-on-by-default"));
   assert.equal(acknowledgeCard("setup-tours-default-on", FEATURE_FLAGS_DEFAULTS), null);
   assert.deepEqual(acknowledgeCard("achievements-default-on", FEATURE_FLAGS_DEFAULTS), { availableCategory: "achievements" });
   assert.deepEqual(getUiConfig(false).whatsNewSeen, [...partial260Seen, "achievements-default-on"]);
-  assert.deepEqual(whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id), ["voice-on-by-default"]);
+  const unseenAfterAck = whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id);
+  assert.deepEqual(unseenAfterAck, unseenEnabledIds([...partial260Seen, "achievements-default-on"]));
+  assert.ok(!unseenAfterAck?.includes("achievements-default-on"));
+  assert.ok(unseenAfterAck?.includes("voice-on-by-default"));
 
-  // Fresh 2.6.0 install upgraded to 2.6.1 (seed-only record holding all 10 original 2.6.0 ids).
+  // Fresh 2.6.0 install upgraded (seed-only record holding all 10 original 2.6.0 ids): the seen
+  // history is preserved, and only enabled cards released after 2.6.0 (none on 2.6.x) are shown.
   const full260Seed = [...KEPT_2_6_CARD_IDS, ...RETIRED_WHATS_NEW_CARD_IDS];
   setAppConfig(APP_CONFIG_ENTRIES.ui, freshUiConfigSeed(full260Seed));
   assert.equal(uiConfigView().configured, false);
   assert.deepEqual(getUiConfig(false).whatsNewSeen, full260Seed);
-  assert.deepEqual(whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS), { whatsNew: [] });
+  const unseenAfterFull260 = whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id);
+  assert.deepEqual(unseenAfterFull260, unseenEnabledIds(full260Seed));
+  for (const id of KEPT_2_6_CARD_IDS) assert.ok(!unseenAfterFull260?.includes(id), id);
 });
 
 test("release eligibility includes the installed version, preserves order and compares numeric components", () => {

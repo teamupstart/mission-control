@@ -120,33 +120,42 @@ export function reachPairs(
   return rows;
 }
 
+/** Semantic reason a standing-instructions reach exclusion row applies. */
+export type ReachExclusionKind = "excluded" | "timing";
+
+export interface ReachExclusion {
+  readonly kind: ReachExclusionKind;
+  readonly subject: string;
+  readonly note: string;
+}
+
 /**
  * The rows that are NOT a harness pair, and are as required as the ones that are.
  *
- * Each renders an approved product boundary rather than a gap, which is why both `✗` rows
- * are shipped strings and not an omission. Without the review-prompts row the panel reads
+ * Each renders an approved product boundary rather than a gap, which is why both `excluded`
+ * rows are shipped strings and not an omission. Without the review-prompts row the panel reads
  * as though a rule written here also governs the Inspector's review of the resulting pull
  * request - so an operator who writes "never run E2E tests locally" would be entitled to
  * expect the Inspector not to flag their absence, and would be wrong.
  *
- * The `⏱` row is about WHEN rather than WHERE, which is why it is a row and not a footnote:
- * an operator who edits a rule with five sessions open needs to know before they go looking
- * that none of the five changed. A live process's system prompt cannot be rewritten, so the
- * alternative was never "edits reach running sessions".
+ * The `timing` row is about WHEN rather than WHERE, which is why it is a row and not a
+ * footnote: an operator who edits a rule with five sessions open needs to know before they go
+ * looking that none of the five changed. A live process's system prompt cannot be rewritten,
+ * so the alternative was never "edits reach running sessions".
  */
-export const REACH_EXCLUSIONS = [
+export const REACH_EXCLUSIONS: readonly ReachExclusion[] = [
   {
-    glyph: "✗",
+    kind: "excluded",
     subject: "sessions started outside Mission Control",
     note: "not reachable - Mission Control launches only",
   },
   {
-    glyph: "✗",
+    kind: "excluded",
     subject: "Foreman / Inspector / Persona review prompts",
     note: "not in scope - sessions only",
   },
   {
-    glyph: "⏱",
+    kind: "timing",
     subject: "sessions already running",
     note: "keep what they launched with - an edit reaches the next session",
   },

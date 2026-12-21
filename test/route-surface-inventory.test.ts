@@ -54,11 +54,11 @@ function concrete(path: string): string {
 }
 
 test("every route registered in source is present in the composed surface", () => {
-  const source = ["routes.ts", "session-control.ts", "session-settings.ts", "workflows/mcp.ts", "workflows/library-mcp.ts", "pause/routes.ts", "home-dispatch/routes.ts", "headless-setup.ts", "hibernation/routes.ts", "shaping/routes.ts", "shaping/sign-in/routes.ts", "report-routes.ts", "voice/routes.ts", "voice/speaker-routes.ts", "voice/held-routes.ts", "voice-replies-routes.ts", "outcome-ledger/routes.ts", "copilot/routes.ts", "trust/folder-routes.ts", "repo-clone/routes.ts", "repo-clone/github-list.ts", "background-service-routes.ts"].map((file) => readFileSync(
+  const source = ["routes.ts", "session-control.ts", "session-settings.ts", "workflows/mcp.ts", "workflows/library-mcp.ts", "pause/routes.ts", "home-dispatch/routes.ts", "headless-setup.ts", "hibernation/routes.ts", "shaping/routes.ts", "shaping/sign-in/routes.ts", "report-routes.ts", "voice/routes.ts", "voice/speaker-routes.ts", "voice/held-routes.ts", "voice-replies-routes.ts", "outcome-ledger/routes.ts", "copilot/routes.ts", "trust/folder-routes.ts", "repo-clone/routes.ts", "repo-setup/routes.ts", "repo-clone/github-list.ts", "background-service-routes.ts", "remote-control-routes.ts", "remote-inbox-routes.ts"].map((file) => readFileSync(
     fileURLToPath(new URL(`../src/server/${file}`, import.meta.url)),
     "utf8",
   )).join("\n");
-  const declared = source.match(/^ {2}app\.(get|post|put|patch|delete)\(/gm)?.length ?? 0;
+  const declared = source.match(/^ {2}(?:app\.(get|post|put|patch|delete)|postRecovery)\(/gm)?.length ?? 0;
   const composed = routeKeys(buildApp(FORWARD)).length;
   assert.ok(declared > 300, `expected the full surface in source, saw ${declared}`);
   assert.equal(

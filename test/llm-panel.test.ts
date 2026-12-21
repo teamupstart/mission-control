@@ -212,7 +212,7 @@ test("an inheriting row says WHAT it inherits, not just that it inherits", () =>
 });
 
 test("a job pinned to its own provider shows that provider selected, and its neighbours do not", () => {
-  const html = render({
+  const html = decoded(render({
     config: { ...CONFIG, runners: { goal: "codex" } },
     status: status({
       jobRunners: {
@@ -220,7 +220,7 @@ test("a job pinned to its own provider shows that provider selected, and its nei
         goal: { id: "codex", source: "config", unknown: null },
       },
     }),
-  });
+  }));
   const goal = sliceSelect(html, "Goal provider");
   assert.match(goal, /<option value="codex" selected="">/, "the Goal row must show its own pick");
   // The other rows are untouched by a write that named one job - the failure that made the

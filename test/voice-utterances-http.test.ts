@@ -2118,7 +2118,7 @@ test("with the heard log off, ignored, pending and cancelled captures leave no t
   assert.deepEqual(filesHolding(marker), []);
 });
 
-test("with the heard log on, the transcript is kept only in its table, and Clear log leaves none on disk", async () => {
+test("with the heard log on, the transcript is kept only in its table, and Clear log leaves none on disk", async (t) => {
   const marker = randomUUID();
   await sayMarked(marker, "cancel-on");
   const holding = filesHolding(marker);
@@ -2132,7 +2132,10 @@ test("with the heard log on, the transcript is kept only in its table, and Clear
   assert.deepEqual(holders, ["voice_heard_log"]);
   assert.equal((d.prepare("SELECT COUNT(*) AS n FROM voice_heard_log WHERE text LIKE ?").get(`%${marker}%`) as { n: number }).n, 3);
   assert.equal((await app.request("/api/voice/heard/log", { method: "DELETE", headers: { host: "localhost" } })).status, 204);
-  assert.deepEqual(filesHolding(marker), []);
+  // A concurrent checkpoint can make TRUNCATE return busy. Clear retries on its own timer (5 s by default
+  // here), so wait for that retry to empty the WAL instead of scanning once. The table rows are already gone.
+  assert.equal((d.prepare("SELECT COUNT(*) AS n FROM voice_heard_log").get() as { n: number }).n, 0);
+  await t.waitFor(() => assert.deepEqual(filesHolding(marker), []), { timeout: 15_000 });
   // Recently heard still shows them, from memory.
   assert.ok((await readHeard()).slice(0, 3).every((entry) => entry.text.includes(marker)));
 });

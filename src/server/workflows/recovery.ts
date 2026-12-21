@@ -253,6 +253,7 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   if (active && !c.external && c.captureRetryAvailable && c.latest?.status === "failed" && supportsRepositoryCaptureRetry(c.bindingId, c.latest)) {
     recovery.resubmit = {
       resuming: true, refusal: null, unchanged: null, captureSubmissionId: c.latest.id,
+      expectedSubmissionId: c.latest.id,
       requestId: manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey),
       freshRoundAvailable: withinBudget,
     };
@@ -275,6 +276,7 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     resuming: c.status === "blocked", refusal,
     unchanged: policy === "repository" ? "repository" : policy === "snapshot" ? "snapshot" : null,
     requestId: unchangedRequestId,
+    expectedSubmissionId: c.latest?.id,
   };
   if (recovery.primary || refusal || (c.status === "blocked" && policy === "decision")) return recovery;
   recovery.primary = recovery.resubmit.unchanged ? "resubmit-unchanged" : "resubmit";

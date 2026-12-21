@@ -56,7 +56,7 @@ export interface CompletionDecisionRecord {
    * never rewritten; this one records what followed it.
    */
   previousOutcome?: PromptedCompletionOutcome;
-  /** Who acted, on an unstarted-workflow submit: the operator, or (later) Foreman itself. */
+  /** Who acted, on an unstarted-workflow submit: the operator, or Foreman at the end of its countdown. */
   origin?: "operator" | "foreman";
   /**
    * On an unstarted-workflow submit the workflow refused, the refusal's code. The outcome still
@@ -99,6 +99,40 @@ export function formatCompletionDecision(record: CompletionDecisionRecord): stri
 }
 
 /**
+ * One unstarted-workflow auto-submit event that is not itself a completion decision: Foreman armed
+ * the countdown after its precondition was sent, or the operator held it. A submit, and a submit
+ * the workflow refused, are completion decisions (`recordCompletionDecision`) with their origin.
+ */
+export interface UnstartedWorkflowEventRecord {
+  at: number;
+  event: "armed" | "held";
+  origin: "operator" | "foreman";
+  sessionId: string;
+  sessionName: string;
+  generation: number;
+  episodeKey: string;
+  cause: string;
+  /** When an armed countdown submits. */
+  dueAt?: number | null;
+}
+
+export function formatUnstartedWorkflowEvent(record: UnstartedWorkflowEventRecord): string {
+  const fields = [
+    new Date(record.at).toISOString(),
+    "[foreman] unstarted-workflow",
+    `event=${record.event}`,
+    `origin=${record.origin}`,
+    `session=${token(record.sessionId)}`,
+    `name=${JSON.stringify(oneLine(record.sessionName, NAME_MAX))}`,
+    `generation=${record.generation}`,
+    `episode=${token(record.episodeKey)}`,
+    `cause=${token(record.cause)}`,
+  ];
+  if (typeof record.dueAt === "number") fields.push(`due=${new Date(record.dueAt).toISOString()}`);
+  return fields.join(" ");
+}
+
+/**
  * Append one decision, returning null on success or the failure's error code. Never throws:
  * the generation is already consumed when this runs, and a lost audit line must not turn into
  * a failed tick that the loop would treat as no progress. The caller reports the returned
@@ -116,6 +150,18 @@ export function recordCompletionDecision(
   record: CompletionDecisionRecord,
   path: string = foremanLogPath(),
 ): string | null {
+  return appendForemanLogLine(formatCompletionDecision(record), path);
+}
+
+/** Append one unstarted-workflow event line, with `recordCompletionDecision`'s rotation and failure rules. */
+export function recordUnstartedWorkflowEvent(
+  record: UnstartedWorkflowEventRecord,
+  path: string = foremanLogPath(),
+): string | null {
+  return appendForemanLogLine(formatUnstartedWorkflowEvent(record), path);
+}
+
+function appendForemanLogLine(line: string, path: string): string | null {
   try {
     let size = 0;
     try {
@@ -125,7 +171,7 @@ export function recordCompletionDecision(
       size = 0;
     }
     if (size >= FOREMAN_LOG_MAX_BYTES) renameSync(path, `${path}.1`);
-    appendFileSync(path, `${formatCompletionDecision(record)}\n`, { mode: 0o600 });
+    appendFileSync(path, `${line}\n`, { mode: 0o600 });
     return null;
   } catch (err) {
     // An unwritable state directory costs the audit line, never the decision. Report only

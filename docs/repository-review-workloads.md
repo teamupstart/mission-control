@@ -814,29 +814,35 @@ deadline, one execution reservation and at most one copied-login reread.
   Ranges use the verified comparison tree. If a worktree blob differs, the planner
   checks that cleaning CRLF produces the exact comparison digest before mapping
   the anchor to a raw byte. An unexplained difference blocks the review.
-  The search of each module name and indexed declaration must account for every hit,
-  including unchanged consumers. When assignments share a search term, each must
-  report all handles from a complete matching search. They can use separate searches.
-  Every hit from every successful search still needs a disposition. One audited
+  The search of each selective module name and indexed top-level or exported declaration must account for every hit,
+  including unchanged consumers. Comments, string literals, non-code documents and indented local
+  bindings are excluded from declaration seeding so prose and local variables do not trigger false
+  mandatory searches. When assignments share a search term, each must
+  report all handles from a complete, untruncated matching search. They can use separate searches.
+  Every hit from every mandatory search needs a disposition. One audited
   hit can support several edits in one or more assignments. Report each
   combination of assignment, edit and handle once. Repeated declarations keep
   their offsets so each split assignment requests its own searches. Within a
   mixed assignment, one search covers a repeated name only when each declaring
   edit accounts for every hit. Module-only searches allow the reviewer to choose
-  the responsible edit. The inventory allows 32 distinct names and up to
-  131,072 occurrence offsets per side of a file before refusing the review.
+  the responsible edit. The inventory seeds up to 32 distinct top-level or exported names and up to
+  131,072 occurrence offsets per side of a file; additional declarations remain in the diff for review
+  without aborting the operation.
   A failed search, including one initiated by the reviewer,
   requires a later complete search with the same inputs in the same call. A queued
   search keeps its normalized input hash even if cancelled before repository access.
+  Exploratory searches and reads beyond the mandatory assignment may paginate without failing audit
+  verification, and exploratory searches do not require listing every hit in interactions; any
+  interaction reported from them is still validated against the audit journal.
   The supervisor checks journal availability and ownership. The serial verifier
   uses the ordered journal for both acceptance and recovery. A denied or
   unavailable worktree read needs a later successful read of the same normalized
-  request with usable evidence. An empty result, another window or a line read in
+  request with usable evidence. An empty result, a partial page, another window or a line read in
   place of a refused byte read cannot clear it. The daemon records unresolved
   searches and reads by input hash and operation ID. A reviewer may add links with
   fresh audited reads.
   The search seeds cannot identify every semantic dependency. Reviewers must flag
-  inconclusive evidence. Unsupported special checks, truncated searches, conflicting
+  inconclusive evidence. Unsupported special checks, truncated mandatory searches, conflicting
   dispositions and missing or foreign handles keep the review incomplete.
   Opposing dispositions conflict when they concern the same edit and overlap in
   the same consumer. A block is identified by its path and the number of unchanged
@@ -877,9 +883,13 @@ deadline, one execution reservation and at most one copied-login reread.
   The Command artifact service encodes findings, checks the retained digest and
   reads the findings back for comparison. The aggregate records the verified
   artifact ID and digest. A clean review needs no findings artifact.
-- The default internal policy uses a conservative 128,000-token envelope. It counts UTF-8 bytes
-  against 64,000 for the final prompt, reserves 32,000 for tool framing and reads
-  (24,576 result bytes), 16,000 for reasoning and 16,000 for the reply. Each content
+- Serial capacity scales with the configured model's context window. Unknown or standard-context
+  models use a conservative 128,000-token envelope (counting UTF-8 bytes against 64,000 for the
+  final prompt, 32,000 for tool framing and 24,576 result bytes, 16,000 for reasoning and 16,000
+  for the reply). Long-context models (1M-token tier) use a 512,000-token envelope with 128 KiB
+  of repository query result bytes (138,496 reserved for tools and framing, 16,000 for reasoning
+  and 16,000 for the reply, leaving 341,504 bytes for the rendered prompt) and a proportionally
+  raised serialized transport ceiling. Each content
   call takes up to eight paths and 64 core ranges. Before recording a unit, the planner
   uses the dispatch renderer to count the complete prompt, anchors and searches.
   Every call reserves reads for both brief candidates and for AGENTS.md and CLAUDE.md
@@ -887,17 +897,15 @@ deadline, one execution reservation and at most one copied-login reread.
   each distinct ancestor directory. An absence check costs a read. Synthesis uses
   the resulting assessments and can reopen disputed guidance within its own budget.
   It splits content to fit both the prompt and the 128-call reader budget.
-  The planner uses a lower bound on required interactions. It collects the module
-  and declaration search terms from each changed path, then counts each distinct
-  term once per matching line across all verified new regular files in the change.
-  A caller counts even if its own assignment never requests that term. The temporary
-  inventory keeps these counts across unit splits. Each source needs a disposition
-  for each hit and declaring edit. The planner splits units at 50 required interactions and refuses
-  before dispatch if one search alone reaches 50. The reader also searches
-  unchanged files during review. Those hits and reviewer-initiated searches still
-  count toward the reply saturation limit.
+  The planner counts matching lines for each candidate module and declaration search term across
+  all verified regular text files in the sealed worktree (changed files first, then unchanged files),
+  capped at the 50-interaction saturation ceiling. Any term that reaches 50 matches across the
+  worktree or would overflow a single entry's interaction or query budget is demoted to
+  `advisorySearches` so high-fan-out symbols and generic file stems do not block the review as
+  `unsplittable`. Multi-file units whose combined selective mandatory interactions reach 50 still
+  split across separate units before dispatch.
   A trusted override can change only the context window. Tool, reasoning and reply
-  reserves stay fixed. The plan identity binds the resulting prompt budget for
+  reserves stay fixed for explicit overrides. The plan identity binds the resulting prompt budget for
   sizing, content dispatch, group synthesis and final integration.
   The operation allows 32 MiB of checkpoints and 2,000 new finding
   rows within 4 MiB before deduplication. Storage and worker limits still apply.

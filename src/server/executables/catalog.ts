@@ -104,6 +104,23 @@ export const EXECUTABLE_SPECS = {
       "HERDR_PANE_ID",
     ],
   }),
+  // Herdr Desktop's window CLI. The app links it into ~/.local/bin, which a daemon launched
+  // from the Dock does not have on PATH. A daemon started inside one of its terminals inherits
+  // that terminal's identity, and keeping it would make every request on that terminal's behalf.
+  "herdr-app": spec("herdr-app", "Herdr Desktop", "herdr-app", "HERDR_APP_BIN", {
+    candidates: (context) => [
+      join(context.home, ".local/bin/herdr-app"),
+      ...appCandidates("Herdr.app", "Contents/MacOS/Herdr")(context),
+    ],
+    dropEnv: ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"],
+  }),
+  "herdr-core": spec("herdr-core", "herdr-core", "hc", "HERDR_CORE_BIN", {
+    candidates: ({ home }) => [
+      join(home, ".local/bin/hc"),
+      join(home, ".local/share/herdr-core/current/Contents/MacOS/herdr-core"),
+    ],
+    dropEnv: ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"],
+  }),
   cmux: spec("cmux", "cmux", "cmux", "CMUX_BIN", {
     legacyEnv: ["CMUX_BIN"],
     candidates: appCandidates("cmux.app", "Contents/Resources/bin/cmux"),

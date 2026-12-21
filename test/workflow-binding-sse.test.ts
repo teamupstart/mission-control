@@ -4,6 +4,9 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerEvent } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import { WORKFLOW_INBOX_CARDS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { mkSession } from "./helpers/session-fixture.ts";
+import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: a conversation's ARMED workflow is a different fact from its runs, and it
@@ -20,6 +23,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { NO_MISTAKES_REVIEW_WORKFLOW_ID, builtinWorkflowVersionId } = await import(
   "../src/shared/builtin-workflow.ts"
 );
@@ -239,6 +243,39 @@ test("a built-in binding names its workflow, which no SQL join can reach", () =>
   assert.equal(summary?.workflowVersion, 8);
   assert.equal(summary?.workflowId, NO_MISTAKES_REVIEW_WORKFLOW_ID);
   assert.notEqual(summary?.workflowName, "Missing workflow version");
+});
+
+test("archiving clears failed run attention without republishing a removed run", async t => {
+  clearWorkflowTables(db);
+  overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
+  seedOperatorWorkflow();
+  const store = new WorkflowStore(db);
+  const binding = insertBinding(store, "v");
+  // A failure is terminal. Archive publishes the binding without also cancelling and
+  // publishing the run, so only the binding change can clear the cached verdict.
+  for (const id of ["removed", "retained"]) {
+    const triggerKey = `manual:b:${id}`;
+    store.createInitialSubmission(
+      { id, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey, now: 2 },
+      { id: `sub-${id}`, triggerSource: "manual", triggerKey, context: {}, evidence: {}, now: 2 },
+    );
+    store.setRunState(id, "failed", "failed_outcome", { outcome: "fail" }, 3);
+  }
+  const registry = new Registry();
+  const session = mkSession({ id: "session", agentSessionId: "note", state: "idle" });
+  t.mock.method(registry, "getSession", (id: string) => id === session.id ? session : undefined);
+  new PersonaManager(registry, store);
+  const manager = new WorkflowManager(registry, store);
+  manager.start();
+  try {
+    assert.deepEqual(registry.workflowRunSummaries().map(run => run.attention?.need), ["failed", "failed"]);
+    registry.removeWorkflowRun("removed");
+    assert.ok(manager.archiveBinding(binding.id, 4).ok);
+    assert.deepEqual(registry.workflowRunSummaries().map(run => [run.id, run.bindingState, run.attention]),
+      [["retained", "archived", null]]);
+  } finally {
+    await manager.stop();
+  }
 });
 
 test("binding summaries converge through snapshot, incremental SSE, and reconnect", () => {

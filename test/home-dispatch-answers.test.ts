@@ -810,7 +810,8 @@ test("the dashboard's own resolve route still settles as the human, unchanged", 
   const worker = liveSession("w-dashboard-resolve");
   const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
   const res = await app.request(`/api/reviews/${review.id}/resolve`, {
-    method: "POST", headers, body: JSON.stringify({ action: "answer", response: "Keep" }),
+    method: "POST", headers: { host: headers.host, "content-type": "application/json", "sec-fetch-site": "same-origin" },
+    body: JSON.stringify({ action: "answer", response: "Keep" }),
   });
   assert.equal(res.status, 200);
   assert.equal(row(review.id).resolvedBy, "human");

@@ -8,7 +8,7 @@ A Claude Code session started in a repository that has not run setup shows one r
 
 ## 2. Entry criteria and dependencies
 
-- Starts when phase 1 has merged. The registration answer's `repoSetup` block, `POST /dispatch/repo-setup`, the copy, the receipts and the test fakes are phase 1's.
+- Starts when phase 1 and its pending-view follow-up have merged. A registration whose setup view was still running at the daemon's 500 ms deadline answers `repoSetupPending: true` instead of the block; the mod makes one `POST /dispatch/repo-setup/pending { sessionId }` read and draws the row from its `{ repoSetup? }` answer (`docs/repo-setup.md`). The registration answer's `repoSetup` block, `POST /dispatch/repo-setup`, the copy, the receipts and the test fakes are phase 1's.
 - **Merges only after phase 2 has merged.** Rebase onto `main` first, so Start files a real task when this lands. Until then the route answers 503 with the "unavailable" receipt, which the mod toasts like any refusal.
 
 ## 3. Scope and non-goals

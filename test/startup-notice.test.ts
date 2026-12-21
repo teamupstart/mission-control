@@ -4,7 +4,7 @@ import {
   announceStartupNotice, startupNoticePage, STARTUP_NOTICE_CONFIRM_MS, STARTUP_NOTICE_FALLBACK_MS,
   type StartupNoticePort,
 } from "../src/main/startup-notice.ts";
-import { MIGRATION_IN_PROGRESS_NOTICE } from "../scripts/migration-runtime.mjs";
+import { MIGRATION_IN_PROGRESS_NOTICE, MIGRATION_RECOVERY_NOTICE } from "../scripts/migration-runtime.mjs";
 
 function port(overrides: Partial<StartupNoticePort> = {}) {
   const log: string[] = [];
@@ -30,6 +30,14 @@ test("a deferred launch posts its notice and leaves as soon as the OS shows it, 
   assert.deepEqual(p.shown, [MIGRATION_IN_PROGRESS_NOTICE]);
   assert.deepEqual(p.windows, [], "a confirmed notification needs no fallback window");
   assert.match(p.log[0]!, /startup deferred: Mission Control is installing an update/);
+});
+
+test("a launch that hands an interrupted update to recovery posts that notice the same way", async () => {
+  const p = port();
+  await announceStartupNotice(MIGRATION_RECOVERY_NOTICE, p.value, {confirmMs: 60_000, fallbackMs: 60_000});
+  assert.deepEqual(p.shown, [MIGRATION_RECOVERY_NOTICE]);
+  assert.deepEqual(p.windows, []);
+  assert.match(p.log[0]!, /startup deferred: Mission Control is restoring the previous version/);
 });
 
 for (const [name, overrides] of [

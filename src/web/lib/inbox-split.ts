@@ -505,6 +505,8 @@ export function inboxStepDelta(
 export interface InboxViewBookmark {
   tab: InboxSplitTab;
   selected: string | null;
+  /** Preserve an expired request's empty pane without replaying the notification. */
+  missedDialog?: boolean;
   detail: boolean;
   listScrollTop: number;
   paneScrollTop: number;

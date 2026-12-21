@@ -1507,7 +1507,9 @@ export function App(): React.JSX.Element {
   }, [route.page, practiceReturn]);
   const openInboxSettings = useCallback((view: InboxViewBookmark) => {
     if (!inbox) return;
-    const savedInbox = inbox;
+    // The notification click has already been handled. Only the bookmark
+    // should decide which tab and row to show on return.
+    const savedInbox = { ...inbox, dialogTarget: undefined };
     const savedRoute = route;
     const savedPinned = pinnedReport?.status === "ready" ? pinnedReport : null;
     navigate({ page: "settings", category: "inbox" }, (allowed) => {

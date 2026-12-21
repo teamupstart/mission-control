@@ -303,6 +303,7 @@ async function pendingRequestId(daemon: DaemonHandle, session: Session): Promise
 test("a resolved permission notification cannot open another session's pending approval", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await setFeatureFlag(daemon.baseURL, "inbox-title-bar", true);
+  await setFeatureFlag(daemon.baseURL, "focused-inbox", true);
   const first = await setup(page, daemon, "Check the first suite");
   const other = await startIdleSession(daemon, "Check the other suite");
   await page.goto(`${daemon.baseURL}/#/settings/inbox`);
@@ -346,8 +347,29 @@ test("a resolved permission notification cannot open another session's pending a
   await expect(inbox.getByText("This request is no longer in the inbox.")).toBeVisible();
   await expect(inbox.getByRole("option")).toHaveAttribute("aria-selected", "false");
   await expect(inbox.getByRole("button", { name: "1 Yes", exact: true })).toHaveCount(0);
+  const visitSettings = async () => {
+    await inbox.getByRole("button", { name: "Inbox settings" }).click();
+    await page.getByRole("button", { name: /Return to Inbox/ }).first().click();
+    await expect(inbox).toBeVisible();
+  };
+  await visitSettings();
+  await expect(inbox.getByText("This request is no longer in the inbox.")).toBeVisible();
+  await expect(inbox.getByRole("option")).toHaveAttribute("aria-selected", "false");
+  // A later choice supersedes the expired notification, including after Settings.
+  const answerTab = inbox.getByRole("tab", { name: /^To answer/ });
+  await answerTab.click();
+  await expect(inbox.getByRole("option")).toHaveAttribute("aria-selected", "true");
+  await visitSettings();
+  await expect(answerTab).toHaveAttribute("aria-selected", "true");
+  await expect(inbox.getByRole("option")).toHaveAttribute("aria-selected", "true");
   await clickInput(other.id);
   await expect(inbox.getByRole("button", { name: "1 Yes", exact: true })).toBeVisible();
+  // A still-live notification must not replay over a different saved tab either.
+  const readTab = inbox.getByRole("tab", { name: /^To read/ });
+  await readTab.click();
+  await visitSettings();
+  await expect(readTab).toHaveAttribute("aria-selected", "true");
+  await expect(inbox.getByRole("button", { name: "1 Yes", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();
   // A click after the dashboard has already caught up must not reopen the inbox.

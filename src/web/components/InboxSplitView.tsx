@@ -185,7 +185,7 @@ export function InboxSplitView({
   }
   // A notification can outlive its row between the click and this render. Never
   // substitute the first approval while waiting for an explicit row or tab choice.
-  const missedDialog = dialogTarget && selected === null && !operatorChose.current;
+  const missedDialog = (dialogTarget || initialView?.missedDialog) && selected === null && !operatorChose.current;
   const change = reopened ? null : nextSplitSelection(
     selection, visible, entries, drawn.current, openReportId, openRootId, !missedDialog,
   );
@@ -422,6 +422,7 @@ export function InboxSplitView({
     captureViewRef.current = () => ({
       tab,
       selected,
+      ...(missedDialog ? { missedDialog: true } : {}),
       detail,
       listScrollTop: list.current?.scrollTop ?? 0,
       paneScrollTop: pane.current?.scrollTop ?? 0,

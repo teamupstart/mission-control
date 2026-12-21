@@ -5572,7 +5572,7 @@ export class TaskManager {
       // Like model and effort, this is provisioning intent: it can change while shelved
       // and is frozen once the session that will carry the binding has launched.
       workflowId,
-      workStreamId: "workStreamId" in patch ? (patch.workStreamId ?? null) : (t.workStreamId ?? null),
+      ...(patch.workStreamId === undefined ? {} : { workStreamId: patch.workStreamId }),
       updatedAt: Date.now(),
     };
     // When the saved prompt's text changed, and only then: the editable intent's carry-over

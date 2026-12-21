@@ -952,23 +952,6 @@ function createSchemaObjects(d: DatabaseSync): void {
       updated_at   INTEGER NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS work_streams (
-      id            TEXT NOT NULL PRIMARY KEY,
-      name          TEXT NOT NULL,
-      name_key      TEXT NOT NULL UNIQUE,
-      color         TEXT NOT NULL CHECK(color IN ('#e0714a','#b9c33a','#19b3b8','#7b7ef0','#cc66e0','#ee6392')),
-      status        TEXT NOT NULL CHECK(status IN ('open','archived')),
-      first_task_at INTEGER,
-      created_at    INTEGER NOT NULL,
-      archived_at   INTEGER,
-      updated_at    INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_work_streams_status_id
-      ON work_streams(status, id);
-    CREATE INDEX IF NOT EXISTS idx_work_streams_archived_order
-      ON work_streams(archived_at DESC, id DESC)
-      WHERE status = 'archived';
-
     CREATE TABLE IF NOT EXISTS tasks (
       id            TEXT PRIMARY KEY,
       -- The work unit, wu_ and a ULID (@shared/work-unit.ts). Written once. NULL for a resident

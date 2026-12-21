@@ -383,8 +383,10 @@ export function WorktreeCleanupInboxCard({
       )}
 
       {inspect ? <div className="wt-inbox-toolbar">
-        <button className="btn" type="button" disabled={busy !== null || !selectedCleanableIds.length}
-          onClick={() => onDismissCases?.(selectedCleanableIds)}>Dismiss selected ({selectedCleanableIds.length})</button>
+        <Tooltip label="Hide the selected cases from Inbox and keep their files">
+          <button className="btn" type="button" disabled={busy !== null || !selectedCleanableIds.length}
+            onClick={() => onDismissCases?.(selectedCleanableIds)}>Dismiss selected ({selectedCleanableIds.length})</button>
+        </Tooltip>
         <span className="dim">Inspection only · Dismissing keeps files and records.</span>
         {(state.visibleCases ?? 0) > state.issues.length && <span>Showing {state.issues.length} of {state.visibleCases}. See all cases in Worktrees.</span>}
       </div> : <div className="wt-inbox-toolbar">
@@ -485,8 +487,10 @@ export function WorktreeCleanupInboxCard({
                     {metaParts.length > 0 && (
                       <div className="wt-inbox-meta">{metaParts.join(" · ")}</div>
                     )}
-                    {inspect && <button type="button" className="wt-inbox-inline-link" disabled={busy !== null}
-                      aria-label={`Dismiss ${issue.label}`} onClick={() => onDismissCases?.([issue.id])}>Dismiss</button>}
+                    {inspect && <Tooltip label="Hide only this case from Inbox and keep its files">
+                      <button type="button" className="wt-inbox-inline-link" disabled={busy !== null}
+                        aria-label={`Dismiss ${issue.label}`} onClick={() => onDismissCases?.([issue.id])}>Dismiss</button>
+                    </Tooltip>}
                     {(!cleanable || (inspect && taskOwnership?.sessionId)) && (
                       <div className="wt-inbox-row-actions">
                         {taskOwnership?.sessionId && onOpenSession ? (

@@ -668,7 +668,10 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
   await expect(card.getByRole("button", { name: /Clean up/ })).toHaveCount(0);
   await card.getByRole("checkbox", { name: /Select Review deployment/ }).check();
   await shoot(dashboard, "recovery-inspection");
-  await card.getByRole("button", { name: /Dismiss selected/ }).click();
+  const dismissSelected = card.getByRole("button", { name: /Dismiss selected/ });
+  await dismissSelected.hover();
+  await expect(dashboard.locator(".tooltip").filter({ hasText: "Hide the selected cases from Inbox and keep their files" })).toBeVisible();
+  await dismissSelected.click();
   await expect(card).not.toContainText(names[0]!);
   await expect(mark(peer, 1)).toBeVisible();
   await dashboard.setViewportSize({ width: 440, height: 850 });
@@ -690,6 +693,8 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
   await cases.scrollIntoViewIfNeeded();
   await expect(restore.first()).toBeInViewport();
   await shoot(dashboard, "recovery-restore");
+  await restore.first().hover();
+  await expect(dashboard.locator(".tooltip").filter({ hasText: "Return this cleanup case to Inbox" })).toBeVisible();
   await restore.first().click();
   await expect(restore).toHaveCount(1);
   await mark(peer, 1).click();

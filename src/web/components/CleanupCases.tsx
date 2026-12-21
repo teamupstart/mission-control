@@ -6,6 +6,7 @@ import {
 } from "@shared/worktree-automatic-cleanup.ts";
 import { api } from "../lib/api.ts";
 import { useCopyFeedback } from "../lib/clipboard.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 export const CleanupContext = createContext<WorktreeCleanupAttentionState | null>(null);
 
@@ -25,9 +26,11 @@ export function CleanupDetails({ issue }: { issue: WorktreeCleanupIssue }) {
     <span>{issue.repoRoot ?? "Repository unknown"}</span>
     <code>{issue.path || "Path unknown"}</code>
     {!issue.recovery.previewKnown && <span className="dim">Couldn’t check files or commits</span>}
-    {issue.path && <button className="wt-inbox-inline-link" type="button" onClick={() => void copy.copy(issue.path)}>
-      {copy.copied ? "Copied" : "Copy path"}
-    </button>}
+    {issue.path && <Tooltip label="Copy the checkout path to the clipboard">
+      <button className="wt-inbox-inline-link" type="button" onClick={() => void copy.copy(issue.path)}>
+        {copy.copied ? "Copied" : "Copy path"}
+      </button>
+    </Tooltip>}
   </div>;
 }
 
@@ -75,14 +78,18 @@ export function CleanupCases() {
           <div>{issue.reason}</div>
           <CleanupDetails issue={issue} />
         </div>
-        {basis !== undefined ?
+        {basis !== undefined ? <Tooltip label="Return this cleanup case to Inbox">
           <button className="btn" disabled={busy} type="button" onClick={() => void reopen(c, basis)}>Show in Inbox</button>
-          : <span className="dim">Undismissed</span>}
+        </Tooltip> : <span className="dim">Undismissed</span>}
       </div>;
     })}
     {page && page.total > WORKTREE_CLEANUP_ISSUE_LIMIT && <div className="wt-slot-actions">
-      <button className="btn" type="button" disabled={!offset} onClick={() => setOffset(offset - WORKTREE_CLEANUP_ISSUE_LIMIT)}>Previous cases</button>
-      <button className="btn" type="button" disabled={offset + page.issues.length >= page.total} onClick={() => setOffset(offset + WORKTREE_CLEANUP_ISSUE_LIMIT)}>Next cases</button>
+      <Tooltip label="Show the previous page of cleanup cases">
+        <button className="btn" type="button" disabled={!offset} onClick={() => setOffset(offset - WORKTREE_CLEANUP_ISSUE_LIMIT)}>Previous cases</button>
+      </Tooltip>
+      <Tooltip label="Show the next page of cleanup cases">
+        <button className="btn" type="button" disabled={offset + page.issues.length >= page.total} onClick={() => setOffset(offset + WORKTREE_CLEANUP_ISSUE_LIMIT)}>Next cases</button>
+      </Tooltip>
     </div>}
   </section>;
 }

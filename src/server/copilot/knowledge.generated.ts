@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44619 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44635 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1410,7 +1410,7 @@ Each category is a page at \`#/settings/<id>\`. Search the individual settings w
 
 ## Feature flags
 
-Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-flags\`); a change applies at once in every window. A preview is off until switched on, or until **Enable all** is on. An opt-in preview stays off under Enable all: only its own switch turns it on.
+Settings > Feature flags (\`#/settings/feature-flags\`) updates all windows immediately. Previews default off. **Enable all** skips opt-in previews.
 
 | Flag | Label | Stage | What it does |
 | --- | --- | --- | --- |
@@ -1476,6 +1476,7 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`workflow-mcp-authoring\` | Workflow authoring through MCP | preview | Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting. |
 | \`workflow-persona-model-fallback\` | Workflow Persona model fallback | on by default | Continue a Persona review on Codex when Claude reaches its account usage limit. |
 | \`workflow-session-recovery\` | Workflow recovery from sessions | on by default | When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows. |
+| \`worktree-cleanup-recovery\` | Worktree cleanup recovery | preview | Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal. |
 
 ## How do I: recipes
 
@@ -1885,4 +1886,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "bf166db086f90218090acd95726a9363bbecfefe0fc85fd38c128d83a1f895a3";
+export const COPILOT_DIGEST_HASH = "6b55aa8e49aa85b278845ffbfad0214a5c559e9cb98dfb514d8c4daa76e990bb";

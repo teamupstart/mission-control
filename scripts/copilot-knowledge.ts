@@ -283,7 +283,7 @@ function renderFlags(): string {
       return `| \`${flag.id}\` | ${cell(flag.label)} | ${stage} | ${cell(flag.description)} |`;
     });
   return [
-    "Turn any of these on or off in Settings > Feature flags (`#/settings/feature-flags`); a change applies at once in every window. A preview is off until switched on, or until **Enable all** is on. An opt-in preview stays off under Enable all: only its own switch turns it on.",
+    "Settings > Feature flags (`#/settings/feature-flags`) updates all windows immediately. Previews default off. **Enable all** skips opt-in previews.",
     "",
     "| Flag | Label | Stage | What it does |",
     "| --- | --- | --- | --- |",

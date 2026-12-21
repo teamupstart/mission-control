@@ -29,6 +29,7 @@ const { SIDEKICK_PROFILE_ID, withoutSystemResidents } = await import("../src/sha
 const { stateDisplay } = await import("../src/shared/inbox/tone.ts");
 const { countsFromInbox, kindsFromInbox, sessionsFromInbox } = await import("../src/modv2/hooks/status.ts");
 const { bannerModel } = await import("../src/modv2/hooks/banner.ts");
+const { runCli } = await import("../src/cli/index.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
@@ -346,6 +347,56 @@ test("the banner, the inbox and the dashboard agree on one fleet", () => {
   const summed = model.work.kinds.filter((k) => !k.apart).reduce((n, k) => n + k.count, 0);
   assert.equal(summed, sessions.total);
   assert.deepEqual(model.work.kinds.at(-1), { kind: "backlog", label: "backlog", count: 1, mark: "■", color: model.work.kinds.at(-1)!.color, apart: true });
+});
+
+test("the status command agrees with the banner on the same fleet", async () => {
+  const inbox = inboxOf(parityFleet());
+  const global = { running: 5, waiting: 2, blocked: 0, queued: 1, ready: 0, slots: { used: 1, ceiling: 3 } };
+  const body = { ...inbox, global };
+  const io = (out: string[]) => ({
+    stdout: (t: string) => out.push(t), stderr: () => {},
+    env: { MISSION_API_TOKEN: "tok", MISSION_PORT: "7999" }, cwd: "/fake", stdinIsTty: false,
+    fetch: async () => new Response(JSON.stringify(body), { status: 200 }),
+  });
+
+  const status = {
+    health: "healthy" as const,
+    counts: countsFromInbox(inbox.counts),
+    kinds: kindsFromInbox(inbox.kindCounts),
+    sessions: sessionsFromInbox(inbox.sessions),
+    foreman: null,
+    daemonUrl: "http://127.0.0.1:7317",
+  };
+  const model = bannerModel(status, 200, 10)!;
+  assert.ok(model.work.show === "kinds");
+  const totals = model.totals!.stats.map((s) => ({ label: s.label, count: s.count }));
+  const kinds = model.work.kinds.filter((k) => !k.apart).map((k) => ({ label: k.label, count: k.count }));
+  const backlog = model.work.kinds.filter((k) => k.apart).map((k) => ({ label: k.label, count: k.count }));
+  assert.deepEqual(backlog, [{ label: "backlog", count: 1 }]);
+
+  // The line carries the banner's figures word for word, the backlog apart, then queued and slots.
+  const words = (rows: Array<{ label: string; count: number }>, order: "count first" | "label first") =>
+    rows.map((r) => (order === "count first" ? `${r.count} ${r.label}` : `${r.label} ${r.count}`));
+  const line: string[] = [];
+  assert.equal(await runCli(["status", "--line"], io(line)), 0);
+  assert.equal(
+    line.join(""),
+    `Mission Control  ${[...words(totals, "count first"), ...words(kinds, "label first")].join(" · ")} │ backlog 1 · 1 queued · 1/3 slots\n`,
+  );
+
+  // The default form lists the same figures, one row each, label then count.
+  const human: string[] = [];
+  assert.equal(await runCli(["status"], io(human)), 0);
+  const rows = human.join("").split("\n").slice(1).filter(Boolean).map((r) => {
+    const [, label, count] = /^\s*(.+?)\s{2,}(\S+)$/.exec(r)!;
+    return { label, count };
+  });
+  const shown = [...totals, ...kinds];
+  assert.deepEqual(rows.slice(0, shown.length).map((r) => [r.label, Number(r.count)]), shown.map((r) => [r.label, r.count]));
+  assert.deepEqual(rows[shown.length], { label: "backlog", count: "1" });
+
+  // Whatever the surface, the kinds it shows sum to the session total.
+  assert.equal(kinds.reduce((n, k) => n + k.count, 0), inbox.sessions!.total);
 });
 
 test("sessionFiguresOf counts a session once, by the task that owns it, and leaves an exited one out", () => {

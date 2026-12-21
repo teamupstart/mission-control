@@ -1,5 +1,6 @@
 import type { BoxProps, ButtonProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
 import { TASK_KIND_INFO } from "@shared/task.ts";
+import { figureLabel, SESSION_ROW_SHOWN, sessionEntries, sessionsNoun } from "@shared/session-figures.ts";
 import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type HealthyStatus, type KindCounts, type MissionStatus } from "./status.ts";
 import { BUILD_COMMAND } from "./version.ts";
 
@@ -173,22 +174,11 @@ const stat = (group: StatGroup, count: number): Stat => ({ group, count, ...STAT
  * shape) or only while it has work. The backlog takes the place `document` held. A record, so a kind
  * the registry adds fails to compile here until it is placed.
  */
-const ROW_SHOWN: Record<RowKind, "always" | "when open"> = {
-  ship: "always",
-  scout: "always",
-  plan: "always",
-  bugfix: "always",
-  backlog: "always",
-  document: "when open",
-  resident: "always",
-  pipeline: "when open",
-  copilot: "when open",
-  chat: "when open",
-  other: "when open",
-};
+// The session kinds' rule is shared with `mctl status` (`SESSION_ROW_SHOWN`); only the order the older
+// daemon's task row draws them in, with the backlog after bugfix, is the banner's own.
+const { ship, scout, plan, bugfix, ...laterKinds } = SESSION_ROW_SHOWN;
+const ROW_SHOWN: Record<RowKind, "always" | "when open"> = { ship, scout, plan, bugfix, backlog: "always", ...laterKinds };
 const ROW_ORDER = Object.keys(ROW_SHOWN) as RowKind[];
-/** The row beside the daemon's session figures: sessions by kind, which sum to the total, then the backlog, which is tasks. */
-const SESSION_ROW_ORDER = ROW_ORDER.filter((kind) => kind !== "backlog");
 
 interface RowLook {
   label: string;
@@ -201,16 +191,19 @@ interface RowLook {
  * one-off task, marked apart with a purple diamond and counted in the plural, since the loops run
  * side by side.
  */
-const ROW_LOOK_OVERRIDES: Partial<Record<RowKind, RowLook>> = {
-  backlog: { label: "backlog", mark: "■", color: BRAND.gray },
-  resident: { label: "residents", mark: "◆", color: BRAND.purple },
-  copilot: { label: "copilot", mark: "◆", color: BRAND.blue },
-  chat: { label: "chat", mark: "■", color: BRAND.gray },
-  other: { label: "other", mark: "■", color: BRAND.gray },
+const ROW_LOOK_OVERRIDES: Partial<Record<RowKind, Omit<RowLook, "label">>> = {
+  backlog: { mark: "■", color: BRAND.gray },
+  resident: { mark: "◆", color: BRAND.purple },
+  copilot: { mark: "◆", color: BRAND.blue },
+  chat: { mark: "■", color: BRAND.gray },
+  other: { mark: "■", color: BRAND.gray },
 };
 
-const rowLook = (kind: RowKind): RowLook =>
-  ROW_LOOK_OVERRIDES[kind] ?? { label: TASK_KIND_INFO[kind as CountedKind].label, mark: "■", color: TASK_KIND_INFO[kind as CountedKind].accent };
+/** The words come from the shared figures (`figureLabel`), so `mctl status` names a kind as the banner does; the mark and color are the banner's. */
+const rowLook = (kind: RowKind): RowLook => ({
+  label: figureLabel(kind),
+  ...(ROW_LOOK_OVERRIDES[kind] ?? { mark: "■", color: TASK_KIND_INFO[kind as CountedKind].accent }),
+});
 
 const TITLE = "Mission Control";
 /** Cells between the label, each service and the link on the third row. */
@@ -254,7 +247,7 @@ function totalsOf(status: MissionStatus, room: number): Totals | null {
   if (status.health !== "healthy") return null;
   const { counts, sessions } = status;
   // The daemon's own session total when it sends one, else the running tasks as before.
-  const first = sessions ? { ...stat("running", sessions.total), label: sessions.total === 1 ? "session" : "sessions" } : stat("running", counts.running);
+  const first = sessions ? { ...stat("running", sessions.total), label: sessionsNoun(sessions.total) } : stat("running", counts.running);
   const stats = [first, stat("needsYou", counts.needsYou)];
   const compact = widthOf(stats.map((s) => `${s.count} ${s.label}`), TOTALS_SEPARATOR.full.length) > room;
   return { stats, compact };
@@ -265,9 +258,8 @@ function kindStats(status: HealthyStatus, kinds: KindCounts | null): KindStat[] 
   const backlog = status.counts.backlog;
   if (sessions) {
     // Sessions by kind, summing to the total beside the title, then the backlog set apart.
-    const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : sessions.kinds[kind] ?? 0);
-    const shown = SESSION_ROW_ORDER.filter((kind) => ROW_SHOWN[kind] === "always" || countOf(kind) > 0);
-    return [...shown, "backlog" as const].map((kind) => ({ kind, count: countOf(kind), ...rowLook(kind), ...(kind === "backlog" ? { apart: true as const } : {}) }));
+    const shown = sessionEntries(sessions.kinds).map(({ kind, count }): KindStat => ({ kind, count, ...rowLook(kind) }));
+    return [...shown, { kind: "backlog", count: backlog, ...rowLook("backlog"), apart: true }];
   }
   const open = kinds!;
   const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : kind in open ? open[kind as CountedKind] : 0);

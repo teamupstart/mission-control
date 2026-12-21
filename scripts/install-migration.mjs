@@ -6,7 +6,7 @@ import { prepareStagedInstall, validateStagedInstall, stageInstallBundle, inspec
 import { writeReceipt } from "../src/shared/install-receipt.mjs";
 import { randomBytes, createHash } from "node:crypto";
 import {
-  accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync,
+  accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
   realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -35,6 +35,18 @@ export const SERVICE_STATES = ["stopped", "restarted-from-target", "restarted-fr
 const NONCE = /^[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/;
 const MAX_JOURNAL_BYTES = 256 * 1024;
+
+/**
+ * Remove the launch record and any private sibling a writer interrupted mid-publication left
+ * behind (`publishLaunchRecord` in `migration-runtime.mjs`). No reader opens those siblings.
+ */
+export function removeLaunchRecords(stateDirectory) {
+  rmSync(join(stateDirectory, MIGRATION_LAUNCH), {force: true});
+  const prefix = `${MIGRATION_LAUNCH}.`;
+  let names = [];
+  try { names = readdirSync(stateDirectory); } catch { return; }
+  for (const name of names) if (name.startsWith(prefix) && name.endsWith(".tmp")) rmSync(join(stateDirectory, name), {force: true});
+}
 
 export function readMigrationJson(path) {
   const stats = lstatSync(path);
@@ -487,7 +499,10 @@ export function claimInstallReceiptWriter(stateDirectory) {
     if (pending) {
       rmSync(join(stateDirectory, MIGRATION_JOURNAL), { force: true });
       rmSync(join(stateDirectory, MIGRATION_ACK), { force: true });
-      rmSync(join(stateDirectory, MIGRATION_LAUNCH), { force: true });
+      // Only the in-place update publishes through private siblings; every other transaction
+      // removes its one record, as it always did.
+      if (pending.plan?.kind === "in-place") removeLaunchRecords(stateDirectory);
+      else rmSync(join(stateDirectory, MIGRATION_LAUNCH), { force: true });
     }
     return release;
   } catch (error) {
@@ -520,7 +535,8 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
     if (previous && previous.stage !== "restored" && previous.stage !== "complete") throw new Error("An earlier migration needs recovery before another update.");
     if (plan.kind !== "in-place" && lstatSync(plan.target, { throwIfNoEntry: false })) throw new Error("The personal migration destination is occupied.");
     if (plan.kind) validateStagedInstall(plan.descriptor);
-    rmSync(join(plan.stateDirectory, MIGRATION_LAUNCH), {force: true});
+    if (plan.kind === "in-place") removeLaunchRecords(plan.stateDirectory);
+    else rmSync(join(plan.stateDirectory, MIGRATION_LAUNCH), {force: true});
     const journal = { plan, owner, ownerRole: "helper", stage: "prepared", repairs: [], inventory: ports.inventory, targetProcess: null };
     const publish = (stage) => {
       journal.stage = stage;
@@ -545,7 +561,14 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
       validateMigrationTarget(plan);
       // The new build is in place: its service comes back before the app does, so the app attaches to it.
       await startService(journal, ports, plan.target, "restarted-from-target", plan.source);
+      // In an in-place update, every check that can refuse the launch runs before the launch is
+      // recorded as intended, so a refusal leaves `target-staged` with nothing spawned. Recovery
+      // still proves that, with the same launch scan it runs at `target-launching`, before it
+      // restores. Every other transaction keeps its checks after the launch is recorded, and with
+      // them its refusal to restore without a launch record.
+      if (plan.kind === "in-place") await ports.prepareTargetLaunch?.(plan);
       publish("target-launching");
+      if (plan.kind !== "in-place") await ports.prepareTargetLaunch?.(plan);
       journal.targetProcess = await ports.launchTarget(plan);
       ports.checkpoint?.("target-launched");
       publish("target-staged");
@@ -601,7 +624,9 @@ async function restartServiceFromUntouchedSource(journal, ports) {
 }
 
 function recordMigrationRecoveryFailure(journal, message) {
-  message = `${message} Manual recovery is required; inspect both installations before retrying.`.slice(0, 2000);
+  // In place there is one installation and its recovery copy, not two.
+  const inspect = journal.plan.kind === "in-place" ? "inspect the installed app and its recovery copy" : "inspect both installations";
+  message = `${message} Manual recovery is required; ${inspect} before retrying.`.slice(0, 2000);
   try {
     atomicMigrationJson(join(journal.plan.stateDirectory, "update-outcome.json"), {
       schema: 1, result: "failure", targetVersion: journal.plan.targetIdentity.version,
@@ -671,9 +696,10 @@ async function restoreInPlace(journal, ports, cause) {
   if (inspectBundle(plan.target).digest !== plan.sourceDigest || !receiptUnchanged(plan)) throw new Error("Recovery verification failed");
   journal.stage = "restored";
   atomicMigrationJson(join(plan.stateDirectory, MIGRATION_JOURNAL), journal);
-  atomicMigrationJson(join(plan.stateDirectory, "update-outcome.json"), {schema: 1, result: "failure",
+  const outcome = {schema: 1, result: "failure",
     targetVersion: plan.targetIdentity.version, recordedAt: new Date().toISOString(),
-    message: migrationRollbackMessage("The update did not commit.", cause, "The previous app and exact installation receipt were preserved.")});
+    message: migrationRollbackMessage("The update did not commit.", cause, "The previous app and exact installation receipt were preserved.")};
+  atomicMigrationJson(join(plan.stateDirectory, "update-outcome.json"), outcome);
   // The restored app's service starts while the journal can still record it, and before the app reopens.
   await startService(journal, ports, plan.source, "restarted-from-source", plan.target);
   // Older apps cannot parse protocol 2. Archive only after verified restoration and
@@ -681,8 +707,28 @@ async function restoreInPlace(journal, ports, cause) {
   ensureBackupDirectory(plan);
   renameSync(join(plan.stateDirectory, MIGRATION_JOURNAL), join(dirname(plan.backup), "restored-journal.json"));
   rmSync(join(plan.stateDirectory, MIGRATION_ACK), {force: true});
-  rmSync(join(plan.stateDirectory, MIGRATION_LAUNCH), {force: true});
-  await ports.launchSource(plan.source);
+  removeLaunchRecords(plan.stateDirectory);
+  await relaunchRestored(journal, ports, outcome);
+}
+
+/**
+ * Reopen the app an in-place rollback just restored and verified, after its outcome is durable.
+ *
+ * The restore is the recovery; this reopen is a courtesy to the person waiting. A reopen that
+ * fails therefore leaves the restore's outcome standing, adds why the app did not reopen and asks
+ * the person to open it, and is never reported as a failed recovery: "Manual recovery is required"
+ * on an installation that was already restored and healthy sent the operator to repair nothing.
+ */
+async function relaunchRestored(journal, ports, outcome) {
+  try { await ports.launchSource(journal.plan.source, {inPlace: true}); }
+  catch (error) {
+    const reason = sanitizeDiagnostic(String(error?.message ?? error)).trim().replace(/[.!?]$/, "");
+    ports.log?.(`restored the previous app but could not reopen it: ${reason}`);
+    try {
+      atomicMigrationJson(join(journal.plan.stateDirectory, "update-outcome.json"), {...outcome,
+        message: `${outcome.message} Mission Control could not reopen it automatically (${reason}). Open Mission Control to continue.`});
+    } catch { /* The restore's own outcome is already durable. */ }
+  }
 }
 
 /** Recovery and post-start repair explicitly acquire the same lock after the helper exits. */

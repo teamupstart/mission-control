@@ -1,4 +1,4 @@
-// The clone routes, all behind the `repository-clone` preview flag (404 while it is off):
+// The clone routes, all behind the `repository-clone` flag (404 while it is off):
 //
 //   GET  /api/repos/clone/config         the clone folder and the suggestion
 //   PUT  /api/repos/clone/config         save the folder (operator only)

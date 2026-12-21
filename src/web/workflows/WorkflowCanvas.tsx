@@ -1,3 +1,4 @@
+import { Maximize2, Minus, Plus } from "lucide-react";
 import {
   forwardRef,
   useCallback,
@@ -39,6 +40,7 @@ import type {
 } from "@shared/workflow.ts";
 import { connectionAllowed } from "@shared/workflow-graph.ts";
 import { checkLabel } from "@shared/workflow-stages.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { personaRoutingLabel } from "../library/library-model.ts";
 import { nodeRoutingLabel, snapshotRoutingLabel } from "./node-execution.ts";
@@ -124,7 +126,7 @@ function WorkflowControls(): React.JSX.Element {
             if (!maxZoomReached) void zoomIn();
           }}
         >
-          <span aria-hidden>＋</span>
+          <Icon icon={Plus} size="sm" />
         </ControlButton>
       </Tooltip>
       <Tooltip label={minZoomReached ? "Already at minimum zoom" : "Zoom out"}>
@@ -135,12 +137,12 @@ function WorkflowControls(): React.JSX.Element {
             if (!minZoomReached) void zoomOut();
           }}
         >
-          <span aria-hidden>−</span>
+          <Icon icon={Minus} size="sm" />
         </ControlButton>
       </Tooltip>
       <Tooltip label="Fit the graph to view">
         <ControlButton aria-label="Fit the graph to view" onClick={() => void fitView()}>
-          <span aria-hidden>□</span>
+          <Icon icon={Maximize2} size="sm" />
         </ControlButton>
       </Tooltip>
       <Tooltip label="Reset the canvas to 100% zoom">

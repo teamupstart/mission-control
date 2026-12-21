@@ -30,6 +30,9 @@ reference line pointing at the index. That line is what makes the convention wor
 harnesses: Claude and Codex load the root doc natively, so an instruction in it reaches them
 the same way every other rule in that file does.
 
+Whether a repository's default branch has both `AGENTS.md` and this index is what
+[agent setup](repo-setup.md) checks, behind the `repo-setup` preview.
+
 ### What belongs in memory
 
 Repeatable, repo-scoped knowledge that makes the next session faster or stops it repeating a

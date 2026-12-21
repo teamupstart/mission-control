@@ -225,6 +225,18 @@ test("CI uses ephemeral GitHub-hosted runners at their bounded capacities", asyn
   );
 });
 
+test("make test typechecks with tsrs before running the Node suite", () => {
+  const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  assert.equal(pkg.scripts.typecheck, "tsrs --noEmit --fast");
+  const commands = execFileSync("make", ["--no-print-directory", "-n", "test"], {
+    cwd: repo,
+    encoding: "utf8",
+  });
+  assert.match(commands, /^npm run typecheck\nnpm test$/m);
+});
+
 test("init dry-run has no external worktree installer or configuration step", () => {
   const output = execFileSync(
     process.execPath,

@@ -1,14 +1,23 @@
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { HintName } from "@shared/inbox.ts";
+import {
+  AUTOMATIC_SUMMARIES_DISCLOSURE,
+  INBOX_SUMMARY_FALLBACK_LABELS,
+  type InboxReplyGroupSummary,
+  type InboxSummaryFallbackReason,
+} from "@shared/inbox/automatic-summaries.ts";
 import {
   buildReplyGroupLocalSummary,
+  replyBatchSnapshotToken,
   type ReplyGroupTimelineEntry,
 } from "@shared/inbox/reply-groups.ts";
+import type { InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReplyTarget } from "@shared/reports.ts";
 import { spokenNameLabel } from "@shared/voice-names.ts";
 import { NO_SPOKEN_VERSION, REPLY_DELIVERY_REASON_LABELS, replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { relativeTime } from "../lib/format.ts";
-import { useInboxWrittenDetail } from "../lib/inbox-categories.ts";
+import { useInboxAutomaticSummaries, useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import { inboxSubjectText, useAuthorSubject } from "../lib/inbox-subject.ts";
 import { canRetryRemainingReplies, replyBatchFailureText, type ReplyBatchOutcome } from "../lib/reply-batch.ts";
 import { rememberReplyDraftSource } from "../lib/reportDrafts.ts";
@@ -83,14 +92,23 @@ export interface InboxReplyControls {
   liveSessionIds?: ReadonlySet<string>;
   /** Current display name for a live session ID (used when confirming replacement-target handoff). */
   sessionNameFor?: (sessionId: string) => string | null;
+  /**
+   * Focused Inbox Phase 5: return a validated automatic AI summary for this conversation group
+   * iff it matches the current snapshot token and written detail revision, or null.
+   */
+  aiSummaryFor?: (groupKey: string, snapshotToken: string, detail: InboxWrittenDetail) => InboxReplyGroupSummary | null;
+  /** Focused Inbox Phase 5: safe content-free fallback reason code when showing Local preview. */
+  summaryReasonFor?: (groupKey: string) => InboxSummaryFallbackReason | null;
+  /** Open Settings > Inbox while preserving Inbox selection, scroll, and drafts. */
+  onOpenInboxSettings?: () => void;
 }
 
-function ReplyTimestamp({ filedAt }: { filedAt: number }): React.JSX.Element {
+export function ReplyTimestamp({ filedAt, now }: { filedAt: number; now?: number }): React.JSX.Element {
   const date = new Date(filedAt);
   const valid = Number.isFinite(filedAt) && !Number.isNaN(date.getTime());
   const time = (
     <time className="voice-reply-time" dateTime={valid ? date.toISOString() : undefined}>
-      {relativeTime(filedAt)}
+      {relativeTime(filedAt, now)}
     </time>
   );
   return valid ? <Tooltip label={date.toLocaleString()}>{time}</Tooltip> : time;
@@ -101,10 +119,131 @@ function handoffRefusedCopy(targetName: string): string {
   return `Not sent. Allow the send to ${targetName} first.`;
 }
 
-function historyUnavailableCopy(reply: Pick<VoiceReplyItem, "truncated">): string {
+export function historyUnavailableCopy(reply: Pick<VoiceReplyItem, "truncated">): string {
   return reply.truncated
     ? "Conversation history is no longer available in this window. Showing the stored start of this reply (truncated at 64 KiB)."
     : "Conversation history is no longer available in this window. The full stored copy of this reply remains available here.";
+}
+
+/**
+ * Shared state and guard logic for a single voice Reply surface (`ReplyCard` and `ReportCard`'s
+ * `PairedReplySection`): playability probe, replacement-target / changed-conversation handoff
+ * guard, live-session / cached-history availability, and guarded send.
+ */
+export function useReplyCardControls(
+  reply: VoiceReplyItem,
+  controls: InboxReplyControls | undefined,
+  authorName: string,
+  focusedInbox: boolean,
+) {
+  const [unavailable, setUnavailable] = useState<string | null>(reply.playable ? null : NO_SPOKEN_VERSION);
+  const playUnavailable = controls?.playUnavailable;
+  const voiceRevision = controls?.voiceRevision;
+  useEffect(() => {
+    if (!reply.playable || !playUnavailable) return;
+    let current = true;
+    void playUnavailable(reply).then((reason) => { if (current) setUnavailable(reason); });
+    return () => { current = false; };
+    // Asked again when voice state changes: a mute, a call, playback off or a voice download.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the Reply's identity is its id
+  }, [reply.id, reply.playable, voiceRevision, playUnavailable]);
+
+  // Replacement-target / changed-conversation protection (Focused Inbox Phase 3):
+  // Never silently send an old draft to a replacement resident or a reset conversation.
+  const target = controls ? controls.targetFor(reply) : null;
+  const [confirmedTargetId, setConfirmedTargetId] = useState<string | null>(null);
+  const [serverHandoff, setServerHandoff] = useState<{ sessionId: string; targetName: string; message: string } | null>(null);
+  const liveTargetId = target?.kind === "live" ? target.sessionId : null;
+  useEffect(() => {
+    if (confirmedTargetId !== null && confirmedTargetId !== liveTargetId) setConfirmedTargetId(null);
+    if (serverHandoff !== null && serverHandoff.sessionId !== liveTargetId) setServerHandoff(null);
+  }, [reply.id, liveTargetId, confirmedTargetId, serverHandoff]);
+
+  const isReplacementSession = focusedInbox && target?.kind === "live" && target.sessionId !== reply.sessionId;
+  const targetChanged = focusedInbox && target?.kind === "live" && (isReplacementSession || serverHandoff?.sessionId === target.sessionId);
+  const needsHandoffConfirm = targetChanged && confirmedTargetId !== target.sessionId;
+  const currentTargetName =
+    serverHandoff?.targetName
+    ?? (liveTargetId ? controls?.sessionNameFor?.(liveTargetId) : null)
+    ?? authorName;
+  const handoffMessage =
+    serverHandoff?.message
+    ?? `The originating conversation changed. ${authorName} is now running in "${currentTargetName}". Your draft was not sent automatically.`;
+
+  const job = controls?.playing(reply) ?? null;
+  const playReason = job ? null : unavailable;
+  const sessionLive = Boolean(reply.sessionId) && Boolean(controls?.liveSessionIds?.has(reply.sessionId));
+  const hasCachedHistory = Boolean(reply.sessionId) && readHistory(reply.sessionId) !== null;
+  const showHistoryUnavailable = focusedInbox && controls?.liveSessionIds !== undefined && !sessionLive && !hasCachedHistory;
+
+  const confirmHandoff = () => {
+    if (liveTargetId) setConfirmedTargetId(liveTargetId);
+  };
+
+  const sendReply = async (text: string): Promise<string | null> => {
+    if (!controls) return "Replies are unavailable.";
+    if (needsHandoffConfirm) return handoffRefusedCopy(currentTargetName);
+    if (controls.onReplyWithHandoff) {
+      const res = await controls.onReplyWithHandoff(
+        reply,
+        text,
+        targetChanged && confirmedTargetId === liveTargetId ? confirmedTargetId ?? undefined : undefined,
+      );
+      if (res.error && res.code === "target-changed" && res.currentTargetSessionId) {
+        setConfirmedTargetId(null);
+        const targetName = res.currentTargetName ?? currentTargetName;
+        setServerHandoff({ sessionId: res.currentTargetSessionId, targetName, message: res.error });
+        // The handoff guard above the box carries the daemon's sentence; the alert only points at it.
+        return handoffRefusedCopy(targetName);
+      }
+      return res.error;
+    }
+    return controls.onReply(reply, text);
+  };
+
+  return {
+    target,
+    liveTargetId,
+    needsHandoffConfirm,
+    currentTargetName,
+    handoffMessage,
+    confirmHandoff,
+    sendReply,
+    job,
+    playReason,
+    sessionLive,
+    showHistoryUnavailable,
+  };
+}
+
+/** Shared replacement-target confirmation banner used by `ReplyCard` and `PairedReplySection`. */
+export function ReplyHandoffGuard({
+  author,
+  targetName,
+  message,
+  onConfirm,
+  voiceEnabled = true,
+}: {
+  author: HintName;
+  targetName: string;
+  message: string;
+  onConfirm: () => void;
+  voiceEnabled?: boolean;
+}): React.JSX.Element {
+  return (
+    <div className="voice-reply-handoff-guard" role="status">
+      <p className="inbox-line">{message}</p>
+      <InboxActionButton
+        action="confirm-handoff"
+        name={author}
+        label={`Allow send to ${targetName}`}
+        className="btn btn-ghost"
+        voiceEnabled={voiceEnabled}
+        tooltip={`Confirm sending your reply to ${targetName} instead of the original conversation`}
+        onClick={onConfirm}
+      />
+    </div>
+  );
 }
 
 /**
@@ -151,67 +290,25 @@ export function ReplyCard({
     rememberReplyDraftSource({ replyId: reply.id, sessionId: reply.sessionId, authorName: name, title });
   }, [reply.id, reply.sessionId, name, title]);
 
-  const job = controls.playing(reply);
   const [error, setError] = useState<string | null>(null);
-  const [unavailable, setUnavailable] = useState<string | null>(reply.playable ? null : NO_SPOKEN_VERSION);
-  const { playUnavailable, voiceRevision } = controls;
-  useEffect(() => {
-    if (!reply.playable) return;
-    let current = true;
-    void playUnavailable(reply).then(reason => { if (current) setUnavailable(reason); });
-    return () => { current = false; };
-    // Asked again when voice state changes: a mute, a call, playback off or a voice download.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the Reply's identity is its id
-  }, [reply.id, reply.playable, voiceRevision, playUnavailable]);
-
-  // Replacement-target / changed-conversation protection (Focused Inbox Phase 3):
-  // Never silently send an old draft to a replacement resident or a reset conversation.
-  const target = controls.targetFor(reply);
-  const [confirmedTargetId, setConfirmedTargetId] = useState<string | null>(null);
-  const [serverHandoff, setServerHandoff] = useState<{ sessionId: string; targetName: string; message: string } | null>(null);
-  const liveTargetId = target.kind === "live" ? target.sessionId : null;
-  useEffect(() => {
-    if (confirmedTargetId !== null && confirmedTargetId !== liveTargetId) setConfirmedTargetId(null);
-    if (serverHandoff !== null && serverHandoff.sessionId !== liveTargetId) setServerHandoff(null);
-  }, [reply.id, liveTargetId, confirmedTargetId, serverHandoff]);
-
-  const isReplacementSession = focusedInbox && target.kind === "live" && target.sessionId !== reply.sessionId;
-  const targetChanged = focusedInbox && target.kind === "live" && (isReplacementSession || serverHandoff?.sessionId === target.sessionId);
-  const needsHandoffConfirm = targetChanged && confirmedTargetId !== target.sessionId;
-  const currentTargetName =
-    serverHandoff?.targetName
-    ?? (liveTargetId ? controls.sessionNameFor?.(liveTargetId) : null)
-    ?? name;
-
-  const sessionLive = Boolean(reply.sessionId) && Boolean(controls.liveSessionIds?.has(reply.sessionId));
-  const hasCachedHistory = Boolean(reply.sessionId) && readHistory(reply.sessionId) !== null;
-  const showHistoryUnavailable = focusedInbox && controls.liveSessionIds !== undefined && !sessionLive && !hasCachedHistory;
+  const {
+    target,
+    liveTargetId,
+    needsHandoffConfirm,
+    currentTargetName,
+    handoffMessage,
+    confirmHandoff,
+    sendReply,
+    job,
+    playReason,
+    sessionLive,
+    showHistoryUnavailable,
+  } = useReplyCardControls(reply, controls, name, focusedInbox);
 
   const act = (work: () => Promise<string | null>) => () => {
     setError(null);
     void work().then(refused => { if (refused) setError(refused); });
   };
-  const sendReply = async (text: string): Promise<string | null> => {
-    if (needsHandoffConfirm) return handoffRefusedCopy(currentTargetName);
-    if (controls.onReplyWithHandoff) {
-      const res = await controls.onReplyWithHandoff(
-        reply,
-        text,
-        targetChanged && confirmedTargetId === liveTargetId ? confirmedTargetId ?? undefined : undefined,
-      );
-      if (res.error && res.code === "target-changed" && res.currentTargetSessionId) {
-        setConfirmedTargetId(null);
-        const targetName = res.currentTargetName ?? currentTargetName;
-        setServerHandoff({ sessionId: res.currentTargetSessionId, targetName, message: res.error });
-        // The handoff guard above the box carries the daemon's sentence; the alert only points at it.
-        return handoffRefusedCopy(targetName);
-      }
-      return res.error;
-    }
-    return controls.onReply(reply, text);
-  };
-
-  const playReason = job ? null : unavailable;
   const inGroup = memberOrdinal !== undefined && memberTotal !== undefined;
   const cardFacts: ReactNode[] = [
     <ReplyTimestamp key="time" filedAt={reply.filedAt} />,
@@ -281,26 +378,19 @@ export function ReplyCard({
           <p className="inbox-line dim voice-reply-history-unavailable">{historyUnavailableCopy(reply)}</p>
         )}
         {needsHandoffConfirm && liveTargetId && (
-          <div className="voice-reply-handoff-guard" role="status">
-            <p className="inbox-line">
-              {serverHandoff?.message ?? `The originating conversation changed. ${name} is now running in "${currentTargetName}". Your draft was not sent automatically.`}
-            </p>
-            <InboxActionButton
-              action="confirm-handoff"
-              name={author}
-              label={`Allow send to ${currentTargetName}`}
-              className="btn btn-ghost"
-              tooltip={`Confirm sending your reply to ${currentTargetName} instead of the original conversation`}
-              onClick={() => setConfirmedTargetId(liveTargetId)}
-            />
-          </div>
+          <ReplyHandoffGuard
+            author={author}
+            targetName={currentTargetName}
+            message={handoffMessage}
+            onConfirm={confirmHandoff}
+          />
         )}
         <InboxAnswer
           noun="reply"
           author={reply.author}
           draftKey={replyDraftKey(reply)}
           pendingFollowUp={reply.followUpTaskId !== null}
-          target={target}
+          target={target!}
           onReply={sendReply}
           onFollowUp={text => controls.onFollowUp(reply, text)}
           sendBlockedReason={needsHandoffConfirm ? `Confirm handoff to ${currentTargetName} before sending` : null}
@@ -439,6 +529,13 @@ function OriginalReplyRow({
  * and a polite live region announcing newly arrived replies without stealing focus or reading
  * private text.
  */
+/** Ephemeral in-memory dismissal for the first-exposure automatic summary disclosure (never persisted). */
+let summaryDisclosureDismissedInTab = false;
+
+export function resetSummaryDisclosureForTests(): void {
+  summaryDisclosureDismissedInTab = false;
+}
+
 export function ReplyGroupCard({
   groupKey,
   replies,
@@ -452,6 +549,10 @@ export function ReplyGroupCard({
   initialReplyId?: string | null;
 }): React.JSX.Element {
   const [writtenDetail] = useInboxWrittenDetail();
+  const [automaticSummaries, setAutomaticSummaries] = useInboxAutomaticSummaries();
+  const [disclosureDismissed, setDisclosureDismissed] = useState(summaryDisclosureDismissedInTab);
+  const [optOutBusy, setOptOutBusy] = useState(false);
+  const [optOutError, setOptOutError] = useState<string | null>(null);
   const originalsId = `reply-originals-${useId()}`;
   const latestReply = replies[replies.length - 1]!;
   const author = useReportAuthorIdentity(latestReply.author);
@@ -526,8 +627,21 @@ export function ReplyGroupCard({
   }
 
   const summary = buildReplyGroupLocalSummary(replies, writtenDetail);
+  const snapshotToken = replyBatchSnapshotToken(groupKey, replies);
+  const aiSummary = automaticSummaries
+    ? (controls.aiSummaryFor?.(groupKey, snapshotToken, writtenDetail) ?? null)
+    : null;
+  const localReason: InboxSummaryFallbackReason = !automaticSummaries
+    ? "disabled"
+    : (controls.summaryReasonFor?.(groupKey) ?? "unverified-provider");
   const sessionLive = Boolean(latestReply.sessionId) && Boolean(controls.liveSessionIds?.has(latestReply.sessionId));
   const allOriginals = [...summary.earlier, summary.latest];
+  const localOnlyIdSet = new Set(aiSummary?.localOnlyReplyIds ?? []);
+  const localOnlyEntries = aiSummary
+    ? allOriginals.filter((entry) => localOnlyIdSet.has(entry.reply.id))
+    : [];
+  const aiLatestSelections = aiSummary ? aiSummary.selections.filter((sel) => sel.role === "latest") : [];
+  const aiEarlierSelections = aiSummary ? aiSummary.selections.filter((sel) => sel.role === "earlier") : [];
 
   const runBatchMarkRead = async (captured: readonly VoiceReplyItem[]) => {
     if (!controls.onMarkGroupRead || batchBusy || captured.length === 0) return;
@@ -544,6 +658,16 @@ export function ReplyGroupCard({
 
   const canRetryRemaining = canRetryRemainingReplies(batchOutcome);
 
+  const handleTurnOffAutomatic = () => {
+    if (optOutBusy) return;
+    setOptOutBusy(true);
+    setOptOutError(null);
+    void setAutomaticSummaries(false).then((ok) => {
+      setOptOutBusy(false);
+      if (!ok) setOptOutError("Could not turn off automatic summaries. Reverted to the active value.");
+    });
+  };
+
   return (
     <article
       className="agent-report-card is-open voice-reply-card voice-reply-group-card"
@@ -558,44 +682,148 @@ export function ReplyGroupCard({
         facts={[
           <ReplyTimestamp key="time" filedAt={summary.latest.reply.filedAt} />,
           `${replies.length} unread replies`,
-          "Local preview",
+          aiSummary ? `AI summary · ${aiSummary.providerLabel}` : "Local preview",
         ]}
       />
       <div className="agent-report-body voice-reply-group-body">
-        <div className="voice-reply-summary-latest">
-          <div className="voice-reply-summary-kicker">
-            <span className="inbox-written-preview-label">Latest</span>
-            <ReplyTimestamp filedAt={summary.latest.reply.filedAt} />
-          </div>
-          <p className="inbox-written-preview-lead">{summary.latest.lead}</p>
-          {summary.latest.deliveryReasonLabel && (
-            <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
-          )}
-        </div>
-
-        {summary.hasConflictingStatements && summary.conflictNote && (
-          <div className="inbox-written-preview-band voice-reply-summary-conflict" role="note">
-            <span className="inbox-written-preview-label">Conflicting updates</span>
-            <p className="inbox-line">{summary.conflictNote}</p>
+        {automaticSummaries && !disclosureDismissed && (
+          <div className="inbox-written-preview-band voice-reply-summary-disclosure" role="region" aria-label="About automatic summaries">
+            <span className="inbox-written-preview-label">Automatic summaries are on</span>
+            <p className="inbox-line">{AUTOMATIC_SUMMARIES_DISCLOSURE}</p>
+            <div className="voice-reply-summary-disclosure-actions">
+              <InboxActionButton
+                action="disable-automatic-summaries"
+                name={author}
+                label="Turn off automatic summaries"
+                className="btn btn-ghost"
+                disabled={optOutBusy}
+                tooltip="Stop automatic summaries immediately and keep only the local preview"
+                onClick={handleTurnOffAutomatic}
+              />
+              {controls.onOpenInboxSettings && (
+                <InboxActionButton
+                  action="open-inbox-settings"
+                  name={author}
+                  label="Inbox settings"
+                  className="btn btn-ghost"
+                  tooltip="Open Settings > Inbox to review automatic summaries and written detail"
+                  onClick={() => controls.onOpenInboxSettings!()}
+                />
+              )}
+              <InboxActionButton
+                action="dismiss-summary-notice"
+                name={author}
+                label="Got it"
+                className="btn btn-ghost"
+                tooltip="Hide this explanation for now; it stays available in Settings > Inbox"
+                onClick={() => {
+                  summaryDisclosureDismissedInTab = true;
+                  setDisclosureDismissed(true);
+                }}
+              />
+            </div>
+            {optOutError && <p className="inbox-line inbox-error" role="alert">{optOutError}</p>}
           </div>
         )}
 
-        {summary.earlier.length > 0 && (
-          <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
-            <span className="inbox-written-preview-label">Earlier</span>
-            <ol className="voice-reply-summary-timeline">
-              {summary.earlier.map((entry) => (
-                <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
-                  <span className="voice-reply-summary-source dim">
-                    #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
-                  </span>
-                  <span className="voice-reply-summary-text">
-                    {writtenDetail === "detailed" ? entry.lead : entry.headline}
-                  </span>
-                </li>
+        {aiSummary ? (
+          <>
+            <div className="voice-reply-summary-latest voice-reply-ai-summary" role="region" aria-label={`AI summary from ${aiSummary.providerLabel}`}>
+              <div className="voice-reply-summary-kicker">
+                <span className="inbox-written-preview-label">Latest</span>
+                <ReplyTimestamp filedAt={aiLatestSelections[0]?.filedAt ?? summary.latest.reply.filedAt} />
+                <span className="voice-reply-summary-source dim">AI summary · {aiSummary.providerLabel}</span>
+              </div>
+              {aiLatestSelections.map((sel) => (
+                <p key={`${sel.replyId}:${sel.paragraphOrdinal}`} className="inbox-written-preview-lead">
+                  <span className="voice-reply-summary-source dim">#{sel.replyOrdinal} · </span>
+                  {sel.text}
+                </p>
               ))}
-            </ol>
-          </div>
+              {summary.latest.deliveryReasonLabel && (
+                <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
+              )}
+            </div>
+
+            {aiEarlierSelections.length > 0 && (
+              <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
+                <span className="inbox-written-preview-label">Earlier</span>
+                <ol className="voice-reply-summary-timeline">
+                  {aiEarlierSelections.map((sel) => (
+                    <li key={`${sel.replyId}:${sel.paragraphOrdinal}`} className="voice-reply-summary-timeline-item">
+                      <span className="voice-reply-summary-source dim">
+                        #{sel.replyOrdinal} · <ReplyTimestamp filedAt={sel.filedAt} />
+                      </span>
+                      <span className="voice-reply-summary-text">{sel.text}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
+            {localOnlyEntries.length > 0 && (
+              <div className="inbox-written-preview-band voice-reply-summary-local-only" role="region" aria-label="Earlier local-only updates">
+                <span className="inbox-written-preview-label">Earlier (local only)</span>
+                <ol className="voice-reply-summary-timeline">
+                  {localOnlyEntries.map((entry) => (
+                    <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
+                      <span className="voice-reply-summary-source dim">
+                        #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
+                      </span>
+                      <span className="voice-reply-summary-text">
+                        {writtenDetail === "detailed" ? entry.lead : entry.headline}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="voice-reply-summary-latest">
+              <div className="voice-reply-summary-kicker">
+                <span className="inbox-written-preview-label">Latest</span>
+                <ReplyTimestamp filedAt={summary.latest.reply.filedAt} />
+              </div>
+              <p className="inbox-written-preview-lead">{summary.latest.lead}</p>
+              {summary.latest.deliveryReasonLabel && (
+                <p className="inbox-written-preview-reason dim">{summary.latest.deliveryReasonLabel}</p>
+              )}
+            </div>
+
+            {summary.hasConflictingStatements && summary.conflictNote && (
+              <div className="inbox-written-preview-band voice-reply-summary-conflict" role="note">
+                <span className="inbox-written-preview-label">Conflicting updates</span>
+                <p className="inbox-line">{summary.conflictNote}</p>
+              </div>
+            )}
+
+            {summary.earlier.length > 0 && (
+              <div className="inbox-written-preview-band voice-reply-summary-earlier" role="region" aria-label="Earlier updates">
+                <span className="inbox-written-preview-label">Earlier</span>
+                <ol className="voice-reply-summary-timeline">
+                  {summary.earlier.map((entry) => (
+                    <li key={entry.reply.id} className="voice-reply-summary-timeline-item">
+                      <span className="voice-reply-summary-source dim">
+                        #{entry.ordinal} · <ReplyTimestamp filedAt={entry.reply.filedAt} />
+                      </span>
+                      <span className="voice-reply-summary-text">
+                        {writtenDetail === "detailed" ? entry.lead : entry.headline}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
+            <details className="voice-reply-local-why">
+              <Tooltip label="Show why the local preview is shown instead of an AI summary">
+                <summary className="dim">Why local preview?</summary>
+              </Tooltip>
+              <p className="inbox-line dim">{INBOX_SUMMARY_FALLBACK_LABELS[localReason]}</p>
+            </details>
+          </>
         )}
 
         {summary.caveats.length > 0 && (

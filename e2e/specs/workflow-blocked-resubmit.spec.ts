@@ -211,3 +211,21 @@ test("a run whose session disappeared explains itself in prose, with no dead con
   expect(detail.binding.state).toBe("orphaned");
   expect(detail.binding.sessionId).toBeNull();
 });
+
+test("the Line resubmits a reattached review on the same head", async ({ dashboard, daemon }) => {
+  const { runId, sessionId } = await seedFailedRun(dashboard, daemon);
+  const path = `/api/workflow-runs/${runId}`;
+  const { binding } = await api<{ binding: { id: string } }>(daemon, path);
+  await api(daemon, `/api/workflow-bindings/${binding.id}/reattach`, { sessionId });
+
+  const line = dashboard.getByRole("navigation", { name: "The Line" });
+  await line.getByRole("button", { name: /^Review,/ }).click();
+  const drawer = dashboard.getByRole("region", { name: "Review drawer" });
+  const submitted = dashboard.waitForResponse(`**${path}/resubmit`);
+  await drawer.getByRole("button", { name: "Resubmit", exact: true }).click();
+  expect((await submitted).ok()).toBe(true);
+  const detail = await api<{ submissions: Array<{ round: number }> }>(daemon, path);
+  expect(detail.submissions.map(submission => submission.round)).toEqual([1, 2]);
+  await expect(drawer.getByRole("button", { name: "Resubmit", exact: true })).toHaveCount(0);
+  await shoot(drawer, "03-line-review-resubmitted");
+});

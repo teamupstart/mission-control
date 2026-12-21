@@ -41,7 +41,7 @@ if (process.env.CODEX_HOME?.endsWith("/credentials") && process.env.CODEX_HOME.i
  * Every notification is matched on `params.threadId` (`isCurrentThread`), so all of them
  * carry it.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -322,6 +322,7 @@ function codexWorkflowAnswer(prompt) {
       verdict: "fail",
       summary: "Deterministic Codex e2e objection",
       requestedChanges: [{
+        basis: "substantive",
         title: "E2E Codex requested change",
         rationale: "This Codex reviewer is scripted to object",
         evidence: [{ kind: "goal", quote: "deterministic e2e evidence" }],
@@ -377,6 +378,12 @@ if (process.argv[2] === "exec") {
     process.stdin.on("data", (chunk) => chunks.push(chunk));
     process.stdin.on("end", async () => {
       const prompt = Buffer.concat(chunks).toString("utf8");
+      if (prompt.includes("E2E_PERSONA_CONNECTION_LOST")) {
+        process.stdout.write(JSON.stringify({ type: "turn.failed", error: { message: "Connection reset: fixture provider" } }) + "\n");
+        process.exitCode = 1;
+        done();
+        return;
+      }
       if (prompt.includes("fallback fixture") && existsSync(join(homedir(), "form-fallback"))) {
         writeFileSync(join(homedir(), "form-codex-turn"), prompt);
         while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
@@ -788,7 +795,11 @@ function runTurn(turnId, input, effort, model) {
     const buffered = prompt.includes("with the next steer buffered");
     openTurn = { prompts: [], probeReply: buffered ? undefined : () => input.resolve() };
     probeReply(prompt, async instruction => {
-      writeFileSync(join(recordDir, "codex", "before-late-steer.txt"), instruction);
+      // The spec waits for this file to exist and reads it at once. Rename a finished file into
+      // place so it never sees the empty file a plain write creates before its content lands.
+      const recorded = join(recordDir, "codex", "before-late-steer.txt");
+      writeFileSync(recorded + ".tmp", instruction);
+      renameSync(recorded + ".tmp", recorded);
       if (buffered) {
         // The app-server records and acknowledges turn/steer normally. This inference
         // finishes using only its original input once the test observes that delivery.

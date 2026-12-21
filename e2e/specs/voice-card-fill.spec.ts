@@ -4,6 +4,7 @@ import { say, sayAccepted, voiceToken } from "../fixtures/voice.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import type { Page } from "@playwright/test";
+import { DASHBOARD_REQUEST_HEADERS } from "../fixtures/dashboard-request.ts";
 
 async function enableCardFill(page: Page, daemon: DaemonHandle, seconds: number) {
   await setupCards(page, daemon, seconds);
@@ -171,7 +172,7 @@ test("a named checkbox answer stays an answer when the question closes during tr
   const dialog = await openInbox(page, id);
 
   const capturedAt = Date.now();
-  const closed = await page.request.post(`${daemon.baseURL}/api/reviews/${id}/resolve`, { data: { action: "dismiss" } });
+  const closed = await page.request.post(`${daemon.baseURL}/api/reviews/${id}/resolve`, { data: { action: "dismiss" }, headers: DASHBOARD_REQUEST_HEADERS });
   expect(closed.ok(), await closed.text()).toBe(true);
   await expect(dialog.getByRole("heading", { name: title })).toHaveCount(0);
   await sayAccepted(daemon, "Steve, select A B", { capturedAt });

@@ -455,6 +455,9 @@ test.describe("Option B Settings Screen-Zone Map UI (released preview)", () => {
     ]);
     await expect(picker).toHaveValue("top-center");
     await expect(resetButton).toBeDisabled();
+    // The reset shows Top center while its save is still in flight. Until it lands, the next
+    // change is ignored and its response is the one `failedRequest` below would see.
+    await expect(resetButton).not.toHaveAttribute("aria-busy");
 
     let remainingFailures = 2;
     await page.route("**/api/voice/placements", async (route) => {
@@ -804,7 +807,8 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
         }).toBe(true);
 
         // C6 with active Speaker overlay: existing C5 cards consolidate into compactLane clearing both overlay and floating mic
-        await page.setViewportSize({ width: 480, height: 480 });
+        // (430px accounts for the compact 39px topbar moving .speaker-overlay upward).
+        await page.setViewportSize({ width: 480, height: 430 });
         const compactLane = page.locator('.voice-card-stack[data-compact-lane="true"]');
         await expect(compactLane).toBeVisible();
         await expect.poll(async () => {

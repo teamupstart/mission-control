@@ -1,9 +1,12 @@
 import { Fragment, useState } from "react";
+import { ArrowRight, ChevronDown, ChevronRight, Layers } from "lucide-react";
 import type { Session } from "@shared/types.ts";
+import { Icon } from "../Icon.tsx";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
 import {
   workflowRunAttentionParts,
   workflowRunAttentionSplit,
+  workflowRunBlockedWithoutAttention,
   workflowRunWaitsOnOperator,
 } from "@shared/workflow.ts";
 import {
@@ -55,16 +58,8 @@ import { LineDrawer, LineDrawerEmpty } from "./LineDrawer.tsx";
  * of those is a picker or a form, none of them fits a 58px row, and all three stay on the run
  * page one click away through "Open run".
  *
- * The row's job is to answer "which of these is stuck, is it stuck on me, and what moves it".
- * So amber marks the rows genuinely waiting on a person and RED marks the ones that have
- * stopped: `workflowRunWaitsOnOperator` counts both - it is the predicate the strip's Review
- * fold uses - but "your turn" and "this will never move again" are two different jobs and one
- * colour for both is what made the drawer unreadable.
- *
- * The header counts those two jobs SEPARATELY, in `workflowRunAttentionParts`' words, and it
- * is the same split the strip prints: "32 waiting on you" over a fleet whose 31 dead runs
- * owe you nothing was a number that made the whole strip worth ignoring. The predicate is
- * untouched either way - only the sentence divides.
+ * The strip and the drawer share both the review population and its split. Amber marks
+ * Needs you, including live blocks in the preview. Red marks the stalled column.
  *
  * And past three runs stopped for ONE reason, `groupReviewRuns` folds them into a bar that
  * says it once. Every member is still here, behind the bar's caret, because the drawer's
@@ -88,7 +83,7 @@ function RunRow({
   onRemedy: (run: WorkflowRunSummary, remedy: RunRemedy) => void;
 }): React.JSX.Element {
   const steps = runTriageSteps(run);
-  const blocked = run.status === "blocked";
+  const blocked = workflowRunBlockedWithoutAttention(run);
   const waiting = !blocked && workflowRunWaitsOnOperator(run);
   const source = run.externalSource ?? null;
   const identity = runRowIdentity(run, sessionName);
@@ -129,11 +124,13 @@ function RunRow({
                   className="line-run-prov"
                   onClick={() => onOpenEnsemble(source.sourceId)}
                 >
-                  <span aria-hidden>⧉</span> from an ensemble
+                  <Icon icon={Layers} size="xs" /> from an ensemble
                 </button>
               </Tooltip>
             ) : (
-              <span className="line-run-prov"><span aria-hidden>⧉</span> from an ensemble</span>
+              <span className="line-run-prov">
+                <Icon icon={Layers} size="xs" /> from an ensemble
+              </span>
             )
           )}
           {run.workflowName} v{run.workflowVersion} · {runTriageRound(run)}
@@ -142,7 +139,11 @@ function RunRow({
       <span className="line-run-chips">
         {steps.map((step, i) => (
           <Fragment key={step.key}>
-            {i > 0 && <span className="line-run-chip-sep" aria-hidden>→</span>}
+            {i > 0 && (
+              <span className="line-run-chip-sep" aria-hidden="true">
+                <Icon icon={ArrowRight} size="xs" />
+              </span>
+            )}
             <PipelineStatusChip status={step.status} />
           </Fragment>
         ))}
@@ -219,7 +220,7 @@ function GroupBar({
           aria-label={disclosure}
           onClick={onToggle}
         >
-          <span aria-hidden>{expanded ? "▾" : "▸"}</span>
+          <Icon icon={expanded ? ChevronDown : ChevronRight} size="sm" />
         </button>
       </Tooltip>
       <span className="line-group-who">
@@ -390,7 +391,7 @@ export function ReviewDrawer({
             </Tooltip>
             <Tooltip label="Open the runs page - history, filters, and every run's full reader">
               <button type="button" className="btn btn-ghost" onClick={onOpenAllRuns}>
-                All runs <span aria-hidden>→</span>
+                All runs <Icon icon={ArrowRight} size="xs" />
               </button>
             </Tooltip>
           </>

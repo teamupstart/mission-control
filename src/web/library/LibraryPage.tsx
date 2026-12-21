@@ -1,3 +1,14 @@
+import {
+  Clock,
+  Layers,
+  ListChecks,
+  MessageSquareQuote,
+  Plus,
+  Terminal,
+  Workflow,
+  type LucideIcon,
+} from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { useWorkflowCommandSlots } from "../workflows/useWorkflowCommandSlots.ts";
 import type { EnsembleSummary } from "@shared/ensemble.ts";
 import type { EnsembleStrategyId } from "@shared/ensemble.ts";
@@ -18,7 +29,7 @@ import {
   foremanProfileFact,
   type ForemanProfileSummary,
 } from "../lib/foreman-profile.ts";
-import type { LibrarySurface } from "../workflows/useWorkflowRoute.ts";
+import type { LibraryShelf, LibrarySurface } from "../workflows/useWorkflowRoute.ts";
 import {
   actionCards,
   actionWaitsCrossLink,
@@ -46,14 +57,23 @@ import {
  * and ensembles surfaces already answer properly.
  */
 
+const SHELF_ICONS: Record<LibraryShelf, LucideIcon> = {
+  missions: Clock,
+  workflows: Workflow,
+  commands: Terminal,
+  personas: MessageSquareQuote,
+  actions: ListChecks,
+  ensembles: Layers,
+};
+
 function ShelfCard({
   card,
-  glyph,
+  icon: glyphIcon,
   onOpen,
   openHint,
 }: {
   card: LibraryCard;
-  glyph: string;
+  icon: LucideIcon;
   onOpen: () => void;
   openHint: string;
 }): React.JSX.Element {
@@ -61,7 +81,9 @@ function ShelfCard({
     <Tooltip label={openHint}>
       <button className="lib-asset" onClick={onOpen}>
         <span className="lib-asset-head">
-          <span className="lib-asset-glyph" aria-hidden>{glyph}</span>
+          <span className="lib-asset-glyph" aria-hidden="true">
+            <Icon icon={glyphIcon} size="md" />
+          </span>
           <span className="lib-asset-name">{card.name}</span>
           {card.tags.map((tag) => (
             <em key={tag.label} className={`lib-tag lib-tag-${tag.tone}`}>{tag.label}</em>
@@ -154,7 +176,7 @@ function Shelf({
           <ShelfCard
             key={card.id}
             card={card}
-            glyph={copy.glyph}
+            icon={SHELF_ICONS[id]}
             onOpen={() => onOpenCard(card)}
             openHint={openHint(card)}
           />
@@ -165,7 +187,10 @@ function Shelf({
         {showNewCard && (
           <Tooltip label={newCard.hint}>
             <button className="lib-asset lib-asset-new" onClick={newCard.onClick}>
-              <span className="lib-asset-new-label">{newCard.label}</span>
+              <span className="lib-asset-new-label">
+                <Icon icon={Plus} size="sm" />
+                {newCard.label}
+              </span>
               <span className="lib-asset-new-sub">{newCard.sub}</span>
             </button>
           </Tooltip>
@@ -276,7 +301,7 @@ export function LibraryPage({
           ? "Open task sources in Settings"
           : `Open ${card.name} in recurring missions`)}
         newCard={{
-          label: "＋ New mission",
+          label: "New mission",
           sub: "file a task on a cadence",
           hint: "Schedule a recurring mission - it files a backlog task and never launches an agent",
           onClick: onOpenMissions,
@@ -296,7 +321,7 @@ export function LibraryPage({
         onOpenCard={(card) => onOpenAsset("workflows", card.id)}
         openHint={(card) => `Open ${card.name} in the workflow builder`}
         newCard={{
-          label: "＋ New workflow",
+          label: "New workflow",
           sub: "pipeline or graph editor",
           hint: "Create a workflow draft and open it in the builder",
           onClick: () => onCreateAsset("workflows"),
@@ -333,7 +358,7 @@ export function LibraryPage({
           ? "Edit Foreman standing guidance; unavailable to workflows or ensembles"
           : `Open ${card.name} in the Persona editor`}
         newCard={{
-          label: "＋ New Persona",
+          label: "New Persona",
           sub: "or import .md",
           hint: "Author a new reviewer Persona",
           onClick: () => onCreateAsset("personas"),
@@ -351,7 +376,7 @@ export function LibraryPage({
         onOpenCard={(card) => onOpenAsset("actions", card.id)}
         openHint={(card) => `Open ${card.name} in the Action editor`}
         newCard={{
-          label: "＋ New action",
+          label: "New action",
           sub: "exact Markdown, one skill",
           hint: "Author a new instruction a workflow stage can send",
           onClick: () => onCreateAsset("actions"),

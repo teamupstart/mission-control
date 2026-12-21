@@ -1,4 +1,6 @@
+import { X } from "lucide-react";
 import type { EnsembleRun } from "@shared/ensemble.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "../components/Overlay.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { DeleteButton } from "../components/DeleteButton.tsx";
@@ -47,7 +49,7 @@ export function EnsembleDeleteModal({
               onClick={onClose}
               disabled={busy}
             >
-              ✕
+              <Icon icon={X} size="sm" />
             </button>
           </Tooltip>
         </header>

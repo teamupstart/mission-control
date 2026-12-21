@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { Check, X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { ResetPreview, Session } from "@shared/types.ts";
 import { api, fetchResetPreview } from "../lib/api.ts";
 import { AgentDot } from "./session-bits.tsx";
@@ -76,7 +78,7 @@ export function ResetModal({
         <h2>Reset to {target}</h2>
         <Tooltip label="Close without resetting (Escape)">
           <button className="icon-btn" aria-label="Close" onClick={onClose} disabled={busy}>
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>
@@ -118,7 +120,7 @@ function ResetPreviewBody({ preview, unsavedFiles }: { preview: ResetPreview; un
     <>
       {clean && unsavedFiles === 0 ? (
         <p className="reset-clean">
-          ✓ Working tree is clean and already at <code>{target}</code>. Nothing will be lost.
+          <Icon icon={Check} size="sm" className="reset-clean-icon" /> Working tree is clean and already at <code>{target}</code>. Nothing will be lost.
         </p>
       ) : (
         <>

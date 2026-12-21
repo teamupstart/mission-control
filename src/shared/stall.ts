@@ -200,6 +200,7 @@ export type StallFacts =
     workflowName: string;
     status: WorkflowRunSummary["status"];
     round: number;
+    expectedSubmissionId?: string;
     /** Whether Resubmit can open the next round: a parked review the source no longer owns. */
     resubmittable: boolean;
     /**
@@ -252,7 +253,7 @@ function parkedRunFor(
   s: Session,
   runs: readonly WorkflowRunSummary[],
 ): WorkflowRunSummary | null {
-  return runs.find((run) => run.sessionId === s.id && workflowRunParkedOnSession(run.status))
+  return runs.find((run) => run.sessionId === s.id && !run.attention && workflowRunParkedOnSession(run.status))
     ?? null;
 }
 
@@ -322,12 +323,14 @@ function factsFor(
       };
     case "workflow-parked": {
       const observed = unpushed.get(run!.id);
+      const expectedSubmissionId = run!.recovery?.resubmit?.expectedSubmissionId;
       return {
         kind,
         runId: run!.id,
         workflowName: run!.workflowName,
         status: run!.status,
         round: run!.round,
+        ...(expectedSubmissionId !== undefined ? { expectedSubmissionId } : {}),
         resubmittable: resubmittable(run!),
         externalSource: run!.deliveryMode === "live" ? null : run!.externalSource?.kind ?? null,
         unpushedCommits: observed?.state === "ahead" ? observed.commits : 0,

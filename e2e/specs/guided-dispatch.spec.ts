@@ -258,6 +258,51 @@ test("a fresh profile gets the guided pass, and Tab hands back the working form"
 
 // ---- the Repo question -----------------------------------------------------------------
 
+test("a re-render of the open modal leaves the caret in the field the operator moved to", async ({
+  page,
+  daemon,
+}) => {
+  // Raw `page`: the untouched shipped-default draft is the one that holds no stored pass, so the modal builds the first
+  // question at render time. That object used to be new on every render, and the Repo step's focus effect is keyed on it,
+  // so anything that re-rendered the modal (here, the Workflow config fetch landing) took the caret back to the repo field.
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/workflows/config", async (route) => {
+    await held;
+    await route.continue();
+  });
+  try {
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    await page.evaluate(() => window.localStorage.clear());
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Dispatch" })).toBeVisible();
+
+    await page.keyboard.press("+");
+    const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+    await expect(dialog).toBeVisible();
+    await expect(repoField(dialog)).toBeFocused();
+
+    // The operator moves to the Agent select while the config is still in flight.
+    await agentSelect(dialog).focus();
+    await expect(agentSelect(dialog)).toBeFocused();
+    await expect(afterWorkSelect(dialog).getByRole("option", { name: /loading/ }).first()).toBeAttached();
+  } finally {
+    release();
+  }
+
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  // The fetch landing is the re-render: wait for it by what it changes, then check where the caret is.
+  await expect
+    .poll(() => selectedLabel(afterWorkSelect(dialog)), {
+      message: "the Workflow config fetch should settle the after-work default option",
+    })
+    .not.toContain("loading");
+  await expect(agentSelect(dialog)).toBeFocused();
+  await expect(repoField(dialog)).not.toBeFocused();
+});
+
 test("a default dispatch is + ↵ p c ↵, and the caret ends in the task box", async ({
   dashboard,
   daemon,

@@ -154,11 +154,51 @@ test("Check again completes an eligible duplicate and settles its merged task", 
   await expect.poll(async () => (await detail(duplicate.runId)).run.currentPhase, { timeout: 30_000 }).toBe("inspector_pr_closed");
   expect((await currentTask()).status).toBe("running");
 
+  /** Failure-only: the facts `recoverMergedDuplicate`'s checks compare, read back from the daemon after a hold. */
+  const recoveryHoldEvidence = async () => {
+    const pick = (value: unknown, keys: readonly string[]) => Object.fromEntries(
+      keys.map(key => [key, (value as Record<string, unknown> | null | undefined)?.[key]]));
+    const held = await detail(duplicate.runId);
+    const events = held.events.slice(-6).map(e => ({ kind: e.kind, payload: e.payload }));
+    const goal = await api<SessionGoal>(`/api/sessions/${session.id}/goal`);
+    const now = await currentSession();
+    const ledger = withDaemonDb(daemon, db => ({
+      row: db.prepare(`SELECT state, observed_state, observed_head_sha, head_sha, clean_review_head_sha, head_ref_name,
+        session_id, repo_root, url, review_posture, review_complete, last_error FROM inspector_prs WHERE key = ?`).get(key),
+      unresolvedFindings: db.prepare("SELECT COUNT(*) AS n FROM inspector_comments WHERE pr_key = ? AND status != 'resolved'")
+        .get(key),
+    }));
+    const evidence = {
+      run: { ...pick(held.run, ["status", "currentPhase", "gateState"]), events },
+      task: pick(await currentTask(), ["status", "kind", "branch", "workflowId", "sessionId", "dispatchedAt",
+        "extraRepos", "worktreePath", "repoRoot"]),
+      sessionAtClaim: pick(session, ["state", "lastActivity", "gitBranch", "cwd", "workCycle"]),
+      sessionNow: pick(now, ["state", "pause", "lastActivity", "gitBranch", "cwd", "queue", "blocker", "awaiting",
+        "prState", "workCycle"]),
+      goal: { ...pick(goal, ["relationship", "objectiveVersion", "promptRevision", "resolvedPromptRevision"]),
+        pendingPrompts: goal.pendingPrompts?.length },
+      ledger,
+      checkout: { head: git("rev-parse", "HEAD"), branch: git("branch", "--show-current"), status: git("status", "--porcelain") },
+      daemonLogTail: daemon.readLog().split("\n").slice(-30),
+    };
+    const body = JSON.stringify(evidence, null, 2);
+    await test.info().attach("duplicate-recovery-hold.json", { body, contentType: "application/json" });
+    console.log(`DUPLICATE RECOVERY HOLD EVIDENCE\n${body}`);
+  };
+
   await dashboard.goto(`${daemon.baseURL}/#/runs/${duplicate.runId}`);
   const header = dashboard.locator("header.wf-run-head");
   await expect(header.getByText("Blocked", { exact: true })).toBeVisible();
   await header.getByRole("button", { name: "Check again" }).click();
-  await expect(header.getByText("Completed", { exact: true })).toBeVisible();
+  // `recoverMergedDuplicate` leaves the run held, with the same `duplicate_publication_recovery_held` event, from any
+  // of a dozen unnamed checks. When the run does not complete, print what each of those checks reads, so a CI failure
+  // names the one that held (CI run 50218647478, shard 86, held without a reason and has not reproduced since).
+  try {
+    await expect(header.getByText("Completed", { exact: true })).toBeVisible();
+  } catch (error) {
+    await recoveryHoldEvidence();
+    throw error;
+  }
   const recovered = await detail(duplicate.runId);
   expect(recovered.run.status).toBe("completed");
   expect(recovered.events.filter(e => e.kind === "duplicate_publication_recovered")).toMatchObject([

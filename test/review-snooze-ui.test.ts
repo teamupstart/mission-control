@@ -145,7 +145,7 @@ test("the conversation shows a snoozed question where the operator snoozed it", 
 
 test("a request_input card offers Remind me later beside Dismiss; other cards do not", () => {
   const html = renderToStaticMarkup(createElement(ReviewCard, { review: question() }));
-  assert.match(html, /aria-label="Remind me later"[^>]*>.*?<svg class="clock-glyph".*?<\/svg>Remind<\/button>/s);
+  assert.match(html, /aria-label="Remind me later"[^>]*>.*?<svg[^>]*class="[^"]*clock-glyph[^"]*"[^>]*>.*?<\/svg>Remind<\/button>/s);
   assert.doesNotMatch(
     renderToStaticMarkup(createElement(ReviewCard, { review: question({ snoozable: undefined }) })),
     /Remind me later/,

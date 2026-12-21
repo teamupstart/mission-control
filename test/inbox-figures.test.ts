@@ -200,6 +200,7 @@ function browserFigures(f: ReturnType<typeof fixture>) {
   ).groups);
   const attention = shared.foldAttention({
     sessions: fleetSessions,
+    workflowRuns: f.workflowRuns,
     reviewSessions: f.sessions,
     reviews: f.reviews.filter((r) => r.status === "pending"),
     residentRuns: f.residentRuns,
@@ -457,7 +458,7 @@ test("each input the fold reads invalidates the counts only while the flag is on
   const gated = [
     "review_upsert", "review_remove", "ensemble_upsert", "ensemble_remove", "resident_run_upsert",
     "resident_run_remove", "workflow_run_upsert", "workflow_run_remove", "report_upsert",
-    "attention_dismissals_changed", "settings_restored",
+    "attention_dismissals_changed", "settings_restored", "worktree_cleanup_changed",
   ];
   try {
     for (const enabled of [false, true]) {
@@ -657,5 +658,167 @@ test("a Stuck snooze the sweep clears, and a question it wakes, raise the figure
   } finally {
     await stream.close();
     flag(false);
+  }
+});
+
+test("tray and dock count each stamped run once and follow the category and verdict", () => {
+  const f = fixture();
+  const before = computeInboxFigures(daemonInputs(f));
+  const held = f.workflowRuns[0]!;
+  const attention = { need: "hard" as const, cause: "Stopped", stopKey: "stop", since: T };
+  f.workflowRuns = [{ ...held, attention }, { ...held, id: "second", attention }];
+  const after = computeInboxFigures(daemonInputs(f));
+  assert.equal(after.asks, browserFigures(f).figures.asks);
+  assert.deepEqual(after, { ...before, asks: before.asks + 2, blocking: before.blocking + 2, needYou: before.needYou + 2 });
+  f.ui.inbox = { ...f.ui.inbox, categories: { ...f.ui.inbox.categories, workflowRuns: false } };
+  assert.deepEqual(computeInboxFigures(daemonInputs(f)), before);
+  f.ui.inbox.categories.workflowRuns = true;
+  f.workflowRuns = [{ ...held, attention: null }];
+  assert.deepEqual(computeInboxFigures(daemonInputs(f)), before);
+});
+
+test("worktree cleanup attention counts 1 in daemon asks parity, updates via worktree_cleanup_changed, and hides when category or flag is off", async () => {
+  clearStores();
+  flag(true);
+  const { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const prevAutoFlag = featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: true }).ok);
+
+  const sampleAttention = {
+    issues: [
+      {
+        id: "task:wt-1",
+        targetKind: "task-checkout" as const,
+        sweepClass: "task-checkout" as const,
+        ownership: {
+          kind: "task" as const,
+          taskId: "wt-1",
+          taskTitle: "Add metrics",
+          taskStatus: "done" as const,
+          completed: true,
+          active: false,
+          terminal: true,
+          sessionId: null,
+          prUrl: null,
+          prNumber: null,
+          prState: null,
+        },
+        label: "Add metrics",
+        repoName: "app",
+        repoRoot: "/repo/app",
+        branch: "feat/metrics",
+        path: "/tmp/wt-1",
+        slotOrdinal: null,
+        checkoutCount: 1,
+        diskBytes: 2048,
+        reason: "checkout has untracked files",
+        risks: ["local-changes" as const],
+        blockingFiles: [],
+        blockingFilesTotal: 0,
+        unpushedCommits: [],
+        unpushedCommitsTotal: 0,
+        cleanable: true,
+        defaultSelected: true,
+        detectedAt: T,
+      },
+    ],
+    pendingQuestion: null,
+    qaHistory: [],
+    savedSelectedIds: null,
+    resurfaceRevision: 0,
+    lastSweepAt: T,
+  };
+
+  try {
+    // Pure assembler parity: counts +1 ask (blocking), 0 session shares, respects category toggle and pendingQuestion.
+    const f = fixture();
+    const withoutCleanup = computeInboxFigures(daemonInputs(f));
+    const withCleanup = computeInboxFigures(daemonInputs(f, { worktreeCleanupAttention: sampleAttention }));
+    assert.equal(withCleanup.asks, withoutCleanup.asks + 1);
+    assert.equal(withCleanup.blocking, withoutCleanup.blocking + 1);
+    assert.equal(withCleanup.unreadReports, withoutCleanup.unreadReports);
+
+    const occurrence = "c".repeat(64);
+    const inspection = { ...sampleAttention, capability: "inspect" as const,
+      issues: ["a", "b"].map(caseId => ({ ...sampleAttention.issues[0]!, id: caseId, recovery: {
+        caseId, occurrence, sourceId: caseId, generation: caseId, resource: caseId, physical: null, repository: null,
+        presence: "missing" as const, blocker: "archive" as const, actionability: "recover" as const, previewKnown: false,
+      } })) };
+    for (const count of [0, 1, 2]) {
+      const dismissals = [...f.dismissals, ...inspection.issues.slice(0, count).map(issue => ({
+        itemId: "cleanup-case:" + issue.id, occurrence, revision: 2, dismissedAt: T,
+      }))];
+      const figures = computeInboxFigures(daemonInputs(f, { worktreeCleanupAttention: inspection, readDismissals: () => dismissals }));
+      assert.equal(figures.asks, withoutCleanup.asks + Number(count < 2));
+    }
+    const whileAsking = computeInboxFigures(daemonInputs(f, {
+      worktreeCleanupAttention: {
+        ...sampleAttention,
+        pendingQuestion: { id: "q-1", question: "Safe?", askedAt: T + 1 },
+      },
+    }));
+    assert.equal(whileAsking.asks, withoutCleanup.asks, "pendingQuestion hides the item from asks");
+
+    const categoryOff = computeInboxFigures(daemonInputs(f, {
+      worktreeCleanupAttention: sampleAttention,
+      ui: {
+        ...f.ui,
+        inbox: { ...f.ui.inbox, categories: { ...f.ui.inbox.categories, worktreeCleanup: false } },
+      },
+    }));
+    assert.equal(categoryOff.asks, withoutCleanup.asks, "turning worktreeCleanup category off decrements asks");
+
+    // Live Registry counts & invalidation:
+    assert.equal(invalidatesReportCounts({ type: "worktree_cleanup_changed", state: sampleAttention }), true);
+    const registry = new Registry();
+    let liveState: import("../src/shared/worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState = sampleAttention;
+    registry.setWorktreeCleanupAttentionReader(() => liveState);
+    assert.equal(registry.reportCountsNow().inbox?.asks, 1);
+
+    // Turning automatic-worktree-cleanup off drops the live count immediately.
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: false }).ok);
+    registry.invalidateReportCounts();
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
+
+    // Turning it back on restores it, and resolving clears it via emitWorktreeCleanupChanged.
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: true }).ok);
+    registry.invalidateReportCounts();
+    assert.equal(registry.reportCountsNow().inbox?.asks, 1);
+    liveState = EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE;
+    registry.emitWorktreeCleanupChanged(liveState);
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: prevAutoFlag });
+    flag(false);
+  }
+});
+
+test("ReportManager.markLegacyWorktreeCleanupNoticesRead marks unread legacy cleanup notices read without deleting history", async () => {
+  const { ReportManager, LEGACY_WORKTREE_CLEANUP_NOTICE_TITLE } = await import("../src/server/reports.ts");
+  const registry = new Registry();
+  const reports = new ReportManager(registry, { now: () => T });
+  try {
+    const legacy = reports.postNotice({
+      title: LEGACY_WORKTREE_CLEANUP_NOTICE_TITLE,
+      body: "- 2 × checkout has uncommitted changes",
+    });
+    const unrelated = reports.postNotice({
+      title: "Disk space is running low",
+      body: "Free up space.",
+    });
+    assert.equal(reports.get(legacy.id)?.readAt, null);
+    assert.equal(reports.get(unrelated.id)?.readAt, null);
+
+    const marked = reports.markLegacyWorktreeCleanupNoticesRead();
+    assert.equal(marked, 1);
+    const afterLegacy = reports.get(legacy.id);
+    assert.ok(afterLegacy, "history row is preserved");
+    assert.equal(afterLegacy.readAt, T);
+    assert.equal(afterLegacy.readBy, "mark-read");
+    assert.equal(reports.get(unrelated.id)?.readAt, null, "unrelated Mission Control notices stay unread");
+    assert.equal(reports.markLegacyWorktreeCleanupNoticesRead(), 0, "idempotent on subsequent startups");
+  } finally {
+    reports.stop();
   }
 });

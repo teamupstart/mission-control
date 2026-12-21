@@ -1,3 +1,5 @@
+import { ArrowLeft, ArrowRight, X } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { judgeRepairSkipped } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
@@ -205,8 +207,7 @@ import { createWorkflowLoadCommitBarrier } from "./workflow-load-commit.ts";
 import { moveWorkflowRunSelection } from "./run-navigation.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 
-/** The durable audit sentence recorded by the dashboard's one-click readiness override. */
-const READINESS_OVERRIDE_REASON = "Proceed to review with unresolved evidence readiness gaps.";
+import { READINESS_OVERRIDE_REASON } from "@shared/workflow-recovery-moves.ts";
 
 /**
  * Watching a run.
@@ -1638,7 +1639,7 @@ function RunWorklist({
                   disabled={selectedIndex <= 0}
                   onClick={() => selectIn(items[selectedIndex - 1]?.key ?? null)}
                 >
-                  ← Previous
+                  <Icon icon={ArrowLeft} size="xs" /> Previous
                 </button>
               </Tooltip>
               <Tooltip label="Show the next item in this segment">
@@ -1649,7 +1650,7 @@ function RunWorklist({
                   disabled={selectedIndex < 0 || selectedIndex >= items.length - 1}
                   onClick={() => selectIn(items[selectedIndex + 1]?.key ?? null)}
                 >
-                  Next →
+                  Next <Icon icon={ArrowRight} size="xs" />
                 </button>
               </Tooltip>
             </div>
@@ -2445,7 +2446,7 @@ export function FrozenImagePreview({
         <strong className="attach-preview-name">{image.displayName}</strong>
         <Tooltip label="Close the preview (Escape)">
           <button type="button" className="icon-btn" aria-label="Close" autoFocus onClick={onClose}>
-            ✕
+            <Icon icon={X} size="sm" />
           </button>
         </Tooltip>
       </header>

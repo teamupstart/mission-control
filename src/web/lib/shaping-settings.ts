@@ -10,9 +10,14 @@ import { z } from "zod";
 import { SHAPER_SIGN_IN_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { residentMcpLoopbackHost } from "@shared/resident-mcp.ts";
 import { SHAPING_STAGES } from "@shared/shaping-registry.ts";
+import { signInExpiryPhrase } from "@shared/shaping-sign-in.ts";
 import {
   canonicalJson,
   compareShapingOrder,
+  currentShaping,
+  SHAPER_OUTCOME_WORDS,
+  shapingCountsLabel,
+  shapingSummaryLine,
   moveInShapingOrder,
   ShaperManifestSchema,
   ShaperSchema,
@@ -27,13 +32,18 @@ import {
   type DiscoveredShaper,
   type Shaper,
   type ShapingConfigView,
+  type ShapingFolderStatus,
   type ShapingIntent,
   type ShapingReferenceStatus,
   type ShapingRun,
+  type ShapingShaperSummary,
   type ShapingSignInView,
   type ShapingStage,
+  type TaskShaping,
   type UnsupportedShaperView,
 } from "@shared/shaping.ts";
+import type { Task } from "@shared/types.ts";
+import { relativeTime } from "./format.ts";
 
 /**
  * What became of one write: the daemon stored it, refused it (or the panel refused to send it),
@@ -655,39 +665,59 @@ export function signInForShaper(signIns: readonly ShapingSignInView[], id: strin
   return signIns.find((entry) => entry.shapers.includes(id)) ?? null;
 }
 
+/** The options a sign-in row is built with. `now` is the clock the expiry phrase reads, for a test to pin. */
+export interface SignInRowOptions {
+  enabled: boolean;
+  links: Readonly<Record<string, string>>;
+  now?: number;
+}
+
 /**
- * What a row says about its shaper's sign-in, or null for a shaper with no `auth` marker. A
- * marked shaper with no entry in the list yet is signed out. A pending sign-in offers the link
- * only to the window that started it and still holds it in `links`, since the list never
- * carries the authorization URL; any other window offers Sign in, which starts a new sign-in
- * that replaces the pending one, and Cancel sign-in.
+ * What a connection says about its sign-in, and the controls its state offers: the one builder
+ * every surface draws from, whether it is keyed by a shaper (Settings) or by the connection
+ * (Setup and the lapse banner). A connection with no entry in the list is signed out. A pending
+ * sign-in offers the link only to the window that started it and still holds it in `links`,
+ * since the list never carries the authorization URL; any other window offers Sign in, which
+ * starts a new sign-in that replaces the pending one, and Cancel sign-in. A signed-in sentence
+ * ends with how long the access token is valid, when the list says.
  */
-export function shaperSignInRow(
-  shaper: Shaper,
-  id: string,
-  options: { enabled: boolean; signIns: readonly ShapingSignInView[]; links: Readonly<Record<string, string>> },
-): ShaperSignInRow | null {
-  if (!shaperSignInTarget(shaper)) return null;
+export function signInConnectionRow(view: ShapingSignInView | null, options: SignInRowOptions): ShaperSignInRow {
   if (!options.enabled) return { kind: "off", text: SIGN_IN_OFF_TEXT };
-  const entry = signInForShaper(options.signIns, id);
   const status = (text: string, controls: ShaperSignInControl[], link: string | null = null): ShaperSignInRow => ({
-    kind: "status", state: entry?.state ?? "signed_out", text, reason: entry?.reason ?? null, controls, connection: entry?.id ?? null, link,
+    kind: "status", state: view?.state ?? "signed_out", text, reason: view?.reason ?? null, controls, connection: view?.id ?? null, link,
   });
-  if (!entry) return status(SIGN_IN_STATE_TEXT.signedOut, ["sign-in"]);
-  switch (entry.state) {
+  if (!view) return status(SIGN_IN_STATE_TEXT.signedOut, ["sign-in"]);
+  switch (view.state) {
     case "signed_out":
       return status(SIGN_IN_STATE_TEXT.signedOut, ["sign-in"]);
     case "pending": {
-      const link = Object.hasOwn(options.links, entry.id) ? options.links[entry.id]! : null;
+      const link = Object.hasOwn(options.links, view.id) ? options.links[view.id]! : null;
       return link
         ? status(SIGN_IN_STATE_TEXT.pendingHere, ["open", "copy", "cancel"], link)
         : status(SIGN_IN_STATE_TEXT.pendingElsewhere, ["sign-in", "cancel"]);
     }
-    case "signed_in":
-      return status(entry.storage === "keychain" ? SIGN_IN_STATE_TEXT.keychain : SIGN_IN_STATE_TEXT.memory, ["sign-out"]);
+    case "signed_in": {
+      const kept = view.storage === "keychain" ? SIGN_IN_STATE_TEXT.keychain : SIGN_IN_STATE_TEXT.memory;
+      const valid = signInExpiryPhrase(view, options.now ?? Date.now());
+      return status(valid ? `${kept} ${valid}.` : kept, ["sign-out"]);
+    }
     case "renewing":
       return status(SIGN_IN_STATE_TEXT.renewing, ["sign-in", "sign-out"]);
   }
+}
+
+/**
+ * What a row says about its shaper's sign-in, or null for a shaper with no `auth` marker. A
+ * marked shaper with no entry in the list yet is signed out. See `signInConnectionRow` for the
+ * states and their controls.
+ */
+export function shaperSignInRow(
+  shaper: Shaper,
+  id: string,
+  options: SignInRowOptions & { signIns: readonly ShapingSignInView[] },
+): ShaperSignInRow | null {
+  if (!shaperSignInTarget(shaper)) return null;
+  return signInConnectionRow(signInForShaper(options.signIns, id), options);
 }
 
 /** The sign-ins no known shaper names, which Settings lists apart so each can be signed out. */
@@ -1110,4 +1140,597 @@ const ShapingRunReplySchema = z.object({
 export function readShapingRun(data: unknown): ShapingRun | null {
   const parsed = ShapingRunReplySchema.safeParse(data);
   return parsed.success ? parsed.data : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// One row's controls
+
+/** What a row's controls read besides the row: the panel's write state and the view. */
+export interface ShapingRowState {
+  /** No write may be sent: the config has not arrived, the stream is not ready, or a write is pending. */
+  busy: boolean;
+  /** Controls whose request still awaits its answer. */
+  locked: ReadonlySet<string>;
+  /** Rows an accepted write left at a revision the view does not show yet. */
+  awaitingRevision: ReadonlySet<string>;
+  config: ShapingConfigView | null;
+  /** Whether the daemon says it binds a folder shaper's dry run to its manifest. */
+  folderDryRun?: boolean;
+}
+
+/** What a dry run of a row is bound to: a registered shaper's revision, or a folder shaper's manifest. */
+export type ShapingDryRunBinding = { expect: string } | { manifest: string };
+
+/**
+ * Every rule a row's controls follow, in one place, so the compact line and the row's Details
+ * never disagree about what may be clicked: the On switch, its tooltip and the intent it sends,
+ * the moves, Remove and Dry run.
+ */
+export interface ShapingRowControls {
+  /** The key the row's writes go under, and its outcomes are shown against. */
+  key: string;
+  /** A shaper found in the shapers folder rather than registered. */
+  found: boolean;
+  /** Whether the row draws an On switch at all: a shadowed folder shaper has nothing to switch. */
+  switchable: boolean;
+  /** Whether it may be switched as it stands: an entry that cannot run may only be switched off. */
+  canSwitch: boolean;
+  /** An accepted write left the row at a revision the view does not show yet. */
+  awaitingUpdate: boolean;
+  /** No action here can say which definition it acts on. */
+  unbound: boolean;
+  /** This row's own write still awaits its answer, or no write may be sent. */
+  rowBusy: boolean;
+  /** A move in this row's stage still awaits its answer, or the row is busy. */
+  stageBusy: boolean;
+  switchDisabled: boolean;
+  switchTooltip: string;
+  /** The intent a click on the switch sends. */
+  switchIntent: Extract<ShapingIntent, { kind: "enable" }>;
+  /** Whether the row offers moves: registered shapers within a stage. */
+  movable: boolean;
+  /** Whether the row offers Dry run, and what it is bound to. Null for a row that offers none. */
+  dryRun: ShapingDryRunBinding | null;
+  /** Whether the row offers Remove: registered shapers only. */
+  removable: boolean;
+}
+
+/**
+ * The rules for one row, lifted from the row itself so the compact line that owns the switch and
+ * the Details that own the rest read the same answers. Nothing here is new: each rule is the one
+ * the row followed before it was split.
+ */
+export function shapingRowControls(entry: ShapingListRow, group: ShapingListGroup, state: ShapingRowState): ShapingRowControls {
+  const key = `row:${entry.id}`;
+  const found = entry.origin === "discovered";
+  // A shadowed folder shaper has nothing to switch: its id's stored choice is the registered one's.
+  const switchable = !(found && entry.folderState === "shadowed");
+  // An entry that cannot run may only be switched off, never on (`plan.md`).
+  const canSwitch = entry.on || entry.problem === null;
+  // Without the daemon's revision nothing here can say which definition it acts on: a view from
+  // a daemon older than this dashboard carries none, and an import still being drawn has none yet.
+  // A write that changed it was accepted, but the revision it now has has not reached the view:
+  // any action here would name an older one and be refused, so none is offered until it arrives.
+  const awaitingUpdate = state.awaitingRevision.has(key);
+  // A folder shaper has no stored revision: switching it on is bound to the manifest's hash instead.
+  // Switching off needs no hash, so a shaper stored on whose folder is now refused, or whose
+  // manifest can no longer be read, can always be switched off.
+  const unbound = found ? entry.manifest === null && !entry.on : entry.revision === null || awaitingUpdate;
+  // This row's own write still awaits its answer: none of its writes is offered until it arrives.
+  const rowBusy = state.busy || state.locked.has(key);
+  // A move in this stage still awaits its answer: no other row here moves until it arrives.
+  const stageBusy = rowBusy || (group.stage !== null && state.locked.has(shapingStageLockKey(group.stage)));
+  const switchTooltip = found && !unbound && canSwitch && entry.problem === null
+    ? `Switch ${entry.label} ${entry.on ? "off" : "on"} immediately in every window. This choice is stored and always wins over the folder's manifest.`
+    : awaitingUpdate
+    ? "Waiting for the update that carries this shaper's latest change."
+    : unbound
+    ? "Unavailable until the daemon says which definition this is. Reload the page."
+    : !canSwitch
+    ? found ? "It cannot run as it is on disk, so it cannot be switched on." : "This build cannot run it, so it cannot be switched on."
+    : entry.problem !== null
+      ? found ? "Stored on, but it cannot run as it is on disk. Switch it off." : "Stored on, but this build never runs it. Switch it off."
+      : `Switch ${entry.label} ${entry.on ? "off" : "on"} immediately in every window.`;
+  const switchIntent: Extract<ShapingIntent, { kind: "enable" }> = found
+    ? { kind: "enable", id: entry.id, enabled: !entry.on, manifest: entry.manifest ?? undefined }
+    : { kind: "enable", id: entry.id, enabled: !entry.on, expect: entry.revision ?? undefined };
+  // Only with the daemon's revision, or the manifest's hash: an optimistic import has neither yet,
+  // and a dry run sent without one could run a replacement written before its frame arrives.
+  const dryRun = shapingDryRunTarget(entry, group, state.awaitingRevision, state.folderDryRun ?? false).binding;
+  return {
+    key, found, switchable, canSwitch, awaitingUpdate, unbound, rowBusy, stageBusy,
+    switchDisabled: rowBusy || !canSwitch || unbound,
+    switchTooltip,
+    switchIntent,
+    movable: group.stage !== null && !found,
+    dryRun,
+    removable: !found,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Run all
+
+/** One switched-on shaper Run all dry-runs, and what that run is bound to. */
+export interface ShapingRunTarget {
+  id: string;
+  label: string;
+  binding: ShapingDryRunBinding;
+}
+
+/** A switched-on shaper Run all leaves out, and why. */
+export interface ShapingRunSkip {
+  id: string;
+  label: string;
+  reason: string;
+}
+
+/** The key a result is kept under: a result for a replaced definition no longer matches it. */
+export function shapingRunKey(target: { id: string; binding: ShapingDryRunBinding }): string {
+  return "expect" in target.binding ? `${target.id}@revision:${target.binding.expect}` : `${target.id}@manifest:${target.binding.manifest}`;
+}
+
+/** Said for a folder shaper when the daemon does not say it binds a dry run to a manifest. */
+export const FOLDER_DRY_RUN_UNBOUND = "This Mission Control does not say it binds a folder shaper's dry run to the manifest shown here, so it is not dry-run. Restart Mission Control on the current version.";
+
+/**
+ * Whether a row can be dry-run now, and what the run is bound to, or why not: the one owner of
+ * that rule, read by the row's Dry run and by Run all alike. A registered shaper is bound to the
+ * revision the view shows, and waits while the view has not caught up with a write. A folder
+ * shaper is bound to its manifest's hash, only while its scan is `ok`, and only against a daemon
+ * that says it enforces that binding (`folderDryRun`): an older one would drop the hash and run
+ * whatever the folder holds then. An entry this build cannot run is never dry-run.
+ */
+export function shapingDryRunTarget(
+  row: ShapingListRow,
+  group: ShapingListGroup,
+  awaitingRevision: ReadonlySet<string>,
+  folderDryRun: boolean,
+): { binding: ShapingDryRunBinding; reason: null } | { binding: null; reason: string } {
+  const no = (reason: string) => ({ binding: null, reason }) as const;
+  if (group.stage === null) return no(row.problem ?? "It cannot run.");
+  if (row.origin === "discovered") {
+    if (row.folderState !== "ok" || row.manifest === null) return no(row.problem ?? "Its manifest could not be read.");
+    return folderDryRun ? { binding: { manifest: row.manifest }, reason: null } : no(FOLDER_DRY_RUN_UNBOUND);
+  }
+  if (row.revision === null) return no("The daemon did not say which definition it is. Reload the page.");
+  if (awaitingRevision.has(`row:${row.id}`)) return no("Waiting for the update that carries its latest change.");
+  return { binding: { expect: row.revision }, reason: null };
+}
+
+/**
+ * The switched-on shapers Run all calls, in run order, and those it leaves out with the reason
+ * `shapingDryRunTarget` gives.
+ */
+export function runAllTargets(
+  groups: readonly ShapingListGroup[],
+  awaitingRevision: ReadonlySet<string> = new Set(),
+  folderDryRun = false,
+): { targets: ShapingRunTarget[]; skipped: ShapingRunSkip[] } {
+  const targets: ShapingRunTarget[] = [];
+  const skipped: ShapingRunSkip[] = [];
+  for (const group of groups) {
+    for (const row of group.rows) {
+      if (!row.on || row.duplicate) continue;
+      const { id, label } = row;
+      const target = shapingDryRunTarget(row, group, awaitingRevision, folderDryRun);
+      if (target.binding) targets.push({ id, label, binding: target.binding });
+      else skipped.push({ id, label, reason: target.reason });
+    }
+  }
+  return { targets, skipped };
+}
+
+/** What became of one shaper's run in Run all. */
+export type ShapingRunAllResult = {
+  /** The definition the run was bound to (`shapingRunKey`). */
+  key: string;
+  /** When the result was recorded, epoch milliseconds. */
+  at: number;
+  /** The repository it ran against: a result for another one says nothing of the one picked now. */
+  repository: string;
+} & (
+  | { state: "running" }
+  /** The daemon answered with a run: the shaper's own outcome, or null when it did not apply. */
+  | { state: "ran"; summary: ShapingShaperSummary | null; entries: number }
+  /** The request failed or was refused, as a definition that changed since it was shown is. */
+  | { state: "refused"; reason: string }
+  | { state: "stopped" }
+);
+
+/**
+ * Why a result no longer describes the shaper and repository shown now, or null while it does:
+ * the shaper's definition changed since it ran, or another repository is picked.
+ */
+export type ShapingRunStale = "definition" | "repository" | "folder" | "folder-unread" | null;
+
+/**
+ * Whether `result` still describes `target` run against `repository`. A folder shaper can change
+ * or go on disk with nothing written here, so its result also waits for a read of the folder
+ * that began after it (`folderScannedAt`): until then the manifest shown may already be gone.
+ */
+export function shapingRunStale(
+  result: ShapingRunAllResult,
+  target: { id: string; binding: ShapingDryRunBinding },
+  repository: string,
+  folderScannedAt: number | null = null,
+  folderReadFailed = false,
+): ShapingRunStale {
+  if (result.key !== shapingRunKey(target)) return "definition";
+  if (result.repository !== repository.trim()) return "repository";
+  if ("manifest" in target.binding && result.state !== "running") {
+    // A failed read leaves only an older reading, which may no longer be what is on disk.
+    if (folderReadFailed) return "folder-unread";
+    if (folderScannedAt === null || folderScannedAt < result.at) return "folder";
+  }
+  return null;
+}
+
+/** One shaper's result as a line reads it. */
+export function runAllResultText(label: string, result: ShapingRunAllResult | undefined, stale: ShapingRunStale): { state: "ok" | "warn" | "idle"; text: string } {
+  if (!result) return { state: "idle", text: `${label}: not run yet.` };
+  // A refusal says what happened, and why, whatever changed since: a folder whose manifest was
+  // replaced is exactly what it reports, and Run all again is the way on.
+  if (result.state === "refused") return { state: "warn", text: `${label}: not run. ${result.reason}` };
+  if (stale === "definition") return { state: "idle", text: `${label}: changed since it was run. Run all again.` };
+  if (stale === "repository") return { state: "idle", text: `${label}: last run against another repository. Run all again for this one.` };
+  if (stale === "folder") return { state: "idle", text: `${label}: checking that the shapers folder still holds what ran…` };
+  if (stale === "folder-unread") return { state: "idle", text: `${label}: the shapers folder could not be read just now, so this answer is not counted until it is.` };
+  switch (result.state) {
+    case "running": return { state: "idle", text: `${label}: running…` };
+    case "stopped": return { state: "idle", text: `${label}: stopped before it finished.` };
+    case "ran": {
+      const summary = result.summary;
+      // A dry run runs the shaper whatever its kinds and repositories (`resolveShaperById`), so a
+      // run with no record of it is not a scope; it is no evidence that it answers either.
+      if (!summary) return { state: "idle", text: `${label}: the run kept no record of it, so it did not answer here.` };
+      const outcome = SHAPER_OUTCOME_WORDS[summary.outcome];
+      const added = `${result.entries} ${result.entries === 1 ? "entry" : "entries"}`;
+      const time = `${summary.durationMs.toLocaleString()} ms`;
+      if (summary.outcome === "ok") return { state: "ok", text: `${label}: ${outcome}, ${added}, ${time}.` };
+      return { state: "warn", text: `${label}: ${outcome}, ${time}.${summary.reason ? ` ${summary.reason}` : ""}` };
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The last shaped launch
+
+/** The newest launch any task's current record describes. */
+export interface ShapedLaunch {
+  taskId: string;
+  title: string;
+  /** The task's repository, by its folder's name. */
+  repository: string;
+  sessionId: string;
+  record: TaskShaping;
+}
+
+/**
+ * The newest record by `at` among the tasks' current ones (`currentShaping`), with the task's
+ * title, repository and session. A record left by an earlier delivery does not count.
+ */
+export function latestShapedLaunch(tasks: readonly Task[]): ShapedLaunch | null {
+  let newest: ShapedLaunch | null = null;
+  for (const task of tasks) {
+    const record = currentShaping(task);
+    if (!record?.sessionId || (newest && newest.record.at >= record.at)) continue;
+    const repository = task.repoRoot.split("/").filter(Boolean).at(-1) ?? task.repoRoot;
+    newest = { taskId: task.id, title: task.title, repository, sessionId: record.sessionId, record };
+  }
+  return newest;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The checklist
+
+export type ShapingCheckState = "ok" | "warn" | "idle";
+
+export type ShapingCheckId = "flags" | "found" | "switched-on" | "signed-in" | "environment" | "dry-run" | "last-launch";
+
+/** One line under a check. A sign-in line carries what its controls need. */
+export type ShapingCheckLine =
+  | { kind: "text"; key: string; state: ShapingCheckState; text: string }
+  | {
+    kind: "sign-in";
+    key: string;
+    state: ShapingCheckState;
+    /** What the connection is called here: its host and scope, never a shaper's label. */
+    label: string;
+    /** The switched-on shaper a Sign in starts from: the daemon derives the connection from it. */
+    shaper: string;
+    row: ShaperSignInRow;
+    /** Where this line's busy state and refusals live. */
+    controlKey: string;
+  };
+
+/** The control beside a check that fixes it. */
+export type ShapingCheckFix =
+  | { kind: "import" }
+  | { kind: "flag"; flag: string }
+  | { kind: "run-all" }
+  /** Switch on, from the check, the shapers that could run: each is the row's own switch, under its rules. */
+  | { kind: "switch-on"; ids: string[] }
+  | { kind: "open-session"; sessionId: string; live: boolean };
+
+export interface ShapingCheck {
+  id: ShapingCheckId;
+  state: ShapingCheckState;
+  title: string;
+  detail: string;
+  lines: ShapingCheckLine[];
+  fix: ShapingCheckFix | null;
+}
+
+export interface ShapingVerdict {
+  /** `pending`: nothing is wrong, but no current dry run has shown every shaper answering yet. */
+  state: "ready" | "attention" | "pending" | "empty";
+  title: string;
+}
+
+/** What the checklist reads. All of it is already in the window: nothing here is fetched. */
+export interface ShapingChecklistInput {
+  /** Null while the config has not arrived. */
+  config: ShapingConfigView | null;
+  discovered: readonly DiscoveredShaper[];
+  folder: ShapingFolderStatus | null;
+  references: ShapingReferenceStatus;
+  flags: { shaping: boolean; signIn: boolean };
+  signIns: readonly ShapingSignInView[];
+  links: Readonly<Record<string, string>>;
+  awaitingRevision?: ReadonlySet<string>;
+  /** Whether the daemon says it binds a folder shaper's dry run to its manifest. */
+  folderDryRun?: boolean;
+  /** When the latest read of the shapers folder began, or null before the first or after a failed one. */
+  folderScannedAt?: number | null;
+  /** The latest read of the shapers folder failed. */
+  folderReadFailed?: boolean;
+  /** Run all's results by shaper id, whether it is running, and why it could not start, if so. */
+  runAll: {
+    results: Readonly<Record<string, ShapingRunAllResult>>;
+    running: boolean;
+    problem?: string | null;
+    /** The repository picked now: a result from another one is stale. */
+    repository?: string;
+  };
+  launch: ShapedLaunch | null;
+  /** Whether the last launch's session is still open, so Open can go to it. */
+  launchLive: boolean;
+  now: number;
+}
+
+const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+
+/** The host and scope a connection is named by on the checklist. */
+export function signInCheckLabel(url: string, scope: string): string {
+  let host = url;
+  try { host = new URL(url).host; } catch { /* named as written */ }
+  return `${host}, scope ${scope}`;
+}
+
+/**
+ * "Is task shaping working?": the ordered checks, each with what it found and the control that
+ * fixes it, and the verdict they add up to. One pure function over what the window holds, so a
+ * static render can show every state and the panel and its tests read the same answer.
+ */
+export function shapingChecklist(input: ShapingChecklistInput): { verdict: ShapingVerdict; checks: ShapingCheck[] } {
+  const config = input.config;
+  const groups = config ? shapingList(config, input.discovered) : [];
+  const rows = groups.flatMap((group) => group.rows.map((row) => ({ row, group }))).filter(({ row }) => !row.duplicate);
+  const runnable = rows.filter(({ group }) => group.stage !== null);
+  const on = runnable.filter(({ row }) => row.on);
+  const registered = config ? new Set(config.shapers.map((entry) => entry.id)).size : 0;
+  const onDisk = input.discovered.length;
+  const checks: ShapingCheck[] = [];
+
+  // 1. Feature flags.
+  const marked = on.filter(({ row }) => row.shaper !== null && shaperSignInTarget(row.shaper) !== null);
+  const signInFlag = input.flags.signIn
+    ? "Shaper sign-in is on, so a shaper that signs in is called once you sign in."
+    : marked.length > 0
+      ? `Shaper sign-in is off, so ${marked.length === 1 ? "the switched-on shaper that signs in is" : `the ${marked.length} switched-on shapers that sign in are`} not called.`
+      : "Shaper sign-in is off. No switched-on shaper signs in, so none needs it.";
+  checks.push({
+    id: "flags",
+    state: !input.flags.shaping || (!input.flags.signIn && marked.length > 0) ? "warn" : "ok",
+    title: input.flags.shaping ? "Task shaping is on" : "Task shaping is off",
+    detail: input.flags.shaping ? signInFlag : "No shaper is called while the Task shaping feature flag is off.",
+    lines: [],
+    fix: !input.flags.shaping ? { kind: "flag", flag: "task-shaping" }
+      : !input.flags.signIn && marked.length > 0 ? { kind: "flag", flag: SHAPER_SIGN_IN_FLAG_ID } : null,
+  });
+
+  // 2. Shapers found.
+  const problems = rows.filter(({ row, group }) => group.stage === null && row.problem !== null);
+  const total = registered + onDisk;
+  checks.push({
+    id: "found",
+    state: config === null || total === 0 ? "idle" : problems.length > 0 ? "warn" : input.folderReadFailed ? "idle" : "ok",
+    title: config === null ? "Reading the shapers…" : total === 0 ? "No shapers found" : `${plural(total, "shaper", "shapers")} found`,
+    detail: config === null ? "" : total === 0
+      ? input.folder ? `Import a manifest, or put a shaper's folder in ${input.folder.path}.` : "Import a manifest to add one."
+      : `${plural(registered, "registered", "registered")}, ${onDisk} found on disk in the shapers folder.`,
+    lines: [
+      // The folder could not be read just now: what IT installed since the last good read is not
+      // known, so the list above may be missing a shaper or still showing one that is gone.
+      ...(input.folderReadFailed ? [{ kind: "text" as const, key: "found:folder-unread", state: "idle" as const, text: FOLDER_UNREAD_TEXT }] : []),
+      ...problems.map(({ row }) => ({
+        kind: "text" as const, key: `found:${row.id}`, state: "warn" as const,
+        text: `${row.label}: ${row.origin === "discovered" && row.folderState ? `${FOLDER_STATE_LABEL[row.folderState]}. ` : ""}${row.problem}`,
+      })),
+    ],
+    fix: config !== null && total === 0 ? { kind: "import" } : null,
+  });
+
+  // 3. Switched on.
+  const off = runnable.filter(({ row }) => !row.on);
+  checks.push({
+    id: "switched-on",
+    state: runnable.length === 0 ? "idle" : on.length === 0 ? "warn" : "ok",
+    title: runnable.length === 0 ? "Nothing to switch on" : `${on.length} of ${runnable.length} switched on`,
+    detail: runnable.length === 0 ? "No shaper here can run yet."
+      : on.length === 0 ? "No shaper is called at dispatch. Switch one on here, or from its line in the list."
+      : off.length === 0 ? "Every shaper that can run is called at dispatch."
+      : `Off: ${off.map(({ row }) => row.label).join(", ")}.`,
+    lines: [],
+    // With none on, nothing is called: the fix is to switch one on, from here. With some on, a
+    // shaper left off may be the operator's choice, so it is named and no fix is pressed on it.
+    fix: on.length === 0 && runnable.length > 0 ? { kind: "switch-on", ids: off.map(({ row }) => row.id) } : null,
+  });
+
+  // 4. Signed in: one line per connection a switched-on shaper names.
+  const signInLines: ShapingCheckLine[] = [];
+  const seen = new Set<string>();
+  // Shapers a missing sign-in keeps from being called, counted per shaper rather than per connection.
+  let notCalled = 0;
+  for (const { row } of marked) {
+    const target = shaperSignInTarget(row.shaper!)!;
+    const view = signInForShaper(input.signIns, row.id);
+    if (!input.flags.signIn || view?.state !== "signed_in") notCalled += 1;
+    // One line per connection: the list's entry once the daemon names it, and before then the
+    // target itself, so two shapers signing in to one server never draw two sets of controls.
+    const dedupe = view ? `connection:${view.id}` : `target:${canonicalJson(target)}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    const signInRow = signInConnectionRow(view, { enabled: input.flags.signIn, links: input.links, now: input.now });
+    signInLines.push({
+      kind: "sign-in", key: `sign-in:${dedupe}`,
+      state: signInRow.kind === "status" && signInRow.state === "signed_in" ? "ok" : "warn",
+      label: signInCheckLabel(view?.url ?? target.url, view?.scope ?? target.scope),
+      shaper: row.id, row: signInRow,
+      controlKey: view ? signInConnectionKey(view.id) : signInRowKey(row.id),
+    });
+  }
+  const signedIn = signInLines.filter((line) => line.state === "ok").length;
+  checks.push({
+    id: "signed-in",
+    state: signInLines.length === 0 ? "idle" : signedIn === signInLines.length ? "ok" : "warn",
+    title: signInLines.length === 0 ? "No sign-in needed" : signedIn === signInLines.length ? "Signed in" : `${signedIn} of ${plural(signInLines.length, "sign-in", "sign-ins")} held`,
+    detail: signInLines.length === 0 ? "No switched-on shaper signs in." : input.flags.signIn ? "" : SIGN_IN_OFF_TEXT,
+    lines: signInLines,
+    fix: null,
+  });
+
+  // 5. Environment variables a switched-on shaper names, reported unset. A name the daemon has
+  // not reported on is neither set nor unset: until it says, the check waits rather than passing.
+  const unset: ShapingCheckLine[] = [];
+  const unknown: ShapingCheckLine[] = [];
+  let named = 0;
+  for (const { row } of on) {
+    if (!row.shaper) continue;
+    const status = shaperEnvironmentStatus(row.shaper, input.references);
+    named += status.length;
+    const missing = status.filter((entry) => entry.status === "unset").map((entry) => entry.name);
+    if (missing.length > 0) unset.push({ kind: "text", key: `env:${row.id}`, state: "warn", text: `${row.label}: ${missing.join(", ")} not set.` });
+    const unreported = status.filter((entry) => entry.status === null).map((entry) => entry.name);
+    if (unreported.length > 0) {
+      unknown.push({ kind: "text", key: `env-unknown:${row.id}`, state: "idle", text: `${row.label}: ${unreported.join(", ")} not reported yet.` });
+    }
+  }
+  checks.push({
+    id: "environment",
+    state: named === 0 ? "idle" : unset.length > 0 ? "warn" : unknown.length > 0 ? "idle" : "ok",
+    title: named === 0 ? "No environment variables named"
+      : unset.length > 0 ? "Environment variables not set"
+      : unknown.length > 0 ? "Checking environment variables…"
+      : "Environment variables set",
+    detail: named === 0 ? "No switched-on shaper names one."
+      : unset.length > 0 ? "Set each one where Mission Control is started, then restart it."
+      : unknown.length > 0 ? "Mission Control has not said yet whether each one is set."
+      : "Every variable a switched-on shaper names is set.",
+    lines: [...unset, ...unknown],
+    fix: null,
+  });
+
+  // 6. Dry run results.
+  const { targets, skipped } = runAllTargets(groups, input.awaitingRevision, input.folderDryRun ?? false);
+  const runLines: ShapingCheckLine[] = targets.map((target) => {
+    const result = input.runAll.results[target.id];
+    const line = runAllResultText(target.label, result,
+      result === undefined ? null
+        : shapingRunStale(result, target, input.runAll.repository ?? "", input.folderScannedAt ?? null, input.folderReadFailed ?? false));
+    return { kind: "text", key: `run:${target.id}`, ...line };
+  });
+  for (const skip of skipped) runLines.push({ kind: "text", key: `run:${skip.id}`, state: "warn", text: `${skip.label}: not run. ${skip.reason}` });
+  // A Run all that could not read the list to start from says so first, rather than reading as
+  // a run that was never started.
+  if (input.runAll.problem) runLines.unshift({ kind: "text", key: "run:problem", state: "warn", text: input.runAll.problem });
+  const ran = runLines.filter((line) => line.state !== "idle");
+  checks.push({
+    id: "dry-run",
+    state: targets.length === 0 && skipped.length === 0 ? "idle"
+      : runLines.some((line) => line.state === "warn") ? "warn"
+      : ran.length === runLines.length ? "ok" : "idle",
+    title: input.runAll.running ? "Dry-running the switched-on shapers…"
+      : input.runAll.problem ? "Run all could not start"
+      : targets.length === 0 && skipped.length === 0 ? "Nothing to dry-run"
+      : ran.length === 0 ? "Not dry-run in this window yet" : "Dry run results",
+    detail: "Run all runs each switched-on shaper alone against one repository, one after another, and saves nothing. It does not show what a dispatch would add from the other shapers.",
+    lines: runLines,
+    // While a run is going its Stop stays, even once no shaper is left to start another.
+    fix: targets.length > 0 || input.runAll.running ? { kind: "run-all" } : null,
+  });
+
+  // 7. The last shaped launch.
+  const launch = input.launch;
+  checks.push({
+    id: "last-launch",
+    state: !launch ? "idle" : launch.record.state === "ok" ? "ok" : "warn",
+    title: !launch ? "No shaped launch yet" : `Last shaped launch received ${shapingCountsLabel(launch.record)}`,
+    detail: !launch ? "Once a task launches with a shaper switched on, what it received shows here."
+      : `${launch.title} in ${launch.repository}, ${relativeTime(launch.record.at, input.now)}: ${shapingSummaryLine(launch.record)}.`,
+    lines: [],
+    fix: launch ? { kind: "open-session", sessionId: launch.sessionId, live: input.launchLive } : null,
+  });
+
+  return {
+    verdict: shapingVerdict(config, total, on.length, notCalled, checks, input.folderReadFailed ?? false, input.folderScannedAt ?? null),
+    checks,
+  };
+}
+
+/** The shapers-found check's line while the shapers folder cannot be read. */
+export const FOLDER_UNREAD_TEXT = "The shapers folder could not be read just now, so a shaper IT installed since may be missing here.";
+
+/** The verdict before the panel's first read of the shapers folder has answered. */
+export const FOLDER_FIRST_READ_VERDICT = "Reading the shapers folder before saying every shaper answers.";
+
+/** The verdict while the shapers folder cannot be read. */
+export const FOLDER_UNREAD_VERDICT = "Waiting to read the shapers folder again before saying every shaper answers.";
+
+/** What a folder entry's scan state is called, on its row's chip and in the shapers-found check alike. */
+export const FOLDER_STATE_LABEL = { ok: "Found on disk", invalid: "Invalid", refused: "Refused", shadowed: "Shadowed" } as const;
+
+/** Each check's fixed name, which its list item carries for assistive technology and for specs. */
+export const SHAPING_CHECK_NAMES: Readonly<Record<ShapingCheckId, string>> = {
+  flags: "Feature flags",
+  found: "Shapers found",
+  "switched-on": "Switched on",
+  "signed-in": "Signed in",
+  environment: "Environment variables",
+  "dry-run": "Dry run",
+  "last-launch": "Last shaped launch",
+};
+
+function shapingVerdict(
+  config: ShapingConfigView | null, total: number, on: number, notSignedIn: number, checks: readonly ShapingCheck[], folderReadFailed: boolean,
+  folderScannedAt: number | null,
+): ShapingVerdict {
+  if (config === null) return { state: "empty", title: "Reading task shaping…" };
+  if (total === 0) return { state: "empty", title: "Nothing is set up yet." };
+  if (on === 0) return { state: "attention", title: "No shaper is switched on." };
+  if (notSignedIn > 0) return { state: "attention", title: notSignedIn === 1 ? "One shaper is not being called." : `${notSignedIn} shapers are not being called.` };
+  // Says what needs a look without claiming shaping runs: nothing here shows that until a dry run.
+  if (checks.some((check) => check.state === "warn")) return { state: "attention", title: "Something here needs a look." };
+  // Every switched-on shaper includes ones IT installed since the last good read of the folder:
+  // while it cannot be read, there is no knowing that every one answered.
+  if (folderReadFailed) return { state: "pending", title: FOLDER_UNREAD_VERDICT };
+  // Before the first read answers, the folder's shapers are not known yet either.
+  if (folderScannedAt === null) return { state: "pending", title: FOLDER_FIRST_READ_VERDICT };
+  // Working means answering: until every switched-on shaper has a current dry run that answered,
+  // the verdict says what is left to find out rather than that it works.
+  if (checks.find((check) => check.id === "dry-run")?.state !== "ok") {
+    return { state: "pending", title: "Set up. Run all to check that each shaper answers." };
+  }
+  return { state: "ready", title: "Task shaping is working." };
 }

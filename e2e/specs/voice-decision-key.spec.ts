@@ -1235,7 +1235,12 @@ for (const resource of ["config", "devices", "decision-key"] as const) {
     await expect(line(page)).toHaveText(NOT_SET);
     const held: Route[] = [];
     const cancelled = new Set<Route>();
-    await page.route(`**/api/voice/${resource}`, route => { held.push(route); });
+    // Count only the settings poll. The speaker overlay's daemon-clock probe is a HEAD on
+    // `/api/voice/config`, and its retry timer can land on the paused page clock.
+    await page.route(`**/api/voice/${resource}`, route => {
+      if (route.request().method() !== "GET") return route.fallback();
+      held.push(route);
+    });
     page.on("requestfailed", request => {
       const route = held.find(r => r.request() === request);
       if (route) cancelled.add(route);

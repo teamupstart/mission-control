@@ -50,7 +50,8 @@ export interface RegisteredLeftoverDeps {
 
 export type RegisteredLeftoverProof =
   | { ok: true; repoRoot: string; head: string }
-  | { ok: false; reason: string; needsOperator: boolean };
+  /** `inconclusive`: a read the proof needed could not complete, so it proves nothing either way. */
+  | { ok: false; reason: string; needsOperator: boolean; inconclusive?: boolean };
 
 /** How many entries the link walk visits before it refuses to vouch for a checkout. */
 export const LINK_WALK_LIMIT = 500_000;
@@ -131,9 +132,11 @@ export async function linkEscaping(root: string, limit = LINK_WALK_LIMIT): Promi
   return null;
 }
 
+const OCCUPANCY_UNVERIFIED = "its process occupancy could not be verified";
+
 async function occupied(path: string, deps: RegisteredLeftoverDeps): Promise<string | null> {
   const seen = (await deps.occupancy([path]).catch(() => null))?.get(path);
-  if (!seen || seen.status !== "known") return "its process occupancy could not be verified";
+  if (!seen || seen.status !== "known") return OCCUPANCY_UNVERIFIED;
   return seen.occupants.length > 0 ? "a process is still in it" : null;
 }
 
@@ -146,6 +149,7 @@ export async function proveRegisteredLeftover(path: string, deps: RegisteredLeft
     return refuse("Changed in the last ten minutes, so it may still be being created. Check again later.");
   }
   const busy = await occupied(path, deps);
+  if (busy === OCCUPANCY_UNVERIFIED) return { ok: false, reason: busy, needsOperator: false, inconclusive: true };
   if (busy) return refuse(busy);
 
   const listed = await deps.git(path, ["worktree", "list", "--porcelain"]);
@@ -224,7 +228,10 @@ export async function automaticRegisteredLeftover(input: {
   using reservation = reserveWorktreeCleanup([entry.path]);
   if (!reservation) return { kind: "skipped", reasons: ["a launch, resume or dispatch has reserved it"], targets: [] };
   const proof = await proveRegisteredLeftover(entry.path, input.deps);
-  if (!proof.ok) return { kind: "skipped", reasons: [proof.reason], targets: [], needsOperator: proof.needsOperator };
+  if (!proof.ok) {
+    return { kind: "skipped", reasons: [proof.reason], targets: [], needsOperator: proof.needsOperator,
+      ...(proof.inconclusive ? { inconclusive: true } : {}) };
+  }
   if (!input.hold) return { kind: "would-act", targets: [{ id: entry.id, path: entry.path }] };
   // The proofs and the holding area's preparation take time. Owners and processes are read once
   // more, then the tree itself is proved again, last, inside the holding area at the move.

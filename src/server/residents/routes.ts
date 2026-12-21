@@ -1,8 +1,10 @@
 import type { Hono } from "hono";
+import { RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ScheduleNextIterationRequestSchema } from "@shared/protocol.ts";
 import { RESIDENT_RESTART_PAUSE_REASON, ResidentRestartRequestSchema, isSystemResident, residentRestartRequestId } from "@shared/residents.ts";
 import type { CopilotSupervisor } from "../copilot/supervisor.ts";
 import { parseBody } from "../http-body.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
 import { checkToken } from "../auth.ts";
 import { sessionControlCaller, sessionControlCallerRefusal } from "../session-control.ts";
@@ -123,24 +125,33 @@ export function registerResidentLoopRoutes(app: Hono, deps: {
           const endedByRestart = stored.run.endedAt !== null && stored.run.pauseReason === RESIDENT_RESTART_PAUSE_REASON;
           if (!endedByRestart) liveRun(id);
           const profile = getAvailableResidentProfile(stored.run.profileId);
-          if (!profile || profile.archivedAt !== null || profile.revision <= stored.run.profileRevision) throw new ResidentLoopRefusal("No newer live profile revision is available.");
           const expected = body.data.expectedRevision;
+          // A standing-instructions refresh is an explicit operator restart on the pinned
+          // profile. It still takes the ordinary replacement path and its fresh launch grant.
+          const refreshInstructions = expected === stored.run.profileRevision
+            && featureEnabled(RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID)
+            && sessionControlCallerRefusal(c) === null;
+          if (!profile || profile.archivedAt !== null || (!refreshInstructions && profile.revision <= stored.run.profileRevision)) {
+            throw new ResidentLoopRefusal("No newer live profile revision is available.");
+          }
           if (expected !== undefined && profile.revision !== expected) {
             throw new ResidentLoopRefusal(`The profile is now at revision ${profile.revision}, not the revision ${expected} this restart was for. Restart from its card to launch the current revision.`);
           }
           const problem = deps.residents.settingsProblem(profile.settings);
           if (problem) throw new ResidentLoopRefusal(problem);
-          if (!endedByRestart) {
-            // The old run stops waking, but its task and session stay open: the operator is
-            // offered Complete on the replaced session rather than having it closed for them.
-            deps.loop.pause(id, RESIDENT_RESTART_PAUSE_REASON);
-            deps.residents.endRun(id);
-            deps.registry.refreshTaskResidentRestart(task.id);
-          }
           // Settled or not, the replacement's run is reserved by now, so the replaced session's
           // record can name it. A launch that threw leaves the offer to complete in place.
           const result = await deps.residents.launch(profile.id, request, {
             mayConsumeControlClick: sessionControlCallerRefusal(c) === null,
+            expectedRevision: profile.revision,
+            beforeReserve: endedByRestart ? undefined : () => {
+              // Stop wakes only after the replacement is ready to reserve. Keep the previous
+              // task and session open so the operator can choose whether to complete them.
+              liveRun(id);
+              deps.loop.pause(id, RESIDENT_RESTART_PAUSE_REASON);
+              deps.residents.endRun(id);
+              deps.registry.refreshTaskResidentRestart(task.id);
+            },
           })
             .finally(() => deps.registry.refreshTaskResidentRestart(task.id));
           return "result" in result ? c.json(result.result, result.status) : c.json({ error: result.error }, result.status);

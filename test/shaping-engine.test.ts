@@ -107,7 +107,8 @@ test("gather settles before select starts, and selectors receive merged facts an
     events.push(`end ${entry.id} ${request.repo.name}`);
     if (entry.id === "g1") return data({ repo: { facts: { language: "python", framework: ["django"] }, summary: `g1 on ${request.repo.name}` } });
     if (entry.id === "g2") return data({ repo: { facts: { language: "typescript" } } });
-    return data({ guidance: [{ id: `s1/${request.repo.name}`, body: `guidance for ${request.repo.name}` }] });
+    // The same id for both repositories, each with its own words, so both are kept.
+    return data({ guidance: [{ id: "s1/shared", body: `guidance for ${request.repo.name}` }] });
   });
   const lastGatherEnd = Math.max(...events.map((event, at) => (event.startsWith("end g") ? at : -1)));
   const firstSelectStart = events.findIndex((event) => event.startsWith("start s1"));
@@ -122,7 +123,7 @@ test("gather settles before select starts, and selectors receive merged facts an
   ]);
   assert.equal(seen.length, 6, "one call per shaper per repository");
   assert.equal(result.summary?.state, "ok");
-  assert.deepEqual(result.entries.map((entry) => entry.id), ["s1/billing-api", "s1/ledger"]);
+  assert.deepEqual(result.entries.map((entry) => [entry.repo, entry.id]), [["billing-api", "s1/shared"], ["ledger", "s1/shared"]]);
 });
 
 test("calls in a stage run in parallel", async () => {
@@ -600,16 +601,15 @@ test("the built-in needs a worktree, and the remote shapers are reached through 
 test("entries are de-duplicated, budgeted and composed into one section", async () => {
   const long = Array.from({ length: 400 }, (_, i) => `rule ${i}`.padEnd(99, ".")).join("\n");
   const config = configWith([shaper("a", "select"), shaper("b", "select", { maxBytes: 2048 })], { limits: { totalBytes: 20_000 } });
-  const result = await run(config, (request, entry) => data({ guidance: entry.id === "a"
-    ? [{ id: "same", title: "Same", body: "shared body" }, { id: `own/${request.repo.name}`, body: long }]
+  const result = await run(config, (_request, entry) => data({ guidance: entry.id === "a"
+    ? [{ id: "same", title: "Same", body: "shared body" }, { id: "own", body: long }]
     : [{ id: "dup", body: "shared body" }, { id: "b-own", body: "b body" }] }));
   assert.deepEqual(result.entries.map((entry) => [entry.shaperId, entry.id, entry.repo]), [
-    ["a", "same", "billing-api"], ["a", "own/billing-api", "billing-api"], ["a", "same", "ledger"],
-    ["b", "b-own", "billing-api"], ["b", "b-own", "ledger"],
-  ], "per repository: an identical body from two shapers once in each, while each repository keeps its own copy, and the second repo's long entry did not fit a's share");
+    ["a", "same", "billing-api, ledger"], ["a", "own", "billing-api, ledger"], ["b", "b-own", "billing-api, ledger"],
+  ], "every id is shared, so each is delivered once for both; b's identical body to a's is not delivered again");
   assert.equal(result.entries[1]!.truncated, true);
   assert.ok(result.section.startsWith(SHAPING_SECTION_PREAMBLE));
-  assert.match(result.section, /### A: Same \(billing-api\)\nshared body/);
+  assert.match(result.section, /### A: Same \(billing-api, ledger\)\nshared body/);
   assert.ok(utf8Length(result.section) <= 20_000);
   assert.equal(result.summary!.bytes, utf8Length(result.section));
   assert.equal(result.summary!.truncated, true);
@@ -706,13 +706,15 @@ test("an entry reported truncated still marks its shaper truncated when de-dupli
   assert.equal(result.summary!.truncated, true);
 });
 
-test("two repositories whose entries share an id but differ both reach the section", async () => {
+test("two repositories whose entries share an id but differ both reach the section, each with its own words", async () => {
   const result = await run(configWith([shaper("conventions", "select")]), (request) => data({
     guidance: [{ id: "style", body: `style rules for ${request.repo.name}` }, { id: "common", body: "the same text everywhere" }],
   }));
-  assert.deepEqual(result.entries.map((entry) => [entry.repo, entry.id]), [
-    ["billing-api", "style"], ["billing-api", "common"], ["ledger", "style"], ["ledger", "common"],
-  ], "de-duplication is per repository, for ids and for bodies alike");
+  assert.deepEqual(result.entries.map((entry) => [entry.repo, entry.id, entry.body]), [
+    ["billing-api", "style", "style rules for billing-api"],
+    ["billing-api, ledger", "common", "the same text everywhere"],
+    ["ledger", "style", "style rules for ledger"],
+  ], "the id is the same everywhere, so it is kept: its own words per repository, and the identical ones once");
 });
 
 test("a duplicate is suppressed only by a kept entry: a dropped one never hides a later copy that fits", async () => {
@@ -843,7 +845,7 @@ test("route runs after select, and only a route request carries the selected gui
   const result = await routeRun(config, (request) => {
     requests.push(request);
     if (request.stage === "select") {
-      return data({ guidance: [{ id: `idem-${request.context.target}`, body: "Charge once." }, { id: "shared", body: `In ${request.repo.name}.` }] });
+      return data({ guidance: [{ id: "idem", body: "Charge once." }, { id: "shared", body: `In ${request.repo.name}.` }] });
     }
     if (request.stage === "route") return data({ skills: [skill("lint-fix")] });
     return data({ repo: { facts: { language: "python" } } });
@@ -854,9 +856,9 @@ test("route runs after select, and only a route request carries the selected gui
   }
   const routes = requests.filter((request) => request.stage === "route");
   assert.deepEqual(routes.map((request) => [request.context.target, request.context.guidance]), [
-    ["repo-01", [{ shaper: "s", id: "idem-repo-01" }, { shaper: "s", id: "shared" }]],
-    ["repo-02", [{ shaper: "s", id: "idem-repo-02" }, { shaper: "s", id: "shared" }]],
-  ], "each repository's own selected ids, ids only");
+    ["repo-01", [{ shaper: "s", id: "idem" }, { shaper: "s", id: "shared" }]],
+    ["repo-02", [{ shaper: "s", id: "idem" }, { shaper: "s", id: "shared" }]],
+  ], "what reached each repository's section, ids only: the entry both chose in the same words is told to each");
   for (const request of routes) {
     assert.equal(ShapingRequestSchema.safeParse(request).success, true);
     assert.deepEqual(request.repo.facts, { language: "python" }, "a route request is the select request plus guidance");

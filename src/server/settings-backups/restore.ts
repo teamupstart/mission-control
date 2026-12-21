@@ -125,7 +125,10 @@ export function stageSettingsBackupSnapshot(
   snapshot: SettingsBackupEnvelopeV1,
 ): StagedSettingsBackup {
   const migrated = migrateSettingsBackupSnapshot(snapshot);
-  return { ...migrated, config: stageSettingsConfigRestore(migrated.settings) };
+  const rawSettings = new Map<SettingsBackupDomainId, unknown>(
+    snapshot.domains.map((entry) => [entry.domain, entry.payload]),
+  );
+  return { ...migrated, config: stageSettingsConfigRestore(migrated.settings, rawSettings) };
 }
 
 export interface SettingsRestorePreflightDeps {

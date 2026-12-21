@@ -1,3 +1,4 @@
+import { ArrowRight, Home } from "lucide-react";
 import { ResidentLoopControls, ResidentLoopStatusLine } from "./ResidentLoopControls.tsx";
 import { ResidentModeChip } from "./ResidentModeChip.tsx";
 import { ResidentFallbackChip } from "./ResidentFallbackChip.tsx";
@@ -5,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import { withoutSystemResidents, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
 import type { Session } from "@shared/types.ts";
 import { stateDisplay } from "../lib/format.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { ResidentChip } from "./ResidentChip.tsx";
 import { ResidentControlStatus } from "./ResidentControlStatus.tsx";
@@ -155,7 +157,7 @@ export function ResidentsDock(props: ResidentsDockProps): React.JSX.Element {
           aria-label={accessibleName}
           aria-expanded={drawer ? props.drawerOpen === true : open}
         >
-          <span className="residents-glyph" aria-hidden>⌂</span>
+          <span className="residents-glyph" aria-hidden="true"><Icon icon={Home} size="md" /></span>
           <span className="tb-label">Residents</span>
           {live > 0 && <span className="residents-count">{live}</span>}
         </button>
@@ -241,7 +243,7 @@ export function ResidentsDock(props: ResidentsDockProps): React.JSX.Element {
                 props.onManage();
               }}
             >
-              Manage residents <span aria-hidden>→</span>
+              Manage residents <Icon icon={ArrowRight} size="sm" />
             </button>
           </Tooltip>
         </div>

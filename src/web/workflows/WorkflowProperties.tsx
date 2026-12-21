@@ -200,7 +200,7 @@ export function BuiltinRoundLimitField({ workflow, control }: {
       </p>
       <div className="workflow-round-limit-actions">
         <Tooltip label="Save repair settings for new bindings of this built-in workflow">
-          <button type="button" className="btn"
+          <button type="button" className="btn btn-primary"
             disabled={disabled || rounds === null || perJudge === null || (rounds === current && !policyChanged)}
             onClick={save}>
             {control.saving ? "Saving…" : "Save repair settings"}

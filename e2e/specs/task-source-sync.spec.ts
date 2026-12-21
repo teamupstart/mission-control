@@ -6,6 +6,7 @@ import type { Locator, Page } from "@playwright/test";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import type { Task } from "../../src/shared/types.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { GITHUB_KIND_MAPPING_EDITOR_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
 
 const original = { number: 17, title: "Imported issue", body: "Original remote description",
   url: "https://github.com/acme/demo/issues/17", labels: [{name:"triage"}], discoverable: true };
@@ -287,4 +288,137 @@ test("an upstream blocking-link change that overlaps a local dependency edit is 
   expect(resolved!.dependencies).toMatchObject([{ type: "source", externalId: "acme/infra#98" }]);
   expect(resolved!.dependencies).toHaveLength(1);
   expect((await sweep(page)).sync.unchanged).toBe(1);
+});
+
+test("GitHub label rules apply without Copy labels and show kind conflicts", async ({ page, daemon }) => {
+  await configure(page, daemon);
+  const advanced = page.getByText("Advanced", { exact: true });
+  const mapping = page.getByRole("checkbox", { name: "Map GitHub labels to task kinds" });
+  await expect(advanced).toHaveCount(0);
+  await expect(mapping).toHaveCount(0);
+  expect((await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID, enabled: true },
+  })).ok()).toBe(true);
+  await advanced.click();
+  await expect(mapping).toBeChecked();
+  await expect(page.getByRole("combobox", { name: "Task kind for bug", exact: true })).toHaveValue("bugfix");
+  const copyLabels = page.getByRole("checkbox", { name: /Copy the issue/ });
+  const copySaved = page.waitForResponse(r => r.url().endsWith("/api/task-sources/config") && r.request().method() === "PUT");
+  await copyLabels.uncheck();
+  expect((await copySaved).ok()).toBe(true);
+  await enable(page, daemon);
+  upstream(daemon, { labels: [{ name: "feature" }, { name: "BUG" }] });
+  await sweep(page);
+  const [imported] = await tasks(page, daemon);
+  expect(imported).toMatchObject({ kind: "bugfix", labels: [] });
+
+  const feature = page.getByRole("combobox", { name: "Task kind for feature", exact: true });
+  const edited = page.waitForResponse(r => r.url().endsWith("/api/task-sources/config") && r.request().method() === "PUT");
+  await feature.selectOption("plan");
+  expect((await edited).ok()).toBe(true);
+  await page.reload();
+  await advanced.click();
+  await expect(feature).toHaveValue("plan");
+  const evidence = process.env.MC_E2E_EVIDENCE ? artifactsDir("task-source-kind-mapping-shared-validation") : null;
+  const editor = page.locator("details").filter({ has: mapping });
+  if (evidence) {
+    mkdirSync(evidence, { recursive: true });
+    await editor.screenshot({ path: `${evidence}advanced-mapping.png` });
+  }
+
+  expect((await page.request.post(`${daemon.baseURL}/api/tasks/${imported!.id}/update`, { data: { kind: "document" } })).ok()).toBe(true);
+  upstream(daemon, { labels: [{ name: "feature" }], discoverable: false });
+  expect((await sweep(page)).sync.conflicted).toBe(1);
+  const review = page.getByRole("article", { name: "Source update for acme/demo#17" });
+  await expect(review.getByText("Kind: document", { exact: true })).toBeVisible();
+  await expect(review.getByText("Kind: plan", { exact: true })).toBeVisible();
+  if (evidence) {
+    await review.screenshot({ path: `${evidence}kind-conflict.png` });
+  }
+  await review.getByRole("button", { name: "Use source", exact: true }).click();
+  await expect(review).toHaveCount(0);
+  expect(await tasks(page, daemon)).toMatchObject([{ id: imported!.id, kind: "plan", labels: [] }]);
+
+  async function saveRuleChange(action: () => Promise<void>) {
+    const response = page.waitForResponse(r => r.url().endsWith("/api/task-sources/config") && r.request().method() === "PUT");
+    await action();
+    expect((await response).ok()).toBe(true);
+  }
+  const documentation = page.getByRole("textbox", { name: "GitHub label documentation", exact: true });
+  await saveRuleChange(async () => {
+    await documentation.fill(" docs-only ");
+    await documentation.press("Enter");
+  });
+  await page.reload();
+  await advanced.click();
+  const renamed = page.getByRole("textbox", { name: "GitHub label docs-only", exact: true });
+  await expect(renamed).toHaveValue("docs-only");
+  await expect(documentation).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Task kind for docs-only", exact: true })).toHaveValue("document");
+
+  for (const [value, message] of [
+    ["  ", "Enter a GitHub label name."],
+    ["bUg", "This label already has a rule."],
+  ] as const) {
+    await renamed.fill(value);
+    await renamed.press("Enter");
+    await expect(editor.getByRole("alert")).toHaveText(message);
+    await expect(renamed).toHaveValue("docs-only");
+  }
+  if (evidence) {
+    await page.mouse.move(0, 0);
+    await editor.screenshot({ path: `${evidence}advanced-label-validation.png` });
+  }
+  await page.reload();
+  await advanced.click();
+  const ruleGroup = page.getByRole("group", { name: "Ordered label rules" });
+  await expect(ruleGroup.getByRole("textbox")).toHaveCount(4);
+  await expect(page.getByRole("textbox", { name: "GitHub label bug", exact: true })).toHaveValue("bug");
+  await expect(renamed).toHaveValue("docs-only");
+  await expect(ruleGroup.getByRole("button", { name: "Move bug up", exact: true })).toBeDisabled();
+  await expect(ruleGroup.getByRole("button", { name: "Move docs-only down", exact: true })).toBeDisabled();
+
+  await page.getByRole("button", { name: "+ Add rule", exact: true }).click();
+  await page.getByRole("textbox", { name: "New GitHub label" }).fill("Type: Bug");
+  await saveRuleChange(() => page.getByRole("button", { name: "Add rule", exact: true }).click());
+  await saveRuleChange(() => page.getByRole("button", { name: "Move Type: Bug up", exact: true }).click());
+  const ruleKinds = ruleGroup.getByRole("combobox");
+  await expect(ruleKinds.nth(3)).toHaveAccessibleName("Task kind for Type: Bug");
+  const moveDown = ruleGroup.getByRole("button", { name: "Move Type: Bug down", exact: true });
+  await saveRuleChange(() => moveDown.click());
+  await expect(ruleKinds.nth(4)).toHaveAccessibleName("Task kind for Type: Bug");
+  await expect(moveDown).toBeDisabled();
+  await saveRuleChange(() => page.getByRole("button", { name: "Remove Type: Bug rule" }).click());
+  await expect(ruleKinds).toHaveCount(4);
+  await saveRuleChange(() => ruleGroup.getByRole("button", { name: "Move feature up", exact: true }).click());
+  await expect(ruleKinds.first()).toHaveAccessibleName("Task kind for feature");
+  await saveRuleChange(() => page.getByRole("button", { name: "Reset to defaults" }).click());
+  await page.reload();
+  await advanced.click();
+  await expect(ruleKinds).toHaveCount(4);
+  const starterRules = [
+    ["bug", "bugfix"],
+    ["feature", "ship"],
+    ["enhancement", "ship"],
+    ["documentation", "document"],
+  ] as const;
+  for (const [index, [label, kind]] of starterRules.entries()) {
+    const field = ruleGroup.getByRole("textbox").nth(index);
+    await expect(field).toHaveValue(label);
+    await expect(ruleKinds.nth(index)).toHaveAccessibleName(`Task kind for ${label}`);
+    await expect(ruleKinds.nth(index)).toHaveValue(kind);
+  }
+  await expect(renamed).toHaveCount(0);
+  await expect(ruleGroup.getByRole("button", { name: "Move bug up", exact: true })).toBeDisabled();
+  await expect(ruleGroup.getByRole("button", { name: "Move documentation down", exact: true })).toBeDisabled();
+  if (evidence) {
+    await page.mouse.move(0, 0);
+    await editor.screenshot({ path: `${evidence}starter-rules-restored.png` });
+  }
+
+  await saveRuleChange(() => mapping.uncheck());
+  await expect(feature).toBeDisabled();
+  await expect(page.getByText("Label mapping off", { exact: true })).toBeVisible();
+  expect((await sweep(page)).sync.unchanged).toBe(1);
+  expect(await tasks(page, daemon)).toMatchObject([{ id: imported!.id, kind: "plan" }]);
 });

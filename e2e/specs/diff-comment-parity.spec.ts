@@ -573,6 +573,10 @@ test("a long review queue in the diff scrolls on its own and reaches its last co
   const session = await theSession(daemon);
   const notes = [...NOTES_LINES];
   notes[1] = "Note 2: the retry budget moved to RETRY_BUDGET_SECONDS.";
+  // Two additional hunks before line 60 keep the diff taller than the scrollport even with
+  // the compact 39px topbar and 38px diff header while keeping comments on lines 60-75 docked.
+  notes[10] = "Note 11: keep the retry backoff bounded.";
+  notes[20] = "Note 21: flush pending diff comments on reconnect.";
   writeFileSync(join(session.cwd, "notes.md"), `${notes.join("\n")}\n`);
   const file = (await (await fetch(
     `${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent("notes.md")}`,

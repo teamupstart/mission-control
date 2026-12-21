@@ -1,4 +1,6 @@
+import { X } from "lucide-react";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { Icon } from "../components/Icon.tsx";
 import type { Session } from "@shared/types.ts";
 import { repoAllowlisted } from "@shared/allowlist.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
@@ -700,7 +702,9 @@ export function WorkflowBindingDialog({
       <header className="modal-head">
         <div><p className="workflow-eyebrow">Immutable version binding</p><h2>Bind workflow</h2></div>
         <Tooltip label="Close without binding (Escape)">
-          <button className="icon-btn" onClick={onClose} disabled={busy} aria-label="Close">×</button>
+          <button className="icon-btn" onClick={onClose} disabled={busy} aria-label="Close">
+            <Icon icon={X} size="sm" />
+          </button>
         </Tooltip>
       </header>
       <p>

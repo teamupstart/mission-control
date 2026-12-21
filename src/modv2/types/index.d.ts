@@ -13,6 +13,9 @@ declare module "claude-code" {
             health: "healthy";
             counts: { running: number; needsYou: number; backlog: number };
             kinds: { ship: number; scout: number; plan: number; bugfix: number; document: number; resident: number; pipeline: number } | null;
+            // Keyed by the daemon's session kinds, which the contract does not restate: the build inlines only
+            // plain shapes and `test/task-kinds.test.ts` refuses a hand-written copy of the kind set.
+            sessions: { total: number; kinds: Record<string, number> } | null;
             foreman: "running" | "stopped" | "off" | null;
             daemonUrl: string;
           }
@@ -42,11 +45,18 @@ declare module "claude-code" {
        */
       "launch-context-row": Shaped<{ open: string[] }>;
       /**
-       * The workflow band (hooks/workflow-band.ts): whether it is open, the run, stage and round the person
-       * chose (`null` follows the run), and how many finished runs it lists. The runs and the detail it
-       * draws live in the module.
+       * The workflow band (hooks/workflow-band.ts): whether it is open, the selected tab, its run and
+       * any stage or round choices for that run, and the history limit. The fetched tabs and detail
+       * live in the module.
        */
-      "workflow-band": Shaped<{ isOpen: boolean; runId: string | null; stageIndex: number | null; round: number | null; history: number }>;
+      "workflow-band": Shaped<{
+        isOpen: boolean;
+        tabId: string | null;
+        runId: string | null;
+        stageIndex: number | null;
+        round: number | null;
+        history: number;
+      }>;
       /**
        * The retro band (hooks/retro-band.ts): whether it is open, the tab and list cursors, the `+ Any task`
        * filter, how many finished retros it lists, and the decisions held per review version until Submit.

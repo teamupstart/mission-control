@@ -67,7 +67,9 @@ test("one shared rule themes every single dropdown", () => {
   // skin that flips it on :root reaches every dropdown without editing this rule.
   assert.match(base.body, /color-scheme:\s*inherit/, "the shared rule no longer inherits the color scheme");
   assert.match(ROOT, /color-scheme:\s*dark/, ":root no longer declares the default dark color scheme");
-  assert.match(base.body, /background-color:\s*var\(--bg-2\)/);
+  // The closed control paints like every neutral control (an outline button, a field), so a
+  // skin repaints all of them from one role token.
+  assert.match(base.body, /background-color:\s*var\(--control-surface\)/);
   assert.match(base.body, /border-radius:/);
   // The chevron sits at the right, and the padding leaves room for it there.
   assert.match(base.body, /background-position:\s*right/, "the chevron is not pinned to the right edge");
@@ -78,7 +80,8 @@ test("the shared rule paints every open dropdown menu", () => {
   const picker = ruleFor("select:not([multiple])::picker(select)");
   assert.ok(picker, "the shared open-dropdown picker rule is gone");
   assert.match(picker.body, /appearance:\s*base-select/);
-  assert.match(picker.body, /background:\s*var\(--bg-2\)/);
+  // The open menu is a floating surface, painted like a context menu or a dialog.
+  assert.match(picker.body, /background:\s*var\(--dialog-surface\)/);
   assert.match(picker.body, /border-radius:/);
 });
 

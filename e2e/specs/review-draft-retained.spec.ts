@@ -7,6 +7,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { DASHBOARD_REQUEST_HEADERS } from "../fixtures/dashboard-request.ts";
 
 /**
  * A half-written review answer outlives the modal it was typed into.
@@ -392,11 +393,13 @@ test("a review answered elsewhere does not bring back its old draft", async ({ d
   const parked = () => dashboard.evaluate(() => sessionStorage.getItem("mission.reviewDrafts"));
   await expect.poll(parked).toContain(first);
 
-  // Answered by someone else - another tab, Foreman - straight through the daemon, so the
-  // only thing that can reach this tab is the `review_upsert` the stream delivers.
+  // Answered by someone else - another dashboard tab - straight through the daemon, so the
+  // only thing that can reach this tab is the `review_upsert` the stream delivers. The
+  // resolve route records a `human` answer only from the dashboard, so this post carries the
+  // header a dashboard tab's browser adds.
   const res = await fetch(`${daemon.baseURL}/api/reviews/${first}/resolve`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...DASHBOARD_REQUEST_HEADERS },
     body: JSON.stringify({ action: "answer", response: "answered elsewhere" }),
   });
   expect(res.status, await res.clone().text()).toBe(200);

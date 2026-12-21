@@ -201,6 +201,23 @@ test("recovery qualifies evidence gaps using current eligibility, including old 
   }
 });
 
+test("a recorded aggregate refusal stops repeated registration requests without hiding a missing test", () => {
+  const held = decision("held");
+  held.gaps = [
+    { id: "registration", kind: "unverified", path: "", detail: "Register workflow evidence." },
+    { id: "test", kind: "untested", path: "", detail: "Cover the missing case." },
+  ];
+  for (const decide of [decideShipShepherd, decideImmediateHeldGapDelivery]) {
+    const out = decide(input({ workflowEvidenceEligible: true, artifactAggregateBlocked: true,
+      queue: queue({ promptedDecision: held }), diffHasChanges: true }));
+    assert.equal(out.kind, "recover");
+    if (out.kind !== "recover") continue;
+    assert.match(out.payload ?? "", /artifact_aggregate refusal/);
+    assert.match(out.payload ?? "", /Cover the missing case/);
+    assert.doesNotMatch(out.payload ?? "", /Register workflow evidence|Complete the workflow evidence registration/);
+  }
+});
+
 test("recovery drops stale registration gaps after unbinding and retains substantive work", () => {
   const held = decision("held");
   held.summary = "Register workflow evidence before handoff.";

@@ -114,6 +114,7 @@ test("needs you counts waiting and blocked tasks, backlog counts shelved ones, a
     health: "healthy",
     counts: { running: 2, needsYou: 2, backlog: 2 },
     kinds: { ship: 2, scout: 2, plan: 0, bugfix: 0, document: 0, resident: 2, pipeline: 0 },
+    sessions: null,
     foreman: "running",
     daemonUrl: DAEMON,
   }]);

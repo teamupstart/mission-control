@@ -82,7 +82,8 @@ of the change in front of them, not the whole set.
 After creating or updating the PR, read back its URL, published title and body from GitHub.
 Confirm the intended base and pushed head.
 Check writing rules and mandatory requirements, including required deviation notes. Verify required notes posted in a comment by reading back that comment.
-Verify required evidence and attachment rendering with alt text in the body or comments. In workflows, call `report_blocker` for missing proof.
+Check required evidence in the body or comments and verify that each published attachment renders with alt text.
+In workflows, call `report_blocker` for missing proof.
 If read-back is unavailable, report the blocker instead of claiming verification. A local draft or a successful create/edit command alone is not publication proof. Return the verified PR URL for each changed repository.
 <!-- mission:pr-publication:verification:end -->
 

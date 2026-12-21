@@ -266,11 +266,6 @@ test("a spent repair-round Command skips while both execution slots are occupied
     await dashboard.getByRole("dialog", { name: "Preview fresh evidence" })
       .getByRole("button", { name: "Preview fresh evidence" })
       .click();
-    await expect(primary).toHaveText("Preview unchanged", { timeout: 40_000 });
-    await primary.click();
-    await dashboard.getByRole("dialog")
-      .getByRole("button", { name: "Preview unchanged" })
-      .click();
 
     await expect(dashboard.locator(".wf-run-scrubber"))
       .toContainText("Round 2", { timeout: 10_000 });

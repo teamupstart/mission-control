@@ -578,7 +578,7 @@ test("an existing profile that stored its own hidden list still gets a ships-hid
   const upgraded = getUiConfig();
   assert.deepEqual(
     upgraded.hiddenDisplayItems,
-    ["cost", "workflowDetails"],
+    ["cost", "workflowDetails", "mode", "detailMode"],
     "a ships-hidden item arrived switched ON for an operator who had customised this panel",
   );
   // Their own answer survives, and an item that shipped before the marker is not re-hidden.
@@ -590,45 +590,69 @@ test("an existing profile that stored its own hidden list still gets a ships-hid
   // migration that only ever answered in memory would re-run on every read, and the marker
   // it writes is what makes switching the item on stick.
   const stored = getAppConfig(APP_CONFIG_ENTRIES.ui) as Record<string, unknown>;
-  assert.deepEqual(stored.hiddenDisplayItems, ["cost", "workflowDetails"]);
+  assert.deepEqual(stored.hiddenDisplayItems, ["cost", "workflowDetails", "mode", "detailMode"]);
   assert.equal(stored.hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
 });
 
 test("a profile the previous build seeded is given only the rungs it has not had", () => {
   // An operator seeded once, for `workflowDetails`, and since then free to switch it on.
-  // The working marks are hidden and shown again by the rungs they are owed, so they end
-  // where they ship - on - and re-offering the first rung would switch Workflow details
-  // back off for everyone who had turned it on.
+  // The working marks are hidden and shown again by the rungs they are owed, and both mode
+  // indicators are hidden by the newest rung - without re-hiding Workflow details.
   setAppConfig(APP_CONFIG_ENTRIES.ui, {
     layout: "board",
     hiddenDisplayItems: ["cost"],
     hiddenDisplayItemsSeed: 1,
   });
   const upgraded = getUiConfig();
-  assert.deepEqual(upgraded.hiddenDisplayItems, ["cost"]);
+  assert.deepEqual(upgraded.hiddenDisplayItems, ["cost", "mode", "detailMode"]);
   assert.equal(upgraded.hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
 });
 
-test("a profile given the working marks off has them switched back on, once", () => {
-  // The build before this one seeded the working marks hidden. This build's `show` rung
-  // takes them back out, and leaves the operator's own `cost` and the still-hidden
-  // `workflowDetails` alone.
+test("a profile given the working marks off has them switched back on, once, while mode indicators hide", () => {
+  // The build at seed 2 hid the working marks. Upgrading applies the `show` rung for working
+  // marks and the `hide` rung for both mode indicators, leaving `cost` and `workflowDetails` alone.
   setAppConfig(APP_CONFIG_ENTRIES.ui, {
     layout: "board",
     hiddenDisplayItems: ["cost", "workflowDetails", "workingPinned", "workingProgressBar"],
     hiddenDisplayItemsSeed: 2,
   });
   const upgraded = getUiConfig();
-  assert.deepEqual(upgraded.hiddenDisplayItems, ["cost", "workflowDetails"]);
+  assert.deepEqual(upgraded.hiddenDisplayItems, ["cost", "workflowDetails", "mode", "detailMode"]);
   assert.equal(upgraded.hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
 
   // Once: unchecking a working mark afterwards is the operator's answer, and sticks.
-  setUiConfig({ hiddenDisplayItems: ["cost", "workflowDetails", "workingPinned"] });
+  setUiConfig({ hiddenDisplayItems: ["cost", "workflowDetails", "mode", "detailMode", "workingPinned"] });
   assert.deepEqual(
     getUiConfig().hiddenDisplayItems,
-    ["cost", "workflowDetails", "workingPinned"],
+    ["cost", "workflowDetails", "mode", "detailMode", "workingPinned"],
     "the show rung re-ran and switched back on a mark the operator had unchecked",
   );
+});
+
+test("existing profiles at seed 3 have both mode indicators hidden once, and re-enabling sticks", () => {
+  // An existing operator from the immediately preceding release, where both mode indicators
+  // were visible (neither `mode` nor `detailMode` in hiddenDisplayItems).
+  setAppConfig(APP_CONFIG_ENTRIES.ui, {
+    layout: "board",
+    hiddenDisplayItems: ["worktree", "workflowDetails"],
+    hiddenDisplayItemsSeed: 3,
+  });
+  const upgraded = getUiConfig();
+  assert.deepEqual(upgraded.hiddenDisplayItems, ["worktree", "workflowDetails", "mode", "detailMode"]);
+  assert.equal(upgraded.hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
+
+  // Re-enabling board card mode, conversation mode, or both sticks across subsequent reads.
+  setUiConfig({ hiddenDisplayItems: ["worktree", "workflowDetails"] });
+  assert.deepEqual(getUiConfig().hiddenDisplayItems, ["worktree", "workflowDetails"]);
+  assert.equal(getUiConfig().hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
+
+  // Already having `mode` hidden does not duplicate it during the seed 3 -> 4 upgrade.
+  setAppConfig(APP_CONFIG_ENTRIES.ui, {
+    layout: "board",
+    hiddenDisplayItems: ["mode"],
+    hiddenDisplayItemsSeed: 3,
+  });
+  assert.deepEqual(getUiConfig().hiddenDisplayItems, ["mode", "detailMode"]);
 });
 
 test("switching a ships-hidden item on is not undone by the next read", () => {
@@ -657,7 +681,7 @@ test("a fresh profile is born fully seeded and never migrates", () => {
   // An absent record must not look like an un-seeded one, or the item could never be
   // switched on: the schema default already carries every ships-hidden id.
   const fresh = getUiConfig();
-  assert.deepEqual(fresh.hiddenDisplayItems, ["worktree", "workflowDetails"]);
+  assert.deepEqual(fresh.hiddenDisplayItems, ["worktree", "workflowDetails", "mode", "detailMode"]);
   assert.equal(fresh.hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
   assert.equal(fresh.lineHidden, true);
   assert.equal(fresh.lineDensity, "condensed");

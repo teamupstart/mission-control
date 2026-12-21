@@ -188,7 +188,7 @@ test("protocol schemas accept workStreamId on operator forms and exclude it from
   assert.ok(TASK_ANNOTATION_FIELDS.includes("workStreamId"));
 });
 
-test("fresh schema and upgrades from schema 170 and immediate predecessor 179 run idempotently twice", () => {
+test("fresh schema and upgrades from schema 170 and immediate predecessor 180 run idempotently twice", () => {
   // Fresh database
   const fresh = freshDb();
   try {
@@ -210,7 +210,7 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 179 ru
     fresh.close();
   }
 
-  // Simulate pre-feature schemas 170 and 179 (immediate predecessor)
+  // Simulate pre-feature schemas 170 and 180 (immediate predecessor)
   for (const priorVersion of [170, db.CURRENT_DATABASE_SCHEMA_VERSION - 1]) {
     const d = freshDb();
     try {

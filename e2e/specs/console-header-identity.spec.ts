@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { displayItemsShowing } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -133,9 +134,12 @@ async function dispatch(
   await expect(dialog).toBeHidden();
 }
 
-/** Switch to the console and select `name` in the rail, returning the detail pane. */
+/** Switch to the console (with the header mode chip opted in) and select `name` in the rail, returning the detail pane. */
 async function openDetail(page: Page, daemon: DaemonHandle, name: string): Promise<Locator> {
-  await put(daemon, "/api/ui/config", { layout: "console" });
+  await put(daemon, "/api/ui/config", {
+    layout: "console",
+    hiddenDisplayItems: displayItemsShowing("detailMode"),
+  });
   await page.reload();
 
   const rail = page.getByRole("navigation", { name: "Sessions" });

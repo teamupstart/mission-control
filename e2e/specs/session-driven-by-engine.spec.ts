@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { execPath } from "node:process";
 import type { Locator, Page } from "@playwright/test";
 
+import { displayItemsShowing } from "../fixtures/display-items.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -203,7 +204,7 @@ async function useLayout(page: Page, daemon: DaemonHandle, layout: string): Prom
   const response = await fetch(`${daemon.baseURL}/api/ui/config`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ layout }),
+    body: JSON.stringify({ layout, hiddenDisplayItems: displayItemsShowing("detailMode") }),
   });
   expect(((await response.json()) as { config?: { layout?: string } }).config?.layout).toBe(layout);
   await page.reload();
@@ -221,6 +222,7 @@ test.describe("a session an external engine is driving", () => {
     dashboard,
     daemon,
   }) => {
+    await useLayout(dashboard, daemon, "console");
     await seed(daemon);
 
     // The whole point: this agent is launched into the engine's own worktree, and nothing
@@ -441,6 +443,7 @@ test.describe("a session an external engine is driving", () => {
     // The fail-open guarantee exercised the way an operator would reach it: through the switch.
     // What has to come back is not "most of" the ordinary card - it is the COMPOSER, because a
     // session Mission Control has stopped correlating is one it may type at again.
+    await useLayout(dashboard, daemon, "console");
     await seed(daemon);
     const driven = startPane(conductorWorktree(daemon.repo, "add-widgets"), "consent");
     panes.push(driven);

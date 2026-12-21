@@ -190,7 +190,7 @@ import { repoSetupPullRequestPolicy } from "./repo-setup/guards.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
-import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { unstartedAdmitsChat, WorkflowUnstartedSubmitSchema } from "@shared/workflow-unstarted.ts";
 import {
   acceptAndStartUnstartedWorkflow,
@@ -6825,8 +6825,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!authority) {
       return c.json({ error: "this session has no valid report capability. Let Mission Control observe the live session, then use its current MCP bridge to retry." }, 403);
     }
+    if (parsed.data.sendToInbox) {
+      const disabled = disabledFeatureResponse(c, INBOX_SCOUT_REPORTS_FLAG_ID);
+      if (disabled) return disabled;
+      if (!reports) return c.json({ error: "Reports are unavailable in this build" }, 503);
+    }
     const result = await library.submit({
       authority,
+      sendToInbox: parsed.data.sendToInbox && reports ? async (sessionId, scout) => {
+        const session = registry.getSession(sessionId);
+        if (!session) throw new Error("Scout session disappeared");
+        return (await reports.postScout(session, scout)).id;
+      } : undefined,
       submission: {
         files: parsed.data.files,
         title: parsed.data.title,
@@ -6837,7 +6847,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       },
     });
     if (result.ok) {
-      return c.json({ ok: true, replayed: result.replayed, archive: result.archive });
+      return c.json({ ok: true, replayed: result.replayed, archive: result.archive, reportId: result.reportId });
     }
     // An attribution refusal carries its own status (no live session, not a scout, already
     // terminal). A capture refusal is always a 409: the request was well formed and the

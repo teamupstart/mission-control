@@ -170,6 +170,23 @@ test("repair feedback is deterministic, graph ordered, intent preserving, and co
   assert.equal(first.payloadSha256.length, 64);
 });
 
+test("repair feedback reinforces escalating material or deep-corner-case findings without breaking resumption", () => {
+  const rendered = renderWorkflowFeedback({
+    workflowName: "Review",
+    version,
+    run,
+    submission,
+    attempts: [attempt("first", "first", "scope expanding suggestion")],
+  });
+  assert.match(
+    rendered.payload,
+    /Before implementing a finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through `request_input` with options, tradeoffs, and your recommendation\./,
+  );
+  assert.ok(rendered.payload.endsWith("Make only changes supported by this packet, then verify the work."));
+  assert.doesNotMatch(rendered.payload, /signal completion/);
+  assert.match(rendered.payload, /do not ask the human to resubmit the workflow/);
+});
+
 test("Test Evidence repairs name the native channel that can satisfy the rejection", () => {
   const evidenceAttempt = attempt("evidence", "evidence", "The submitted proof is incomplete");
   evidenceAttempt.verdict = {
@@ -214,6 +231,7 @@ test("repair feedback caps fields and total bytes with a stable truncation notic
   });
   assert.ok(Buffer.byteLength(rendered.payload) <= WORKFLOW_LIMITS.feedbackPayloadBytes);
   assert.match(rendered.payload, /Preserve the user's explicit intent\./);
+  assert.match(rendered.payload, /ask the operator through `request_input` with options, tradeoffs, and your recommendation\./);
   assert.match(rendered.payload, /already authorized you to commit the scoped work/);
   assert.match(rendered.payload, /do not ask the human to resubmit the workflow/);
   assert.match(rendered.payload, /\[Workflow repair packet truncated deterministically\.\]$/);

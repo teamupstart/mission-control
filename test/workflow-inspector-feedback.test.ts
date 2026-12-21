@@ -255,3 +255,35 @@ test("Inspector feedback omits evidence-tool authority when the pinned graph has
   assert.doesNotMatch(packet.payload, /submit_workflow_evidence/);
   assert.match(packet.payload, /do not ask the human to resubmit the workflow/);
 });
+
+test("Inspector feedback reinforces escalating material or deep-corner-case findings across policies without altering resumption endings", () => {
+  const escalation =
+    /Before implementing a finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through `request_input` with options, tradeoffs, and your recommendation\./;
+
+  const restart = render([finding("major", "major")], "restart_workflow");
+  assert.match(restart.payload, escalation);
+  assert.ok(restart.payload.endsWith("Fix the findings, verify the work, then commit and push it."));
+  assert.doesNotMatch(restart.payload, /signal completion/);
+
+  const inspectorOnly = render([finding("major", "major")], "inspector_only");
+  assert.match(inspectorOnly.payload, escalation);
+  assert.ok(inspectorOnly.payload.endsWith("commit and push a new head, then wait for GitHub Inspector to review that new head."));
+
+  const fresh = renderInspectorFeedback({
+    workflowName: "Release review",
+    workflowVersion: 4,
+    runId: "run-1",
+    submissionRound: 2,
+    originalGoal: "Ship the safe change",
+    prUrl: "https://github.com/owner/repo/pull/12",
+    targetHeadSha: "a".repeat(40),
+    inspectorRound: 3,
+    reviewPosture: "live",
+    policy: "restart_workflow",
+    freshPublishedReview: true,
+    findings: [finding("major", "major")],
+    workflowEvidence: true,
+  });
+  assert.match(fresh.payload, escalation);
+  assert.ok(fresh.payload.endsWith("Verify and push any repairs, then finish this turn so Mission Control can review the published work."));
+});

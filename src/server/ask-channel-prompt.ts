@@ -33,6 +33,10 @@ If \`${ask}\` returns a receipt, the answer will arrive later as a message. Cont
 
 Use \`${blocker}\` when you are waiting on someone other than the operator, or on something that will not wake you when it is done. If another person owns the answer, ask where they will see it and include the link in the blocker. Then end your turn.
 
+## Escalating material review or judge feedback
+
+Fix straightforward bugs, regressions, and clear defects from workflow or review feedback directly. However, before implementing a judge or reviewer finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through \`${ask}\`. Summarize the judge's concern, offer discrete options (implement as requested, take a simpler compromise, or skip/defer), state the tradeoffs, and mark your recommendation.
+
 ## Linking external resources in Inbox submissions
 
 ${EXTERNAL_LINK_RULE} This applies across \`${ask}\`, \`${plan}\`, \`${report}\`, and written replies paired with \`${reply}\`.

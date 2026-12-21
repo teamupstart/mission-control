@@ -5,6 +5,8 @@ import { inboxDigest, inboxFields, inboxPin, standingControl, STANDING_LABEL } f
 import { VoiceFormSubmission } from "./VoiceFormSubmission.tsx";
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { Sparkles } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import {
   dropsOperatorHandoffHold,
   INTENT_MISMATCH_KEEP_LABEL,
@@ -682,7 +684,7 @@ export function ReviewCard({
                   label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
                 >
                   <button
-                    className="btn btn-send"
+                    className="btn btn-primary"
                     data-dialog-default
                     disabled={busy || !answer.trim()}
                     onClick={() => void resolve("answer", answer.trim())}
@@ -718,7 +720,7 @@ export function ReviewCard({
                   label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
                 >
                   <button
-                    className="btn btn-send"
+                    className="btn btn-primary"
                     data-dialog-default
                     disabled={busy || !answer.trim()}
                     onClick={() => void resolve("answer", answer.trim())}
@@ -827,9 +829,7 @@ function IntentChangeSummary({ details: { summary, summaryState }, edited, uncha
   return (
     <div role="group" aria-label="AI summary">
       <div className="intent-summary-label">
-        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-          <path d="M8 4Q9 10 15 11Q9 12 8 18Q7 12 1 11Q7 10 8 4Z M15 1v6 M12 4h6" />
-        </svg>
+        <Icon icon={Sparkles} size="md" />
         AI summary
       </div>
       <p>{summary.split(/\*\*([^*]+)\*\*/g).map((part, i) => i % 2 ? <strong key={i}>{part}</strong> : part)}</p>
@@ -1057,7 +1057,7 @@ function IntentProposalCard({
         <Tooltip label={text.trim() ? "Apply the full proposed intent, including your edits" : "Write the intent first"}>
           <button
             type="button"
-            className="btn btn-send"
+            className="btn btn-primary"
             data-dialog-default
             disabled={busy || !text.trim()}
             onClick={() => void answer(INTENT_PROPOSAL_ACCEPT)}

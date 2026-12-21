@@ -4,7 +4,8 @@ import { requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import type { Registry } from "../registry.ts";
-import { answerRepoSetupChoice } from "./choice.ts";
+import type { RouteDeps } from "../routes.ts";
+import { answerRepoSetupChoice, type RepoSetupStartContext } from "./choice.ts";
 import { listRepoSetupNever, repoSetupView } from "./state.ts";
 
 /**
@@ -12,12 +13,17 @@ import { listRepoSetupNever, repoSetupView } from "./state.ts";
  * preview: 404 `{ feature: "repo-setup" }` while it is off.
  *
  * - `GET /api/repos/setup?repo=<root>`: the repository's `RepoSetupView`.
- * - `POST /api/repos/setup` `{ repoRoot, choice }`: record Not now, Never or Ask again.
+ * - `POST /api/repos/setup` `{ repoRoot, choice }`: record Not now, Never or Ask again, or Start
+ *   (file the setup task through `fileRepoSetupTask`).
  * - `GET /api/repos/setup/never`: every repository marked Never, for Settings > Dispatch.
  *
  * Registered before `/api/repos/:x` routes could capture `setup`.
  */
-export function registerRepoSetupRoutes(app: Hono, registry: Pick<Registry, "emitRepoSetupChanged">): void {
+export function registerRepoSetupRoutes(
+  app: Hono,
+  registry: Pick<Registry, "emitRepoSetupChanged">,
+  filer?: RepoSetupStartContext["deps"],
+): void {
   const gate = requireFeature(REPO_SETUP_FLAG_ID);
   app.get("/api/repos/setup/never", gate, (c) => c.json(listRepoSetupNever()));
   app.get("/api/repos/setup", gate, async (c) => {
@@ -31,7 +37,16 @@ export function registerRepoSetupRoutes(app: Hono, registry: Pick<Registry, "emi
     if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
     const parsed = await parseBody(c, RepoSetupChoiceRequestSchema);
     if (!parsed.ok) return parsed.res;
-    const result = await answerRepoSetupChoice(parsed.data.repoRoot, parsed.data.choice, (root) => registry.emitRepoSetupChanged(root));
+    const result = await answerRepoSetupChoice(parsed.data.repoRoot, parsed.data.choice, (root) => registry.emitRepoSetupChanged(root),
+      undefined, filer ? { deps: filer, origin: { surface: "dashboard" } } : undefined);
     return c.json(result.body, result.status);
   });
+}
+
+/**
+ * The filer's dependencies from the route deps: the task and workflow managers, with any test
+ * seams (`RouteDeps.repoSetupFiler`, the fake `gh` and hooks) laid over them.
+ */
+export function repoSetupFilerDeps(deps: Pick<RouteDeps, "tasks" | "workflows" | "repoSetupFiler">): RepoSetupStartContext["deps"] {
+  return { tasks: deps.tasks, workflows: deps.workflows, ...deps.repoSetupFiler };
 }

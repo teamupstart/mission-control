@@ -5,6 +5,7 @@ import { ChatGlyph } from "./PlanDecisions.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { InlineLinks, ReviewTitleText } from "./InlineLinks.tsx";
 import { plainLinkText } from "@shared/inbox-links.ts";
+import { remoteAnsweredLine } from "@shared/remote-inbox.ts";
 import { answeredDecisions, reviewAnswerVerb } from "../lib/reviews.ts";
 
 /**
@@ -85,6 +86,12 @@ export function ReviewAnswerCard({
         </div>
       ) : (
         <ReviewAnswerProse review={review} />
+      )}
+      {review.via && (
+        <p className="review-answer-via">
+          <b>{remoteAnsweredLine(review.via)}</b>
+          <span className="review-answer-via-prompt">“{review.via.promptText}”</span>
+        </p>
       )}
       {delivery && <ReviewDeliveryNote delivery={delivery} />}
     </div>

@@ -318,3 +318,9 @@ test("In a narrow pane the history line says its check totals more briefly befor
   // Wording that fits is kept.
   assert.ok(spansText(historyLine(history, 80)).endsWith("round 15 · checks 1 passed, 1 failed"));
 });
+
+test("a stall shows the daemon's cause and the time since its verdict clock, independent of task age", () => {
+  const attention = { need: "stall" as const, cause: "waiting for a push", since: 60_000, stopKey: "stall-key" };
+  const row = item({ taskId: "stall", state: "blocked", changedAt: 21 * 60_000, run: run({ attention }) });
+  assert.ok(read(needsYouCard(row, 60, 23 * 60_000, true)).includes("waiting for a push for 22m"));
+});

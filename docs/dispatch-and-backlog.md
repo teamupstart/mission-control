@@ -1192,6 +1192,10 @@ dispatch fails, in `tasks.launch_failure`; a session that ran and was later lost
 or an exit is described in the next section and is never drawn as **Did not start**. Failures
 recorded before this existed are not shown.
 
+An agent setup task asks more at every launch: whether another setup task for its repository is
+open, whether an earlier setup run's pull request is still open on GitHub, and whether its setup
+skill is still enabled. See [The setup task](repo-setup.md#the-setup-task).
+
 ### When a task's agent goes away
 
 Kill a session with <kbd>k</kbd>, close its terminal, or let the agent exit by itself, and

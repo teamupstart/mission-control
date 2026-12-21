@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { DeleteTaskWithSourceClose } from "@shared/protocol.ts";
 import type {
   GithubDeleteCloseReason,
@@ -271,7 +273,7 @@ export function BacklogDeleteModalView({
             onClick={onClose}
             disabled={busy !== null}
           >
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>

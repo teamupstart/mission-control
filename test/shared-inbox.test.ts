@@ -1,3 +1,4 @@
+import { ladderDetail } from "./helpers/workflow-ladder.ts";
 // What is at stake: one inbox fold and one Board ordering, in shared code the dashboard and the
 // daemon can both load.
 //
@@ -299,6 +300,8 @@ function everyKind(): AttentionInput {
         { id: "apply", label: "Publish v1" }, { id: "decline", label: "Don't publish" },
       ] }] }),
     ],
+    workflowRuns: [{ ...ladderDetail("changes").summary, id: "wf", sessionId: "s-ask",
+      attention: { need: "owed", cause: "waiting", since: 1000, stopKey: "wf:owed:review:2" } }],
     stalls: [stall("s-stuck")],
     ensembles: [
       mkEnsembleSummary({ id: "run-stuck", status: "finalizing", error: "ref vanished" }),
@@ -393,6 +396,7 @@ const OWNED_ROWS: Record<InboxCategory, { kinds: AttentionItem["kind"][]; ids: s
   parkedMenus: { kinds: ["session_dialog"], ids: ["dialog:s-menu"] },
   ensembleGates: { kinds: ["ensemble_decision", "parked_finalization"], ids: ["ensemble-decision:run-decide", "finalization:run-stuck"] },
   pipelines: { kinds: ["pipeline_commission", "pipeline_halt"], ids: ["pipeline-commission:commission-1", `pipeline-halt:${pipelineRunKeyOf(haltedRun("halted", 5))}`] },
+  workflowRuns: { kinds: ["workflow_run"], ids: ["workflow-run:wf"] },
   stuck: { kinds: ["session_stuck"], ids: ["stuck:s-stuck"] },
   waitingOnYou: { kinds: ["session_blocked"], ids: ["blocked:s-amber"] },
   worktreeCleanup: { kinds: ["worktree_cleanup"], ids: ["worktree-cleanup"] },
@@ -438,7 +442,7 @@ test("each session-owned ask is held by its own session", () => {
   const figures = inboxFigures(fold);
   assertSplit(figures, fold);
   assert.deepEqual(Object.fromEntries(figures.bySession), {
-    "s-ask": { blocking: 2, stillWorking: 0 },
+    "s-ask": { blocking: 3, stillWorking: 0 },
     "s-control": { blocking: 1, stillWorking: 0 },
     "s-menu": { blocking: 1, stillWorking: 0 },
     "s-pipe": { blocking: 1, stillWorking: 0 },
@@ -449,7 +453,7 @@ test("each session-owned ask is held by its own session", () => {
   });
   // The ensemble gates, the halt, worktree cleanup, and a card whose requester has gone are counted,
   // but belong to no session.
-  assert.equal(figures.asks, 13);
+  assert.equal(figures.asks, 14);
 });
 
 test("agents' questions, workflow library approvals, Did not fit and Did not start rows are never filtered, even with every category off", () => {

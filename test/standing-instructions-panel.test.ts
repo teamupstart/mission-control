@@ -240,23 +240,49 @@ test("the mechanism prose says which channels never enter the transcript", async
 
 test("the reach block states both deliberate exclusions and the running-session line", async () => {
   const { REACH_EXCLUSIONS } = await import("../src/web/lib/standing-instructions-view.ts");
-  const subjects = REACH_EXCLUSIONS.map((r) => r.subject);
 
   // Externally started sessions. Dropping this row leaves an operator expecting a rule to
   // govern a session Mission Control never launched.
-  assert.ok(subjects.includes("sessions started outside Mission Control"));
+  const external = REACH_EXCLUSIONS.find((r) => r.subject === "sessions started outside Mission Control");
+  assert.ok(external);
+  assert.equal(external.kind, "excluded");
   // Mission Control's OWN review prompts. The easier of the two to drop and the more
   // damaging to omit: without it the panel reads as though a rule written here also governs
   // the Inspector's review of the resulting pull request, so an operator who writes "never
   // run E2E tests locally" would expect the Inspector not to flag their absence - and would
   // be wrong.
-  assert.ok(subjects.includes("Foreman / Inspector / Persona review prompts"));
+  const reviewPrompts = REACH_EXCLUSIONS.find((r) => r.subject === "Foreman / Inspector / Persona review prompts");
+  assert.ok(reviewPrompts);
+  assert.equal(reviewPrompts.kind, "excluded");
   // WHEN, not where, which is why it is a row and not a footnote on the first.
   const running = REACH_EXCLUSIONS.find((r) => r.subject === "sessions already running");
   assert.ok(running, "an operator editing a rule with five sessions open must be told");
-  assert.equal(running.glyph, "⏱");
+  assert.equal(running.kind, "timing");
   assert.match(running.note, /keep what they launched with/);
   assert.match(running.note, /reaches the next session/);
+
+  const state = mkState(viewOf({ "/ws/alpha": "keep diffs focused" }));
+  const repoCard = state.cards.find((card) => card.key === "/ws/alpha")!;
+  const html = renderToStaticMarkup(
+    createElement(StandingInstructionsRepositoryCard, {
+      card: repoCard,
+      state,
+      open: true,
+      onToggle: () => {},
+    }),
+  );
+  assert.match(
+    html,
+    /si-reach-exclusion"><span class="si-reach-glyph si-reach-no" aria-hidden="true"><svg[^>]*class="lucide lucide-x"[^>]*>.*?<\/svg><\/span><span class="si-reach-subject">sessions started outside Mission Control<\/span>/,
+  );
+  assert.match(
+    html,
+    /si-reach-exclusion"><span class="si-reach-glyph si-reach-no" aria-hidden="true"><svg[^>]*class="lucide lucide-x"[^>]*>.*?<\/svg><\/span><span class="si-reach-subject">Foreman \/ Inspector \/ Persona review prompts<\/span>/,
+  );
+  assert.match(
+    html,
+    /si-reach-exclusion"><span class="si-reach-glyph si-reach-no" aria-hidden="true"><svg[^>]*class="lucide lucide-clock"[^>]*>.*?<\/svg><\/span><span class="si-reach-subject">sessions already running<\/span>/,
+  );
 });
 
 // ---- The one read-only component both markers use ----

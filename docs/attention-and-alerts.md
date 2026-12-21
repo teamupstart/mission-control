@@ -394,8 +394,7 @@ ask the agent to prepare the change.
 Every row also has **Open session** and **Dismiss**, and a message box to the agent when the
 session can receive messages. A session that cannot, such as one driven by a pipeline engine or
 one with no pane to type into, has no message box, no reply box on an escalation, and no Nudge,
-Continue or Tell it to push, because each of those sends a message. There is no Cancel on any
-inbox card.
+Continue or Tell it to push, because each of those sends a message. Only the [workflow card](#workflow-runs-preview) offers Cancel.
 
 - **Nudge**, **Continue** and **Tell it to push** queue a fixed message, through the same outbox
   as a typed one. They are recorded as Mission Control's words rather than yours, so they never
@@ -604,6 +603,41 @@ refused, and the newer dismissal stands. If the row is still showing in that win
 appears beneath it ("another window dismissed this since this one last looked"); if the newer
 dismissal already hides the row there, there is nothing left to show and no message appears.
 
+### Workflow runs (preview)
+
+Enable **Workflow attention** under Feature flags to see one card per run that needs you.
+**Workflow runs** follows questions from agents. Blocks, owed actions and failures come first,
+then stalled runs, oldest first within each group. A run whose session has gone leaves the list.
+The Inbox, Need you, tray and dock count each visible run once, even when several repositories
+share one session. If the session was already in Needs you, its first run takes that place.
+
+Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
+a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches
+this repository's workflow and asks the session to publish. On a failed run, this action reads
+**Tell it to open a PR**. If the checkout has nothing to publish or the session cannot receive
+messages, the label reads **Cancel run** for an active run or **Detach workflow** for a failed
+run. Detaching preserves the failed outcome. The daemon checks again when you click. These
+actions have no confirmation dialog.
+
+**Dismiss** hides just this stop. **Remind me later** moves it to Snoozed, where **Show now**
+brings it back. When anyone moves the run, the card disappears or updates to the next stop.
+For a parked run, Idle's **In your Inbox** opens the visible card. Turning off **Workflow runs**,
+dismissing the stop or snoozing it also hides that link. The same stop stays out of **Stuck**
+and Idle's **Stalled** section so it cannot ask twice. You can still open the run in **Runs**.
+Other idle work keeps its own rules.
+
+In **Settings > Inbox**, the workflow stall threshold defaults to 15 minutes. Choose a whole
+number from 5 to 240. Time the session spends working does not count toward a stall.
+
+**Workflow desktop alerts** in the same panel defaults to **Off**. **Hard blocks** includes
+blocked and failed runs, repeated review failures, uncertain deliveries, Inspector enablement
+and waits that need your action. **Hard blocks and stalls** also alerts when a run stalls.
+The dashboard applies this preference while `workflow-inbox-cards` is on. The Away digest
+lists each open Workflow runs card with its workflow, session and cause, even with desktop
+alerts off. Hiding the category, dismissing a stop or snoozing it removes it from that list.
+Buffered waits still appear as history when no open card represents them. You can change the
+alert level even when Inbox in the title bar is off.
+
 ### Inbox categories
 
 With the `inbox-title-bar` [flag](feature-flags.md#shipped-flags) on, you choose what reaches the
@@ -615,7 +649,8 @@ is inert and the inbox behaves as described above.
 
 **Settings > Inbox** has one checkbox per kind of row: session control requests, parked on a menu,
 ensemble decisions, pipelines, stuck sessions, waiting on you, worktree cleanup (while
-`automatic-worktree-cleanup` is on), replies (while `voice-inbox-replies` is on), and reports. Every one is on until
+`automatic-worktree-cleanup` is on), replies (while `voice-inbox-replies` is on), reports, and
+**Workflow runs** during the preview. Every one is on until
 you turn it off. A category that is off leaves the list, the tabs and the
 [Inbox mark](#inbox-in-the-title-bar)'s figures, and nothing is
 answered, resolved or marked read, so turning it on again shows the same rows. Questions from
@@ -746,8 +781,28 @@ length independent.
   than retargeting, and reading one source separately never clears the other by inference. Turning
   `focused-inbox` off restores legacy Report substitution for new work only while leaving already
   retained independent Replies accessible under source rules until handled or expired.
+- **Automatic summaries (`ui.inbox.automaticSummaries`).** Defaults on while `focused-inbox` is
+  enabled, with an explicit opt-out in **Settings > Inbox** and at first exposure inside a
+  multi-reply conversation card. When 2 to 12 complete, visible, standalone unread Replies in one
+  verified conversation accumulate within the active activation epoch (up to 24 KiB combined input
+  and a minimal valid serialized summary within the 4 KiB output cap, after a 15-second quiet
+  period, at most one call per conversation per minute, two concurrent daemon jobs, 32 waiting
+  groups, and one 20-second attempt), Mission Control invokes the isolated `inbox-summary` job on
+  that conversation's verified original provider only. Pre-activation or legacy Replies stay local (and are rendered in a separate **Earlier (local only)** outline for
+  mixed groups). Unknown, mixed, disabled, or non-isolated providers, sensitive payloads,
+  truncated Replies, and Report-attached extras stay on the deterministic **Local preview**. Before
+  any cache write or display, the daemon validates every returned paragraph verbatim against the
+  current snapshot, requires every distinct reply and the newest reply intact (skipping only
+  earlier exact consecutive repeats with matching metadata), rejects conflicting outcomes or
+  over-budget output (> 4 KiB), and discards the whole candidate on any failure without retry.
+  Validated summaries live only in daemon memory (at most 100 groups, 4 KiB each), carry a safe
+  **AI summary** label with the provider name, and never alter counts, actions, or originals.
+  Turning automatic summaries off cancels queued and in-flight jobs and clears AI text across all
+  windows immediately (prior transmissions cannot be recalled).
 - **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
-  `ui.inbox.writtenDetail` session read and operator-only write rules, and
+  `ui.inbox.writtenDetail` and `ui.inbox.automaticSummaries` session read and operator-only write
+  rules, [Models](models.md#the-background-jobs) for the `inbox-summary` job constraints,
+  [Security](security.md#automatic-inbox-summaries) for provider verification and isolation, and
   [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.
 
 ### Did not start

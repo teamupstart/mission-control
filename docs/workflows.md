@@ -89,6 +89,7 @@ and `parameters` using the dashboard's existing request body schema:
 | Actions | Target | Additional parameters |
 | --- | --- | --- |
 | `grant-rounds` | `runId` | `rounds`; with `headless-mode` on only the operator's pick runs it, see [Recovery from a session](#recovery-from-a-session) |
+| `cancel-and-publish` | `runId` | [Workflow attention](#workflow-attention-preview) must be on. Omit `publish` for the normal checkout check. Pass `false` only to detach without a PR. |
 | `cancel`, `prepare-pr` | `runId` | None |
 | `recheck-inspector` | `runId` | Optional `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
 | `retry` | `runId` | Optional `nodeAttemptId` |
@@ -3385,12 +3386,47 @@ or on an older daemon, the field is absent and `workflowRunWaitsOnOperator` uses
 rule. It counts blocks, operator action waits and repair rounds that cannot resume themselves.
 The original Line split puts every block under **stalled**.
 
+With this preview on, `get_workflow_run` returns `attentionMoves` for a run needing a person
+when the caller can act. The list follows the stop key. Blocked runs keep the recovery choices
+in order, including dashboard evidence capture and grants. Other moves include skipping a
+judge, resolving delivery, recovering evidence, opening settings, continuing a session,
+requesting a push, preparing a PR, rechecking Inspector, retrying or overriding readiness
+and running a failed review again. Only `session` moves carry requests for
+`trigger_workflow_action`. The Runs timeline records each accepted recovery move, who ran it
+and where. Replaying the same accepted request adds no second move.
+
+**Cancel and open PR** detaches only this repository's binding. A failed run keeps its
+outcome and offers **Tell it to open a PR** instead. Use
+`POST /api/workflow-runs/:id/cancel-and-publish` with a unique `requestId`. The label uses
+`summary.publishable`, refreshed on the maintenance sweep with a 60-second cache. The server
+checks the worktree and local Git refs again on every new request. It queues the PR stage
+packet with the session's own PR skill only when it finds dirty work or unpushed commits and
+the conversation can receive messages. When there is no work or the session cannot take
+messages, the action reads **Cancel run** for an active run or **Detach workflow** for a
+failed run. Both detach the binding. The existing `cancel` action keeps its binding.
+
+The response reports `outcome`, `published` and `reason`. Published means the outbox accepted
+the packet, not that GitHub has a PR. A pending handoff survives restart and retries every
+15 seconds independently of the archived binding. A missing or changed conversation abandons
+delivery immediately. After 20 unsuccessful attempts including the initial submission, the
+outcome becomes `abandoned` with reason `retry_exhausted`. Run history records each attempt
+and a scrubbed diagnostic when submission throws. Reuse the request ID to read the current outcome.
+With the preview off, both entry points refuse the new action with HTTP 409
+`feature_disabled` and recovery moves add no attribution events.
+
 ### Recovery from a session
+
+With `workflow-inbox-cards` enabled, the Inbox card asks the operator. The recovery note
+tells the session to carry on or wait, and `recoveryChoices.ask` is null. Enabling the preview
+withdraws open marked message questions across sessions. Call-mode questions remain with
+their calls. Late marked questions receive `409 recovery_offer_stale`.
+
+The following describes recovery with the Inbox preview off.
 
 With **Workflow recovery from sessions** (`workflow-session-recovery`) on, a run that stops and
 offers at least one recovery move is handled where its session is, not only in the dashboard. The
 flag is on by default; switch it off under **Settings > Feature flags > Advanced**. With it off no
-note is sent and `get_workflow_run` adds no field. A run that is published again after its stop
+note is sent and `get_workflow_run` omits `recoveryChoices`. A run that is published again after its stop
 was announced, or while no session outbox exists, is not read again for the note, so a sweep over
 a blocked run never opens its submission payloads for nothing.
 
@@ -3453,27 +3489,20 @@ did.
 
 ### Recovery from a headless client
 
-With `headless-mode` on, a run that is **blocked** also lists its fixes in the headless inbox, and
-a registered home session can run one through the daemon's `POST /dispatch/workflow-fixes`, so a
-run can be unblocked without the desktop app. The pane control for it ships separately. This needs no
-preview of its own and does not depend on the session recovery preview above. The offer is the
-same one: `recoveryChoicesFor` (`src/shared/workflow-recovery-moves.ts`) builds it for the
-dashboard's Runs page, for `get_workflow_run` and for the inbox, so the labels, explanations,
-order, main fix and confirmation text are identical on every surface. Running, completed,
-cancelled, failed and replaced runs list no fixes, and the daemon does not read their detail to
-find out.
+With `headless-mode` and `workflow-inbox-cards` on, Needs you reads the same attention
+verdict and `workflowAttentionMoves` as the workflow card. Each run has its own stop, including
+owed waits, stalls and failures. A registered home session can run an offered fix through
+`POST /dispatch/workflow-fixes`. The daemon checks the repository and current offer, then
+invokes the corresponding dashboard route. This includes Skip judge, delivery and readiness
+moves, and Cancel and open PR. The pane lists Settings links and moves that need the dashboard's
+evidence composer with an explanation. See [Running a workflow fix](headless-mode.md#running-a-workflow-fix)
+for the inputs and refusals.
 
-A fix a headless client can run is a typed recovery move, run through the dashboard's own route in
-process, so it has exactly the dashboard's effect and the dashboard's idempotency. A move that
-needs the dashboard (a fresh capture with an image evidence packet, or skipping a judge) is listed
-with the plain reason and cannot be run here. See
-[the headless inbox](headless-mode.md#running-a-workflow-fix) for the request and its refusals.
-A session can also run one in plain language, confirmed by the operator's own typed message, as
-[fixing a blocked run from the conversation](headless-mode.md#fixing-a-blocked-run-from-the-conversation) describes.
-
-A fix run from a headless client leaves a `headless_fix_run` event in the run's history with the
-fix, the calling session, the surface (`headless`) and, for a grant, the rounds it added, beside
-the dashboard's own event for the move (`repair_rounds_granted` for a grant).
+The route records a successful new move once as `recovery_move` with actor `operator` and
+surface `headless`. With `workflow-inbox-cards` off the pane keeps the blocked-run offer from
+`recoveryChoicesFor` and writes `headless_fix_run`. Existing history and replay work across
+flag changes. The [conversation tool](headless-mode.md#fixing-a-blocked-run-from-the-conversation)
+still requires the operator's own typed approval.
 
 ### One run, one lifecycle state
 

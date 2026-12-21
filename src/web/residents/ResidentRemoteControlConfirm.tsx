@@ -1,4 +1,6 @@
+import { X } from "lucide-react";
 import type { PermissionMode } from "@shared/types.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "../components/Overlay.tsx";
 import { remoteControlModeAllows } from "../components/RemoteControl.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
@@ -41,7 +43,7 @@ export function ResidentRemoteControlConfirm({ name, mode, liveRuns, next, onSav
       <header className="modal-head">
         <h2 tabIndex={-1} autoFocus>{title}</h2>
         <Tooltip label="Keep editing; nothing is saved (Escape)">
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>✕</button>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon icon={X} size="md" /></button>
         </Tooltip>
       </header>
       <div className="modal-body">

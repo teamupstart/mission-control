@@ -802,3 +802,10 @@ test("stallStillAppliesToSession shares detectStall's clearing rules across ever
   assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, state: "starting" }), false);
   assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, lastActivity: 101 }), false);
 });
+
+test("a parked run hands its own stall to workflow attention without hiding another run", () => {
+  const session = mkSession({ state: "idle", lastActivity: 0 });
+  const run = mkRun({ attention: { need: "owed", cause: "Resubmit", stopKey: "stop", since: 1 } });
+  assert.equal(one(session, TH.unfinishedMs, TH, [run]), null);
+  assert.equal(one(session, TH.unfinishedMs, TH, [run, mkRun({ id: "other" })])?.workflowRunId, "other");
+});

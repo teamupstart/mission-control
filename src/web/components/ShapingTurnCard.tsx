@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   announcedSkills,
+  shapingOverlapLeftOutCount,
   shapingTeaser,
   splitShapedTurn,
   type ShapedTurnSplit,
@@ -9,7 +10,7 @@ import {
 import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { fetchTaskShaping, type TaskShapingView } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { deliveredState, reviewIsOpen, sessionShaping, shapingLaunchKey, ShapingViewer } from "./ShapingChip.tsx";
+import { deliveredState, OverlapNote, reviewIsOpen, sessionShaping, shapingLaunchKey, ShapingViewer } from "./ShapingChip.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -70,7 +71,7 @@ export interface ShapedTurn extends DeliveredShaping {
  * The turn that carried the section, or null while the text loads or when no turn can be named.
  * A handover records no launch marker, so its turn is the latest literal user turn that carries
  * the stored text exactly (`splitShapedTurn`). Otherwise it is the dispatched launch turn. A launch
- * that added nothing gets a card only when it was degraded, to say so.
+ * that added nothing gets a card only when it was degraded, or compared several repositories, to say so.
  */
 export function shapedTurnFor(messages: readonly TranscriptMessage[], shaping: DeliveredShaping | null): ShapedTurn | null {
   if (!shaping || shaping.delivered.kind === "loading") return null;
@@ -83,8 +84,14 @@ export function shapedTurnFor(messages: readonly TranscriptMessage[], shaping: D
       if (split) return { ...shaping, delivered, id: message.id, split };
     }
   }
-  if (delivered.kind === "none" && shaping.record.state !== "degraded") return null;
-  const launch = messages.find((message) => message.presentation?.kind === "launch");
+  // A launch that added nothing still has something to say when it compared several repositories and
+  // left an entry or a skill out, so that comparison is never hidden just because no text was
+  // delivered. One that left nothing out says nothing more than a launch that added nothing does.
+  if (delivered.kind === "none" && shaping.record.state !== "degraded" && shapingOverlapLeftOutCount(shaping.record.overlap) === 0) return null;
+  // With no text to match, the turn is the launch this delivery produced: one typed after shaping
+  // began. A session's earlier launch is not it, and the card is not drawn on that instead.
+  const launch = messages.find((message) => message.presentation?.kind === "launch"
+    && (delivered.kind !== "none" || message.ts === 0 || message.ts >= shaping.record.at));
   return launch ? { ...shaping, delivered, id: launch.id, split: null } : null;
 }
 
@@ -169,7 +176,9 @@ export function ShapingTurnCardView({
           summary joins the summary's accessible name and takes its click. The wrapper lays them
           on one line, and the body opens beneath the summary. */}
       <div className="task-context-turn-line">
-        <details ref={disclosure} className={`task-context-turn${degraded}`} aria-label="Task context">
+        <details ref={disclosure} className={`task-context-turn${degraded}`} aria-label="Task context"
+          // A comparison that left everything out has no text to open, so it is shown rather than folded away.
+          open={delivered.kind === "none" && shapingOverlapLeftOutCount(record.overlap) > 0 ? true : undefined}>
           <Tooltip label="Show the task context Mission Control added to this turn, exactly as the agent received it">
             <summary>{delivered.kind === "none" ? `${shapingTurnLine(record)} · nothing was added to this turn` : shapingTurnLine(record)}</summary>
           </Tooltip>
@@ -180,6 +189,7 @@ export function ShapingTurnCardView({
                 Cut to fit: some context did not fit and was cut or left out{record.limit ? ` (${record.limit.reason})` : ""}.
               </p>
             )}
+            <OverlapNote record={record} />
             {delivered.kind === "none" ? (
               // `shapedTurnFor` places a launch that delivered nothing only when it was degraded, such
               // as the Pi fallback. It still has a card, so the header's mark has something to open.

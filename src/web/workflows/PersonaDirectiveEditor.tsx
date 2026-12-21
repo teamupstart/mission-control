@@ -1,5 +1,7 @@
+import { Lock, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { WORKFLOW_LIMITS, type WorkflowPersonaDirective } from "@shared/workflow.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "../components/Overlay.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 
@@ -68,13 +70,17 @@ export function PersonaDirectiveEditor({
             <h3 id="wf-persona-directive-title">Guide this reviewer's future rounds</h3>
           </div>
           <Tooltip label="Close Persona feedback editor">
-            <button className="wf-persona-directive-close" type="button" onClick={onClose} aria-label="Close Persona feedback editor">×</button>
+            <button className="wf-persona-directive-close" type="button" onClick={onClose} aria-label="Close Persona feedback editor">
+              <Icon icon={X} size="sm" />
+            </button>
           </Tooltip>
       </header>
 
       <div className="wf-persona-directive-body">
           <section className="wf-persona-directive-scope" aria-label="Locked feedback scope">
-            <strong className="wf-persona-directive-scope-title">⌁ Locked scope</strong>
+            <strong className="wf-persona-directive-scope-title">
+              <Icon icon={Lock} size="xs" /> Locked scope
+            </strong>
             <dl>
               <div><dt>Run</dt><dd>{workflowName} · {runId.slice(0, 8)}</dd></div>
               <div><dt>Persona</dt><dd>{personaName}</dd></div>

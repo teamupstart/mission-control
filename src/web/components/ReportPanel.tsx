@@ -6,6 +6,8 @@ import { hasOpenAsks } from "../lib/async-questions.ts";
 import type { SessionTransferPage } from "@shared/session-transfer.ts";
 import { featureAction } from "../lib/experience.ts";
 import { useMemo, useState } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { BacklogPlan, Session, Task, TaskSummary } from "@shared/types.ts";
 import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHoldsCleanupResources } from "@shared/task-repos.ts";
@@ -480,7 +482,7 @@ export function ReportPanel({
         </Tooltip>
         <Tooltip label="Close the sitrep (Escape)">
           <button className="icon-btn" aria-label="Close" onClick={onClose}>
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>

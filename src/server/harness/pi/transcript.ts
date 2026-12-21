@@ -173,7 +173,7 @@ function decodePiRecord(o: unknown) {
   const id = typeof rec.id === "string" ? rec.id : `${role}-${ts}-${text.length}`;
   const final = role === "assistant" && typeof rec.id === "string" && !!rec.id && m.stopReason === "stop" && !!text && !tools.length;
   return { kind: "message" as const, role: role as "user" | "assistant", id, ts, text, tools, parentId, final,
-    stopReason: m.stopReason, errorMessage: m.errorMessage, provider: m.provider };
+    stopReason: m.stopReason, errorMessage: m.errorMessage, provider: m.provider, model: m.model, apiBaseUrl: m.baseUrl };
 }
 
 function piReplyEvidence(o: unknown, emit: EmitReplyRecord) {
@@ -181,7 +181,13 @@ function piReplyEvidence(o: unknown, emit: EmitReplyRecord) {
   if (!record) return;
   if (record.kind === "link") { emit(record); return; }
   const { id, role, text, parentId, final } = record;
-  emit({ kind: "message", id, role, text, parentId, final });
+  const provider = role === "assistant" && typeof record.provider === "string" && record.provider.trim() ? record.provider.trim() : null;
+  const model = role === "assistant" && typeof record.model === "string" && record.model.trim() ? record.model.trim() : null;
+  const endpoint = role === "assistant" && typeof record.apiBaseUrl === "string" && record.apiBaseUrl.trim() ? record.apiBaseUrl.trim() : null;
+  const generation = role === "assistant" && (provider || model || endpoint)
+    ? { provider, model, ...(endpoint ? { endpoint } : {}) }
+    : undefined;
+  emit({ kind: "message", id, role, text, parentId, final, ...(generation ? { generation } : {}) });
   if (role === "assistant" && record.stopReason === "aborted") emit({ kind: "abort" });
 }
 

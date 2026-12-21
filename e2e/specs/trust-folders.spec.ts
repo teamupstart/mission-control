@@ -68,6 +68,22 @@ function panes(page: Page): { addPane: Locator; list: Locator; table: Locator } 
   };
 }
 
+/**
+ * Open Settings > Trust on a page that was loaded after the lists were seeded.
+ *
+ * The `dashboard` fixture boots the app before the test body, so a list seeded through the
+ * daemon's API afterwards is not in the page: `goto` to a hash route only navigates inside the
+ * running app, which keeps the allowlists it read at boot until its next 4 s poll. An Add that
+ * resolves its paths while that poll lands finds the lists changed under it and refuses, by
+ * design, saying nothing was added. Reloading makes the page's first read of every allowlist
+ * come after the seed, so no later poll can change what an add planned against.
+ */
+async function openTrustAfterSeeding(page: Page, baseURL: string): Promise<void> {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${baseURL}/#/settings/trust`);
+  await page.reload();
+}
+
 /** A nested row's folder-granted cell, by the name a screen reader reads it with. */
 const folderCell = (table: Locator, grant: string, repo: string, folder: string): Locator =>
   table.getByRole("img", { name: `${grant} for ${repo}: granted by ${folder}` });
@@ -1204,9 +1220,9 @@ test.describe("the trusted folder rows", () => {
     await daemonApi(daemon, "/api/inspector/config", { repoAllowlist: [cli] }, "PUT");
     await daemonApi(daemon, "/api/shipping/config", { repoAllowlist: [cli] }, "PUT");
 
-    await dashboard.setViewportSize({ width: 1440, height: 900 });
-    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    await openTrustAfterSeeding(dashboard, daemon.baseURL);
     const { addPane, list, table } = panes(dashboard);
+    await expect(table.getByRole("button", { name: `${tools}, 1 repository` })).toBeVisible();
 
     // It has a row, so Add repositories does not offer it again, and typing it says so. Its
     // group still lists and counts it, as in the matrix.
@@ -1242,9 +1258,9 @@ test.describe("the trusted folder rows", () => {
     const tools = join(code, "tools");
     await daemonApi(daemon, "/api/foreman/config", { repoAllowlist: [tools] }, "PUT");
 
-    await dashboard.setViewportSize({ width: 1440, height: 900 });
-    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    await openTrustAfterSeeding(dashboard, daemon.baseURL);
     const { addPane, table } = panes(dashboard);
+    await expect(table.getByRole("button", { name: `${tools}, 0 repositories` })).toBeVisible();
     await addPane.getByRole("textbox", { name: "Repository or folder path" }).fill(code);
     await addPane.getByRole("button", { name: "Add path" }).click();
     await expect.poll(async () => (await allowlist(daemon.baseURL, "foreman")).sort()).toEqual([code, tools].sort());

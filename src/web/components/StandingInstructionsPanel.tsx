@@ -1,15 +1,17 @@
 import { useEffect, useState } from "react";
+import { Check, ChevronDown, ChevronRight, Clock, X, type LucideIcon } from "lucide-react";
 import { GEMINI_INTEGRATION_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { visibleAgentTypes } from "@shared/harness-capabilities.ts";
 import { STANDING_INSTRUCTIONS_MAX_LENGTH } from "@shared/standing-instructions.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { fetchRepos } from "../lib/api.ts";
-import { REACH_EXCLUSIONS, reachPairs } from "../lib/standing-instructions-view.ts";
+import { REACH_EXCLUSIONS, reachPairs, type ReachExclusionKind } from "../lib/standing-instructions-view.ts";
 import { DEFAULT_CARD, MACHINE_WIDE_FIELDS, RESIDENTS_CARD } from "../standing-instructions-reconcile.ts";
 import type {
   StandingInstructionsCard,
   StandingInstructionsState,
 } from "../useStandingInstructions.ts";
+import { Icon } from "./Icon.tsx";
 import { RepoCombobox } from "./RepoCombobox.tsx";
 import { RepositoryName } from "./RepositoryName.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -43,6 +45,11 @@ function StateChip({ label }: { label: string }): React.JSX.Element {
  * three rows below them are as required as the five above: each renders an approved product
  * boundary rather than a gap.
  */
+const REACH_EXCLUSION_ICONS: Record<ReachExclusionKind, LucideIcon> = {
+  excluded: X,
+  timing: Clock,
+};
+
 function ReachBlock(): React.JSX.Element {
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   return (
@@ -51,7 +58,7 @@ function ReachBlock(): React.JSX.Element {
       <ul className="si-reach-rows">
         {reachPairs(visibleAgentTypes(geminiEnabled)).map((pair) => (
           <li key={pair.label} className="si-reach-row">
-            <span className="si-reach-glyph si-reach-yes" aria-hidden>✓</span>
+            <span className="si-reach-glyph si-reach-yes" aria-hidden="true"><Icon icon={Check} size="sm" /></span>
             <span className="si-reach-pair">{pair.label}</span>
             <span className="si-reach-channel">{pair.prose.channel}</span>
             <span className="si-reach-detail">{pair.prose.detail}</span>
@@ -59,7 +66,9 @@ function ReachBlock(): React.JSX.Element {
         ))}
         {REACH_EXCLUSIONS.map((row) => (
           <li key={row.subject} className="si-reach-row si-reach-exclusion">
-            <span className="si-reach-glyph si-reach-no" aria-hidden>{row.glyph}</span>
+            <span className="si-reach-glyph si-reach-no" aria-hidden="true">
+              <Icon icon={REACH_EXCLUSION_ICONS[row.kind]} size="sm" />
+            </span>
             <span className="si-reach-subject">{row.subject}</span>
             <span className="si-reach-note">{row.note}</span>
           </li>
@@ -117,7 +126,9 @@ export function StandingInstructionsRepositoryCard({
           aria-expanded={open}
           onClick={onToggle}
         >
-          <span className="si-disclosure" aria-hidden>{open ? "▾" : "▸"}</span>
+          <span className="si-disclosure" aria-hidden="true">
+            <Icon icon={open ? ChevronDown : ChevronRight} size="sm" />
+          </span>
           <RepositoryName path={label} className="si-card-name" />
           <StateChip label={card.configured && state.view?.repositories[card.key] ? "appended" : "default"} />
           {card.dirty && <span className="si-chip si-chip-unsaved">unsaved</span>}
@@ -261,9 +272,9 @@ function ResidentInstructions({ card, state }: RepositoryCardProps): React.JSX.E
       <div className="si-reach">
         <h5 className="si-reach-head">Reach</h5>
         <ul className="si-reach-rows">
-          <li><span className="si-reach-yes" aria-hidden="true">✓</span> Resident sessions only, including residents without a repository.</li>
-          <li><span className="si-reach-no" aria-hidden="true">×</span> Task sessions never receive this text.</li>
-          <li><span className="si-reach-no" aria-hidden="true">◷</span> Applies at launch. Restart a running resident from Resident controls to apply changes.</li>
+          <li><span className="si-reach-glyph si-reach-yes" aria-hidden="true"><Icon icon={Check} size="sm" /></span> Resident sessions only, including residents without a repository.</li>
+          <li><span className="si-reach-glyph si-reach-no" aria-hidden="true"><Icon icon={X} size="sm" /></span> Task sessions never receive this text.</li>
+          <li><span className="si-reach-glyph si-reach-no" aria-hidden="true"><Icon icon={Clock} size="sm" /></span> Applies at launch. Restart a running resident from Resident controls to apply changes.</li>
         </ul>
       </div>
     </>

@@ -35,7 +35,7 @@ import type { TaskSourceRef } from "@shared/task-source.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
@@ -123,6 +123,7 @@ import type {
   PlanDecisionAnswer,
   ReviewActor,
   ReviewItem,
+  ReviewVia,
   ReviewKind,
   ReviewSnooze,
   ReviewClosedReason,
@@ -575,7 +576,15 @@ let checkpointer: WalCheckpointer | undefined;
 // 174: workflow authoring cards (`workflow_authoring_proposals`), a new empty table, and who
 //      published each workflow version (`workflow_versions.published_by_json`), nullable with
 //      no backfill: a version published before it existed shows no attribution.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 174;
+// 175: Focused Inbox Phase 5 automatic summaries activation boundary and verified provider
+//      provenance: `inbox_summary_state` (1-row durable activation epoch), nullable
+//      `summary_epoch`, `provider_provenance`, and `provider_runner` on `voice_replies`, and
+//      nullable `scan_generation_json` on `operator_request_deliveries`, with no retroactive
+//      backfill so pre-activation and legacy rows stay local.
+// 176: durable, per-request PR handoffs survive the cancellation of their workflow.
+// 177: Remote Control phone inbox: nullable `reviews.via`, the JSON record of an answer typed in a
+//      Remote Control turn. No backfill: every older answer reads as answered from the dashboard.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 177;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1984,6 +1993,18 @@ function createSchemaObjects(d: DatabaseSync): void {
       resumption_failure_json TEXT,
       ended_reason          TEXT
     );
+    CREATE TABLE IF NOT EXISTS workflow_publish_handoffs (
+      request_id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL UNIQUE REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      note_key TEXT NOT NULL,
+      packet TEXT,
+      outcome TEXT NOT NULL CHECK(outcome IN (${sqlLiterals(WORKFLOW_PUBLISH_OUTCOMES)})),
+      reason TEXT NOT NULL CHECK(reason IN (${sqlLiterals(WORKFLOW_PUBLISH_REASONS)})),
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_publish_pending
+      ON workflow_publish_handoffs(outcome) WHERE outcome = 'pending';
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_binding
@@ -3024,6 +3045,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       reply_kind TEXT,
       scan_file TEXT,
       scan_offset INTEGER,
+      scan_generation_json TEXT,
       staged_at INTEGER,
       final_record_id TEXT,
       UNIQUE(caller_identity, final_record_id)
@@ -3242,9 +3264,18 @@ function createSchemaObjects(d: DatabaseSync): void {
       filing_policy              TEXT,
       coverage_complete          INTEGER,
       delivery_reason            TEXT,
-      held_line_id               TEXT
+      held_line_id               TEXT,
+      summary_epoch              INTEGER,
+      provider_provenance        TEXT,
+      provider_runner            TEXT
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
+    CREATE TABLE IF NOT EXISTS inbox_summary_state (
+      id               INTEGER PRIMARY KEY CHECK (id = 1),
+      active_epoch     INTEGER NOT NULL DEFAULT 0,
+      recording_active INTEGER NOT NULL DEFAULT 0,
+      updated_at       INTEGER NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS reply_mutes (
       source_key  TEXT PRIMARY KEY NOT NULL,
       author_name TEXT NOT NULL,
@@ -6421,6 +6452,11 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "reviews", "revision", "INTEGER");
   d.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_revises ON reviews(revises_review_id) WHERE revises_review_id IS NOT NULL");
 
+  // `via`: how the operator's answer reached Mission Control when it was not the dashboard, as
+  // JSON (`ReviewVia`): a turn typed through Remote Control. Nullable with no default: every
+  // existing row was answered from the dashboard, or not at all.
+  addColumn(d, "reviews", "via", "TEXT");
+
   // `resolved_by`: who decided the episode, split back out of `sent_by`. Unlike the
   // ALTERs above this covers a window rather than a shipped release - `foreman_episodes`
   // is new enough that the only dbs carrying it are the ones this feature was developed
@@ -7369,6 +7405,13 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "delivery_reason", "TEXT");
     addColumn(d, "voice_replies", "held_line_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
+    // Schema 175: Focused Inbox Phase 5 durable activation epoch, opaque provider provenance,
+    // and persisted transcript scan generation continuation across polls.
+    // All nullable with no backfill so legacy and pre-activation Replies stay local.
+    addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
+    addColumn(d, "voice_replies", "provider_provenance", "TEXT");
+    addColumn(d, "voice_replies", "provider_runner", "TEXT");
+    addColumn(d, "operator_request_deliveries", "scan_generation_json", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}
@@ -8190,6 +8233,7 @@ interface ReviewRow {
   closed_reason?: string | null;
   revises_review_id?: string | null;
   revision?: number | null;
+  via?: string | null;
 }
 
 function rowToReview(r: ReviewRow): ReviewItem {
@@ -8235,6 +8279,8 @@ function rowToReview(r: ReviewRow): ReviewItem {
     // it always did.
     ...(r.revises_review_id && typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 2
       ? { revision: { number: r.revision, previousId: r.revises_review_id } } : {}),
+    // Spread only when it parses, so a row answered from the dashboard decodes as it always did.
+    ...(() => { const via = parseReviewVia(r.via); return via ? { via } : {}; })(),
     createdAt: r.created_at,
     resolvedAt: r.resolved_at,
   };
@@ -8472,6 +8518,39 @@ export function updateReviewStatus(
     )
     .run(status, response, resolvedAt, jsonArrayColumn(selections), resolvedBy, closedReason,
       Number(Boolean(workflowDecisionVerified)), Number(workflowDecisionVerified === "recovery"), id);
+}
+
+/** A stored `reviews.via`, or null when absent or unreadable (read as answered from the dashboard). */
+function parseReviewVia(raw: string | null | undefined): ReviewVia | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<ReviewVia>;
+    if (value?.channel !== "remote-control" || typeof value.sessionId !== "string" || typeof value.commandUuid !== "string"
+      || typeof value.promptText !== "string") return null;
+    return {
+      channel: "remote-control", sessionId: value.sessionId, commandUuid: value.commandUuid, promptText: value.promptText,
+      clientPlatform: typeof value.clientPlatform === "string" ? value.clientPlatform : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write how a review's answer arrived (`ReviewItem.via`). Called inside the settle's transaction,
+ * and again when the Remote Control turn's transcript row names the device.
+ */
+export function updateReviewVia(id: string, via: ReviewVia): void {
+  openDb().prepare("UPDATE reviews SET via = ? WHERE id = ?").run(JSON.stringify(via), id);
+}
+
+/**
+ * Mark a review's answer as already delivered to its agent, with no outbox turn: the asking
+ * session answered its own card from a Remote Control turn, so the tool result it is reading is
+ * the delivery. Inside the settle's transaction, so the outbox never sees the answer as owed.
+ */
+export function markReviewAnswerDeliveredInCall(id: string, at: number): void {
+  openDb().prepare("UPDATE reviews SET continuation_queued_at = COALESCE(continuation_queued_at, ?) WHERE id = ?").run(at, id);
 }
 
 /**
@@ -20480,8 +20559,8 @@ export function clearPendingTurns(noteKey: string, preserveIds: readonly string[
   return d.isTransaction ? clear() : inTransaction(clear);
 }
 
-/** Carry pre-binding outbox rows from a synthetic session id onto the real conversation. */
-export function rekeyPendingTurns(fromKey: string, toKey: string, now: number): boolean {
+/** Move outbox rows with the session, leaving any conversation-bound prefix on its original key. */
+export function rekeyPendingTurns(fromKey: string, toKey: string, now: number, keepPrefix: string | null = null): boolean {
   if (fromKey === toKey) return true;
   const d = openDb();
   d.exec("BEGIN IMMEDIATE");
@@ -20509,8 +20588,8 @@ export function rekeyPendingTurns(fromKey: string, toKey: string, now: number): 
     d.prepare(
       `UPDATE pending_turns
           SET note_key = ?, seq = seq + ?, updated_at = ?
-        WHERE note_key = ?`,
-    ).run(toKey, target.seq, now, fromKey);
+        WHERE note_key = ? AND (? IS NULL OR instr(id, ?) <> 1)`,
+    ).run(toKey, target.seq, now, fromKey, keepPrefix, keepPrefix);
     d.exec("COMMIT");
     return true;
   } catch (err) {

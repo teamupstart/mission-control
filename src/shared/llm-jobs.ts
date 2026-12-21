@@ -45,6 +45,7 @@ export const LLM_JOB_IDS = [
   "ensemble-comparison",
   "voice-routing",
   "worktree-cleanup-qa",
+  "inbox-summary",
 ] as const;
 
 export type LlmJobId = (typeof LLM_JOB_IDS)[number];
@@ -67,6 +68,12 @@ export interface LlmJobSpec extends ModelChoiceSpec {
   fixedModels?: Record<LlmRunnerId, string>;
   /** A measured job can require thinking to stay off regardless of saved effort. */
   fixedThinking?: "off";
+  /**
+   * When true, the daemon always pins the runner to the subject's verified original provider
+   * rather than reading a per-job or app-wide runner override (`inbox-summary`). Settings > Models
+   * hides any provider dropdown and `PUT /api/llm/config` refuses per-job runner overrides.
+   */
+  originalProviderOnly?: true;
 }
 
 /**
@@ -149,6 +156,16 @@ export const LLM_JOB_SPECS: Record<LlmJobId, LlmJobSpec> = {
     fallback: "claude-haiku-4-5",
     label: "Worktree cleanup Q&A",
     blurb: "Inspects flagged worktrees read-only to answer your questions from the Attention Inbox.",
+  },
+  // Always dispatched on each conversation's verified original provider; never inherits or reroutes.
+  "inbox-summary": {
+    previewFlag: "focused-inbox",
+    originalProviderOnly: true,
+    envKey: "INBOX_SUMMARY_MODEL",
+    envVar: "MISSION_INBOX_SUMMARY_MODEL",
+    fallback: "claude-haiku-4-5",
+    label: "Inbox summaries",
+    blurb: "Combines eligible unread Inbox replies using each conversation's verified original provider. Stays local when that provider cannot be verified.",
   },
 };
 

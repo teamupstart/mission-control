@@ -1,5 +1,7 @@
 import { AgentEnvironmentSettings } from "./AgentEnvironmentSettings.tsx";
 import { useEffect, useState } from "react";
+import { ArrowRight, X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import {
   type AdvisorChoice,
   type AgentType,
@@ -277,8 +279,8 @@ function AdvisorOverrides({
                 ))}
               </select>
             </Tooltip>
-            <span className="harness-advisor-arrow" aria-hidden>
-              →
+            <span className="harness-advisor-arrow" aria-hidden="true">
+              <Icon icon={ArrowRight} size="sm" />
             </span>
             <Tooltip label={`Which advisor dispatched ${name} sessions may consult`}>
               <select
@@ -303,7 +305,7 @@ function AdvisorOverrides({
                 aria-label={`Remove the ${name} advisor override`}
                 onClick={() => onPatch({ overrides: { [model]: null } })}
               >
-                ×
+                <Icon icon={X} size="sm" />
               </button>
             </Tooltip>
             {weaker && (

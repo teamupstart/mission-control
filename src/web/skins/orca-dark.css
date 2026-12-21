@@ -61,6 +61,17 @@
   /* The dropdown chevron, restated in this skin's --muted (#acacac). */
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23acacac' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
+  /* The workflow canvas, in neutral greys on the dark page. */
+  --canvas-dot: #333333;
+  --canvas-edge: #525252;
+  --canvas-edge-selected: #acacac;
+  --canvas-chip: #171717;
+  --canvas-handle: #a3a3a3;
+  --canvas-selection: #60a5fa;
+  --canvas-minimap-mask: rgba(10, 10, 10, 0.72);
+  --canvas-minimap-node: #525252;
+  --canvas-minimap-fail: #ff6b6e;
+
   /* Shared chrome roles, at the reference's values. */
   --shell-frame: #222222;
   --surface-hover: rgb(255 255 255 / 0.055);

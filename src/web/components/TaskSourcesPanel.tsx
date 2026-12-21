@@ -1,5 +1,7 @@
 import { TaskSourceSync } from "./TaskSourceSync.tsx";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import {
   type AgentType,
   type TaskKind,
@@ -182,7 +184,7 @@ function PriorityRow({
       </Tooltip>
       <Tooltip label={`Stop mapping the "${label}" label to a priority`}>
         <button className="foreman-repo-remove" onClick={onRemove} aria-label={`Stop mapping ${label}`}>
-          ✕
+          <Icon icon={X} size="sm" />
         </button>
       </Tooltip>
     </div>

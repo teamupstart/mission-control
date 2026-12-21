@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { WorkflowAlerts } from "@shared/protocol.ts";
 import type { Alert, AlertScope, NotifySwitches } from "@shared/alerts.ts";
 import {
   batchSeverity,
@@ -8,6 +9,7 @@ import {
   reportStillOwed,
   shouldDeliver,
   summarizeAlerts,
+  workflowAlertDelivered,
   withKnownStalls,
 } from "@shared/alerts.ts";
 import type { AlertSettings } from "./lib/alertSettings.ts";
@@ -53,6 +55,7 @@ function notify(
 }
 
 export interface NotifierDelivery {
+  workflowAlerts?: WorkflowAlerts;
   /**
    * The "What notifies you" switches, or null for delivery exactly as `deliverable` decides (see
    * `shouldDeliver`).
@@ -203,12 +206,13 @@ export function useNotifier(
     // A report alert raised while this window is away, or does not know yet, is held (see
     // above); everything else is decided now, exactly as before.
     const deliver = (a: Alert) => {
-      const { notify: switches, away, muted } = deliveryRef.current;
+      const { notify: switches, away, muted, workflowAlerts } = deliveryRef.current;
       if (heldForAway(a, switches, away)) {
         heldRef.current.push(a);
         return false;
       }
-      return shouldDeliver(a, switches, away ?? false, muted);
+      return workflowAlertDelivered(a, workflowAlerts ?? "off", workflowAlerts !== undefined)
+        && shouldDeliver(a, switches, away ?? false, muted);
     };
     const openReport = (reportId: string) => deliveryRef.current.onOpenReport(reportId);
     const justConnected = ready && !wasReadyRef.current;

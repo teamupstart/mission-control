@@ -1,3 +1,7 @@
+import { canMessage } from "@shared/pane.ts";
+import { checkoutPublishable } from "../git/working-tree.ts";
+import { PULL_REQUEST_SESSION_ACTION_ID } from "./builtin-session-actions.ts";
+import { handoffResult, PublishHandoffRetrier, type PublishHandoff, type PublishOutbox } from "./publish-handoff.ts";
 import { WorkflowAttentionProjector } from "./attention-projector.ts";
 import { onUiConfigChanged } from "../ui-config.ts";
 import { WorkflowReader } from "./reader.ts";
@@ -21,6 +25,20 @@ import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevi
   restoreCheckpoint, restoreCheckoutUnchanged } from "./publication-revision.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import type { readUnchangedRepository } from "./unchanged-repository.ts";
+import {
+  REPO_SETUP_DRAFT_READ_WINDOW_MS,
+  REPO_SETUP_PACKET_HEADING,
+  REPO_SETUP_STAGE_BRANCH_MOVED,
+  REPO_SETUP_STAGE_PUSH_UNRECORDED,
+  REPO_SETUP_STAGE_DEFAULT_BRANCH,
+  REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED,
+  REPO_SETUP_STAGE_NOT_DRAFT,
+  repoSetupPacketInstruction,
+  repoSetupPrIsDraft,
+  repoSetupPrePushProblem,
+  repoSetupReachedDefault,
+} from "../repo-setup/guards.ts";
+import { isRepoSetupTask } from "../repo-setup/state.ts";
 import { publicationBaseMatches } from "./pull-request-readback.ts";
 import { pullRequestWritingEnabled } from "../skills/pull-request-policy.ts";
 import { hibernationHoldsConversation } from "@shared/hibernation.ts";
@@ -190,7 +208,7 @@ import {
 import type { InspectionUpdated, InspectorComment, InspectorPr } from "@shared/types.ts";
 import type { IntentAdoptionRequest, PreparedIntentAdoptions, Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
-import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   changesIntentText,
   INTENT_ADOPT_ERRORS,
@@ -508,6 +526,7 @@ export interface WorkflowAfterWorkSkills {
 }
 
 export interface WorkflowManagerOptions {
+  publishOutbox?: PublishOutbox;
   /** Where the hidden recovery note is queued, bound lazily because the outbox is built first. */
   recoveryNoteOutbox?: () => RecoveryNoteOutbox | null;
   /** The review manager, for withdrawing a recovery question once the run has moved on. */
@@ -547,6 +566,13 @@ export interface WorkflowManagerOptions {
    */
   readRepositoryHead?: typeof readWorkflowRepositoryHead;
   readUnchangedRepository?: typeof readUnchangedRepository;
+  /**
+   * An agent setup task's Pull Request stage checks (`docs/repo-setup.md`): the pre-push check
+   * and the draft read. Seams because both shell out to git and `gh`.
+   */
+  repoSetupPrePush?: typeof repoSetupPrePushProblem;
+  repoSetupPrIsDraft?: typeof repoSetupPrIsDraft;
+  repoSetupReachedDefault?: typeof repoSetupReachedDefault;
   readRepositoryId?: typeof readWorkflowRepositoryId;
   adoptedPullRequests?: () => readonly SessionActionAdoptedPullRequest[];
   resolveCommit?: (repoRoot: string, headSha: string) => Promise<string>;
@@ -1109,6 +1135,7 @@ export class WorkflowManager {
    */
   private readonly confirmInjection: typeof confirmReservedInjection;
   private readonly requireSkill: NonNullable<WorkflowManagerOptions["requireSkill"]>;
+  private readonly publishHandoffs: PublishHandoffRetrier;
   private readonly attention: WorkflowAttentionProjector;
   private attentionUnsubscribe: (() => void) | null = null;
   private readonly recoveryNotifier: WorkflowRecoveryNotifier;
@@ -1219,6 +1246,7 @@ export class WorkflowManager {
         }
         return { baseSha: verdict.baseSha };
       });
+    this.publishHandoffs = new PublishHandoffRetrier(this.store, registry, options.publishOutbox ?? (() => null));
     this.attention = new WorkflowAttentionProjector(registry, this.store, id => {
       const result = this.run(id);
       return result.kind === "found" ? result.detail : null;
@@ -1346,9 +1374,13 @@ export class WorkflowManager {
       this.publishRun(delivery.runId);
     }
     if (!this.unsubscribe) {
+      this.recoveryNotifier.withdrawReplaced();
       this.attentionUnsubscribe = onUiConfigChanged(() => this.attention.tick());
       this.unsubscribe = this.registry.subscribe((event) => {
-        if (event.type === "feature_flags") this.attention.flagsChanged();
+        if (event.type === "feature_flags") {
+          this.recoveryNotifier.withdrawReplaced();
+          this.attention.flagsChanged();
+        }
         if (event.type === "workflow_run_remove") this.attention.forget(event.id);
         if (event.type === "session_remove") this.attention.sessionChanged(event.id);
         if (event.type === "task_upsert") {
@@ -1482,6 +1514,16 @@ export class WorkflowManager {
   get(id: string): WorkflowDetail | null {
     const workflow = this.store.getWorkflow(id);
     return workflow ? { workflow, versions: this.store.listWorkflowVersionMetadata(id) } : null;
+  }
+
+  /**
+   * Whether the workflow's current published version reaches a Pull Request action from its
+   * session, the stage an agent setup task needs to open its draft pull request.
+   */
+  currentVersionHasPullRequestAction(workflowId: string): boolean {
+    const workflow = this.store.getWorkflow(workflowId);
+    const current = workflow?.currentVersionId ? this.store.getWorkflowVersionById(workflow.currentVersionId) : null;
+    return current ? workflowHasPendingPullRequestAction(current.graph) : false;
   }
 
   /**
@@ -1843,11 +1885,6 @@ export class WorkflowManager {
     return result.kind === "found"
       ? { kind: "found", detail: this.decorateRun(result.detail) }
       : result;
-  }
-
-  /** Whether the run already recorded this request id, however long its event history is. */
-  runRecordedRequest(runId: string, requestId: string): boolean {
-    return this.store.runRecordedRequest(runId, requestId);
   }
 
   readCommandOutput(input: {
@@ -4718,6 +4755,76 @@ export class WorkflowManager {
       phase: parkedPhase,
       gateState: (this.gateState(run) as unknown as WorkflowJson | null),
     };
+  }
+
+  async cancelAndPublish(
+    runId: string,
+    { requestId, publish = true }: { requestId: string; publish?: boolean },
+    authorized = () => true,
+  ): Promise<WorkflowRuntimeMutation<ReturnType<typeof handoffResult>>> {
+    const replay = (row: PublishHandoff): WorkflowRuntimeMutation<ReturnType<typeof handoffResult>> =>
+      row.runId === runId ? { ok: true, value: handoffResult(row), idempotent: true }
+        : { ok: false, reason: "conflict", message: "That request belongs to another run." };
+    const prior = this.store.publishHandoff(requestId);
+    if (prior) return replay(prior);
+    const run = this.store.getRun(runId);
+    const binding = run && this.store.getBinding(run.bindingId);
+    if (!run || !binding) return { ok: false, reason: "not_found", message: "No such workflow run" };
+    if (binding.state !== "active") return { ok: false, reason: "inactive_binding", message: "The workflow binding is no longer active." };
+    const owner = binding.sessionId && this.registry.getSession(binding.sessionId);
+    if (!owner || owner.state === "exited" || noteKeyFor(owner) !== binding.noteKey) {
+      return { ok: false, reason: "session_unavailable", message: "The bound conversation is no longer live." };
+    }
+    const checkout = workflowCheckoutPath(binding, owner);
+    const work = publish && canMessage(owner) ? await checkoutPublishable(checkout).catch(() => null) : false;
+    // Git yields to other requests, session changes and live flag updates.
+    if (!authorized() || !featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)) {
+      return { ok: false, reason: "conflict", message: "Workflow control is no longer available." };
+    }
+    const recorded = this.store.publishHandoff(requestId);
+    if (recorded) return replay(recorded);
+    const session = this.registry.getSession(owner.id);
+    const current = this.store.getRun(runId);
+    const live = this.store.getBinding(binding.id);
+    if (!session || session.state === "exited" || noteKeyFor(session) !== binding.noteKey
+        || !live || live.updatedAt !== binding.updatedAt || workflowCheckoutPath(live, session) !== checkout
+        || !current || current.updatedAt !== run.updatedAt || current.status !== run.status || current.currentPhase !== run.currentPhase) {
+      return { ok: false, reason: "conflict", message: "The workflow changed while checking for work. Read the run again." };
+    }
+    let packet: string | null = null;
+    const reason = !publish ? "opted_out" : !canMessage(session) ? "cannot_message"
+      : work === null ? "checkout_unavailable" : work ? "pending" : "nothing_to_publish";
+    if (reason === "pending") {
+      const skill = this.requireSkill(session, PULL_REQUEST_SKILL);
+      if (!skill.ok) return { ok: false, reason: "unsupported_mode", message: skill.message };
+      const action = this.store.getSessionAction(PULL_REQUEST_SESSION_ACTION_ID);
+      const slot = this.pullRequestWriting.repositorySlotForBinding(session, binding);
+      if (!slot || !action) return { ok: false, reason: "conflict", message: "The PR action or repository assignment is unavailable." };
+      const summary = this.store.runSummary(runId);
+      try {
+        packet = renderPrHandoff({
+          ...this.pullRequestWriting.detachedPublication(run, binding, this.store.latestSubmission(runId)),
+          detachedWorkflow: { action: action.promptMarkdown, ended: runIsTerminal(run) },
+          bindingPullRequestRepoSlot: slot,
+          workflowName: summary?.workflowName ?? "Workflow", workflowVersion: summary?.workflowVersion ?? 0,
+          runId, originalGoal: this.originalGoal(runId), skillCommand: skill.command,
+          repoRoot: checkout, workflowEvidence: false,
+        }).payload;
+      } catch (error) {
+        return { ok: false, reason: "conflict", message: String(error) };
+      }
+    }
+    const row: PublishHandoff = { runId, requestId, sessionId: session.id, noteKey: binding.noteKey,
+      packet, attempts: 0, outcome: packet ? "pending" : "none", reason };
+    const running = this.runningAttemptIdsForBinding(binding.id);
+    if (!this.store.archiveForPublication(binding.id, row, Date.now())) {
+      return { ok: false, reason: "conflict", message: "This run no longer owns the active binding." };
+    }
+    this.engine.stopCheckAttempts(running);
+    this.publishHandoffs.attempt(row);
+    this.publishRun(runId);
+    this.publishBinding(binding.id);
+    return { ok: true, value: handoffResult(this.store.publishHandoff(requestId)!) };
   }
 
   async preparePr(
@@ -9741,6 +9848,33 @@ export class WorkflowManager {
       }
     }
 
+    // An agent setup task's Pull Request action: before anything asks for a push, `origin` must
+    // still be on GitHub and the branch the action names must not be a default branch; then the
+    // packet asks for a draft and names only that branch, whatever the workflow and
+    // `alwaysDraftPr`. Every other task's packet is unchanged.
+    let repoSetupCheckedNow = false;
+    let setupPush: { branch: string | null } | null = null;
+    if (snapshot.completion.kind === "pull_request" && reviewedPullRequest?.kind !== "unchanged") {
+      const setupTask = this.registry.taskForSession(session.id, session.cwd);
+      if (setupTask && isRepoSetupTask(setupTask.id)) {
+        const checkout = workflowCheckoutPath(binding, session) ?? session.cwd;
+        const head = checkout ? await (this.options.readRepositoryHead ?? readWorkflowRepositoryHead)(checkout).catch(() => null) : null;
+        const branch = head?.branch ?? null;
+        const problem = checkout
+          ? await (this.options.repoSetupPrePush ?? repoSetupPrePushProblem)({ checkout, branch }).catch(() => REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED)
+          : REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED;
+        // The checks awaited git: only a still-current, still-undelivered attempt goes on.
+        if (!this.resolveSessionAction(attemptId) || this.store.liveDeliveryForAttempt(attempt.id)) return;
+        if (problem) {
+          this.blockSessionAction(attempt.id, "expectation_unmet", problem, now);
+          return;
+        }
+        stackInstruction = [stackInstruction, repoSetupPacketInstruction(branch)].filter(Boolean).join("\n\n");
+        repoSetupCheckedNow = true;
+        setupPush = { branch };
+      }
+    }
+
     // `deliveryBlock` re-resolves invoked skills immediately before sending. Pull Request
     // completion can acknowledge an unchanged checkout without invoking a skill.
     const acknowledgeUnchangedCheckout = acknowledgesUnchangedCheckout(snapshot.completion.kind, reviewedPullRequest);
@@ -9811,6 +9945,8 @@ export class WorkflowManager {
     }
     this.setSessionActionWait(attempt.id, "awaiting_send", {
       deliveryId: prepared.delivery.id,
+      // The push this packet asks for, as data the send-time check reads (`setupPush`).
+      ...(setupPush ? { setupPush } : {}),
     }, now);
     this.store.setRunState(run.id, "waiting_for_action", "session_action", {
       nodeId: attempt.nodeId,
@@ -9818,6 +9954,9 @@ export class WorkflowManager {
       deliveryId: prepared.delivery.id,
       action: snapshot.name,
     }, now);
+    // The setup pre-push check just passed for this packet; the send that follows at once need
+    // not ask again, while a later send (after a pause, a restart or a retry) does.
+    if (repoSetupCheckedNow && binding.deliveryMode === "live") this.repoSetupPrePushChecked.add(prepared.delivery.id);
     this.publishRun(run.id);
     if (binding.deliveryMode === "live") await this.deliverPrepared(prepared.delivery.id, false);
   }
@@ -10185,6 +10324,62 @@ export class WorkflowManager {
         pickedUpAt, settledAt: decision.reason === "awaiting_proof" ? proofRetryStartedAt ?? now : now,
       }, now);
       return;
+    }
+    // An agent setup task's Pull Request stage: when it publishes, it completes only on a draft
+    // pull request (an unchanged checkout completes with none); and, either way, it fails when
+    // setup files changed on the default branch without a pull request's merge commit bringing
+    // them there (`repoSetupReachedDefault`): setup work that reached it some other way. That is
+    // read by content, never by whether the head moved: a head fast-forwarded or rebased onto
+    // newer upstream commits with nothing written is not setup work.
+    if (snapshot.completion.kind === "pull_request") {
+      const setupTask = this.registry.taskForSession(current.session.id, current.session.cwd);
+      const settled = decision.continuationExpectation;
+      if (setupTask && isRepoSetupTask(setupTask.id) && (settled.kind === "no_change" || settled.kind === "pull_request")) {
+        const checkout = repository?.root ?? workflowCheckoutPath(current.binding, current.session) ?? current.session.cwd ?? "";
+        let draft: boolean | null = true;
+        if (settled.kind === "pull_request") {
+          draft = await (this.options.repoSetupPrIsDraft ?? repoSetupPrIsDraft)(settled.pullRequestUrl, checkout).catch(() => null);
+          if (!currentObservation()) return;
+          if (draft === false) {
+            this.repoSetupUnansweredSince.delete(attempt.id);
+            this.blockSessionAction(attempt.id, "expectation_unmet", `${REPO_SETUP_STAGE_NOT_DRAFT}: ${settled.pullRequestUrl}`, now);
+            return;
+          }
+        }
+        // Neither a draft beside it nor a head back at its base excuses setup work already on the
+        // default branch.
+        const reached = checkout
+          ? await (this.options.repoSetupReachedDefault ?? repoSetupReachedDefault)({ task: setupTask, checkout }).catch(() => "unknown" as const)
+          : "unknown";
+        if (!currentObservation()) return;
+        if (reached === "reached") {
+          this.repoSetupUnansweredSince.delete(attempt.id);
+          this.blockSessionAction(attempt.id, "expectation_unmet", settled.kind === "pull_request"
+            ? `${REPO_SETUP_STAGE_DEFAULT_BRANCH}: setup files changed on the default branch outside ${settled.pullRequestUrl}`
+            : `${REPO_SETUP_STAGE_DEFAULT_BRANCH}: setup files changed on the default branch outside this task's pull requests`, now);
+          return;
+        }
+        if (draft === null || reached === "unknown") {
+          // GitHub or git did not say: asked again on later passes, and failed once neither has
+          // answered for REPO_SETUP_DRAFT_READ_WINDOW_MS. The window opens at the first
+          // unanswered setup read itself, never at the ordinary wait for the pull request, which
+          // may already be old; a restart opens it again, which only extends it.
+          const waiting = settled.kind === "pull_request" ? "awaiting_pull_request" as const : "awaiting_proof" as const;
+          const since = this.repoSetupUnansweredSince.get(attempt.id) ?? now;
+          this.repoSetupUnansweredSince.set(attempt.id, since);
+          if (now - since >= REPO_SETUP_DRAFT_READ_WINDOW_MS) {
+            this.repoSetupUnansweredSince.delete(attempt.id);
+            this.blockSessionAction(attempt.id, "expectation_unmet",
+              draft === null && settled.kind === "pull_request"
+                ? `${REPO_SETUP_STAGE_NOT_DRAFT}, and GitHub did not say whether ${settled.pullRequestUrl} is one`
+                : `${REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED}: whether setup files changed on the default branch could not be read`, now);
+            return;
+          }
+          this.setSessionActionWait(attempt.id, waiting, { pickedUpAt, settledAt: now }, now);
+          return;
+        }
+        this.repoSetupUnansweredSince.delete(attempt.id);
+      }
     }
     const publication = decision.continuationExpectation;
     let expectation = publication;
@@ -10929,7 +11124,39 @@ export class WorkflowManager {
       && (gate.observedHeadSha === null || gate.observedHeadSha === gate.failedHeadSha));
   }
 
+  /** When each setup Pull Request stage's draft or default-branch read first went unanswered. */
+  private readonly repoSetupUnansweredSince = new Map<string, number>();
+
+  /** Setup Pull Request packets whose pre-push check passed when they were just prepared. */
+  private readonly repoSetupPrePushChecked = new Set<string>();
+
+  /**
+   * Why an agent setup task's Pull Request packet must not be sent now, or null: the same
+   * pre-push check its preparation ran, for the push recorded with it (`setupPush`), against the
+   * checkout as it stands at send time. Only a packet that recorded a push reaches here.
+   */
+  private async repoSetupSendProblem(sessionId: string, attemptId: string, setupPush: { branch: string | null }): Promise<string | null> {
+    const resolved = this.resolveSessionAction(attemptId);
+    if (!resolved || resolved.snapshot.completion.kind !== "pull_request") return null;
+    const session = this.registry.getSession(sessionId);
+    const setupTask = session ? this.registry.taskForSession(session.id, session.cwd) : undefined;
+    if (!session || !setupTask || !isRepoSetupTask(setupTask.id)) return null;
+    const checkout = workflowCheckoutPath(resolved.binding, session) ?? session.cwd;
+    if (!checkout) return REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED;
+    // The branch recorded with the prepared packet is what the agent will be told to push, so that
+    // is the branch checked. A checkout that has since moved to another branch makes it stale.
+    const named = setupPush.branch;
+    const head = await (this.options.readRepositoryHead ?? readWorkflowRepositoryHead)(checkout).catch(() => null);
+    if (named !== null && head?.branch !== named) return REPO_SETUP_STAGE_BRANCH_MOVED;
+    return (this.options.repoSetupPrePush ?? repoSetupPrePushProblem)({ checkout, branch: named ?? head?.branch ?? null })
+      .catch(() => REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED);
+  }
+
   private async deliverPrepared(deliveryId: string, explicitRetry: boolean): Promise<void> {
+    // Consumed first, before any early return: the mark vouches only for the send that follows
+    // preparation at once. A send deferred by a pause, a block or a stop leaves no mark behind,
+    // so the later send checks the setup push again.
+    const setupPrePushJustChecked = this.repoSetupPrePushChecked.delete(deliveryId);
     const delivery = this.store.getDelivery(deliveryId);
     if (!delivery || transferForNote(delivery.noteKey)) return;
     if (delivery.state !== "prepared" && !(explicitRetry && delivery.state === "refused")) return;
@@ -10985,6 +11212,28 @@ export class WorkflowManager {
       return;
     }
     const actionAttemptId = delivery.kind === "session_action" ? delivery.nodeAttemptId : null;
+    // An agent setup task's Pull Request packet asks for a push. Unless its pre-push check passed
+    // for this very send, `origin` and the branch it names are checked again before it is typed:
+    // a packet held by a pause or a restart must not ask for a push the stage would now refuse.
+    // Every other packet is untouched and never waits here.
+    const setupPush = actionAttemptId ? this.resolveSessionAction(actionAttemptId)?.state.setupPush ?? null : null;
+    // A setup packet prepared by an earlier build carries the setup instruction but no recorded
+    // push, so its push cannot be established here. It fails closed rather than being sent
+    // unchecked: refused, for a fresh action that records its push.
+    const unrecordedSetupPush = actionAttemptId !== null && setupPush === null && delivery.payload.includes(REPO_SETUP_PACKET_HEADING);
+    if (actionAttemptId && (setupPush || unrecordedSetupPush) && !setupPrePushJustChecked) {
+      const problem = setupPush
+        ? await this.repoSetupSendProblem(delivery.sessionId, actionAttemptId, setupPush)
+        : REPO_SETUP_STAGE_PUSH_UNRECORDED;
+      const still = this.store.getDelivery(delivery.id);
+      if (!still || (still.state !== "prepared" && !(explicitRetry && still.state === "refused"))) return;
+      if (problem) {
+        if (this.store.refuseDeliveryBeforeSend(delivery.id, problem, explicitRetry)) {
+          this.blockSessionAction(actionAttemptId, "expectation_unmet", problem);
+        }
+        return;
+      }
+    }
     const readDeliveryDecisionError = () => {
       const action = actionAttemptId ? this.resolveSessionAction(actionAttemptId) : null;
       if (action) return this.sessionActionDecisionError(action);
@@ -13442,6 +13691,7 @@ export class WorkflowManager {
   }
 
   private startEngineAndMaintenance(): void {
+    this.publishHandoffs.tick();
     this.attention.tick();
     this.engine.start();
     this.recoverSessionActions();
@@ -13468,6 +13718,7 @@ export class WorkflowManager {
           // cleanup for a blocked run has settled. One observer, one interval, one answer.
           this.engine.resumeClearedCheckCleanup();
           this.attention.tick();
+          this.publishHandoffs.tick();
         },
         this.options.resumptionIntervalMs ?? WORKFLOW_RESUMPTION_INTERVAL_MS,
       );

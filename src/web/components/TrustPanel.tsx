@@ -1,4 +1,6 @@
 import { Fragment, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import { cwdAllowlisted, stripTrailingSlash } from "@shared/allowlist.ts";
 import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
@@ -485,7 +487,7 @@ export function FolderMatrixRow({
             disabled={busy}
             onClick={onRemove}
           >
-            ✕
+            <Icon icon={X} size="sm" />
           </button>
         </Tooltip>
       </div>
@@ -1344,7 +1346,7 @@ export function TrustPanel({
                 disabled={foldersUnknown}
                 onClick={() => void removeRow(row)}
               >
-                ✕
+                <Icon icon={X} size="sm" />
               </button>
             </Tooltip>
           )}

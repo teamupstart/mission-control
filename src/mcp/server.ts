@@ -20,6 +20,7 @@ import { COPILOT_SETTINGS_PATCH_FIELDS } from "@shared/resident-overrides.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { RUN_TASK_CONFIRM_MARKER } from "@shared/headless-run-gate.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
+import { REMOTE_INBOX_ANSWER_TOOL, REMOTE_INBOX_LIST_TOOL } from "@shared/remote-inbox.ts";
 import {
   ProposeResidentInstructionChangesSchema,
   residentInstructionOutcomeText,
@@ -27,7 +28,7 @@ import {
 } from "@shared/resident-instructions.ts";
 import { scheduleResidentIteration } from "./resident-pacing.ts";
 import {
-  DispatchBacklogTaskSchema, PLAN_DECISION_LIMITS, SESSION_CONTROL_REQUEST_REASON_MAX, SessionControlReadSchema,
+  DispatchBacklogTaskSchema, MAX_PLAN_DECISIONS_WITH_APPROVAL, PLAN_DECISION_LIMITS, SESSION_CONTROL_REQUEST_REASON_MAX, SessionControlReadSchema,
   SessionControlRequestSchema, type SessionControlRequestResult,
 } from "@shared/protocol.ts";
 import { PlanReviewInputSchema, TaskPlanInputsSchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
@@ -431,7 +432,7 @@ server.registerTool("list_workflow_runs", {
 });
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. A null ask means give dashboard directions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. attentionMoves (preview) lists the current stop’s ordered moves. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -493,7 +494,7 @@ server.registerTool("configure_workflow_command", {
 });
 
 server.registerTool("trigger_workflow_action", {
-  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
+  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
   inputSchema: WorkflowMcpActionSchema,
 }, async ({ request }) => {
   try {
@@ -716,7 +717,9 @@ server.registerTool(
     description:
       "Show a unified/git diff in the Mission Control dashboard and BLOCK until the human " +
       "approves, requests changes, or dismisses the review without a verdict. Returns their " +
-      "decision so you can proceed or revise.",
+      "decision so you can proceed or revise. While Remote Control is on for this session the " +
+      "result may instead be a receipt saying the diff is filed and NOT reviewed: then do not " +
+      "commit, push or publish the change until the verdict arrives as a message.",
     inputSchema: {
       title: z.string().describe("What this change does"),
       diff: z.string().describe("A unified or git diff"),
@@ -724,8 +727,13 @@ server.registerTool(
   },
   async ({ title, diff }, extra) => {
     try {
-      const id = await createReview("diff", title, diff);
-      const review = await waitForResolution(id, extra);
+      // `asyncCapable`: with Remote Control on, the daemon files the diff and answers with a
+      // receipt (D14), so a phone turn is never held on it; otherwise it waits as always.
+      const created = await postReview({ kind: "diff", title, body: diff, asyncCapable: true });
+      if (created.wait === "message") return textResult(created.receipt);
+      const id = created.id;
+      const review = await waitForResolution(id, extra, true);
+      if (review.converted) return textResult(review.converted.receipt);
       const result = reviewToolResult(review);
       return textResult(result.text, result.isError);
     } catch (err) {
@@ -1562,6 +1570,75 @@ server.registerTool(
     try {
       const res = await http(`/mcp/questions/${encodeURIComponent(id)}/withdraw`, "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), reason }, false, AbortSignal.timeout(30_000));
       return textResult(await res.text(), !res.ok);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// The phone inbox (Phase 5 of docs/plans/remote-control-sdk-sessions). Registered for every
+// session; the daemon refuses both with one sentence unless the Remote Control preview is on,
+// Remote Control is on for this session, and the call is made in a turn the operator typed
+// through Remote Control. The daemon, never this child, decides who answered.
+server.registerTool(
+  "remote_inbox_list",
+  {
+    title: "List inbox cards for the Remote Control user",
+    description:
+      "Only in a turn the operator typed through Remote Control (the Claude app or claude.ai/code). " +
+      "Lists the Mission Control inbox cards waiting for an answer that this session may answer: " +
+      "its own cards, or every card for a resident. Each has an id, kind, title, question, options " +
+      "and the session that filed it. Show the operator one card at a time, then answer it with " +
+      `${REMOTE_INBOX_ANSWER_TOOL}. Listing records each card as shown to the operator.`,
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/remote-inbox/list", "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() }, false, AbortSignal.timeout(30_000));
+      const body = await res.json().catch(() => null) as { cards?: unknown; error?: unknown } | null;
+      if (!res.ok) return textResult(typeof body?.error === "string" ? body.error : `harness ${res.status}`, true);
+      const cards = Array.isArray(body?.cards) ? body.cards : [];
+      return textResult(cards.length === 0 ? "No inbox cards are waiting for this session's answer." : JSON.stringify({ cards }, null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "remote_inbox_answer",
+  {
+    title: "Answer an inbox card for the Remote Control user",
+    description:
+      "Only in a turn the operator typed through Remote Control, and only for a card already shown " +
+      `in a Remote Control turn of this session (by ${REMOTE_INBOX_LIST_TOOL}, or an approval card ` +
+      "filed when a tool call was declined). Records the operator's answer, exactly as they gave " +
+      "it on the phone: never answer a card the operator did not decide. action: answer (with " +
+      "selections by decision and option id, and/or response text), approve, reject or dismiss. " +
+      "For a declined tool call's approval card, select allow to permit that exact call once " +
+      "within 10 minutes, then make the same call again.",
+    inputSchema: {
+      id: z.string().min(1).describe("The card's id"),
+      action: z.enum(["answer", "approve", "reject", "dismiss"]).describe("answer for a question or form; approve or reject for a plan or diff"),
+      response: z.string().optional().describe("The operator's words, for a free-text answer or a note"),
+      selections: z.array(z.object({
+        decisionId: z.string().min(1),
+        selected: z.array(z.string().min(1)).max(PLAN_DECISION_LIMITS.options).describe("Option ids the operator chose"),
+        other: z.string().optional().describe("The operator's own answer instead of an option"),
+      })).max(MAX_PLAN_DECISIONS_WITH_APPROVAL).optional()
+        .describe("The operator's choices, by decision id and option id, as listed"),
+    },
+  },
+  async ({ id, action, response, selections }) => {
+    try {
+      const res = await http("/mcp/remote-inbox/answer", "POST", {
+        env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), id, action,
+        ...(response !== undefined ? { response } : {}),
+        ...(selections !== undefined ? { selections } : {}),
+      }, false, AbortSignal.timeout(30_000));
+      const body = await res.json().catch(() => null) as { text?: unknown; error?: unknown } | null;
+      if (!res.ok) return textResult(typeof body?.error === "string" ? body.error : `harness ${res.status}`, true);
+      return textResult(typeof body?.text === "string" ? body.text : "Answered.");
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

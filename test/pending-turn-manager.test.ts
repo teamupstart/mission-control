@@ -13,6 +13,7 @@ import type { SessionMessages } from "../src/server/harness/index.ts";
 import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import type { VoiceConversationCoordinator } from "../src/server/voice/conversation.ts";
 import { activePaneDialog } from "../src/shared/session.ts";
+import { WORKFLOW_PUBLISH_TURN_PREFIX } from "../src/shared/workflow-recovery-moves.ts";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -1751,6 +1752,32 @@ test("an SDK failure before the acceptance boundary remains safely retryable", a
   assert.equal(turn?.lastError, "supervisor refused before acceptance");
   manager.stop();
   clearPendingTurns(key);
+});
+
+test("a publication follows the first native binding but cannot cross a rebind at SDK acceptance", async t => {
+  const accepted: string[] = [];
+  const nextKey = "conversation:replacement-publication";
+  const { registry, manager, id, key } = sdkFixture("publish-before-acceptance", async text => {
+    accepted.push(text);
+    return "started";
+  }, {
+    unbound: true,
+    beforeBoundary: async () => {
+      registry.applyDriverEvent(id, { kind: "bound", agentSessionId: nextKey, transcriptPath: null, modelId: null, pid: null });
+    },
+  });
+  t.after(() => manager.stop());
+  working(registry, id);
+  const packet = manager.submitDaemonTurn(id, (noteKey, now) => createPendingTurn({
+    id: WORKFLOW_PUBLISH_TURN_PREFIX + "before-acceptance", noteKey, text: "publish", now,
+  })).pendingTurn!;
+  registry.applyDriverEvent(id, { kind: "bound", agentSessionId: key, transcriptPath: null, modelId: null, pid: null });
+  assert.equal(listPendingTurns(key)[0]?.id, packet.id);
+  idle(registry, id);
+  await until(() => registry.getSession(id)?.agentSessionId === nextKey, "rebind before SDK acceptance");
+  assert.deepEqual(accepted, []);
+  assert.deepEqual(listPendingTurns(nextKey), []);
+  assert.equal(listPendingTurns(key)[0]?.state, "uncertain");
 });
 
 test("SDK ownership changes before acceptance preserve uncertainty", async (t) => {

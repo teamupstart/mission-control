@@ -3027,6 +3027,13 @@ export function eventLine(
   const payload = eventPayload(event);
   const title = sentence(event.kind.replaceAll("_", " ")).replace(/\.$/, "");
   if (!payload) return { title, detail: "" };
+  if (event.kind === "recovery_move" && typeof payload.actor === "string" && typeof payload.move === "string"
+      && typeof payload.surface === "string") {
+    const surface = payload.surface === "runs" ? "Runs page" : payload.surface === "session-tab" ? "session Workflows tab"
+      : payload.surface === "mcp" ? "MCP" : sentence(payload.surface).replace(/\.$/, "");
+    return { title: sentence(payload.move.replace(/[-_]/g, " ")).replace(/\.$/, ""),
+      detail: `${payload.actor} via ${surface}` };
+  }
   const facts: string[] = [];
   const nodeId = typeof payload.nodeId === "string" ? payload.nodeId : null;
   const named = typeof payload.persona === "string"

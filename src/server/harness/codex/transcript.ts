@@ -213,6 +213,19 @@ function decodeCodexRecord(value: unknown) {
   const threadId = typeof p.thread_id === "string" ? p.thread_id : undefined;
   const ts = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) || 0 : 0;
   const base = { turnId, threadId, ts, timestamp: rec.timestamp, id: p.id ?? p.call_id };
+  if (rec.type === "session_meta" || rec.type === "turn_context") {
+    const provider = typeof p.model_provider === "string" && p.model_provider.trim()
+      ? p.model_provider.trim()
+      : typeof p.provider === "string" && p.provider.trim()
+        ? p.provider.trim()
+        : null;
+    const model = typeof p.model === "string" && p.model.trim() ? p.model.trim() : null;
+    const endpoint = typeof p.base_url === "string" && p.base_url.trim() ? p.base_url.trim() : null;
+    if (provider || model || endpoint) {
+      return { ...base, kind: "context" as const, generation: { provider, model, ...(endpoint ? { endpoint } : {}) } };
+    }
+    return null;
+  }
   if (rec.type === "event_msg") {
     if (p.type === "task_started" && turnId) return { ...base, kind: "start" as const, turnId };
     if (p.type === "turn_aborted" && p.reason === "interrupted") return { ...base, kind: "abort" as const };
@@ -252,6 +265,7 @@ function codexReplyEvidence(value: unknown, emit: EmitReplyRecord) {
   if (!r) return;
   const { threadId, turnId } = r;
   switch (r.kind) {
+    case "context": emit({ kind: "context", turnId, threadId, generation: r.generation }); break;
     case "start": emit({ kind: "start", turnId: r.turnId, threadId }); break;
     case "abort": emit({ kind: "abort", turnId, threadId }); break;
     case "completion":
@@ -277,6 +291,7 @@ export function parseCodexMessages(records: unknown[]): TranscriptMessage[] {
     const id = String(r.id ?? `${r.timestamp ?? "codex"}:b${batch}:${seq++}`);
     let msg: TranscriptMessage;
     switch (r.kind) {
+      case "context":
       case "start": continue;
       case "abort":
         msg = { id: "interrupt:" + (r.turnId ?? id), ts, role: "user", text: "[Request interrupted by user]", tools: [] };

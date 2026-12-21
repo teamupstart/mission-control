@@ -718,6 +718,34 @@ test("retention preserves unconfirmed external workloads and local owners until 
   assert.deepEqual(sweep(), [run]);
 });
 
+test("retention protects a cancelled run and its pending publish handoff until the packet is queued", () => {
+  seedReusableCatalog();
+  db.exec("UPDATE workflow_bindings SET state='active', session_id='owner' WHERE id='binding'");
+  insertRun("publish", "blocked", null);
+  const handoff = {
+    requestId: "request", runId: "publish", sessionId: "owner", noteKey: "note",
+    packet: "Open the pull request", outcome: "pending", reason: "pending", attempts: 0,
+  } as const;
+  assert.ok(store.archiveForPublication("binding", handoff, 2));
+  const sweep = (now: number) => store.runRetention({
+    mode: "age-only", completedRunsBefore: 3, rawEvidenceBefore: 3, maxCompletedRuns: 0, now,
+  });
+
+  const pending = sweep(10);
+  assert.deepEqual(pending.compactedRunIds, []);
+  assert.deepEqual(pending.deletedRunIds, []);
+  assert.equal(pending.failedRunCount, 0);
+  assert.equal(store.getRun(handoff.runId)?.status, "cancelled");
+  assert.equal(store.publishHandoff(handoff.requestId)?.packet, handoff.packet);
+
+  assert.ok(store.finishPublishAttempt(handoff, "queued", "queued", 11));
+  const settled = sweep(12);
+  assert.deepEqual(settled.compactedRunIds, [handoff.runId]);
+  assert.deepEqual(settled.deletedRunIds, [handoff.runId]);
+  assert.equal(store.getRun(handoff.runId), null);
+  assert.equal(store.publishHandoff(handoff.requestId), null);
+});
+
 test("archive cancels waiting session actions and retention drains waits left by older archives", () => {
   seedReusableCatalog();
   insertRun("archive", "running", null, "session_action");

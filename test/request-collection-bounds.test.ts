@@ -122,6 +122,7 @@ async function routeRequestSchemas(): Promise<Map<string, Schema>> {
     for (const m of source.matchAll(/parse(?:Bounded)?Body\(\s*c,\s*([\s\S]*?)\)\s*;/g)) {
       for (const name of m[1]!.matchAll(/\b[A-Z][A-Za-z0-9_]*Schema\b/g)) names.add(name[0]);
     }
+    for (const m of source.matchAll(/runRecovery\(\s*([A-Z][A-Za-z0-9_]*Schema)\b/g)) names.add(m[1]!);
     for (const m of source.matchAll(/\b([A-Z][A-Za-z0-9_]*Schema)(?:\.[a-z]+\(\))?\.safeParse\(/g)) names.add(m[1]!);
     const imports = new Map<string, string>();
     for (const m of source.matchAll(/import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+"([^"]+)"/g)) {

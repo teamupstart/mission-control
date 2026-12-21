@@ -122,6 +122,7 @@ function pinOutgoingProvider(before: LlmConfig, patch: LlmConfigPatch): Record<s
   if (resolveLlmRunner(patch.runner, env, liveLlmRunnerAvailable).id === outgoing.id) return {};
   const pins: Record<string, string> = {};
   for (const job of LLM_JOB_IDS) {
+    if (LLM_JOB_SPECS[job].originalProviderOnly) continue;
     if (!before.models[job]?.trim()) continue;
     if (before.runners[job]?.trim()) continue;
     pins[job] = outgoing.id;

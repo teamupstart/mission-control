@@ -70,8 +70,10 @@ import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS 
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
+import { isWorkflowItemId, isWorkflowSnoozeId } from "./inbox/workflow-keys.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
+import { DEFAULT_INBOX_AUTOMATIC_SUMMARIES } from "./inbox/automatic-summaries-types.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
@@ -533,6 +535,7 @@ const PromptOriginSchema = z.enum(["human", "foreman", "workflow"]).default("hum
  * daemon-written turn prefix.
  */
 export const InboxMessageSchema = z.object({
+  runId: z.string().min(1).max(500).optional(),
   kind: z.enum(INBOX_MESSAGE_KINDS as [InboxMessageKind, ...InboxMessageKind[]]),
 });
 export type InboxMessageInput = z.infer<typeof InboxMessageSchema>;
@@ -1211,6 +1214,21 @@ export const ResolveReviewSchema = z.object({
   selections: resolution.action === "dismiss" ? null : resolution.selections,
 }));
 export type ResolveReview = z.infer<typeof ResolveReviewSchema>;
+
+/**
+ * The phone inbox's two MCP routes (`/mcp/remote-inbox/list` and `/answer`, Phase 5 of
+ * docs/plans/remote-control-sdk-sessions). The caller is found from `env`, `sessionId` and `cwd` as
+ * every MCP route finds it; who is answering is never in the body: the daemon records the operator,
+ * via Remote Control, only under its acceptance rule (`src/server/remote-inbox.ts`).
+ */
+export const RemoteInboxListSchema = DetachReviewWaitSchema;
+export const RemoteInboxAnswerSchema = DetachReviewWaitSchema.extend({
+  id: z.string().trim().min(1).max(200),
+  action: z.enum(["approve", "reject", "answer", "dismiss"]),
+  response: z.string().max(20_000).nullable().optional(),
+  selections: z.array(PlanDecisionAnswerSchema).max(MAX_PLAN_DECISIONS_WITH_APPROVAL).nullable().optional(),
+});
+export type RemoteInboxAnswerInput = z.infer<typeof RemoteInboxAnswerSchema>;
 
 /**
  * "Remind me later" on a `request_input` question, from the dashboard.
@@ -1923,6 +1941,7 @@ export const ATTENTION_DISMISSAL_LIMITS = {
   keysPerRequest: 5_000,
   itemIdLength: 512,
   occurrenceLength: 64,
+  workflowStopLength: 2048,
 } as const;
 
 /**
@@ -1938,9 +1957,10 @@ export const ATTENTION_DISMISSAL_LIMITS = {
 export const AttentionDismissalKeySchema = z
   .object({
     itemId: z.string().min(1).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
-    occurrence: z.string().max(ATTENTION_DISMISSAL_LIMITS.occurrenceLength),
+    occurrence: z.string().max(ATTENTION_DISMISSAL_LIMITS.workflowStopLength),
   })
-  .strict();
+  .strict()
+  .refine(key => isWorkflowItemId(key.itemId) || key.occurrence.length <= ATTENTION_DISMISSAL_LIMITS.occurrenceLength);
 export type AttentionDismissalKey = z.infer<typeof AttentionDismissalKeySchema>;
 
 /**
@@ -1964,7 +1984,7 @@ export interface AttentionDismissal extends AttentionDismissalKey {
  * dismissal, so it cannot be the operator's latest word on the row. No browser clock is
  * involved; every revision is the daemon's.
  */
-export const AttentionDismissalWriteSchema = AttentionDismissalKeySchema.extend({
+export const AttentionDismissalWriteSchema = AttentionDismissalKeySchema.safeExtend({
   basis: z.number().int().nonnegative(),
 }).strict();
 export type AttentionDismissalWrite = z.infer<typeof AttentionDismissalWriteSchema>;
@@ -1987,8 +2007,8 @@ export const DismissAttentionItemsSchema = z
   .strict();
 
 /**
- * The Stuck rules a "Remind me later" can name: every `StallKind`. A snooze hides only the rule
- * it names, so a session that stalls under another rule shows its Stuck row at once.
+ * Append-only rules for Remind me later. Stuck follows the stall kind. A workflow reminder
+ * follows one stop, including when a new stop has the same kind as its predecessor.
  */
 export const ATTENTION_SNOOZE_RULES = [
   "escalated",
@@ -1996,18 +2016,17 @@ export const ATTENTION_SNOOZE_RULES = [
   "unfinished-work",
   "workflow-parked",
   "workflow-unstarted",
-] as const satisfies readonly StallKind[];
-/** A stall rule a Stuck snooze can name. */
+  "workflow-run",
+] as const satisfies readonly (StallKind | "workflow-run")[];
+/** The rule a reminder hides. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
 // Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
 const _everyStallKindSnoozable: Exclude<StallKind, AttentionSnoozeRule> extends never ? true : never = true;
 void _everyStallKindSnoozable;
 
 /**
- * A Stuck row the operator asked to be reminded about later (`attention_snoozes`), as
- * `GET /api/attention/snoozes` returns it. `itemId` is the row's own id, `stuck:<sessionId>`, so a
- * session holds at most one. It hides the row while the stall's rule is `rule` and the daemon's
- * clock is before `until`; the daemon's snooze sweep deletes it once `until` has passed.
+ * A reminder returned by GET /api/attention/snoozes. The item id is `stuck:<sessionId>` or
+ * `workflow-run:<runId>:<stopKey>`. The daemon's sweep deletes it once `until` has passed.
  */
 export interface AttentionSnooze {
   itemId: string;
@@ -2017,17 +2036,20 @@ export interface AttentionSnooze {
 }
 
 /**
- * Remind me later on a Stuck row (`POST /api/attention/snoozes`). The daemon computes `until` from
+ * Remind me later on an Inbox row (`POST /api/attention/snoozes`). The daemon computes `until` from
  * its own clock and the chosen preset, so no browser clock is ever stored. A newer snooze of the
  * same row replaces the older one.
  */
 export const SnoozeAttentionItemSchema = z
   .object({
-    itemId: z.string().regex(/^stuck:./).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
+    itemId: z.string().max(ATTENTION_DISMISSAL_LIMITS.itemIdLength + ATTENTION_DISMISSAL_LIMITS.workflowStopLength),
     rule: z.enum(ATTENTION_SNOOZE_RULES),
     delay: z.enum(REVIEW_SNOOZE_DELAY_IDS),
   })
-  .strict();
+  .strict()
+  .refine(row => row.rule === "workflow-run"
+    ? isWorkflowSnoozeId(row.itemId)
+    : /^stuck:./.test(row.itemId) && row.itemId.length <= ATTENTION_DISMISSAL_LIMITS.itemIdLength);
 export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 
 /**
@@ -5034,8 +5056,9 @@ export const UI_CONFIG_DEFAULTS = {
    */
   inbox: {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
-    workflowRuns: { stallMinutes: 15 },
+    workflowRuns: { stallMinutes: 15, alerts: "off" as const },
     writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
+    automaticSummaries: DEFAULT_INBOX_AUTOMATIC_SUMMARIES as boolean,
   },
   /**
    * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
@@ -5168,6 +5191,8 @@ export const UI_CONFIG_DEFAULTS = {
  */
 export const UI_CONFIG_LIST_MAX = 1_000;
 
+export const WorkflowAlertsSchema = z.enum(["off", "hard", "all"]);
+export type WorkflowAlerts = z.infer<typeof WorkflowAlertsSchema>;
 export const WorkflowStallMinutesSchema = z.number().int().min(5).max(240);
 
 export const UiConfigSchema = z.object({
@@ -5288,11 +5313,16 @@ export const UiConfigSchema = z.object({
         >)
         .prefault({}),
       workflowRuns: z.object({
+        alerts: WorkflowAlertsSchema.catch(UI_CONFIG_DEFAULTS.inbox.workflowRuns.alerts),
         stallMinutes: WorkflowStallMinutesSchema.catch(UI_CONFIG_DEFAULTS.inbox.workflowRuns.stallMinutes),
       }).prefault(UI_CONFIG_DEFAULTS.inbox.workflowRuns),
       writtenDetail: InboxWrittenDetailSchema
         .default(UI_CONFIG_DEFAULTS.inbox.writtenDetail)
         .catch(UI_CONFIG_DEFAULTS.inbox.writtenDetail),
+      automaticSummaries: z
+        .boolean()
+        .default(UI_CONFIG_DEFAULTS.inbox.automaticSummaries)
+        .catch(UI_CONFIG_DEFAULTS.inbox.automaticSummaries),
     })
     .prefault({}),
   /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
@@ -5561,8 +5591,8 @@ export const UiConfigPatchSchema = z.preprocess(
     voice: VoiceUiConfigPatchSchema.optional(),
     // Strict for the same reason: an unknown size or side is a 400, never a stored default.
     copilot: CopilotConsoleConfigPatchSchema.optional(),
-    // Partial inbox update: preserves untouched sibling categories and `writtenDetail`, while
-    // rejecting unknown `writtenDetail` values instead of silently defaulting them.
+    // Partial inbox update: preserves untouched sibling categories, `writtenDetail`, and
+    // `automaticSummaries`, while rejecting invalid values instead of silently defaulting them.
     inbox: z
       .object({
         categories: z
@@ -5574,12 +5604,20 @@ export const UiConfigPatchSchema = z.preprocess(
           )
           .strict()
           .optional(),
-        workflowRuns: z.object({ stallMinutes: WorkflowStallMinutesSchema }).strict().optional(),
+        workflowRuns: z.object({
+          stallMinutes: WorkflowStallMinutesSchema.optional(),
+          alerts: WorkflowAlertsSchema.optional(),
+        }).strict().refine(value => value.stallMinutes !== undefined || value.alerts !== undefined).optional(),
         writtenDetail: InboxWrittenDetailSchema.optional(),
+        automaticSummaries: z.boolean().optional(),
       })
       .strict()
       .refine(
-        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined || o.workflowRuns !== undefined,
+        (o) =>
+          (o.categories !== undefined && Object.keys(o.categories).length > 0)
+          || o.writtenDetail !== undefined
+          || o.automaticSummaries !== undefined
+          || o.workflowRuns !== undefined,
         { message: "empty inbox config update" },
       )
       .optional(),
@@ -7366,6 +7404,14 @@ export const SessionActionAttemptStateSchema = z.object({
    * written before the field existed keeps parsing.
    */
   sessionMissingSince: z.number().int().nullable().optional().default(null),
+  /**
+   * An agent setup task's Pull Request action only: the push its packet asks for, recorded when
+   * the packet is prepared. `branch` is the one branch the packet tells the agent to push (null
+   * when it names none and asks for a new branch). The packet's words are rendered from it and the
+   * send-time pre-push check validates it, so neither reads the other. Absent on every other
+   * action and on rows written before it existed.
+   */
+  setupPush: z.object({ branch: z.string().nullable() }).nullable().optional(),
 });
 
 /** The build's per-adapter answer, as the browser receives it. Never re-derived client-side. */
@@ -8604,6 +8650,7 @@ export const CancelWorkflowRunSchema = z.object({
 export const WorkflowRunActionSchema = z.object({
   requestId: z.string().min(1).max(200),
 });
+export const CancelAndPublishSchema = WorkflowRunActionSchema.extend({ publish: z.boolean().optional() }).strict();
 export type WorkflowRunAction = z.infer<typeof WorkflowRunActionSchema>;
 
 export const RecoverStaleInspectorGrantSchema = z.object({

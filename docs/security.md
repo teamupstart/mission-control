@@ -68,6 +68,39 @@ requests. Audio stays with the listener.
   including when there is no key, **Decision model** is **Off**, or the key provider fails.
   Turn **Voice addressing** off in **Feature flags > Advanced** to stop both paths and Voice.
 
+### Automatic Inbox summaries
+
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is enabled,
+`ui.inbox.automaticSummaries` defaults on with an explicit operator-only opt-out in **Settings >
+Inbox** and at first exposure in the Inbox. It is separate from spoken routing consent and
+private announcement wording:
+
+- **Strict original-provider pinning.** At Reply verification, each harness capability verifies
+  that the session is a daemon-managed embedded (`sdk`) Claude, Codex, or Gemini session launched
+  directly from the daemon environment (with no conflicting saved agent-environment overrides for
+  that provider's auth, config directory, or endpoint), checks the turn's generation metadata, and
+  hashes the provider and account/endpoint scope into an opaque digest (`provider_provenance`);
+  raw credentials, API keys, and endpoint URLs are never persisted or sent to the browser. Before
+  running `inbox-summary`, the daemon rechecks that every eligible Reply shares the exact same
+  verified provider and live daemon digest, that no conflicting saved agent-environment override
+  was added, and that the provider's active transport proves an isolated, tool-free, non-persistent
+  call (Claude SDK/print with `persistSession: false` / `--no-session-persistence`, Codex `exec`
+  with `--ephemeral` and `history.persistence="none"`, or Gemini Gen AI SDK). Terminal sessions
+  (whose shell environment the daemon cannot inspect), Pi sessions (which use Pi's own auth store),
+  Factory Droid sessions, mixed/proxied routes, and non-isolated transports stay on the local
+  preview without cross-provider fallback.
+- **Activation boundary and bounded input.** A durable activation epoch prevents pre-activation,
+  legacy, or pre-opt-out Replies from being sent retroactively on enable, restart, restore, or
+  unmute. Only sanitized written Reply bodies and temporary source ordinals (2 to 12 complete
+  Replies, up to 24 KiB combined) are sent; transcripts, Reports, attachments, questions, forms,
+  audio, request markers, validated `<spoken>` blocks, and locally detected secrets stay out.
+- **Extractive validation and ephemeral storage.** Before caching or publishing, the daemon checks
+  every returned paragraph verbatim against the live snapshot and requires all distinct updates
+  and corrections intact. Summaries live only in bounded daemon memory (at most 100 groups, 4 KiB
+  each), never in SQLite, backups, persistent browser storage, or diagnostics. Diagnostics record
+  only counts, safe reason codes, runner ids, and latency. Opting out aborts in-flight jobs and
+  clears derived text immediately, though text already sent to a provider cannot be recalled.
+
 ### Saved voice decision keys
 
 The daemon stores keys saved in Voice settings in `<state home>/voice/decision-key.json`.
@@ -507,6 +540,39 @@ running Claude session to anyone signed in to the operator's claude.ai account, 
   never read as the phone's. This reads the transcript the way every other operator turn is read:
   a process that can write the session's transcript file can already write rows that read as the
   operator, and Remote Control does not widen that.
+- **Phone inbox answers.** `POST /mcp/remote-inbox/list` and `/mcp/remote-inbox/answer` serve
+  the session's own MCP child: they need the machine token and find the calling session from the
+  environment the MCP child reports, as the MCP review channel does. An answer is recorded as `human`
+  only when every condition holds: the flag and the session's Remote Control are on; the call
+  falls inside a Remote Control turn the driver is tracking now (Phase 4's proof: a turn the CLI
+  started for a command Mission Control did not send), and that turn's text is known; the card
+  is pending and in scope (a task session's own cards, or any card for a resident); and the card
+  was first shown in an earlier Remote Control turn of this session, either by a list call or by
+  being relayed as a tool approval card. The daemon keeps the first turn that showed each card
+  and refuses an answer in that same turn, so the answer comes from a later message the operator
+  typed after the card was relayed to them. Without it, an agent steered by text it read could file a declined call
+  and approve its own card in one turn. What remains is the operator's own later message: an
+  agent can still misreport a card or misread an answer, which `reviews.via` keeps auditable
+  (it records the answering prompt). Each refusal is one
+  sentence the agent relays. The answer goes through the review manager, never through
+  `POST /api/reviews/:id/resolve`, whose caller rules are unchanged, and `control_session`
+  answers stay `session:<id>`. Because the phone answer is the operator's, it counts as
+  verified for workflow decisions (on an eligible question answered with text), and an intent
+  card records it with the surface `remote`. It does not confirm a Goal amendment: that keeps
+  its desktop-click rule, so the phone can keep the current Goal but a confirm is refused with
+  "Confirm the amendment in the desktop app." `reviews.via` records the turn (command id, prompt text and device) beside the
+  answer.
+- **Relayed approvals.** In a Remote Control turn, a tool call that would hold for permission is
+  denied at once and filed as an approval card (the same call repeated while its card is open
+  points at that card). An approving answer recorded as `human`, from the phone or the
+  dashboard, stores a one-time allow; a Foreman or `session:<id>` approval stores nothing. The allow is
+  keyed by session, tool name and the input as canonical JSON
+  (keys sorted at every depth). A later call that matches it exactly is allowed once and the
+  allow is removed; it lapses after 10 minutes. A deny or no answer stores nothing, a different
+  input or tool does not match. The allows and the pending cards' call bindings live only in
+  memory. After a restart, an old card can record an answer, but the call must request a fresh
+  approval. Dashboard-started turns keep the held approval, and Copilot and
+  sessions launched with the preview off get no gate at all.
 
 ## Inbox card answers
 

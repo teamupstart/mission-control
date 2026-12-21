@@ -1543,6 +1543,112 @@ for (const eligibleSibling of [true, false]) {
   });
 }
 
+test("an automatic retry that reaches End settles before parking an exhausted sibling", async () => {
+  const id = "auto-infra-sibling-end";
+  const store = seedSubmission(id, {
+    ...graph,
+    edges: graph.edges.map(edge => edge.id === "p1-fail" ? { ...edge, target: "end", targetPort: "terminal" } : edge),
+  });
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  let now = Date.now();
+  let firstCalls = 0;
+  let siblingCalls = 0;
+  const timeout = deferred();
+  const siblingFailure = deferred();
+  const runner = providerRetryRunner(async prompt => {
+    if (prompt.includes("PASS_PERSONA")) {
+      if (++firstCalls === 3) {
+        return JSON.stringify({
+          verdict: "fail", summary: "Review rejected", confidence: 0.9,
+          requestedChanges: [{ basis: "substantive", title: "Missing verification", rationale: "The submission needs a focused check",
+            evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }],
+        });
+      }
+      if (firstCalls === 2) await timeout.promise;
+      throw new Error("codex exec timed out");
+    }
+    if (++siblingCalls === 2) await siblingFailure.promise;
+    throw new Error("connection reset: sibling");
+  });
+  const engine = hostSuspendEngine(store, runner, () => now, scriptedSuspend().clock, () => true);
+  try {
+    engine.start();
+    engine.activateSubmission(submissionId);
+    await waitFor(() => firstCalls === 2 && siblingCalls === 2);
+    timeout.resolve();
+    await waitFor(() => store.runSummary(runId)?.infrastructureFailure?.retryAt === now + 300_000);
+    siblingFailure.resolve();
+    await waitFor(() => store.latestAttemptForNode(submissionId, "p2")?.state === "error");
+    now += 300_000;
+    engine.retryPausedInfrastructure();
+    await waitFor(() => store.latestAttemptForNode(submissionId, "p1")?.state === "completed");
+    assert.equal(store.getRun(runId)?.currentPhase, "failed_outcome");
+    assert.equal(store.getRun(runId)?.status, "failed");
+    assert.equal(store.getSubmission(submissionId)?.status, "failed");
+    assert.equal(store.latestAttemptForNode(submissionId, "end")?.state, "completed");
+    assert.equal(store.infrastructureAutoRetries(runId, submissionId), 1);
+  } finally {
+    timeout.resolve();
+    siblingFailure.resolve();
+    store.cancelRun(runId, "test_cleanup", now);
+    await engine.stop();
+  }
+});
+
+test("an automatic provider refusal settles the attempt after a sibling stops the submission", async () => {
+  const id = "auto-infra-stopped-by-sibling";
+  const store = seedSubmission(id, graph);
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  let now = Date.now();
+  let firstCalls = 0;
+  let siblingCalls = 0;
+  const automaticRefusal = deferred();
+  const siblingFailure = deferred();
+  const runner = providerRetryRunner(async prompt => {
+    if (prompt.includes("PASS_PERSONA")) {
+      if (++firstCalls <= 2) throw new Error("codex exec timed out");
+      await automaticRefusal.promise;
+      throw new ProviderFailure("Provider capacity temporarily unavailable", "api_error");
+    }
+    if (++siblingCalls === 1) await siblingFailure.promise;
+    throw new Error("Invalid sibling provider configuration");
+  });
+  const engine = hostSuspendEngine(store, runner, () => now, scriptedSuspend().clock, () => true);
+  try {
+    engine.activateSubmission(submissionId);
+    // This sibling is already in backoff when the timeout starts the cool-off.
+    const sibling = store.latestAttemptForNode(submissionId, "p2")!;
+    store.finishAttempt(sibling.id, { state: "retry_wait", retryAt: now + 300_000 }, now);
+    engine.start();
+    await waitFor(() => store.runSummary(runId)?.infrastructureFailure?.retryAt === now + 300_000);
+    now += 300_000;
+    engine.retryPausedInfrastructure();
+    await waitFor(() => firstCalls === 3 && siblingCalls === 1);
+    const automatic = store.latestAttemptForNode(submissionId, "p1")!;
+    assert.equal(automatic.reviewInput?.autoInfrastructureRetry, true);
+    siblingFailure.resolve();
+    await waitFor(() => store.getRun(runId)?.status === "blocked");
+    const siblingStop = store.getRun(runId)?.gateState;
+    assert.match(JSON.stringify(siblingStop), /Invalid sibling provider configuration/);
+    assert.equal(store.getAttempt(automatic.id)?.state, "running");
+
+    automaticRefusal.resolve();
+    await engine.stop();
+    assert.equal(store.getAttempt(automatic.id)?.state, "error");
+    assert.match(store.getAttempt(automatic.id)?.error ?? "", /Provider capacity temporarily unavailable/);
+    assert.deepEqual(store.getRun(runId)?.gateState, siblingStop);
+    assert.equal(store.getSubmission(submissionId)?.status, "failed");
+    assert.equal(store.infrastructureAutoRetries(runId, submissionId), 1);
+  } finally {
+    siblingFailure.resolve();
+    automaticRefusal.resolve();
+    store.cancelRun(runId, "test_cleanup", now);
+    await engine.stop();
+  }
+});
+
 test("a provider disconnect recovers on the first cool-off without changing the submission", async () => {
   const store = seedSubmission("auto-infra-connection", providerRetryGraph);
   const runId = "run-auto-infra-connection";

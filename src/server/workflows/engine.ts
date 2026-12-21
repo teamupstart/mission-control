@@ -138,10 +138,11 @@ function personaCorrectionBudget(attempt: WorkflowNodeAttempt): number {
   return attempt.reviewInput && !attempt.reviewInput.autoInfrastructureRetry ? 2 : 1;
 }
 
-function latestNodeAttempts(attempts: readonly WorkflowNodeAttempt[]): WorkflowNodeAttempt[] {
+export function latestNodeAttempts(attempts: readonly WorkflowNodeAttempt[]): WorkflowNodeAttempt[] {
   const latest = new Map<string, WorkflowNodeAttempt>();
   for (const attempt of attempts) {
-    if ((latest.get(attempt.nodeId)?.attempt ?? 0) < attempt.attempt) latest.set(attempt.nodeId, attempt);
+    const previous = latest.get(attempt.nodeId);
+    if (!previous || previous.attempt < attempt.attempt) latest.set(attempt.nodeId, attempt);
   }
   return [...latest.values()];
 }
@@ -954,17 +955,6 @@ export class WorkflowEngine {
       const pending = this.store.listAttempts(submission.id);
       const actionBusy = pending.some((attempt) =>
         ["waiting", "queued", "running", "retry_wait"].includes(attempt.state));
-      // A successful automatic retry can leave a second exhausted Persona in the same wave.
-      // Park it only once there is no remaining evaluator or receipt to advance.
-      if (!changed && !actionBusy && pending.some(attempt =>
-        attempt.state === "completed" && attempt.reviewInput?.autoInfrastructureRetry)) {
-        const failed = latestNodeAttempts(pending).find(attempt => attempt.state === "error");
-        if (failed) {
-          const transport = this.eligiblePersonaTransport(failed);
-          this.blockInfrastructure(failed, run.id, failed.error ?? "Persona review failed", transport);
-          return;
-        }
-      }
       if (!actionBusy && activatedActions.length > 0) {
         // Stable node order, and the graph's own array IS that order: node ids are reused
         // across every publish of a workflow, so two authors of the same pipeline get the
@@ -1129,6 +1119,17 @@ export class WorkflowEngine {
         this.store.appendEvent(submission.runId, "workflow_end", packet, this.now());
         this.settleEnd(submission, version, endOutcome, { ...packet, completionPolicy: "none" });
         return;
+      }
+      // An automatic retry can leave an exhausted sibling. Park it only after ready receipts
+      // have advanced and any reached End has had a chance to settle the run.
+      if (!changed && !actionBusy && pending.some(attempt =>
+        attempt.state === "completed" && attempt.reviewInput?.autoInfrastructureRetry)) {
+        const failed = latestNodeAttempts(pending).find(attempt => attempt.state === "error");
+        if (failed) {
+          const transport = this.eligiblePersonaTransport(failed);
+          this.blockInfrastructure(failed, run.id, failed.error ?? "Persona review failed", transport);
+          return;
+        }
       }
     }
   }
@@ -2547,9 +2548,12 @@ export class WorkflowEngine {
   private blockProviderRetryExhausted(attempt: WorkflowNodeAttempt, runId: string, reason: string): void {
     const run = this.store.getRun(runId);
     const submission = this.store.getSubmission(attempt.submissionId);
-    const error = attempt.reviewInput?.autoInfrastructureRetry ? reason : `Provider retry window exhausted: ${reason}`;
+    const automaticRetry = attempt.reviewInput?.autoInfrastructureRetry === true;
+    const error = automaticRetry ? reason : `Provider retry window exhausted: ${reason}`;
     if (run?.status !== "running" || submission?.status !== "running") {
-      if (this.isInfrastructureCooling(run, submission)) {
+      const state = this.store.getAttempt(attempt.id)?.state;
+      const cooling = this.isInfrastructureCooling(run, submission);
+      if ((state === "running" && (automaticRetry || cooling)) || (state === "error" && cooling)) {
         this.store.finishAttempt(attempt.id, { state: "error", error }, this.now());
         this.onRunChanged(runId);
       }
@@ -3114,11 +3118,8 @@ export class WorkflowEngine {
       || typeof run.gateState.error !== "string" || !isUsageExhaustion(run.gateState.error)) return;
     const submission = this.store.latestSubmission(run.id);
     if (submission?.status !== "failed") return;
-    const latest = new Map<string, WorkflowNodeAttempt>();
-    for (const attempt of this.store.listAttempts(submission.id)) {
-      if ((latest.get(attempt.nodeId)?.attempt ?? 0) < attempt.attempt) latest.set(attempt.nodeId, attempt);
-    }
-    const failed = [...latest.values()].filter(a => a.state === "error" || a.state === "cancelled");
+    const failed = latestNodeAttempts(this.store.listAttempts(submission.id))
+      .filter(attempt => attempt.state === "error" || attempt.state === "cancelled");
     const gateNode = run.gateState.nodeId;
     if (!failed.some(a => a.state === "error" && a.nodeId === gateNode)
       || !failed.every(a => {

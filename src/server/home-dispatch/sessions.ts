@@ -25,8 +25,8 @@ import { REPO_SETUP_FLAG_ID, type RepoSetupRegistrationBlock } from "@shared/rep
 import {
   REPO_SETUP_REGISTRATION_BUDGET_MS,
   repoSetupRegistrationBlock,
-  repoSetupViewWithin,
 } from "../repo-setup/state.ts";
+import { repoSetupViewOrPending, type RegistrationViewOptions } from "../repo-setup/pending-view.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P3. `POST /dispatch/sessions` registers a home session (spec 7.2), and this file holds
@@ -349,7 +349,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
   const trust = autoTrustRepository(repoRoot, undefined, created);
   const counts = sessionCounts(deps, repoRoot, body.sessionId);
   const global = registrationGlobal(deps, repoRoot, body.sessionId);
-  const repoSetup = await registrationRepoSetup(body, repoRoot, created);
+  const setup = await registrationRepoSetup(body, repoRoot, created);
   const answer: HomeSessionRegistrationAnswer = {
     sessionId: body.sessionId,
     repoRoot,
@@ -374,39 +374,54 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
         }
       : {}),
     ...(trust ? { trust } : {}),
-    ...(repoSetup ? { repoSetup } : {}),
+    ...(setup?.block ? { repoSetup: setup.block } : {}),
+    ...(setup?.pending ? { repoSetupPending: true as const } : {}),
   };
   return c.json(answer);
 };
 
 /**
- * The registration answer's `repoSetup` block (`docs/repo-setup.md`), or null. Only while the
- * `repo-setup` flag is on, for the registration that created the session's row from an
- * interactive `startup` before its first prompt, and only when the view says `show`. The view has
- * `REPO_SETUP_REGISTRATION_BUDGET_MS`: the launcher waits for this answer, so a check that takes
- * longer, or fails, omits the block and never fails registration.
+ * What a registration says about the agent setup row (`docs/repo-setup.md`), or null. Only while
+ * the `repo-setup` flag is on, for the registration that created the session's row from an
+ * interactive `startup` before its first prompt. The view has `REPO_SETUP_REGISTRATION_BUDGET_MS`
+ * because the launcher waits for this answer: within it the answer carries the `block` (when the
+ * view says `show`) or nothing, and a view still running at the deadline is not aborted but left
+ * to finish under this session's id, with `pending: true` in its place
+ * (`POST /dispatch/repo-setup/pending` reads it). A failed check omits the block and never fails
+ * registration.
  */
 let registrationBudgetMs = REPO_SETUP_REGISTRATION_BUDGET_MS;
 
 /**
  * Replace the registration's setup-check budget, or restore it with null. A test that asserts the
- * block is present uses a long budget so a loaded machine cannot turn it into a timeout; the test
- * of the timeout itself keeps the real one.
+ * block is present uses a long budget so a loaded machine cannot turn it into a pending answer;
+ * the test of the deadline itself keeps the real one.
  */
 export function setRepoSetupRegistrationBudgetForTesting(ms: number | null): void {
   registrationBudgetMs = ms ?? REPO_SETUP_REGISTRATION_BUDGET_MS;
+}
+
+let registrationViewOptions: RegistrationViewOptions = {};
+
+/**
+ * Replace how the registration computes its setup view (a test controls when it finishes), or
+ * restore the real one with null. The budget is separate and stays the real 500 ms.
+ */
+export function setRepoSetupRegistrationViewForTesting(options: RegistrationViewOptions | null): void {
+  registrationViewOptions = options ?? {};
 }
 
 async function registrationRepoSetup(
   body: HomeSessionRegistration,
   repoRoot: string | null,
   created: boolean,
-): Promise<RepoSetupRegistrationBlock | null> {
+): Promise<{ block: RepoSetupRegistrationBlock | null; pending: boolean } | null> {
   if (!repoRoot || !created || body.source !== "startup" || !body.interactive || !body.beforeFirstPrompt) return null;
   if (!featureEnabled(REPO_SETUP_FLAG_ID)) return null;
   try {
-    const view = await repoSetupViewWithin(repoRoot, registrationBudgetMs);
-    return view ? repoSetupRegistrationBlock(view) : null;
+    const result = await repoSetupViewOrPending(body.sessionId, repoRoot, registrationBudgetMs, registrationViewOptions);
+    if (result.pending) return { block: null, pending: true };
+    return { block: result.view ? repoSetupRegistrationBlock(result.view) : null, pending: false };
   } catch {
     return null;
   }

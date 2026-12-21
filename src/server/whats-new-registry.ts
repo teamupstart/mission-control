@@ -1,6 +1,7 @@
 import {
   ACHIEVEMENTS_FLAG_ID,
   COPILOT_FLAG_ID,
+  GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
   HERDR_DESKTOP_FLAG_ID,
   INBOX_TITLE_BAR_FLAG_ID,
   RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
@@ -19,6 +20,14 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     body: "On a Mac, choose Herdr Desktop as a harness's Terminal under Settings > Harnesses, and new sessions open as spaces in its window, where you can type to them, read them and focus them. Its Setup row checks that the window and its core are running and can open the app for you.",
     illustration: "setup",
     action: { label: "Open Setup", target: "settings/setup" },
+  },
+  {
+    id: "github-kind-mapping-preview",
+    introducedIn: "2.8.0",
+    featureFlag: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+    title: "Turn GitHub issue labels into task kinds",
+    body: "GitHub Issues sources use labels to file bug fixes, feature work, and documentation tasks. Edit the rules under Advanced settings for each source.",
+    action: { label: "Open Task sources", target: "settings/task-sources" },
   },
   {
     id: "resident-standing-instructions-preview",

@@ -183,6 +183,23 @@ export const RepoSetupRegistrationBlockSchema = z.object({
 });
 export type RepoSetupRegistrationBlock = z.infer<typeof RepoSetupRegistrationBlockSchema>;
 
+/**
+ * `POST /dispatch/repo-setup/pending`, the one read a mod makes after a registration answered
+ * `repoSetupPending: true`. The repository is the stored session's, never the body's.
+ */
+export const HomeRepoSetupPendingRequestSchema = z.object({ sessionId: Text });
+export type HomeRepoSetupPendingRequest = z.infer<typeof HomeRepoSetupPendingRequestSchema>;
+
+/**
+ * The 200 answer to `POST /dispatch/repo-setup/pending`: the registration block when the setup
+ * view finished and says `show`, and `{}` for everything else (the view says hide, it did not
+ * finish in time, the result is gone, or the session is not eligible or not registered). Never a refusal for those.
+ */
+export const HomeRepoSetupPendingAnswerSchema = z.object({
+  repoSetup: RepoSetupRegistrationBlockSchema.optional(),
+});
+export type HomeRepoSetupPendingAnswer = z.infer<typeof HomeRepoSetupPendingAnswerSchema>;
+
 /* ------------------------------------------------------------------ words (plan 4.7) */
 
 /** Each reason as the note words it. */

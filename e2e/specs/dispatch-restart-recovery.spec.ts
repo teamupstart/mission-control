@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
@@ -280,6 +280,46 @@ test("a dispatch into a clone that is still downloading says so and retries once
   await expect.poll(async () => (await taskState(daemon, taskId))?.status ?? null).toBe(
     "running",
   );
+});
+
+test("a moving default exhausts three attempts and the same Backlog card can launch again", async ({
+  dashboard,
+  daemon,
+}) => {
+  const title = "Start once the default branch settles";
+  const taskId = await seedBacklogTask(daemon, title);
+  await useBoardLayout(dashboard, daemon);
+
+  // Advance the fixture's bare origin after serving each Git request. The next
+  // advertisement is always newer than the successful fetch, without a timer.
+  const uploadPack = join(daemon.home, "moving-default");
+  writeFileSync(uploadPack, `#!/bin/sh
+set -eu
+git upload-pack "$1"
+cd "$1"
+next=$(git -c user.name=e2e -c user.email=e2e@example.com commit-tree 'HEAD^{tree}' -p HEAD -m advance)
+git update-ref HEAD "$next"
+`, { mode: 0o755 });
+  const config = (...args: string[]) => execFileSync("git", ["-C", daemon.repo, "config", ...args]);
+  config("remote.origin.uploadpack", `'${uploadPack.replaceAll("'", "'\\''")}'`);
+  const card = dashboard.locator(".bl-card", { hasText: title });
+  const launch = card.getByRole("button", { name: "launch new agent" });
+  try {
+    await launch.click();
+    await expect(card.getByRole("status")).toContainText("the remote moved during the observation on all 3 attempts");
+    await expect(card.getByRole("status")).toContainText("nothing was provisioned, so this can be retried");
+    await expect(launch).toBeEnabled();
+    expect((await taskState(daemon, taskId))?.status).toBe("backlog");
+    if (process.env.MC_E2E_EVIDENCE) {
+      mkdirSync(EVIDENCE, { recursive: true });
+      await card.screenshot({ path: join(EVIDENCE, "moving-default.png") });
+    }
+  } finally {
+    config("--unset", "remote.origin.uploadpack");
+  }
+  await launch.click();
+  await expect.poll(async () => (await taskState(daemon, taskId))?.status, { timeout: 60_000 }).toBe("running");
+  await expect(dashboard.getByRole("button", { name: `Open ${title}`, exact: true })).toBeVisible();
 });
 
 test.describe("transient Git ref contention", () => {

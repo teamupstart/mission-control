@@ -161,6 +161,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/shaping/transports/group-stdio.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "a stdio MCP shaper's server, resolved through the locator by the mcp transport and spawned without a shell in its own process group, stopped with its group when the run ends" },
   ],
+  "src/server/terminal/herdr-desktop-client.ts": [
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Herdr Desktop path resolved by the catalog-backed bin spec; spawned bare, detached and unreferenced so the window it raises or opens never belongs to the daemon" },
+  ],
   "src/server/terminal/herdr-client.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Herdr path resolved by the catalog-backed status probe before server startup" },
   ],

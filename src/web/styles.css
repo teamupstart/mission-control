@@ -8628,6 +8628,41 @@ a.btn {
   font-size: 13px;
 }
 
+.wt-case, .wt-case-details {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.wt-case {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-block: 10px;
+  border-top: 1px solid var(--border);
+}
+.wt-case-details {
+  margin-top: 4px;
+  flex-direction: column;
+  font-size: 12px;
+}
+.wt-case-details code { white-space: pre-wrap; }
+.wt-inspect { container-type: inline-size; }
+.wt-inspect .wt-inbox-table { table-layout: fixed; overflow-wrap: anywhere; }
+.wt-inspect .wt-inbox-col-size { width: 72px; }
+.wt-inspect th:nth-child(2) { width: 21%; }
+.wt-inspect th:nth-child(3) { width: 18%; }
+@container (width < 620px) {
+  .wt-inspect .wt-inbox-table thead { display: none; }
+  .wt-inspect .wt-inbox-table tr {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr);
+    border-bottom: 1px solid var(--border);
+  }
+  .wt-inspect .wt-inbox-table tbody td { grid-column: 2; border: none; text-align: left; padding-block: 4px; }
+  .wt-inspect .wt-inbox-table tbody td:first-child { grid-column: 1; grid-row: 1 / 5; }
+}
+
 /* Automatic worktree cleanup card in the Attention Inbox (Variant B: Compact Triage Table). */
 .inbox-worktree-cleanup {
   border-left: 3px solid var(--attention);
@@ -27240,6 +27275,48 @@ button.wf-carried.is-link:focus-visible {
 }
 .ts-defaults {
   margin-top: 14px;
+}
+.ts-kind-mapping {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.ts-kind-mapping summary,
+.ts-kind-mapping-body {
+  padding: 10px 12px;
+}
+.ts-kind-mapping summary {
+  cursor: pointer;
+}
+.ts-kind-mapping summary .settings-hint {
+  float: inline-end;
+}
+.ts-kind-mapping-body {
+  border-top: 1px solid var(--border-soft);
+}
+.ts-kind-mapping fieldset {
+  border: 0;
+  margin: 0;
+  min-inline-size: 0;
+  padding: 0;
+}
+.ts-kind-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(5rem, .8fr) auto;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ts-kind-rule :is(input, select) {
+  width: 100%;
+  min-width: 0;
+}
+.ts-kind-rule-actions {
+  display: flex;
+  gap: 4px;
+}
+.ts-kind-rule-actions .btn {
+  padding: 5px;
 }
 /* ---- the write-back block ----
    Set apart from the sweep settings above it with a rule rather than only with a heading,
@@ -51453,4 +51530,93 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+
+/* ---- The agent setup note in the new-task form, and its Settings list ---- */
+/* Shares `.dispatch-wait-note`'s box and, like `.si-note`, not its amber: a suggestion about a
+   repository is a note the eye may skip, and the form's caution colour is kept for notes that say
+   this dispatch will not go as expected. Only theme tokens, so light and dark both read. */
+.rs-note {
+  align-items: stretch;
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--fg);
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rs-line {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.rs-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rs-open {
+  font-weight: 600;
+}
+
+/* A receipt with no link hides on a click, so the pointer says it will. */
+.rs-receipt:not(:has(.rs-open)) {
+  cursor: pointer;
+}
+
+.rs-never {
+  border-top: 1px solid var(--border);
+  margin-top: 18px;
+  padding-top: 14px;
+}
+
+.rs-never-heading {
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+
+.rs-never-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.rs-never-row {
+  align-items: center;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: 8px 11px;
+}
+
+.rs-never-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rs-never-path {
+  color: var(--muted);
+  font: 11px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rs-never-when {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
 }

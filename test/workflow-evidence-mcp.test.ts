@@ -183,6 +183,33 @@ for (const input of [
   assert.deepEqual(fake.calls.map(call => call.path), ["/api/health"]);
 });
 
+test("text withdrawal reaches a capable daemon and cannot silently disappear on an older one", async () => {
+  const input = { withdrawClientItemIds: ["old"] };
+  const fake = requester(true);
+  assert.ok((await submitWorkflowEvidenceToDaemon(input, identity, fake.request)).isError);
+  assert.deepEqual(fake.calls.map(call => call.path), ["/api/health"]);
+  let posted: unknown;
+  const result = await submitWorkflowEvidenceToDaemon(input, identity, async (path, _method, body) => {
+    if (path === "/api/health") return Response.json({ service: "mission-control",
+      capabilities: [DAEMON_PROTOCOL_CAPABILITIES.workflowTextWithdrawals] });
+    posted = body;
+    return Response.json({ generation: 3 });
+  });
+  assert.equal(result.isError, false);
+  assert.deepEqual(SubmitWorkflowEvidenceSchema.parse(posted).withdrawClientItemIds, ["old"]);
+});
+
+test("text registration and withdrawal require distinct client item IDs", () => {
+  const parseWithdrawal = (id: string) => SubmitWorkflowEvidenceSchema.safeParse({
+    ...identity, artifacts: [{ kind: "text", ...artifact }], withdrawClientItemIds: [id],
+  });
+  assert.equal(parseWithdrawal("old").success, true);
+  const collision = parseWithdrawal(artifact.clientItemId);
+  assert.ok(!collision.success);
+  assert.deepEqual(collision.error.issues.map(issue => issue.path), [["withdrawClientItemIds"]]);
+  assert.match(collision.error.issues[0]!.message, /cannot be registered and withdrawn in the same call/);
+});
+
 test("coverage mutations reach a capable daemon intact", async () => {
   const input = { withdrawClientCriterionIds: ["old"], coverage: [{ ...coverage[0]!, criterionId: "c1", supersedes: ["older"] }] };
   let posted: unknown;

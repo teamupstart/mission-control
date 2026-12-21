@@ -1,8 +1,9 @@
 # Work streams: group sessions across repositories, filter by them, complete them
 
-Status: scope with every product decision made. Drafted 2026-12-19, then refined the same day in
-a grill session with Jordan (five rounds, D1 to D21 below). Implementation waits on the Phase 0
-mock-up review (D22 and D23). Owner: Jordan.
+Status: scope with every product decision made and all 30 Phase 0 Orca designs selected. Drafted
+2026-12-19, refined the same day in a grill session with Jordan (five rounds, D1 to D21 below),
+phased on 2026-12-20 (D24 to D26), and completed Phase 0 design selection on 2026-12-21 (30 views,
+D27 to D29). Winning mock-ups live under [mockups/](mockups/01-fleet-switcher.html). Owner: Jordan.
 
 The [phase index](phased-plan.md) records the merge gates, current repository findings and
 verification owners. Jordan chose repository-native planning on 2026-12-20 to keep the
@@ -86,6 +87,28 @@ waiting implementation task so that the task names the selected mock-ups it must
   window's stream filter, reveal it in All streams in that window.
 - **D26.** In the first dashboard release, voice can select an existing open work stream or
   Default in Dispatch. Keep the four guided steps.
+
+### Design decisions from Phase 0 mock-up review, 2026-12-21
+
+Per D22, where a selected mock-up differs from the provisional Section 5 placeholders, the
+selected mock-up controls and this plan is reconciled before Phase 1 starts:
+
+- **D27 (supersedes D3 placement; View 01 Option F).** The Fleet work stream switcher is a
+  thin **44px left-column swatch rail** on `--shell-frame` along the left edge of Fleet (never
+  a 5th top-bar page segment, and keeping the top bar beside search clean). Hovering or
+  focusing expands a **228px floating flyout overlay** over the canvas edge with zero layout
+  shift, carrying search, All streams, Default first, open streams with needs-you counts,
+  off-page attention beyond 50, and New / Manage actions.
+- **D28 (supersedes Section 5 Session detail chip; View 06 None).** Do not display a work
+  stream chip or badge on Session detail (`ConsoleDetail`) in either Board drill-in or Console
+  views. Keep Session detail clean; moving a running or idle session's task to another work
+  stream (D8) opens the anchored Move picker (`mockups/11-move-picker.html`) from the session
+  toolbar overflow menu (`...`) or card context menu.
+- **D29 (View 15 Option B).** Completed (archived) rows in the collapsible Completed section
+  of the Work streams page are expandable accordions that fetch and display archived task
+  history (task titles, repositories, terminal statuses) on demand via
+  `GET /api/work-streams/:id/tasks`, keeping task lists out of the bounded 72 KiB reconnect
+  snapshot.
 
 ## Design
 
@@ -188,66 +211,161 @@ a stream stays in it.
 
 An inherited stream that is archived reopens (D21).
 
-### 5. Dashboard
+### 5. Dashboard and selected designs
 
-**Stream switcher on the Fleet page (D3).** It is a compact control in the top bar beside fleet
-search, not a new page segment. A new segment trips the four guards in
-`.agents/memory/topbar-page-segment-guards.md`, and Residents and Ensembles already prove the
-route-without-segment pattern.
+All 30 touched views (the 28 baseline rows plus two companion surfaces discovered in the
+repository: **Board drill-in rail** and **Top bar & left-rail display settings**) have explicit
+Orca Dark and Orca Light selections approved by Jordan on 2026-12-21. The committed self-contained
+HTML files under `docs/plans/work-streams/mockups/` are binding specifications for Phases 1 to 3.
+Any unavoidable visual deviation requires Jordan's prior approval through `request_input`.
 
-```
-Fleet  Library  Runs  Scouts            [◆ Payments v2  ▾  ×]  [Filter sessions…]
-                                        ┌────────────────────────────────┐
-                                        │ All streams                 14 │
-                                        │ Default                      5 │
-                                        │ ◆ Payments v2  ● 2 need you  6 │
-                                        │ ◇ Onboarding revamp          3 │
-                                        │ ────────────────────────────── │
-                                        │ New work stream…               │
-                                        │ Manage work streams…           │
-                                        └────────────────────────────────┘
-```
-
+**Fleet switcher: thin 44px left-column swatch rail with hover-expand flyout (D27, View 01 Option F).**
+Lives along the left edge of Fleet on `--shell-frame`, keeping the single-row top bar clean and
+never adding a 5th page segment (honouring `.agents/memory/topbar-page-segment-guards.md`).
+- **Resting state (44px):** All streams icon, Default ring, coloured diamond swatches for open
+  streams with live orange needs-you count badges/dots, `+N` overflow indicator with attention dot
+  when more than the visible icons exist, and pinned bottom New (`+`) and Manage (`sliders`)
+  buttons.
+- **Expanded state (228px flyout overlay on hover or keyboard focus):** Floats over the left
+  canvas edge with zero board or rail reflow, exposing inline search across all open streams,
+  All streams, Default first, open streams with exact needs-you pills and session counts, an
+  off-page attention banner (`+N need you on later pages` with Load action), and New / Manage
+  footer actions.
 - **The address (D14).** The selection lives in the route, `#/fleet?stream=<id|default>`, the
   way Scouts and Runs keep their filters. It survives a reload, each window holds its own, and
-  `mctl open` can link to it. The chip shows whenever a filter is active, honouring the rule
-  beside fleet search in `src/web/App.tsx` that a filter never acts with nothing on screen
-  saying so.
-- **One filter point.** The filter is applied in the `fleet` memo in `App.tsx`, before
-  `orderSessions`, exactly where fleet search applies. Column counts, repository groups and
-  arrow-key order then agree. Search and stream filter combine. The backlog takes the same
-  filter at `visibleBacklog`.
-- **Residents (D10).** Resident cards are exempt from the stream filter.
-- **Needs-you (D11).** Each switcher row shows its daemon-computed needs-you count. The
-  attention inbox stays fleet-wide.
+  `mctl open` can link to it.
+- **One filter point.** Applied in the `fleet` memo in `App.tsx`, before `orderSessions`, right
+  where fleet search applies. Search and stream filter combine. Backlog and hibernated work take
+  the same filter at `visibleBacklog` and `visibleHibernated`.
+- **Residents (D10) and Attention (D11, D25).** Resident cards stay visible across stream filters.
+  The attention inbox stays fleet-wide. Opening a hidden session via Inbox, voice focus, or a
+  direct link clears the blocking stream filter to All streams in that window.
 
-**Dispatch field.** A **Work stream** combobox under Repo in `DispatchModal`:
+**Filtered Board, Card marker, Console rail, Board drill-in rail, and Session detail.**
+- **Filtered Board (View 02 Option A):** Standard cross-repository Kanban lanes with a slim
+  stream context strip above the lanes naming the active stream, repo count, resident exemption
+  note, Manage, and Clear filter; empty stream state offers Dispatch into stream and Show all.
+- **All-streams card marker (D17, View 03 Option B):** A quiet neutral hairline tag in
+  `SessionTile`'s `.tile-marks` where only the 6px dot carries the stream's `REPO_PALETTE` colour.
+  Shown only under All streams for non-Default cards, omitted when filtered and for Default, and
+  registered in `DISPLAY_ITEMS` (`src/web/lib/board-card.ts`, shipped on).
+- **Filtered Console rail (View 04 Option A):** Sticky stream header bar at the top of
+  `.console-rail` with swatch, name, count, and Clear (`x`), preserving standard Needs you /
+  Working / Idle tone order and Resident rows; folded 40px rail strip keeps the stream swatch
+  and asking badge.
+- **Board drill-in rail (View 05 Option B):** Single-row drill-in header whose Back button names
+  the active stream (`<- Payments v2`, accessible name `Back to the board (Payments v2)`),
+  preserving Idle collapsible sub-sections and folded strip.
+- **Session detail (D28, View 06 None):** No work stream chip or badge is rendered on
+  `ConsoleDetail` in either Board drill-in or Console views. Running and idle sessions reach the
+  anchored Move picker (`mockups/11-move-picker.html`) from the session toolbar overflow menu
+  (`...`) or card context menu.
 
-- It is preselected from the filter (D9), and **New work stream…** creates one inline.
-- It touches `DispatchDraft`, `EMPTY_DISPATCH_DRAFT`, `draftsEqual`, `draftFromTask`,
-  `taskUpdatePatch`, `nativeDispatchInput` and `DispatchSchema`, and the voice form targets (D26).
-- The guided pass keeps its four steps. The field is prefilled, so it needs no step.
+**Dispatch, Inline creation, Voice selection, Ensemble Dispatch, Move picker, Backlog, and Bulk edit.**
+- **Dispatch (View 07 Option A):** Paired two-column `Repository | Work stream` row at the top of
+  `DispatchModal` (stacking below 560px), preselected from the window's active filter (else
+  Default, D9) with a Reset to Default link; shared across Dispatch, Add to backlog, and edit
+  backlog task; 4-step Guided pass stays unchanged.
+- **Inline creation (View 08 Option A):** Choosing `New work stream...` swaps the combobox
+  popover body into a compact create form (1-48 char name with counter, 6 circular swatches,
+  inline duplicate and archived-name refusal banner, Back / Create & select) with zero modal
+  stacking.
+- **Voice Dispatch selection (D26, View 09 Option A):** In-modal `VoiceFormSubmission` strip
+  confirming the spoken open stream or explicit Default with countdown/Stop, paired with the
+  standard `VoiceCardView` candidate roster when spoken names are ambiguous.
+- **Ensemble Dispatch (View 10 Option A):** Reuses the exact top `Repository | Work stream` row
+  from Single mode and adds a Wave 1 membership summary line inside the launch preview.
+- **Move picker (D8, View 11 Option A):** Anchored 290px searchable popover showing Default first,
+  current membership checkmark, paged open streams beyond 50, immediate move on selection, and
+  inline refusal banner if the target was concurrently archived.
+- **Backlog (View 12 Option A) and Bulk edit (View 13 Option A):** Queued and Hibernated cards
+  show a footer stream chip under All streams (omitted when filtered or Default), and the docked
+  selection bar includes a direct `Move to stream...` shortcut beside `Edit N...`. `BacklogBulkEditModal`
+  adds a `Work stream` BulkRow under Triage with a searchable combobox (`Leave as is`, `Default`,
+  open streams) and mixed-values summary.
 
-**Session.** A stream chip in the `.detail-sub` band of `ConsoleDetail`, beside
-`ScheduleOriginChip`. Clicking it offers **Filter to this stream** and **Move to…** (D8).
+**Work streams page, Completed history, Create/Edit, Delete, Mark complete, and Notices.**
+- **Work streams page (View 14 Option D):** Route without a top-bar segment (`#/work-streams`),
+  single scrolling page showing Default summary, paged open streams (with progress bar, counts,
+  repositories, needs-you badges, Filter/Edit/Complete/Delete actions, and Jump to Completed),
+  followed by a collapsible `Completed work streams` section below Open.
+- **Completed history (D29, View 15 Option B):** Paged 20 per page by `archived_at DESC`, with
+  each row expanding as an accordion to fetch archived task history on demand via
+  `GET /api/work-streams/:id/tasks`, alongside Reopen and inline 50-open-stream cap refusal.
+- **Create and edit (View 16 Option A):** Compact Orca modal with live chip preview, 1-48 char
+  name + counter, 6 labelled `REPO_PALETTE` swatches, and inline duplicate/archived/cap refusal.
+- **Delete (D18, D24, View 17 Option A):** State-aware modal covering (1) never-used & unreferenced
+  permanent delete confirmation, (2) task-history refusal offering `Mark complete instead`, and
+  (3) referenced refusal listing recurring missions and task sources (including paused/disabled)
+  with direct `Reassign ->` links.
+- **Mark complete (D4-D6, D13, View 18 Option A):** Structured single-sheet modal with live
+  readiness summary, unselected mandatory radio cards for backlog (`Move N to Default` vs
+  `Cancel N`), opt-in checklist for open finished sessions (`Complete & close`, declinable), and
+  inline stale-snapshot / partial-failure refresh banner. Blocked trigger remains disabled with a
+  tooltip naming active/hibernated blockers.
+- **Reopen notice (View 19 Option A) and Invalid filter notice (View 20 Option A):** Unified
+  bottom-right Orca status cards following `AGENTS.md`'s settled status-notice rule (selectable
+  text, click-anywhere dismiss, Tab-reachable `Dismiss` button, optional non-blocking `Filter` or
+  `View in Completed` button with clean non-overlapping flex layout).
 
-**Card marker (D17).** A coloured marker in `SessionTile`'s `.tile-marks` while viewing all
-streams, omitted while filtered and for Default cards. It is registered in `DISPLAY_ITEMS`
-(`src/web/lib/board-card.ts`) as the change contracts require, shipped on, so the operator can
-still hide it.
+**Settings, Command palette, Automation, Launchers, and CLI.**
+- **Display settings (View 21 Option A) and Top bar / left-rail settings (View 22 Option A):**
+  Standard `DISPLAY_ITEMS` checkbox in `BoardCardPanel` with live `SessionTile` preview rendering
+  View 03 Option B's neutral hairline tag; always-on 44px rail on Fleet with no extra top-bar
+  toggle and an explicit note on Fleet search that hiding Search leaves the 44px rail visible.
+- **Feature flag control (View 23 Option A):** Standard Preview row in `Settings > Feature flags`
+  with clear two-sentence description and Off-state membership preservation guarantee.
+- **Command palette (View 24 Option A):** Native `Jump to` / `Do` integration with `Work stream`
+  kind chip, `Work streams` page navigation, `New work stream...` action (Phase 2), and dynamic
+  `Filter to <stream>` rows with needs-you counts (Phase 3).
+- **Recurring mission editor (View 25 Option A), Schedule detail (View 26 Option A), and Task
+  source settings (View 27 Option A):** Shared Work stream combobox beside Repo in `ScheduleEditor`
+  and inside GitHub/Jira task defaults in `TaskSourcesPanel`, `.rm-detail-chips` + attention
+  banner in `ScheduleDetail`, retained archived-reference warnings, disabled-source retention,
+  and reassignment highlight from Delete refusals.
+- **Modv2 launcher (View 28 Option A), Home draft & approval (View 29 Option A), and CLI listing
+  (View 30 Option A):** Searchable windowed `Work stream` step after Repo + `stepSummary` token,
+  explicit `Work stream:` line in `draftSummaryText` / `run-gate` with stale-archive refusal
+  recovery, and flexible `STREAM` column beside `TASK` in `mctl ls` + `filters: stream=...` in
+  `mctl ls --watch`.
 
-**Backlog.** The filter applies, the card shows the stream chip, and bulk edit gains **Move to
-stream**.
+#### Phase 0 design selection ledger (2026-12-21)
 
-**Work streams page.** A route without a top-bar segment, reached from the switcher and the
-command palette, modelled on `EnsembleRuns` and the recurring missions' archive:
+Every row below received an explicit five-way (ten-way for View 01) selection from Jordan via
+`request_input`. Rejected comparison pages remain git-ignored under `docs/mockups/work-streams/`.
 
-- open streams with counts, the repositories they touch, and needs-you;
-- rename, colour, **Mark complete** (section 3), and delete for a stream that never had a task and has no remaining references (D24);
-- a **Completed** section, paged, with **Reopen**.
-
-**Command palette.** A provider listing open streams ("Filter to Payments v2"), plus **New work
-stream**.
+| # | View | Chosen option | Owner | Published winner | Required data / route notes & refinements |
+|---:|---|---|---|---|---|
+| 01 | Fleet switcher | **F**: Thin 44px swatch rail + hover-expand 228px flyout overlay | Phase 2 | [01-fleet-switcher.html](mockups/01-fleet-switcher.html) | Supersedes D3 top-bar placement (D27). Uses snapshot open/Default/off-page needs-you counts & open pagination. |
+| 02 | Filtered Board | **A**: Clean filtered lanes + subtle stream context strip | Phase 2 | [02-filtered-board.html](mockups/02-filtered-board.html) | Stream repo count & resident exemption note in strip; empty state offers Dispatch + Clear. |
+| 03 | All-streams card marker | **B**: Neutral hairline tag in `.tile-marks` (dot only coloured) | Phase 2 | [03-all-streams-card-marker.html](mockups/03-all-streams-card-marker.html) | Uses `TaskSummary.workStreamId` + stream swatch/name lookup; hidden when filtered or Default. |
+| 04 | Filtered Console rail | **A**: Sticky stream header bar + standard tone groups | Phase 2 | [04-filtered-console-rail.html](mockups/04-filtered-console-rail.html) | Preserves tone order & Residents; folded 40px strip shows stream swatch + asking count. |
+| 05 | Board drill-in rail | **B**: Back button explicitly named with active stream | Phase 2 | [05-board-drill-in-rail.html](mockups/05-board-drill-in-rail.html) | Companion layout (`BoardView.tsx` `.board-col.is-rail`); `aria-label="Back to the board (<stream>)"`. |
+| 06 | Session detail | **None**: Omit work stream chip from Session detail | Phase 2 | [06-session-detail.html](mockups/06-session-detail.html) | Supersedes Section 5 chip placeholder (D28). Move for running sessions lives in toolbar overflow / card context menu. |
+| 07 | Dispatch | **A**: Paired two-column row beside Repo (`Repo \| Work stream`) | Phase 2 | [07-dispatch-modal.html](mockups/07-dispatch-modal.html) | Uses `DispatchSchema.workStreamId`; filter-seeded with Reset to Default; 4 guided steps unchanged. |
+| 08 | Inline creation | **A**: In-popover swap form inside the combobox | Phase 2 | [08-inline-creation.html](mockups/08-inline-creation.html) | Uses `POST /api/work-streams`; surfaces duplicate & archived-name refusal inline. |
+| 09 | Voice Dispatch selection | **A**: In-modal voice strip + standard VoiceCard ambiguity roster | Phase 2 | [09-voice-dispatch-selection.html](mockups/09-voice-dispatch-selection.html) | Uses `voice-form-targets.ts` + local open-stream match across pages; rejects archived/ambiguous silently changing draft. |
+| 10 | Ensemble Dispatch | **A**: Shared top compose field + wave membership line in Plan preview | Phase 2 | [10-ensemble-dispatch.html](mockups/10-ensemble-dispatch.html) | Persists initial `workStreamId` on ensemble launch context for first wave, retries & replacements. |
+| 11 | Move picker | **A**: Anchored searchable popover with immediate move + inline error | Phase 2 | [11-move-picker.html](mockups/11-move-picker.html) | Uses `UpdateTaskFieldsSchema.workStreamId` (any status) + open pagination; handles stale archived target refusal. |
+| 12 | Backlog | **A**: Footer metadata chip + bulk Move shortcut in sticky selection bar | Phase 2 | [12-backlog.html](mockups/12-backlog.html) | Applies filter to Queued and Hibernated; selection bar opens Move picker or Bulk edit. |
+| 13 | Bulk edit | **A**: Standard BulkRow in Triage group with searchable stream combobox | Phase 2 | [13-bulk-edit.html](mockups/13-bulk-edit.html) | Uses `BulkUpdateTasksSchema.workStreamId` (`Leave as is` / `null` / open id) with atomic rejection. |
+| 14 | Work streams page | **D**: Single scrolling page with collapsible Completed section below Open | Phase 2 | [14-work-streams-page.html](mockups/14-work-streams-page.html) | Uses paged `GET /api/work-streams?status=open` + Default counts + on-demand repo/status counts. |
+| 15 | Completed history | **B**: Expandable accordion rows revealing archived task history | Phase 2 | [15-completed-history.html](mockups/15-completed-history.html) | Adds Phase 1 `GET /api/work-streams/:id/tasks?cursor=...` on-demand history read (D29) + `POST /:id/reopen`. |
+| 16 | Create and edit | **A**: Compact Orca modal with live chip preview & labelled 6-swatch picker | Phase 2 | [16-create-and-edit.html](mockups/16-create-and-edit.html) | Uses `POST /api/work-streams` and `POST /api/work-streams/:id/update`; surfaces 50-open cap & archived name refusal. |
+| 17 | Delete | **A**: State-aware modal with actionable reference cards & Archive handoff | Phase 2 base, Phase 3 refs | [17-delete-work-stream.html](mockups/17-delete-work-stream.html) | `DELETE /api/work-streams/:id` returns structured refusal reason (`has_history` vs `referenced` with mission/source descriptors). |
+| 18 | Mark complete | **A**: Structured single-sheet modal (Backlog choice + Optional close + Stale refresh) | Phase 2 | [18-mark-complete.html](mockups/18-mark-complete.html) | Uses fresh dialog projection with revision/fingerprint guard + `POST /:id/complete` + partial failure report. |
+| 19 | Reopen notice | **A**: Bottom-right Orca status card (left stream accent + Filter + Dismiss) | Phase 2 | [19-reopen-notice.html](mockups/19-reopen-notice.html) | Driven by one-time auto-reopen reason on `work_stream_upsert`; click-to-dismiss, selectable copy, Tab Dismiss. |
+| 20 | Invalid filter notice | **A**: Unified Orca status card matching Reopen notice + contextual remedy | Phase 2 | [20-invalid-filter-notice.html](mockups/20-invalid-filter-notice.html) | Operator note: ensure `View in Completed` and `Dismiss` buttons have clean spacing and never overlap at any width. |
+| 21 | Display settings | **A**: Standard `DISPLAY_ITEMS` checkbox + live `SessionTile` preview | Phase 2 | [21-display-settings.html](mockups/21-display-settings.html) | Live preview renders View 03 Option B neutral hairline tag. |
+| 22 | Top bar & left-rail display settings | **A**: Always-on 44px rail on Fleet (zero extra Top bar toggle) | Phase 2 | [22-topbar-display-settings.html](mockups/22-topbar-display-settings.html) | Companion surface (`TopbarPanel.tsx`); Fleet search description notes hiding Search keeps 44px rail visible. |
+| 23 | Feature flag control | **A**: Standard Preview feature row with exact Off-state assurance | Phase 1 | [23-feature-flag-control.html](mockups/23-feature-flag-control.html) | `work-streams` entry at `stage: "preview"` in `FEATURE_FLAGS`; preserves memberships when switched off. |
+| 24 | Command palette | **A**: Standard Jump to / Do groups + Work stream kind chip & attention hoist | Phase 2 nav, Phase 3 provider | [24-command-palette.html](mockups/24-command-palette.html) | Pure provider over App catalogue (loaded open pages); Phase 2 adds page + New, Phase 3 adds `Filter to <stream>`. |
+| 25 | Recurring mission editor | **A**: Shared Work stream combobox beside Repo + inline archived-reference warning | Phase 3 | [25-recurring-mission-editor.html](mockups/25-recurring-mission-editor.html) | Extends schedule template `workStreamId`; retains archived reference visibly with warning. |
+| 26 | Schedule detail | **A**: Header chip in `.rm-detail-chips` + attention banner on archived reference | Phase 3 | [26-schedule-detail.html](mockups/26-schedule-detail.html) | Covers `ScheduleDetail.tsx` and `ArchivedScheduleDetail.tsx` with Reassign / View stream recovery links. |
+| 27 | Task source settings | **A**: Shared Work stream field inside each source's Task defaults + reassignment highlight | Phase 3 | [27-task-source-settings.html](mockups/27-task-source-settings.html) | Extends `TaskSourceDefaultsSchema` (GitHub + Jira); retains stream on disabled sources; highlights on Delete jump. |
+| 28 | Modv2 launcher | **A**: Optional searchable Work stream step after Repo + summary token | Phase 3 | [28-modv2-launcher.html](mockups/28-modv2-launcher.html) | Windowed 8-row filterable step (`Default` first, 1 Enter skips) + `stepSummary` token + narrow-column wrap. |
+| 29 | Home draft and approval | **A**: Explicit `Work stream:` line in `draftSummaryText` + stale refusal recovery | Phase 3 | [29-home-draft-and-approval.html](mockups/29-home-draft-and-approval.html) | Keeps 4-option `askPages` dialog + `run-gate` preview; aborts cleanly if target archived before confirm. |
+| 30 | CLI listing | **A**: Flexible `STREAM` column beside `TASK` + watch header filter pill | Phase 3 | [30-cli-listing.html](mockups/30-cli-listing.html) | Adds `mctl ls --stream`, `STREAM` column (`-` for Default), `-o wide`, `--no-color`, and `--watch` header filter. |
 
 ### 6. API, MCP and `mctl`
 
@@ -256,12 +374,13 @@ stream**.
 
 - `GET /api/work-streams?status=open&cursor=…` (open by default, at most 50 per page)
 - `GET /api/work-streams?status=archived&cursor=…` (at most 20 per page)
-- `GET /api/work-streams/:id` for a specific stream, including one outside the snapshot
+- `GET /api/work-streams/:id` for a specific stream (including one outside the snapshot), plus dialog projection data (open sessions, blockers, touched repositories, revision fingerprint)
+- `GET /api/work-streams/:id/tasks?cursor=…` for on-demand paged task history (task id, title, repositories, terminal status, timestamps) powering the expandable Completed accordion rows (D29, View 15 Option B) while keeping task lists out of the bounded 72 KiB reconnect snapshot
 - `POST /api/work-streams`
 - `POST /api/work-streams/:id/update` (name, colour)
-- `POST /api/work-streams/:id/complete`, with the dialog's choices: `backlog: "move-to-default" | "cancel"` and `closeSessions: boolean`
+- `POST /api/work-streams/:id/complete`, with the dialog's choices: `backlog: "move-to-default" | "cancel"` and `closeSessions: boolean`, plus snapshot revision fingerprint
 - `POST /api/work-streams/:id/reopen`
-- `DELETE /api/work-streams/:id`
+- `DELETE /api/work-streams/:id` (returns structured refusal details for `has_history` or `referenced` with mission/source descriptors for View 17 Option A)
 
 **Task fields (Phase 1).**
 
@@ -373,52 +492,45 @@ ships, ask whether it gets a "what's new" card.
 
 - **`work-stream-filter.spec.ts`:**
   - two tasks in two repositories in one stream and one in Default;
-  - filtering shows only the stream's cards, resident cards stay, the chip is visible, and the
-    filter survives a reload;
-  - a hidden needs-you session is counted in the switcher;
-  - the card marker shows under All and not while filtered.
-- **`work-stream-dispatch.spec.ts`:** creating a stream inline from Dispatch, and the
-  preselection when the fleet is filtered.
-- **`work-stream-move.spec.ts`:** moving a running session through its chip, and a backlog card
-  through bulk edit.
+  - filtering via the 44px left-column swatch rail and its 228px hover/focus flyout shows only the
+    stream's cards with the subtle Board context strip, resident cards stay, the active filter
+    survives a reload, and the top bar stays clean;
+  - a hidden needs-you session is counted on the left rail and in the flyout (including off-page
+    attention beyond 50);
+  - the neutral hairline card marker (View 03 Option B) shows under All and not while filtered.
+- **`work-stream-dispatch.spec.ts`:** creating a stream inline inside the Dispatch combobox
+  popover (View 08 Option A), and the filter preselection in the paired Repo | Work stream row
+  (View 07 Option A).
+- **`work-stream-move.spec.ts`:** moving a running session via the session toolbar overflow menu
+  / card context menu into the anchored Move picker (View 11 Option A) while confirming Session
+  detail renders no work stream chip (D28, View 06 None), and moving backlog cards through the
+  selection bar / bulk edit.
 - **`work-stream-complete.spec.ts`:**
   - Mark complete is disabled with its reason while a task runs;
-  - with only backlog left, the dialog requires Move or Cancel, and it offers to close open
-    sessions;
-  - the stream leaves the switcher, appears under Completed, and can be reopened.
-  - The new modal calls `expectContentClearsBorder`.
+  - with only backlog left, the single-sheet dialog (View 18 Option A) requires Move or Cancel,
+    and offers to close open sessions;
+  - the stream leaves the left rail, appears in the collapsible Completed section on the single
+    scrolling Work streams page (View 14 Option D), expands to show archived task history
+    (View 15 Option B), and can be reopened.
+  - Each new modal calls `expectContentClearsBorder`.
 - **`work-stream-reopen.spec.ts`:** requeuing a finished task of an archived stream brings the
-  stream back with its notice.
+  stream back with its bottom-right Orca status card (View 19 Option A) and non-overlapping
+  Dismiss / Filter controls.
 
 **Definition of done:** the repository's usual gates (`typecheck`, `lint`, `konsistent`,
 `build`, `smoke`, `test:e2e`). Run only affected unit and browser tests locally. CI runs the full suites.
 
 ## Phases
 
-0. **Mock-ups for review (D22). No implementation starts until this is done.**
-   - At least five distinct designs for each view the feature touches:
-     1. the stream switcher in the top bar;
-     2. the board filtered to one stream;
-     3. the stream marker on board cards while viewing all streams;
-     4. the console rail filtered to one stream;
-     5. the Work stream field in Dispatch, with inline creation;
-     6. the stream chip and Move in the session detail;
-     7. the backlog: card chip, filter and bulk move;
-     8. the Work streams page, with its Completed section;
-     9. the Mark complete dialog;
-     10. the reopen notice;
-     11. the command palette entries.
-   - Include every additional view as well, including voice selection, the recurring mission
-     editor, task source settings, deletion with references and the display setting. Use
-     Jordan's chosen Orca look in light and dark. The [inventory](phase-0-designs.md)
-     sets the minimum and covers newly discovered views.
-   - Each view's designs sit side by side on one self-contained page, written under the
-     git-ignored `docs/mockups/work-streams/` as the mockups skill requires.
-   - Jordan selects one design per view. The selected mock-ups move beside this plan in
-     `docs/plans/work-streams/` and are committed with it. This plan is then updated to match
-     them, and the rejected designs stay uncommitted.
-   - Every implementation task depends on this one. Before completing, it updates each of
-     them to name the mock-ups it must build (D23, [Task structure](#task-structure)).
+0. **Mock-ups for review (D22, D23) - Completed 2026-12-21.**
+   - Produced five distinct Orca Dark & Light designs for every affected view (ten for View 01
+     after adding five thin left-column alternatives per Jordan's review), covering all 28
+     inventory views plus two discovered companion surfaces (30 views total) under git-ignored
+     `docs/mockups/work-streams/`.
+   - Collected Jordan's explicit pick for all 30 views via `request_input`, extracted only the 30
+     self-contained winners to `docs/plans/work-streams/mockups/`, rewrote Section 5 and
+     reconciled the API/phase guides (D27-D29), and updated all three waiting backlog tasks to
+     name their exact mock-up files and acceptance criteria.
 1. **Foundation, behind the flag, no dashboard workflow.**
    - The table and column, the shared module, routes, snapshot and events.
    - The stream resolver in `TaskManager.create` with automatic inheritance on every path in

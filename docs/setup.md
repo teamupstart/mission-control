@@ -244,6 +244,12 @@ manual **Re-check**. A Herdr older than the supported release is reported with i
 reason and is not offered a start, because starting it repairs nothing. While the server is down,
 discovery simply sees no Herdr workspaces and logs nothing.
 
+With the opt-in Herdr Desktop preview on, a Herdr Desktop row follows the Herdr row. It needs both
+the `herdr-app` and `hc` command-line tools, the herdr-core session Mission Control reads, and an
+open window. A closed window or a stopped core offers **Open Herdr Desktop**, which opens the app
+and reports success only once that core answers. See
+[Herdr Desktop](harnesses-and-terminals.md#herdr-desktop).
+
 The cmux row reports three facts for the same reason, and two of them are not installation.
 cmux's control socket exists only while its **app is running**, and cmux ships
 `automation.socketControlMode: "cmuxOnly"`, which admits only processes started inside cmux -

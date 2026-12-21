@@ -8,7 +8,7 @@ import {
 import type { PipelineProviderId } from "./pipeline.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import {
-  FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, SHAPER_SIGN_IN_FLAG_ID, TASK_SHAPING_FLAG_ID,
+  FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HERDR_DESKTOP_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, SHAPER_SIGN_IN_FLAG_ID, TASK_SHAPING_FLAG_ID,
 } from "./feature-flag-registry.ts";
 import { VOICE_FLAG } from "./voice.ts";
 
@@ -56,6 +56,7 @@ export const SETUP_DEPENDENCY_IDS = [
   "agy-cli",
   "agy-auth",
   "agy-mcp-trust",
+  "herdr-app",
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
@@ -223,6 +224,7 @@ export const SETUP_SERVICE_IDS = [
   "claude-mcp-trust",
   "codex-mcp-trust",
   "agy-mcp-trust",
+  "herdr-app-open",
 ] as const;
 
 export type SetupServiceId = (typeof SETUP_SERVICE_IDS)[number];
@@ -269,6 +271,14 @@ export const SETUP_SERVICE_INFO: Record<
     started: "The Herdr server is running.",
     refused: "The Herdr server could not be started.",
     retry: "Start it yourself in a terminal, then press Re-check.",
+  },
+  "herdr-app-open": {
+    id: "herdr-app-open",
+    label: "Herdr Desktop",
+    started: "Herdr Desktop is open, and herdr-core is answering.",
+    refused: "Herdr Desktop could not be opened.",
+    retry: "Open Herdr Desktop yourself, then press Re-check.",
+    flag: HERDR_DESKTOP_FLAG_ID,
   },
   "cmux-app": {
     id: "cmux-app",
@@ -368,6 +378,17 @@ export const CMUX_APP_REMEDY: SetupRemedy = {
   service: "cmux-app",
   label: "Open cmux",
   note: "Open the cmux app and wait for its control socket, which is how Mission Control reaches it.",
+};
+
+/**
+ * Open Herdr Desktop, offered while both CLIs are installed and the window or its core is not
+ * answering. Opening the app starts the core it shows, so one repair covers both readings.
+ */
+export const HERDR_DESKTOP_OPEN_REMEDY: SetupRemedy = {
+  kind: "service",
+  service: "herdr-app-open",
+  label: "Open Herdr Desktop",
+  note: "Open Herdr Desktop, or bring its window forward, and wait for it to answer.",
 };
 
 /**
@@ -792,6 +813,16 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
       label: "Trust Mission Control in Gemini (Antigravity)",
       note: "Add mcp(mission-control/*) to permissions.allow in ~/.gemini/antigravity-cli/settings.json, preserving other settings and a recovery copy. Restart Gemini sessions to apply.",
     },
+  },
+  "herdr-app": {
+    id: "herdr-app",
+    label: "Herdr Desktop",
+    family: "terminals",
+    requirement: "optional",
+    flag: HERDR_DESKTOP_FLAG_ID,
+    after: "herdr",
+    enables: "Adds Herdr Desktop spaces as an opt-in terminal backend on macOS: launch into a visible pane, type, paste, read the screen and focus the exact pane. Needs the herdr-app and hc command-line tools.",
+    remedy: { kind: "link", url: "https://herdr.dev/download/", label: "Download Herdr Desktop" },
   },
 };
 

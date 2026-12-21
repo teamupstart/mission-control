@@ -16,6 +16,7 @@ export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as 
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
+export const GITHUB_KIND_MAPPING_EDITOR_FLAG_ID = "github-kind-mapping-editor" as const;
 
 /**
  * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
@@ -65,6 +66,7 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
+export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
  * The one owner of the workflow session recovery flag's id (default-on): the daemon's hidden note,
@@ -97,6 +99,7 @@ export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-
  * `docs/worktrees-and-checks.md#automatic-worktree-cleanup`.
  */
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 
 /**
  * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
@@ -132,6 +135,9 @@ export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
 export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
+
+/** Opt-in: Herdr Desktop is offered only while this flag is on, and Automatic dispatch never picks it. */
+export const HERDR_DESKTOP_FLAG_ID = "herdr-desktop" as const;
 
 /**
  * The one owner of the Gemini (Antigravity) flag's id (default-on). Persisted schemas and registries
@@ -214,6 +220,14 @@ export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+    label: "GitHub task kind mapping editor",
+    description: "Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["github", "issues", "task source", "labels", "mapping", "bugfix", "task kind"],
+  },
   {
     id: REPO_SETUP_FLAG_ID,
     label: "Agent setup prompts",
@@ -311,6 +325,14 @@ export const FEATURE_FLAGS = [
     keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
   },
   {
+    id: WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID,
+    label: "Workflow infrastructure auto-retry",
+    description: "Retry Persona timeouts and connection failures after a cool-off.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable additional automatic Persona calls.",
+    keywords: ["workflow", "persona", "retry", "timeout", "connection"],
+  },
+  {
     id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,
     label: "Workflow recovery from sessions",
     description: "When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.",
@@ -359,6 +381,15 @@ export const FEATURE_FLAGS = [
     keywords: ["session", "complete", "resume", "checkout"],
   },
   {
+    id: HERDR_DESKTOP_FLAG_ID,
+    label: "Herdr Desktop",
+    description: "Use Herdr Desktop as a terminal backend: discover its panes, dispatch into a space you choose, and focus them.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can add Herdr Desktop as a terminal backend.",
+    keywords: ["herdr", "desktop", "terminal", "multiplexer", "hc", "herdr-core"],
+  },
+  {
     id: FACTORY_DROID_PREVIEW_FLAG_ID,
     label: "Factory Droid preview",
     description: "Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.",
@@ -401,6 +432,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
+  },
+  {
+    id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
+    label: "Worktree cleanup recovery",
+    description: "Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.",
+    stage: "preview",
+    sessionSetting: "Requires automatic worktree cleanup. The Inbox supports inspection only.",
+    keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

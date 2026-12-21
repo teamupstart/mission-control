@@ -9,7 +9,7 @@ import {
 } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { pickableAgentTypes } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, GITHUB_KIND_MAPPING_EDITOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { CheckoutRepository } from "@shared/github-repository.mjs";
 import {
@@ -41,6 +41,7 @@ import { ago } from "./InspectorSettingsPanel.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { ConsoleState, type ConsoleTone } from "./settings-console.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { GithubKindMapping } from "./GithubKindMapping.tsx";
 
 // The Task sources settings category: what pulls work INTO the backlog from systems that
 // already hold it.
@@ -864,6 +865,7 @@ export function SourceCard({
 }): React.JSX.Element {
   const { val, edit, commit, draft } = useDraftText();
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
+  const mappingEditor = useFeatureFlag(GITHUB_KIND_MAPPING_EDITOR_FLAG_ID);
   const [busy, setBusy] = useState<string | null>(null);
   /**
    * Whether the discard confirm is up.
@@ -908,7 +910,7 @@ export function SourceCard({
    * splitting the choice would give this panel two lists of kinds to keep in step - which
    * is exactly the parallel source of truth the registry exists to remove.
    */
-  const kindFields: { sweep: React.ReactNode; writeback: React.ReactNode } =
+  const kindFields: { sweep: React.ReactNode; writeback: React.ReactNode; defaults?: React.ReactNode } =
     src.kind === "github-issues"
       ? {
           sweep: (
@@ -922,6 +924,12 @@ export function SourceCard({
             <GithubWritebackFields
               cfg={githubConfigOf(src)}
               onChange={(config) => onChange({ ...src, config })}
+            />
+          ),
+          defaults: mappingEditor && (
+            <GithubKindMapping
+              mapping={githubConfigOf(src).kindMapping}
+              onChange={(kindMapping) => onChange({ ...src, config: { ...githubConfigOf(src), kindMapping } })}
             />
           ),
         }
@@ -1166,6 +1174,7 @@ export function SourceCard({
         </div>
       </div>
 
+      {kindFields.defaults}
       <WritebackFields
         src={src}
         kindLabel={kindLabel}

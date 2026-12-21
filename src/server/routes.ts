@@ -23,7 +23,7 @@ import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
 import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
-import { HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -58,6 +58,7 @@ import { copilotCaller, missionMcpCredential, systemResidentCredential } from ".
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
+import type { SpokenChoice } from "./voice/conversation-questions.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
@@ -462,7 +463,7 @@ import { advertisedDaemonCapabilities, LIVE_RUN_DRAINING_CODE } from "@shared/da
 import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
-  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -1121,6 +1122,7 @@ export const WORKFLOW_EVIDENCE_BODY_MAX_BYTES =
   + (WORKFLOW_IMAGE_LIMITS.locatorJsonBytes + WORKFLOW_TEXT_EVIDENCE_LIMITS.locatorJsonBytes)
     * JSON_UTF8_MAX_BYTES_PER_CHAR
   + WORKFLOW_EVIDENCE_COVERAGE_LIMITS.aggregateJsonBytes * JSON_UTF8_MAX_BYTES_PER_CHAR
+  + WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount * (WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars * JSON_UTF8_MAX_BYTES_PER_CHAR + 3)
   + WORKFLOW_COMMAND_EVIDENCE_METADATA_MAX_BYTES
   + 32 * 1024;
 export const WORKFLOW_EVIDENCE_COVERAGE_BODY_MAX_BYTES =
@@ -2517,6 +2519,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   });
 
+  app.get("/api/worktrees/inbox-cleanup/cases", (c) => {
+    if (!worktreeSweep?.recoveryEnabled()) return c.json({ error: "Cleanup inspection is disabled" }, 404);
+    const offset = Number(c.req.query("offset") ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "Invalid offset" }, 400);
+    const page = worktreeSweep.casePage(offset);
+    const rows = new Map(listAttentionDismissals().map(row => [row.itemId, row]));
+    const dismissed: Record<string, number> = {};
+    for (const issue of page.issues) {
+      const info = issue.recovery;
+      const row = rows.get(cleanupCaseKey(info).itemId);
+      if (row?.occurrence === info.occurrence) dismissed[info.caseId] = row.revision;
+    }
+    return c.json({ ...page, dismissed });
+  });
+
   // Snapshot-bound direct cleanup for the Attention Inbox: acts strictly on fixed itemIds[]
   // currently flagged by automatic worktree cleanup, never accepting a wildcard.
   app.post("/api/worktrees/inbox-cleanup", async (c) => {
@@ -2529,6 +2546,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!cleanup) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
     const parsed = await parseBody(c, InboxWorktreeCleanupRequestSchema);
     if (!parsed.ok) return parsed.res;
+    if (featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID)) {
+      return c.json({ error: "Refresh required. Inspect cleanup cases in Worktrees.", code: "refresh-required" }, 409);
+    }
     return c.json(await cleanup.run(parsed.data.itemIds));
   });
 
@@ -6734,6 +6754,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         commandOutputs: parsed.data.commandOutputs,
         coverage: parsed.data.coverage,
         withdrawClientCriterionIds: parsed.data.withdrawClientCriterionIds,
+        withdrawClientItemIds: parsed.data.withdrawClientItemIds,
       }));
     } catch (error) {
       const known = error instanceof WorkflowImageEvidenceError ? error : null;
@@ -10812,6 +10833,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Voice addressing, behind its preview flag. See docs/voice.md.
   // An intent card is answered in a dashboard text box by the operator, never by voice.
   const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1 && !isStoredIntentCard(q);
+  const questionsForSession = (sessionId: string) => registry.reviewsFor(sessionId).filter(voiceQuestion);
+  const commitVoiceAnswer = (answer: SpokenChoice) => {
+    const review = registry.getReview(answer.reviewId);
+    if (!featureEnabled(VOICE_FLAG) || review?.kind !== "input" || review.status !== "pending") return false;
+    const response = answer.selections ? formatResponse(review.decisions!, answer.selections, decisionLead("input")) : answer.text;
+    const resolution = ResolveReviewSchema.safeParse({ action: "answer", by: "human", response, selections: answer.selections });
+    return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
+  };
   registerVoiceRoutes(app);
   registerSpeakerRoutes(app, registry);
   registerCallHoldRoutes(app);
@@ -10928,7 +10957,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         : (await markReportRead(read.id, path => app.request(path, { method: "POST", headers: { host: "localhost" } }))).ok,
     },
     pending: () => registry.pendingReviews().filter(voiceQuestion),
-    forSession: sessionId => registry.reviewsFor(sessionId).filter(voiceQuestion),
+    forSession: questionsForSession,
     publish: (reviewId, answer) => registry.emitQuestionEvent({ type: "voice_answer", reviewId, answer }),
     removeCompanion: id => registry.emitQuestionEvent({ type: "voice_card_remove", id }),
     open: (windowId, review) => registry.emitQuestionEvent({ type: "voice_open_question", windowId, sessionId: review.sessionId, reviewId: review.id }),
@@ -10939,14 +10968,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     focusSession: event => registry.emitQuestionEvent(event),
     openInbox: event => registry.emitQuestionEvent(event),
     async resolve(answer) {
-      const review = registry.getReview(answer.reviewId);
-      if (!featureEnabled(VOICE_FLAG) || review?.kind !== "input" || review.status !== "pending") return false;
-      const response = answer.selections ? formatResponse(review.decisions!, answer.selections, decisionLead("input")) : answer.text;
-      const resolution = ResolveReviewSchema.safeParse({ action: "answer", by: "human", response, selections: answer.selections });
-      return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
+      return commitVoiceAnswer(answer);
     },
   }, (taskId) => isVoicePracticeTask(registry.getTask(taskId)));
   voiceStateStore.connectConversation({
+    questions: {
+      forSession: questionsForSession,
+      commit: commitVoiceAnswer,
+      privateAnnouncements: () => getVoiceConfig().spokenReplies.privateAnnouncements,
+    },
     registry,
     operatorName: () => getUiConfig(false).operatorName,
     retract: () => registry.voiceRouter?.enterConversation(),
@@ -11447,7 +11477,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     async (c) => {
       const parsed = await parseBody(c, DismissAttentionItemsSchema);
       if (!parsed.ok) return parsed.res;
-      const written = dismissAttentionItems(parsed.data.items, Date.now());
+      const written = dismissAttentionItems(parsed.data.items, Date.now(), id => worktreeSweep?.caseOccurrence(id));
       if (!written.stored) {
         return c.json({
           error: "another window dismissed this since this one last looked - check it and dismiss again",

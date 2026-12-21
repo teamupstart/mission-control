@@ -358,6 +358,28 @@ test("a self-hosting multiplexer ends the walk at select, and claims nothing mor
   assert.equal(opened, 0, "no tab is opened for a multiplexer that draws its own window");
 });
 
+test("a self-hosting multiplexer that can raise its window is asked to, after select", async () => {
+  const steps: string[] = [];
+  const mux = fakeMultiplexer({
+    select: async () => { steps.push("select"); return OK; },
+    raise: async (target) => { steps.push(`raise ${target.paneId}`); return OK; },
+    sessions: { ...sessions(), attachArgv: null },
+  });
+
+  assert.deepEqual(await focus(mkSession(onMux), fakeTerminals(mux, fakeEmulator())), { ok: true });
+  assert.deepEqual(steps, ["select", "raise %3"]);
+
+  const refusing = fakeMultiplexer({
+    label: "Herdr Desktop",
+    select: async () => OK,
+    raise: async () => ({ ok: false, outcomeUnknown: false, error: "window gone" }),
+    sessions: { ...sessions(), attachArgv: null },
+  });
+  const refused = await focus(mkSession(onMux), fakeTerminals(refusing, fakeEmulator()));
+  assert.equal(refused.ok, false);
+  assert.match(refused.error ?? "", /window gone/);
+});
+
 test("a session with no terminal handle at all is refused, not crashed", async () => {
   const r = await focus(
     mkSession({ terminals: [] }),

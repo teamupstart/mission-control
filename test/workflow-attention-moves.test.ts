@@ -48,9 +48,16 @@ test("owed, stalled and failed stops use one ordered list, with no moves without
   const ids = (d: WorkflowRunDetail) => workflowAttentionMoves(d, ready).map(m => m.id);
   assert.deepEqual(ids(ladderDetail("changes")), []);
   const owed = stopped("waiting_for_session", "persona_feedback", "owed");
-  assert.deepEqual(ids(owed), ["resubmit:3", "continue", "push", "cancel-and-publish"]);
+  const expectedSubmissionId = owed.summary.recovery?.resubmit?.expectedSubmissionId;
+  assert.ok(expectedSubmissionId);
+  const resubmitId = `resubmit:${expectedSubmissionId}`;
+  assert.deepEqual(ids(owed), [resubmitId, "continue", "push", "cancel-and-publish"]);
+  const request = workflowAttentionMoves(owed, ready)[0]?.request;
+  assert.equal(request?.action, "resubmit");
+  assert.equal(request.parameters.resubmitUnchanged, true);
+  assert.equal(request.parameters.expectedSubmissionId, expectedSubmissionId);
   owed.summary.attention!.need = "stall";
-  assert.deepEqual(ids(owed), ["continue", "push", "resubmit:3", "cancel-and-publish"]);
+  assert.deepEqual(ids(owed), ["continue", "push", resubmitId, "cancel-and-publish"]);
   const readiness = stopped("waiting_for_evidence_readiness", "evidence_readiness", "stall");
   readiness.submissions.at(-1)!.status = "waiting_for_evidence_readiness";
   assert.deepEqual(ids(readiness), ["retry-evidence-readiness", "override-evidence-readiness", "cancel-and-publish"]);

@@ -584,7 +584,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 176: durable, per-request PR handoffs survive the cancellation of their workflow.
 // 177: Remote Control phone inbox: nullable `reviews.via`, the JSON record of an answer typed in a
 //      Remote Control turn. No backfill: every older answer reads as answered from the dashboard.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 177;
+// 178: pending text staging refusals for the current workflow binding and intent episode.
+// 179: read-only worktree cleanup case observations, empty until preview activation.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 179;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2223,6 +2225,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       note_key              TEXT PRIMARY KEY,
       generation            INTEGER NOT NULL DEFAULT 0,
       all_generation        INTEGER NOT NULL DEFAULT 0,
+      artifact_aggregate_refusal TEXT,
       updated_at            INTEGER NOT NULL
     );
 
@@ -5676,6 +5679,7 @@ function migrate(d: DatabaseSync): void {
   // before, so an upgraded database keeps its historical behaviour on historical rows.
   addColumn(d, "workflow_submissions", "repository_fingerprint", "TEXT");
   addColumn(d, "workflow_submissions", "repository_snapshot_summary_json", "TEXT");
+  addColumn(d, "workflow_evidence_owners", "artifact_aggregate_refusal", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_packet", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_checkout", "TEXT");
   addColumn(d, "workflow_evidence_owners", "all_generation", "INTEGER NOT NULL DEFAULT 0");
@@ -7011,6 +7015,12 @@ function migrate(d: DatabaseSync): void {
   // made without seeing the newer dismissal and is refused rather than allowed to overwrite it.
   // A new table, so it is created here beside its upgrade path.
   d.exec(`
+    -- Last read-only cleanup observations, including cases beyond the SSE page.
+    CREATE TABLE IF NOT EXISTS worktree_cleanup_projection (
+      singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+      observations TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS attention_dismissals (
       revision     INTEGER PRIMARY KEY AUTOINCREMENT,
       item_id      TEXT NOT NULL UNIQUE,
@@ -9486,6 +9496,33 @@ export function episodesFor(noteKey: string, limit = 100): ForemanEpisode[] {
     )
     .all(noteKey, limit) as unknown as Array<Record<string, unknown>>;
   return rows.map(episodeFromRow);
+}
+
+/**
+ * The newest episode that is still waiting on someone (`resolved_at` null) for each of `noteKeys`, in
+ * one query that returns one row per key, so a read that needs it for many sessions (the inbox) runs no query per session.
+ */
+export function openEpisodesByKey(noteKeys: readonly string[]): Map<string, ForemanEpisode> {
+  const out = new Map<string, ForemanEpisode>();
+  if (noteKeys.length === 0) return out;
+  const marks = noteKeys.map(() => "?").join(", ");
+  const rows = openDb()
+    .prepare(
+      `SELECT ${EPISODE_COLUMNS}
+         FROM foreman_episodes
+        WHERE id IN (
+          SELECT id FROM (
+            SELECT id, ROW_NUMBER() OVER (PARTITION BY note_key ORDER BY created_at DESC, id DESC) AS rn
+              FROM foreman_episodes WHERE resolved_at IS NULL AND note_key IN (${marks})
+          ) WHERE rn = 1
+        )`,
+    )
+    .all(...noteKeys) as unknown as Array<Record<string, unknown>>;
+  for (const row of rows) {
+    const episode = episodeFromRow(row);
+    out.set(episode.noteKey, episode);
+  }
+  return out;
 }
 
 /** Whether a synthetic or live note key already owns this episode marker. */

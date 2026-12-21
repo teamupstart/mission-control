@@ -210,9 +210,6 @@ async function openNextRound(page: Page): Promise<void> {
   await page.getByRole("dialog", { name: "Preview fresh evidence" })
     .getByRole("button", { name: "Preview fresh evidence" })
     .click();
-  await expect(primary).toHaveText("Preview unchanged", { timeout: 40_000 });
-  await primary.click();
-  await page.getByRole("dialog").getByRole("button", { name: "Preview unchanged" }).click();
 }
 
 test("the worklist leads with what the run asks for, and a pass costs a count", async ({

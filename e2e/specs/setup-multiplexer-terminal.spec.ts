@@ -142,7 +142,7 @@ test("a multiplexer carries its own terminal app, chosen on its Setup row and ke
       const response = await page.request.get(`${daemon.baseURL}/api/terminals/config`);
       return (await response.json()).multiplexerTerminal;
     })
-    .toEqual({ tmux: "wezterm", herdr: null, cmux: null });
+    .toEqual({ tmux: "wezterm", herdr: null, "herdr-app": null, cmux: null });
 
   // The route, not just the schema: an outer key count reads this as one key.
   const empty = await page.request.put(`${daemon.baseURL}/api/terminals/config`, {

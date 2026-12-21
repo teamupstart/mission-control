@@ -1152,7 +1152,8 @@ queue notice only if the follow-up is still waiting when Mission Control hands
 the audio to the listener. If the agent has already read the message or you’ve
 recalled it, Mission Control skips the notice.
 
-Answer questions and approvals in the attention inbox. Other sessions stay silent.
+You can [answer ordinary questions aloud](#spoken-answers-in-a-conversation).
+Approvals stay in the attention inbox. Other sessions stay silent.
 Press the shortcut during playback to stop the line and begin the next hold once
 the listener confirms silence. Work continues.
 
@@ -1206,6 +1207,68 @@ first words, actual pause durations and onset-to-local-stop median and p95 per r
 Require zero echo turns or negative-clip stops and target p95 at or below 250 ms.
 Automated fixtures do not qualify hardware.
 
+### Spoken answers in a conversation
+
+In Push-to-talk or qualified Always-on, listen for the active session to ask a
+new inbox question. Voice identifies the speaker and ensemble member, then
+reads choices in groups of up to three. Wait for the last group to finish.
+Voice repeats the question after the first two interruptions. If you
+interrupt a third time before the question finishes, Voice stops asking
+and leaves it pending in the inbox. You can put the dashboard away.
+Other sessions and focused cards cannot take your answer.
+
+Say “let’s go with green”, “option B”, or give a short answer to an open
+question. For a custom answer on a choice that allows one, say “my answer is”
+and your words. Say “repeat” to hear the question again or “let’s discuss”
+to hear available short, safe details. Voice keeps that discussion local to
+the question. It doesn't start another task or ask a model to choose for you.
+
+Voice reads the proposed answer back. **Say “yes” separately to send it.**
+You can press the talk key or start speaking in Always-on as soon as readback
+starts, even if you cut it short. A press or onset before that point cannot
+confirm. If you chose an option called Yes, confirm it with a second yes.
+Say “no, use blue” to replace the answer and hear a fresh readback.
+Stopping playback alone sends nothing. The usual cancel window never submits
+a conversation answer, even when set to zero.
+
+Say “cancel” or “no” during readback to leave the item pending. You can
+also edit the answer, cancel Voice or submit manually in the attention inbox.
+Voice leaves your draft alone. If cancellation fails while the question is
+waiting, choose **Retry cancellation**. If Voice has started asking it, choose
+**Cancel voice answer** or end the conversation. The exchange expires after 90 seconds. A
+changed question, a different work episode, a lost speaker or listener, mute,
+switching sessions and ending the call all invalidate the proposed answer.
+Only a successful inbox submission earns “Answer sent.”
+
+Voice accepts simple information requests and direct preferences such as
+“Do you prefer dark mode?” with Yes and No. For a list of choices, Voice
+checks every label and any accompanying detail. A direct question such as
+“Which city?” can offer short names such as “Boston” and “Seattle”.
+The same applies to technical choices such as frameworks, libraries and
+package managers. For “Which framework should I use?” with React and Vue,
+say “Vue”, listen for the readback and say “yes” to send it. Say “let’s
+discuss” to hear short details such as “Progressive framework.” Voice
+reads some familiar package names aloud with the punctuation spelled out.
+For example, “Next dot J S” selects “Next.js” and the inbox keeps the
+original spelling. For a generic question such as “Which option?”, Voice
+needs to recognize the values themselves, such as “Light blue”, “SQLite”
+or “United States”.
+
+Questions asking permission to act or leaving the purpose of a Yes unclear
+stay in the inbox. Voice also checks the background and choices before
+speaking. If a label says “Format disk” or the background says “Reinitialize
+the selected database”, answer the whole question in the inbox. Voice
+accepts only short descriptions it recognizes, so even a harmless question
+with unfamiliar background or option details can need a manual answer.
+
+Private announcements keep questions in the inbox. Plans, approvals,
+workflow recovery, pane dialogs and other protected decisions still require
+their usual controls. If a question or readback cannot be spoken safely in
+full, use the inbox. Voice keeps the exchange in memory and omits the words
+from global Voice state and live captions. Submitted answers enter the usual
+review history. Turning the preview off discards any pending proposal and
+restores ordinary Voice routing.
+
 ### Conversation delivery and privacy
 
 Voice owns one in-memory recipient, work episode and listener generation. The press
@@ -1246,7 +1309,7 @@ Mission Control reports unconfirmed delivery and does not resend the message.
 
 A working greeting counts as the start. For new work you can hear a start,
 a blocker or request for input, and the result. Quick answers can finish before
-the start plays. A question or decision directs you to the inbox and stays there.
+the start plays. When a decision needs manual input, Voice directs you to the inbox.
 A delivery receipt alone leaves the end-of-turn notice enabled. Each completed
 turn gets a brief wait for a verified final, even if the next turn starts
 immediately. The neutral notice says only that the turn ended. If the speech

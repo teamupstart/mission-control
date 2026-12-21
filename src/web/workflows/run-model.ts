@@ -64,6 +64,7 @@ import type { InheritedPass } from "@shared/workflow-stage-status.ts";
 import type { ElapsedSpan, PipelineStatus } from "./pipeline-bits.tsx";
 import type { WorkflowConfirmDescriptor } from "./run-actions.ts";
 import {
+  freshReviewParameters,
   sessionActionRedeliveryOffered,
   spentInspectorGateCondition,
   type SpentInspectorEvidenceProblem,
@@ -1973,6 +1974,10 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
           : "This review is standing still. The path forward is yours to pick."));
     }
     case "blocked": {
+      const infrastructure = detail.summary.infrastructureFailure;
+      if (infrastructure?.retryAt != null) {
+        return autoPosture(`${infrastructure.cause}. The Persona will retry on this submission after ${new Date(infrastructure.retryAt).toLocaleTimeString()}.`);
+      }
       const cleanup = workflowCheckCleanupBlock({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null });
       if (cleanup?.attention) {
         // The one cleanup that cannot clear itself: the reclamation pass refused to delete a
@@ -3261,8 +3266,8 @@ export interface RunRemedy {
   tooltip: string;
   /** The POST path, run id already interpolated. */
   path: string;
-  /** Everything the route needs beyond `requestId`. Empty for three of the four. */
-  body: Record<string, string>;
+  /** Everything the route needs beyond `requestId`. */
+  body: Record<string, string | boolean>;
   /** `null` fires immediately; anything destructive confirms first. */
   confirm: WorkflowConfirmDescriptor | null;
 }
@@ -3329,7 +3334,7 @@ export function runRemedy(
       label: "Resubmit",
       tooltip: "Open the next repair round in the session this binding was reattached to",
       path: runPath("resubmit"),
-      body: {},
+      body: freshReviewParameters(recovery.resubmit?.expectedSubmissionId),
       confirm: null,
     };
   }

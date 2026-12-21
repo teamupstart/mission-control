@@ -860,6 +860,8 @@ before a Persona or Check runs. The choice autosaves in both Pipeline and Graph.
 to apply it to a new version. Earlier versions and their bindings keep their original policy.
 To change this setting on a built-in, duplicate it first. Restore an archived workflow to edit it.
 
+If the evidence tray is full, see [text limits and withdrawal rules](#workflow-text-withdrawals).
+
 ### Per-node provider and model
 
 A Persona carries a *recommended* provider and model. A workflow can override that pair for
@@ -1806,9 +1808,35 @@ its exact output directly through the existing evidence tool, so normalized tran
 ordinary tool-result bodies do not lose the proof. This is a bounded evidence intake, not a daemon
 command-execution endpoint; Check nodes remain the server-observed execution path.
 
+<a id="workflow-text-withdrawals"></a>
+
 Text artifacts and completed-command outputs share a 48-item limit, with at most 64 KiB
-per artifact and 384 KiB combined. Command and exit-code framing counts toward these byte
-limits. The complete serialized workflow context must also fit its 2,000,000-byte limit.
+per artifact and 384 KiB (393,216 bytes) combined. Command and exit-code framing counts
+toward both byte limits. These limits apply to the conversation's staged text across intent
+episodes and to each submission. The complete serialized workflow context must also fit its
+2,000,000-byte limit.
+
+Superseding or withdrawing a claim leaves its files available for other claims. To free space,
+pass the obsolete text or command `clientItemId` values in `withdrawClientItemIds` on
+`submit_workflow_evidence`. For example, when registering the next plan revision, include
+`"withdrawClientItemIds": ["plan-21-a", "plan-21-b"]` and update the existing claim to link
+the new files. You can also withdraw claims with `withdrawClientCriterionIds`.
+
+Do not register and withdraw the same `clientItemId` in one request. If an ID in
+`withdrawClientItemIds` also appears in `images`, `artifacts` or `commandOutputs`, the
+protocol rejects the entire request, even if the ID is unknown or already reserved.
+Otherwise, the daemon ignores unknown and already reserved IDs in the withdrawal list.
+
+If the withdrawal list includes a staged image, the daemon rejects the entire request
+with `invalid_text_withdrawal`. A surviving staged link, including one retained for
+another repository, also prevents removal. The daemon applies all changes in one
+transaction, so a refusal leaves the tray and claims unchanged. Files on disk and
+frozen submissions stay intact.
+
+A 409 `artifact_aggregate` reports the current usage, byte limit, proposed size and staged text
+IDs with their byte counts. A request that exceeds the limit by itself must be reduced. When
+a request fits on its own but conflicts with staged text, the daemon records that refusal for
+[Foreman's completion review](foreman.md).
 
 The same tool and dashboard composer accept `coverage` claims. Each claim carries a stable
 caller-owned criterion id, the criterion text, an author-selected proof class, an issued
@@ -1886,8 +1914,8 @@ If the checkout also changed, the failure names the affected input and keeps the
 disk-space remedy. Automatic capture attempts stop at the first space refusal.
 Free space on the volume holding Mission Control state. For the latest failed
 manual or session-triggered submission, **Retry repository capture** reuses the
-same round and its reserved evidence, even at the repair limit. If the operator
-chose **Review it anyway**, retry honors that decision for the same submission.
+same round and its reserved evidence, even at the repair limit. Retry honors the
+operator's decision to review an unchanged checkout for that submission.
 The dashboard keeps retry as the primary action if a fresh request reaches the round
 limit. To include new evidence, grant more rounds if needed, then start a fresh
 repair round and select its images. Granting rounds alone leaves the reservation intact. Other submissions keep their usual resubmission
@@ -2304,8 +2332,9 @@ a durable maximum of two correction executions with parsing, local transport and
 A confirmed provider refusal has a separate, durable ten-minute window measured from the first
 refusal. The daemon retries the same frozen input after progressive delays of 1, 2, 4, 8, 16, 32,
 then at most 60 seconds, without consuming the correction budget. A restart preserves the window
-and pending retry. When the window ends, the run pauses in `infrastructure_error`; an explicit
-infrastructure retry starts a new bounded operation. Provider token or quota exhaustion instead
+and pending retry. When the window ends, the run pauses in `infrastructure_error`. An explicit
+infrastructure retry starts a new bounded operation. The [infrastructure auto-retry preview](#workflow-infrastructure-auto-retry-preview)
+can also resume a confirmed timeout or disconnect. Provider token or quota exhaustion instead
 pauses immediately in `provider_token_exhausted` and shows the error to the operator. With **Workflow Persona model fallback**
 (`workflow-persona-model-fallback`, on by default; switch it off under **Settings > Feature flags > Advanced**),
 a Claude account usage limit starts a fresh Codex Persona review
@@ -2315,8 +2344,8 @@ still pauses the review, as does a usage limit on Codex. Switching the flag on o
 the daemon with it on also resumes submissions blocked by a confirmed Claude quota
 failure, including older runs whose provider retry window expired. An explicit off choice for
 Workflow Persona model fallback takes precedence over the default and over **Enable all feature flags**. Local CLI
-timeouts, process failures, parse errors, and contract violations keep their existing bounded
-policy. Rejected responses remain inspectable on the attempt. When the 64,000-byte
+timeouts, process failures, parse errors, and contract violations use this bounded policy before
+any cool-off. Rejected responses remain inspectable on the attempt. When the 64,000-byte
 retention limit clips a first rejected reply, the engine saves its fitted correction with
 the same record. On restart it checks the saved correction format, frozen label-to-ID
 mapping and request budget. A direct review without a saved provider conversation can send a fresh retry when the
@@ -2602,6 +2631,26 @@ the only place the browser is sent both the author's public item id and the daem
 id. A submission whose reconciliation resolved neither - one that came back `unavailable`, or a
 claim no canonical criterion matched - shows its images without an item id and without a "cited by"
 line rather than guessing at one.
+
+### Workflow infrastructure auto-retry (preview)
+
+Enable **Workflow infrastructure auto-retry** under **Settings > Feature flags > Advanced**.
+After normal retries are spent, a confirmed Persona timeout or disconnect pauses the run in
+`infrastructure_error`. Runs shows when the same submission will retry. The daemon waits five
+minutes before making one additional call and fifteen minutes after another eligible failure
+before making the second. It saves each deadline across restarts and records each resumption as
+`infrastructure_auto_retry` in the run timeline. Both retries reuse the submitted evidence and
+leave the repair-round count alone.
+
+If the run still needs help, [Workflow attention](attention-and-alerts.md#workflow-runs-preview)
+shows the Persona and the failure that needs attention. For a timeout or disconnect that has
+exhausted its automatic retries, it offers **Retry the failed call**. If provider sign-in fails,
+the Inbox shows the sign-in reason so you can restore credentials before retrying manually.
+Manual Retry restores the usual call budget on the same submission. You can also retry during
+a cool-off from Runs.
+Turning the preview off clears pending cool-offs. Only recorded timeout or connection evidence
+qualifies for a cool-off. Older pauses, contract failures, exhausted quotas and unrelated
+infrastructure errors keep their manual recovery paths.
 
 ### Watching a run
 
@@ -2912,24 +2961,20 @@ graph from the Session node with an empty attempt slate, and every reviewer that
 round runs again. The old copy made the round it spends look like a bug rather than the
 documented cost, so the label now says which round it opens and the tooltip says what it does.
 
-A resubmission the daemon refuses turns that same primary into the recovery for exactly that
-refusal, which is the only state either recovery appears in. There are two, and they refuse
-different things:
+**Start repair round N**, **Preview fresh evidence**, and **Resubmit** open the requested
+review even when the commit and working tree are unchanged. If the action opens an evidence
+composer, submit from that composer once. The same action can review an updated transcript,
+such as a manual verification, without a code change.
 
-Both write a sentence into the header beside the button, which the older no-move sentence
-could not do: that one explains an *empty* action row, and a refusal leaves a button standing.
-A repaint from **Start repair round 2** to **Review it anyway** with nothing else on the page
-is the same unexplained click the grant used to produce.
+The dashboard sends `resubmitUnchanged: true` and the displayed submission as
+`expectedSubmissionId` to the resubmit route. The daemon checks that the offer still applies
+before starting a new capture. Repeating the same `requestId` returns the existing
+submission. A second request against a submission that has already advanced is stale.
 
-- **Review it anyway** answers `unchanged_repository`. Before capturing anything, the
-  resubmit route asks the same two git reads the resumption observer gates on, and a
-  repository byte-identical to the one the last round reviewed is refused there - no
-  submission, no round spent. The recovery names the round, says it spends one, and says who
-  it is for: an operator whose evidence is the transcript itself, such as a manual
-  verification they have just carried out.
-- **Review this snapshot anyway** answers `unchanged_evidence`, the older post-capture
-  refusal, which now stands as a backstop for the cases the pre-capture probe cannot read.
-  It replays the snapshot already taken, so it names the images frozen into it.
+Freshness-dependent callers without the same-head permission can still encounter two
+refusals. **Review it anyway** answers `unchanged_repository`, which spends no round before
+the operator proceeds. **Review this snapshot anyway** answers `unchanged_evidence`, which
+can replay the already captured snapshot and its frozen images.
 
 When there is no move, the header says so **in a sentence** and names where the decision
 actually lives: "Confirm or discard it in the run record's Deliveries tab", "they are listed in
@@ -3127,11 +3172,8 @@ Five things it deliberately does not do:
   gated on repository bytes or the staged-evidence generation: a repair that changed neither
   is not a repair, and resubmitting byte-identical input into the same reviewers would spend
   the whole budget proving nothing.
-  If the transcript itself is the intended repair, such as a newly captured manual
-  verification, the manual round is still the way through - but it now says the same thing
-  first. **Start repair round N** asks the repository before it captures, refuses an unmoved
-  one for free, and offers **Review it anyway** as the deliberate override. The automatic
-  observer will never infer that override; a person has to state it.
+  Use the explicit review action if the transcript itself is the intended repair, such as a
+  newly captured manual verification. That action can spend a round on the same checkout.
 - **It does not touch a run waiting for a new pushed head.** The `inspector_only` findings
   policy already resumes on its own, when the GitHub Inspector observes a head that is not the failed
   one, and that remains its business.

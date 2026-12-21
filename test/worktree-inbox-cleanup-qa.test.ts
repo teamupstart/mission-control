@@ -25,6 +25,7 @@ import { Registry } from "../src/server/registry.ts";
 import { ReviewManager } from "../src/server/reviews.ts";
 import { buildApp } from "../src/server/routes.ts";
 import { TaskManager } from "../src/server/tasks.ts";
+import { taskResourceGeneration } from "../src/server/task-resource-generation.ts";
 import { WorktreeSweep } from "../src/server/worktrees/automatic-cleanup.ts";
 import { WorktreeHolding } from "../src/server/worktrees/holding.ts";
 import {
@@ -41,7 +42,7 @@ import {
   WorktreeCleanupQaService,
 } from "../src/server/worktrees/inbox-cleanup-qa.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
-import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
+import { gitIn, mkOriginAndClone, seedGitRepo } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const LOOPBACK = {
@@ -152,6 +153,7 @@ interface QaHarness {
 function createHarness(
   t: TestContext,
   options: {
+    recovery?: boolean;
     initialTasks?: Task[];
     initialRetention?: TaskWorktreeRetentionRow[];
     runJob?: (job: LlmJobId, prompt: string, opts?: JobRunOptions) => Promise<JobTextResult>;
@@ -183,6 +185,7 @@ function createHarness(
   });
 
   const sweep = new WorktreeSweep({
+    recovery: () => options.recovery ?? false,
     enabled: () => true,
     config: () => ({ mode: "on", holdDays: 3, pauseRetention: null }),
     now: () => { clock += 10; return clock; },
@@ -468,6 +471,44 @@ test("prioritization inspects worktrees named in the question even when unchecke
   );
   assert.equal(ranked.priority[3]?.id, "task:t1", "remaining budget fills in card order");
   assert.deepEqual(ranked.rest.map((i) => i.id), ["task:t3", "task:t4"]);
+});
+
+test("recovery Q&A inspects only the selected secondary checkout of a multi-repository task", async t => {
+  const dir = makeRoot(t, "qa-recovery-");
+  function checkout(name: string) {
+    const repoRoot = join(dir, name);
+    const worktreePath = join(dir, name + "-checkout");
+    seedGitRepo(repoRoot);
+    gitIn(repoRoot, "worktree", "add", "--detach", worktreePath);
+    writeFileSync(join(worktreePath, name + ".txt"), name + "_checkout_marker");
+    return { repoRoot, worktreePath };
+  }
+  const primary = checkout("primary");
+  const secondary = checkout("secondary");
+  const task = makeTask("multi", "Review both repositories", primary.repoRoot, primary.worktreePath);
+  task.extraRepos = [{ ...secondary, branch: task.branch, provider: "git", worktreeLeaseId: null,
+    baseSha: null, prUrl: null, prState: null, mergedAt: null }];
+  const h = createHarness(t, {
+    recovery: true,
+    initialTasks: [task],
+    initialRetention: [{ ...makeRetentionRow(task.id, "untracked files"), generation: taskResourceGeneration(task) }],
+  });
+  const { issues } = await h.sweep.revalidateAttention();
+  assert.equal(issues.length, 2);
+  const target = issues.find(issue => issue.path === secondary.worktreePath);
+  assert.ok(target?.recovery);
+  assert.equal(target.recovery.sourceId, taskCleanupIssueId(task.id));
+  const response = await h.app.request("/api/worktrees/inbox-cleanup/question", {
+    method: "POST",
+    headers: LOOPBACK,
+    body: JSON.stringify({ question: "What is in this checkout?", itemIds: [target.id], selectedIds: [target.id] }),
+  });
+  assert.equal(response.status, 202);
+  await h.qa.waitForIdle();
+  assert.equal(h.prompts.length, 1);
+  assert.match(h.prompts[0]!.prompt, /secondary_checkout_marker/);
+  assert.doesNotMatch(h.prompts[0]!.prompt, /primary_checkout_marker|primary\.txt/);
+  assert.deepEqual(h.sweep.attentionState().qaHistory[0]?.inspectedIds, [target.id]);
 });
 
 test("read-only inspection excludes secret file contents and diff hunks, skips symlinks and binaries, and mutates nothing", async (t) => {

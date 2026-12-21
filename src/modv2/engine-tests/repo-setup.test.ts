@@ -495,10 +495,7 @@ test("the person's first prompt ends the row; a slash command or a prompt that i
   await ui.unmount();
 });
 
-// `/clear` binds a new session id through the core's `session.load`, whose `{ id }` the kit cannot
-// stand in for (as `banner.test.ts` notes), so the swap itself is covered by `rowEnded` and
-// `rowRegistered` in `test/modv2-repo-setup-row.test.ts`. What is driven here is the part a `/clear`
-// relies on: once the row has left, a later registration that carries a block draws nothing.
+// `/mission-control-dispatch inbox` registers this session again, as the poller's next round does.
 const dispatchInbox = ($) => $.command.run({ command: "mission-control-dispatch", args: "inbox", origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
 
 test("a first prompt sent before the registration answered: the block that then arrives draws no row", async ($, on) => {
@@ -603,6 +600,33 @@ test("a later registration without the block leaves the drawn row to the first p
   expect(await rowLine(ui)).toBeDefined();
   await $.prompt.submit({ text: "hello", origin: { kind: "composer" } });
   await clock.settle();
+  expect(await rowLine(ui)).toBeUndefined();
+  await ui.unmount();
+});
+
+// A conversation swap reaches the mod's `session.load` hook from `$.session.load`. The kit refuses
+// any `{ id }` that `next()` did not answer, even from the test's own hook, so a swap that binds a
+// new session cannot run here: `npm run test:modv2:paint` drives that one with a real `/clear` in
+// Claude Code. A swap the core refuses answers `{ skip }`, which the test's hook can give, so the
+// hook's own condition is checked here: a refused swap must leave the row as it was.
+
+test("a vetoed conversation swap keeps the conversation, and the row with it: a key pressed on it still posts for this session and toasts", async ($, on) => {
+  const { clock, seen } = world(on);
+  const swaps: unknown[] = [];
+  on("session.load", (_, e) => {
+    swaps.push(e);
+    return { skip: "on hold" };
+  });
+  await start($, clock);
+  const ui = await $.ui.mount(BAND);
+  expect(await rowLine(ui)).toBeDefined();
+  expect(await $.session.load({ messages: [] })).toEqual({ skip: "on hold" });
+  await clock.settle();
+  expect(swaps.length).toBe(1);
+  expect(await rowLine(ui)).toBeDefined();
+  await choose(ui, clock, "later");
+  expect(seen.choices).toEqual([{ sessionId: "s1", choice: "later" }]);
+  expect(seen.toasts).toContain(RECEIPTS.later);
   expect(await rowLine(ui)).toBeUndefined();
   await ui.unmount();
 });

@@ -23,6 +23,14 @@ export function screenReady(screen: string, previous: string, lastButton: string
   return screen === previous && screen.includes(lastButton) && bannerTop(screen.split("\n")) !== undefined;
 }
 
+/**
+ * After a `/clear`: the banner painted again, neither the row's line nor its last button anywhere on
+ * the screen, and the screen the same as the capture before it.
+ */
+export function rowCleared(screen: string, previous: string, lineText: string, lastButton: string): boolean {
+  return screen === previous && !screen.includes(lineText) && !screen.includes(lastButton) && bannerTop(screen.split("\n")) !== undefined;
+}
+
 export interface WaitForPaint {
   capture: () => string;
   lastButton: string;
@@ -43,4 +51,26 @@ export async function waitForPaint({ capture, lastButton, deadlineMs, pause, now
   }
   const missing = bannerTop(last.split("\n")) === undefined ? "the banner" : "the row";
   throw new Error(`${missing} did not paint within ${deadlineMs / 1000} s. The screen was:\n${last}`);
+}
+
+export interface WaitForScreen {
+  capture: () => string;
+  ready: (screen: string, previous: string) => boolean;
+  what: string;
+  deadlineMs: number;
+  pause: () => Promise<unknown>;
+  now?: () => number;
+}
+
+/** Captures until `ready`, or throws naming `what` with the last screen once the deadline passes. */
+export async function waitForScreen({ capture, ready, what, deadlineMs, pause, now = Date.now }: WaitForScreen): Promise<string[]> {
+  const deadline = now() + deadlineMs;
+  let last = "";
+  while (now() < deadline) {
+    await pause();
+    const screen = capture();
+    if (ready(screen, last)) return screen.split("\n");
+    last = screen;
+  }
+  throw new Error(`${what} within ${deadlineMs / 1000} s. The screen was:\n${last}`);
 }

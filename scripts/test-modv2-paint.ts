@@ -12,7 +12,8 @@
 //
 // Each case reads the band's width from the banner Claude Code painted, asks the row model where
 // the row wraps at that width, and checks the painted rows against it: the daemon's line whole
-// (wrapped, never clipped), every label in full, and each button on the row the model put it.
+// (wrapped, never clipped), every label in full, and each button on the row the model put it. A last
+// case types a real `/clear` and checks the row leaves and does not come back with the new session.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -23,7 +24,7 @@ import {
   createFakeDaemon,
 } from "../test/helpers/home-dispatch-fakes.ts";
 import { besideColumns, packButtons, repoSetupRowModel, ROW_INDENT } from "../src/modv2/hooks/repo-setup-row.ts";
-import { bandWidth, waitForPaint } from "./modv2-paint-screen.ts";
+import { bandWidth, rowCleared, waitForPaint, waitForScreen } from "./modv2-paint-screen.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PLUGIN_DIR = resolve(ROOT, "dist/modv2/mission-controller");
@@ -84,22 +85,69 @@ const unsetInherited = (): string[] =>
 
 const tmux = (...args: string[]) => spawnSync("tmux", ["-S", SOCKET, "-f", "/dev/null", ...args], { encoding: "utf8" });
 
-/** The screen as painted, waiting until the banner and the row's last button have drawn and the screen holds still. */
-async function paint(width: number, port: number): Promise<string[]> {
-  const session = `w${width}`;
+/** Starts Claude Code in its own tmux session, `width` columns wide, talking to the fake daemon. */
+function startClaude(session: string, width: number, port: number): void {
   tmux("kill-session", "-t", session);
   const started = tmux("new-session", "-d", "-s", session, "-x", String(width), "-y", "50", "-c", ROOT,
     "env", ...unsetInherited(),
     `MISSION_PORT=${port}`, `MISSION_API_TOKEN=${FAKE_TOKEN}`,
     "claude", "--plugin-dir", PLUGIN_DIR);
   if (started.status !== 0) throw new Error(`tmux could not start Claude Code: ${started.stderr.trim()}`);
+}
+
+const capture = (session: string) => () => tmux("capture-pane", "-t", session, "-p").stdout;
+const pause = () => sleep(1000);
+
+/** The screen as painted, waiting until the banner and the row's last button have drawn and the screen holds still. */
+async function paint(width: number, port: number): Promise<string[]> {
+  const session = `w${width}`;
+  startClaude(session, width, port);
   try {
-    return await waitForPaint({
-      capture: () => tmux("capture-pane", "-t", session, "-p").stdout,
-      lastButton: painted(labels.at(-1)!),
+    return await waitForPaint({ capture: capture(session), lastButton: painted(labels.at(-1)!), deadlineMs: PAINT_DEADLINE_MS, pause });
+  } finally {
+    tmux("kill-session", "-t", session);
+  }
+}
+
+/** The session ids the mod has registered with the fake daemon, in order. */
+const registered = (): string[] => daemon.requests
+  .filter((request) => request.method === "POST" && request.path === "/dispatch/sessions")
+  .map((request) => (request.body as { sessionId: string }).sessionId);
+
+/**
+ * A real `/clear`, which raises Claude Code's own `session.load` and binds a new session: the row
+ * leaves, and stays gone although the new session's registration carries the block again. The
+ * engine kit cannot bind a session (`src/modv2/engine-tests/repo-setup.test.ts`), so this is where
+ * the swap that succeeds is checked. `/clear` is a local command: nothing is sent to the model.
+ */
+async function clearCase(port: number): Promise<{ problems: string[]; swapped: string }> {
+  const session = "clear";
+  const lastButton = painted(labels.at(-1)!);
+  const lineText = `${block.repoName} is not set up for agents`;
+  startClaude(session, CASES[0]!.width, port);
+  try {
+    await waitForPaint({ capture: capture(session), lastButton, deadlineMs: PAINT_DEADLINE_MS, pause });
+    const before = new Set(registered());
+    tmux("send-keys", "-t", session, "-l", "/clear");
+    await sleep(500);
+    tmux("send-keys", "-t", session, "Enter");
+    const newSession = () => registered().some((id) => !before.has(id));
+    const ids = () => [...new Set(registered())];
+    await waitForScreen({
+      capture: capture(session),
+      ready: (now, previous) => newSession() && rowCleared(now, previous, lineText, lastButton),
+      what: "after /clear, a new session was not registered with the row gone and the banner back",
       deadlineMs: PAINT_DEADLINE_MS,
-      pause: () => sleep(1000),
+      pause,
     });
+    const swapped = `${[...before].at(-1)} -> ${ids().filter((id) => !before.has(id)).join(", ")}`;
+    // The new session's registration answered with the block: the row must not come back from it.
+    for (let second = 0; second < 5; second += 1) {
+      await pause();
+      const screen = capture(session)();
+      if (screen.includes(lineText) || screen.includes(lastButton)) return { problems: [`the row painted again after /clear:\n${screen}`], swapped };
+    }
+    return { problems: [], swapped };
   } finally {
     tmux("kill-session", "-t", session);
   }
@@ -176,10 +224,23 @@ try {
       console.log(`(fail) ${testCase.name} [terminal ${testCase.width}]\n  ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  const clearName = "a /clear binds a new session: the row leaves, and the new session's registration, block and all, does not bring it back";
+  try {
+    const { problems, swapped } = await clearCase(port);
+    if (problems.length === 0) {
+      console.log(`(pass) ${clearName} [terminal ${CASES[0]!.width}, session ${swapped}]`);
+    } else {
+      failed += 1;
+      console.log(`(fail) ${clearName}\n${problems.map((p) => `  ${p}`).join("\n")}`);
+    }
+  } catch (error) {
+    failed += 1;
+    console.log(`(fail) ${clearName}\n  ${error instanceof Error ? error.message : String(error)}`);
+  }
 } finally {
   tmux("kill-server");
   await daemon.close();
   rmSync(SOCKET_DIR, { recursive: true, force: true });
 }
-console.log(`\n ${CASES.length - failed} pass\n ${failed} fail`);
+console.log(`\n ${CASES.length + 1 - failed} pass\n ${failed} fail`);
 process.exitCode = failed === 0 ? 0 : 1;

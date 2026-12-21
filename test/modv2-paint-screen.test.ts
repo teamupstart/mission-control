@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bandWidth, screenReady, waitForPaint } from "../scripts/modv2-paint-screen.ts";
+import { bandWidth, rowCleared, screenReady, waitForPaint, waitForScreen } from "../scripts/modv2-paint-screen.ts";
 
 const NEVER = "[ n Never for this repository ]";
 const BANNER = ["╭──────────╮", "│ Mission  │", "╰──────────╯"];
@@ -69,5 +69,35 @@ test("a row that never paints fails at the deadline naming the row", async () =>
   await assert.rejects(
     waitForPaint({ capture: () => bannerOnly, lastButton: NEVER, deadlineMs: 5_000, pause: async () => { clock += 1_000; }, now: () => clock }),
     /^Error: the row did not paint within 5 s/,
+  );
+});
+
+const LINE = "repo is not set up for agents";
+
+test("after a /clear: the row gone and the banner back, held still, is cleared; the row still there, or no banner yet, is not", () => {
+  const cleared = screen(...BANNER, "", "❯");
+  assert.equal(rowCleared(cleared, cleared, LINE, NEVER), true);
+  assert.equal(rowCleared(cleared, "", LINE, NEVER), false, "it must also hold still for one capture");
+  const stillThere = screen(...BANNER, ...ROW);
+  assert.equal(rowCleared(stillThere, stillThere, LINE, NEVER), false);
+  const lineOnly = screen(...BANNER, ROW[0]!);
+  assert.equal(rowCleared(lineOnly, lineOnly, LINE, NEVER), false, "a line left behind is not cleared");
+  const blank = screen("", "❯");
+  assert.equal(rowCleared(blank, blank, LINE, NEVER), false, "a screen redrawn before the banner is not cleared");
+});
+
+test("waiting on a /clear: the row painted again after the swap never passes, and the wait fails naming what it waited for", async () => {
+  let clock = 0;
+  const stillThere = screen(...BANNER, ...ROW);
+  await assert.rejects(
+    waitForScreen({
+      capture: () => stillThere,
+      ready: (now, previous) => rowCleared(now, previous, LINE, NEVER),
+      what: "the row was still painted after /clear",
+      deadlineMs: 5_000,
+      pause: async () => { clock += 1_000; },
+      now: () => clock,
+    }),
+    /^Error: the row was still painted after \/clear within 5 s/,
   );
 });

@@ -339,8 +339,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/reports/guidance ships the updated default for requested updates and scouts.
   // Herdr Desktop adds `herdr-app` to the multiplexer enums (managed-episode resume, pipeline console and
   // install) and Setup install, `herdr-app-open` to Setup service, and one `flagsKey` character to GET /api/setup/checks.
+  // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "1e35e20c28bda72b292f0a9756d8fc59a709b1d63d7ffe4157497fa6cf794475");
+    "acd35b3b242fcd279f49860c3f25d7b77e19137d1bb852311e5cc5406a5dd07e");
 });
 
 function sourceFiles(dir: string): string[] {

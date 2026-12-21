@@ -45,7 +45,7 @@ export function createDaemonWorktreeSweep(input: {
     saveProjection: writeCleanupProjection,
     dismissals: cleanupDismissals,
     dismissalsChanged: () => input.registry.emitAttentionDismissalsChanged?.(),
-    captures: () => new ArchiveCaptureStore().unfinished().filter(job => job.status === "failed" && job.kind === "scout"),
+    captures: () => new ArchiveCaptureStore().unfinished().filter(job => job.kind === "scout"),
     enabled: () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID),
     config: () => getWorktreesConfig().automaticCleanup,
     now,

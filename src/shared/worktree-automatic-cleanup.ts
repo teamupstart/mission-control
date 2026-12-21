@@ -297,6 +297,7 @@ export const WorktreeUnpushedCommitSchema = z.object({
 }).strict();
 export type WorktreeUnpushedCommit = z.infer<typeof WorktreeUnpushedCommitSchema>;
 
+const CheckoutPresence = z.enum(["registered", "unregistered", "missing-registered", "missing", "unknown"]);
 export const CleanupCaseSchema = z.object({
   caseId: IssueKey,
   generation: IssueKey,
@@ -306,7 +307,9 @@ export const CleanupCaseSchema = z.object({
   /** Last material state. Before the first transition, occurrence itself is the fingerprint. */
   materialFingerprint: z.string().length(64).optional(),
   sourceId: IssueKey,
-  presence: z.enum(["registered", "unregistered", "missing-registered", "missing", "unknown"]),
+  presence: CheckoutPresence,
+  /** Retained only while the current inspection cannot verify presence. */
+  confirmedPresence: CheckoutPresence.exclude(["unknown"]).optional(),
   blocker: z.enum(["archive", "occupancy", "quarantine", "lease", "local-work", "unpushed", "repository", "holding", "inspection"]),
   /** The interrupted operation may change without the holding entry leaving the inventory. */
   holdingState: z.enum(["moving", "restoring", "purging"]).optional(),

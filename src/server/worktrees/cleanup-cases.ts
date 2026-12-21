@@ -15,7 +15,7 @@ import {
 } from "./cleanup-attention.ts";
 import { runReadOnlyWorktreeGit } from "./cleanup-preview-facts.ts";
 
-export type CaptureObligation = Pick<ArchiveCaptureJob, "operationKey" | "taskId" | "repos" | "title" | "scope">;
+export type CaptureObligation = Pick<ArchiveCaptureJob, "operationKey" | "taskId" | "repos" | "title" | "scope" | "status">;
 
 function digest(...parts: unknown[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -103,7 +103,6 @@ export async function classifyCleanupCases(
   const previous = new Map(prior.map(issue => [issue.recovery?.resource, issue]));
   for (const job of captures) {
     if (!job.taskId) continue;
-    archiveOwners.add(job.taskId);
     const task = tasks.get(job.taskId);
     const refs = task ? taskRepoRefs(task) : [];
     const captureSources = job.scope ? job.repos.filter(repo => repo.slot === job.scope?.slot) : job.repos;
@@ -120,6 +119,10 @@ export async function classifyCleanupCases(
       if (source && !source.primary && !job.scope) identity.push(source.slot);
       const path = source?.root ?? "";
       const recorded = previous.get(digest(...identity));
+      // A first attempt is not a failure. Retain a failed source through
+      // retries until the store confirms publication or deletion.
+      if (job.status !== "failed" && !recorded) continue;
+      archiveOwners.add(job.taskId);
       const ref = refs.find(repo => repo.worktreePath === path);
       const repoRoot = ref?.repoRoot ?? (recorded?.path === path ? recorded.repoRoot : null);
       add({ ...draft, path, repoRoot, repoName: repoRoot ? basename(repoRoot) : source?.label ?? null,
@@ -192,13 +195,19 @@ export async function classifyCleanupCases(
     // operation is material even when Git cannot verify the checkout.
     const holdingState = draft.holdingState ?? old?.holdingState;
     const materialBlocker = holdingState ? [blocker, holdingState] : blocker;
+    // Report uncertainty to the UI, but compare a changed blocker against the
+    // last confirmed registration of this generation, including after restart.
+    const confirmedPresence = observation.presence !== "unknown" ? observation.presence
+      : old?.generation !== generation ? undefined
+      : old.presence === "unknown" ? old.confirmedPresence : old.presence;
+    const materialAction = !locked && !archive && confirmedPresence?.startsWith("missing") ? "repair" : actionability;
     // Earlier projections used the material fingerprint itself as the occurrence.
     // Keep it through an inconclusive read, including a restart before Git recovers.
     const previousFingerprint = old?.materialFingerprint ?? old?.occurrence;
     const inconclusive = observation.presence === "unknown" && old?.generation === generation &&
       old.blocker === blocker && old.holdingState === holdingState && (old.actionability === "locked") === locked;
     const materialFingerprint = inconclusive && previousFingerprint ? previousFingerprint
-      : digest(generation, materialBlocker, actionability, observation.presence, ...(incident ? [incident] : []));
+      : digest(generation, materialBlocker, materialAction, confirmedPresence ?? "unknown", ...(incident ? [incident] : []));
     // Chain each confirmed transition to its predecessor. Returning to a prior
     // blocker must never make that blocker's old dismissal match again.
     let occurrence = materialFingerprint;
@@ -208,6 +217,7 @@ export async function classifyCleanupCases(
     }
     const id = digest(caseId, generation);
     cases.set(id, { caseId, generation, incident, occurrence, sourceId: draft.id, presence: observation.presence,
+      ...(observation.presence === "unknown" && confirmedPresence && { confirmedPresence }),
       ...(occurrence !== materialFingerprint && { materialFingerprint }),
       physical, repository, resource, blocker, ...(holdingState && { holdingState }), actionability, previewKnown: false });
     const reason = archive ? "Archive incomplete. The original capture still needs its source."

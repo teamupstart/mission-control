@@ -547,7 +547,18 @@ export class WorktreeSweep {
     }
     // A recheck can supersede a slow preview. Give it the still-unpublished
     // refusals as well so a new discovery cannot disappear between tickets.
-    const priorDrafts = prior.filter(inventoryIssue).map(asDraft);
+    // A sweep with recovery off writes only the legacy report. Import its
+    // refusals once, retaining off-page cases and the incidents in storage.
+    // A later recovery sweep may already have cleared an older legacy refusal.
+    const newerLegacy = stored && legacy.lastSweepAt !== null &&
+      (stored.state.lastSweepAt === null || legacy.lastSweepAt > stored.state.lastSweepAt);
+    const inventory = new Map(prior.filter(inventoryIssue).map(asDraft).map(draft => [draft.id, draft]));
+    if (newerLegacy) {
+      for (const issue of legacy.issues) {
+        if (inventoryIssue(issue)) inventory.set(issue.id, asDraft(issue));
+      }
+    }
+    const priorDrafts = [...inventory.values()];
     if (sweep) {
       this.pendingInventory = {
         drafts: mergeInventory(priorDrafts, sweep.extras, sweep, true),
@@ -575,7 +586,7 @@ export class WorktreeSweep {
           old.checkoutCount === 1 && old.path === issue.path && old.repoRoot === issue.repoRoot);
       }).map(issue => issue.id).slice(0, WORKTREE_CLEANUP_ISSUE_LIMIT);
     }
-    const state = withIssues(current, cases, pending?.finishedAt ?? current.lastSweepAt);
+    const state = withIssues(current, cases, pending?.finishedAt ?? (newerLegacy ? legacy.lastSweepAt : current.lastSweepAt));
     if (retry && !this.retryInspection && cases.some(issue => issue.recovery.presence === "unknown" && issue.repoRoot)) {
       this.retryInspection = this.deps.schedule(() => {
         this.retryInspection = null;

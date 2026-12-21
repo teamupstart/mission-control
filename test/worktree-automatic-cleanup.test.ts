@@ -1885,6 +1885,8 @@ test("porcelain parsing skips the source of a rename or copy made in the worktre
 
 /** A sweep world whose leftovers are real folders, for projection and re-validation. */
 function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", recoveryDismissals?: ReadonlyMap<string, string>) {
+  let recovery = Boolean(recoveryDismissals);
+  let stored: import("../src/server/worktrees/cleanup-projection.ts").CleanupProjection | null = null;
   const clock = { now: 1_900_000_000_000 };
   const dir = root(t, "attention-");
   const paths = { local: join(dir, "worktrees", "local"), reg: join(dir, "worktrees", "reg"), unk: join(dir, "worktrees", "unk") };
@@ -1903,7 +1905,9 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", recoveryD
     { id: "task/unk", root: "task" as const, name: "unk", path: paths.unk, kind: "unknown-repository" as const, repository: null, diskBytes: 30, removable: false, note: "its repository is not one Mission Control knows" },
   ].filter((entry) => existsSync(entry.path) && !unlisted.has(entry.id));
   const w = sweepWorld(t, mode, {
-    ...(recoveryDismissals && { recovery: () => true, dismissals: () => recoveryDismissals }),
+    ...(recoveryDismissals && { recovery: () => recovery, dismissals: () => recoveryDismissals }),
+    readProjection: () => structuredClone(stored),
+    saveProjection: projection => { stored = projection; return { projection, migrated: false }; },
     now: () => clock.now,
     preview: noPreview,
     attentionChanged: (state) => changes.push(state),
@@ -1928,6 +1932,7 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", recoveryD
   });
   return {
     ...w, dir, paths, changes, dirty, clock, unlisted,
+    setRecovery: async (enabled: boolean) => { recovery = enabled; await w.sweep.refreshCapability(); },
     setRetention: (next: typeof retention) => { retention = next; },
     setListing: (next: typeof listing) => { listing = next; },
     setTaskRoot: (next: typeof taskRoot) => { taskRoot = next; },
@@ -2368,6 +2373,38 @@ test("one slot rule decides what the sweep flags and what re-validation keeps", 
   }
 });
 
+test("recovery imports new legacy refusals on preview resume without losing or reviving earlier cases", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dismissed = new Map<string, string>();
+  const w = attentionWorld(t, "dry-run", dismissed);
+  w.setRetention([]);
+  w.unlisted.add("task/reg");
+  w.unlisted.add("task/unk");
+  await w.sweep.run("manual");
+  const first = w.sweep.attentionState().issues[0]!;
+  const key = cleanupCaseKey(first.recovery!);
+  dismissed.set(key.itemId, key.occurrence);
+  w.sweep.refreshDismissals();
+  await w.setRecovery(false);
+  w.clock.now++;
+  w.unlisted.delete("task/reg");
+  w.unlisted.add("task/local");
+  await w.sweep.run("manual");
+  assert.deepEqual(w.sweep.attentionState().issues.map(issue => issue.path), [w.paths.reg]);
+  await w.setRecovery(true);
+  const resumed = w.sweep.attentionState();
+  assert.equal(resumed.totalCases, 2);
+  assert.equal(resumed.visibleCases, 1);
+  assert.equal(resumed.issues[0]?.path, w.paths.reg);
+  assert.equal(w.sweep.caseOccurrence(key.itemId), key.occurrence);
+  w.clock.now++;
+  w.setProofs("clean");
+  await w.sweep.run("manual");
+  await w.setRecovery(false);
+  await w.setRecovery(true);
+  assert.deepEqual(w.sweep.attentionState().issues.map(issue => issue.path), [w.paths.local]);
+});
+
 test("recovery retains dismissed leftovers through failed and partial reads until a complete inspection proves absence", async t => {
   const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
   const dismissed = new Map<string, string>();
@@ -2460,7 +2497,7 @@ test("recovery keeps both missing cases across 64 sweeps and rechecks", async (t
   const w = sweepWorld(t, "dry-run", {
     recovery: () => true,
     dismissals: () => hidden,
-    captures: () => [{ operationKey: "missing-report", taskId: scout.id, title: scout.title, scope: null,
+    captures: () => [{ operationKey: "missing-report", status: "failed", taskId: scout.id, title: scout.title, scope: null,
       repos: [{ slot: "primary", primary: true, root: scout.worktreePath, label: "repo", head: null }] }],
     preview: noPreview,
     attentionChanged: state => changes.push(state),
@@ -2493,6 +2530,37 @@ test("recovery keeps both missing cases across 64 sweeps and rechecks", async (t
   assert.deepEqual(changes[0]?.issues.map(issue => issue.recovery?.presence), ["missing", "missing"]);
 });
 
+test("recovery keeps an existing archive incident through retries until publication", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dir = root(t, "capture-retry-");
+  const repoRoot = join(dir, "repo");
+  seedGitRepo(repoRoot);
+  const owner = task("retry", { repoRoot, worktreePath: join(dir, "missing") });
+  const dismissed = new Map<string, string>();
+  let status: "reserved" | "submitted" | "failed" | "published" = "reserved";
+  const { sweep } = sweepWorld(t, "dry-run", {
+    recovery: () => true, preview: noPreview, dismissals: () => dismissed,
+    captures: () => status === "published" ? [] : [{ operationKey: "retry", status, taskId: owner.id, title: owner.title,
+      scope: null, repos: [{ slot: "primary", primary: true, root: owner.worktreePath!, label: "repo", head: null }] }],
+    facts: () => ({ tasks: [owner], slots: [], retention: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  assert.equal((await sweep.revalidateAttention()).totalCases, 0);
+  status = "failed";
+  const first = (await sweep.revalidateAttention()).issues[0]!.recovery!;
+  const key = cleanupCaseKey(first);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+  for (status of ["reserved", "submitted", "failed"] as const) {
+    const retry = await sweep.revalidateAttention();
+    assert.equal(retry.totalCases, 1);
+    assert.equal(retry.visibleCases, 0);
+    assert.equal(retry.issues[0]?.recovery?.incident, first.incident);
+    assert.equal(sweep.caseOccurrence(key.itemId), key.occurrence);
+  }
+  status = "published";
+  assert.equal((await sweep.revalidateAttention()).totalCases, 0);
+});
+
 test("recovery reopens only a changed blocker or registration and withdraws a resolved archive ask", async t => {
   const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
   const dir = root(t, "case-transitions-");
@@ -2508,7 +2576,7 @@ test("recovery reopens only a changed blocker or registration and withdraws a re
   let pending = true;
   const { sweep } = sweepWorld(t, "dry-run", {
     recovery: () => true, dismissals: () => dismissed, preview: noPreview,
-    captures: () => pending ? [{ operationKey: "report", taskId: scout.id, title: scout.title, scope: null,
+    captures: () => pending ? [{ operationKey: "report", status: "failed", taskId: scout.id, title: scout.title, scope: null,
       repos: [{ slot: "primary", primary: true, root: path, label: "repo", head: null }] }] : [],
     facts: () => ({ tasks: [scout], slots: [lease], pools: [{ id: "pool", mainCheckoutRoot: repoRoot }],
       retention: [], liveSessions: [], reportOnlyEligible: "x" }),
@@ -2748,7 +2816,7 @@ test("recovery joins a proved slot alias, keeps a distinct frozen capture, and t
     recovery: () => true, preview: noPreview,
     facts: () => ({ tasks: [owner], retention: [row(owner.id, { generation: taskResourceGeneration(owner), lastError: "untracked files" })],
       slots: [lease], pools: [{ id: "pool", mainCheckoutRoot: repoRoot }], liveSessions: [], reportOnlyEligible: "x" }),
-    captures: () => [{ operationKey: "job", taskId: owner.id, title: owner.title, scope: null,
+    captures: () => [{ operationKey: "job", status: "failed", taskId: owner.id, title: owner.title, scope: null,
       repos: [{ slot: "primary", primary: true, root: path, label: "repo", head: null }] }],
   });
   const before = await w.sweep.revalidateAttention();
@@ -2783,7 +2851,7 @@ test("recovery tracks each frozen capture slot when only a secondary checkout is
   const repos = scoutRepoSlots(owner);
   gitIn(second.repoRoot, "worktree", "remove", second.worktreePath);
   const dismissed = new Map<string, string>();
-  const job = { operationKey: "multi-report", taskId: owner.id, title: owner.title, repos };
+  const job = { operationKey: "multi-report", status: "failed" as const, taskId: owner.id, title: owner.title, repos };
   const deps: Partial<WorktreeSweepDeps> = {
     recovery: () => true, preview: noPreview, dismissals: () => dismissed,
     captures: () => [{ ...job, scope: null }],
@@ -3001,7 +3069,7 @@ test("recovery keeps the frozen archive case but invalidates a dismissal when it
   seedGitRepo(repoRoot);
   gitIn(repoRoot, "worktree", "add", "--detach", path);
   const owner = task("capture", { repoRoot, worktreePath: path });
-  const job = { taskId: owner.id, operationKey: "frozen", scope: null, repos: scoutRepoSlots(owner), title: owner.title };
+  const job = { taskId: owner.id, operationKey: "frozen", status: "failed" as const, scope: null, repos: scoutRepoSlots(owner), title: owner.title };
   const dismissed = new Map<string, string>();
   const { sweep } = sweepWorld(t, "dry-run", {
     recovery: () => true, preview: noPreview, captures: () => [job], dismissals: () => dismissed,
@@ -3328,4 +3396,22 @@ test("recovery keeps a returning occupancy blocker visible after quarantine with
   const confirmed = checkAsks(0);
   assert.equal(confirmed.presence, "registered");
   assert.equal(confirmed.occurrence, returned.occurrence);
+
+  // A different blocker is material even while Git is unavailable. Confirming
+  // the same registration later must not invalidate the new dismissal.
+  renameSync(repoRoot, unavailable);
+  lease.quarantineReason = "inconsistent slot state";
+  await sweep.revalidateAttention();
+  const changed = checkAsks(1);
+  assert.equal(changed.blocker, "quarantine");
+  assert.equal(changed.presence, "unknown");
+  dismissed.set(key.itemId, changed.occurrence);
+  sweep.refreshDismissals();
+  checkAsks(0);
+  renameSync(unavailable, repoRoot);
+  sweep = start();
+  await sweep.revalidateAttention();
+  const restored = checkAsks(0);
+  assert.equal(restored.presence, "registered");
+  assert.equal(restored.occurrence, changed.occurrence);
 });

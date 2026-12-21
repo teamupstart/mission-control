@@ -4173,7 +4173,11 @@ Every newly dispatched session, including residents, receives guidance to use
 `request_input` for questions, clarifications and decisions that need your answer. The
 guidance points agents to `request_plan_decisions` for selectable plan decisions and plan
 approval. Both tools send requests to the attention inbox. The guidance asks agents to
-include context, tradeoffs and a recommendation when offering options.
+include context, tradeoffs and a recommendation when offering options. It also tells
+sessions to fix straightforward bugs and clear defects directly, while escalating review or
+judge findings that would materially change feature behavior, significantly increase scope,
+complexity, or effort, or only guard against deep corner cases unlikely to surface in
+practice through `request_input` with options, tradeoffs, and a recommendation.
 
 Every MCP-client launch is also granted `report_retro_outcome`, the retro's reporting step,
 because any session can be given a retro. It is not an input tool, so the Codex filter check
@@ -4352,6 +4356,8 @@ with the session selected to open it, or use the tab in either Board or Console 
 Selecting a report opens its source HTML in the Files preview. **Open archive** reads the
 immutable published copy in the archive reader with a source-session filter. Report publication is
 available from every task kind and from taskless sessions; it does not complete the task.
+With the **Scout reports in Inbox** preview, a session can also
+[send the same archive to Reports](archives.md#send-a-scout-to-inbox) in the submission call.
 See [Archives](archives.md) for titles, immutable retries, and retained provenance.
 
 ### Pi provider failures

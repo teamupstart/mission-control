@@ -1722,7 +1722,18 @@ async function runScout(prompt) {
   const relative = `docs/reports/${slug}/report.html`;
   const target = join(process.cwd(), relative);
   mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, scoutReportHtml(valid));
+  const sendToInbox = prompt.includes("E2E_REPORT_INBOX");
+  if (sendToInbox) {
+    writeFileSync(target, `<!doctype html><html lang="en"><head><meta charset="utf-8">
+      <title>Resume permission loss</title>
+      <style>body{background:#f6f8fb;color:#192b42;font:15px/1.5 system-ui;margin:22px}
+      h1{font-size:22px;margin:0}p{margin:6px 0 14px}a{color:#115893}</style></head>
+      <body><h1>Resume permission loss</h1><p>On resume, the session lost access to its repository.</p>
+      <a href="notes.md">Read the trace</a></body></html>`);
+    writeFileSync(join(dirname(target), "notes.md"), "# Grant trace\n\n[View records](evidence.csv)\n\n![blocked](https://example.invalid/probe.png)");
+  } else {
+    writeFileSync(target, scoutReportHtml(valid));
+  }
   // A companion beside the page, captured with the report directory rather than named.
   writeFileSync(join(dirname(target), "evidence.csv"), "when,what\n1,grant missing\n");
 
@@ -1743,6 +1754,7 @@ async function runScout(prompt) {
       },
       body: JSON.stringify({
         reportPath: relative,
+        ...(sendToInbox ? { sendToInbox, title: "Resume permissions" } : {}),
         ...(requested ? { title: requested === "SECOND" ? "Second finding" : "First finding" } : {}),
         summary: "Resume rebuilt the session without replaying the repository grant.",
         tags: ["resume", "permissions"],
@@ -3059,12 +3071,20 @@ rl.on("line", (line) => {
     if (prompt.startsWith("E2E_SPOKEN_REPLY:")) {
       const requestId = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt)?.[1];
       const payloadLine = prompt.slice("E2E_SPOKEN_REPLY:".length).split(/\r?\n/u, 1)[0]?.trim() ?? "{}";
-      const { writtenAnswer, takeaway } = JSON.parse(payloadLine);
+      const { writtenAnswer, takeaway, spokenAnswer, covers = false, kind = "work" } = JSON.parse(payloadLine);
       beginHeldTurn(withMissionMcp(async (request) => {
         if (!requestId) throw new Error("Missing mission-control request id on E2E_SPOKEN_REPLY prompt");
         const called = await request("tools/call", {
           name: "spoken_reply",
-          arguments: { requestId, kind: "work", final: true, writtenAnswer, takeaway, covers: false },
+          arguments: {
+            requestId,
+            kind,
+            final: true,
+            writtenAnswer,
+            ...(takeaway !== undefined && { takeaway }),
+            ...(spokenAnswer !== undefined && { spokenAnswer }),
+            covers,
+          },
         });
         const text = called.result?.content?.[0]?.text ?? "";
         if (called.result?.isError) throw new Error(text || "spoken_reply failed");

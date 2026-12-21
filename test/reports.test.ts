@@ -71,7 +71,7 @@ test("a database from before reports gains the empty table on open, at the curre
     "id", "session_id", "task_id", "repository", "author_key", "author_name", "author_resident_profile_id",
     "title", "body", "url", "document_name", "document_kind", "root_id", "version", "superseded_by",
     "created_at", "root_created_at", "opened_at", "read_at", "read_by", "follow_up_task_id",
-    "announced_as", "announced_at", "published_archive_key", "counted_in_digest_at",
+    "announced_as", "announced_at", "published_archive_key", "scout_submission_key", "counted_in_digest_at",
   ]) assert.ok(columns.includes(column), `reports.${column}`);
   assert.equal((upgraded.prepare("SELECT COUNT(*) AS n FROM reports").get() as { n: number }).n, 0);
   db.closeDb();
@@ -92,6 +92,34 @@ test("a schema 47 database, from before the digest mark, gains counted_in_digest
   const row = upgraded.prepare("SELECT title, counted_in_digest_at FROM reports WHERE id = 'r-mig'").get() as { title: string; counted_in_digest_at: number | null };
   assert.deepEqual({ ...row }, { title: "Kept", counted_in_digest_at: null });
   upgraded.prepare("DELETE FROM reports WHERE id = 'r-mig'").run();
+});
+
+test("schema 179 preserves the earliest direct scout delivery without claiming published attachments", () => {
+  db.openDb();
+  db.closeDb();
+  const raw = new DatabaseSync(join(home, "harness.db"));
+  raw.exec(`
+    DROP INDEX idx_reports_scout_submission;
+    ALTER TABLE reports DROP COLUMN scout_submission_key;
+    PRAGMA user_version = 179;
+  `);
+  const insert = raw.prepare(`INSERT INTO reports
+    (id, session_id, author_key, author_name, title, body, root_id, version, created_at, root_created_at,
+     published_archive_key, document_name, document_kind)
+    VALUES (?, 's-upgrade', 'session:s-upgrade', 'Scout', 'Finding', 'Summary', ?, 1, 5, 5, ?, ?, ?)`);
+  insert.run("original", "original", "producer~direct", null, null);
+  insert.run("duplicate", "duplicate", "producer~direct", null, null);
+  insert.run("attachment", "attachment", "producer~attachment", "report.html", "html");
+  raw.close();
+  const upgraded = db.openDb();
+  const rows = upgraded.prepare(`SELECT id, scout_submission_key, published_archive_key
+    FROM reports WHERE session_id = 's-upgrade' ORDER BY seq`).all();
+  assert.deepEqual(rows.map(row => [row.id, row.scout_submission_key, row.published_archive_key]), [
+    ["original", "producer~direct", "producer~direct"],
+    ["duplicate", null, "producer~direct"],
+    ["attachment", null, "producer~attachment"],
+  ]);
+  upgraded.prepare("DELETE FROM reports WHERE session_id = 's-upgrade'").run();
 });
 
 test("schema 64 report labels and historical mutes recover the name source at post and mute time", () => {
@@ -198,6 +226,53 @@ test("a post stores the report with its author, task and repository, and tells e
     [null, null, null, null, null, null, null, null],
   );
   assert.deepEqual(upserts(events).map((r) => r.id), [report.id]);
+});
+
+test("a scout retry during attribution inserts and broadcasts only one report", async (t) => {
+  const { reports, events } = wired();
+  const session = mkSession({ id: "s-overlap", cwd: checkout() });
+  const scout = { key: "producer~overlap", title: "Finding", summary: "Observed" };
+  const author = reports.authorFor(session);
+  let retry: Promise<ReportItem> | undefined;
+  // Interleave a second delivery after preparation starts but before the first insert.
+  t.mock.method(reports, "authorFor", () => {
+    retry = reports.postScout(session, scout);
+    return author;
+  }, { times: 1 });
+  const posted = await reports.postScout(session, scout);
+  assert(retry);
+  assert.equal((await retry).id, posted.id);
+  assert.equal(reports.listForSession(session.id).length, 1);
+  const delivered = upserts(events).filter((item) => item.publishedArchiveKey === scout.key);
+  assert.deepEqual(delivered.map((item) => item.id), [posted.id]);
+});
+
+test("direct scout retries reuse one linked report, including after read and restart", async () => {
+  const { reports, events } = wired();
+  const session = mkSession({ id: "s-scout", cwd: checkout() });
+  const scout = { key: "producer~scout", title: "First finding", summary: "The original summary" };
+  const [posted, retry] = await Promise.all([reports.postScout(session, scout), reports.postScout(session, scout)]);
+  assert.equal(retry.id, posted.id);
+  assert.equal(posted.sessionId, session.id);
+  assert.equal(posted.document, null);
+  assert.deepEqual(upserts(events).filter((item) => item.id === posted.id).map((item) => item.publishedArchiveKey), [scout.key]);
+  reports.markRead(posted.id, "mark-read");
+  const restarted = wired().reports;
+  const same = await restarted.postScout(session, { ...scout, summary: "Changed" });
+  assert.equal(same.readBy, "mark-read");
+  assert.equal(same.body, scout.summary);
+  assert.equal(restarted.listForSession(session.id).length, 1);
+  await restarted.reconcilePublishedArchives(async () => false, [scout.key]);
+  assert.equal(restarted.get(posted.id)?.publishedArchiveKey, null);
+  assert.equal(restarted.get(posted.id)?.body, scout.summary);
+  const restored = wired();
+  const relinked = await restored.reports.postScout(session, scout);
+  assert.equal(relinked.id, posted.id);
+  assert.equal(relinked.readAt, same.readAt);
+  assert.equal(relinked.readBy, "mark-read");
+  assert.equal(relinked.publishedArchiveKey, scout.key);
+  assert.equal(restored.reports.listForSession(session.id).length, 1);
+  assert.deepEqual(upserts(restored.events).filter((item) => item.id === posted.id), [relinked]);
 });
 
 test("a session with no repository posts a report whose repository is null", async () => {

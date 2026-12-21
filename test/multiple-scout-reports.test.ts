@@ -84,6 +84,70 @@ test("two reports have independent bytes and titles, while concurrent retries pu
   assert.equal(h.manager.detail(b.archive!.key)?.title, "Second report");
 });
 
+test("only complete scouts reach Inbox, with the original metadata on delivery retry", async () => {
+  const h = fixture(null);
+  const reportPath = h.write("inbox", "<script>invalid()</script>");
+  const calls: unknown[] = [];
+  const send = (summary: string) => h.manager.submit({
+    authority: { taskId: null, cwd: h.root },
+    submission: { reportPath, summary, title: "Original", supporting: [], tags: [] },
+    sendToInbox: async (sessionId, scout) => {
+      calls.push({ sessionId, ...scout });
+      if (calls.length === 1) throw new Error("unavailable");
+      return "r-2";
+    },
+  });
+  assert.equal((await send("invalid")).ok, false);
+  assert.equal(calls.length, 0);
+  h.write("inbox");
+  const failed = await send("verified");
+  assert(!failed.ok && "status" in failed);
+  assert.equal(failed.status, 503);
+  assert.match(failed.problems.join(" "), /archived.*retry the same directory.*Inbox delivery/i);
+  const retry = await send("changed");
+  assert(retry.ok && retry.replayed && retry.reportId === "r-2");
+  const original = { sessionId: h.subject.sessionId, key: retry.archive!.key, title: "Original", summary: "verified" };
+  assert.deepEqual(calls, [original, original]);
+  assert.equal(h.jobs().length, 1);
+  await h.manager.reconcileNow();
+  assert.equal(h.manager.detail(retry.archive!.key)?.summary, "verified");
+});
+
+for (const binding of ["sessionId", "episodeId", null] as const) {
+  const change = binding ? `changing ${binding}` : "losing session authority";
+  test(`${change} during capture preserves the scout but refuses Inbox delivery`, async () => {
+    let published = false;
+    const h = fixture(null, {
+      rename: async (from, to) => {
+        await rename(from, to);
+        published = true;
+      },
+    });
+    // Change only the live lookup at publication, leaving the original attribution frozen.
+    h.gateway.subjectForSubmission = () => {
+      if (!published) return { ok: true, subject: h.subject };
+      if (!binding) return { ok: false, reason: "no_session", status: 404, detail: "Session exited" };
+      return { ok: true, subject: { ...h.subject, [binding]: "replacement" } };
+    };
+    const reportPath = h.write("rebound");
+    let deliveries = 0;
+    const result = await h.manager.submit({
+      authority: { taskId: null, cwd: h.root },
+      submission: { reportPath, summary: "Original session", supporting: [], tags: [] },
+      sendToInbox: async () => { deliveries++; return "r-1"; },
+    });
+    assert(!result.ok && "status" in result);
+    assert.equal(result.status, 409);
+    assert.match(result.problems.join(" "), /original live session/);
+    assert.equal(deliveries, 0);
+    await h.manager.reconcileNow();
+    const [job] = h.jobs();
+    assert.equal(job?.status, "published");
+    assert.equal(job.captureStatus, "complete");
+    assert.equal(readFileSync(join(h.options.root, job.relativePath!, "report/report.html"), "utf8"), validReportHtml());
+  });
+}
+
 test("a valid first report cannot hide a failed second report at completion or cleanup", async () => {
   const h = fixture();
   h.write("first"); h.write("second", "<script>bad()</script>");

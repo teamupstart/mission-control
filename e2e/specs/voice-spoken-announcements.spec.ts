@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import type { APIResponse, Locator, Page } from "@playwright/test";
+import type { APIResponse, Locator, Page, TestInfo } from "@playwright/test";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import type { ResidentLaunchResult, ResidentProfile } from "../../src/shared/residents.ts";
 import type { Session } from "../../src/shared/types.ts";
@@ -11,6 +11,7 @@ import { announcementKey, type SpeakerSummary } from "../../src/shared/voice-ann
 import { SPEAKER_FADE_MS, SPEAKER_HOLD_MS } from "../../src/shared/voice-speech.ts";
 import type { VoiceState } from "../../src/shared/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { attachTrail, createTrail } from "../fixtures/failure-trail.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -1217,8 +1218,28 @@ async function withHeldPlaybackEvents(page: Page, daemon: DaemonHandle,
   } finally { await speaker.exit(); }
 }
 
-type ClockProbe = { sent: number; received?: number; ok?: boolean; status?: number; error?: string };
+type ClockProbe = {
+  sent: number;
+  received?: number;
+  ok?: boolean;
+  status?: number;
+  error?: "AbortError" | "TimeoutError" | "TypeError" | "other";
+  cancellation?: "deadline-suppressed" | "forwarded";
+};
 type LateSnapshot = Window & { snapshotDelivered?: boolean; clockProbes?: ClockProbe[] };
+
+const acrossProbe = new WeakMap<TestInfo, { page: Page; trail: ReturnType<typeof createTrail> }>();
+
+// eslint-disable-next-line no-empty-pattern -- Playwright requires destructuring even for a hook with no fixtures.
+test.afterEach(async ({}, testInfo) => {
+  const pending = acrossProbe.get(testInfo);
+  if (!pending) return;
+  // Browser timestamps can jump during clock installation; route marks use the runner's clock.
+  await attachTrail(testInfo, "playback-clock-probe", pending.trail, () => pending.page.evaluate(() => {
+    const win = window as LateSnapshot;
+    return { snapshotDelivered: !!win.snapshotDelivered, firstProbe: win.clockProbes?.[0] ?? null };
+  }));
+});
 
 // `pausePlaybackClock` installs the clock at the page's time origin, which restarts `performance`
 // near zero, then pauses it at the current time, which brings it back. On a loaded runner the
@@ -1235,6 +1256,9 @@ type LateSnapshot = Window & { snapshotDelivered?: boolean; clockProbes?: ClockP
 // the overlay's own cancel but not that deadline, and the route holds it past the deadline every
 // time, so the runner's speed no longer decides the outcome.
 async function pausePlaybackClockAcrossProbe(page: Page) {
+  const testInfo = test.info();
+  const trail = createTrail();
+  acrossProbe.set(testInfo, { page, trail });
   await page.addInitScript(() => {
     const win = window as LateSnapshot;
     const fetch = window.fetch;
@@ -1252,7 +1276,9 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
         const overlay = init.signal;
         const held = new AbortController();
         const follow = () => {
-          if ((overlay.reason as Error | undefined)?.name !== "TimeoutError") held.abort(overlay.reason);
+          const deadline = (overlay.reason as Error | undefined)?.name === "TimeoutError";
+          probe.cancellation = deadline ? "deadline-suppressed" : "forwarded";
+          if (!deadline) held.abort(overlay.reason);
         };
         if (overlay.aborted) follow();
         else overlay.addEventListener("abort", follow, { once: true });
@@ -1260,7 +1286,11 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
       }
       const response = fetch(input, { ...init, headers, signal });
       void response.then(res => Object.assign(probe, { received: performance.now(), ok: res.ok, status: res.status }),
-        (error: Error) => Object.assign(probe, { received: performance.now(), ok: false, error: error.name }));
+        (error: unknown) => {
+          const name = (error as Error | undefined)?.name;
+          Object.assign(probe, { received: performance.now(), ok: false,
+            error: name === "AbortError" || name === "TimeoutError" || name === "TypeError" ? name : "other" });
+        });
       return response;
     };
     window.EventSource = class extends EventSource {
@@ -1287,36 +1317,38 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
   const paused = Promise.withResolvers<void>();
   let first = true;
   let pausing = false;
-  const routed: string[] = [];
-  const t0 = Date.now();
   await page.route(config, async route => {
     const origin = route.request().headers()["x-e2e-time-origin"];
     const kind = pausing || origin === undefined ? "fallback" : first ? "install" : "hold";
-    const at = (step: string) => routed.push(`+${Date.now() - t0}ms ${step}`);
-    at(kind);
     if (kind === "fallback") return route.fallback();
+    trail.mark(`route: ${kind} probe intercepted`);
     if (first) {
       first = false;
       // Outlast the overlay's 500 ms probe deadline before installing, as slow CI runners did,
       // then install while still holding the probe rather than after a poll.
       await new Promise(resolve => setTimeout(resolve, 600));
+      trail.mark("clock: install started");
       await page.clock.install({ time: new Date(Number(origin)) });
-      at("installed");
+      trail.mark("clock: installed");
       installed.resolve();
     } else await paused.promise;
-    await route.continue().then(() => at(`${kind} continued`), (error: Error) => at(`${kind} continue failed: ${error.name}`));
+    trail.mark(`route: ${kind} continue called`);
+    await route.continue().then(() => trail.mark(`route: ${kind} continued`), () => trail.mark(`route: ${kind} continue failed`));
   });
+  trail.mark("page: reload started");
   await page.reload();
+  trail.mark("page: reload returned");
   await installed.promise;
   // The overlay's probe completed across the install: it was read earlier than it was sent.
   await expect.poll(() => page.evaluate(() => (window as LateSnapshot).clockProbes?.[0]?.received)).toBeDefined();
   const [probe] = await page.evaluate(() => (window as LateSnapshot).clockProbes!);
-  // The probe fails on any rejected or non-OK fetch. Say which, and what the route saw.
-  expect(probe.ok, `clock probe: ${JSON.stringify(probe)}; config routes: ${routed.join(", ")}`).toBe(true);
+  expect(probe.ok, "clock probe should succeed; see playback-clock-probe on failure").toBe(true);
   expect(probe.received).toBeLessThan(probe.sent);
+  trail.mark("clock: pause started");
   await page.clock.pauseAt(new Date());
   pausing = true;
   paused.resolve();
+  acrossProbe.delete(testInfo);
   await page.unroute(config);
   await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
 }

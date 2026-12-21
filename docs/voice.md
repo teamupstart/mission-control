@@ -2728,22 +2728,23 @@ call sign, with the age and the written reply. See
 
 **When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
 `covers: true` when the spoken version carries the whole reply, and the request line asks for it
-only while this preview is on. The daemon then vetoes that attestation when the written final holds
-a link (with or without a scheme), a path, inline code, a fenced block, a Markdown table or an
-image. A reply is fully spoken only when `covers` was attested, the line that played was the
-longest version supplied rather than a shorter fallback or the generic cue, nothing was vetoed, and
-the line played to its end. One pure function decides this (`replyComplete` /
+only while this preview is on. The daemon vetoes that attestation only when the written final holds
+a non-speakable visual block: a fenced code block, a Markdown table, an image, or strikethrough
+(`~~`). Incidental written formatting (inline code, filenames, file paths, headings, lists, and
+links) does not veto `covers: true`, so natural spoken replies paired with formatted written replies
+suppress cleanly under **Only when not fully spoken** (`unspoken`). A reply is fully spoken only
+when `covers` was attested for the staged spoken text, the line that played was the longest version
+supplied rather than a shorter fallback or the generic cue, no visual block was vetoed, and the
+line played unmuted to its end. One pure function decides this (`replyComplete` /
 `evaluateReplyCoverage` in `src/shared/voice-replies.ts`), evaluated on the full written final
 before the 64 KiB storage limit.
 
 When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, the
 request marker and Push-to-talk conversation guidance ask for `covers: true` only when the spoken
 version carries every result, exception, remaining action and verification detail the operator
-needs. Strict coverage evaluation narrows only the standalone conjunction "and/or" while keeping
-unfamiliar slash tokens vetoed, strips only a single validated `<spoken>` transport paragraph in
-conversation mode, and conservatively files the written reply on unmatched numbers, polarity or
-negation contradictions, unspoken caveats or remaining steps, verification references, or uncertain
-paraphrases. Speech completion proves playback finished on a listener, never that a person heard it.
+needs. Coverage evaluation applies the same visual-block veto without spoken-vs-written token
+comparison, and strips only a single validated `<spoken>` transport paragraph in conversation mode.
+Speech completion proves playback finished on a listener, never that a person heard it.
 Under **Every reply** (`always`), speech never suppresses new confirmed in-scope finals (except when
 a held answer was already verified under `unspoken` before you switched to **Every reply**; see
 **Held playback and duplicate clearing** below); if saving or filing fails transiently, storage

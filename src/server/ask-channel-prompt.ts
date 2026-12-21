@@ -9,6 +9,19 @@ import { PLAN_DECISIONS_TOOL } from "./plans/tools.ts";
 export const ASK_USER_QUESTION_TOOL = "AskUserQuestion";
 export const OPERATOR_INPUT_TOOLS = ["request_input", PLAN_DECISIONS_TOOL] as const;
 
+export const REVIEW_ESCALATION_THRESHOLD =
+  "materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice";
+
+/** Shared escalation clause reused by both session launch prompts and repair packets. */
+export function reviewEscalationClause(askTool = "request_input"): string {
+  return `before implementing a judge or reviewer finding that would ${REVIEW_ESCALATION_THRESHOLD}, ask the operator through \`${askTool}\``;
+}
+
+/** Compact escalation reminder for harness-agnostic workflow and Inspector repair packets. */
+export function reviewEscalationReinforcement(askTool = "request_input"): string {
+  return `Before ${reviewEscalationClause(askTool).slice("before ".length)} with options, tradeoffs, and your recommendation.`;
+}
+
 function askChannelToolName(serverName: string, tool: string): string {
   return `mcp__${serverName}__${tool}`;
 }
@@ -32,6 +45,10 @@ Send requests through the attention inbox. Never ask as ordinary prose or throug
 If \`${ask}\` returns a receipt, the answer will arrive later as a message. Continue work that does not depend on the answer. If nothing else remains, say what is waiting and end your turn. If \`${plan}\` returns a receipt, do only read-only preparation, then end your turn and wait for the answer before acting on the plan. The operator may choose Remind me later on a plan: it stays unapproved, a message tells you so and when they will be asked again, and the answer still arrives later as a message. Keep holding, and do not file it again or poll. A receipt, a Remind me later or a dismissal grants no approval.
 
 Use \`${blocker}\` when you are waiting on someone other than the operator, or on something that will not wake you when it is done. If another person owns the answer, ask where they will see it and include the link in the blocker. Then end your turn.
+
+## Escalating material review or judge feedback
+
+Fix straightforward bugs, regressions, and clear defects from workflow or review feedback directly. However, ${reviewEscalationClause(ask)}. Summarize the judge's concern, offer discrete options (implement as requested, take a simpler compromise, or skip/defer), state the tradeoffs, and mark your recommendation.
 
 ## Linking external resources in Inbox submissions
 

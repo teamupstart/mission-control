@@ -17,6 +17,8 @@ import {
   type PersonaWorkloadRequest,
   type PersonaWorkloadResult,
   type PersonaWorkloadReconciliation,
+  type WorkloadBilling,
+  type WorkloadProvider,
 } from "@shared/repository-access.ts";
 import type {
   PersonaWorkloadExecutor,
@@ -46,14 +48,17 @@ export interface LocalPersonaWorkloadExecutorOptions {
   /** Variables `nodeBinary` needs to run as Node.js, such as `ELECTRON_RUN_AS_NODE`. */
   nodeEnvironment?: Readonly<Record<string, string>>;
   gitBinary: string;
-  providerBinary: (provider: "claude" | "codex") => Promise<string>;
+  providerBinary: (
+    provider: WorkloadProvider,
+    transport?: PersonaWorkloadRequest["execution"]["transport"],
+  ) => Promise<string>;
   /** After registration the durable owner removes this home once its process group is empty. */
   ownWorkspace?: (workloadId: string, path: string) => void;
   /** Explicit provider authentication only. Never pass the daemon environment or Mission credentials. */
   providerEnvironment: (
-    provider: "claude" | "codex", privateHome: string, review?: ReviewCredentialRequest,
+    provider: WorkloadProvider, privateHome: string, review?: ReviewCredentialRequest,
   ) => Promise<Record<string, string>>;
-  providers?: Record<"claude" | "codex", RepositoryProvider>;
+  providers?: Partial<Record<WorkloadProvider, RepositoryProvider>>;
 }
 /** Unwired reference executor. Durable dispatch and reconciliation belong to Phase 3. */
 export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
@@ -176,6 +181,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
     let auditFailed = false;
     let usage: Record<string, number> | undefined;
     let providerRunId: string | undefined;
+    let actualModel: string | undefined;
+    let billing: WorkloadBilling | undefined;
     let providerLaunched = false;
     let result: PersonaWorkloadResult = {
       status: "failed",
@@ -275,11 +282,14 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       result = { status: "failed", code: "provider_unavailable" };
       emit({ type: "persona_started" });
       providerLaunched = true;
-      const output = await (this.options.providers ?? REPOSITORY_PROVIDERS)[
-        request.execution.provider
-      ]({
+      const runProvider = this.options.providers?.[request.execution.provider]
+        ?? REPOSITORY_PROVIDERS[request.execution.provider];
+      const output = await runProvider({
         request,
-        binary: await this.options.providerBinary(request.execution.provider),
+        binary: await this.options.providerBinary(
+          request.execution.provider,
+          request.execution.transport,
+        ),
         cwd,
         env,
         mcp: {
@@ -311,6 +321,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         output.usage,
       );
       providerRunId = output.providerRunId;
+      actualModel = output.actualModel;
+      billing = output.billing;
       // The provider owns the MCP child and closes it before returning. Drain only complete records.
       result = { status: "failed", code: "audit_unavailable" };
       clearInterval(auditTimer);
@@ -339,6 +351,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         result: parsed.data,
         usage,
         ...(providerRunId ? { providerRunId } : {}),
+        ...(actualModel ? { actualModel } : {}),
+        ...(billing ? { billing } : {}),
       });
     } catch (error) {
       if (error instanceof LiveRunDraining) result = { status: "failed", code: "live_run_draining" };
@@ -349,6 +363,11 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
     } finally {
       clearTimeout(timer);
       clearInterval(auditTimer);
+      // Capture any failure telemetry before teardown (lease release, workspace removal,
+      // abort/deadline, or audit drain) can replace `result` with an infrastructure failure.
+      const priorUsage = result.status === "failed" ? result.usage : undefined;
+      const priorActualModel = result.status === "failed" ? result.actualModel : undefined;
+      const priorBilling = result.status === "failed" ? result.billing : undefined;
       await journal?.drain().catch(() => {
         auditFailed = true;
       });
@@ -379,7 +398,18 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         };
       }
       if (auditFailed) result = { status: "failed", code: "audit_unavailable" };
-      if (result.status === "failed" && usage) result = { ...result, usage, ...(providerRunId ? { providerRunId } : {}) };
+      const finalUsage = usage ?? priorUsage;
+      const finalActualModel = actualModel ?? priorActualModel;
+      const finalBilling = billing ?? priorBilling;
+      if (result.status === "failed" && (finalUsage || finalActualModel || finalBilling)) {
+        result = {
+          ...result,
+          ...(finalUsage ? { usage: finalUsage } : {}),
+          ...(providerRunId ? { providerRunId } : {}),
+          ...(finalActualModel ? { actualModel: finalActualModel } : {}),
+          ...(finalBilling ? { billing: finalBilling } : {}),
+        };
+      }
       emit({ type: "terminal", capability: request.requiredCapability, result });
       job.terminal = true;
     }

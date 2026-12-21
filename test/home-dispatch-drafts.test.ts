@@ -584,7 +584,7 @@ test("a startup registration with matching versions returns the daemon's counts 
   const expected = (menuOffered: boolean) =>
     dispatchBannerPlain({ harness: "claude", global: first.global!, menuOffered, versionMismatch: false })[0];
   assert.equal(first.banner![0], expected(true), "the banner shows the global counts and the launcher decision");
-  assert.doesNotMatch(first.banner![0]!, /\/mission-dispatch/);
+  assert.doesNotMatch(first.banner![0]!, /\/mission-control-dispatch/);
   const again = shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg()).json());
   assert.equal(again.offerLauncher, false);
   assert.equal(again.banner![0], expected(false));

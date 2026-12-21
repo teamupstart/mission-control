@@ -1,7 +1,15 @@
 import type { LlmRunnerId } from "@shared/llm.ts";
+import type { WorkloadBilling } from "@shared/repository-access.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 /** A failure emitted by a provider, rather than by the local runner or its timeout. */
 export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication" | "turn_limit";
+
+/** Usage and billing metadata accumulated before a multi-turn provider failure. */
+export interface ProviderFailureTelemetry {
+  usage?: Record<string, unknown>;
+  actualModel?: string;
+  billing?: WorkloadBilling;
+}
 
 /** Cross-provider review fallback supported for account exhaustion. */
 const USAGE_FALLBACK: Partial<Record<LlmRunnerId, "codex">> = { claude: "codex" };
@@ -119,13 +127,23 @@ function classifyProviderFailure(message: string, code?: string | null): Provide
 
 export class ProviderFailure extends Error {
   readonly kind: ProviderFailureKind;
+  readonly resetAt?: number;
+  readonly telemetry?: ProviderFailureTelemetry;
 
-  constructor(message: string, code?: string | null, kind?: ProviderFailureKind, readonly resetAt?: number) {
+  constructor(
+    message: string,
+    code?: string | null,
+    kind?: ProviderFailureKind,
+    resetAt?: number | null,
+    telemetry?: ProviderFailureTelemetry,
+  ) {
     const normalized = scrubSecrets(message.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim();
     const bounded = normalized.slice(0, 300) || "Provider returned an error";
     super(bounded);
     this.name = "ProviderFailure";
     this.kind = kind ?? classifyProviderFailure(message, code);
+    this.resetAt = resetAt ?? undefined;
+    this.telemetry = telemetry;
   }
 }
 

@@ -617,7 +617,75 @@ before relaunch, allowing an older app that understands only protocol 1 to start
 commitment, recovery proceeds forward; it never guesses that an older app can read migrated
 state. Unreadable receipts, changed destinations, failed outcome writes and unsuccessful recovery
 retain material for inspection. A later launch recovering an interrupted in-place transaction
-also uses an independent bundled helper before the launching app exits.
+also uses an independent bundled helper before the launching app exits. That launch cannot open a
+window, because it must leave the bundle before the helper can restore it, so it shows the startup
+notice "Mission Control is restoring the previous version after an interrupted update. It will
+reopen on its own." instead of quitting with no sign.
+
+In an in-place update, every check that can refuse the new build's launch runs
+before the journal records `target-launching`: `lsregister`, the LaunchServices wait and the
+launchd sweep. A refusal leaves
+`target-staged` with nothing spawned. `target-launching` is published immediately before `open`,
+so an attempt interrupted there, or an `open` that fails, can have started the target without its
+launch record. At either stage, with the new build in place and no target process recorded,
+recovery never takes "did not launch" on trust. It first claims the launch record for itself, so a
+target that `open` delivers afterwards refuses to start. It then reads the kernel's argv for every
+process running the bundle's main executable and every `/usr/bin/open` process, looking for
+`--mission-migration <nonce>`. Every read of a pid is tied to the process the snapshot saw. The
+snapshot records each process's start time; the identity read before its argv must name that
+start, the one read after must match it, and an owner read comes with that identity. A pid that
+changed owners at any point, such as an `open` that delivered the target and exited, vouches for
+nothing, and recovery looks again; a nonce is never paired with another process's identity, so a
+reused pid is never signalled. An `open` whose arguments the kernel withholds is set aside only
+when `ps` shows, in the same read that confirms its identity, that another account owns it;
+otherwise recovery waits for it to exit. A target that
+carries the nonce is stopped by that identity, and an `open` still delivering one is waited out.
+One look is not proof: an `open` can deliver the target and exit between the process snapshot and
+its argv read, and hand its pid to a process started within the same second, which is all the start
+time `ps` prints can distinguish. Only an `open` started before the helper died carries the nonce,
+and it exits only after its target exists, so a target delivered before one look ended is in the
+next look's snapshot. Recovery therefore looks again until two looks in a row find nothing of the
+attempt and nothing in flight, within the transaction's wait deadline, and only then does the
+rollback go ahead. A
+bundle process whose arguments cannot be read refuses recovery without signalling anything.
+
+In an in-place update, both writers of the launch record, the target recording
+itself and recovery claiming it, publish it whole and exclusively. The record is written to a private sibling and hard-linked into place,
+which fails when another owner published first, so an interrupted writer never leaves a partial
+record. The restore, the next in-place attempt and the installer's cleanup of a finished in-place
+journal remove any sibling a killed writer left; every other transaction removes only its one
+record, and reads it as it always did. A record that names another attempt,
+or cannot be parsed, is obsolete: a late startup of an earlier attempt that published after the
+next update cleared the path and died before its journal check, or an older build killed while it
+wrote. It cannot vouch for this attempt, so either writer of this attempt clears it once before
+publishing its own, and the scan still finds whatever process wrote it. Only the attempt the
+journal names clears anything, and that is checked at the removal itself: to a startup of an
+attempt that a rollback retired, even one that passed its journal check before the retirement,
+the next attempt's record reads as obsolete, so that startup refuses instead of removing it. And a clearing
+removes only the exact record it read. It renames the record aside and links back whatever else it
+took, so a record another writer of this attempt published a moment earlier is never removed. A
+record that is withdrawn while it is being read, or between a failed publish and that read, counts
+as absent, and the writer publishes again; a path that keeps changing hands is not published.
+Recovery scans only behind a confirmed claim, its own or one an earlier recovery of this attempt
+left, because the claim is what refuses a late startup. When its claim cannot be published, the
+path held by another attempt's record or changing hands, recovery restores nothing. A target that published its
+record reads the journal again: if a rollback archived it meanwhile, or finished it, the target
+withdraws its record and refuses to start. The rollback archives the journal before it removes
+its claim, so a launch that resumes after that cannot register.
+
+After a verified in-place restore the helper reopens the previous app. The bundle's own app executable,
+registered as a Foreground app and running, counts as reopened whoever opened it and whenever it
+appears, including while the relaunch checks run: recovery runs in the helper, never inside the
+app it relaunches. A helper or tool inside the bundle does not count. Any relaunch step can fail
+because the restored app is starting at that moment: the first LaunchServices lookup or
+`lsregister` fails while it registers, the launch-conflict sweep sees its main process before it is
+listed and refuses it as unregistered, or `open` reports a failure as the person's own open wins.
+A failed step is forgiven when the app has registered by then, and otherwise its own error stands. A reopen that fails leaves the rollback's outcome
+in place, adds why the app did not reopen and asks the operator to open Mission Control. It is not
+reported as a failed recovery. In-place recovery advice names only the one app: quit Mission
+Control and open it again. A protocol-1 relocation and an app-name migration keep their original
+recovery, relaunch and advice: a reopen that fails fails the recovery, and the advice still points
+to the retained system app.
 
 Snapshots stay on disk while their executable is mapped. A later update lock holder may remove
 only a positively identified dead helper's completed snapshot with no pending journal obligation.
@@ -782,10 +850,28 @@ Node-mode script, including an orphaned workflow check, is still waited on. A ti
 a script on Mission Control's bundled Node and names the program that started it, never as the
 app itself. Retry cleanup likewise neither refuses over nor signals a Node-mode main process.
 After replacement it runs
-`lsregister -f` using macOS's LaunchServices utility and waits up to 25 seconds for old bundle
-instances to disappear from `lsappinfo list`. It then rechecks launch conflicts and calls `open`
-on the exact bundle. It never directly executes the application binary or requests a new instance
-with `open -n`.
+`lsregister -f` using macOS's LaunchServices utility and waits up to 25 seconds. An in-place update
+waits until `lsappinfo list` shows no registration of the bundle whose process is still running
+from it: a row whose pid has exited, now runs another program or is a zombie is stale and does not
+count. Every other install - a protocol-1 relocation, an app-name migration, the binary installer -
+still waits until no row names the bundle at all. macOS can keep
+a quit app's Foreground row, with its exited pid, well after the app is gone. On a test app the
+row stayed for as long as a process the app had started kept running, even one in its own session
+that launchd adopted. Mission Control's agent sessions start `claude`, `codex` and their MCP
+servers and tools outside the bundle, where the bundle wait does not look. Which process held the
+row when three in-place updates in a row waited it out on 2026-12-21 was not established. `open`
+launches a fresh instance while such a row remains, and LaunchServices then replaces the row with
+the new pid. A timeout names the pid that
+is still running. When the in-place wait's last probe is cut short by the little that remains of
+its deadline, the wait reports what still held rather than that probe's time limit; every other
+wait reports that probe's error, as it always has. Only a command handed less
+than a second, and killed for running past it, gives way like this. A probe runs `lsappinfo` and
+then `ps` on what `lsappinfo` left, so the budget that counts is the one the command that ran out
+was given. A command that had a fair budget and still ran out hung, which says nothing about what
+an earlier probe saw, so it is reported as a time limit, and any other inspection failure is
+reported as itself, however close to the deadline. The helper then rechecks
+launch conflicts and calls `open` on the exact bundle. It never directly executes the application
+binary or requests a new instance with `open -n`.
 
 An `open` exit status does not establish success. For up to 25 seconds per attempt, the helper
 requires all of the following: the exact bundle and `com.mission-control.app` appear as a Foreground
@@ -959,7 +1045,9 @@ before readiness checks. If neither process record is available after an interru
 recovery preserves both bundles and refuses to relaunch the system app. Close the personal
 app and reopen the system app after its launch record appears; if it never appears, inspect
 the interrupted installation manually. A failed recovery records the original failure and
-the recovery failure together when the state directory remains writable.
+the recovery failure together when the state directory remains writable. This relocation
+safeguard is unchanged by the [in-place recovery](#where-the-work-happens-and-why-it-splits)
+scan, which applies only to in-place updates.
 
 Receipt commitment is the recovery boundary. After that, open or reinstall the personal app;
 Mission Control will not automatically start an older system runtime against potentially upgraded

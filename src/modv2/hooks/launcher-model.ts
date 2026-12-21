@@ -9,7 +9,7 @@ import { advance, landingStep, openFlow, repoChosen, type StepEvent, type StepFl
  * no daemon, no clock. `step` takes a state and an event and returns the next state with the effects
  * the wiring (`launcher.ts`) must carry out, so every rule is tested here without either.
  *
- * A menu row or `/mission-dispatch {kind}` opens the steps, and the prompt is the description. `/mission-dispatch`
+ * A menu row or `/mission-control-dispatch {kind}` opens the steps, and the prompt is the description. `/mission-control-dispatch`
  * alone opens the menu at any point in the session. Free text only ever becomes the description; every
  * other field is picked.
  */
@@ -56,7 +56,7 @@ export type LauncherEvent =
   /** A row was picked: by its digit, a click, or Enter on the highlight. `index` is its place in the menu. */
   | { type: "pick"; row: LauncherMenuRow; index?: number }
   /**
-   * `/mission-dispatch`, at any point in the session: the menu, or with `kind` that kind's steps.
+   * `/mission-control-dispatch`, at any point in the session: the menu, or with `kind` that kind's steps.
    * `words` (with a kind) goes into the prompt as the description, for the person to send.
    */
   | { type: "summon"; kind?: TaskKind; words?: string; skipsLauncherFlag?: boolean }

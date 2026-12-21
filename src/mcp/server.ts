@@ -2951,6 +2951,9 @@ server.registerTool(
       `be a self-contained static page at ${SCOUT_REPORT_PATH_SHAPE} with no JavaScript and no ` +
       "external requests. Do not open a pull request for the report.",
     inputSchema: {
+      sendToInbox: z.boolean().optional().describe(
+        "Also send this scout to the operator's Inbox Reports (requires the Scout reports in Inbox preview). Defaults to archive only. Retrying the same directory reuses the report.",
+      ),
       files: z.array(z.object({
         repoSlot: z.string().describe("An issued repository slot, e.g. repo-01"),
         path: z.string().min(1).max(SCOUT_SUBMISSION_LIMITS.sourcePathChars)
@@ -2993,7 +2996,7 @@ server.registerTool(
         ),
     },
   },
-  async ({ title, reportPath, summary, tags, supporting, files }) => {
+  async ({ title, reportPath, summary, tags, supporting, files, sendToInbox }) => {
     try {
       const health = await http("/api/health", "GET");
       const healthBody: unknown = health.ok ? await health.json() : null;
@@ -3003,7 +3006,11 @@ server.registerTool(
       if (files !== undefined && !daemonHealthSupports(healthBody, DAEMON_PROTOCOL_CAPABILITIES.explicitScoutFiles)) {
         return textResult("The running Mission Control daemon does not support explicit report files. Update/restart the daemon before submitting; no report was sent.", true);
       }
+      if (sendToInbox && !daemonHealthSupports(healthBody, DAEMON_PROTOCOL_CAPABILITIES.inboxScoutReports)) {
+        return textResult("Update the Mission Control daemon before sending scouts to Inbox. No report was sent.", true);
+      }
       const res = await http("/mcp/scouts/submit", "POST", {
+        sendToInbox,
         files,
         title,
         reportPath,
@@ -3020,13 +3027,15 @@ server.registerTool(
       }
       const body = (await res.json()) as {
         replayed?: boolean;
+        reportId?: string;
         archive?: { key?: string; artifactCount?: number; captureStatus?: string };
       };
+      const inbox = body.reportId ? `Inbox report: ${body.reportId}. ` : "";
       const fileCount = body.archive?.artifactCount ?? 0;
       return textResult(
         body.replayed
-          ? `Already submitted; the existing immutable archive of ${fileCount} file(s) still stands. Edited source bytes were not republished. Report: #/scouts/${body.archive?.key ?? ""}. Continue the requested work.`
-          : `Submitted. This report and ${Math.max(0, fileCount - 1)} supporting file(s) were archived. Report: #/scouts/${body.archive?.key ?? ""}. This does not complete your task; continue the requested work.`,
+          ? `${inbox}Already submitted; the existing immutable archive of ${fileCount} file(s) still stands. Edited source bytes were not republished. Report: #/scouts/${body.archive?.key ?? ""}. Continue the requested work.`
+          : `${inbox}Submitted. This report and ${Math.max(0, fileCount - 1)} supporting file(s) were archived. Report: #/scouts/${body.archive?.key ?? ""}. This does not complete your task; continue the requested work.`,
       );
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);

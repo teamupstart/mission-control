@@ -136,13 +136,27 @@ export class LocalRepositoryWorkloadOwnership {
     const unreadable = repositoryWorkerReplyIssue(replied.text);
     if (unreadable) fail(`Repository provider worker returned an unreadable result: ${unreadable}`);
     const result = PersonaWorkloadResultSchema.parse(JSON.parse(replied.text));
-    const accounting = { usage: result.usage ?? {}, providerRunId: result.providerRunId };
+    const accounting = {
+      usage: result.usage ?? {},
+      providerRunId: result.providerRunId,
+      ...(result.actualModel ? { actualModel: result.actualModel } : {}),
+      ...(result.billing ? { billing: result.billing } : {}),
+    };
     if (result.status === "completed") {
       const expected = repositoryResultContract(launch.request).kind;
       return { verdict: result.result.kind === expected ? result.result.verdict : null, ...accounting };
     }
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };
-    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure, result.resetAt);
+    if (result.providerFailure) {
+      const telemetry = result.usage || result.actualModel || result.billing
+        ? {
+            ...(result.usage ? { usage: result.usage } : {}),
+            ...(result.actualModel ? { actualModel: result.actualModel } : {}),
+            ...(result.billing ? { billing: result.billing } : {}),
+          }
+        : undefined;
+      throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure, result.resetAt, telemetry);
+    }
     if (result.capabilityReason) throw new RepositoryCapabilityError(result.capabilityReason);
     throw new Error(result.diagnostic ?? result.code);
   }

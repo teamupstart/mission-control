@@ -29,10 +29,10 @@ import {
   REPO_SETUP_DRAFT_READ_WINDOW_MS,
   REPO_SETUP_PACKET_HEADING,
   REPO_SETUP_STAGE_BRANCH_MOVED,
+  REPO_SETUP_STAGE_PUSH_UNRECORDED,
   REPO_SETUP_STAGE_DEFAULT_BRANCH,
   REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED,
   REPO_SETUP_STAGE_NOT_DRAFT,
-  repoSetupPacketBranch,
   repoSetupPacketInstruction,
   repoSetupPrIsDraft,
   repoSetupPrePushProblem,
@@ -9853,6 +9853,7 @@ export class WorkflowManager {
     // packet asks for a draft and names only that branch, whatever the workflow and
     // `alwaysDraftPr`. Every other task's packet is unchanged.
     let repoSetupCheckedNow = false;
+    let setupPush: { branch: string | null } | null = null;
     if (snapshot.completion.kind === "pull_request" && reviewedPullRequest?.kind !== "unchanged") {
       const setupTask = this.registry.taskForSession(session.id, session.cwd);
       if (setupTask && isRepoSetupTask(setupTask.id)) {
@@ -9870,6 +9871,7 @@ export class WorkflowManager {
         }
         stackInstruction = [stackInstruction, repoSetupPacketInstruction(branch)].filter(Boolean).join("\n\n");
         repoSetupCheckedNow = true;
+        setupPush = { branch };
       }
     }
 
@@ -9943,6 +9945,8 @@ export class WorkflowManager {
     }
     this.setSessionActionWait(attempt.id, "awaiting_send", {
       deliveryId: prepared.delivery.id,
+      // The push this packet asks for, as data the send-time check reads (`setupPush`).
+      ...(setupPush ? { setupPush } : {}),
     }, now);
     this.store.setRunState(run.id, "waiting_for_action", "session_action", {
       nodeId: attempt.nodeId,
@@ -11128,20 +11132,20 @@ export class WorkflowManager {
 
   /**
    * Why an agent setup task's Pull Request packet must not be sent now, or null: the same
-   * pre-push check its preparation ran, against the checkout as it stands at send time. Null for
-   * any other packet, and for a setup packet that asks for no push (an unchanged checkout).
+   * pre-push check its preparation ran, for the push recorded with it (`setupPush`), against the
+   * checkout as it stands at send time. Only a packet that recorded a push reaches here.
    */
-  private async repoSetupSendProblem(sessionId: string, attemptId: string, payload: string): Promise<string | null> {
+  private async repoSetupSendProblem(sessionId: string, attemptId: string, setupPush: { branch: string | null }): Promise<string | null> {
     const resolved = this.resolveSessionAction(attemptId);
-    if (!resolved || resolved.snapshot.completion.kind !== "pull_request" || !payload.includes(REPO_SETUP_PACKET_HEADING)) return null;
+    if (!resolved || resolved.snapshot.completion.kind !== "pull_request") return null;
     const session = this.registry.getSession(sessionId);
     const setupTask = session ? this.registry.taskForSession(session.id, session.cwd) : undefined;
     if (!session || !setupTask || !isRepoSetupTask(setupTask.id)) return null;
     const checkout = workflowCheckoutPath(resolved.binding, session) ?? session.cwd;
     if (!checkout) return REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED;
-    // The branch the stored packet names is what the agent will be told to push, so that is the
-    // branch checked. A checkout that has since moved to another branch makes the packet stale.
-    const named = repoSetupPacketBranch(payload) ?? null;
+    // The branch recorded with the prepared packet is what the agent will be told to push, so that
+    // is the branch checked. A checkout that has since moved to another branch makes it stale.
+    const named = setupPush.branch;
     const head = await (this.options.readRepositoryHead ?? readWorkflowRepositoryHead)(checkout).catch(() => null);
     if (named !== null && head?.branch !== named) return REPO_SETUP_STAGE_BRANCH_MOVED;
     return (this.options.repoSetupPrePush ?? repoSetupPrePushProblem)({ checkout, branch: named ?? head?.branch ?? null })
@@ -11212,8 +11216,15 @@ export class WorkflowManager {
     // for this very send, `origin` and the branch it names are checked again before it is typed:
     // a packet held by a pause or a restart must not ask for a push the stage would now refuse.
     // Every other packet is untouched and never waits here.
-    if (actionAttemptId && delivery.payload.includes(REPO_SETUP_PACKET_HEADING) && !setupPrePushJustChecked) {
-      const problem = await this.repoSetupSendProblem(delivery.sessionId, actionAttemptId, delivery.payload);
+    const setupPush = actionAttemptId ? this.resolveSessionAction(actionAttemptId)?.state.setupPush ?? null : null;
+    // A setup packet prepared by an earlier build carries the setup instruction but no recorded
+    // push, so its push cannot be established here. It fails closed rather than being sent
+    // unchecked: refused, for a fresh action that records its push.
+    const unrecordedSetupPush = actionAttemptId !== null && setupPush === null && delivery.payload.includes(REPO_SETUP_PACKET_HEADING);
+    if (actionAttemptId && (setupPush || unrecordedSetupPush) && !setupPrePushJustChecked) {
+      const problem = setupPush
+        ? await this.repoSetupSendProblem(delivery.sessionId, actionAttemptId, setupPush)
+        : REPO_SETUP_STAGE_PUSH_UNRECORDED;
       const still = this.store.getDelivery(delivery.id);
       if (!still || (still.state !== "prepared" && !(explicitRetry && still.state === "refused"))) return;
       if (problem) {

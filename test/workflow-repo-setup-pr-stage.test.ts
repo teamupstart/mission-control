@@ -375,10 +375,3 @@ test("origin's push destination must be its own GitHub repository: a push URL el
   gitIn(repo, "remote", "set-url", "--push", "origin", github.replace("https://github.com/", "git@github.com:"));
   assert.equal(await guards.repoSetupPrePushProblem({ checkout: repo, branch }, deps), null);
 });
-
-test("the branch a setup packet names is read back from the packet itself", () => {
-  assert.equal(guards.repoSetupPacketBranch(guards.repoSetupPacketInstruction("harness/set-up-agent-context-in-r-1")), "harness/set-up-agent-context-in-r-1");
-  assert.equal(guards.repoSetupPacketBranch(guards.repoSetupPacketInstruction("odd`name")), "odd`name");
-  assert.equal(guards.repoSetupPacketBranch(guards.repoSetupPacketInstruction(null)), null, "a detached checkout's packet names no branch");
-  assert.equal(guards.repoSetupPacketBranch("Mission Control session action: Pull Request"), undefined, "not a setup packet");
-});

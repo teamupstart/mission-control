@@ -7401,6 +7401,14 @@ export const SessionActionAttemptStateSchema = z.object({
    * written before the field existed keeps parsing.
    */
   sessionMissingSince: z.number().int().nullable().optional().default(null),
+  /**
+   * An agent setup task's Pull Request action only: the push its packet asks for, recorded when
+   * the packet is prepared. `branch` is the one branch the packet tells the agent to push (null
+   * when it names none and asks for a new branch). The packet's words are rendered from it and the
+   * send-time pre-push check validates it, so neither reads the other. Absent on every other
+   * action and on rows written before it existed.
+   */
+  setupPush: z.object({ branch: z.string().nullable() }).nullable().optional(),
 });
 
 /** The build's per-adapter answer, as the browser receives it. Never re-derived client-side. */

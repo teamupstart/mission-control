@@ -143,6 +143,7 @@ export const REPO_SETUP_STAGE_NO_GITHUB = "Agent setup opens its draft pull requ
 export const REPO_SETUP_STAGE_DEFAULT_BRANCH = "Agent setup work reached the default branch without a pull request";
 export const REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED = "Agent setup could not confirm the repository's default branch, so no push was asked for";
 export const REPO_SETUP_STAGE_PUSH_ELSEWHERE = "Agent setup pushes only to origin's GitHub repository, but origin's push URL names somewhere else, so no push was asked for";
+export const REPO_SETUP_STAGE_PUSH_UNRECORDED = "Agent setup's Pull Request action was prepared by an earlier build without a recorded push, so no push was asked for; run the workflow again to prepare a fresh action";
 export const REPO_SETUP_STAGE_BRANCH_MOVED = "Agent setup's Pull Request action named a branch the checkout is no longer on, so no push was asked for; run the workflow again to prepare a fresh action";
 export const REPO_SETUP_STAGE_NOT_DRAFT = "Agent setup pull request must be a draft";
 /** How long the stage keeps asking GitHub whether a setup pull request is a draft before it fails. */
@@ -241,18 +242,6 @@ export function repoSetupPacketInstruction(branch: string | null): string {
  */
 export function repoSetupPullRequestPolicy<T extends { alwaysDraftPr: boolean }>(policy: T, taskId: string | null | undefined): T {
   return taskId && isRepoSetupTask(taskId) ? { ...policy, alwaysDraftPr: true } : policy;
-}
-
-/**
- * The branch a prepared setup Pull Request packet tells the agent to push, read back from the
- * packet itself (the line `repoSetupPacketInstruction` writes), so the send-time check validates
- * exactly what the agent will receive. Null when the packet names no branch (a detached
- * checkout, told to push a new one), undefined when it is not a setup packet.
- */
-export function repoSetupPacketBranch(payload: string): string | null | undefined {
-  if (!payload.includes(REPO_SETUP_PACKET_HEADING)) return undefined;
-  const named = /Push only this task's branch `(.+?)`\. Never push the default branch\./.exec(payload);
-  return named ? named[1]! : null;
 }
 
 /** Whether a published setup pull request is a draft, by `gh pr view --json isDraft`. */

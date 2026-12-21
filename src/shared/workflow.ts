@@ -1949,6 +1949,12 @@ export interface SessionActionAttemptState {
    * live. Missing on rows from older builds. See `SessionActionAttemptStateSchema`.
    */
   sessionMissingSince?: number | null;
+  /**
+   * An agent setup task's Pull Request action only: the push its packet asks for, recorded when it
+   * is prepared, which the send-time pre-push check validates. Missing on every other action and
+   * on rows from older builds. See `SessionActionAttemptStateSchema`.
+   */
+  setupPush?: { branch: string | null } | null;
 }
 
 /**

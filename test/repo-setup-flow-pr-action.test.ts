@@ -103,6 +103,9 @@ test("the workflow manager delivers a setup task's Pull Request action, and the 
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some((d) => d.kind === "session_action" && d.state === "delivered"), "the Pull Request action was not delivered");
     assert.deepEqual(prePush, [branch], "the pre-push check read the branch the action names");
+    // The delivered action recorded the push it asks for as data, the value its instruction names.
+    const actionDelivery = h.store.listDeliveries(runId).find((d) => d.kind === "session_action")!;
+    assert.deepEqual(h.store.sessionActionState(h.store.getAttempt(actionDelivery.nodeAttemptId!)!)?.setupPush, { branch });
     const packet = h.injected.find((payload) => payload.includes("## Agent setup pull request"));
     assert.ok(packet, "the delivered action carries the setup task's lines");
     assert.match(packet, /Create its pull request as a draft/);

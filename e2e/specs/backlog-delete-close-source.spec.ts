@@ -168,7 +168,8 @@ test("preview flag gates the confirmation dialog, live toggle applies without re
   await shoot(dashboard, "01-confirm-local-default", confirm);
 
   // Delete locally only: upstream stays untouched and re-sweeping does not re-import.
-  await confirm.getByRole("button", { name: "Delete local task", exact: true }).click();
+  await confirm.getByRole("button", { name: "Cancel" }).focus();
+  await dashboard.keyboard.press("Meta+Enter");
   await expect(confirm).toBeHidden();
   await expect(editorOn).toBeHidden();
   await expect(dashboard.locator(".bl-card", { hasText: "Local-only delete issue" })).toHaveCount(0);
@@ -389,6 +390,18 @@ test("Jira acli uses live project transitions without assuming Done, requires ex
   await confirm2.getByRole("checkbox", { name: /Also resolve Jira issue MC-302/ }).check();
   const submit2 = confirm2.getByRole("button", { name: "Resolve upstream & delete task" });
   await expect(submit2).toBeDisabled();
+  const task302 = (await listTasks(daemon)).find((task) => task.title === "Jira unlisted transitions item")!;
+  const deletionRequests: string[] = [];
+  dashboard.on("request", (request) => {
+    if (request.url().includes(`/api/tasks/${task302.id}`) && ["DELETE", "POST"].includes(request.method())) {
+      deletionRequests.push(request.url());
+    }
+  });
+  await confirm2.getByLabel("Target Jira status").press("Meta+Enter");
+  await expect(confirm2).toBeVisible();
+  await expect(dashboard.locator(".bl-card", { hasText: "Jira unlisted transitions item" })).toHaveCount(1);
+  expect(deletionRequests).toHaveLength(0);
+  expect(acliCalls(daemon, "transition")).toHaveLength(1);
   await confirm2.getByLabel("Target Jira status").fill("Won't Do");
   await expect(submit2).toBeEnabled();
   await submit2.click();
@@ -467,6 +480,13 @@ test("failure preserves local task across reload, retries without duplicate clos
         url: "https://github.com/acme/demo/issues/403",
         labels: [],
       },
+      {
+        number: 404,
+        title: "Unknown outcome retry issue",
+        body: "Retry an unconfirmed close after checking upstream",
+        url: "https://github.com/acme/demo/issues/404",
+        labels: [],
+      },
     ]),
   );
   await configureSources(dashboard, daemon, [
@@ -517,7 +537,12 @@ test("failure preserves local task across reload, retries without duplicate clos
   await card401.getByRole("button", { name: "Finish or retry…" }).click();
   const reopen401 = dashboard.getByRole("dialog", { name: "Finish or retry source close" });
   await expect(reopen401).toBeVisible();
-  await reopen401.getByRole("button", { name: "Retry comment & delete task" }).click();
+  const retryRequest = dashboard.waitForRequest((request) =>
+    request.method() === "POST" && request.url().includes("/delete-with-source-close"),
+  );
+  await reopen401.getByRole("button", { name: "Keep task" }).focus();
+  await dashboard.keyboard.press("Meta+Enter");
+  expect((await retryRequest).postDataJSON()).toMatchObject({ recoveryAction: "default" });
   await expect(reopen401).toBeHidden();
   await expect(dashboard.locator(".bl-card", { hasText: "Partial failure retry issue" })).toHaveCount(0);
 
@@ -544,6 +569,25 @@ test("failure preserves local task across reload, retries without duplicate clos
   await expect(recovery402).toBeHidden();
   await expect(dashboard.locator(".bl-card", { hasText: "Unknown outcome issue" })).toHaveCount(0);
   expect(ghCalls(daemon, "close").filter((c) => c.argv.includes("402"))).toHaveLength(1);
+
+  // Retry an unknown outcome only through the explicitly selected retry-unknown mode.
+  const editor404 = await openEditor(dashboard, "Unknown outcome retry issue");
+  await editor404.getByRole("button", { name: "Delete" }).click();
+  const dialog404 = dashboard.getByRole("dialog", { name: "Delete backlog task" });
+  await dialog404.getByRole("checkbox", { name: /Also close GitHub issue acme\/demo#404/ }).check();
+  await dialog404.getByRole("button", { name: "Close upstream & delete task" }).click();
+  const recovery404 = dashboard.getByRole("dialog", { name: "Finish or retry source close" });
+  await expect(recovery404).toContainText("Upstream outcome unknown");
+  writeGhWritebackScript(daemon.home, { close: "ok" });
+  const unknownRetry = dashboard.waitForRequest((request) =>
+    request.method() === "POST" && request.url().includes("/delete-with-source-close"),
+  );
+  await recovery404.getByRole("button", { name: "Keep task" }).focus();
+  await dashboard.keyboard.press("Meta+Enter");
+  expect((await unknownRetry).postDataJSON()).toMatchObject({ recoveryAction: "retry-unknown" });
+  await expect(recovery404).toBeHidden();
+  await expect(dashboard.locator(".bl-card", { hasText: "Unknown outcome retry issue" })).toHaveCount(0);
+  expect(ghCalls(daemon, "close").filter((c) => c.argv.includes("404"))).toHaveLength(2);
 
   // 3. Repeat HTTP event with the same operationKey replays idempotently with zero extra provider calls.
   writeGhWritebackScript(daemon.home, { close: "ok", comment: "ok" });

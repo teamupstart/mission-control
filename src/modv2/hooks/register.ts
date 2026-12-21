@@ -38,6 +38,7 @@ import {
   launcherSubmit,
   launcherKnownOff,
   launcherLive,
+  launcherOpen,
   launcherMenuUp,
   launcherSessionId,
   workerLaunchSections,
@@ -74,6 +75,8 @@ import { ADDED_COMMAND, resetBands, showDetails } from "./launch-band.ts";
 import type { BandElements } from "./launch-band-draw.ts";
 import { emptiedResult, launchContextRow, LAUNCH_CONTEXT_TOOL } from "./launch-context-row.ts";
 import { trustToasts } from "./trust-notice.ts";
+import { renderRepoSetupRow, repoSetupEnded, repoSetupRegistered, startRepoSetup } from "./repo-setup.ts";
+import type { RepoSetupRowElements } from "./repo-setup-row-draw.ts";
 import {
   WORKFLOW_BAND_COMMAND,
   closeWorkflowBand,
@@ -261,6 +264,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       if (answer.kind === "ok") announceTrust($, answer.value);
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
+      if (answer.kind === "ok") await repoSetupRegistered($, answer.value);
       if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
       await workflowBandRegistered($, answer);
       await retroBandRegistered($, answer);
@@ -271,6 +275,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     return inFlight;
   };
   registerNow = register;
+  startRepoSetup({ fetcher, sessionId });
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
   startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
@@ -562,6 +567,9 @@ export function register(on: On, options: PluginOptions): void {
     // The tasks of the conversation that is gone are not in the one that loaded.
     await resetBands($);
     resetRunGate();
+    // The agent setup row has one life per process: a new conversation never draws it again. A swap
+    // another hook vetoed leaves the conversation, and the row, as they were.
+    if (result.id !== undefined) await repoSetupEnded($);
     if (launch && result.id !== undefined) {
       // The directory may have changed since the process started, so the new session registers the
       // one it is bound to now, not the one captured at start-up.
@@ -574,6 +582,9 @@ export function register(on: On, options: PluginOptions): void {
   // The prompt waits on this hook, so nothing slow is awaited: a clock that fails must not hold it.
   on("prompt.submit", async ($, e, next) => {
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
+    // The person's first prompt ends the agent setup row's life, by the launcher's own test: a slash
+    // command, a notice the engine queued, or a peer's or a plugin's prompt is not them starting work.
+    if (isPersonReply(e)) void repoSetupEnded($).catch(() => undefined);
     // The person's own message after Claude proposed a task is their reply, which its confirm needs.
     workflowFixPromptSubmitted(e);
     // The steps take the prompt as the task's description; a slash command never is one.
@@ -686,7 +697,9 @@ export function register(on: On, options: PluginOptions): void {
     }, bannerActions($, visibility?.inbox ?? false));
     const workflows = await renderWorkflowBand($, els as unknown as WorkflowBandElements, { columns: e.props.bodyColumns, maxRows: e.props.maxRows });
     const retros = await renderRetroBand($, els as unknown as RetroBandElements, e.props.bodyColumns, e.surface === "terminal");
-    const drawn = [banner, launcher, workflows, retros].filter((tree) => tree !== null && tree !== undefined);
+    // The agent setup row, last: under the banner and the bands, and never while the start dialog is open.
+    const repoSetup = "Button" in els ? await renderRepoSetupRow($, els as unknown as RepoSetupRowElements, { dialogOpen: launcherOpen(), columns: e.props.bodyColumns }) : null;
+    const drawn = [banner, launcher, workflows, retros, repoSetup].filter((tree) => tree !== null && tree !== undefined);
     if (drawn.length === 0) return next(e);
     if (drawn.length === 1) return drawn[0]!;
     return els.Box({ key: "mission-control", flexDirection: "column", children: drawn });

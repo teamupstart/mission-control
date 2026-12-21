@@ -24,6 +24,11 @@ declare module "claude-code" {
       /** A redraw counter for the launcher (hooks/launcher.ts), whose state lives in the module. */
       launcher: Shaped<number>;
       /**
+       * A redraw counter for the agent setup row (hooks/repo-setup.ts), whose state lives in the
+       * module: it is the process's, so a `/clear` never brings the row back.
+       */
+      "repo-setup": Shaped<number>;
+      /**
        * The "Added by Mission Control" band under a started task's row (hooks/launch-band.ts): the worker
        * session recorded for each tool call, what the daemon said was added at that worker's launch (`null`:
        * the read failed), and the bands that are open by tool call. Nothing records a worker yet,

@@ -121,8 +121,52 @@ It prints what `gh` found (visibility, size, default branch, and whether the rep
 `mctl setup` has a `repositories` step after `trust`, part of the same feature: with **Clone repositories from GitHub** switched off (or on a daemon without the clone routes) the step is not there, prints no line and reads nothing. Otherwise the step reports how many repositories are indexed. With none indexed and a terminal attached, it asks `Clone one now? Enter owner/name, or press Enter to skip:` and runs the same flow; Enter skips, a cancelled clone is a skip and not a failure, and the dashboard's setup run never asks. And unless cloning is switched off, a task with no repository is refused with `the task needs a repo: clone one with "mctl clone owner/name", or start Claude Code in a checkout`, whether or not other repositories are indexed. With cloning switched off the refusal is the plain `the task needs a repo`.
 
 The registration answer can also carry an additive `repoSetup` block, the repository's
-[agent setup](repo-setup.md) nudge, while the `repo-setup` preview is on. The mod does not draw
-it yet: the row and its choices, which post to `POST /dispatch/repo-setup`, are a later phase.
+[agent setup](repo-setup.md) nudge, while the `repo-setup` preview is on; the v2 mod draws it as
+[the agent setup row](#the-agent-setup-row-preview).
+
+## The agent setup row (preview)
+
+When a new Claude Code session starts in a repository that has not run agent setup and the
+daemon sends the `repoSetup` block, the v2 mod draws one row above the prompt, under the banner and the bands: the daemon's line, which names the
+repository and what is missing (`mission-control is not set up for agents: no AGENTS.md · no
+memory index`), and beside it three buttons, **s Start agent setup**, **h Not now (7 days)** and
+**n Never for this repository**. The row is one wrapping flex row. A band too narrow for the line
+and all three buttons side by side (about 146 columns for a typical repository) wraps the three
+buttons together onto the line under it, and a band too narrow for the three buttons (about 82
+columns) wraps them again where the next no longer fits. Nothing is clipped or shortened: a band
+narrower than the line itself wraps it.
+Click one, or focus the band (ctrl+x tab) and press its letter. Not now takes `h` because the
+banner's launcher toggle already holds `l`. The daemon decides whether the row appears, by sending
+that block, and the mod only draws what it is sent. The block comes with the registration answer,
+or, when the daemon's setup view was still running at the registration's deadline, the answer
+says `repoSetupPending` and the mod reads the block once from `POST /dispatch/repo-setup/pending`,
+so the row can appear a moment after the session starts. A read with no block (the repository is
+set up, or the view did not finish within the read's wait) draws no row for that session; a view
+slower than about 3.5 s in all is a known limitation until the read waits for it to finish. When
+the daemon sends the block, and the read's timing, are in [Routes](repo-setup.md#routes).
+
+- **Start** files the same separate setup task the dashboard's Start files. If one is already
+  open, the toast names it instead of filing another, and a refusal (such as no GitHub origin, or
+  an earlier setup pull request still open) toasts its receipt. See
+  [the setup task](repo-setup.md#the-setup-task).
+- **Not now** quiets the repository for 7 days, in the dashboard and in Claude Code alike.
+- **Never** hides it until Ask again, which only the dashboard will offer, in Settings > Dispatch;
+  that list arrives with the dashboard note (phase 3), so until then a Never stays.
+
+Each choice posts `POST /dispatch/repo-setup` for this session's repository and toasts the
+daemon's receipt, a refusal's included, and the row leaves. A press that gets no receipt toasts
+what went wrong and leaves the row up for another press. When the daemon did not answer, the
+request timed out, or it answered with a server error, the toast says the choice may or may not
+have been recorded, because the answer can be lost after the daemon acted. Pressing again is safe:
+a repeated Not now or Never keeps the first, and a repeated Start is answered with the task the
+first one filed. Only a refusal the daemon made first, such as a refused token, says nothing was
+changed. A second key pressed while a choice is on its way sends nothing more. If the
+`repo-setup` preview was turned off meanwhile, the press says so and the row leaves.
+
+The row waits while the start dialog is open and leaves at your first prompt; a slash command is
+not one. It has one life per process: once it has left, a `/clear` or a resume never draws it
+again. A choice made in the dashboard does not take down a row already drawn. A key pressed on it
+is answered from the current state, so Start then names the task the dashboard filed.
 
 ## One global status
 
@@ -228,6 +272,7 @@ The v2 mod is a second Claude Code plugin, `mission-controller`, built from `src
 | `npm run build:modv2` | Builds a standalone copy into `dist/modv2/mission-controller/`, the folder `--plugin-dir` loads. `npm run build` runs it too. |
 | `npm run dev:modv2` | Rebuilds that folder on every save. A session started with `claude --plugin-dir dist/modv2/mission-controller` hot-reloads each rebuild. |
 | `npm run test:modv2` | Builds the plugin and runs `src/modv2/engine-tests` with `claude plugin test`. It skips with a message when `claude` is not installed, and it is not part of `npm test`. |
+| `npm run test:modv2:paint` | Builds the plugin and paints the [agent setup row](#the-agent-setup-row-preview) in a real Claude Code terminal at the widths around each of its wrapping boundaries, then checks the painted rows: the line whole, every label in full, each button on the row the row model puts it. It starts your own signed-in Claude Code from the checkout in a private tmux server against a loopback fake daemon, sends no prompt, and touches no Mission Control state. It skips with a message when `claude` or `tmux` is not installed, stops if the v2 mod is installed in your Claude Code configuration (use an isolated `CLAUDE_CONFIG_DIR`, as below), and is not part of `npm test`. |
 
 To develop it, start Mission Control with the `headless-mode` flag on, then run `claude --plugin-dir dist/modv2/mission-controller`, or `MISSION_MOD_PLUGIN_DIR=dist/modv2/mission-controller node dist/cli/mctl.mjs setup` to have setup and doctor check that folder instead of installing. **If you already ran `mctl setup`, the installed v2 and the `--plugin-dir` copy share one name, so run Claude Code in an isolated configuration for the trial**, for example `CLAUDE_CONFIG_DIR="$(mktemp -d)" claude --plugin-dir dist/modv2/mission-controller` (you sign in again there). A mod loaded this way registers each session with the daemon as v1 does and reads the same daemon routes, so it is held to the same `src/mod/allowed-calls.json`: the build refuses a daemon path outside it, and `hooks/mod-calls.json` carries the hash of the bundle that passed. The bundle may not exceed 900 KiB, because Claude Code does not load a hooks module over 1 MiB.
 

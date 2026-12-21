@@ -227,7 +227,7 @@ export const FEATURE_FLAGS = [
   {
     id: REPO_SETUP_FLAG_ID,
     label: "Agent setup prompts",
-    description: "Turn on the backend for agent setup prompts: a check of whether each repository has an AGENTS.md and a memory index, and the stored Not now and Never choices. Nothing is shown yet; the prompts that use it are still being built.",
+    description: "Turn on agent setup prompts: a check for each repository's AGENTS.md and memory index, offered in the new-task form and above the Claude Code prompt, with Start (which files the setup task), Not now and Never.",
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["agent setup", "repository", "AGENTS.md", "memory", "nudge", "not now", "never"],

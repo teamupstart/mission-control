@@ -9,9 +9,9 @@ draw as it is.
 **What exists today.** The backend and the contract: the check, the stored choices, the
 routes, the `repo_setup_changed` event, the Claude Code registration block and
 [the setup task](#the-setup-task) that Start files. On top of them, the dashboard draws the note
-in the new-task form and the Settings list ([In the dashboard](#in-the-dashboard)). The Claude
-Code row above the prompt is a later phase of
-[the plan](plans/repo-setup-detection-and-nudge/plan.md), built on the contract below.
+in the new-task form and the Settings list ([In the dashboard](#in-the-dashboard)), and the v2 mod
+draws [a row above the Claude Code prompt](headless-mode.md#the-agent-setup-row-preview), all
+built on the contract below.
 
 **What the flag gates.** The `repo-setup` preview flag ("Agent setup prompts" in
 [Feature flags](feature-flags.md)), off by default, gates the routes and the registration block.
@@ -172,8 +172,9 @@ too: the view and the check resolve it with
 Git can parse, such as one with an `include`) the entry's end stops, so nothing on this path
 blocks the event loop past the budget. The budget bounds what the block adds; the registration's own
 repository lookup (`resolveRepoRoot`), which runs before it with the flag on or off, is unchanged.
-The mod does not draw the block or make the pending read yet; its row is a later phase. See
-[headless mode](headless-mode.md).
+The v2 mod draws the block, or the pending read's block, as a row above the prompt, with Start,
+Not now and Never posting to `POST /dispatch/repo-setup`; see
+[the agent setup row](headless-mode.md#the-agent-setup-row-preview) in headless mode.
 
 ## The setup task
 

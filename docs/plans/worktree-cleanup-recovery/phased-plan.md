@@ -19,7 +19,7 @@ Planning merge → Stable cases → Safe cleanup → Force removal → Record re
 **Sizing.** Estimated 3,550 to 5,500 gross production lines across shared schemas, daemon, persistence and dashboard, excluding tests and prose. Assumes existing Git, reservation, holding, archive and preview helpers remain usable. The core risk is irreversible action across six owners while leases and UI state change.
 
 - Phase 1 proves the reported failure and repairs dismissal without exposing a new file operation. Combining it with 2 would couple the projection migration to the receipt migration and obscure whether a case disappeared through deletion or dismissal.
-- Phase 2 provides independently usable guarded cleanup. Phase 3 needs its operation identity, history and selection contract before enabling intentional loss. Reviewing both together would obscure the distinction between routine and destructive authority.
+- Phase 2 provides independently usable guarded cleanup. Phase 3 needs its operation identity, history and selection contract before enabling intentional loss. Phase 3 first prototypes identity-bound checkout and registration removal on macOS and Linux. Only proven combinations of owner, platform and filesystem may offer force. Reviewing both together would obscure the distinction between routine and destructive authority.
 - Phase 4 consumes the confirmed action flow and owner-specific guards in 3, but needs separate proof that repair deletes no files and cannot fabricate archive success. It changes the same owner dispatch, history and table, precluding parallel landing.
 - Phase 5 needs the archive suspension and repair outcomes from 4 as well as the force review pause. Introducing timers before those states exist could replay a destructive or unrecoverable request. Its separate fake-clock and crash tests isolate that risk.
 
@@ -31,7 +31,7 @@ The operator chose loss of everything inside each reviewed checkout, one separat
 | --- | --- | --- |
 | 1 | Stable case and generation, typed presence and blocker, semantic occurrence, revisioned projection, live preview gate and per-case dismissal | The existing aggregate occurrence varies with membership. Task and slot IDs alone cannot identify immutable resources. |
 | 2 | Frozen per-position target set, prepare and execute protocol, durable request receipts, typed target effects, shared admission and history | Current task reclaim can stop an agent and widen to siblings. A result in component state cannot survive card removal. |
-| 3 | Confirmed destructive action, loss preview, review pause lifecycle and six provider-specific force policies | Existing direct removers already use force or purge. Reusing them unchanged would silently authorize loss. |
+| 3 | Replacement-race proof, confirmed destructive action, loss preview, review pause lifecycle and six provider-specific force policies | Existing direct removers already use force or purge. Reusing them unchanged would silently authorize loss. |
 | 4 | Metadata repair, recovery staging, durable unavailable-source hold and explicit evidence-based resumption | A missing path can still have an archive or lease obligation. Capture startup and retention are separate callers. |
 | 5 | Persistent retry budget, timing and cancellation integrated with the admission owner, release checks | Retention backoff is independent of Inbox clicks. A sweep reading an error must never count as a new attempt. |
 

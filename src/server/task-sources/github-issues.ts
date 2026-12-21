@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   DeleteCloseActionInput,
   DeleteCloseActionResult,
@@ -1182,6 +1183,11 @@ export const githubIssues: TaskSourceImpl<GithubIssuesConfig> = {
   preflight,
   sweep,
   readLinked,
+  kindRefresh({ kindMapping }) {
+    return {
+      revision: kindMapping.enabled ? createHash("sha256").update(JSON.stringify(kindMapping)).digest("hex") : null,
+    };
+  },
   resolveRepository,
   // Present because the kind's `canPush` says so - the contract test holds the two
   // together in both directions.

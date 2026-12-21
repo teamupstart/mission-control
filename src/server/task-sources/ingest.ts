@@ -12,7 +12,7 @@ import { resolveTaskRepoRoot, type TaskRepoRoot } from "../repos.ts";
 import type { TaskManager } from "../tasks.ts";
 import type { Task } from "@shared/types.ts";
 import { dependenciesFor, orderByBlockers } from "./relations.ts";
-import { canRelateTo, sourceKindMapping } from "./index.ts";
+import { canRelateTo, sourceKindRefresh } from "./index.ts";
 
 // Everything a task source does NOT get to do. A source returns candidates; this decides
 // which of them become new rows. Optional refresh of existing rows lives in sync.ts.
@@ -90,7 +90,7 @@ export async function ingestSweep(
   //    sweep can carry the same externalId (a paginated list that shifted under us), and
   //    without the in-memory half the second would be filed as new.
   const seen = seenOf(inst.id);
-  const kindMapping = sourceKindMapping(inst);
+  const tracksKind = sourceKindRefresh(inst) !== null;
   const fresh: TaskCandidate[] = [];
   for (const c of result.items) {
     const id = c.ref.externalId;
@@ -173,7 +173,7 @@ export async function ingestSweep(
         saveSourceSync(task.id, inst.id, {
           origin: "imported", externalId: c.ref.externalId,
           defaults: { priority: inst.defaults.priority, labels: inst.defaults.labels },
-          ...(kindMapping && {
+          ...(tracksKind && {
             kindDefaults: {
               fallback: inst.defaults.kind,
               ...(parsed.data.agent === undefined && { agent: task.agent }),
@@ -182,7 +182,7 @@ export async function ingestSweep(
           }),
           // The edges just made are the dependencies group's baseline.
           baseline: localSourceContent(task, canRelateTo(inst) ? { sourceId: inst.id,
-            tasks: dependencies.length > 0 ? linkedTasks() : [] } : null, kindMapping !== null),
+            tasks: dependencies.length > 0 ? linkedTasks() : [] } : null, tracksKind),
           pending: null, conflicts: [],
           checkedAt: Date.now(), appliedAt: Date.now(), error: null,
         });

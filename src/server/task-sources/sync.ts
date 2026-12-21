@@ -10,7 +10,7 @@ import type { Task } from "@shared/types.ts";
 import { getTask, listTaskSourceBacklog } from "../db.ts";
 import type { TaskManager } from "../tasks.ts";
 import { taskSourceById } from "./config.ts";
-import { canRelateTo, readLinkedSource, sourceKindMapping } from "./index.ts";
+import { canRelateTo, readLinkedSource, sourceKindRefresh } from "./index.ts";
 import { getSourceSync, saveSourceSync } from "./sync-store.ts";
 
 function legacyRecord(task: Task, inst: TaskSourceInstance): SourceSyncRecord {
@@ -24,21 +24,16 @@ function legacyRecord(task: Task, inst: TaskSourceInstance): SourceSyncRecord {
  * The groups this record syncs. A source that cannot relate has no `dependencies` group,
  * and a pushed task syncs only that one: its other content was written here.
  */
-export function syncGroups(inst: TaskSourceInstance, record: SourceSyncRecord): SourceContentGroup[] {
+function syncGroups(inst: TaskSourceInstance, record: SourceSyncRecord, kindRevision: string | null): SourceContentGroup[] {
   const groups = record.origin === "pushed" ? PUSHED_SOURCE_GROUPS : SOURCE_CONTENT_GROUPS;
   return groups.filter((group) => (group !== "dependencies" || canRelateTo(inst))
-    && (group !== "kind" || sourceKindMapping(inst)?.enabled));
-}
-
-function mappingRevision(inst: TaskSourceInstance): string {
-  return createHash("sha256").update(JSON.stringify(sourceKindMapping(inst))).digest("hex");
+    && (group !== "kind" || kindRevision !== null));
 }
 
 /** Reviews from before a rule edit or pause cannot apply the old classification. */
-function reviewGroups(inst: TaskSourceInstance, record: SourceSyncRecord): SourceContentGroup[] {
-  const current = syncGroups(inst, record);
-  return record.conflicts.filter(group => current.includes(group)
-    && (group !== "kind" || record.kindMappingRevision === mappingRevision(inst)));
+function reviewGroups(record: SourceSyncRecord, groups: SourceContentGroup[], kindRevision: string | null): SourceContentGroup[] {
+  return record.conflicts.filter(group => groups.includes(group)
+    && (group !== "kind" || record.kindMappingRevision === kindRevision));
 }
 function relation(
   inst: TaskSourceInstance, tasks: () => Task[], relates = canRelateTo(inst),
@@ -79,6 +74,7 @@ function reviewVersion(task: Task, local: SourceContent, inst: TaskSourceInstanc
 
 export function sourceSyncReviews(sources: TaskSourceInstance[]): SourceSyncReview[] {
   return sources.flatMap((inst) => {
+    const kindRevision = sourceKindRefresh(inst)?.revision ?? null;
     return listTaskSourceBacklog(inst.id).filter(canRefreshSourceTask).flatMap((task) => {
       const relate = relation(inst, () => edgeTargets(task));
       let saved: SourceSyncRecord | null;
@@ -87,10 +83,10 @@ export function sourceSyncReviews(sources: TaskSourceInstance[]): SourceSyncRevi
         title: task.title, local: localSourceContent(task, relate), remote: null, conflicts: [], adoption: false,
         error: "saved sync history is unreadable", checkedAt: null, version: "invalid" }]; }
       const record = saved ?? legacyRecord(task, inst);
-      const groups = syncGroups(inst, record);
+      const groups = syncGroups(inst, record, kindRevision);
       if (groups.length === 0) return [];
       const local = localSourceContent(task, relate, groups.includes("kind"));
-      const conflicts = reviewGroups(inst, record);
+      const conflicts = reviewGroups(record, groups, kindRevision);
       return [{ taskId: task.id, sourceId: inst.id, externalId: task.source!.externalId,
         title: task.title, local, remote: conflicts.length ? record.pending : null,
         conflicts, adoption: record.baseline === null,
@@ -115,6 +111,7 @@ export async function refreshSourceTasks(
 ): Promise<SourceSyncCounts> {
   const counts: SourceSyncCounts = { updated: 0, unchanged: 0, conflicted: 0, skipped: 0 };
   if (!inst.keepUpdated || !current()) return counts;
+  const kindRevision = sourceKindRefresh(inst)?.revision ?? null;
   const all = listTaskSourceBacklog(inst.id).filter(canRefreshSourceTask);
   const identities = new Map<string, number>();
   for (const task of all) identities.set(task.source!.externalId, (identities.get(task.source!.externalId) ?? 0) + 1);
@@ -122,7 +119,7 @@ export async function refreshSourceTasks(
     try {
       const saved = getSourceSync(task.id);
       const record = saved ?? legacyRecord(task, inst);
-      return syncGroups(inst, record).length === 0 ? [] : [{task, saved, record}];
+      return syncGroups(inst, record, kindRevision).length === 0 ? [] : [{task, saved, record}];
     } catch { counts.skipped++; return []; }
   }).sort((a, b) => (a.record.checkedAt ?? 0) - (b.record.checkedAt ?? 0)
     || a.task.createdAt - b.task.createdAt || a.task.id.localeCompare(b.task.id)).slice(0, 25);
@@ -144,8 +141,9 @@ export async function refreshSourceTasks(
     // A read that could not ask for blocking links says nothing about them, so this pass
     // leaves the task's dependencies and parent exactly as they are.
     const relates = canRelateTo(inst) && candidate?.relationsUnknown !== true;
-    const groups = syncGroups(inst, record).filter((group) => relates || group !== "dependencies");
-    const tracksKind = groups.includes("kind");
+    const groups = syncGroups(inst, record, kindRevision).filter((group) => relates || group !== "dependencies");
+    const taskKindRevision = groups.includes("kind") ? kindRevision : null;
+    const tracksKind = taskKindRevision !== null;
     const local = localSourceContent(task, relation(inst, () => tasks.sourceRelationTasks(task), relates), tracksKind);
     let content = local;
     // Set once the candidate is confirmed to be this task's item: its parent is then
@@ -166,7 +164,7 @@ export async function refreshSourceTasks(
       try {
         if (tracksKind) {
           next.kindDefaults ??= { fallback: inst.defaults.kind };
-          next.kindMappingRevision = mappingRevision(inst);
+          next.kindMappingRevision = taskKindRevision;
         }
         const remote = projection(inst, candidate, next, relates, tracksKind);
         if (!record.baseline && record.origin !== "pushed") {
@@ -219,9 +217,10 @@ export async function resolveSourceSync(
     return { ok: false, error: "Enable updates for this source and choose an unstarted backlog task." };
   }
   const record = getSourceSync(taskId);
-  const groups = record ? syncGroups(inst, record) : [];
+  const kindRevision = sourceKindRefresh(inst)?.revision ?? null;
+  const groups = record ? syncGroups(inst, record, kindRevision) : [];
   const local = localSourceContent(task, relation(inst, () => tasks.sourceRelationTasks(task)), groups.includes("kind"));
-  const conflicts = record ? reviewGroups(inst, record) : [];
+  const conflicts = record ? reviewGroups(record, groups, kindRevision) : [];
   if (!record?.pending || record.error || conflicts.length === 0
     || reviewVersion(task, local, inst, record) !== version) {
     return { ok: false, error: "This review changed. Sweep again and review the current values." };

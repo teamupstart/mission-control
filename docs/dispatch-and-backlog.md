@@ -2497,7 +2497,8 @@ refused so an old click cannot overwrite newer work.
 For GitHub Issues, the task kind is also eligible for refresh when mapping is on. A label or
 rule change can move the task to another kind. If the winning label is removed, the next
 matching rule wins, or the task returns to its captured fallback kind. Local kind edits take
-the same three-way review path as other synced fields. Tasks imported before kind mapping
+the same three-way review path as other synced fields. A rule edit or pause retires existing
+kind proposals. Sweep again to review the current kind. Tasks imported before kind mapping
 use the source fallback from their first mapping refresh. When a rule then proposes a
 different kind and the saved baseline lacks kind, review the proposal before applying it.
 

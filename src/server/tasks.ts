@@ -5642,7 +5642,15 @@ export class TaskManager {
         && task.model === null && task.effort === null && task.advisorModel === null;
       const inheritsWorkflow = kindDefaults.workflowId === task.workflowId;
       const agent = inheritsAgent ? resolveTaskAgent(kind) : task.agent;
-      const workflowId = inheritsWorkflow ? this.prepareCreationPolicy({ kind }).workflowId : task.workflowId;
+      let workflowId = task.workflowId;
+      if (inheritsWorkflow) {
+        try {
+          workflowId = this.prepareCreationPolicy({ kind }).workflowId;
+        } catch (error) {
+          if (error instanceof PlanStoreError) return { ok: false, kindRefusal: true, error: error.message };
+          throw error;
+        }
+      }
       const prepared = await this.prepareUpdate(id, { kind, agent, workflowId });
       if (this.registry.getTask(id) !== task || this.assigningTasks.has(id)
         || taskWorkEpisodeForTask(id) || historicalTaskWorkEpisodeBindingsForTask(id).length > 0

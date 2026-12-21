@@ -2357,6 +2357,10 @@ export type PrChecks = "passing" | "failing" | "pending";
 
 // ---- dispatched tasks (agents) ----
 
+export const SHIP_TASK_KIND = "ship";
+export const BUGFIX_TASK_KIND = "bugfix";
+export const DOCUMENT_TASK_KIND = "document";
+
 /**
  * What a dispatched task is FOR: ship = deliver a change (PR/merge);
  * scout = investigate/audit and report; plan = produce a reviewed plan, which can then
@@ -2376,7 +2380,7 @@ export type PrChecks = "passing" | "failing" | "pending";
  * APPEND, never reorder: `ship` at index 0 is the default every automated writer takes,
  * and the read paths that degrade an unknown persisted kind land on it.
  */
-export const TASK_KINDS = ["ship", "scout", "plan", "pipeline", "chat", "bugfix", "document", "resident"] as const;
+export const TASK_KINDS = [SHIP_TASK_KIND, "scout", "plan", "pipeline", "chat", BUGFIX_TASK_KIND, DOCUMENT_TASK_KIND, "resident"] as const;
 
 export type TaskKind = (typeof TASK_KINDS)[number];
 

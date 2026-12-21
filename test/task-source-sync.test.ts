@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { TaskSourceInstanceSchema, GithubIssuesConfigSchema, JiraConfigSchema, sameSourceRef } from "../src/shared/task-source.ts";
 import type { TaskCandidate, TaskSourceInstance, TaskSourceRef } from "../src/shared/task-source.ts";
 import type { TaskManagerStartupDeps } from "../src/server/tasks.ts";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { localSourceContent, sourceContent } from "../src/shared/task-source-sync.ts";
 import { dependencyInputOf } from "../src/shared/task-dependency.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager, TaskDependencyError } = await import("../src/server/tasks.ts");
-const { getTask, listTasks, deleteTask, openDb, countTaskSourceSeen, inTransaction } = await import("../src/server/db.ts");
+const { getTask, listTasks, deleteTask, openDb, countTaskSourceSeen, inTransaction, deleteAppConfig } = await import("../src/server/db.ts");
 const { setTaskSourcesConfig } = await import("../src/server/task-sources/config.ts");
 const { ingestSweep } = await import("../src/server/task-sources/ingest.ts");
 const { refreshSourceTasks, sourceSyncReviews, resolveSourceSync } = await import("../src/server/task-sources/sync.ts");
@@ -687,6 +688,33 @@ test("kind refresh protects local pins, reports conflicts, and invalidates revie
   assert.equal(resolved.agent, task!.agent);
 });
 
+test("pausing and re-enabling identical rules retires the old kind proposal until the next sweep", async () => {
+  const { src, tasks, imported: [task] } = await importGitHubIssues({}, [["bug"]]);
+  assert.ok((await tasks.update(task!.id, { kind: "document" })).ok);
+  const remote = githubIssue(src, 1, ["feature"]);
+  assert.equal((await refresh(src, tasks, [remote])).conflicted, 1);
+  const review = sourceSyncReviews([src])[0]!;
+  assert.deepEqual(review.conflicts, ["kind"]);
+  const before = getSourceSync(task!.id)!;
+
+  const config = GithubIssuesConfigSchema.parse(src.config);
+  const paused = { ...src, config: { ...config, kindMapping: { ...config.kindMapping, enabled: false } } };
+  setTaskSourcesConfig({ sources: [paused] });
+  setTaskSourcesConfig({ sources: [src] });
+  const resumed = sourceSyncReviews([src])[0]!;
+  assert.deepEqual(resumed.conflicts, []);
+  assert.equal(resumed.remote, null);
+  assert.equal((await resolveSourceSync(src, task!.id, review.version, "source", tasks)).ok, false);
+  assert.equal(getTask(task!.id)!.kind, "document");
+  assert.deepEqual(getSourceSync(task!.id)!.baseline, before.baseline);
+
+  assert.equal((await refresh(src, tasks, [remote])).conflicted, 1);
+  const fresh = sourceSyncReviews([src])[0]!;
+  assert.deepEqual(fresh.conflicts, ["kind"]);
+  assert.ok((await resolveSourceSync(src, task!.id, fresh.version, "source", tasks)).ok);
+  assert.equal(getTask(task!.id)!.kind, "ship");
+});
+
 test("an enabled rule edit leaves a brief conflict actionable while retiring its stale kind proposal", async () => {
   const { src, tasks, imported: [task] } = await importGitHubIssues({}, [["bug"]]);
   const localBrief = { title: "Local title", intent: "Local investigation notes" };
@@ -751,6 +779,26 @@ test("kind preparation refusal reports the reason and preserves the task and acc
   assert.equal(after.appliedAt, before.appliedAt);
   assert.equal(sourceSyncReviews([src])[0]!.error,
     `The source's task kind could not be applied: ${reason}. The task was kept as it is.`);
+});
+
+test("invalid Skills settings refuse a mapped plan kind and preserve the accepted baseline", async (t) => {
+  const config = GithubIssuesConfigSchema.parse({
+    copyLabels: false, kindMapping: { rules: [{ label: "proposal", kind: "plan" }] },
+  });
+  const { src, tasks, imported: [task] } = await importGitHubIssues({ config });
+  const local = getTask(task!.id);
+  const before = getSourceSync(task!.id)!;
+  openDb().prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+    .run(APP_CONFIG_ENTRIES.skills.key, JSON.stringify({ planStorage: "invalid" }));
+  t.after(() => deleteAppConfig(APP_CONFIG_ENTRIES.skills));
+
+  const remote = { ...githubIssue(src, 1, ["proposal"]), title: "Proposed plan" };
+  assert.deepEqual(await refresh(src, tasks, [remote]), { updated: 0, unchanged: 0, conflicted: 0, skipped: 1 });
+  assert.deepEqual(getTask(task!.id), local);
+  const after = getSourceSync(task!.id)!;
+  assert.deepEqual(after.baseline, before.baseline);
+  assert.deepEqual(after.kindDefaults, before.kindDefaults);
+  assert.match(sourceSyncReviews([src])[0]!.error ?? "", /The source's task kind could not be applied: Stored Skills settings are invalid/);
 });
 
 test("Use source reports a kind preparation refusal and preserves the pending review and baseline", async () => {

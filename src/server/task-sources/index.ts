@@ -20,17 +20,10 @@ import type {
   WritebackNotice,
   WritebackResult,
 } from "@shared/task-source.ts";
-import { GithubIssuesConfigSchema, TASK_SOURCE_KINDS, TASK_SOURCE_KIND_INFO } from "@shared/task-source.ts";
+import { TASK_SOURCE_KINDS, TASK_SOURCE_KIND_INFO } from "@shared/task-source.ts";
 import type { CheckoutRepository } from "@shared/github-repository.mjs";
 import { githubIssues } from "./github-issues.ts";
 import { jira } from "./jira.ts";
-
-/** Only GitHub currently supplies a task kind that can be refreshed. */
-export function sourceKindMapping(inst: TaskSourceInstance) {
-  if (inst.kind !== "github-issues") return null;
-  const parsed = GithubIssuesConfigSchema.safeParse(inst.config);
-  return parsed.success ? parsed.data.kindMapping : null;
-}
 
 // The registry of implementations - the server half of the split
 // `HARNESS_CAPABILITIES` / `HARNESSES` makes: `TASK_SOURCE_KIND_INFO`
@@ -54,6 +47,7 @@ interface ErasedTaskSource {
   preflight(config: unknown, ctx: SweepContext): Promise<string | null>;
   sweep(config: unknown, ctx: SweepContext): Promise<SweepResult>;
   readLinked(config: unknown, refs: TaskSourceRef[], ctx: SweepContext): Promise<LinkedReadResult>;
+  kindRefresh: ((config: unknown) => { revision: string | null } | null) | null;
   /**
    * Null when this kind cannot receive a pushed task.
    *
@@ -138,6 +132,12 @@ function erase<C>(impl: TaskSourceImpl<C>): ErasedTaskSource {
       if (!parsed.success) return { items: [], error: reason(parsed.error) };
       return impl.readLinked(parsed.data, refs, ctx);
     },
+    kindRefresh: impl.kindRefresh
+      ? (config) => {
+          const parsed = impl.configSchema.safeParse(config ?? {});
+          return parsed.success ? impl.kindRefresh!(parsed.data) : null;
+        }
+      : null,
     // Same boundary parse, and the same rule about what a rejected blob becomes - except
     // the stakes are higher here than for a sweep. `outcomeUnknown: false` is a FACT: the
     // config never reached an implementation, so no subprocess ran and nothing was
@@ -372,6 +372,11 @@ export function canResolveTo(inst: TaskSourceInstance): boolean {
  */
 export function canRelateTo(inst: TaskSourceInstance): boolean {
   return TASK_SOURCES[inst.kind].canRelate;
+}
+
+/** Null when the provider has no kind refresh capability or its config is invalid. */
+export function sourceKindRefresh(inst: TaskSourceInstance): { revision: string | null } | null {
+  return TASK_SOURCES[inst.kind].kindRefresh?.(inst.config) ?? null;
 }
 
 /**

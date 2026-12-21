@@ -2,6 +2,9 @@ import { z } from "zod";
 import { boundedRecord } from "./zod-shapes.ts";
 import {
   AGENT_TYPES,
+  BUGFIX_TASK_KIND,
+  DOCUMENT_TASK_KIND,
+  SHIP_TASK_KIND,
   TASK_KINDS,
   type AgentType,
   type TaskKind,
@@ -611,6 +614,8 @@ export interface TaskSourceImpl<C> extends TaskSourceKindInfo<C> {
   sweep(config: C, ctx: SweepContext): Promise<SweepResult>;
   /** Read existing links independently of discovery filters. At most 25 per call. */
   readLinked(config: C, refs: TaskSourceRef[], ctx: SweepContext): Promise<LinkedReadResult>;
+  /** Kind refresh capability. A null revision means the configured source is paused. */
+  kindRefresh?(config: C): { revision: string | null };
   /**
    * File one of our tasks as an item in the external system, and report what was created.
    *
@@ -698,10 +703,10 @@ export interface TaskSourceImpl<C> extends TaskSourceKindInfo<C> {
 // ---- github-issues: the first kind's config ----
 
 export const DEFAULT_GITHUB_KIND_RULES = [
-  { label: "bug", kind: "bugfix" },
-  { label: "feature", kind: "ship" },
-  { label: "enhancement", kind: "ship" },
-  { label: "documentation", kind: "document" },
+  { label: "bug", kind: BUGFIX_TASK_KIND },
+  { label: "feature", kind: SHIP_TASK_KIND },
+  { label: "enhancement", kind: SHIP_TASK_KIND },
+  { label: "documentation", kind: DOCUMENT_TASK_KIND },
 ] as const;
 
 export const MAX_GITHUB_KIND_RULES = 100;

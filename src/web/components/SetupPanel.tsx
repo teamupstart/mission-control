@@ -30,6 +30,9 @@ import { OperatorName } from "./OperatorName.tsx";
 import { VoiceModelProgress } from "./VoiceModelProgress.tsx";
 import { VOICE_FLAG, type VoiceState } from "@shared/voice.ts";
 import { VoiceActivation } from "./VoiceActivation.tsx";
+import { SetupSignInRows } from "./SetupSignInRows.tsx";
+import { useShaperSignInContext } from "../useShaperSignIn.ts";
+import { shaperSignInsStatus } from "@shared/shaping-sign-in.ts";
 import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { formatChord } from "@shared/keyboard-chords.ts";
 import { confirmedVoiceHotkey } from "./VoiceIndicators.tsx";
@@ -180,11 +183,13 @@ function RunButton({
   opening,
   onClick,
   purpose = "install",
+  label = "Run in a terminal",
 }: {
   disabled: boolean;
   opening: boolean;
   onClick(): void;
   purpose?: SetupCommandPurpose;
+  label?: string;
 }): React.JSX.Element {
   return (
     <Tooltip label={`Open this daemon-owned ${purpose === "sign-in" ? "sign-in" : "install"} command in the selected visible terminal`}>
@@ -194,7 +199,7 @@ function RunButton({
         disabled={disabled}
         onClick={onClick}
       >
-        {opening ? "Opening..." : "Run in a terminal"}
+        {opening ? "Opening..." : label}
       </button>
     </Tooltip>
   );
@@ -206,12 +211,15 @@ function CommandRemedy({
   purpose,
   argv,
   note,
+  actionLabel,
 }: {
   id: SetupDependencyId;
   label: string;
   purpose: SetupCommandPurpose;
   argv: readonly string[];
   note: string;
+  /** What the run button says, when the remedy names it. */
+  actionLabel?: string;
 }): React.JSX.Element {
   const terminal = useTerminalChoice();
   const [opening, setOpening] = useState(false);
@@ -238,6 +246,7 @@ function CommandRemedy({
           opening={opening}
           onClick={() => void launch()}
           purpose={purpose}
+          label={actionLabel}
         />
       </div>
       <LaunchNotice result={result} purpose={purpose} />
@@ -670,7 +679,7 @@ function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }):
   }
   if (remedy.kind === "command") {
     return row.rowId.source === "dependency"
-      ? <CommandRemedy id={row.rowId.id} label={row.label} purpose={remedy.purpose} argv={remedy.argv} note={remedy.note} />
+      ? <CommandRemedy id={row.rowId.id} label={row.label} purpose={remedy.purpose} argv={remedy.argv} note={remedy.note} actionLabel={remedy.actionLabel} />
       : <CopyCommand argv={remedy.argv} note={remedy.note} />;
   }
   if (remedy.kind === "provider-installer") {
@@ -981,6 +990,11 @@ function SetupRow({
   );
 }
 
+/** The derived Sign-ins row, whose sub-rows and status follow the window's live sign-in list. */
+function isSignInsRow(row: SetupRowView): boolean {
+  return row.rowId.source === "derived" && row.rowId.id === "shaper-sign-ins";
+}
+
 /** The stable empty reading, so "no rows yet" keeps one identity across renders. */
 const NO_ROWS: readonly SetupRowView[] = [];
 
@@ -1233,6 +1247,7 @@ export function SetupPanel({
   // until the re-read lands. The live flag wins: those rows leave the rail, the pane and the
   // verdict's counts at once, so no repair button outlives the feature it repairs.
   const readRows = state.view?.rows ?? NO_ROWS;
+  const liveSignIns = useShaperSignInContext().signIn.signIns;
   // The speech model's row reads the live model state over the snapshot's: a download runs for
   // minutes, and the bar, the rail's count and the verdict should all move with it, in every
   // window, rather than at the next Re-check. The daemon's probe gives the same reading.
@@ -1244,9 +1259,14 @@ export function SetupPanel({
         : setupFamilyFlagOn(row.family, flagOn),
     );
     const flagged = shown.length === readRows.length ? readRows : shown;
-    if (!liveModel) return flagged;
-    return flagged.map((row) => (row.remedy.kind === "voice-model-download" ? { ...row, status: voiceModelSetupStatus(liveModel) } : row));
-  }, [readRows, flagOn, liveModel]);
+    if (!liveModel && !flagged.some(isSignInsRow)) return flagged;
+    return flagged.map((row) => {
+      if (liveModel && row.remedy.kind === "voice-model-download") return { ...row, status: voiceModelSetupStatus(liveModel) };
+      // Sign-ins follow the window's live list as well: a sign-in made or ended in any window moves the tick and the count.
+      if (isSignInsRow(row)) return { ...row, status: shaperSignInsStatus(row.signInConnections ?? [], liveSignIns) };
+      return row;
+    });
+  }, [readRows, flagOn, liveModel, liveSignIns]);
   const home = state.view?.home ?? "";
   // Only the rail and its deep links can show the activation pane. The live flag still
   // gates every check, count and remedy, including rows from an older snapshot.
@@ -1436,15 +1456,17 @@ export function SetupPanel({
                         key={setupRowAnchor(row.rowId)}
                         row={row}
                         home={home}
-                        aside={mux && (
-                          <MultiplexerTerminal
-                            mux={mux}
-                            row={row}
-                            target={terminalTargets.targets?.find((t) => t.id === mux)}
-                            targets={terminalTargets}
-                            terminals={terminals}
-                          />
-                        )}
+                        aside={isSignInsRow(row)
+                          ? <SetupSignInRows connections={row.signInConnections ?? []} />
+                          : mux && (
+                              <MultiplexerTerminal
+                                mux={mux}
+                                row={row}
+                                target={terminalTargets.targets?.find((t) => t.id === mux)}
+                                targets={terminalTargets}
+                                terminals={terminals}
+                              />
+                            )}
                         onRepaired={onRepaired}
                       />
                     );

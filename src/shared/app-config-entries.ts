@@ -220,6 +220,7 @@ const foremanFields = {
   trackCiFailures: "setting",
   keepShipTasksMoving: "setting",
   shipRecoveryMinutes: "setting",
+  autoSubmitUnstartedWorkflows: "setting",
   autoBacklog: "setting",
   backlogRespectOpenPrs: "setting",
   backlogDefaultModel: "setting",
@@ -264,6 +265,7 @@ const awayFields = {
 
 const standingFields = {
   default: "setting",
+  residents: "setting",
   repositories: "setting",
 } satisfies Record<keyof StandingInstructionsConfig, AppConfigValueClass>;
 
@@ -301,6 +303,7 @@ const uiFields = {
   conversationView: "setting",
   lineDensity: "setting",
   lineHidden: "setting",
+  lineHiddenDefaultApplied: "setting",
   idleBandHidden: "setting",
   skin: "setting",
   taskKindHeader: "setting",
@@ -322,6 +325,8 @@ const uiFields = {
   announcedTours: "setting",
   whatsNewSeen: "operational",
   trustStaged: "setting",
+  // `operational`: a restored snapshot must not carry another machine's Remind me tomorrow.
+  shapingSignInReminders: "operational",
   hiddenDisplayItems: "setting",
   hiddenDisplayItemsSeed: "setting",
   groupBoardByRepo: "setting",

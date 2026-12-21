@@ -58,6 +58,7 @@ const nonPreferenceControls = {
   "foreman-intent-changes": "Intent change history; Revert goes through the session's intent edit route.",
   "workflow-test-evidence": "Derived proof status.",
   "workflow-health": "Derived delivery and retention health.",
+  "task-shaping-verify": "Derived shaping status; its Sign in, Run all and Open act through their own owners.",
   "conductor-overview": "Commissioning, inventory and runs.",
   "conductor-detection": "Detection and installation status.",
 } as const;
@@ -76,7 +77,7 @@ const dispositions = {
   away: { away: "Live presence", awaySince: "Derived timestamp" },
   inspector: { localReview: "Operator preference in Inspector settings while the preview is enabled" },
   skills: { defaultSkillEnabled: "Inherited catalog seed", generation: "Derived watermark", generationAt: "Derived timestamp" },
-  ui: { namePromptSeen: "Onboarding state", whatsNewSeen: "Onboarding state", announcedTours: "Onboarding state", guidedTour: "Onboarding state", hiddenDisplayItemsSeed: "Migration marker", inboxCategoriesSeeded: "Migration marker", trustStaged: "Operator staging" },
+  ui: { namePromptSeen: "Onboarding state", whatsNewSeen: "Onboarding state", announcedTours: "Onboarding state", guidedTour: "Onboarding state", hiddenDisplayItemsSeed: "Migration marker", inboxCategoriesSeeded: "Migration marker", lineHiddenDefaultApplied: "Migration marker", trustStaged: "Operator staging", shapingSignInReminders: "Banner reminder timestamps" },
   residents: { skillSources: "Controls instructions loaded by future residents", mcpServers: "Controls executable programs and environment" },
 } as const;
 

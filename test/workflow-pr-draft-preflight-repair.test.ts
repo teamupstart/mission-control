@@ -55,6 +55,12 @@ const {
   segmentProvenance,
 } = await import("../src/web/workflows/run-model.ts");
 
+/** These cases assert on the assessment, or on there being none; the failure's reason is covered elsewhere. */
+async function assessedOrNull(...args: Parameters<typeof assessWorkflowPullRequestDraft>) {
+  const outcome = await assessWorkflowPullRequestDraft(...args);
+  return outcome.ok ? outcome.assessment : null;
+}
+
 test.before(() => {
   assert.deepEqual(applySkillsConfig({ enabled: true, globalInstall: true }, 1).refused, []);
 });
@@ -151,11 +157,29 @@ test("PR draft preflight needs_changes delivers actionable findings and recovers
     },
   });
   t.after(() => h.stop());
-  h.reportIdle();
+  const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+  const { EventStream } = await import("../src/server/sdk/event-stream.ts");
+  const supervisor = new SdkSupervisor(h.registry);
+  const events = new EventStream();
+  const done = { kind: "turn_done" as const, usage: null };
+  const { id: owner } = supervisor.adopt({
+    registration: {
+      id: "sdk:preflight-owner", agent: "codex", name: "Preflight owner", cwd: checkout,
+      gitRoot: checkout, repoRoot: checkout, gitBranch: "feature", initialState: "idle",
+    },
+    durable: { taskId: null, agentSessionId: "draft-owner", model: null, effort: null, turnInProgress: false },
+    handle: {
+      events, isDrainedAfter: event => event === done,
+      send: async () => "started", sendIfIdle: async () => "started",
+      interrupt: async () => {}, answer: async () => {}, stop: async () => events.end(),
+      setPermissionMode: null, setEffort: null, setModel: null, clearContext: null,
+    },
+  });
+  t.after(() => supervisor.stopAll());
 
   const bound = h.manager.createBinding({
     workflowVersionId: h.versionId,
-    sessionId: h.sessionId,
+    sessionId: owner,
     deliveryMode: "live",
   });
   assert.ok(bound.ok, JSON.stringify(bound));
@@ -163,7 +187,7 @@ test("PR draft preflight needs_changes delivers actionable findings and recovers
   await stageDraft(h, {
     title: "fix(workflows): repairable PR draft preflight",
     body: "## Summary\n\nInitial draft without migration note.",
-  });
+  }, undefined, owner);
 
   const submitted = await h.manager.submit(bound.value.id, { requestId: "preflight-auto-1" });
   assert.ok(submitted.ok, JSON.stringify(submitted));
@@ -189,12 +213,24 @@ test("PR draft preflight needs_changes delivers actionable findings and recovers
   assert.match(delivery.payload, /contestations/i);
   assert.equal(deliveryKindLabel("pull_request_draft_preflight"), "PR draft preflight");
 
-  // Agent revises ONLY the staged PR text (no git changes) and settles idle.
+  // Reproduce an extra reservation left behind by a stray working frame before
+  // the actual repair starts. Staging alone must not unblock the running turn.
+  events.emit({ kind: "state", state: "working", activity: null });
+  await waitFor(() => supervisor.hasOutstandingTurn(owner), "working backstop was not recorded");
+  assert.equal(await supervisor.send(owner, { text: delivery.payload }), "started");
   await stageDraft(h, {
     title: "fix(workflows): repairable PR draft preflight",
     body: "## Summary\n\nRevised draft.\n\n## Migration Note\n\nAdds nullable task_id column to reviews.",
+  }, undefined, owner);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(runId).length, 1);
+  assert.equal(h.store.getRun(runId)?.status, "waiting_for_session");
+  assert.deepEqual(h.store.latestEvent(runId, "resumption_withheld")?.payload, {
+    reason: "session_busy", submissionId: firstSubmissionId, round: 1,
   });
-  h.reportIdle();
+  events.emit(done);
+  await waitFor(() => h.registry.getSession(owner)?.workCycle?.active === false, "turn did not complete");
+  assert.equal(h.registry.getSession(owner)?.state, "idle");
 
   // Automatic resumption recaptures without operator intervention and spends no Persona repair round.
   await h.manager.sweepResumptions(SETTLED());
@@ -1560,7 +1596,7 @@ test("enforcePullRequestDraftAttribution enforces deterministic rejection semant
 
   // 4. Also test assessWorkflowPullRequestDraft end-to-end when claimsOperatorRejection is omitted.
   let capturedPrompt = "";
-  const assessed = await assessWorkflowPullRequestDraft(
+  const assessed = await assessedOrNull(
     fullSnapshot,
     {
       repoSlot: "repo-01",
@@ -1604,7 +1640,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
   // 5. Unconditional full-assessment semantic audit path (`auditAttribution`):
   //    (a) Rejects "dispatch model selector" (Skip) vs "dispatch model effort" and sanitizes summary.
   let auditPrompts: string[] = [];
-  const semanticRejected = await assessWorkflowPullRequestDraft(
+  const semanticRejected = await assessedOrNull(
     fullSnapshot,
     {
       repoSlot: "repo-01",
@@ -1675,7 +1711,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
   //    (b) Returns unavailable (`null`) when the audit errors/times out or omits a finding so a real
   //        attributable operator rejection is never silently converted from needs_changes to pass
   //        and unaudited findings are never delivered.
-  const semanticUnavailable = await assessWorkflowPullRequestDraft(
+  const semanticUnavailable = await assessedOrNull(
     fullSnapshot,
     {
       repoSlot: "repo-01",
@@ -1701,6 +1737,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
         },
       }),
       auditAttribution: async () => ({ kind: "failed", cause: "transport", reason: "audit unavailable" }),
+      transientRetryDelayMs: 0,
     },
   );
   assert.equal(
@@ -1712,7 +1749,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
   //    (c) Accepts a legitimate verbose question matched by the independent attribution audit.
   const verboseIdx = decisions.findIndex((d) => d.ids.includes("review:rev-verbose-whats-new-skip"));
   assert.ok(verboseIdx >= 0);
-  const semanticAccepted = await assessWorkflowPullRequestDraft(
+  const semanticAccepted = await assessedOrNull(
     fullSnapshot,
     {
       repoSlot: "repo-01",
@@ -1765,7 +1802,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
     (d) => d.ids.includes("review:rev-multi-qa") && d.question.includes("telemetry benchmarks"),
   );
   assert.ok(telemetryIdx >= 0);
-  const semanticSummaryNoPool = await assessWorkflowPullRequestDraft(
+  const semanticSummaryNoPool = await assessedOrNull(
     fullSnapshot,
     {
       repoSlot: "repo-01",
@@ -1833,7 +1870,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
   //        AND deterministic validation still rejects any audit attempt to endorse an affirmative
   //        "Yes" decision.
   let novelAuditRan = false;
-  const novelPhrasingBlocked = await assessWorkflowPullRequestDraft(
+  const novelPhrasingBlocked = await assessedOrNull(
     fullSnapshot,
     {
       repoSlot: "repo-01",
@@ -1882,7 +1919,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
 
   const yesIdx = decisions.findIndex((d) => d.ids.includes("review:rev-phase5-yes"));
   assert.ok(yesIdx >= 0);
-  const auditCannotEndorseYes = await assessWorkflowPullRequestDraft(
+  const auditCannotEndorseYes = await assessedOrNull(
     fullSnapshot,
     {
       repoSlot: "repo-01",
@@ -1933,7 +1970,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
   //    (f) Audit prompt receives `evidenceRef` and blocks novel rejection claims smuggled in
   //        `evidenceRef` on an otherwise valid non-rejection finding.
   let evidenceRefAuditPrompt = "";
-  const smuggledEvidenceRefBlocked = await assessWorkflowPullRequestDraft(
+  const smuggledEvidenceRefBlocked = await assessedOrNull(
     fullSnapshot,
     {
       repoSlot: "repo-01",
@@ -1987,7 +2024,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
 
   //    (g) Semantic audit preserves independent non-rejection draft requirements from a
   //        findings-less needs_changes summary while discarding its unsupported rejection claim.
-  const semanticSummaryIndependentPreserved = await assessWorkflowPullRequestDraft(
+  const semanticSummaryIndependentPreserved = await assessedOrNull(
     fullSnapshot,
     {
       repoSlot: "repo-01",
@@ -2214,7 +2251,7 @@ test("reused session isolates Foreman episodes and transcript user turns by owni
 
   // End-to-end: preflight finding citing Task 1's transcript Skip turn is discarded on Task 2.
   let task2Prompt = "";
-  const task2Assessed = await assessWorkflowPullRequestDraft(
+  const task2Assessed = await assessedOrNull(
     reusedTranscriptSnapshot,
     {
       repoSlot: "repo-01",
@@ -2273,7 +2310,7 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
   };
 
   // 1. Ordinary-language verified rejection ("Not for this release") is preserved when semantic audit matches it.
-  const naturalKept = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+  const naturalKept = await assessedOrNull(snapshot, draft, [], {
     execute: async () => ({
       kind: "ok",
       value: {
@@ -2309,7 +2346,7 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
 
   // 2. Duplicate findingIndex audit entries with matching entry count are rejected (fail closed to null),
   //    while distinct indices 0 and 1 pass validation.
-  const duplicateRejected = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+  const duplicateRejected = await assessedOrNull(snapshot, draft, [], {
     execute: async () => ({
       kind: "ok",
       value: {
@@ -2346,7 +2383,7 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
   });
   assert.equal(duplicateRejected, null);
 
-  const distinctIndicesAccepted = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+  const distinctIndicesAccepted = await assessedOrNull(snapshot, draft, [], {
     execute: async () => ({
       kind: "ok",
       value: {
@@ -2386,7 +2423,7 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
   assert.equal(distinctIndicesAccepted?.findings?.[0]?.title, "Missing Migration Note");
 
   // 3. Mixed finding preserves independent requirements reported by semantic audit while dropping unsupported rejection.
-  const auditMixed = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+  const auditMixed = await assessedOrNull(snapshot, draft, [], {
     execute: async () => ({
       kind: "ok",
       value: {
@@ -2427,7 +2464,7 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
   assert.equal(auditMixed?.discardedUnsupportedFindings?.length, 1);
 
   // 4. Mandatory requirement in summary is preserved even when the only structured finding is discarded.
-  const summaryReqPreservedWithFinding = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+  const summaryReqPreservedWithFinding = await assessedOrNull(snapshot, draft, [], {
     execute: async () => ({
       kind: "ok",
       value: {

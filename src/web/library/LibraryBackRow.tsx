@@ -1,3 +1,5 @@
+import { ArrowLeft } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { useKeybindingHints } from "../lib/keybindings.ts";
 
@@ -25,7 +27,7 @@ export function LibraryBackRow({ onLeave }: { onLeave: () => void }): React.JSX.
     <div className="lib-back-row">
       <Tooltip label="Back to the Library (Escape)">
         <button className="lib-back" aria-label="Back to Library" onClick={onLeave}>
-          <span aria-hidden>←</span>
+          <Icon icon={ArrowLeft} size="sm" />
           <span>Library</span>
           {showHints && <kbd className="kb-hint">esc</kbd>}
         </button>

@@ -356,12 +356,12 @@ test("the awake label never wraps the title bar, and compaction never hides the 
     .toBe(true);
   // The sole-survivor shape: this idle fleet's inbox is empty, so no reviews control
   // renders and the trigger is the pulse's ONLY visible segment - which must take the
-  // FULL rounding, not keep the leading-edge-only radius that assumes a trailing
-  // sibling and draws a square corner on hover inside the rounded pill.
+  // FULL rounding (`calc(var(--radius-sm) - 1px)` = 5px inside the 6px pulse frame), not
+  // keep the leading-edge-only radius that assumes a trailing sibling.
   expect(
     await trigger(dashboard).evaluate((el) => getComputedStyle(el).borderRadius),
     "the lone live trigger kept its leading-edge-only rounding",
-  ).toBe("999px");
+  ).toBe("5px");
 
   await trigger(dashboard).click();
   await expect(dialog(dashboard)).toBeVisible();

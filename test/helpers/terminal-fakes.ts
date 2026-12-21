@@ -49,6 +49,7 @@ export function fakeMultiplexer(over: Partial<Multiplexer> = {}): Multiplexer {
     capture: null,
     paneMode: null,
     select: null,
+    raise: null,
     sessions: null,
     ...over,
   };
@@ -92,9 +93,10 @@ export function fakeTerminals(
   secondEmu: TerminalEmulator = fakeEmulator({ id: "ghostty", label: "Ghostty" }),
   thirdEmu: TerminalEmulator = fakeEmulator({ id: "iterm", label: "iTerm2" }),
   third: Multiplexer = fakeMultiplexer({ id: "herdr", label: "Herdr" }),
+  fourth: Multiplexer = fakeMultiplexer({ id: "herdr-app", label: "Herdr Desktop" }),
 ): TerminalDeps {
   return {
-    multiplexers: { tmux: mux, herdr: third, cmux: second },
+    multiplexers: { tmux: mux, herdr: third, "herdr-app": fourth, cmux: second },
     emulators: {
       wezterm: emu, ghostty: secondEmu, iterm: thirdEmu,
       "macos-terminal": fakeEmulator({ id: "macos-terminal", label: "macOS Terminal" }),

@@ -307,6 +307,11 @@ class FakeSession {
     finish?.();
   }
 
+  /** Pi's `clearQueue`. This fake never holds a queue, so there is nothing to drop. */
+  clearQueue() {
+    return { steering: [], followUp: [] };
+  }
+
   async abort() {
     const held = this.heldAcceptance;
     this.heldAcceptance = null;

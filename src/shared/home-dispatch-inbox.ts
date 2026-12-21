@@ -1,4 +1,5 @@
-import type { TaskStatus } from "./types.ts";
+import type { Session, TaskStatus } from "./types.ts";
+import { stateDisplay } from "./inbox/tone.ts";
 import type {
   HomeDispatchInboxItem,
   HomeDispatchReceipt,
@@ -19,6 +20,11 @@ export const INBOX_READY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** A failed or cancelled task stays `failed` for this long (7.7). */
 export const INBOX_FAILED_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+/** A separate workflow row has controls for the run but no task transcript. */
+const WORKFLOW_ITEM_PREFIX = "workflow-run:";
+export const workflowItemId = (runId: string): string => WORKFLOW_ITEM_PREFIX + runId;
+export const isWorkflowItemId = (id: string): boolean => id.startsWith(WORKFLOW_ITEM_PREFIX);
+
 /** The run statuses a run cannot leave. Anything else is still on its way. */
 const ENDED_RUN_STATUSES: readonly WorkflowRunSummary["status"][] = ["completed", "cancelled", "failed"];
 
@@ -28,7 +34,7 @@ const ENDED_RUN_STATUSES: readonly WorkflowRunSummary["status"][] = ["completed"
  * second one: a wait that clears by itself (the session working on an instruction, a pull request
  * not yet opened, evidence being captured) is a running run, never a blocker.
  */
-export type InboxRunFacts = Pick<WorkflowRunSummary, "status" | "actionWait" | "resumptionPolicy" | "deliveryMode">;
+export type InboxRunFacts = Pick<WorkflowRunSummary, "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention">;
 
 /**
  * What a person has to clear on a run, or null when nothing is owed (a wait that clears by itself,
@@ -37,8 +43,19 @@ export type InboxRunFacts = Pick<WorkflowRunSummary, "status" | "actionWait" | "
  */
 export function runBlockedReason(run: InboxRunFacts & Pick<WorkflowRunSummary, "phase">): string | null {
   if (!workflowRunWaitsOnOperator(run)) return null;
+  if (run.attention) return run.attention.cause;
   if (run.status === "waiting_for_action") return run.actionWait ?? (run.phase || run.status);
   return run.phase || run.status;
+}
+
+/**
+ * Whether a session needs the person by the dashboard's rule: `stateDisplay` tones it `attention`.
+ * An exited or stopping session never does. The one question the inbox, the banner and the Needs you
+ * count ask of a session, so the daemon cannot count it differently from the dashboard.
+ */
+export function sessionNeedsYou(session: Session | undefined): boolean {
+  if (!session || session.state === "exited" || session.state === "stopping") return false;
+  return stateDisplay(session).tone === "attention";
 }
 
 export interface InboxStateFacts {
@@ -47,6 +64,12 @@ export interface InboxStateFacts {
   enabled: boolean;
   /** The task's session has a pending review or question. */
   hasPending: boolean;
+  /**
+   * The task's live session is toned `attention` by the dashboard's own `stateDisplay` (a
+   * permission prompt on screen, an `awaiting_*` reading, a pending question), which needs the person
+   * with or without a `reviews` row. Read through `sessionNeedsYou`. Honoured everywhere `hasPending` is.
+   */
+  sessionNeedsYou: boolean;
   /** The task's after-work run (the one that most needs the person, when it has several), or null with none. */
   run: InboxRunFacts | null;
   /** When the task last moved, for the 7 day and 24 hour windows. */
@@ -62,17 +85,19 @@ export interface InboxStateFacts {
 export function inboxStateFor(facts: InboxStateFacts): InboxState | null {
   const { taskStatus, run } = facts;
   const runBlocked = run !== null && workflowRunWaitsOnOperator(run);
+  const asked = facts.hasPending || facts.sessionNeedsYou;
   const runOpen = run !== null && !ENDED_RUN_STATUSES.includes(run.status);
+  if (run?.attention && !asked) return "blocked";
   switch (taskStatus) {
     case "backlog":
       return facts.enabled ? "queued" : "shelved";
     case "dispatching":
     case "running":
-      if (facts.hasPending) return "waiting";
+      if (asked) return "waiting";
       return runBlocked ? "blocked" : "running";
     case "done":
       // A request still pending on a finished task needs the person, whatever the task's status says.
-      if (facts.hasPending) return "waiting";
+      if (asked) return "waiting";
       // The after-work run belongs to the task: it can still be reviewing, or stuck.
       if (runBlocked) return "blocked";
       if (runOpen) return "running";
@@ -80,27 +105,28 @@ export function inboxStateFor(facts: InboxStateFacts): InboxState | null {
     case "hibernated":
       // The operator stopped its agent on purpose and it resumes only when they say so: parked, like
       // a shelved task, unless a request is still open on it.
-      return facts.hasPending ? "waiting" : "shelved";
+      return asked ? "waiting" : "shelved";
     case "failed":
     case "cancelled":
       // A request still open on a failed or cancelled task is still owed an answer, however old.
-      if (facts.hasPending) return "waiting";
+      if (asked) return "waiting";
       return facts.now - facts.settledAt <= INBOX_FAILED_WINDOW_MS ? "failed" : null;
   }
 }
 
-type NeedsYouFields = Pick<HomeDispatchInboxItem, "taskId" | "state" | "changedAt">;
+type NeedsYouFields = Pick<HomeDispatchInboxItem, "taskId" | "state" | "changedAt" | "run">;
 
 /**
  * The ids of what needs the person, in the order every surface shows them: waiting items oldest
- * first (a resident's request among them, by age), then blocked items oldest first. Age, never
- * type. A tie keeps the task id order so the answer is stable between polls.
+ * first (a resident's request among them, by age), then blocked items oldest first with stalls last.
+ * A tie keeps the task id order so the answer is stable between polls.
  */
 export function needsYouOrder(items: readonly NeedsYouFields[]): string[] {
   const byAge = (a: NeedsYouFields, b: NeedsYouFields) =>
     a.changedAt - b.changedAt || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0);
   const waiting = items.filter((i) => i.state === "waiting").sort(byAge);
-  const blocked = items.filter((i) => i.state === "blocked").sort(byAge);
+  const blocked = items.filter((i) => i.state === "blocked").sort((a, b) =>
+    Number(a.run?.attention?.need === "stall") - Number(b.run?.attention?.need === "stall") || byAge(a, b));
   return [...waiting, ...blocked].map((i) => i.taskId);
 }
 
@@ -176,6 +202,12 @@ export const HOME_DISPATCH_CHAT_FIRST_TEXT =
 
 /** The receipt's `sent` for a `chat_first` answer. */
 export const HOME_DISPATCH_CHAT_FIRST_SENT = "chat first";
+
+/**
+ * The 409 refusal of an answer to a review that is no longer pending: answered from another
+ * surface or session, or settled some other way. Shared so a reader can say so in its own words.
+ */
+export const HOME_DISPATCH_ALREADY_SETTLED = "this review was already settled";
 
 /** The characters of a revision hash a person sees (7.8). */
 export function shortRevision(hash: string): string {

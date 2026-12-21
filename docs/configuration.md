@@ -30,11 +30,12 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_WORKFLOW_CONTEXT_MODEL` | provider's cheap model | [Workflows](workflows.md#workflows-and-personas): compacts one Preview submission's preserved raw evidence, with one fresh 45-second attempt after an unparsable reply and deterministic fallback on failure. **Settings → Models → Workflow context** wins where it is set, then this, then the selected provider's cheap default |
 | `MISSION_WORKFLOW_PERSONA_MODEL` | `claude-sonnet-5-5` (Claude), `gpt-6.2-sol` (Codex) | Model for workflow Persona reviews. See [Persona routing](workflows.md#persona-routing) for precedence. |
 | `MISSION_WORKFLOW_PERSONA_TIMEOUT_MS` | `600000` | [Personas](workflows.md#workflows-and-personas): hard cap on one Persona call. Sized with the `MISSION_INSPECTOR_TIMEOUT_MS` of the time (600000, before reviews moved to `xhigh` effort) rather than with the 120s default below, because a Persona reads the same shape of evidence - a diff and a transcript window - and the cost of the budget being too small is paid three times: a timeout is an infrastructure failure, and the engine retries one twice more before failing the submission. Counted in awake time: a host sleep does not spend it ([host sleep](workflows.md#automatic-recovery-before-review)) |
+| `MISSION_PUBLICATION_REVISION_BUDGET_MS` | `500` | [Workflows](workflows.md#workflows-and-personas): how long the synchronous git read behind a publication comparison may block the daemon, a whole number of milliseconds from 1 to 30000 (anything else keeps the default). It is wall-clock, so a daemon on a busy machine can miss it without the checkout having changed; a miss takes the safe path (the comparison is abandoned, so the work is reviewed afresh instead of being recognised as already published). For test daemons on loaded runners; production keeps the default. |
 | `MISSION_ENSEMBLE_COMPARISON_MODEL` | provider's cheap model | [Ensembles](ensembles.md#multi-agent-ensembles): the model behind every ensemble evaluation - the Best-of-N comparison, the Consensus divergence pass, and each Panel-vote judge's ballot. An explicit evaluator or judge model wins, then a judging Persona's model override; otherwise **Settings → Models → Ensemble evaluation**, then this variable, then the provider's cheap default |
 | `OPENAI_API_KEY` | unset | After [explicit Voice opt-in](voice.md#the-model-step), **Automatic** can use this key for OpenAI Decisions on [ambiguous spoken requests](security.md#voice-routing). The shipped default grants no consent. Read as spelled without a `MISSION_` prefix. Saved keys take priority. **Off** skips key providers |
 | `TYPESAFE_API_KEY` | unset | After [explicit Voice opt-in](voice.md#the-model-step), **Automatic** can use this key for Jev. A saved key of either provider and `OPENAI_API_KEY` come first |
 | `MISSION_TASK_TITLE_TIMEOUT_MS` | `15000` | dispatch: hard cap on one titling attempt - a timeout isn't retried, so a missing or slow `claude` costs this once and the first-line title stands. Sized above Haiku's measured 7-8s; a successful call returns as soon as the model does, so lowering it only buys a faster failure |
-| `MISSION_LLM_RUNNER` | `claude` | [Models](models.md): which provider does the app's own offline work when nothing nearer has chosen - the background jobs, each of Foreman's four roles, and the GitHub Inspector's review. A provider chosen under **Settings → Models → Default provider** outranks this; left on *Default*, that control follows this variable and says so. A job, a Foreman role, or the Inspector that names its own provider outranks it; Foreman's roles have one further rung between them, its **All roles** value. An id this build does not have falls back to the default rather than failing, and the panel names what it dropped. `gemini` is accepted while the `gemini-integration` preview flag is on; while it is off a stored or environment `gemini` is treated the same way, kept as written and reported, and the next rung down runs instead |
+| `MISSION_LLM_RUNNER` | `claude` | [Models](models.md): which provider does the app's own offline work when nothing nearer has chosen - the background jobs, each of Foreman's four roles, and the GitHub Inspector's review. A provider chosen under **Settings → Models → Default provider** outranks this; left on *Default*, that control follows this variable and says so. A job, a Foreman role, or the Inspector that names its own provider outranks it; Foreman's roles have one further rung between them, its **All roles** value. An id this build does not have falls back to the default rather than failing, and the panel names what it dropped. `gemini` is accepted while the default-on `gemini-integration` flag is on; while it is off a stored or environment `gemini` is treated the same way, kept as written and reported, and the next rung down runs instead |
 | `MISSION_CLAUDE_TRANSPORT` | `sdk` | Claude's headless wire protocol: `sdk` uses one fresh Agent SDK `query()` with deterministic setting sources and AbortController cancellation; `print` uses `claude -p`. Tool-less calls keep every tool disabled, and a `print` call that names neither an MCP tool nor `ToolSearch`, in its tool list or its pre-approvals, also loads no MCP server (`--strict-mcp-config`), because `--tools ""` removes tool search and any server that loaded would send every definition on every request, and a `print` call that names an MCP tool in either always keeps tool search (`ToolSearch` is added when the caller's list leaves it out), so the native servers it loads stay deferred except for tools a server marks always-load or a server configured with `alwaysLoad: true`; the account's claude.ai connectors load only for a `print` call that names a claude.ai connector tool, so a `ToolSearch`-only call discovers user, project and plugin servers but not claude.ai connectors; GitHub Inspector reviews and replies keep their existing `Read,Grep,Glob` grant and provider-enforced deny rules. The stored `llm.claudeTransport` choice wins where set, then this environment fallback, then `sdk`. The daemon resolves that ladder and shares the result with the separate Foreman worker over `/api/llm/status`, so Foreman's review, queue verify, backlog planner, and Tier 1 triage calls follow the same choice without opening the database. Pin `print` to diagnose an SDK compatibility problem or temporarily roll back the transport while preserving every caller above it |
 | `MISSION_SKILLS_DIR` | app's `skills/` | [skills](skills-and-settings.md#skills-every-session-mixed-reload-behavior) catalog dir (the symlinks' target) |
 | `MISSION_FOREMAN_INSTRUCTIONS` | app's `personas/FOREMAN.md` | the seed for [Foreman's standing instructions](foreman.md#its-standing-instructions-foremanmd). Only the DEFAULT - once saved through the API the stored value wins, and this is what a reset restores |
@@ -68,7 +69,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_RETRO_SCAN_MS` | `10000` | [Repository memory](repository-memory.md#when-the-dashboard-offers-one): how often to look for a human turn beyond a live session's opening brief, which is half of whether the dashboard offers that session a retro. Far cheaper than the interval suggests: a session that has already flipped is never read again, and one whose transcript has not grown costs a single `stat`. `0` switches transcript scanning off entirely - the other half of the condition, resolved GitHub Inspector findings, comes out of a ledger query that runs anyway and keeps working |
 | `CLAUDE_SKILLS_DIR` | `~/.claude/skills` | skills: where Claude's symlinks are written; set, it wins outright. With the default `session-scoped-skills` flag on, this and the three directories below are written only when Settings > Skills > **Also install for sessions Mission Control didn't start** is on, and otherwise hold none of Mission Control's links ([session-scoped skills](skills-and-settings.md#session-scoped-skills)). Overridable so tests never touch your real one - though setting `MISSION_HOME` is the better isolation, because it covers every harness at once and so covers the ones added later. Left unset, a daemon on an explicit `MISSION_HOME` writes to `<MISSION_HOME>/claude-skills` instead - it doesn't own the machine's shared dir, and reconciling that dir against an isolated daemon's own Skills selection could change the real install's links. That applies only to a `MISSION_HOME` that is not the default state dir: the packaged app is launched with `MISSION_HOME` naming `~/.mission-control` (or the older-named dir it still uses), and that daemon writes to `~/.claude/skills` like one with nothing set, because its Skills selection is the real install's. On its first start after upgrading it removes the links an older build left in `<MISSION_HOME>/claude-skills` and the other per-harness folders there, which no harness ever read. Under the `node --test` runner a reconcile pass over any of the three real directories below is **refused outright**, whatever the config says: pinning one variable and forgetting the others is how `npm run test` came to silently uninstall the machine's live Codex and Pi skills on every run |
 | `CODEX_SKILLS_DIR` | `~/.agents/skills` | the same override for Codex's skills directory; on an explicit `MISSION_HOME` other than the default state dir it falls back to `<MISSION_HOME>/codex-skills`, for the same reason. Point both at one path and the reconciler still walks it once |
-| `GEMINI_SKILLS_DIR` | `~/.gemini/skills` | the same override for Antigravity's skills directory; on an explicit `MISSION_HOME` other than the default state dir it falls back to `<MISSION_HOME>/gemini-skills`. Reconciled only while the `gemini-integration` preview flag is on; turning the flag off removes Mission Control's links from it |
+| `GEMINI_SKILLS_DIR` | `~/.gemini/skills` | the same override for Antigravity's skills directory; on an explicit `MISSION_HOME` other than the default state dir it falls back to `<MISSION_HOME>/gemini-skills`. Reconciled while the default-on `gemini-integration` flag is on; turning the flag off removes Mission Control's links from it |
 | `PI_SKILLS_DIR` | `~/.pi/agent/skills` | the same override for Pi's skills directory; on an explicit `MISSION_HOME` other than the default state dir it falls back to `<MISSION_HOME>/pi-skills`. Pi loads SKILL.md skills from the same standard as Claude and Codex, so the reconciler links the catalog into this dir too. Identity-bound Pi sessions dispatched by Mission Control receive `/reload` when idle; operator-started Pi sessions need a launch or restart |
 | `MISSION_CLAUDE_BIN` | `claude` | Claude CLI path override - for dispatched agents and every headless Claude call, whether its wire transport is `claude -p` or Agent SDK `query()` (Foreman's review and Tier 1 router, the [Goal](sessions.md#goal) refiner, the untitled-[dispatch](dispatch-and-backlog.md#dispatch-an-agent) titler, the [GitHub Inspector](inspector-and-shipping.md#inspector-automated-pr-review)'s review and reply) |
 | `MISSION_CLAUDE_TIMEOUT_MS` | `120000` | default hard cap on a single headless Claude call through either transport; callers that set their own budget (the Tier 1 router, the Goal refiner, the dispatch titler, the GitHub Inspector - see `MISSION_INSPECTOR_TIMEOUT_MS`) pass it instead |
@@ -83,8 +84,8 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_GEMINI_TIMEOUT_MS` | `120000` | hard cap on a single headless Antigravity CLI (`agy`) or Gen AI SDK call when Gemini is the selected [provider](models.md), the mirror of `MISSION_CODEX_TIMEOUT_MS`. A caller that sets its own budget (the GitHub Inspector, the Goal refiner, the dispatch titler) passes it instead |
 | `MISSION_PI_EXTENSION` | `dist/pi-integration/extension.js` | Pi integration build target and daemon artifact probe override; use `extension.js` beside its MCP bridge and manifest. Building does not install; Setup copies and verifies an app-owned generation |
 | `MISSION_PI_BIN` | `pi` | Pi (`@earendil-works/pi-coding-agent`) CLI path override for dispatched agents. Pi is a discovered/dispatched harness, not one of the app's own headless model providers |
-| `MISSION_AGY_BIN` | `agy` | Google Antigravity CLI path override. With the `gemini-integration` preview flag on, Setup reads its version (`agy --version`) and its sign-in (`agy usage --json`, read-only, no prompt sent). Without an override, Mission Control checks `~/.local/bin/agy` before searching PATH. With the flag on, every Gemini session runs on it as `agy acp --disable-telemetry` (agy 1.5.28 or newer), along with live model discovery (`agy models`). `FLEET_AGY_BIN` and `HARNESS_AGY_BIN` are compatibility fallbacks |
-| `MISSION_GEMINI_TRANSPORT` | `headless` | How the app's own offline calls reach Gemini when Gemini is the selected [provider](models.md) and the `gemini-integration` preview flag is on. `headless` runs the prompt through the Antigravity CLI (`agy`, see `MISSION_AGY_BIN`) as a one-shot `agy acp --disable-telemetry` session, because `agy -p` does not accept `--disable-telemetry`. Each run gets its own empty working directory and its own `--gemini-dir`, both deleted when it ends, so none of the operator's agy MCP servers, skills, hooks, permission grants or settings apply and the run never appears in the operator's agy conversations. It passes no MCP server, offers agy no file system or terminal, stays in agy's `default` permission mode and refuses every permission request agy sends. That lockdown covers only the calls agy asks about: agy's `default` mode reads inside the empty working directory without asking, and asks before a read or listing outside it (measured on agy 1.5.29), so those are refused. It needs agy 1.5.28 or newer and bills through agy's saved Google login. `sdk` instead calls `@google/genai` in-process: it needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), or Vertex AI through `GOOGLE_GENAI_USE_VERTEXAI` with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, in the daemon's own environment, and in return validates structured replies against their schema and accepts image evidence, which `headless` refuses. A reply cut off at the output token limit fails the call after its spend is recorded. Mission Control never prompts for, stores, logs, or backs up a Google API key or OAuth token. The stored `llm.geminiTransport` choice (Settings → Models → Gemini transport) wins where set, then this environment fallback, then `headless`. Neither transport can bound a tool grant, so the GitHub Inspector reviews the supplied diff without repository tools on Gemini, and a repository-reading Persona or the Local Inspector refuses to run on it |
+| `MISSION_AGY_BIN` | `agy` | Google Antigravity CLI path override. With the default-on `gemini-integration` flag on, Setup reads its version (`agy --version`) and its sign-in (`agy usage --json`, read-only, no prompt sent). Without an override, Mission Control checks `~/.local/bin/agy` before searching PATH. With the flag on, every Gemini session runs on it as `agy acp --disable-telemetry` (agy 1.5.28 or newer), along with live model discovery (`agy models`). `FLEET_AGY_BIN` and `HARNESS_AGY_BIN` are compatibility fallbacks |
+| `MISSION_GEMINI_TRANSPORT` | `headless` | How the app's own offline calls reach Gemini when Gemini is the selected [provider](models.md) and the default-on `gemini-integration` flag is on. `headless` runs the prompt through the Antigravity CLI (`agy`, see `MISSION_AGY_BIN`) as a one-shot `agy acp --disable-telemetry` session, because `agy -p` does not accept `--disable-telemetry`. Each run gets its own empty working directory and its own `--gemini-dir`, both deleted when it ends, so none of the operator's agy MCP servers, skills, hooks, permission grants or settings apply and the run never appears in the operator's agy conversations. It passes no MCP server, offers agy no file system or terminal, stays in agy's `default` permission mode and refuses every permission request agy sends. That lockdown covers only the calls agy asks about: agy's `default` mode reads inside the empty working directory without asking, and asks before a read or listing outside it (measured on agy 1.5.29), so those are refused. It needs agy 1.5.28 or newer and bills through agy's saved Google login. `sdk` instead calls `@google/genai` in-process: it needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), or Vertex AI through `GOOGLE_GENAI_USE_VERTEXAI` with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, in the daemon's own environment, and in return validates structured replies against their schema and accepts image evidence, which `headless` refuses. An ACP prompt has no schema slot, so `headless` states a caller's JSON Schema at the end of the prompt instead; the reply's shape is still not guaranteed, and callers keep their parse retry. A reply cut off at the output token limit fails the call after its spend is recorded. Mission Control never prompts for, stores, logs, or backs up a Google API key or OAuth token. The stored `llm.geminiTransport` choice (Settings → Models → Gemini transport) wins where set, then this environment fallback, then `headless`. Neither transport can bound a tool grant, so the GitHub Inspector reviews the supplied diff without repository tools on Gemini, and a repository-reading Persona or the Local Inspector refuses to run on it |
 | `MISSION_CODEX_HOOK` | app's `dist/satellites/codex-hook.mjs` | path to the bundled [Codex hook bridge](sessions.md#precise-status-for-codex-hooks-that-ride-on-the-dispatch) the dispatcher points a Codex launch at. If the path doesn't exist the hook overrides are dropped entirely and the session runs uninstrumented rather than failing to launch |
 | `WEZTERM_BIN` | auto | wezterm CLI path override |
 | `GHOSTTY_BIN` | `/Applications/Ghostty.app/Contents/MacOS/ghostty` | [Ghostty](sessions.md#which-terminal-you-use-is-declared-not-assumed) path override, for a non-standard install location. It answers *is Ghostty installed* and is never executed - the app drives the GUI through AppleScript, not this binary. There is deliberately no bare `ghostty` on `PATH` fallback: on Linux that binary is normally present and this integration cannot work there at all, so it would report "installed" on the one platform where every call must fail |
@@ -92,6 +93,8 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `ITERM_BIN` | `/Applications/iTerm.app/Contents/MacOS/iTerm2` | [iTerm2](sessions.md#iterm2-automation-and-permission-recovery) app-bundle binary override for a non-standard installation. Availability reads only this path. Mission Control never runs it for discovery or actions; it controls an already-running iTerm2 through AppleScript, and passive checks do not launch the app |
 | `CMUX_BIN` | auto | cmux CLI path override. The default looks inside the app bundle (`/Applications/cmux.app/Contents/Resources/bin/cmux`) before PATH, because the cask does not symlink it |
 | `HERDR_BIN` | `herdr` | [Herdr](harnesses-and-terminals.md#herdr) CLI path override. Initial support requires stable Herdr 0.8.2 or newer on protocol 20 or newer, controls only the default local server, and is allowlisted to macOS and Linux |
+| `MISSION_HERDR_APP_BIN` | auto | [Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) CLI path override. The default tries `~/.local/bin/herdr-app`, then the `Herdr.app` bundle, then PATH. Used only while the opt-in `herdr-desktop` preview is on, and only on macOS |
+| `MISSION_HERDR_CORE_BIN` | auto | herdr-core (`hc`) path override for Herdr Desktop. The default tries `~/.local/bin/hc`, then `~/.local/share/herdr-core/current`, then PATH. The daemon reaches the core on its socket; `HC_SESSION`, `HC_SOCKET` and the XDG homes select which core, as they do for `hc` |
 | `MISSION_RESUME_GUARD` | bundled `dist/satellites/resume-guard.mjs` | Managed terminal lease guard override for isolated fixtures. An unusable guard refuses resume before stopping the SDK |
 | `FOREMAN_CLAUDE_BIN` | `claude` | legacy alias for `MISSION_CLAUDE_BIN`, still honored so existing setups keep working - and honored for the same things, dispatched agents included, since both now resolve through one chain; `MISSION_CLAUDE_BIN` wins when both are set |
 | `FOREMAN_REVIEW_TIMEOUT_MS` | `120000` | Foreman: hard cap on one session review before it's abandoned - and the legacy alias for `MISSION_CLAUDE_TIMEOUT_MS`, which wins when both are set |
@@ -300,6 +303,51 @@ depends on how the daemon was started:
 The daemon reads its environment once, when it starts, so a variable set or changed afterwards
 reaches shapers only after a restart. `GET /api/shaping` reports it as `unset` until then.
 
+
+## Timed live runs
+
+Start the daemon with `MISSION_LIVE_DURATION=1h30m npm start` to opt into a timed run.
+The daemon reads the environment variable at startup. It accepts composed integer `h`,
+`m`, `s` units, such as `45s`, `90m`, `2h` or `1h30m`, from one second through 30 days.
+An invalid value prevents startup. Leave the variable unset for an unbounded run.
+Only the operator can configure the duration through the process environment. The setting applies
+to the daemon being started. A desktop window that attaches to an existing daemon or to the
+[background service](background-service.md) does not set or change its duration.
+When its daemon refuses a timed launch, the desktop shows the configuration error and
+leaves the daemon stopped. The exact reason is recorded in `daemon.log`.
+
+One monotonic deadline bounds the instance's admission window from process startup.
+Restarting an internal scheduler does not renew it. At expiry, `/api/health` reports
+`liveRun: "draining"` and the daemon logs that it is draining. Queued tasks, workflow
+attempts, pending messages and capacity retries stop starting. Launch preparation rechecks
+the deadline before handing work to a runtime. Queued and retryable work remains available
+for the next daemon startup; expiry does not fail or complete it.
+
+Active turns and workflow executions finish, record their ordinary results and release
+resources. Ensemble finalizations already in progress save their results or recovery state.
+Foreman uses the daemon's deadline for model calls, queued deliveries and automatic queue wrap-up.
+The daemon waits while Foreman records an admitted result or restores a refused delivery to its
+prior queue state. A workflow check still preparing its checkout defers a dependency claim that has
+yet to begin. A terminal prompt submitted before expiry can still await acknowledgement from its
+worker. Initial task dispatch keeps observing that worker even after its last acknowledgement
+timeout, until the worker acknowledges the prompt, exits, or the operator settles the task.
+If the operator already started a turn in a terminal whose task prompt was deferred, the
+terminal and its checkout are kept. A failed cleanup can also leave a checkout on the queued
+task. Reclaim any retained terminal or checkouts before dispatching or assigning the task
+again, or before changing its repositories.
+Once those operations have settled, the daemon follows its existing clean
+shutdown path, including when idle at expiry. A standalone daemon exits 0. When the desktop app
+owns the daemon, the app quits after the daemon exits. There is no forced drain timeout.
+A task waiting for human input can therefore keep a run draining indefinitely. Terminal
+completion evidence is consumed once per physical submission, including a submission made by an
+explicit retry. Repeated observations of one completed turn do not settle another submission. This is
+conservative lifecycle accounting, not exact transcript attribution.
+If uncertain writes coalesce into one native turn, or a conversation rekey leaves no fresh
+completion evidence, a remaining hold needs further evidence or the existing reset/session-removal
+path; Retry and Mark sent do not prove completion.
+SIGINT, SIGTERM and desktop Quit retain their existing immediate shutdown behavior.
+
+
 ## Shaper sign-in storage
 
 A shaper's sign-in is kept in the macOS Keychain, or in the daemon's memory where there is
@@ -413,7 +461,7 @@ npm run test:e2e       # Playwright: drive the real dashboard against a real dae
 npx playwright install chromium # one-time setup for test:e2e (npm install does not fetch it)
 npm run smoke          # boot the built bundles, and check the MCP one publishes every declared tool (after build)
 npm run demo           # token-free demo daemon + dashboard on ~/.mission-control-demo (after build)
-npm run typecheck      # tsc --noEmit
+npm run typecheck      # tsrs --noEmit --fast (also: make check)
 npm run lint           # oxlint over src, hooks, test, scripts, e2e (also: make lint)
 npm run install-hooks  # wire Claude hooks
 npm run install-statusline # + wrap the status line (terminal model / thinking / context %, plan meters)
@@ -443,6 +491,8 @@ The `make` wrappers for the build and verification commands - `make build`, `mak
 (`node_modules/.install-stamp`) that carries `package.json` and `package-lock.json` as its
 prerequisites. So they install in a tree that has never been installed, re-install after a
 pull or a branch switch moves either manifest, and do nothing at all the rest of the time.
+`make test` runs the tsrs typecheck first, then the Node test suite. The compiler
+probes within the test suite use tsrs as well.
 
 After that link check, the pretest probes the installed Electron binary in Node mode. This
 loads the platform framework rather than trusting only the installer marker files. If the
@@ -839,16 +889,35 @@ link works as before.
 This is not **Trust repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds
 one repository at a time to the Workflows allowlist when a Claude Code session first starts in it.
 
-## Clone repositories from GitHub (preview)
+## Clone repositories from GitHub
 
-**Clone repositories from GitHub** (`repository-clone`, a preview) gives the daemon one safe way
+**Clone repositories from GitHub** (`repository-clone`) gives the daemon one safe way
 for a repository to arrive: clone a GitHub repository by `owner/name` through your own `gh`
-into your clone folder, index it, and apply only the trust you chose. Every later surface (the
+into your clone folder, index it, and apply only the trust you chose. Every surface (the
 first-run card, the Repo field, the GitHub group in the picker, `mctl clone`) is a client of the
-routes below; none clones or trusts on its own. With the flag off every route answers 404 and no
-clone can start. The one thing that still runs is the cleanup at daemon start, which removes the
-partial folders an interrupted clone left behind (see **Jobs** below). Turning the flag on needs the
-operator: sessions cannot, because a clone writes into folders that may be trusted.
+routes below; none clones or trusts on its own.
+
+The flag is on by default. An installation that never touched it gets every surface below:
+the first-run card while no repository is indexed, the Repo field's clone row, the **On GitHub**
+group in the Repo picker, Setup's **Sign in with gh** and the **Clone folder** row, and `mctl clone`.
+An installation that switched it off keeps it off, and so does an upgrade of one: a stored choice
+wins over the default. Switch it under **Settings > Feature flags > Advanced**. With the flag off
+every route answers 404 and no clone can start, and each surface draws what it drew before
+(see [the first-run steps in Setup](setup.md#your-first-repository)). The one thing that still
+runs is the cleanup at daemon start, which removes the partial folders an interrupted clone left
+behind (see **Jobs** below). Turning the flag back on needs the operator: sessions cannot,
+because a clone writes into folders that may be trusted.
+
+**What an upgrade changes.** The first-run card draws only while the index holds no repository,
+so an install whose index holds a checkout never sees it. (Checkouts in folders that are not indexed do
+not count; **My checkouts are elsewhere** on the card indexes one.) It does get the clone row under the Repo field when
+a GitHub name is typed there, the **On GitHub** group in the picker, **Sign in with gh** in place
+of the guide link on a signed-out **GitHub authentication** row, the **Clone folder** row in
+Setup, and `mctl clone`. Nothing is cloned, saved or trusted until someone presses a button: the
+clone folder stays unsaved until you confirm one (**Use this folder** or **change** and save, on the
+card, in the Repo field's clone row or in Setup, or by starting a clone from the dashboard with the
+suggestion; `mctl clone` never saves it), and trust is a box ticked or not in the same click as
+the clone.
 
 **The clone folder** (`repoClone.directory`) is where clones land. One clone folder serves
 every owner, and each checkout gets its own folder inside it: `<folder>/<name>`, or
@@ -863,10 +932,88 @@ above your home directory, not inside Mission Control's state, not inside a git 
 tree, and an existing folder rather than a file. While `MISSION_WORKSPACE_DIRS` sets the indexed
 directories it must be one of them or inside one, because a clone the index cannot see would be
 invisible. The setting is protected: sessions cannot read or change it through `mission_settings`,
-and its **Clone folder** control is declared but withheld from Settings search, because the Settings
-row it would jump to is drawn by a later phase. Until then the folder is saved through
-`PUT /api/repos/clone/config` or by confirming the suggestion when starting a clone. It names a folder on this machine, so settings
-backups neither capture nor restore it.
+and its **Clone folder** control is found by Settings search and jumps to the **Clone folder** row
+in Setup > Repositories, which shows the saved folder (or the suggestion, marked "suggested, not
+saved yet") with a **change** control that saves through `PUT /api/repos/clone/config` and says why
+a folder is refused. The folder is also saved by confirming the suggestion when starting a clone.
+It names a folder on this machine, so settings backups neither capture nor restore it.
+
+**The first-run card.** While the index holds no repository, Dispatch's Repo step (in Guided and
+plain modes), Setup > Repositories and the empty fleet lead to one card. **Clone from GitHub**
+takes a name or a `github.com` address, asks `gh` about it once typing pauses, and shows what it
+found: owner, visibility, size and where the clone would land. **Clone into** is a required choice
+on this card: the suggestion is shown and **Clone** stays disabled until the folder is confirmed
+with **Use this folder** or changed. While `MISSION_WORKSPACE_DIRS` sets the index, the card still clones: the folder must be one of the indexed directories or inside one, and any other is refused in a sentence beside the control. Trust is offered in the same click: with Trusted folders on,
+"Trust every repository in `<folder>`" (`trust: "folder"`), otherwise "Trust this repository". The
+box starts ticked only when the owner is the signed-in account or one of its organizations, and is
+unticked with "You are not a member of `<owner>`" otherwise; a folder an existing trusted folder
+already covers shows "Covered by the trusted folder X" and asks nothing. There is no YOLO option.
+Progress, **Cancel clone**, a failure's sentence with **Retry**, the SSO authorize link and **Sign
+in with gh** appear on the one shared clone row. A finished clone says what was trusted and lists
+the agent configuration it carries (see step 5 above), and in Dispatch the checkout becomes the
+Repo field while the row and its notice stay under it until the form is submitted or closed;
+Guided resumes at Kind. **My checkouts are elsewhere** indexes a folder through the same route as
+the directory editor, and the card leaves once the index holds a repository, except while it holds
+a clone, so the clone's own success does not remove its notice. With cloning switched off none of
+this draws, and the Repo field shows the empty-index note and its **Set up repositories** door
+instead.
+
+**Clone from the Repo field.** On any install, not only a first run (where the first-run card
+stays beside the field), a GitHub name or address typed or pasted into Dispatch's Repo field, in a Single or an Ensemble dispatch, is
+asked about once typing pauses, and a row under the field shows what `gh` found and where it will
+land: **Clone into** the saved folder, or the suggestion marked "suggested, not saved yet", with
+**change**, which saves a folder through `PUT /api/repos/clone/config`. Starting a clone with the
+unsaved suggestion saves it, as above. The row's trust box offers that one repository ("Trust this
+repository"), ticked for your own account and organizations, or says "Covered by the trusted folder
+X". While the row is resolved, **Dispatch now** reads **Clone and dispatch**, **Add to backlog**
+reads **Clone and add to backlog** (**Clone and save** when editing a backlog task, **Clone and
+schedule after dependencies** while dependencies are unmet), and pressing one, or ⌘↵, starts the
+clone and shows its progress row. In an Ensemble, **Review launch** reads **Clone and review
+launch**: the clone runs, then the launch plan is reviewed against the checkout, and **Launch** stays
+the second press on the reviewed plan it always is. When it is done the checkout becomes the Repo value; a clone that
+carries no agent configuration is then sent as the button said, and one that carries any stops at
+its done row with the notice, the button back to its own label, so the notice is read before the
+first agent loads the repository's settings. A clone that fails or is cancelled leaves the draft as
+it was, with the row's **Retry**, and a Retry from the row clones only; so does a clone that
+Mission Control refuses to start, whose reason is said under the row. Changing the Repo field while
+a clone starts or runs lets go of it: the clone carries on and is listed in Setup > Repositories,
+but it neither replaces what the field now holds nor sends the operation it was started for, even
+if the field has come back to the same name by the time the clone is answered; a new press clones or
+uses it afresh. Nothing is ever filed against
+the name itself: every button stays disabled while `gh` is being asked, a clone is running or the
+row is refused, and voice cannot send the form while it holds a name to clone. A repository already
+on this machine is offered with **Use it**, which makes that checkout the Repo value (a checkout
+whose origin git cannot read, kept under a folder named neither `<name>` nor `<owner>-<name>`, is
+skipped, so it can be missed and cloned again; see **Where it lands** below); a destination
+holding something else offers the `<owner>-<name>` folder. Closing the form leaves the clone running;
+reopening it with the same name shows the clone's progress. A clone that finished meanwhile is
+taken back, its checkout made the Repo value with its done row, only if the repository is still
+where it landed; if that checkout was removed or replaced, the name resolves afresh instead. Either
+way the form waits for a press. Attached secondary repositories keep today's behaviour. With
+cloning switched off the field shows the GitHub-name note ("That is a GitHub repository...").
+
+**The GitHub group in the picker.** In Dispatch's Repo field only (Trust's **Add repositories** and
+every other picker stay flat and never ask GitHub), the list opens with **On this machine** first,
+drawn at once from the index, and **On GitHub** under it, headed "signed in as `<login>`". With
+nothing typed it shows the 30 repositories you most recently pushed to, across your account, the
+repositories you collaborate on and your organizations, from one GitHub call when the list opens,
+kept ten minutes and refreshed behind the answer. Typed text shaped like a name or `owner/name`
+searches GitHub, scoped to your account and organizations, once it has two characters, 300 ms after
+typing stops; the search shows at most 20 rows and is kept five minutes per query. Each row
+shows a badge when the repository is not public, a fork or archived, and either "already on disk" or
+where it would be cloned. Taking a row writes `owner/name` into the field, and the field's clone row
+takes it from there; a row already on disk writes its checkout's path instead. Mission Control never indexes or mirrors your GitHub list: it asks `gh` for one small
+answer on demand. The group tells you in a line when it cannot answer, rather than failing on every
+keystroke: GitHub's rate budget low (**GitHub search paused until** a time), an organization that
+enforces SAML SSO (with **Authorize**, which opens GitHub's own page), more organizations than one
+search covers ("Type owner/name to search one"), or `gh` missing or signed out (with **Sign in with
+gh**). The local rows are never held up by GitHub. Off, the picker is the flat local list and
+`GET /api/github/repositories` answers 404.
+
+**Sign in with gh.** Unless cloning is switched off, Setup's **GitHub authentication** row offers **Sign in
+with gh** in place of its guide link: the daemon opens `gh auth login --web --hostname github.com`
+in the visible terminal you pick, with the daemon's own `HOME` so the sign-in lands where Setup's
+`gh auth status` check reads it. A failed clone row whose reason is `gh-auth` offers the same action.
 
 **What a clone does, in order.**
 
@@ -878,9 +1025,20 @@ backups neither capture nor restore it.
    read is "not found, or `<login>` cannot read it", with `gh auth switch` as the remedy; an
    organization that enforces SAML SSO answers `sso` with gh's authorize link. The other codes are
    `gh-missing`, `gh-outdated` (older than 2.100.0), `gh-auth` and `unparseable`.
-2. **Where it lands.** If an indexed checkout already has the repository's GitHub origin (only
-   folders named `<name>` or `<owner>-<name>` are checked), nothing is cloned and the job ends as
-   done at that path. A destination holding the same repository that is not indexed yet is used
+2. **Where it lands.** If an indexed checkout whose origin git can read already has the
+   repository's GitHub origin, nothing is cloned and the job ends as done at that path. Folders named `<name>` or `<owner>-<name>` are
+   checked first; when none of them is the repository, every other indexed checkout is checked too,
+   eight at a time, so a checkout kept under a name of its own is still found. Origins are read
+   afresh on every lookup and never cached, because git's answer can change without the checkout's
+   own `.git/config` changing (an included config file). What is read is the configured `origin`
+   URL, included files followed, not the URL a `url.<base>.insteadOf` rewrite would fetch from: a
+   mirror changes where git connects, not which repository the checkout is. A read git does not
+   answer (a timeout or a failure) is tried once more and is never remembered. When no checkout
+   matches and a folder named `<name>` or `<owner>-<name>` could still not be read, it is very likely
+   the repository, so the clone is refused with `origin-unread`, naming that checkout, and **Retry**
+   asks again once git answers there. An unreadable checkout under any other name is skipped, so one
+   broken checkout in the index never refuses every clone. A destination whose origin cannot be read is
+   refused without offering the `<owner>-<name>` folder, for the same reason. A destination holding the same repository that is not indexed yet is used
    and indexed. A destination holding anything else is refused, never overwritten or merged into,
    and `<folder>/<owner>-<name>` is offered.
 3. **Clone.** `gh repo clone owner/name <hidden> -- --progress --config protocol.file.allow=never`
@@ -914,8 +1072,8 @@ written to a small journal in the state directory (`repo-clone-journal.json`, fo
 before anything is cloned into it (a clone whose entry cannot be saved is not started and fails
 with the reason), and struck off once it is renamed into place or removed. When
 the daemon starts it removes stale `.*.mission-clone-*` folders in the saved clone folder, in the
-suggestion while the preview is on, and in every folder the journal names, wherever the caller chose
-to clone and whether or not the preview is still on. An entry whose folder could not be removed
+suggestion while cloning is on, and in every folder the journal names, wherever the caller chose
+to clone and whether or not cloning is still on. An entry whose folder could not be removed
 stays on the journal for the next start. A window that asks sees each swept folder as `interrupted`.
 
 **Routes** (all behind the flag; writes need `application/json` and a loopback origin):
@@ -925,9 +1083,31 @@ stays on the journal for the next start. A window that asks sees each swept fold
 | `GET /api/repos/clone/config` | The folder in use, whether it is `saved` or `suggested`, the suggestion and why, and `indexManagedBy` |
 | `PUT /api/repos/clone/config` | Save the folder (operator only) |
 | `POST /api/repos/clone/resolve` | What `gh` proved and where a clone would land |
-| `POST /api/repos/clone` | Start or join a clone: `{ repository, directory?, layout?, trust? }`; 202 for a new job |
+| `POST /api/repos/clone` | Start or join a clone: `{ repository, directory?, layout?, trust?, requestId? }`; 202 for a new job |
 | `GET /api/repos/clones` | Active jobs, then the last finished ones |
 | `POST /api/repos/clones/:id/cancel` | Stop a job and remove what it wrote |
+| `POST /api/repos/clone/requests/:requestId/cancel` | Stop the job a start with that `requestId` made or joined; with none yet, remember the id so the start is refused |
+
+**Request ids.** A client may send `requestId` (8 to 100 letters, digits, `.`, `-` or `_`) with a
+start. Every job lists the ids of the starts that made or joined it in `requestIds`, so a client
+that never received the answer can tell its own job in the list from anyone else's, without
+guessing from the repository, folder or time. Sending the same id again answers the job the first
+start made (`joined: true`) rather than beginning a second clone, for as long as the daemon still holds
+that job: while it runs and among the last 20 finished jobs, in memory. The guarantee does not
+survive a daemon restart (a job swept as `interrupted` lists no ids) or the job falling out of the
+last 20, after which the same id starts a new clone. `POST
+/api/repos/clone/requests/:requestId/cancel` stops the job that id made, as cancel by job id does,
+and answers `{ job, cancelled, marked }`. When no job carries the id yet, the daemon remembers it
+and refuses a start that arrives with it: 409 with the code `cancelled`, so a cancel does not lose
+a race with a start that is still on its way. That note is bounded and held in memory only. It is
+forgotten after ten minutes, the oldest is dropped once 200 are held, and all of them are lost when
+the daemon restarts, so a start that arrives after any of those is not refused. A cancel also
+stops a job only while cancelling can undo it: a clone that is already finishing lands, and the
+answer says `cancelled: false` with the job as it stands. A job lists at most 20 request ids,
+and a start that would join it past that is refused with 409 (`collision`) instead of being accepted
+without an id its client could never find or cancel it by. Both are
+optional and additive: a start without an id behaves as before. `mctl clone` sends one on every
+run.
 
 Each change to a job emits the content-free `repo_clone_changed` event carrying only its id; see
 [Event stream](event-stream.md).
@@ -1013,8 +1193,8 @@ recomputation, grace periods, and the destructive cleanup boundary.
 
 ### Automatic worktree cleanup
 
-While the [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview)
-preview is on, **Settings > Worktrees > Automatic cleanup** stores `worktrees.automaticCleanup` in
+While [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup)
+(on by default) is on, **Settings > Worktrees > Automatic cleanup** stores `worktrees.automaticCleanup` in
 the same daemon-owned configuration:
 
 - `mode` is `on` (the default), `dry-run` or `off`.
@@ -1076,11 +1256,11 @@ Set `MISSION_VOICE_BACKEND` to `auto`, `fluidaudio` or `sherpa-onnx` to override
 the stored voice backend for the daemon process. The development launcher also
 accepts `--backend`. See [Voice addressing](voice.md) for model setup and file input.
 
-## Storage ledger preview
+## Storage usage ledger
 
-With the storage ledger preview enabled, `MISSION_STORAGE_PACE_DIVISOR` divides the unit-walk rests, leased-checkout rotation tick, per-unit intervals, file-change quiet and deadline timers, and storage-limit warning clearance period. The daemon reads this positive integer at startup. It defaults to 1. The full-check schedule, volume and directory inventory checks, five-second watcher reports, persistence and publish timers, and five-minute unit walk timeout keep their usual timing.
+With **Storage usage ledger** (`storage-ledger`, on by default) enabled, `MISSION_STORAGE_PACE_DIVISOR` divides the unit-walk rests, leased-checkout rotation tick, per-unit intervals, file-change quiet and deadline timers, and storage-limit warning clearance period. The daemon reads this positive integer at startup. It defaults to 1. The full-check schedule, volume and directory inventory checks, five-second watcher reports, persistence and publish timers, and five-minute unit walk timeout keep their usual timing.
 
-With the storage ledger preview enabled, `MISSION_STORAGE_WATCH=off` selects
+With **Storage usage ledger** enabled, `MISSION_STORAGE_WATCH=off` selects
 timed rotation. The default enables recursive file-change tracking on macOS.
 `MISSION_STORAGE_WATCH=on` explicitly enables it on another platform, including
 for small test fixtures. On Linux Node implements recursive watching by
@@ -1089,8 +1269,13 @@ traversing directories.
 ## Focused Inbox preference
 
 With the `focused-inbox` preview enabled, `ui.inbox.writtenDetail` (`concise` by default, or
-`detailed`) is stored per machine inside the `ui` app-config record and backed up with the `ui`
-settings backup domain. Partial updates to `inbox.categories` and `inbox.writtenDetail` preserve
-sibling values. See the [session settings inventory](session-settings-inventory.md) for session
+`detailed`) and `ui.inbox.automaticSummaries` (`true` by default, with operator opt-out) are
+stored per machine inside the `ui` app-config record and backed up with the `ui` settings backup
+domain. Partial updates to `inbox.categories`, `inbox.writtenDetail`, and
+`inbox.automaticSummaries` preserve sibling values, and restoring an older or partial backup that
+omits `inbox.automaticSummaries` preserves an explicit local `false` opt-out. The
+`MISSION_INBOX_SUMMARY_MODEL` environment variable overrides the model used by the
+`inbox-summary` job within each conversation's verified original provider (provider overrides are
+refused). See the [session settings inventory](session-settings-inventory.md) for session
 read/write access policy and [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) for
 dashboard behavior.

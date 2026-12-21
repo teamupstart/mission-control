@@ -286,6 +286,11 @@ function classifyDirectories(
   // both the operand ctime and its parent's ctime.
   const possiblyReplaced = (name: string) => opening.rootChangedAt !== closing.rootChangedAt &&
     opening.operandChangedAt.get(name) !== closing.operandChangedAt.get(name);
+  // An in-place write changes the operand ctime too, so the daemon's own database files, which
+  // it writes throughout the walk and never renames or links, are judged by inode alone; their
+  // size change during the walk is still compared by each traversal below.
+  const fileTouched = (name: string) => !databaseFiles.has(name) &&
+    opening.operandChangedAt.get(name) !== closing.operandChangedAt.get(name);
   for (const [name, inode] of opening.directories) {
     if (closing.directories.get(name) !== inode || possiblyReplaced(name)) return {kind: "unverified-total"};
   }
@@ -300,18 +305,27 @@ function classifyDirectories(
     let unchangedFileTouched = false;
     let openingBytes = 0;
     let closingBytes = 0;
+    // du may have read the database files at any allocation between their opening and closing sizes.
+    let databaseLow = 0;
+    let databaseHigh = 0;
     for (const [name, bytes] of opening.files) {
       const after = closing.files.get(name);
       if (after === undefined || closing.fileInodes.get(name) !== opening.fileInodes.get(name)) return totalOnly(listing);
       if (after < bytes) shrank = true;
-      if (after === bytes && opening.operandChangedAt.get(name) !== closing.operandChangedAt.get(name)) unchangedFileTouched = true;
+      if (after === bytes && fileTouched(name)) unchangedFileTouched = true;
+      if (databaseFiles.has(name)) {
+        databaseLow += Math.min(bytes, after) - after;
+        databaseHigh += Math.max(bytes, after) - after;
+      }
       closingBytes += after;
       openingBytes += bytes;
     }
     if (shrank) {
       // A transient hard link changes the source inode's ctime even if the
       // closing inventory sees the original link count and allocated bytes.
-      return totalOnly(listing, !listing.partial && !unchangedFileTouched && rootRemainder(listing) === closingBytes);
+      const walked = rootRemainder(listing);
+      return totalOnly(listing, !listing.partial && !unchangedFileTouched &&
+        walked >= closingBytes + databaseLow && walked <= closingBytes + databaseHigh);
     }
     // Plain du covered the whole tree. If only allocations grew, and its root
     // remainder includes their opening blocks, the walked total can be refreshed.
@@ -336,11 +350,10 @@ function classifyDirectories(
       // proves it visited the replacement as a directory.
       if (!walkedParents.has(name)) ambiguousDirectory = true;
     } else {
-      // An in-place write changes the operand ctime too, so the daemon's own database
-      // files, which it writes throughout the walk and never renames, are judged by inode
-      // alone; their size change during the walk is still compared in `accountRoot`.
+      // Database files' size change during the walk is compared in `accountRoot`.
       // Directories keep the ctime check whatever their name.
-      if (closing.fileInodes.get(name) !== inode || (!databaseFiles.has(name) && possiblyReplaced(name))) return {kind: "unverified-total"};
+      if (closing.fileInodes.get(name) !== inode ||
+        (opening.rootChangedAt !== closing.rootChangedAt && fileTouched(name))) return {kind: "unverified-total"};
       measuredRootFiles.set(name, lines.get(name)!);
       directories.delete(name);
     }

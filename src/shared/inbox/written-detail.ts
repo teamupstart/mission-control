@@ -1,3 +1,5 @@
+import type { UiConfig } from "../protocol.ts";
+
 // Inbox written detail preference: how much written detail Inbox previews and future agent
 // Report guidance target. Browser-safe and React-free.
 
@@ -18,21 +20,34 @@ export function isInboxWrittenDetail(value: unknown): value is InboxWrittenDetai
 }
 
 /**
- * Pure merge of a partial Inbox preference patch (`writtenDetail` and/or individual category
- * overrides) onto an existing Inbox config, preserving untouched sibling categories and detail.
- * Shared by both the daemon (`src/server/ui-config.ts`) and dashboard (`src/web/lib/uiConfig.ts`).
+ * Pure merge of a partial Inbox preference patch (`writtenDetail`, `automaticSummaries`, and/or
+ * individual category overrides) onto an existing Inbox config, preserving untouched sibling
+ * fields and categories. Shared by both the daemon (`src/server/ui-config.ts`) and dashboard
+ * (`src/web/lib/uiConfig.ts`).
  */
 export function mergeInboxConfig<
   TCategories extends Record<string, boolean>,
-  TInbox extends { writtenDetail: InboxWrittenDetail; categories: TCategories },
+  TInbox extends {
+    writtenDetail: InboxWrittenDetail;
+    automaticSummaries: boolean;
+    categories: TCategories;
+    workflowRuns?: UiConfig["inbox"]["workflowRuns"];
+  },
 >(
   base: TInbox,
-  patch: { writtenDetail?: InboxWrittenDetail; categories?: Partial<TCategories> } | undefined,
+  patch: {
+    workflowRuns?: Partial<UiConfig["inbox"]["workflowRuns"]>;
+    writtenDetail?: InboxWrittenDetail;
+    automaticSummaries?: boolean;
+    categories?: Partial<TCategories>;
+  } | undefined,
 ): TInbox {
   if (!patch) return base;
   return {
     ...base,
+    ...(patch.workflowRuns && { workflowRuns: { ...base.workflowRuns, ...patch.workflowRuns } }),
     ...(patch.writtenDetail !== undefined ? { writtenDetail: patch.writtenDetail } : {}),
+    ...(patch.automaticSummaries !== undefined ? { automaticSummaries: patch.automaticSummaries } : {}),
     categories: patch.categories ? { ...base.categories, ...patch.categories } : base.categories,
   };
 }

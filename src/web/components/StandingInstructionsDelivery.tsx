@@ -1,4 +1,6 @@
+import { FilePenLine } from "lucide-react";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
+import { Icon } from "./Icon.tsx";
 import { MECHANISM_PROSE, deliverySummary } from "../lib/standing-instructions-view.ts";
 import { RepositoryName } from "./RepositoryName.tsx";
 
@@ -33,7 +35,7 @@ export function StandingInstructionsDeliveryView({
   return (
     <div className="si-delivery">
       <p className="si-delivery-head">
-        <span className="si-glyph" aria-hidden>✎</span>
+        <span className="si-glyph" aria-hidden="true"><Icon icon={FilePenLine} size="sm" /></span>
         <span className="si-delivery-heading">{heading}</span>
       </p>
       <p className="si-delivery-summary">

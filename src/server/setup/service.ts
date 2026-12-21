@@ -9,6 +9,7 @@ import {
 import { featureEnabled } from "../feature-flags/index.ts";
 import { cmuxAppStart } from "../terminal/cmux.ts";
 import { herdrServerStart } from "../terminal/herdr.ts";
+import { herdrDesktopOpen } from "../terminal/herdr-desktop.ts";
 import type { TerminalResult } from "../terminal/types.ts";
 import { enableCmuxSocketControl } from "./cmux-config.ts";
 
@@ -54,6 +55,7 @@ export const DEFAULT_SETUP_SERVICE_STARTERS: SetupServiceStarters = {
   "agy-mcp-trust": async () => enableMcpTrust("gemini"),
   "herdr-server": () => herdrServerStart(),
   "cmux-app": () => cmuxAppStart(),
+  "herdr-app-open": () => herdrDesktopOpen(),
   "cmux-socket-control": async () => {
     const written = enableCmuxSocketControl();
     if (!written.ok) return { ok: false, error: written.error, outcomeUnknown: false };

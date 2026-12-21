@@ -485,8 +485,9 @@ export interface LlmRunOptions {
    *
    * This guarantees the reply's input shape only. Callers must still run their own Zod
    * parse because transforms, preprocessing and cross-field refinements are not JSON
-   * Schema constraints. A runner without structured-output support ignores this option:
-   * losing the guarantee costs a retry, unlike silently weakening a tool grant.
+   * Schema constraints. A runner without structured-output support states the schema in
+   * the prompt instead (Gemini's headless ACP transport has no schema slot): losing the
+   * guarantee costs a retry, unlike silently weakening a tool grant.
    */
   schema?: Record<string, unknown>;
   /**
@@ -501,6 +502,13 @@ export interface LlmRunOptions {
    * from, so "we forgot to account for that one" stops being reachable.
    */
   role?: LlmSpendRole;
+  /**
+   * Require a strictly isolated, fresh, tool-free, connector-free, non-persistent call with
+   * content-free failure diagnostics (`focused-inbox` Phase 5). Refused if `grant`,
+   * `reviewConversation`, or `images` are supplied, or if the runner's active transport
+   * cannot prove isolation (`isolatedCallSupported !== true`).
+   */
+  isolated?: boolean;
 }
 
 /**
@@ -650,6 +658,14 @@ export interface LlmRunner {
 
   /** Whether `LlmRunOptions.schema` is enforced by the provider. `null` means ignored. */
   structuredOutput: LlmStructuredOutputSpec | null;
+
+  /**
+   * Whether this runner's active transport can execute a strictly isolated call
+   * (`LlmRunOptions.isolated`): no tools, no connectors/MCP, no hooks, no repo/filesystem
+   * context, no local session/prompt persistence, and content-free failure diagnostics.
+   * Absent or false fails closed.
+   */
+  readonly isolatedCallSupported?: boolean;
 
   /** What this runner will accept in `LlmRunOptions.grant`, or `null` if it accepts none. */
   sandbox: LlmSandboxSpec | null;

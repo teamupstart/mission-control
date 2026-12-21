@@ -25,6 +25,11 @@ function configuredNames(): string[] {
   return config.success ? config.data.names : [];
 }
 
+/** Read the saved agent environment variable names configured for launched sessions. */
+export function configuredAgentEnvNames(): string[] {
+  return configuredNames();
+}
+
 // The ordered names identify the saved selection across daemon restarts and settings restores.
 function selection(names: string[]) {
   return { names, revision: createHash("sha256").update(JSON.stringify(names)).digest("hex") };

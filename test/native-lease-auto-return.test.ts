@@ -284,6 +284,7 @@ test("a recorded merged head that is not this checkout's HEAD proves nothing", a
 
 test("after the window, a slot with local work is archived first and only then reset", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   for (const status of ["done", "failed", "cancelled"] as const) {
     const w = world(t, { prepare: warm, leave: leaveLocalWork, status });
     const pass = await w.runToDeadline();
@@ -305,6 +306,7 @@ test("after the window, a slot with local work is archived first and only then r
 
 test("retention archives ordinary files inside an unignored dependency directory", async t => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare(path) {
       warm(path);
@@ -327,6 +329,7 @@ test("retention archives ordinary files inside an unignored dependency directory
 
 test("task retention sends only task work to the archive beside a saved link and a recorded env copy", async t => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     returnPolicy: { preservePaths: ["tools"], envCopies: [".env.local"] },
     leave(path) {
@@ -356,6 +359,7 @@ test("after the window, a clean slot returns without any archive", async (t) => 
 
 test("an archive the library will not hold through the reset stops the reset before it starts", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare: warm,
     leave: leaveLocalWork,
@@ -372,6 +376,7 @@ test("an archive the library will not hold through the reset stops the reset bef
 
 test("a slot whose local work cannot be archived is held untouched and retried later", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare: warm,
     leave: leaveLocalWork,
@@ -388,6 +393,7 @@ test("a slot whose local work cannot be archived is held untouched and retried l
 
 test("a file written while the archive is taken aborts the attempt before anything is reset", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare: warm,
     leave: leaveLocalWork,
@@ -409,6 +415,7 @@ test("a file written while the archive is taken aborts the attempt before anythi
 
 test("after the window, unpublished commits on a named branch go back and the branch stays on them", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   let unpublished = "";
   const w = world(t, {
     prepare: warm,
@@ -424,12 +431,11 @@ test("after the window, unpublished commits on a named branch go back and the br
   assert.equal(gitIn(w.clone, "rev-parse", w.branch), unpublished, "the branch still points at the unpublished commit");
 });
 
-// With automatic worktree cleanup on, the window no longer forces a return over work that fails
+// With automatic worktree cleanup on (the default), the window no longer forces a return over work that fails
 // the sweep's proofs: local work or a local-only commit holds the slot, and the reason is
-// reported. With the preview off (the tests above), retention archives and resets as before.
+// reported. With the flag off (the tests above), retention archives and resets as before.
 test("with automatic worktree cleanup on, a slot with local work or a local-only commit is held at its deadline, not reset", async (t) => {
   enable(t);
-  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
   const leaveUnpublished = (path: string) => {
     writeFileSync(join(path, "kept.txt"), "work\n");
     gitIn(path, "add", "kept.txt");
@@ -456,6 +462,7 @@ test("with automatic worktree cleanup on, a slot with local work or a local-only
 
 test("after the window, unpublished commits on a detached HEAD are held rather than orphaned", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare: warm,
     leave: (path) => {

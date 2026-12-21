@@ -175,11 +175,12 @@ function renderedAnchors(): Set<string> {
   // one (the Repositories family's directory editor) is rendered only once that family is
   // selected. A deep link selects it during render, which is the path a palette jump takes.
   for (const family of SETUP_FAMILY_IDS) {
-    const html = renderToStaticMarkup(createElement(SetupPanel, {
+    // With previews on, so a row a preview draws (the Clone folder row) is among them.
+    const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(SetupPanel, {
       state: SETUP,
       jumpAnchor: `setup/family-${family}`,
       jumpRequestId: 1,
-    }));
+    })));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
   // Storage shows one tab at a time, and a deep link selects its tab during render the same way.
@@ -247,19 +248,20 @@ test("no two controls share an id", () => {
   }
 });
 
-// Controls the daemon declares one phase before the dashboard draws their row. The clone service
-// (phase 2 of first-dispatch-without-repositories) owns `repository-clone-folder`; the first-run
-// card (phase 3) draws it in Setup > Repositories, removes its `withheld` field and this entry.
-const ANCHORS_NOT_DRAWN_YET = ["setup/repositories-clone-folder"];
-
-test("a control whose row is not drawn yet is declared but never offered by search, flag on or off", () => {
-  for (const anchor of ANCHORS_NOT_DRAWN_YET) {
-    const declared = ALL_SETTINGS_CONTROLS.find((control) => control.anchor === anchor);
-    assert.ok(declared?.withheld, `${anchor} is declared, with its setting contract, and withheld`);
-    assert.ok(!SETTINGS_CONTROLS.some((control) => control.anchor === anchor), `${anchor} is not offered with every preview on`);
-    assert.ok(!settingsControls(FLAGS_OFF).some((control) => control.anchor === anchor), `${anchor} is not offered with previews off`);
-    assert.ok(!renderedAnchors().has(anchor), `${anchor} is withheld because no panel renders it yet; delete the entry once one does`);
-  }
+test("the Clone folder control is searchable unless repository-clone is switched off, and Setup draws its row", () => {
+  const anchor = "setup/repositories-clone-folder";
+  const declared = ALL_SETTINGS_CONTROLS.find((control) => control.anchor === anchor);
+  assert.equal(declared?.featureFlag, "repository-clone");
+  // Setup > Repositories draws it now, so it is no longer withheld from search.
+  assert.equal(declared?.withheld, undefined);
+  assert.ok(SETTINGS_CONTROLS.some((control) => control.anchor === anchor), `${anchor} is offered with every preview on`);
+  // Default-on: an untouched install is offered it, and only an explicit off withdraws it.
+  assert.ok(settingsControls(FLAGS_OFF).some((control) => control.anchor === anchor), `${anchor} is offered with the flag untouched`);
+  assert.ok(
+    !settingsControls({ enableAll: false, overrides: { "repository-clone": false } }).some((control) => control.anchor === anchor),
+    `${anchor} is not offered once repository-clone is switched off`,
+  );
+  assert.ok(renderedAnchors().has(anchor), `${anchor} is drawn by the Repositories family`);
 });
 
 test("every control's anchor is one the page actually renders", () => {
@@ -273,7 +275,7 @@ test("every control's anchor is one the page actually renders", () => {
 });
 
 test("every Display control anchor is rendered both with the Display hub flag off and on", () => {
-  const stackedHtml = renderCategory("display", FLAGS_OFF);
+  const stackedHtml = renderCategory("display", { enableAll: false, overrides: { "display-settings-hub": false } });
   const stackedAnchors = new Set(Array.from(stackedHtml.matchAll(/data-anchor="([^"]+)"/g), (m) => m[1]!));
   const hubAnchors = new Set<string>();
   for (const section of DISPLAY_SETTINGS_SECTIONS) {
@@ -314,7 +316,7 @@ test("every category has at least one control indexed", () => {
 });
 
 test("Task shaping's category and controls are offered exactly while its flag is on", () => {
-  const shapingIds = ["task-shaping-shapers", "task-shaping-import", "task-shaping-identity", "task-shaping-limits"];
+  const shapingIds = ["task-shaping-verify", "task-shaping-shapers", "task-shaping-import", "task-shaping-identity", "task-shaping-limits"];
   const offered = (flags: typeof FLAGS_ON) => settingsControls(flags).filter((c) => c.category === "task-shaping").map((c) => c.id);
   assert.deepEqual(offered(FLAGS_OFF), []);
   assert.ok(!visibleSettingsCategories(FLAGS_OFF).some((c) => c.id === "task-shaping"));
@@ -326,7 +328,9 @@ test("Task shaping's category and controls are offered exactly while its flag is
   for (const id of shapingIds) {
     const control = SETTINGS_CONTROLS.find((c) => c.id === id)!;
     assert.match(control.anchor, /^task-shaping\//);
-    assert.deepEqual(control.backup, { kind: "domain", domains: ["shaping"] });
+    // The checklist is derived status; every other control writes the shaping domain.
+    if (id === "task-shaping-verify") assert.equal(control.backup.kind, "not-applicable");
+    else assert.deepEqual(control.backup, { kind: "domain", domains: ["shaping"] });
   }
 });
 
@@ -605,4 +609,16 @@ test("Guided tours is a Setup jump only while the gallery is available", () => {
   assert.equal(tours({ enableAll: false, overrides: { "setup-tours": false } }), undefined);
   assert.equal(tours(FLAGS_ON)?.anchor, "setup/tours");
   assert.equal(tours(FLAGS_ON)?.kind, "jump");
+});
+
+test("workflow alerts stay searchable without the title-bar Inbox in either layout", () => {
+  for (const focused of [false, true]) {
+    const controls = settingsControls({ enableAll: false, overrides: {
+      "inbox-title-bar": false, "focused-inbox": focused, "workflow-inbox-cards": true,
+    } });
+    const ids = controls.map(control => control.id);
+    assert.ok(ids.includes("inbox-workflow-alerts"));
+    assert.ok(!ids.includes("inbox-workflow-stall"));
+    assert.ok(!ids.includes("inbox-workflowRuns"));
+  }
 });

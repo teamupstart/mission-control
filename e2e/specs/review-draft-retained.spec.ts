@@ -7,6 +7,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { DASHBOARD_REQUEST_HEADERS } from "../fixtures/dashboard-request.ts";
 
 /**
  * A half-written review answer outlives the modal it was typed into.
@@ -124,9 +125,8 @@ test("a review answer survives closing the modal and reloading the page", async 
   let modal = await openReview(dashboard);
   await expectContentClearsBorder(modal);
   await modal.getByRole("radio", { name: /On disk beside the transcript/ }).check();
-  await modal.getByPlaceholder("Other answer, or add context…").fill("or a sidecar sqlite file");
   await modal
-    .getByRole("textbox", { name: "Note to the agent: Where should the cache live?" })
+    .getByRole("textbox", { name: "Optional context: Where should the cache live?" })
     .fill("cap it at 200 turns");
   await modal.getByPlaceholder("Your answer…").fill("three retries, then give up");
 
@@ -136,9 +136,8 @@ test("a review answer survives closing the modal and reloading the page", async 
 
   modal = await openReview(dashboard);
   await expect(modal.getByRole("radio", { name: /On disk beside the transcript/ })).toBeChecked();
-  await expect(modal.getByPlaceholder("Other answer, or add context…")).toHaveValue("or a sidecar sqlite file");
   await expect(
-    modal.getByRole("textbox", { name: "Note to the agent: Where should the cache live?" }),
+    modal.getByRole("textbox", { name: "Optional context: Where should the cache live?" }),
   ).toHaveValue("cap it at 200 turns");
   await expect(modal.getByPlaceholder("Your answer…")).toHaveValue("three retries, then give up");
 
@@ -149,9 +148,8 @@ test("a review answer survives closing the modal and reloading the page", async 
 
   modal = await openReview(dashboard);
   await expect(modal.getByRole("radio", { name: /On disk beside the transcript/ })).toBeChecked();
-  await expect(modal.getByPlaceholder("Other answer, or add context…")).toHaveValue("or a sidecar sqlite file");
   await expect(
-    modal.getByRole("textbox", { name: "Note to the agent: Where should the cache live?" }),
+    modal.getByRole("textbox", { name: "Optional context: Where should the cache live?" }),
   ).toHaveValue("cap it at 200 turns");
   await expect(modal.getByPlaceholder("Your answer…")).toHaveValue("three retries, then give up");
   await evidence(modal, "restored-after-reload");
@@ -168,7 +166,7 @@ test("a review answer survives closing the modal and reloading the page", async 
   const plan = await agentResult(daemon, planId);
   expect(plan.status).toBe("answered");
   expect(plan.selections).toEqual([
-    { decisionId: "store", selected: ["disk"], other: "or a sidecar sqlite file", note: "cap it at 200 turns" },
+    { decisionId: "store", selected: ["disk"], other: null, note: "cap it at 200 turns" },
   ]);
 
   // Delivered drafts are forgotten: nothing is left parked for the next page load.
@@ -176,20 +174,10 @@ test("a review answer survives closing the modal and reloading the page", async 
   expect(stored).toBeNull();
 });
 
-async function enableDirectAnswers(daemon: DaemonHandle): Promise<void> {
-  const res = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "inbox-direct-answers", enabled: true }),
-  });
-  expect(res.ok, await res.text()).toBe(true);
-}
-
 test("a legacy parked draft with both Other and Note keeps the selection and both text values on reopen and submit", async ({
   dashboard,
   daemon,
 }) => {
-  await enableDirectAnswers(daemon);
   await dispatch(dashboard, daemon);
   const planId = await ask(daemon, PLAN);
 
@@ -243,7 +231,6 @@ test("a legacy parked note-only draft with no selection submits directly as Othe
   dashboard,
   daemon,
 }) => {
-  await enableDirectAnswers(daemon);
   await dispatch(dashboard, daemon);
   const planId = await ask(daemon, PLAN);
 
@@ -297,7 +284,6 @@ test("clearing a choice on a legacy draft with both Other and Note keeps focus o
   dashboard,
   daemon,
 }) => {
-  await enableDirectAnswers(daemon);
   await dispatch(dashboard, daemon);
   const planId = await ask(daemon, PLAN);
 
@@ -407,11 +393,13 @@ test("a review answered elsewhere does not bring back its old draft", async ({ d
   const parked = () => dashboard.evaluate(() => sessionStorage.getItem("mission.reviewDrafts"));
   await expect.poll(parked).toContain(first);
 
-  // Answered by someone else - another tab, Foreman - straight through the daemon, so the
-  // only thing that can reach this tab is the `review_upsert` the stream delivers.
+  // Answered by someone else - another dashboard tab - straight through the daemon, so the
+  // only thing that can reach this tab is the `review_upsert` the stream delivers. The
+  // resolve route records a `human` answer only from the dashboard, so this post carries the
+  // header a dashboard tab's browser adds.
   const res = await fetch(`${daemon.baseURL}/api/reviews/${first}/resolve`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...DASHBOARD_REQUEST_HEADERS },
     body: JSON.stringify({ action: "answer", response: "answered elsewhere" }),
   });
   expect(res.status, await res.clone().text()).toBe(200);

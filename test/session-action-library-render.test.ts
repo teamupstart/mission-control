@@ -464,7 +464,7 @@ test("the completion chip's FACE says nothing either, while the read is in fligh
     requiredSkillId: null,
     completionKind: "session_turn",
   }, [], true);
-  assert.match(drafting, /<button class="btn" disabled=""[^>]*>Save<\/button>/);
+  assert.match(drafting, /<button class="btn btn-primary" disabled=""[^>]*>Save<\/button>/);
   assert.match(drafting, /Waiting for this daemon to report which completions it can prove/);
   assert.doesNotMatch(drafting, /is-attention/);
 
@@ -868,10 +868,10 @@ test("a duplicate of an unavailable-adapter action can still be saved", () => {
       onArchive: () => {},
     }));
 
-  assert.doesNotMatch(render(true), /<button class="btn" disabled=""[^>]*>Save<\/button>/);
+  assert.doesNotMatch(render(true), /<button class="btn btn-primary" disabled=""[^>]*>Save<\/button>/);
   // And the control: the identical draft, if it had NOT been duplicated, is refused - so the
   // pass above is the inheritance and not a hole in the gate.
-  assert.match(render(false), /<button class="btn" disabled=""[^>]*>Save<\/button>/);
+  assert.match(render(false), /<button class="btn btn-primary" disabled=""[^>]*>Save<\/button>/);
 });
 
 test("the Save button is off, and says why, while the capability answer is unknown", () => {
@@ -903,7 +903,7 @@ test("the Save button is off, and says why, while the capability answer is unkno
   }));
 
   const blocked = newEditor([], "Failed to fetch");
-  assert.match(blocked, /<button class="btn" disabled=""[^>]*>Save<\/button>/);
+  assert.match(blocked, /<button class="btn btn-primary" disabled=""[^>]*>Save<\/button>/);
   // The Save tooltip carries the refusal...
   assert.match(blocked, /has not reported which completions it can prove/);
   // ...and the two on-screen sentences say the same thing without accusing the build of a
@@ -917,7 +917,7 @@ test("the Save button is off, and says why, while the capability answer is unkno
   // The control case that makes the negative mean something: with the answer in, the same
   // filled editor offers Save.
   const ready = newEditor(CAPABILITIES);
-  assert.doesNotMatch(ready, /<button class="btn" disabled=""[^>]*>Save<\/button>/);
+  assert.doesNotMatch(ready, /<button class="btn btn-primary" disabled=""[^>]*>Save<\/button>/);
   assert.match(ready, /Save this session action as a new revision/);
 });
 

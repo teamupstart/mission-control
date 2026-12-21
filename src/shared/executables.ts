@@ -37,6 +37,8 @@ export const EXECUTABLE_IDS = [
   "droid",
   "gemini",
   "agy",
+  "herdr-app",
+  "herdr-core",
 ] as const;
 
 export type ExecutableId = (typeof EXECUTABLE_IDS)[number];

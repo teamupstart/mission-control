@@ -9,6 +9,7 @@ import type {
   PiSession,
   PiSessionEvent,
   PiModelRef,
+  PiPromptOutcome,
   PiStreamingBehavior,
   PiThinkingLevel,
 } from "../../src/server/harness/pi/sdk-types.ts";
@@ -21,12 +22,12 @@ import type {
 // diagnostics - is the shipped code, unmodified. Nothing here reads a credential, opens a
 // session file, or spends a token, and there is no path from these objects to one.
 //
-// The ORDERING inside `prompt` is copied from Pi rather than invented: Pi calls
-// `preflightResult(true)` and only then enters its agent run, so a session that was idle is
-// still reporting `streaming: false` at the moment the callback fires, and one that was busy
-// has already queued the steer and reports `true`. That is the exact distinction the driver
-// reads to tell "started" from "steered", so a fake that set the flag a line earlier would
-// make the adapter's own test agree with a bug.
+// The ORDERING inside `prompt` is copied from Pi 1.10.0 rather than invented: `_startRun` marks
+// the run active BEFORE it reports `started`, so a session that was idle already reports
+// `streaming: true` when the callback fires, exactly as a busy one does. The two are told apart
+// by the outcome Pi passes ("started" or "queued"), which is what the driver reads. A fake that
+// reported `streaming: false` for an idle start would make the adapter's own test agree with a
+// driver that misreads an idle packet as a steer.
 
 /** One turn handed to the fake, and the two ways a test can end it. */
 export interface FakeDelivery {
@@ -50,6 +51,22 @@ export class FakePiSession implements PiSession {
   readonly thinkingLevels: PiThinkingLevel[] = [];
   readonly modelChanges: PiModelRef[] = [];
   aborts = 0;
+  /**
+   * Steers Pi holds for its next drain. `abort()` leaves them, as Pi's does; only `clearQueue()`
+   * empties them. A fake that dropped them on abort could not show a steer surviving an interrupt.
+   */
+  queuedSteers: string[] = [];
+  /** Holds the NEXT `abort()` from resolving until it settles, so a test can act mid-abort. */
+  abortGate: Promise<void> | null = null;
+  /**
+   * Makes the NEXT `abort()` end the run only once its gate opens, so Pi's `agent_settled` arrives
+   * after a caller has already been waiting - a run that takes time to unwind, not one that was idle.
+   */
+  settleAfterGate = false;
+  /** Holds the NEXT `prompt()` before Pi reports anything, as input hooks and auth checks do. */
+  preflightGate: Promise<void> | null = null;
+  /** Makes the NEXT `prompt()` end as Pi's `handled`: an input hook or extension command took it. */
+  handleNext = false;
   /** Set to make the NEXT prompt fail its preflight, the way a missing credential does. */
   refusal: Error | null = null;
   /** Set to make the next `setModel` reject, as Pi does for an unauthorized provider. */
@@ -93,9 +110,14 @@ export class FakePiSession implements PiSession {
     options: {
       streamingBehavior?: PiStreamingBehavior;
       images?: readonly PiImage[];
-      preflightResult(accepted: boolean): void;
+      preflightResult(accepted: boolean, outcome?: PiPromptOutcome): void;
     },
   ): Promise<void> {
+    const gate = this.preflightGate;
+    if (gate) {
+      this.preflightGate = null;
+      return gate.then(() => this.prompt(text, options));
+    }
     const steered = this.streaming;
     return new Promise<void>((resolve, reject) => {
       this.deliveries.push({
@@ -125,15 +147,30 @@ export class FakePiSession implements PiSession {
         );
         return;
       }
-      options.preflightResult(true);
-      if (steered) {
-        // Pi's streaming branch returns as soon as the message is queued.
+      if (this.handleNext) {
+        this.handleNext = false;
+        this.deliveries.pop();
+        options.preflightResult(true, "handled");
         resolve();
         return;
       }
+      if (steered) {
+        // Pi's streaming branch returns as soon as the message is queued.
+        this.queuedSteers.push(text);
+        options.preflightResult(true, "queued");
+        resolve();
+        return;
+      }
+      // Pi marks the run active BEFORE it reports `started`.
       this.streaming = true;
       this.idle = false;
+      options.preflightResult(true, "started");
     });
+  }
+
+  /** Pi's `clearQueue`: the one thing that drops the steers an `abort()` keeps. */
+  clearQueue(): void {
+    this.queuedSteers = [];
   }
 
   /** End the current run the way Pi does: settle the prompt, then go quiet. */
@@ -153,8 +190,17 @@ export class FakePiSession implements PiSession {
    */
   async abort(): Promise<void> {
     this.aborts += 1;
+    const gate = this.abortGate;
+    this.abortGate = null;
+    const lateSettle = this.settleAfterGate;
+    this.settleAfterGate = false;
+    if (lateSettle) await gate;
+    const wasRunning = this.streaming;
     this.streaming = false;
     this.idle = true;
+    // Pi emits `agent_settled` BEFORE `abort()` resolves, while it still holds its queued steers.
+    if (wasRunning) this.emit({ type: "agent_settled" });
+    if (!lateSettle) await gate;
   }
 
   async setModel(model: PiModelRef): Promise<void> {

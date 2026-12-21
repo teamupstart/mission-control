@@ -623,6 +623,22 @@ export interface InterruptSpec {
 }
 
 /**
+ * How the operator reaches this harness's sessions from claude.ai/code and the phone (Remote
+ * Control), per runtime. Behind the `remote-control` preview flag.
+ *
+ * - `sdk`: the Agent SDK driver can turn Remote Control on and off on its own live query
+ *   (`SdkSessionHandle.setRemoteControl`). The live handle still decides: a driver whose installed
+ *   SDK lacks the method is refused with `REMOTE_CONTROL_SDK_MISSING`.
+ * - `terminalCommand`: the slash command a terminal session takes to start Remote Control itself,
+ *   typed by Send /remote-control only while the terminal is at its prompt. Mission Control does
+ *   not track a terminal session's Remote Control state.
+ */
+export interface RemoteControlSpec {
+  sdk: boolean;
+  terminalCommand: string | null;
+}
+
+/**
  * How this harness carries the operator's REPOSITORY STANDING INSTRUCTIONS - text that is
  * not a conversation turn - per runtime.
  *
@@ -842,6 +858,8 @@ interface HarnessCapabilitiesBase {
   interrupt: InterruptSpec | null;
   /** Verified mid-turn delivery, distinct from typing into a terminal composer. */
   steering: InterruptSpec | null;
+  /** Null for a harness with no Remote Control on any runtime. See `RemoteControlSpec`. */
+  remoteControl: RemoteControlSpec | null;
   /**
    * Which channel carries repository standing instructions, per runtime. Never null: a
    * harness with no out-of-band channel declares an empty record and is prefixed instead.
@@ -875,6 +893,10 @@ export type HarnessCapabilities = HarnessCapabilitiesBase & ModelDiscoverySpec;
 export const CLAUDE_SKILLS: SkillsSpec & { reloadCommand: string } = {
   reloadCommand: "/reload-skills",
   reloadIdleSource: "hooks",
+  // Terminal sessions take `/reload-skills` via the pane reloader. Embedded SDK sessions watch
+  // their `--add-dir` / skills folders live (measured on Claude Code 2.1.341+) and never receive
+  // keystroke or turn-injected `/reload-skills` commands.
+  reloadRuntimes: ["terminal"],
   // The shipped spelling, unchanged: a skill is a slash command, and the bare command
   // submits. Claude also verifies its own submits (`pastePlaceholder` is non-null here),
   // so this line does not have to survive a single unverified Enter the way Codex's does.
@@ -1031,6 +1053,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // streaming turn stops and the session takes a next prompt.
     interrupt: { runtimes: ["terminal", "sdk"] },
     steering: { runtimes: ["sdk"] },
+    // `Query.enableRemoteControl` on the SDK runtime; Claude Code's own `/remote-control` slash
+    // command in a terminal. Behind the `remote-control` preview flag.
+    remoteControl: { sdk: true, terminalCommand: "/remote-control" },
     // Claude carries operator text that is not a turn on BOTH runtimes, by two different
     // spellings. `--append-system-prompt` is single-valued and the CLI carries no guard
     // against the flag being repeated against itself, so a second flag silently discards
@@ -1043,14 +1068,22 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
         sdk: "claude-sdk-system-prompt-append",
       },
     },
-    // Claude Code's `Artifact` tool publishes a local file to a private claude.ai page. Its
-    // content comes only from `file_path` - the vendor schema has no inline-content
-    // parameter (`ArtifactInput`, `sdk-tools.d.ts`) - so naming the file and forbidding a
-    // copy is what keeps the shared page byte-for-byte the file on disk. The extensions are
-    // the tool's documented source types. The SDK driver lifts the CLI's SDK default-off
-    // (`withArtifactTool`, `claude/sdk.ts`); past that, whether the tool is enabled is the
-    // account's and settings' decision, which a session can only find out by asking, hence
-    // the stop rule.
+    // A Claude session can create a Claude artifact from a local file through more than one
+    // tool: Claude Code's built-in `Artifact` tool, or an artifacts MCP server's publish-from-
+    // file tool. The prompt therefore names none of them. It asks for the capability, so a
+    // session with an equivalent tool under another name does not read "no tool called
+    // Artifact" as "cannot publish" and stop (2026-12-18, a delivery-statistics report.html).
+    //
+    // The byte-for-byte guarantee lives in the prompt, not in a tool schema. The built-in
+    // tool takes its content only from `file_path` (the vendor schema has no inline-content
+    // parameter, `ArtifactInput`, `sdk-tools.d.ts`), but an artifacts MCP server also exposes
+    // a tool that takes the page's text as an argument, which would route the file through
+    // the model. So the prompt names the file, asks for a tool that reads it from its path,
+    // and forbids pasting or copying it. The stop rule fires only for a session with no way
+    // at all to create a Claude artifact. The extensions are the built-in tool's documented
+    // source types. The SDK driver lifts the CLI's SDK default-off for that tool
+    // (`withArtifactTool`, `claude/sdk.ts`); past that, whether it is enabled is the
+    // account's and settings' decision, which a session can only find out by asking.
     artifactPublishing: {
       publishes: true,
       label: "Claude artifact",
@@ -1058,10 +1091,14 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       prompt: (path) => [
         `Publish ${path} as a Claude artifact.`,
         "",
-        "Call the Artifact tool with file_path set to exactly that file. Publish it as it is: " +
-          "do not edit, rewrite, reformat, regenerate or copy it first, and do not add or " +
-          "change any content. If the Artifact tool is not available in this session, say so " +
-          "and stop without publishing anything else.",
+        "Create the Claude artifact from the file at exactly that path, using whichever of " +
+          "your available tools creates a Claude artifact from a local file. Choose a tool " +
+          "that reads the file from its path, not one that takes the page's text as an " +
+          "argument, and never create the artifact by pasting, retyping or copying the " +
+          "file's content. Publish it as it is: do not edit, rewrite, reformat, regenerate " +
+          "or copy it first, and do not add or change any content. If this session has no " +
+          "way at all to create a Claude artifact, say so and stop without publishing " +
+          "anything else.",
         "",
         "Reply with the artifact's claude.ai link.",
       ].join("\n"),
@@ -1254,6 +1291,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // "Conversation interrupted" while the session stays open.
     interrupt: { runtimes: ["terminal", "sdk"] },
     steering: { runtimes: ["sdk"] },
+    remoteControl: null,
     // Only the embedded driver. `thread/start` takes `developerInstructions`; a terminal
     // Codex has no equivalent, so that pair is prefixed into turn one instead.
     standingInstructions: { outOfBand: { sdk: "codex-developer-instructions" } },
@@ -1323,6 +1361,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     skills: {
       reloadCommand: "/reload",
       reloadIdleSource: "transcript",
+      // Embedded Pi's SDK `prompt()` runs only extension commands, not `/reload`, so only
+      // terminal Pi sessions receive the reload nudge (`sessionSkills.delivery.sdk.liveReload: false`).
+      reloadRuntimes: ["terminal"],
       // Verified against pi 0.81.0: a skill is a NAMESPACED slash command, `/skill:<name>`
       // (its own completion menu offers `skill:probe-echo` for a skill named
       // `probe-echo`), and the bare command submits - pi's completion menu opens on typed
@@ -1404,6 +1445,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // real-null-declarer list; the slot's null path is a named fixture there now.
     interrupt: { runtimes: ["terminal", "sdk"] },
     steering: { runtimes: ["sdk"] },
+    remoteControl: null,
     // BOTH runtimes, by the same mechanism, because it is the same mechanism: `pi
     // --append-system-prompt <value>` is the CLI spelling of the resource loader's
     // `appendSystemPrompt`, which the managed driver hands to `createAgentSessionServices`
@@ -1532,6 +1574,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // ACP's `session/cancel`.
     interrupt: { runtimes: ["sdk"] },
     steering: null,
+    remoteControl: null,
     // `_meta.antigravity.systemPrompt.append` on `session/new`, which agy 1.5.28 advertises in
     // `initialize`. A build that stops advertising it falls back to the prompt prefix.
     standingInstructions: { outOfBand: { sdk: "agy-system-prompt-append" } },
@@ -1576,6 +1619,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     multiRepoDispatch: null,
     interrupt: { runtimes: ["sdk"] },
     steering: null,
+    remoteControl: null,
     standingInstructions: { outOfBand: {} },
     artifactPublishing: { publishes: false, unavailable: "Factory Droid does not publish shareable pages." },
   },
@@ -1800,6 +1844,22 @@ export function canInterrupt(agent: AgentType, runtime: SessionRuntime): boolean
 }
 
 /**
+ * Whether this harness's Agent SDK driver can turn Remote Control on for a running session. The
+ * one gate the header switch and `POST /api/sessions/:id/remote-control` both ask.
+ */
+export function offersSdkRemoteControl(agent: AgentType, runtime: SessionRuntime): boolean {
+  return runtime === "sdk" && HARNESS_CAPABILITIES[agent].remoteControl?.sdk === true;
+}
+
+/**
+ * The slash command Send /remote-control types into this terminal session, or null when the
+ * harness has none or the session is not a terminal one.
+ */
+export function remoteControlTerminalCommand(agent: AgentType, runtime: SessionRuntime): string | null {
+  return runtime === "terminal" ? HARNESS_CAPABILITIES[agent].remoteControl?.terminalCommand ?? null : null;
+}
+
+/**
  * Why this harness/runtime pair cannot be interrupted, or null when it can.
  *
  * Two absences, worded differently because they are different facts and lead different
@@ -1991,6 +2051,40 @@ export function supportsSdkSkillInvocation(agent: AgentType, name: string): bool
  */
 export function skillsAgents(): AgentType[] {
   return AGENT_TYPES.filter((a) => !!HARNESS_CAPABILITIES[a].skills?.reloadCommand);
+}
+
+/**
+ * The reload command owed to a live session on `(agent, runtime)`, or null when this runtime
+ * watches its skills directory itself (Codex; Claude Code SDK) or loads skills only at launch
+ * (Gemini; Pi SDK).
+ *
+ * The single reader of `SkillsSpec.reloadCommand` and `SkillsSpec.reloadRuntimes`, shared by
+ * the reload loop (`src/server/skills/reload.ts`) and the required-skill gate
+ * (`src/server/skills/invoke.ts`) so the gate never waits on a reload the loop will not send.
+ */
+export function skillReloadCommand(agent: AgentType, runtime: SessionRuntime): string | null {
+  const skills = HARNESS_CAPABILITIES[agent].skills;
+  if (!skills?.reloadCommand) return null;
+  if (skills.reloadRuntimes && !skills.reloadRuntimes.includes(runtime)) return null;
+  return skills.reloadCommand;
+}
+
+/**
+ * Whether a live session on `(agent, runtime)` loads skills only at launch (neither watches
+ * its skill folder live nor accepts a reload command).
+ *
+ * Read from `sessionSkills.delivery[runtime].liveReload` when declared, falling back to
+ * `skills.loadsAtLaunchOnly`. The reload loop never targets these sessions, and if skills
+ * change after the session started, `requiredSkillCommand` asks for a session restart instead
+ * of waiting for a reload command that cannot run or sending an unloaded skill.
+ */
+export function skillLoadsAtLaunchOnly(agent: AgentType, runtime: SessionRuntime): boolean {
+  const caps = HARNESS_CAPABILITIES[agent];
+  if (!caps.skills) return false;
+  if (skillReloadCommand(agent, runtime) !== null) return false;
+  const delivery = caps.sessionSkills?.delivery[runtime];
+  if (delivery) return !delivery.liveReload;
+  return caps.skills.loadsAtLaunchOnly === true;
 }
 
 /**

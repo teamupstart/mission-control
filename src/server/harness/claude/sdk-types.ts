@@ -130,6 +130,30 @@ export interface ClaudeSdkQuery extends AsyncIterable<ClaudeSdkMessage> {
    * counts locally, with no token-count call. Absent on scripted test transports and older CLIs.
    */
   getContextUsage?(opts?: { detail?: "summary" | "full" }): Promise<ClaudeSdkContextUsage>;
+  /**
+   * Remote Control: make this session reachable from claude.ai/code and the Claude phone app.
+   * Undeclared in the vendor's `sdk.d.ts` (anthropics/claude-agent-sdk-typescript#460), so typed
+   * here and detected with `typeof` at each call, never by version. Absent on scripted test
+   * transports. `test/claude-sdk-remote-control-contract.test.ts` fails when an installed SDK
+   * drops it. Delete this member once the vendor declares it.
+   */
+  enableRemoteControl?(
+    enabled: boolean,
+    name?: string,
+    opts?: { reattachSessionId?: string; keepSessionOnExit?: boolean },
+  ): Promise<ClaudeSdkRemoteControlResponse>;
+}
+
+/**
+ * The fields of the CLI's `remote_control` answer this driver reads. `session_url` is private
+ * (`SessionRemoteControl.url`); `bridge_session_id` (`cse_...`) is what a later Query reattaches.
+ * `connect_url`, `environment_id` and `bridge_epoch` are also sent and ignored.
+ */
+export interface ClaudeSdkRemoteControlResponse {
+  session_url?: string;
+  bridge_session_id?: string;
+  keeps_session_on_exit?: boolean;
+  [key: string]: unknown;
 }
 
 /**
@@ -316,6 +340,7 @@ export interface ClaudeSdkOneShotQueryOptions {
 export interface ClaudeSdkDeps {
   /** A failed constructor reports outstanding child lifetimes separately from its rejection. */
   query(params: {
+    assertCanStart?: () => void;
     childOwner?: import("../types.ts").SdkChildOwner;
     /** Start the CLI path as a script on this runtime: the voice practice agent. */
     scriptedRuntime?: import("../types.ts").ScriptedAgentLaunch["runtime"];
@@ -356,6 +381,8 @@ export interface ClaudeSdkDeps {
    * input closes, and again after `return()` asks it to stop. Production uses the default.
    */
   authRecoveryDrainMs?: number;
+  /** How long one Remote Control enable may take before it is reported as an error. Production uses 60 s. */
+  remoteControlTimeoutMs?: number;
 }
 
 /** A one-shot only needs to consume frames; it drives none of the live query controls. */
@@ -364,6 +391,7 @@ export interface ClaudeSdkOneShotQuery extends AsyncIterable<ClaudeSdkMessage> {
 /** The same vendor seam, narrowed to the one-shot call shape. */
 export interface ClaudeSdkOneShotDeps {
   query(params: {
+    assertCanStart?: () => void;
     prompt: string | AsyncIterable<ClaudeSdkUserMessage>;
     options: ClaudeSdkOneShotQueryOptions;
   }): Promise<ClaudeSdkOneShotQuery>;

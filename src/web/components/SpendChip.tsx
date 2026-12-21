@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { ArrowRight, ChevronDown } from "lucide-react";
 import type { FleetCost, AccountRateLimitWindow, Session } from "@shared/types.ts";
 import { FIVE_HOUR_MS, SEVEN_DAY_MS, costPerPrToday, projectRunway } from "@shared/cost.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { spendRoleLabel } from "@shared/llm-spend.ts";
 import { costChipText } from "../lib/session-text.ts";
+import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import {
   compactTokens,
@@ -289,8 +291,8 @@ export function SpendChip({
           {alert
             ? <span className="spend-chip-alert">· {alert}</span>
             : rate && <span className="spend-chip-rate">· {rate}</span>}
-          <span className="spend-chip-caret" aria-hidden>
-            ▾
+          <span className="spend-chip-caret" aria-hidden="true">
+            <Icon icon={ChevronDown} size="xs" />
           </span>
         </button>
       </Tooltip>
@@ -358,7 +360,7 @@ export function SpendPanel({
         <span>API-equivalent estimates, not an invoice</span>
         <Tooltip label="Settings · Cost - switch Claude's telemetry on or off, and choose whether this popover leads with the dollars or the plan windows">
           <button type="button" className="spend-config-link" onClick={onOpenSettings}>
-            Cost settings →
+            Cost settings <Icon icon={ArrowRight} size="xs" />
           </button>
         </Tooltip>
       </div>

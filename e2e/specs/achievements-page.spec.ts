@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { startOnHistory } from "../fixtures/achievements.ts";
@@ -33,7 +34,7 @@ import type { Session, Task } from "../../src/shared/types.ts";
  */
 
 const EVIDENCE = artifactsDir("achievements-page");
-const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk"] as const;
+const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk", "orca-dark", "orca-light"] as const;
 const CHORD = "Meta+k";
 
 async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
@@ -105,6 +106,22 @@ const paletteRow = (page: Page) => page.getByRole("option").filter({ hasText: "Y
 const palette = (page: Page) => page.getByRole("dialog", { name: "Search everything" });
 const paletteField = (page: Page) => page.getByRole("combobox", { name: "Search everything" });
 
+/**
+ * Start the tracker on `seed`'s history (`startOnHistory`) and open the Achievements page itself.
+ *
+ * The page is open to the dashboard only while the flag is on, and `startOnHistory` switches it
+ * off and on again over HTTP while the dashboard is already loaded. Until the stream delivers the
+ * flag back ON, the dashboard still holds it off, and a hash navigation to `#/achievements` in
+ * that window is replaced by the fleet (`disabledAchievementsRoute` in `App.tsx`) - after which
+ * the flag arriving only opens the welcome dialog over the fleet. The glyph is the dashboard's
+ * own proof that the flag is back on, so the navigation waits for it, as `enable` does.
+ */
+async function openOnHistory(page: Page, daemon: DaemonHandle, seed: () => void): Promise<void> {
+  await startOnHistory(daemon, seed);
+  await expect(glyph(page)).toBeVisible();
+  await page.goto(`${daemon.baseURL}/#/achievements`);
+}
+
 async function openPalette(page: Page, query: string): Promise<void> {
   await page.keyboard.press(CHORD);
   await expect(palette(page)).toBeVisible();
@@ -113,8 +130,9 @@ async function openPalette(page: Page, query: string): Promise<void> {
 
 test("the ✦ glyph opens the Career track, and a completed chat task unlocks First chat live", async ({ dashboard: page, daemon }) => {
   await enable(page, daemon);
-  // A tooltip names it, and it carries no level, count or dot.
-  await expect(glyph(page)).toHaveText("✦");
+  // A tooltip names it, and it carries a decorative icon with no level, count or dot.
+  await expect(glyph(page).locator("svg[aria-hidden='true']")).toHaveCount(1);
+  await expect(glyph(page)).toHaveText("");
   await glyph(page).click();
   await expect(page).toHaveURL(/#\/achievements$/);
   const main = achievementsPage(page);
@@ -184,9 +202,8 @@ function seedOrchestrator(daemon: DaemonHandle): void {
 }
 
 test("at level 4 the track's sixth station is Maestro, Beyond Yegge 8, and its next stop says how", async ({ dashboard: page, daemon }) => {
-  await startOnHistory(daemon, () => seedOrchestrator(daemon));
   await page.setViewportSize({ width: 1400, height: 900 });
-  await page.goto(`${daemon.baseURL}/#/achievements`);
+  await openOnHistory(page, daemon, () => seedOrchestrator(daemon));
   const main = achievementsPage(page);
   await expect(main).toContainText(/Level 4 of 5 · \d+ of \d+ earned\./);
 
@@ -272,8 +289,7 @@ function seedEnsembles(daemon: DaemonHandle, tourOnly = false): void {
 }
 
 test("an ensemble a guided tour ran counts toward neither Ensemble conductor nor Ensembles run", async ({ dashboard: page, daemon }) => {
-  await startOnHistory(daemon, () => seedEnsembles(daemon));
-  await page.goto(`${daemon.baseURL}/#/achievements`);
+  await openOnHistory(page, daemon, () => seedEnsembles(daemon));
   const main = achievementsPage(page);
   await expect(main).toBeVisible();
   // Only the real run counts: one ensemble, not two.
@@ -285,8 +301,7 @@ test("an ensemble a guided tour ran counts toward neither Ensemble conductor nor
 });
 
 test("an ensemble only a guided tour ran earns neither Ensemble conductor nor an Ensembles run tier", async ({ dashboard: page, daemon }) => {
-  await startOnHistory(daemon, () => seedEnsembles(daemon, true));
-  await page.goto(`${daemon.baseURL}/#/achievements`);
+  await openOnHistory(page, daemon, () => seedEnsembles(daemon, true));
   const main = achievementsPage(page);
   await expect(main).toBeVisible();
   await expect(item(page, "Ensemble conductor")).toContainText("Locked");
@@ -325,6 +340,7 @@ test("reduced motion keeps a static highlight on the named item", async ({ dashb
 test("hiding the glyph in Display > Title bar leaves the page a palette search away", async ({ dashboard: page, daemon }) => {
   await enable(page, daemon);
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
   const row = page.getByRole("checkbox", { name: "Achievements", exact: true });
   await row.scrollIntoViewIfNeeded();
   await expect(page.locator("label.settings-toggle").filter({ has: row })).toContainText(
@@ -437,6 +453,7 @@ test("with the flag switched off there is no glyph, route, Settings category or 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
   await expect(page.getByRole("tablist", { name: "Settings categories" })).toBeVisible();
   await expect(page.getByRole("tab", { name: /Achievements/ })).toHaveCount(0);
+  await openDisplaySection(page, "Top bar & Line");
   await expect(page.getByRole("checkbox", { name: "Achievements", exact: true })).toHaveCount(0);
   await openPalette(page, "achievements");
   await expect(paletteRow(page)).toHaveCount(0);

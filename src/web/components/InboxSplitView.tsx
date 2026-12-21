@@ -3,16 +3,19 @@ import { inboxPin, voiceReviewEligible } from "@shared/voice-form-inbox.ts";
 import { InboxFormContext, type InboxFill } from "../lib/voice-inbox.ts";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { plainLinkText } from "@shared/inbox-links.ts";
 import { relativeTime } from "../lib/format.ts";
 import { dialogSubmitButton } from "../lib/dialog-default.ts";
-import { hasPreservedReplyDraft } from "../lib/reportDrafts.ts";
+import { hasPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   INBOX_SPLIT_KIND_LABELS,
   INBOX_SPLIT_TAB_LABELS,
   INBOX_SPLIT_TABS,
   entriesForTab,
+  entryPairedReply,
   entryReport,
   followOnEntries,
   inboxSplitTabCounts,
@@ -20,10 +23,14 @@ import {
   nextSplitSelection,
   reportSyncKey,
   reportToToggle,
+  retainSelectedReplyIds,
+  settleEmptyCloseHold,
+  startEmptyCloseHold,
   stepKey,
   type InboxSplitEntry,
   type InboxSplitTab,
   type InboxViewBookmark,
+  type RetainedReplyIds,
   type SplitSelection,
 } from "../lib/inbox-split.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -127,6 +134,10 @@ export function InboxSplitView({
   // (the overlay activates the default with a click), and whether that submit emptied the inbox.
   const submitted = useRef<string | null>(null);
   const [emptied, setEmptied] = useState(false);
+  // If a Send reply / Follow-up SSE removal races 1ms ahead of its HTTP response clearing the
+  // sent draft, hold auto-close briefly until `clearReportDraft` clears that matching draft.
+  const [pendingEmptyCloseIds, setPendingEmptyCloseIds] = useState<readonly string[] | null>(null);
+  const preservedReplyDrafts = usePreservedReplyDrafts();
 
   // Adjusted while rendering rather than in an effect, so the pane never draws a frame holding
   // nothing between an entry leaving and its successor opening, or the wrong report after the
@@ -148,11 +159,49 @@ export function InboxSplitView({
       setDetail(initialKey !== null);
     }
   }
+  // Track reply IDs belonging to the currently selected entry so a vanishing Reply or Reply group
+  // whose member had a preserved draft never closes the Inbox over that saved draft.
+  // Kept across a shrink: a Reply a peer window cleared from this card can still have a saved draft.
+  const selectedReplyIdsRef = useRef<RetainedReplyIds>({ key: null, ids: [] });
+  const selectedEntryNow = visible.find((entry) => entry.key === selected);
+  if (selectedEntryNow?.type === "item" && selectedEntryNow.item.kind === "voice_replies") {
+    selectedReplyIdsRef.current = retainSelectedReplyIds(
+      selectedReplyIdsRef.current,
+      selectedEntryNow.key,
+      selectedEntryNow.item.replies.map((reply) => reply.id),
+    );
+  } else if (selectedEntryNow) {
+    const pairedReply = entryPairedReply(selectedEntryNow);
+    if (pairedReply) {
+      selectedReplyIdsRef.current = retainSelectedReplyIds(
+        selectedReplyIdsRef.current,
+        selectedEntryNow.key,
+        [pairedReply.id],
+      );
+    }
+  }
   const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
   if (change) {
-    const vanishedReplyId = selected?.startsWith("reply:") ? selected.slice("reply:".length) : null;
-    const preservedDraft = vanishedReplyId !== null && hasPreservedReplyDraft(vanishedReplyId);
-    if (change.emptied && !held && submitted.current !== null && submitted.current === selected && !preservedDraft) setEmptied(true);
+    const vanishedSingleReplyId = selected?.startsWith("voice-reply:")
+      ? selected.slice("voice-reply:".length)
+      : selected?.startsWith("reply:")
+        ? selected.slice("reply:".length)
+        : null;
+    const retainedReplyIds = selectedReplyIdsRef.current.key === selected ? selectedReplyIdsRef.current.ids : [];
+    const candidateReplyIds = vanishedSingleReplyId !== null
+      ? [vanishedSingleReplyId, ...retainedReplyIds]
+      : retainedReplyIds;
+    const matchedPreserved = preservedReplyDrafts.filter((draft) => candidateReplyIds.includes(draft.replyId));
+    const preservedDraft = matchedPreserved.length > 0 || candidateReplyIds.some((id) => hasPreservedReplyDraft(id));
+    const emptyClose = startEmptyCloseHold({
+      emptied: change.emptied,
+      held,
+      submittedIsSelected: submitted.current !== null && submitted.current === selected,
+      preservedDraft,
+      matchedPreserved,
+    });
+    if (emptyClose.closeNow) setEmptied(true);
+    else if (emptyClose.hold) setPendingEmptyCloseIds(emptyClose.hold);
     setSelection(change.selection);
     if (change.selection.selected !== selected) {
       setMovedOn(change.movedOn && !preservedDraft);
@@ -160,6 +209,13 @@ export function InboxSplitView({
     }
     if (change.showAll) setTab("all");
   }
+  const settledClose = settleEmptyCloseHold(pendingEmptyCloseIds, {
+    entryCount: entries.length,
+    held,
+    hasDraft: hasPreservedReplyDraft,
+  });
+  if (settledClose.hold !== pendingEmptyCloseIds) setPendingEmptyCloseIds(settledClose.hold);
+  if (settledClose.closeNow) setEmptied(true);
   useEffect(() => {
     drawn.current = keys;
   });
@@ -368,6 +424,7 @@ export function InboxSplitView({
   }, [selected]);
 
   // Replies exist only under their preview, so with it off the tooltip reads as it always has.
+  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
   const listsReplies = entries.some(entry => entry.type === "item" && entry.item.kind === "voice_replies");
   const groups: { heading: string; entries: InboxSplitEntry[] }[] = [];
   for (const entry of visible) {
@@ -399,7 +456,16 @@ export function InboxSplitView({
       </section>}
       <div className="modal-bleed inbox-split-tabs" role="tablist" aria-label="Inbox filter">
         {INBOX_SPLIT_TABS.map((id) => (
-          <Tooltip key={id} label={id === "read" && listsReplies ? "List the replies and reports to read" : TAB_TIPS[id]}>
+          <Tooltip
+            key={id}
+            label={
+              id === "read" && focusedInbox
+                ? "List the items to read (replies and reports)"
+                : id === "read" && listsReplies
+                  ? "List the replies and reports to read"
+                  : TAB_TIPS[id]
+            }
+          >
             <button
               type="button"
               role="tab"
@@ -446,8 +512,14 @@ export function InboxSplitView({
             </Tooltip>
             {current && (
               <span className="inbox-split-kind">
-                {INBOX_SPLIT_KIND_LABELS[current.type === "item" ? current.item.kind : current.type]}
-                {current.type === "item" && current.position && ` ${current.position}`}
+                {current.type === "item" && current.item.kind === "voice_replies" && current.item.replies.length > 1
+                  ? `${current.item.replies.length} unread replies`
+                  : (
+                      <>
+                        {INBOX_SPLIT_KIND_LABELS[current.type === "item" ? current.item.kind : current.type]}
+                        {current.type === "item" && current.position && ` ${current.position}`}
+                      </>
+                    )}
               </span>
             )}
             <span className="inbox-spacer" />
@@ -564,8 +636,14 @@ function SplitRow({
       <span className="inbox-split-row-title">
         <span className="inbox-split-row-item">{plainLinkText(entry.title)}</span>
         <span className="inbox-split-row-kind dim">
-          {" · "}{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}
-          {entry.type === "item" && entry.position && ` · ${entry.position}`}
+          {entry.type === "item" && entry.item.kind === "voice_replies" && entry.item.replies.length > 1
+            ? ` · ${entry.item.replies.length} unread replies`
+            : (
+                <>
+                  {" · "}{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}
+                  {entry.type === "item" && entry.position && ` · ${entry.position}`}
+                </>
+              )}
           {entry.group === "elsewhere" && " ↗"}
         </span>
       </span>

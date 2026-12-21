@@ -207,6 +207,16 @@ test("the Repositories family holds the required check and the directory editor 
   assert.doesNotMatch(render([CLAUDE, NO_REPOSITORIES], "setup/family-agents"), /data-anchor="setup\/repositories-directories"/);
 });
 
+test("the Clone folder row is drawn unless repository-clone is switched off", () => {
+  const off = render([CLAUDE, NO_REPOSITORIES], "setup/family-repositories", { enableAll: false, overrides: { "repository-clone": false } });
+  assert.doesNotMatch(off, /setup\/repositories-clone-folder/);
+  assert.doesNotMatch(off, /Clone your first repository/);
+  // Default flags: nothing is enabled first, and the row is there.
+  const on = render([CLAUDE, NO_REPOSITORIES], "setup/family-repositories");
+  assert.match(on, new RegExp(`data-anchor="${SETUP_REPOSITORY_ANCHORS.cloneFolder}"`));
+  assert.match(on, /<h3>Clone folder<\/h3>/);
+});
+
 test("with no repository detected, the rail opens on the Repositories family", () => {
   const html = render([CLAUDE, NO_REPOSITORIES]);
   assert.match(html, /id="setup-family-repositories"[^>]*aria-current="true"/);

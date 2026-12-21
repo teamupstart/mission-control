@@ -148,9 +148,15 @@ function listenerVocabulary(hello: VoiceListenerHello | undefined, words: VoiceC
   return words.map(({ word, heardAs, boost }) => ({ word, heardAs: [...heardAs], boost }));
 }
 
-/** What decides whether a call holds spoken lines. */
-interface HoldInputs { call: boolean; voice: boolean; preview: boolean; setting: boolean }
-const holdRuleMet = (inputs: HoldInputs) => inputs.voice && inputs.preview && inputs.setting && inputs.call;
+/**
+ * What decides what a call does to spoken lines: `mute` is "Mute spoken replies during calls" and
+ * `hold` is "Hold muted replies for after the call", which only counts while muting is on.
+ */
+interface HoldInputs { call: boolean; voice: boolean; preview: boolean; mute: boolean; hold: boolean }
+/** Whether a detected call silences every spoken line. The setting alone decides it; no preview gates it. */
+const muteRuleMet = (inputs: HoldInputs) => inputs.call && inputs.mute;
+/** Whether the lines a call silences are kept for after it. */
+const holdRuleMet = (inputs: HoldInputs) => inputs.voice && inputs.preview && inputs.mute && inputs.hold && inputs.call;
 
 /**
  * Who each spoken name reaches, by normalized name: the agent keys a message addressed to it can go to.
@@ -242,6 +248,26 @@ interface VoiceGrantChange {
   releaseAt?: number;
 }
 
+const MAX_SERVED_LOCAL_GRANTS = 8;
+
+/**
+ * A served Direct push-to-talk grant retained in a small rolling window across safe operational
+ * rotations (such as spoken-reply handoff, transient session/mode changes, or an unpolled replacement
+ * grant) so already-released `draining` holds still validate against their original grant bounds.
+ */
+interface ServedLocalGrant {
+  readonly grant: string;
+  readonly session: string;
+  readonly ownerId: string;
+  readonly grantFromUs: number;
+  readonly issuedAt: number;
+  readonly holdLimitMs: number;
+  /** Host µs when this grant stopped being the active `localHold.grant`; undefined while active. */
+  withdrawnAtUs?: number;
+  /** Roster binding frozen when this grant retired so a later name rebound evicts only this grant. */
+  rosterBinding?: RosterBinding;
+}
+
 export class VoiceStateStore {
   private recorder?: string;
   private hotkeyTrial?: { id: string; chord: string; previous: string | null; requestedAtUs: number; expiresAt: number };
@@ -301,6 +327,8 @@ export class VoiceStateStore {
   // Physical presses in this session's direct-capture interval must stay on the pipe
   // even if their shell reports arrive after the grant changes.
   private directCapture?: { session: string; firstServedUs: number; grantFromUs: number; throughUs?: number };
+  /** Bounded rolling window of recently served Direct push-to-talk grants for draining releases. */
+  private servedLocalGrants: ServedLocalGrant[] = [];
   private lastLocalReleaseUs = -1;
   /**
    * A talk-key press that stopped a spoken reply. Once the speaker is free it is armed as a direct
@@ -370,6 +398,10 @@ export class VoiceStateStore {
   private holdingCall = false;
   /** When the hold in force began, for the line that says it ended. */
   private holdSince = 0;
+  /** Whether the last publication was silencing speech for a call, so each start and end is seen once. */
+  private mutingCall = false;
+  /** When the mute in force began, for the line that says it ended. */
+  private muteSince = 0;
   /**
    * Every reading of who holds the microphone the daemon has, from a shell report or a holders message, in the
    * order the shell sampled them (never the order they arrived), each marked when it came from a failing scan.
@@ -428,7 +460,7 @@ export class VoiceStateStore {
     return listener?.ownerId && listener.speechInstance ? JSON.stringify([listener.ownerId, listener.speechInstance, route]) : null;
   }
 
-  connectConversation(ports: Pick<ConversationPorts, "registry" | "operatorName" | "submit" | "retract">) {
+  connectConversation(ports: Pick<ConversationPorts, "registry" | "operatorName" | "submit" | "retract" | "questions">) {
     // Route construction only wires ports. Listener and shortcut reports publish availability.
     this.conversation?.dispose();
     this.conversation = new VoiceConversationCoordinator({
@@ -460,8 +492,8 @@ export class VoiceStateStore {
       callSign: speaker => this.deps.config().spokenReplies.sayCallSign ? speakerCallSign(speaker, this.rosterSource?.() ?? []) : null,
       divert: announcement => !announcement.conversation && this.holdingForCall() && this.holdLine(announcement),
       target: (purpose, voice) => {
-        // A call holds every spoken line, Mission Control's own included: nothing plays until it ends.
-        if (this.holdingForCall()) return null;
+        // A call that mutes silences every spoken line, Mission Control's own included: nothing plays until it ends.
+        if (this.mutingForCall()) return null;
         const state = this.state();
         const instance = this.liveHello()?.speechInstance;
         if (purpose === "announcement" || purpose === "reply") {
@@ -470,7 +502,7 @@ export class VoiceStateStore {
         }
         if (!instance || !state.speech.voice || (purpose === "ask" && !askAloudPossible(this.deps.config(), state))) return null;
         // Checked again once the audio is prepared: turning playback off or a call that starts meanwhile silences it.
-        if (purpose === "confirmation" && !focusLinePossible(this.deps.config(), state, this.callActive())) return null;
+        if (purpose === "confirmation" && !focusLinePossible(this.deps.config(), state, this.mutingForCall())) return null;
         return { instance, voice: state.speech.voice };
       },
       changed: () => this.publish(),
@@ -509,8 +541,9 @@ export class VoiceStateStore {
   /**
    * Why a session or resident's built-in voice cannot speak now, or null when it can. A speaker
    * never falls back to the global choice or a system voice: it stays silent until its own voice
-   * is ready. A detected call silences it whatever auto-mute says; microphone mute controls
-   * listening only and does not block spoken playback.
+   * is ready. A detected call silences it when "Mute spoken replies during calls" is on, whatever
+   * auto-mute says, and does not touch it when that is off; microphone mute controls listening
+   * only and does not block spoken playback.
    *
    * `queueDuringTalk` asks for a line that may wait instead of playing at once: holding the talk
    * key does not make the speaker unavailable then, and neither does a call that holds lines,
@@ -521,7 +554,8 @@ export class VoiceStateStore {
     if (!this.deps.config().speech.playback) return SPEECH_PLAYBACK_OFF.reason;
     const failure = this.manager?.listenerFailure;
     if (failure) return failure.reason;
-    if (this.callActive() && !(queueDuringTalk && this.holdingForCall())) return "A call is in progress.";
+    const call = this.callRefusal(queueDuringTalk);
+    if (call) return call;
     if (!queueDuringTalk && state.mode === "push-to-talk") return "You are holding the talk key.";
     const listener = this.liveHello();
     const blocked = speechListenerBlock(listener?.hello ?? null, !!listener?.speechInstance && this.speech.announced.has(listener.speechInstance), false);
@@ -533,11 +567,23 @@ export class VoiceStateStore {
 
   /**
    * Why the operator's Play of a stored Reply cannot start now, or null. Holding the talk key only
-   * delays it, as for any line that may wait. A call refuses it even while calls hold lines: the
-   * held list keeps lines a session or resident would have spoken, never the operator's own replay.
+   * delays it, as for any line that may wait. A call that mutes refuses it even while calls hold
+   * lines: the held list keeps lines a session or resident would have spoken, never the operator's
+   * own replay. A call that does not mute leaves it alone, like any line.
    */
   replyPlayUnavailable(voiceId: string): string | null {
-    return this.speakerUnavailable(voiceId, this.state(), true) ?? (this.callActive() ? "A call is in progress." : null);
+    return this.speakerUnavailable(voiceId, this.state(), true) ?? this.callRefusal();
+  }
+
+  /**
+   * Why a detected call refuses a spoken line now, or null: the call gate of `speakerUnavailable`
+   * alone. A call that does not mute refuses nothing. One that mutes refuses every line, except that
+   * a line which may wait (`queueDuringTalk`) is accepted while the call also holds, since the held
+   * list keeps it for after the call.
+   */
+  callRefusal(queueDuringTalk = false): string | null {
+    return this.mutingForCall() && !(queueDuringTalk && this.holdingForCall())
+      ? "A call is in progress and Mute spoken replies during calls is on." : null;
   }
 
   /** Whether the shell reports a call in progress now, as every spoken line checks it. */
@@ -546,18 +592,29 @@ export class VoiceStateStore {
   }
 
   /**
-   * Whether a detected call holds spoken lines now: the Spoken inbox announcements preview and
-   * Hold spoken replies during calls are on and the shell reports a call. Nothing plays then, and
-   * every line a session or resident would speak goes to the held list instead.
+   * Whether a detected call silences every spoken line now: the shell reports a call and Mute
+   * spoken replies during calls is on. Off, a call changes nothing about what is spoken.
+   */
+  mutingForCall(): boolean {
+    // Every spoken line and every published state asks this, so without a call it must not read the config or the flags.
+    return this.callActive() && muteRuleMet(this.holdInputs());
+  }
+
+  /**
+   * Whether a detected call holds spoken lines now: the Spoken inbox announcements preview, Mute
+   * spoken replies during calls and Hold muted replies for after the call are on and the shell
+   * reports a call. Nothing plays then, and every line a session or resident would speak goes to
+   * the held list instead.
    */
   holdingForCall(): boolean {
-    return holdRuleMet(this.holdInputs());
+    return this.callActive() && holdRuleMet(this.holdInputs());
   }
 
   /** The rule's inputs, read once, so the decision and the log's reason for a change can never read different ones. */
   private holdInputs(): HoldInputs {
+    const { muteDuringCalls, holdDuringCalls } = this.deps.config().spokenReplies;
     return { voice: this.deps.enabled(VOICE_FLAG), preview: this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG),
-      setting: this.deps.config().spokenReplies.holdDuringCalls, call: this.callActive() };
+      mute: muteDuringCalls, hold: holdDuringCalls, call: this.callActive() };
   }
 
   /** The lines held during calls: the one queue, read on first use. */
@@ -608,7 +665,7 @@ export class VoiceStateStore {
    */
   private readonly heldPlayer: HeldLinePlayer = {
     play: (line, done) => {
-      if (this.callActive()) return "Wait for the call to end.";
+      if (this.mutingForCall()) return "Wait for the call to end.";
       if (this.deps.speakerMuted?.(line.speaker)) return `${line.name} is muted. Unmute it to play its replies.`;
       const reason = this.speakerUnavailable(line.voiceId);
       if (reason) return reason;
@@ -619,9 +676,9 @@ export class VoiceStateStore {
       const job = this.speech.open("announcement", "", null, {
         eventKey: "held:" + line.id + ":" + randomUUID(), priority: "interactive", heldLineId: line.id,
         voice: { engine: "neural", id: line.voiceId }, speaker: line.speaker, speakerName: line.name, kind: line.kind,
-        // Rechecked at every publication: a call, a source mute or the preview turning off stops it.
+        // Rechecked at every publication: a call that mutes, a source mute or the preview turning off stops it.
         valid: () => this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) &&
-          this.deps.config().speech.playback && !this.callActive() && !this.deps.speakerMuted?.(line.speaker) &&
+          this.deps.config().speech.playback && !this.mutingForCall() && !this.deps.speakerMuted?.(line.speaker) &&
           (!line.level || canPlayParts()) && this.callHolds.has(line.id),
         render: () => line.text,
         budget: () => line.level ?? null,
@@ -649,14 +706,17 @@ export class VoiceStateStore {
    * and for how long. `unread` at the end is the list's real unread count then, whether or not lines
    * were held when the call began. Never a word of any line.
    */
-  private logCall(detected: boolean, holding: boolean): void {
+  private logCall(inputs: HoldInputs, muting: boolean, holding: boolean): void {
     const now = this.deps.now();
-    if (detected && !this.callLogged) {
+    if (inputs.call && !this.callLogged) {
       this.callLogged = { since: now };
       const detection = this.report?.report.capabilities["call-detection"];
-      console.warn(`[voice] call detected holding=${holding ? "yes" : "no"} autoMute=${this.deps.config().autoMuteDuringCalls ? "on" : "off"} ` +
+      // `mute` and `hold` are the settings' own values as the rule reads them; `muting` and `holding` are what they decided.
+      console.warn(`[voice] call detected muting=${muting ? "yes" : "no"} holding=${holding ? "yes" : "no"} ` +
+        `muteSetting=${inputs.mute ? "on" : "off"} holdSetting=${inputs.hold ? "on" : "off"} ` +
+        `autoMute=${this.deps.config().autoMuteDuringCalls ? "on" : "off"} ` +
         `detection=${detection?.available === false ? "failing" : "ok"} ${this.holderFields(true)}`);
-    } else if (!detected && this.callLogged) {
+    } else if (!inputs.call && this.callLogged) {
       // A report that still says a call but has lapsed ended it here, not at the shell.
       this.logCallCleared(now, this.report?.report.callActive ? "shell-report-lapsed" : "shell-reported");
     }
@@ -670,22 +730,44 @@ export class VoiceStateStore {
       `reason=${reason} apps=${this.appsLast(boundaryUs)}`);
   }
 
+  /** Names each condition that moved since the last publication, so a log line can say which setting caused it. */
+  private changedConditions(now: HoldInputs): string {
+    const before = this.holdConditions;
+    // `startup` is the first publication; `other` is a change while none of the rule's inputs did.
+    if (!before) return "startup";
+    const labels = { call: ["call-started", "call-ended"], voice: ["voice-on", "voice-off"],
+      preview: ["preview-on", "preview-off"], mute: ["mute-on", "mute-off"], hold: ["hold-on", "hold-off"] } as const;
+    return (Object.keys(labels) as (keyof typeof labels)[])
+      .filter(key => before[key] !== now[key]).map(key => labels[key][now[key] ? 0 : 1]).join("+") || "other";
+  }
+
+  /**
+   * One line when a call starts silencing every spoken line and one when that ends, whatever the
+   * call itself did: the mute can start after the call (Mute spoken replies during calls turns on
+   * mid-call) or end before it (it turns off, and the next line plays). `reason` names every
+   * condition that moved, `mute-on` and `mute-off` being that setting. Never a word of any line.
+   */
+  private logMute(muting: boolean, now: HoldInputs): void {
+    const at = this.deps.now();
+    const reason = this.changedConditions(now);
+    if (muting) {
+      this.muteSince = at;
+      console.warn(`[voice] call mute started reason=${reason} setting=${now.mute ? "on" : "off"} preview=${now.preview ? "on" : "off"}`);
+    } else {
+      console.warn(`[voice] call mute ended reason=${reason} durationMs=${Math.round(at - this.muteSince)} setting=${now.mute ? "on" : "off"} preview=${now.preview ? "on" : "off"}`);
+    }
+  }
+
   /**
    * One line when lines start being held and one when that ends, whatever the call itself did: a
    * hold can start after the call (the setting or the preview turns on mid-call) or end before it.
    * `reason` names every condition that changed since the last publication (`call-ended`,
-   * `setting-off`, `preview-off`, `voice-off` and their opposites), `startup` when none did.
+   * `mute-off`, `hold-off`, `preview-off`, `voice-off` and their opposites), `startup` when none did.
    * `unread` is what the list holds at that moment. Never a word of any line.
    */
   private logHold(holding: boolean, now: HoldInputs): void {
     const at = this.deps.now();
-    const before = this.holdConditions;
-    const labels = { call: ["call-started", "call-ended"], voice: ["voice-on", "voice-off"],
-      preview: ["preview-on", "preview-off"], setting: ["setting-on", "setting-off"] } as const;
-    const changed = before ? (Object.keys(labels) as (keyof typeof labels)[])
-      .filter(key => before[key] !== now[key]).map(key => labels[key][now[key] ? 0 : 1]) : [];
-    // `startup` is the first publication; `other` is a hold that changed while none of the rule's inputs did.
-    const reason = before ? changed.join("+") || "other" : "startup";
+    const reason = this.changedConditions(now);
     if (holding) {
       this.holdSince = at;
       console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} ${this.holderFields(now.call)}`);
@@ -1059,8 +1141,11 @@ export class VoiceStateStore {
     const holdLimitUs = this.holdLimitMs() * 1000;
     const nowUs = this.hostNowUs();
     const servedDirect = !!last?.directive.localHold && last.issuedAt !== undefined;
+    // Retired direct grants track their own frozen roster binding independently, so they do not
+    // pin the active grant's `holdRoster` or falsely withdraw a fresh hold on a newer grant.
     const outstanding = press !== null || last?.press != null || servedDirect ||
-      [...this.releases.values()].some(release => nowUs - release.releasedAtUs < holdLimitUs);
+      [...this.releases.entries()].some(([rev, release]) =>
+        !this.isRetiredDirectRelease(rev, nowUs) && nowUs - release.releasedAtUs < holdLimitUs);
     if (!outstanding) {
       this.holdRoster = undefined;
       this.departedNames.clear();
@@ -1095,8 +1180,11 @@ export class VoiceStateStore {
     const capture = (!directPress || armed) && (!local || eligible) && voiceCaptures(state.mode) && granted && !this.manager?.held;
     this.captureBlock = capture ? undefined : !granted ? "microphone" : this.manager?.held ? "speaker"
       : local && !eligible ? "listener" : "grant";
+    const localHoldsEnabled = this.deps.enabled(VOICE_LOCAL_HOLDS_FLAG);
+    const microphoneDenied = !granted || state.reasons.includes("microphone");
     const sameCaptureForAnyRoster = sameSession && last.speechKey === speechKey && last.mode === state.mode && last.granted === granted &&
-      !!last.directive.localHold === armed && last.directive.capture === capture && sameInput && last.press === press;
+      !!last.directive.localHold === armed && last.directive.capture === capture && sameInput && last.press === press &&
+      ((localHoldsEnabled && !microphoneDenied) || this.servedLocalGrants.length === 0);
     const sameCapture = sameCaptureForAnyRoster && !rebound && (last.recipients === recipients || press !== null);
     // Protocol 4.0 reopens its microphone on every revision, dropping the unfinished phrase.
     const canUpdateTiming = Number(hello?.version.split(".")[1] ?? 0) >= 1;
@@ -1106,6 +1194,10 @@ export class VoiceStateStore {
     // The first-preview hold is Always-on only: a hold's preview shows as before.
     const firstPreviewVoicedMs = automatic && this.deps.enabled(VOICE_FIRST_PREVIEW_HOLD_FLAG) ? VOICE_FIRST_PREVIEW_VOICED_MS : undefined;
     const vocabulary = listenerVocabulary(hello, config.customWords, this.deps.enabled(VOICE_CUSTOM_WORDS_FLAG));
+    // Rebound retired grants against their own frozen binding even when the current capture takes
+    // the fast path (e.g. a fresh hold is down on a newer grant while an older grant's name rebinds).
+    const stopListeningNow = state.mode === "muted" || state.mode === "off" || this.listeningStopped();
+    this.pruneReboundServedLocalGrants(binding, previousBinding, conversing, nowUs, holdLimitUs, stopListeningNow, last?.directive);
     if (sameCapture && (!canUpdateTiming || (last.directive.endOfSpeechMs === endOfSpeechMs &&
         last.directive.separator === separator && last.directive.firstPreviewVoicedMs === firstPreviewVoicedMs &&
         JSON.stringify(last.directive.vocabulary) === JSON.stringify(vocabulary)))) return last.directive;
@@ -1150,21 +1242,35 @@ export class VoiceStateStore {
       !directed && !freshReadings && !previousLocal && "listener",
       directed && JSON.stringify(last!.directive.vocabulary) !== JSON.stringify(vocabulary) && "custom-words",
     ];
+    const servedGrant = last?.issuedAt !== undefined ? last.directive.localHold?.grant : undefined;
+    // Clear the rolling direct-grant window on safety, permission, settings, flag, or conversation
+    // boundaries; retire the previous grant on safe operational rotations so already-released
+    // draining holds can still post against its original bounds.
+    const invalidateLocalGrants = rebound || microphoneDenied || this.listeningStopped() ||
+      state.mode === "muted" || state.mode === "off" || !localHoldsEnabled ||
+      (last !== undefined && (!sameInput || last.directive.conversation?.generation !== generation));
+    if (invalidateLocalGrants) {
+      this.clearServedLocalGrants();
+    } else if (servedGrant && servedGrant !== localHold?.grant) {
+      this.retireServedLocalGrant(servedGrant, nowUs, this.holdRoster ?? anchor ?? last?.binding ?? binding);
+    }
     // A roster change alone keeps them, so a released hold still decoding or posting is delivered,
-    // unless one of its names now belongs to another agent.
+    // unless one of its names now belongs to another agent. Direct releases whose served grant stays
+    // in the rolling window are likewise kept across safe operational rotations.
     if (rebound || (!sameCaptureForAnyRoster && (!sameInput || last?.directive.localHold?.grant !== localHold?.grant || !keyTransition ||
         last?.speechKey !== speechKey || last?.granted !== granted))) {
       // A released hold still decoding keeps its words: its post is refused into Recently heard, in any
       // mode. A mute or Voice turned off is the operator asking to stop listening: those still discard it
       // (just below, with every release withdrawn earlier).
-      if (last && state.mode !== "muted" && state.mode !== "off") {
-        for (const [revision, release] of this.releases) {
-          if (nowUs - release.releasedAtUs < holdLimitUs) this.noteWithdrawnRelease(revision, release.at, directive, changeCauses(true));
+      const stopListening = state.mode === "muted" || state.mode === "off";
+      for (const [revision, release] of this.releases) {
+        if (!invalidateLocalGrants && this.directReleaseRetained(revision, release, nowUs)) continue;
+        if (last && !stopListening && nowUs - release.releasedAtUs < holdLimitUs) {
+          this.noteWithdrawnRelease(revision, release.at, directive, changeCauses(true));
         }
+        this.releases.delete(revision);
       }
-      this.releases.clear();
     }
-    const servedGrant = last?.issuedAt !== undefined ? last.directive.localHold?.grant : undefined;
     // The press the key is still down on: this directive's, or the last one's when only the mode moved
     // off push-to-talk (to Always-on, say) while the shell still reports that same key down.
     const heldPress = press ?? (last?.press != null && this.report?.report.pushToTalk === true &&
@@ -1263,6 +1369,7 @@ export class VoiceStateStore {
    * discards it, and a post that arrives anyway, even after listening resumed, is an ordinary refusal.
    */
   private noteListeningStopped() {
+    this.clearServedLocalGrants();
     this.forgetWithdrawals();
     this.stoppedListeningAt = Date.now();
   }
@@ -1489,6 +1596,7 @@ export class VoiceStateStore {
   retireCapture(instance: string) {
     if (this.hello?.speechInstance === instance) {
       this.hello = null;
+      this.clearServedLocalGrants();
       this.publish(); // Wake outstanding directive polls to recheck the lease.
     }
     if (!this.captureGrants.load()) return false;
@@ -1561,15 +1669,156 @@ export class VoiceStateStore {
       if (listener?.hello.reconcilesDirectOnsets) this.servedOnsetGrants++;
     }
     last.issuedAt = (this.deps.wallNow ?? Date.now)();
+    if (directive.localHold) {
+      this.recordServedLocalGrant(owner, directive.localHold, this.directCapture!.grantFromUs, last.issuedAt);
+    }
     if (this.formCaptures.active || listener?.formActivity || directive.conversation) last.issuedHostUs = this.hostNowUs();
     this.manager?.captureGranted(last.issuedAt);
   }
 
-  private servedDirectPress(directive: VoiceListenerDirective, revision: string | undefined) {
+  private clearServedLocalGrants(): void {
+    this.servedLocalGrants = [];
+  }
+
+  private hasReleaseForGrant(grant: string): boolean {
+    const prefix = grant + ":";
+    for (const revision of this.releases.keys()) {
+      if (revision.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  private isRetiredDirectRelease(revision: string, nowUs: number): boolean {
+    return this.liveServedLocalGrants(nowUs).some(entry =>
+      entry.withdrawnAtUs !== undefined && revision.startsWith(entry.grant + ":"));
+  }
+
+  private liveServedLocalGrants(nowUs = this.hostNowUs()): ServedLocalGrant[] {
+    const live = (entry: ServedLocalGrant) =>
+      entry.withdrawnAtUs === undefined ||
+      (nowUs - entry.withdrawnAtUs < entry.holdLimitMs * 1000 &&
+        (this.lastLocalReleaseUs < entry.withdrawnAtUs || this.hasReleaseForGrant(entry.grant)));
+    if (this.servedLocalGrants.some(entry => !live(entry)) || this.servedLocalGrants.length > MAX_SERVED_LOCAL_GRANTS) {
+      this.servedLocalGrants = this.servedLocalGrants.filter(live).slice(-MAX_SERVED_LOCAL_GRANTS);
+    }
+    return this.servedLocalGrants;
+  }
+
+  private dropReleasesForGrants(grants: Iterable<string>): void {
+    const evicted = new Set(grants);
+    if (!evicted.size) return;
+    for (const revision of this.releases.keys()) {
+      const sep = revision.indexOf(":");
+      if (sep >= 0 && evicted.has(revision.slice(0, sep))) this.releases.delete(revision);
+    }
+  }
+
+  private recordServedLocalGrant(ownerId: string, localHold: NonNullable<VoiceListenerDirective["localHold"]>,
+    grantFromUs: number, issuedAt: number): void {
+    const nowUs = this.hostNowUs();
+    const holdLimitMs = localHold.holdLimitMs ?? this.holdLimitMs();
+    // Only directive() retires grants via retireServedLocalGrant() with the pre-replacement roster binding.
+    const grants = this.liveServedLocalGrants(nowUs).filter(entry =>
+      entry.withdrawnAtUs !== undefined && entry.grant !== localHold.grant);
+    grants.push({ grant: localHold.grant, session: localHold.session, ownerId, grantFromUs, issuedAt, holdLimitMs });
+    if (grants.length > MAX_SERVED_LOCAL_GRANTS) {
+      const evicted = grants.splice(0, grants.length - MAX_SERVED_LOCAL_GRANTS);
+      this.dropReleasesForGrants(evicted.map(entry => entry.grant));
+    }
+    this.servedLocalGrants = grants;
+  }
+
+  private retireServedLocalGrant(grant: string, withdrawnAtUs: number, rosterBinding?: RosterBinding): void {
+    for (const entry of this.servedLocalGrants) {
+      if (entry.grant === grant && entry.withdrawnAtUs === undefined) {
+        entry.withdrawnAtUs = withdrawnAtUs;
+        if (rosterBinding) entry.rosterBinding = rosterBinding;
+      }
+    }
+  }
+
+  /**
+   * Evict only retired direct grants whose frozen roster binding (or the preceding roster step)
+   * rebound to a different agent, withdrawing any retained release for those evicted grants without
+   * disturbing a newer active grant's own binding.
+   */
+  private pruneReboundServedLocalGrants(binding: RosterBinding, previousBinding: RosterBinding | undefined,
+    conversing: boolean, nowUs: number, holdLimitUs: number, stopListening: boolean,
+    nextDirective?: VoiceListenerDirective): void {
+    if (conversing || !this.servedLocalGrants.length) return;
+    const stepRebound = previousBinding !== undefined && !sameBinding(previousBinding, binding) &&
+      rosterRebound(previousBinding, binding);
+    const evicted = new Set<string>();
+    const kept: ServedLocalGrant[] = [];
+    for (const entry of this.liveServedLocalGrants(nowUs)) {
+      if (entry.withdrawnAtUs !== undefined && entry.rosterBinding &&
+          (stepRebound || (!sameBinding(entry.rosterBinding, binding) && rosterRebound(entry.rosterBinding, binding)))) {
+        evicted.add(entry.grant);
+      } else {
+        kept.push(entry);
+      }
+    }
+    if (!evicted.size) return;
+    this.servedLocalGrants = kept;
+    for (const [revision, release] of this.releases) {
+      const sep = revision.indexOf(":");
+      if (sep < 0 || !evicted.has(revision.slice(0, sep))) continue;
+      if (!stopListening && nextDirective && nowUs - release.releasedAtUs < holdLimitUs) {
+        this.noteWithdrawnRelease(revision, release.at, nextDirective, ["roster-rebound"]);
+      }
+      this.releases.delete(revision);
+    }
+  }
+
+  private directReleaseRetained(revision: string, release: { pressedAtUs: number; releasedAtUs: number }, nowUs: number): boolean {
+    const ownerId = this.captureListener()?.ownerId;
+    if (!ownerId) return false;
+    return this.liveServedLocalGrants(nowUs).some(entry =>
+      entry.ownerId === ownerId &&
+      revision === `${entry.grant}:${release.pressedAtUs}` &&
+      release.pressedAtUs >= entry.grantFromUs &&
+      (entry.withdrawnAtUs === undefined || release.releasedAtUs <= entry.withdrawnAtUs) &&
+      nowUs - release.releasedAtUs < entry.holdLimitMs * 1000
+    );
+  }
+
+  /** Whether `revision` carries the `<grant>:<pressUs>` prefix of the active or a retained Direct push-to-talk grant. */
+  isDirectHoldRevision(revision: string | undefined, directive = this.directive()): boolean {
+    if (!revision) return false;
+    if (directive.localHold && revision.startsWith(directive.localHold.grant + ":")) return true;
+    const ownerId = this.captureListener()?.ownerId;
+    if (!ownerId) return false;
+    return this.liveServedLocalGrants().some(entry => entry.ownerId === ownerId && revision.startsWith(entry.grant + ":"));
+  }
+
+  private servedDirectGrant(directive: VoiceListenerDirective, revision: string | undefined, allowRetired = false):
+    { press: number; retired: boolean; issuedAt?: number; holdLimitMs: number; withdrawnAtUs?: number } | undefined {
+    if (!revision) return;
     const grant = directive.localHold?.grant;
-    if (!grant || !revision || !this.directCapture || this.lastDirective?.issuedAt === undefined) return;
-    const press = Number(revision.slice(grant.length + 1));
-    if (revision === `${grant}:${press}` && Number.isSafeInteger(press) && press >= this.directCapture.grantFromUs) return press;
+    if (grant && this.directCapture && this.lastDirective?.issuedAt !== undefined) {
+      const press = Number(revision.slice(grant.length + 1));
+      if (revision === `${grant}:${press}` && Number.isSafeInteger(press) && press >= this.directCapture.grantFromUs) {
+        const active = this.servedLocalGrants.findLast(entry => entry.grant === grant && entry.withdrawnAtUs === undefined);
+        return { press, retired: false, issuedAt: active?.issuedAt ?? this.lastDirective.issuedAt,
+          holdLimitMs: active?.holdLimitMs ?? this.holdLimitMs() };
+      }
+    }
+    if (!allowRetired) return;
+    const ownerId = this.captureListener()?.ownerId;
+    if (!ownerId || !this.deps.enabled(VOICE_LOCAL_HOLDS_FLAG) || this.listeningStopped()) return;
+    const grants = this.liveServedLocalGrants();
+    for (let i = grants.length - 1; i >= 0; i--) {
+      const entry = grants[i]!;
+      if (entry.ownerId !== ownerId || entry.withdrawnAtUs === undefined) continue;
+      const press: number = Number(revision.slice(entry.grant.length + 1));
+      if (revision !== `${entry.grant}:${press}` || !Number.isSafeInteger(press) || press < entry.grantFromUs) continue;
+      if (press >= entry.withdrawnAtUs) continue;
+      return { press, retired: true, issuedAt: entry.issuedAt, holdLimitMs: entry.holdLimitMs, withdrawnAtUs: entry.withdrawnAtUs };
+    }
+  }
+
+  private servedDirectPress(directive: VoiceListenerDirective, revision: string | undefined) {
+    return this.servedDirectGrant(directive, revision, false)?.press;
   }
 
   private activeDirectPress(directive: VoiceListenerDirective, revision: string | undefined) {
@@ -1586,7 +1835,7 @@ export class VoiceStateStore {
     const state = this.state();
     const directive = this.directive(state);
     const release = revision && this.releasedCapture(revision);
-    const direct = !!directive.localHold && revision?.startsWith(directive.localHold.grant + ":");
+    const direct = this.isDirectHoldRevision(revision, directive);
     if (release) return allowReleased && withinReleasedHold(onsetUs, release) ? (direct ? "direct" : "held") : undefined;
     if (direct) {
       const press = this.activeDirectPress(directive, revision);
@@ -1599,17 +1848,27 @@ export class VoiceStateStore {
   }
 
   /** The private pipe can outpace either shell POST. Bind its completed pair to the
-   * served grant and consume physical intervals in order, including when both POSTs were lost. */
+   * served grant (or a retained recently rotated grant) and consume physical intervals in order,
+   * including when both POSTs were lost. */
   private confirmLocalRelease(directive: VoiceListenerDirective, revision: string | undefined, releaseUs: number, utteranceId?: string): boolean {
-    const press = this.servedDirectPress(directive, revision);
-    if (!revision || press === undefined) return false;
+    if (this.automaticCall) return false;
+    const direct = this.servedDirectGrant(directive, revision, true);
+    if (!revision || !direct) return false;
+    const { press, retired, withdrawnAtUs, issuedAt, holdLimitMs } = direct;
     const now = this.hostNowUs();
     const confirmed = this.releases.get(revision);
+    // A retired grant only delivers a hold that finished before withdrawal; a partial hold cut off
+    // at or after withdrawal stays refused so its words wait in Recently heard instead of routing.
+    if (retired && withdrawnAtUs !== undefined) {
+      const releasedBeforeWithdrawal = releaseUs < withdrawnAtUs ||
+        (releaseUs === withdrawnAtUs && confirmed?.releasedAtUs === releaseUs);
+      if (!releasedBeforeWithdrawal) return false;
+    }
     // Keep the physical release in key order while the listener re-decodes audio at the returned cutoff.
     const clippedRetry = revision === this.clippedRetryRevision &&
       confirmed?.releasedAtUs === releaseUs && releaseUs === this.lastLocalReleaseUs;
     const sameUtteranceRetry = utteranceId !== undefined && confirmed?.retryUtteranceId === utteranceId;
-    const holdLimitUs = this.holdLimitMs() * 1000;
+    const holdLimitUs = holdLimitMs * 1000;
     if (!Number.isSafeInteger(releaseUs) || (press <= this.lastLocalReleaseUs && !clippedRetry && !sameUtteranceRetry) || releaseUs <= press || releaseUs > now ||
         releaseUs - press >= holdLimitUs || now - releaseUs >= holdLimitUs) return false;
     if (confirmed) {
@@ -1624,7 +1883,7 @@ export class VoiceStateStore {
     }
     this.lastLocalReleaseUs = Math.max(this.lastLocalReleaseUs, releaseUs);
     if (releaseUs === this.lastLocalReleaseUs) this.clippedRetryRevision = undefined;
-    this.recordRelease(revision, press, releaseUs, this.lastDirective?.issuedAt);
+    this.recordRelease(revision, press, releaseUs, issuedAt);
     if (this.preview?.directPress !== undefined && this.preview.directPress <= press) this.publish();
     return true;
   }
@@ -1636,7 +1895,7 @@ export class VoiceStateStore {
     const revision = this.resolveCaptureRevision(submitted, directive);
     if (releaseUs !== undefined) {
       if (!this.confirmLocalRelease(directive, revision, releaseUs, utteranceId)) return { kind: "rejected" };
-    } else if (directive.localHold && revision?.startsWith(directive.localHold.grant + ":")) {
+    } else if (this.isDirectHoldRevision(revision, directive)) {
       return { kind: "rejected" };
     }
     if (this.automaticCall) {
@@ -1657,6 +1916,11 @@ export class VoiceStateStore {
           now - endMs * 1000 > 60_000_000 || conflict) {
         this.publish();
         return { kind: "rejected" };
+      }
+      // The physical onset can precede the last frame even when recognition
+      // arrives on the resumed grant. Carry only the authenticated overlap.
+      if (phrase.overlapJob && phrase.stoppedUs !== undefined && onsetUs < phrase.stoppedUs) {
+        this.conversation?.readbackOverlap(onsetUs, phrase.overlapJob);
       }
       return { kind: "current" };
     }
@@ -1764,6 +2028,7 @@ export class VoiceStateStore {
       this.preview = undefined;
       this.lastMode = "off";
       this.pushToTalkSession = undefined;
+      this.clearServedLocalGrants();
       return voiceStateOff();
     }
     const now = this.deps.now();
@@ -1867,7 +2132,7 @@ export class VoiceStateStore {
         { pushToTalkBlocked: this.holdBlock!.reason }),
       planFormsByVoice: config.planFormsByVoice,
       ...(this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) && {
-        callHold: this.callHolds.summary(), speakerMuteRevision: this.speakerMuteRevision,
+        callHold: { ...this.callHolds.summary(), muting: this.mutingForCall(), call: this.callActive() }, speakerMuteRevision: this.speakerMuteRevision,
       }),
       muted: config.muted,
       mode,
@@ -1982,6 +2247,7 @@ export class VoiceStateStore {
     if (!ownerId || ownerId !== nextOwnerId || live?.hello.backend !== hello.backend ||
         live.speechInstance !== speechInstance || live.captureProof?.pid !== capturePid) {
       this.lastDirective = undefined;
+      this.clearServedLocalGrants();
       this.releases.clear();
       this.latestRelease = undefined;
     }
@@ -2051,7 +2317,8 @@ export class VoiceStateStore {
     if (!staleKey && eventAt !== undefined) keyChangedHostUs = eventAt;
     else if (down !== (heldSince !== null)) keyChangedHostUs = order ?? null;
     if (eventAt !== undefined && (!staleKey || ambiguousRelease)) this.lastPhysicalKeyHostUs = eventAt;
-    if (this.lastDirective?.directive.localHold && keyChangedHostUs !== null && keyChangedHostUs !== lastChange) {
+    if ((this.lastDirective?.directive.localHold || this.servedLocalGrants.length > 0) &&
+        keyChangedHostUs !== null && keyChangedHostUs !== lastChange) {
       this.localKeyHistory.push(keyChangedHostUs);
       if (this.localKeyHistory.length > 16) this.discardedKeyThrough = this.localKeyHistory.shift()!;
     }
@@ -2104,6 +2371,7 @@ export class VoiceStateStore {
     if (this.hello && !this.backendSelected(this.hello.hello.backend)) {
       this.hello = null;
       this.lastDirective = undefined;
+      this.clearServedLocalGrants();
     }
     const enabled = this.deps.enabled(VOICE_FLAG);
     // Held lines store spoken words, and only Voice with the preview on can show or clear them.
@@ -2127,13 +2395,19 @@ export class VoiceStateStore {
       // A routing question stops for three different reasons: say which one, since only the call is the detector's.
       this.manager?.stopAll("ask", muted ? "muted" : config?.listeningMode === "push-to-talk" ? "push-to-talk" : "call-auto-mute");
     }
-    // A call that holds lines (Hold spoken replies during calls) starts and ends once each. Its
-    // start retires every line waiting or playing, keeping each announcement in the held list, and
-    // stops Mission Control's own lines too. Its end plays nothing: the list waits for the operator.
+    // A call that mutes (Mute spoken replies during calls) silences every line while it lasts. One
+    // that also holds (Hold muted replies for after the call) starts and ends once each: its start
+    // retires every line waiting or playing, keeping each announcement in the held list, and stops
+    // Mission Control's own lines too. Its end plays nothing: the list waits for the operator.
     const conditions = this.holdInputs();
     const holding = holdRuleMet(conditions);
-    // The call itself is logged whether or not Voice is on: only whether lines are held depends on the flags.
-    this.logCall(conditions.call, holding);
+    const muting = muteRuleMet(conditions);
+    // The call itself is logged whether or not Voice is on: only whether lines are muted or held depends on the flags.
+    this.logCall(conditions, muting, holding);
+    if (muting !== this.mutingCall) {
+      this.mutingCall = muting;
+      this.logMute(muting, conditions);
+    }
     if (holding !== this.holdingCall) {
       this.holdingCall = holding;
       this.logHold(holding, conditions);
@@ -2144,13 +2418,13 @@ export class VoiceStateStore {
     if (holding) {
       this.manager?.holdAnnouncementsForCall((announcement, delivered) => { this.holdLine(announcement, delivered); });
       this.manager?.stopAll(undefined, "call-hold");
-    } else if (enabled && this.callActive()) {
-      // Without the hold, a detected call still silences announcements even with call auto-mute
-      // off, and a focus confirmation whatever its stage: one already handed to the listener stops
-      // through the listener's stop handshake. Holding the talk key silences a confirmation too.
-      this.manager?.stopAll("announcement", "call");
-      this.manager?.stopAll("reply", "call");
-      this.manager?.stopAll("confirmation", "call");
+    } else if (enabled && muting) {
+      // Without the hold, a call that mutes still silences every spoken line, even with call
+      // auto-mute off: announcements, replies, a focus confirmation whatever its stage, a voice
+      // sample and a routing question. One already handed to the listener stops through the
+      // listener's stop handshake. A call that does not mute reaches none of this: what is playing
+      // keeps playing.
+      this.manager?.stopAll(undefined, "call");
     } else if (enabled && this.state().mode === "push-to-talk") {
       this.manager?.stopAll("confirmation", "push-to-talk");
       // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
@@ -2426,12 +2700,14 @@ export class VoiceStateStore {
     this.held = undefined;
     this.heldJob = undefined;
     this.holdingCall = false;
+    this.mutingCall = false;
     this.holderSamples = [];
     this.evictedHolder = undefined;
     this.callFloorUs = undefined;
     this.reportSampleUs = undefined;
     this.pushToTalkSession = undefined;
     this.directCapture = undefined;
+    this.clearServedLocalGrants();
     this.servedOnsetGrants = 0;
     this.closedPreviewThroughUs = -1;
     this.lastLocalReleaseUs = -1;

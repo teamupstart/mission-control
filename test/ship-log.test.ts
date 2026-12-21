@@ -2,10 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { TrendingDown, TrendingUp } from "lucide-react";
 import type { InspectorInspection } from "../src/shared/types.ts";
 import { costPerPrToday } from "../src/shared/cost.ts";
 import type { FleetCost } from "../src/shared/types.ts";
-import { ShipLogPage } from "../src/web/components/ShipLogPage.tsx";
+import { Icon } from "../src/web/components/Icon.tsx";
+import { ShipLogPage, ShipLogTrendNote } from "../src/web/components/ShipLogPage.tsx";
 import { PrLink, sessionHandle } from "../src/web/components/settings-console.tsx";
 import {
   PR_STANDINGS,
@@ -538,4 +540,60 @@ test("the Ship log renders its heading and range chips before the ledger answers
   assert.match(html, /Reading the ledger/);
   // Nothing has been read, so nothing is claimed - least of all an empty week.
   assert.doesNotMatch(html, /No pull request was adopted/);
+});
+
+test("ShipLogTrendNote renders distinct decorative icons for positive and negative deltas and omits them for zero or unknown prior", () => {
+  const upIcon = renderToStaticMarkup(createElement(Icon, { icon: TrendingUp, size: "xs" }));
+  const downIcon = renderToStaticMarkup(createElement(Icon, { icon: TrendingDown, size: "xs" }));
+  assert.notEqual(upIcon, downIcon, "TrendingUp and TrendingDown must emit distinct SVG geometry");
+  assert.match(upIcon, /aria-hidden="true"/);
+  assert.match(downIcon, /aria-hidden="true"/);
+
+  const positive = renderToStaticMarkup(
+    createElement(ShipLogTrendNote, {
+      summary: { delta: 3, priorKnown: true },
+      priorLabel: "vs last week",
+    }),
+  );
+  assert.match(positive, /class="shiplog-kpi-note is-up"/);
+  assert.match(positive, /<span class="shiplog-kpi-glyph" aria-hidden="true">/);
+  assert.ok(positive.includes(upIcon), "positive delta must render TrendingUp");
+  assert.ok(!positive.includes(downIcon), "positive delta must not render TrendingDown");
+  assert.ok(positive.includes("+3 vs last week"));
+
+  const negative = renderToStaticMarkup(
+    createElement(ShipLogTrendNote, {
+      summary: { delta: -2, priorKnown: true },
+      priorLabel: "vs last week",
+    }),
+  );
+  assert.match(negative, /class="shiplog-kpi-note is-down"/);
+  assert.match(negative, /<span class="shiplog-kpi-glyph" aria-hidden="true">/);
+  assert.ok(negative.includes(downIcon), "negative delta must render TrendingDown");
+  assert.ok(!negative.includes(upIcon), "negative delta must not render TrendingUp");
+  assert.ok(negative.includes("-2 vs last week"));
+
+  const zero = renderToStaticMarkup(
+    createElement(ShipLogTrendNote, {
+      summary: { delta: 0, priorKnown: true },
+      priorLabel: "vs last week",
+    }),
+  );
+  assert.match(zero, /class="shiplog-kpi-note is-flat"/);
+  assert.doesNotMatch(zero, /shiplog-kpi-glyph/);
+  assert.doesNotMatch(zero, /<svg\b/);
+  assert.ok(zero.includes("level vs last week"));
+
+  for (const delta of [4, -4, 0]) {
+    const unknownPrior = renderToStaticMarkup(
+      createElement(ShipLogTrendNote, {
+        summary: { delta, priorKnown: false },
+        priorLabel: "vs the 30 before",
+      }),
+    );
+    assert.match(unknownPrior, /class="shiplog-kpi-note is-flat"/);
+    assert.doesNotMatch(unknownPrior, /shiplog-kpi-glyph/);
+    assert.doesNotMatch(unknownPrior, /<svg\b/);
+    assert.ok(unknownPrior.includes("no earlier comparison in range"));
+  }
 });

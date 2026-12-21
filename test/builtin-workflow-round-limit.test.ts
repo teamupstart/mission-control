@@ -20,10 +20,16 @@ const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { freezeWorkflowRunIntent } = await import("../src/server/workflows/intent-fingerprint.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { BUILTIN_WORKFLOWS } = await import("../src/server/workflows/builtin-workflows.ts");
-const { NO_MISTAKES_REVIEW_WORKFLOW_ID } = await import("../src/shared/builtin-workflow.ts");
+const {
+  BUG_FIX_REVIEW_WORKFLOW_ID,
+  builtinWorkflowId,
+  DOCUMENTATION_REVIEW_WORKFLOW_ID,
+  GENERAL_REVIEW_WORKFLOW_SLUG,
+  LOCAL_PLAN_VALIDATION_WORKFLOW_ID,
+  NO_MISTAKES_REVIEW_WORKFLOW_ID,
+  PLAN_VALIDATION_WORKFLOW_ID,
+} = await import("../src/shared/builtin-workflow.ts");
 const { WORKFLOW_LIMITS } = await import("../src/shared/workflow.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 
 const db = openDb();
 after(() => {
@@ -170,7 +176,7 @@ test("unreadable built-in repair overrides fall back without losing the valid li
     WHERE workflow_id = ?`).run(savedRounds, '{"maxRounds":', NO_MISTAKES_REVIEW_WORKFLOW_ID);
   const defaults = store.getWorkflow(NO_MISTAKES_REVIEW_WORKFLOW_ID)?.bindingDefaults;
   assert.equal(defaults?.maxRepairRounds, savedRounds);
-  assert.deepEqual(defaults?.judgeRepairPolicy, { maxRounds: 7, exhaustion: "skip" });
+  assert.deepEqual(defaults?.judgeRepairPolicy, { maxRounds: 5, exhaustion: "skip" });
 });
 
 test("the round-limit route saves a built-in's rounds and refuses everything else", async () => {
@@ -253,7 +259,7 @@ test("a new binding of a built-in starts from the saved rounds; an existing one 
   const before = bind("before");
   assert.equal(before.ok, true);
   assert.equal(before.ok && before.value.maxRepairRounds, SHIPPED_ROUNDS);
-  assert.deepEqual(before.ok && before.value.judgeRepairPolicy, { maxRounds: 7, exhaustion: "skip" });
+  assert.deepEqual(before.ok && before.value.judgeRepairPolicy, { maxRounds: 5, exhaustion: "skip" });
 
   const saved = workflows.setBuiltinRoundLimit(NO_MISTAKES_REVIEW_WORKFLOW_ID, 11);
   assert.equal(saved.ok, true);
@@ -306,6 +312,46 @@ test("every shipped built-in saves and reads back its own rounds, at both accept
   }
 });
 
+test("all six built-in workflows ship their per-workflow round and per-judge limits immediately for new bindings", () => {
+  const { registry, workflows } = fixture();
+  const expected = new Map<string, { maxRepairRounds: number; judgeRepairPolicy: { maxRounds: number; exhaustion: "skip" } }>([
+    [NO_MISTAKES_REVIEW_WORKFLOW_ID, { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } }],
+    [builtinWorkflowId(GENERAL_REVIEW_WORKFLOW_SLUG), { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } }],
+    [BUG_FIX_REVIEW_WORKFLOW_ID, { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } }],
+    [PLAN_VALIDATION_WORKFLOW_ID, { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } }],
+    [LOCAL_PLAN_VALIDATION_WORKFLOW_ID, { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } }],
+    [DOCUMENTATION_REVIEW_WORKFLOW_ID, { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } }],
+  ]);
+  assert.equal(BUILTIN_WORKFLOWS.length, expected.size);
+  for (const builtin of BUILTIN_WORKFLOWS) {
+    const id = builtin.definition.id;
+    const limits = expected.get(id);
+    assert.ok(limits, id);
+    const definition = workflows.store.getWorkflow(id)!;
+    assert.equal(definition.bindingDefaults.maxRepairRounds, limits.maxRepairRounds, id);
+    assert.deepEqual(definition.bindingDefaults.judgeRepairPolicy, limits.judgeRepairPolicy, id);
+    for (const version of workflows.store.listWorkflowVersions(id)) {
+      assert.equal(version.bindingDefaults.maxRepairRounds, limits.maxRepairRounds, version.id);
+      assert.deepEqual(version.bindingDefaults.judgeRepairPolicy, limits.judgeRepairPolicy, version.id);
+    }
+    const sessionId = `session-${id}`;
+    registry.applyDiscovery([{
+      syntheticId: sessionId, agent: "claude", name: sessionId, nameSource: "process",
+      cwd: `/repo-${sessionId}`, gitBranch: "feature", gitRoot: `/repo-${sessionId}`, repoRoot: `/repo-${sessionId}`,
+      pid: 1, tty: `tty-${sessionId}`, terminals: [], startedAt: 1,
+    } as DiscoveredSession]);
+    const bound = workflows.createBinding({
+      workflowVersionId: definition.currentVersionId!,
+      sessionId,
+      triggerMode: "manual",
+      deliveryMode: "preview",
+    });
+    assert.equal(bound.ok, true, id);
+    assert.equal(bound.ok && bound.value.maxRepairRounds, limits.maxRepairRounds, id);
+    assert.deepEqual(bound.ok && bound.value.judgeRepairPolicy, limits.judgeRepairPolicy, id);
+  }
+});
+
 test("built-in judge overrides validate, coexist with the legacy round limit, and snapshot on binding", async () => {
   const { store, putRounds, request } = fixture();
   const workflowId = NO_MISTAKES_REVIEW_WORKFLOW_ID;
@@ -316,60 +362,45 @@ test("built-in judge overrides validate, coexist with the legacy round limit, an
     assert.equal(response.status, 200);
     return ((await response.json()) as { workflow: WorkflowDefinition }).workflow.bindingDefaults;
   };
-  const bind = (id: string) => store.insertBinding({
+  const bind = (id: string, judgeRepairPolicy?: null) => store.insertBinding({
     id, workflowVersionId: versionId, noteKey: id, sessionId: id, sessionName: id,
     sessionAgent: "claude", sessionCwd: null, sessionRepoRoot: null,
-    triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 15, now: 1,
+    triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 15,
+    ...(judgeRepairPolicy !== undefined ? { judgeRepairPolicy } : {}),
+    now: 1,
   });
-  const toggle = (enabled: boolean) => applyFeatureFlagIntent({
-    kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
-  });
-  assert.ok(toggle(false).ok);
-  const beforePreview = bind("before-preview");
-  assert.equal(beforePreview.judgeRepairPolicy, undefined);
+  const legacyBinding = bind("legacy-binding", null);
+  assert.equal(legacyBinding.judgeRepairPolicy, undefined);
 
-  assert.ok(toggle(true).ok);
-  try {
-    const beforeEdit = bind("before-edit");
-    assert.deepEqual(beforeEdit.judgeRepairPolicy, { maxRounds: 7, exhaustion: "skip" });
-    assert.equal((await putRounds(workflowId, { maxRepairRounds: 18, judgeRepairPolicy: policy })).status, 200);
-    const saved = await readDefaults();
-    assert.equal(saved.maxRepairRounds, 18);
-    assert.deepEqual(saved.judgeRepairPolicy, policy);
-    for (const judgeRepairPolicy of [
-      { ...policy, maxRounds: 0 },
-      { ...policy, maxRounds: 41 },
-      { ...policy, maxRounds: 39.5 },
-      { ...policy, exhaustion: "fail" },
-    ]) {
-      assert.equal((await putRounds(workflowId, { maxRepairRounds: 15, judgeRepairPolicy })).status, 400);
-      assert.deepEqual(await readDefaults(), saved);
-    }
-
-    assert.ok(toggle(false).ok);
-    const previewDisabled = await putRounds(workflowId, {
-      maxRepairRounds: 21, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" },
-    });
-    assert.equal(previewDisabled.status, 404);
+  const beforeEdit = bind("before-edit");
+  assert.deepEqual(beforeEdit.judgeRepairPolicy, { maxRounds: 5, exhaustion: "skip" });
+  assert.equal((await putRounds(workflowId, { maxRepairRounds: 18, judgeRepairPolicy: policy })).status, 200);
+  const saved = await readDefaults();
+  assert.equal(saved.maxRepairRounds, 18);
+  assert.deepEqual(saved.judgeRepairPolicy, policy);
+  for (const judgeRepairPolicy of [
+    { ...policy, maxRounds: 0 },
+    { ...policy, maxRounds: 41 },
+    { ...policy, maxRounds: 39.5 },
+    { ...policy, exhaustion: "fail" },
+  ]) {
+    assert.equal((await putRounds(workflowId, { maxRepairRounds: 15, judgeRepairPolicy })).status, 400);
     assert.deepEqual(await readDefaults(), saved);
-    assert.ok(toggle(true).ok);
-
-    assert.equal((await putRounds(workflowId, { maxRepairRounds: 19 })).status, 200);
-    assert.deepEqual(store.getWorkflow(workflowId)?.bindingDefaults.judgeRepairPolicy, policy);
-    assert.ok(store.listWorkflowVersions(workflowId).every(({ bindingDefaults }) =>
-      bindingDefaults.maxRepairRounds === 19 && bindingDefaults.judgeRepairPolicy?.maxRounds === 40
-        && bindingDefaults.judgeRepairPolicy.exhaustion === "pause"));
-    const afterEdit = bind("after-edit");
-    assert.deepEqual(afterEdit.judgeRepairPolicy, policy);
-    assert.deepEqual(store.getBinding(beforeEdit.id)?.judgeRepairPolicy, beforeEdit.judgeRepairPolicy);
-    assert.equal(store.getBinding(beforePreview.id)?.judgeRepairPolicy, undefined);
-
-    assert.equal((await putRounds(workflowId, { maxRepairRounds: null, judgeRepairPolicy: null })).status, 200);
-    assert.deepEqual(store.getWorkflow(workflowId)?.bindingDefaults, shipped.definition.bindingDefaults);
-    assert.deepEqual(store.getBinding(afterEdit.id)?.judgeRepairPolicy, policy);
-  } finally {
-    toggle(false);
   }
+
+  assert.equal((await putRounds(workflowId, { maxRepairRounds: 19 })).status, 200);
+  assert.deepEqual(store.getWorkflow(workflowId)?.bindingDefaults.judgeRepairPolicy, policy);
+  assert.ok(store.listWorkflowVersions(workflowId).every(({ bindingDefaults }) =>
+    bindingDefaults.maxRepairRounds === 19 && bindingDefaults.judgeRepairPolicy?.maxRounds === 40
+      && bindingDefaults.judgeRepairPolicy.exhaustion === "pause"));
+  const afterEdit = bind("after-edit");
+  assert.deepEqual(afterEdit.judgeRepairPolicy, policy);
+  assert.deepEqual(store.getBinding(beforeEdit.id)?.judgeRepairPolicy, beforeEdit.judgeRepairPolicy);
+  assert.equal(store.getBinding(legacyBinding.id)?.judgeRepairPolicy, undefined);
+
+  assert.equal((await putRounds(workflowId, { maxRepairRounds: null, judgeRepairPolicy: null })).status, 200);
+  assert.deepEqual(store.getWorkflow(workflowId)?.bindingDefaults, shipped.definition.bindingDefaults);
+  assert.deepEqual(store.getBinding(afterEdit.id)?.judgeRepairPolicy, policy);
 });
 
 for (const legacy of [false, true]) {
@@ -383,9 +414,6 @@ for (const legacy of [false, true]) {
     const originalPolicy = { maxRounds: 3, exhaustion: "pause" } as const;
     const laterPolicy = { maxRounds: 9, exhaustion: "skip" } as const;
     const expectedPolicy = legacy ? undefined : originalPolicy;
-    const flag = (enabled: boolean) => applyFeatureFlagIntent({
-      kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
-    });
     const name = legacy ? "legacy-anchor" : "configured-anchor";
     const primary = join(home, name, "primary");
     const secondary = join(home, name, "secondary");
@@ -399,19 +427,31 @@ for (const legacy of [false, true]) {
     const baseline = "a".repeat(40);
 
     try {
-      assert.ok(flag(!legacy).ok);
-      if (!legacy) assert.ok(workflows.setBuiltinRoundLimit(workflowId, 15, undefined, originalPolicy).ok);
       registry.applyDiscovery([discover(originalId, 1), discover(replacementId, 2)]);
-      const anchor = workflows.createBinding({
-        workflowVersionId: versionId, sessionId: originalId, triggerMode: "manual", deliveryMode: "preview",
-      });
-      assert.ok(anchor.ok);
-      assert.deepEqual(anchor.value.judgeRepairPolicy, expectedPolicy);
+      let anchorBindingId: string;
+      if (legacy) {
+        const inserted = store.insertBinding({
+          id: `${name}-binding`, workflowVersionId: versionId, noteKey: `note:${name}`,
+          sessionId: originalId, sessionAgent: "claude", sessionName: originalId,
+          sessionCwd: primary, sessionRepoRoot: primary,
+          triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 15,
+          judgeRepairPolicy: null, now: 1,
+        });
+        assert.deepEqual(inserted.judgeRepairPolicy, undefined);
+        anchorBindingId = inserted.id;
+      } else {
+        assert.ok(workflows.setBuiltinRoundLimit(workflowId, 15, undefined, originalPolicy).ok);
+        const anchor = workflows.createBinding({
+          workflowVersionId: versionId, sessionId: originalId, triggerMode: "manual", deliveryMode: "preview",
+        });
+        assert.ok(anchor.ok);
+        assert.deepEqual(anchor.value.judgeRepairPolicy, expectedPolicy);
+        anchorBindingId = anchor.value.id;
+      }
 
-      assert.ok(flag(true).ok);
       assert.ok(workflows.setBuiltinRoundLimit(workflowId, 15, undefined, laterPolicy).ok);
       assert.deepEqual(store.getWorkflowVersionById(versionId)?.bindingDefaults.judgeRepairPolicy, laterPolicy);
-      const reattached = workflows.reattach(anchor.value.id, replacementId);
+      const reattached = workflows.reattach(anchorBindingId, replacementId);
       assert.ok(reattached.ok);
       assert.equal(reattached.value.sessionId, replacementId);
       assert.deepEqual(store.getBinding(reattached.value.id)?.judgeRepairPolicy, expectedPolicy);
@@ -431,14 +471,13 @@ for (const legacy of [false, true]) {
       assert.ok(submitted.ok);
       const sibling = store.getBinding(submitted.value.run.bindingId);
       assert.ok(sibling);
-      assert.notEqual(sibling.id, anchor.value.id);
+      assert.notEqual(sibling.id, anchorBindingId);
       assert.equal(sibling.repoRoot, secondary);
       assert.equal(sibling.sessionId, replacementId);
       assert.equal(sibling.workflowVersionId, versionId);
       assert.deepEqual(sibling.judgeRepairPolicy, expectedPolicy);
     } finally {
       await workflows.stop();
-      flag(false);
     }
   });
 }

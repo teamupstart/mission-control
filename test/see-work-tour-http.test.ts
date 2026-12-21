@@ -57,6 +57,18 @@ function tourTask(overrides: Partial<Task> = {}): Task {
   };
 }
 
+test("a tour creation refused by timed drain returns an expected conflict", async () => {
+  const { LiveRunDraining } = await import("../src/server/live-run.ts");
+  const tasks = { create: () => { throw new LiveRunDraining(); } } as unknown as TaskManager;
+  const app = buildApp({ registry: new Registry(), reviews: {} as never, tasks, queues: {} as never });
+  const response = await app.request("/api/tours/see-work/dispatch", {
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ repoRoot: process.cwd() }),
+  });
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /draining/);
+});
+
 test("the tour route fixes Sol, the harmless prompt, and request_input at the server", async () => {
   enableExperience();
   const captured: {

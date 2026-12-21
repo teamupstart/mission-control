@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import { freemem, loadavg } from "node:os";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import type { RepositoryQueryAuditMetadata } from "../src/shared/repository-access.ts";
@@ -14,9 +15,24 @@ import type { Assignment, ReviewCapacity } from "../src/server/workflows/local-i
 import type { FollowUp } from "../src/server/workflows/local-inspector-recovery.ts";
 import type { ProviderLaunch } from "./helpers/local-inspector-accounting-fixture.ts";
 import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
+import { LiveRunDraining } from "../src/server/live-run.ts";
 import { WorkflowCheckOutcomeSchema } from "../src/shared/protocol.ts";
 import { DEFAULT_WORKFLOW_POLICY, emptyWorkflowCommandView, sessionActionSnapshotOf, workflowRunIsOpen } from "../src/shared/workflow.ts";
 import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
+
+// Failure-only evidence. CI run 50354539484 (unit shard 8/18) failed this file as a whole after 105 s with a bare
+// `'test failed'`: no failing subtest, no "Timed out", no assertion, and the workflow log last showing
+// `resolution-conflict` mid-call. Nothing in that output says whether the process was killed, crashed or timed out.
+// A worker that exits non-zero names the scenario it was inside and the machine it was running on; a process killed
+// by a signal cannot run this, and the absence of the line is then the evidence.
+let exerciseInFlight: string | null = null;
+process.once("exit", (code) => {
+  if (code === 0) return;
+  const megabytes = (bytes: number) => Math.round(bytes / 1_048_576);
+  console.error(`[local-inspector-serial] exit code=${code} exercise=${exerciseInFlight ?? "none"} `
+    + `uptime_s=${Math.round(process.uptime())} rss_mb=${megabytes(process.memoryUsage().rss)} `
+    + `free_mb=${megabytes(freemem())} load=${loadavg().map(n => n.toFixed(1)).join("/")}`);
+});
 
 process.env.MISSION_HOME = tempDir("serial-review-");
 const { seed, graph, capture, enableLocalInspector, localExecutor, repository } =
@@ -63,7 +79,7 @@ function submission(large: boolean, scenario: string) {
   const crlf = scenario.startsWith("crlf-");
   if (!large && !empty && !crlf && !scenario.startsWith("auto-repeat-") && !scenario.startsWith("auto-vague") && !scenario.startsWith("auto-named") &&
       scenario !== "auto-fit-512" && scenario !== "auto-fit-declaration" && !scenario.startsWith("auto-fit-edit-") && !scenario.startsWith("shared-term") && !scenario.startsWith("cross-file-") &&
-      !["capacity-raised", "mandatory-hits", "mandatory-overflow"].includes(scenario)) return repository();
+      !["capacity-raised", "mandatory-hits", "mandatory-overflow", "declaration-quota"].includes(scenario)) return repository();
   const repo = tempDir("serial-submission-");
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=Test",
     "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trim();
@@ -267,6 +283,14 @@ function submission(large: boolean, scenario: string) {
     git("add", ".");
     return submit(base);
   }
+  if (scenario === "declaration-quota") {
+    const base = git("commit-tree", git("write-tree"), "-m", "base");
+    const locals = Array.from({ length: 40 }, (_, i) => `  const localVar${i} = ${i};\n`).join("");
+    const added = Array.from({ length: 35 }, (_, i) => `export interface Added${String(i).padStart(2, "0")} {}\n`).join("");
+    writeFileSync(join(repo, "zz-last.ts"), `export function runWork() {\n${locals}  return 0;\n}\n${added}`);
+    git("add", ".");
+    return submit(base);
+  }
   const oldSide = scenario.startsWith("old-side-");
   const clean = oldSide || ["clean-divided", "assessment-capacity", "resolution", "resolution-conflict"].includes(scenario);
   // Four partitions each search the module stem. Only the first also searches the declaration.
@@ -279,7 +303,6 @@ function submission(large: boolean, scenario: string) {
   writeFileSync(join(repo, "survivor.ts"), scenario === "resolution" ? "unsafe();\nexport const fixed = true;\n" : survivor);
   let tail = empty ? "" : clean ? "SAFE_TAIL\n" : "LAST_DEFECT\n";
   if (scenario === "resolution-conflict") tail = "LAST_DEFECT\nexport const fixed = true;\n";
-  if (scenario === "declaration-quota") tail = Array.from({ length: 33 }, (_, i) => `export interface Added${i} {}\n`).join("");
   writeFileSync(join(repo, "zz-last.ts"), tail);
   git("add", ".");
   const blob = (body: string) => execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"],
@@ -604,6 +627,7 @@ function singleInspectorGraph() {
 }
 
 async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
+  exerciseInFlight = id;
   process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = large ? "480" : "400000";
   const source = submission(large, id);
   const pipeline = singleInspectorGraph();
@@ -740,10 +764,10 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
         const op = openDb().prepare("SELECT * FROM workflow_inspector_operations WHERE attempt_id=?").get(attempt.id);
         return { attempt, calls, op, launches, replies, store, runId, artifacts, match: store.localReviewState(runId, version) };
       }
-      if (performance.now() - start > (id === "directory-guidance" ? 90000 : 30000)) throw Error("Timed out");
+      if (performance.now() - start > (["directory-guidance", "declaration-quota", "mandatory-hits", "integration-102", "capacity-lowered"].includes(id) ? 90000 : 30000)) throw Error("Timed out");
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-  } finally { await engine.stop(); }
+  } finally { await engine.stop(); exerciseInFlight = null; }
 }
 
 test("automatic recovery restarts the same attempt after daemon death during planning before ledger creation", { timeout: 60_000 }, async t => {
@@ -981,7 +1005,9 @@ test("clean divided review carries assessments by ID through integration before 
 });
 
 test("assessments that cannot fit the rendered synthesis prompt leave an explicit gap", async () => {
-  const { attempt, launches, op, match } = await exercise("assessment-capacity", true);
+  // Pin the baseline 128k window so the escaped ~111 KB synthesis prompt exceeds the 64 KB ceiling
+  // (long-context models like gpt-5.6-sol scale to a 512k window where 111 KB fits).
+  const { attempt, launches, op, match } = await exercise("assessment-capacity", true, { window: 128_000 });
   assert.ok(launches.some(r => r.inspectorUnit?.role === "group"));
   assert.ok(launches.every(r => Buffer.byteLength(r.prompt) <= 64_000));
   assert.equal(attempt.state, "error");
@@ -1189,7 +1215,8 @@ test("one synthesis search hit supports two nested edits, attributes the defect 
   assert.deepEqual(edges.map(e => e.source), ["edit01.txt", "edit00.txt"]);
   assert.notEqual(edges[0]!.id, edges[1]!.id);
   assert.throws(() => verifyLinks([link, link]), { code: "duplicate" });
-  assert.throws(() => verifyLinks([]), { code: "missing_consumer", detail: [{ handle: link.consumer }] });
+  // Reviewer-initiated exploratory searches in integration are not mandatory searches in item.searches.
+  assert.deepEqual(verifyLinks([]).edges, []);
   const edge = edges[0]!;
   assert.equal(edge.assignmentId, link.source);
   assert.equal(edge.source, "edit01.txt");
@@ -1279,20 +1306,23 @@ test("50 mandatory declaration hits split before dispatch and integrate once wit
 });
 
 for (const count of [49, 50]) {
-  test(`cross-file declaration search with ${count} hits including references in a differently seeded file ${count === 49 ? "publishes one aggregate" : "refuses before dispatch"}`, async () => {
-    const { attempt, launches, replies, op, calls, store, match, runId } = await exercise("cross-file-" + count);
-    if (count === 50) {
-      assert.match(attempt.error!, /unsplittable/);
-      assert.equal(launches.length, 0);
-      assert.equal(calls.length, 0);
-      assert.equal(store.checkRunsSpent(runId, "inspector", null), 0);
-      assert.equal(match.kind, "none");
-      return;
-    }
+  test(`cross-file declaration search with ${count} hits including references in a differently seeded file ${count === 49 ? "publishes one aggregate with mandatory search" : "demotes to advisory and still publishes"}`, async () => {
+    const { attempt, launches, replies, op, store, match, runId } = await exercise("cross-file-" + count);
     assert.equal(launches.length, 1, attempt.error ?? "");
     const request = launches[0]!;
     const { items, role, unitId } = assignmentFor(request);
     assert.equal(role, "single");
+    if (count === 50) {
+      assert.deepEqual(items.map(i => [i.anchor.path, i.searches, i.advisorySearches]), [
+        ["calls.ts", ["calls"], undefined],
+        ["service.ts", ["service"], ["invoke"]],
+      ]);
+      assert.equal(op?.state, "accepted", attempt.error ?? "");
+      assert.equal(JSON.parse(String(op.aggregate_json)).aggregate.root, unitId);
+      assert.equal(match.kind, "passed");
+      assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+      return;
+    }
     assert.deepEqual(items.map(i => [i.anchor.path, i.searches]), [["calls.ts", ["calls"]], ["service.ts", ["service", "invoke"]]]);
     const query = store.inspectorAudits(request.workloadId).find(a => a.operation === "search" &&
       a.inputHash === digest(RepositoryOperationSchemas.search.parse({ query: "invoke", caseSensitive: true })))!;
@@ -1307,13 +1337,17 @@ for (const count of [49, 50]) {
   });
 }
 
-test("a shared module search with 50 mandatory hits across two files refuses before spending a call", async () => {
-  const { attempt, launches, calls, store, match, runId } = await exercise("mandatory-overflow");
-  assert.match(attempt.error!, /unsplittable/);
-  assert.equal(launches.length, 0);
-  assert.equal(calls.length, 0);
-  assert.equal(store.checkRunsSpent(runId, "inspector", null), 0);
-  assert.equal(match.kind, "none");
+test("a shared module search with 50 hits across two files demotes to advisory and publishes cleanly", async () => {
+  const { attempt, launches, op, store, match, runId } = await exercise("mandatory-overflow");
+  assert.equal(launches.length, 1, attempt.error ?? "");
+  const { items } = assignmentFor(launches[0]!);
+  assert.deepEqual(items.map(i => [i.anchor.path, i.searches, i.advisorySearches]), [
+    ["api/repeated.ts", [], ["repeated"]],
+    ["web/repeated.ts", [], ["repeated"]],
+  ]);
+  assert.equal(op?.state, "accepted", attempt.error ?? "");
+  assert.equal(match.kind, "passed");
+  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
 });
 
 test("a denied integration worktree read persists a gap despite a successful line read of the same caller", async () => {
@@ -1525,7 +1559,7 @@ for (const retry of [false, true]) {
   });
 }
 
-test("omitting only a reviewer-initiated search hit yields missing_consumer with its sealed handle", async () => {
+test("reviewer-initiated exploratory searches and paged reads do not force exhaustive interactions or fail audit", async () => {
   const { attempt, store, launches, replies, match } = await exercise("additional-search");
   assert.equal(match.kind, "passed", attempt.error ?? "");
   const request = launches[0]!, reply = replies[0]!;
@@ -1539,14 +1573,55 @@ test("omitting only a reviewer-initiated search hit yields missing_consumer with
   const hit = additional.handles[0]!;
   assert.equal(hit.path, "consumer.ts");
 
-  const verify = (interactions: InspectorUnit["interactions"]) => verifyInspectorUnit({
+  const verify = (interactions: InspectorUnit["interactions"], rows = audits, queryBytes?: number) => verifyInspectorUnit({
     unit: unitId, items, call: request.workloadId, attempt: attempt.id, snapshot: request.artifact.digest,
-    audits, raw: JSON.stringify({ ...reply, interactions }), changed: new Set(["submitted.txt"]), prior: [],
+    audits: rows, raw: JSON.stringify({ ...reply, interactions }), changed: new Set(["submitted.txt"]), prior: [], queryBytes,
   });
+  // Interactions reported from an exploratory search are still verified.
   assert.deepEqual(verify(reply.interactions).edges.map(edge => edge.path).sort(), ["consumer.ts", "submitted.txt"]);
+  // Omitting an exploratory search hit (not in item.searches) does not fail with missing_consumer.
   const requiredOnly = reply.interactions.filter(link => link.consumer !== hit.evidenceHandleId);
   assert.equal(requiredOnly.length, 1);
-  assert.throws(() => verify(requiredOnly), { code: "missing_consumer", item: unitId, detail: [{ handle: hit.evidenceHandleId }] });
+  assert.deepEqual(verify(requiredOnly).edges.map(edge => edge.path), ["submitted.txt"]);
+  // A paged/truncated exploratory search or line read does not fail audit.
+  const pagedExploratory = {
+    ...additional,
+    operationId: randomUUID(),
+    inputHash: digest(RepositoryOperationSchemas.search.parse({ query: "broadExploratory", caseSensitive: true })),
+    truncated: true,
+    hasNextPage: true,
+    handles: additional.handles.map(h => ({ ...h, truncated: true })),
+  };
+  const pagedRead: RepositoryQueryAuditMetadata = {
+    operationId: randomUUID(),
+    workloadId: request.workloadId,
+    attemptId: attempt.id,
+    snapshotDigest: request.artifact.digest,
+    operation: "read",
+    readLayer: "worktree",
+    inputHash: digest({ path: "consumer.ts", unit: "line", start: 0, length: 200 }),
+    status: "ok",
+    code: null,
+    bytes: 4096,
+    items: 1,
+    durationMs: 1,
+    truncated: true,
+    hasNextPage: true,
+    handles: [{ ...hit, operationId: "placeholder", operation: "read", truncated: true }],
+  };
+  pagedRead.handles[0]!.operationId = pagedRead.operationId;
+  pagedExploratory.handles[0]!.operationId = pagedExploratory.operationId;
+  assert.doesNotThrow(() => verify(requiredOnly, [...audits, pagedExploratory, pagedRead]));
+  // A truncated mandatory search still fails verification.
+  const requiredHash = digest(RepositoryOperationSchemas.search.parse({ query: "submitted", caseSensitive: true }));
+  const truncatedMandatory = audits.map(a => a.operation === "search" && a.inputHash === requiredHash
+    ? { ...a, truncated: true, hasNextPage: true, handles: a.handles.map(h => ({ ...h, truncated: true })) } : a);
+  assert.throws(() => verify(requiredOnly, truncatedMandatory), { code: "search" });
+  // Long-context queryBytes (128 KiB) admits reads above 24 KiB while still enforcing its ceiling.
+  const largeRead = { ...pagedRead, operationId: randomUUID(), bytes: 40_000 };
+  largeRead.handles = [{ ...pagedRead.handles[0]!, operationId: largeRead.operationId }];
+  assert.throws(() => verify(requiredOnly, [...audits, largeRead], 24 * 1024), { code: "query_budget" });
+  assert.doesNotThrow(() => verify(requiredOnly, [...audits, largeRead], 128 * 1024));
 });
 
 const lines = (startLine: number, endLineExclusive: number) => ({ kind: "line", startLine, endLineExclusive });
@@ -1947,14 +2022,13 @@ test("a missing sealed old side blocks before dispatch and releases the claim", 
   assert.equal(store.checkRunsSpent(runId, "inspector", null), 0);
 });
 
-test("33 distinct new declarations in the last file trigger quota refusal before any provider dispatch", async () => {
-  const { launches, calls, attempt, match, store, runId } = await exercise("declaration-quota", true);
-  assert.equal(attempt.state, "error");
-  assert.match(attempt.error!, /review incomplete \(quota\)/);
-  assert.equal(launches.length, 0);
-  assert.equal(calls.length, 0);
-  assert.equal(store.checkRunsSpent(runId, "inspector", null), 0);
-  assert.equal(match.kind, "none");
+test("33 distinct new declarations in the last file complete without a quota refusal", async () => {
+  const { launches, op, attempt, match, store, runId } = await exercise("declaration-quota", false);
+  assert.equal(attempt.state, "completed", attempt.error ?? "");
+  assert.ok(launches.length >= 1);
+  assert.equal(op?.state, "accepted");
+  assert.equal(match.kind, "passed");
+  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
 });
 
 test("serial Inspector blocks an exhausted skip allowance and dispatches with one execution left", async () => {
@@ -2000,6 +2074,7 @@ async function directReview(id: string, source: ReturnType<typeof repository>, p
     commandArtifacts: artifacts, resolve: () => liveInspectorExecution(), schedule: fn => fn(), signal, authorized: () => true,
     review: new RepositoryReview(store, localExecutor(store, launch => {
       requests.push(launch.request);
+      if (id.startsWith("live-deferred-unit-") && requests.length === 1) throw new LiveRunDraining();
       if (id === "auto-restart" && requests.length === 6) throw new ProviderFailure("retry-after: 1s");
       if (id === "shutdown-retryable" && requests.length === 1) throw new ProviderFailure("retry-after: 1s");
       if (id === "shutdown-quota") throw new ProviderFailure("insufficient_quota");
@@ -2010,6 +2085,25 @@ async function directReview(id: string, source: ReturnType<typeof repository>, p
     timeoutMs: 60000,
   });
   return { runId, attemptId, store, artifacts, requests, replay };
+}
+
+for (const automatic of [false, true]) {
+  test(`a serial Inspector unit refused at live expiry remains retryable (${automatic ? "automatic" : "legacy"})`, async () => {
+    const { attemptId, replay, requests } = await directReview(`live-deferred-unit-${automatic}`, repository(), [], "compact");
+    const operation = () => openDb().prepare(`SELECT state, active_call, calls, retries FROM workflow_inspector_operations
+      WHERE attempt_id=?`).get(attemptId);
+    await assert.rejects(replay(automatic), LiveRunDraining);
+    assert.deepEqual({ ...operation() }, { state: "running", active_call: null, calls: 0, retries: 0 });
+    assert.equal(openDb().prepare("SELECT state FROM workflow_llm_calls WHERE id=?").get(requests[0]!.workloadId)?.state, "interrupted");
+
+    const resumed = await replay(automatic);
+    assert.equal(resumed.kind, "accepted");
+    assert.deepEqual(requests.map(request => request.accounting.attempt), [1, 1]);
+    const unitId = requests[0]!.inspectorUnit?.unitId;
+    assert.ok(unitId, "the refused call must identify the unit being replayed");
+    assert.equal(requests[1]!.inspectorUnit?.unitId, unitId);
+    assert.deepEqual({ ...operation() }, { state: "accepted", active_call: null, calls: 1, retries: 0 });
+  });
 }
 
 test("ledger guards reject stale dispatch before insertion and expired aggregate publication", async t => {

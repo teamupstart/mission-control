@@ -45,6 +45,11 @@ test("the committed module is exactly what `npm run copilot-knowledge` produces"
   assert.equal(COPILOT_DIGEST, knowledge.digest);
   assert.equal(COPILOT_DIGEST_HASH, knowledge.hash);
   assert.match(COPILOT_DIGEST_HASH, /^[0-9a-f]{64}$/);
+  // Keep COPILOT_DIGEST multi-line so doc/registry edits produce small line diffs instead of
+  // replacing a single ~135 KB line.
+  const lines = knowledge.module.split("\n");
+  assert.ok(lines.length > 100, `expected multi-line module, got ${lines.length} lines`);
+  assert.ok(lines.every((line) => Buffer.byteLength(line) < 4_000), "no single line in knowledge.generated.ts exceeds 4 KB");
 });
 
 test("the digest sits between 30,000 and 45,000 estimated tokens, every section inside its budget", () => {

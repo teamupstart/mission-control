@@ -89,6 +89,14 @@ export class PrUrlPollState {
     );
     this.entries.set(url, { attempts, nextAt: now + delay });
   }
+
+  /** Drop backoff for a pull request URL (matching by canonical key) so the next tick queries it immediately. */
+  clear(url: string): void {
+    const key = pullRequestKey(url);
+    for (const entry of this.entries.keys()) {
+      if (entry === url || pullRequestKey(entry) === key) this.entries.delete(entry);
+    }
+  }
 }
 
 async function forEachConcurrent<T>(
@@ -728,10 +736,19 @@ export function startPrPoller(registry: Registry): () => void {
   };
 
   const unsubscribe = onFeatureFlagsChanged(() => { void tick(); });
+  // When GitHub Inspector observes a merge (or Shipping merges a PR directly), clear any by-URL
+  // backoff for that PR and run a poll tick immediately so auto-completion does not wait out a
+  // multi-minute backoff window.
+  const unsubscribeInspection = registry.onInspectionUpdated((e) => {
+    if (e.observedState !== "MERGED" && e.ledger.mergedAt === null) return;
+    urlState.clear(e.ledger.url);
+    void tick();
+  });
   void tick();
   return () => {
     stopped = true;
     unsubscribe();
+    unsubscribeInspection();
     if (timer) clearTimeout(timer);
   };
 }

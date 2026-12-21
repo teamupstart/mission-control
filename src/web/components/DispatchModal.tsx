@@ -10,6 +10,18 @@ import { dependencyInputKey, dependencyInputOf } from "@shared/task-bulk.ts";
 import { STACKING_SHIPPED_DEFAULT, type StackingMode } from "@shared/stacking.ts";
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
+  AlertTriangle,
+  ArrowRight,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  MessageSquare,
+  Workflow,
+  X,
+} from "lucide-react";
+import { Icon } from "./Icon.tsx";
+import {
   TASK_KINDS,
   type Task,
   type Session,
@@ -39,6 +51,7 @@ import {
   EDITABLE_INTENT_FLAG_ID,
   FACTORY_DROID_PREVIEW_FLAG_ID,
   GEMINI_INTEGRATION_FLAG_ID,
+  REPOSITORY_CLONE_FLAG_ID,
   TRUSTED_FOLDERS_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
@@ -158,6 +171,14 @@ import {
 } from "./GuidedDispatch.tsx";
 import { useGuidedDispatch } from "../lib/guided-dispatch.ts";
 import { DISPATCH_DRAFT_GAP_REASON, dispatchDraftGap, dispatchRepoNote } from "../lib/dispatch-repo-notes.ts";
+import { DispatchFirstRunCard, dispatchRepoCount } from "./DispatchFirstRunCard.tsx";
+import { firstRunCardVisible } from "../lib/first-run-clone.ts";
+import { cloneSubmitRoute, repoFieldCloneReference } from "../lib/repo-field-clone.ts";
+import { CLONE_OPERATION_LABELS } from "../lib/repo-clone-copy.ts";
+import { useCloneConfig } from "../useCloneConfig.ts";
+import { useRepoFieldClone } from "../useRepoFieldClone.ts";
+import { RepoFieldCloneRow } from "./RepoFieldCloneRow.tsx";
+import { openSetupFor } from "../lib/clone-setup-link.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import {
   GUIDED_HARNESS_KEYS,
@@ -195,6 +216,7 @@ import {
   type DispatchOpening,
   type SeeWorkTourDispatchPreview,
 } from "../lib/dispatch-mode.ts";
+import { RepoSetupNote } from "./RepoSetupNote.tsx";
 import { StandingInstructionsNote } from "./StandingInstructionsNote.tsx";
 import type { EnsembleStrategyId } from "@shared/ensemble.ts";
 import { supportsManagedPipelineHost, type PipelineLaunchRuntime } from "@shared/pipeline.ts";
@@ -566,11 +588,7 @@ function GrillFirstBar({
           disabled={value === undefined}
           onClick={() => onChange(!(value === true))}
         >
-          <svg viewBox="0 0 16 16" aria-hidden focusable="false">
-            <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" />
-            <path d="M6.6 5.6a1.4 1.4 0 1 1 1.9 1.3c-.4.2-.5.4-.5.8" />
-            <circle cx="8" cy="9.1" r=".3" />
-          </svg>
+          <Icon icon={MessageSquare} size="sm" />
           Grill me first
           {overridden && <span className="grill-chip-dot" aria-hidden />}
         </button>
@@ -1655,7 +1673,12 @@ function DispatchModal({
    * That persisted progress is read only where a pass applies. Edit and Ensemble forms must
    * hold the no-pass value even while the separate new-dispatch draft has saved progress.
    */
-  const pass = guidedApplies ? (guidedPass ?? startGuidedPass()) : NO_GUIDED_PASS;
+  // The first question of an untouched draft is built once per opening, not once per render. The repo-focus effect below
+  // is keyed on the pass OBJECT, so a fresh object on every render would take the caret back to the repo field whenever
+  // anything re-rendered the modal while the operator was on another field. Clear still restarts a pass: it stores a new
+  // `startGuidedPass()` through `setPass`, which changes the object this reads.
+  const untouchedPass = useMemo(() => startGuidedPass(), []);
+  const pass = guidedApplies ? (guidedPass ?? untouchedPass) : NO_GUIDED_PASS;
   const setPass = useCallback(
     (next: GuidedPass | null): void => onGuidedPassChange?.(next),
     [onGuidedPassChange],
@@ -1709,6 +1732,7 @@ function DispatchModal({
   // The Dispatch trust card (`DispatchTrustCard`): missing trust fixed in place rather than by a
   // trip to Settings. Off, the Live-delivery refusal keeps its Grant it in Trust door.
   const trustedFoldersOn = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
+  const repositoryCloneOn = useFeatureFlag(REPOSITORY_CLONE_FLAG_ID);
   const closeSourceOnDelete = useFeatureFlag(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   useEffect(() => {
@@ -1873,6 +1897,44 @@ function DispatchModal({
   }).length;
   const selectedDependenciesUnmet = unmetDependencyCount > 0;
   const primaryOperation = dispatchOperation(true, selectedDependenciesUnmet);
+  const firstRunRepoCount = dispatchRepoCount({ repos, loading: reposLoading, unavailable: reposUnavailable });
+  // With the clone preview on and nothing indexed, the first-run card stands in for phase 1's
+  // "No repositories on this machine yet." note.
+  const firstRunCard = firstRunCardVisible({ flagOn: repositoryCloneOn, repoCount: firstRunRepoCount, holdsClone: false });
+  // Clone from the Repo field: a GitHub name typed or pasted there is cloned in front of the
+  // footer's operation, so no task is ever filed against a repository that is not on disk.
+  const repoFieldClone = useRepoFieldClone({
+    enabled: repositoryCloneOn,
+    reference: repoFieldCloneReference({
+      flagOn: repositoryCloneOn,
+      // The tour's demo form sends nothing; every other form sends what the field holds.
+      sends: mode.kind !== "tour",
+      value: draft.repoRoot,
+      repos,
+    }),
+    value: draft.repoRoot,
+    onLanded: (job) => update({ repoRoot: job.destination }),
+  });
+  const cloneReadiness = repoFieldClone.readiness;
+  // The GitHub group in the Repo picker: the preview is on and this form sends what the field
+  // holds (not the tour's demo form), the same condition the field's clone row has.
+  const repoGitHubGroupOn = repositoryCloneOn && mode.kind !== "tour";
+  const githubCloneFolder = useCloneConfig(repoGitHubGroupOn).config?.directory ?? null;
+  // The clone a footer button started has landed with nothing for the operator to read first, and
+  // the Repo value is now its checkout: send the operation that button named, from the draft that
+  // holds the checkout. A clone that carries agent configuration stops at its done row instead (G6),
+  // and the button, back to its own label, sends it on one more click.
+  const { pendingSubmit, consumePendingSubmit } = repoFieldClone;
+  useEffect(() => {
+    if (!pendingSubmit || draft.repoRoot.trim() !== pendingSubmit.destination) return;
+    consumePendingSubmit();
+    // An Ensemble's follow-up is the plan review; its Launch stays a second press on that plan.
+    if (pendingSubmit.operation === "review") void ensembleLaunch.review();
+    else void submit(pendingSubmit.operation);
+    // `submit` and the review read the render's draft, which is the one this effect saw holding
+    // the checkout.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSubmit, draft.repoRoot]);
   const publishedWorkflows = useMemo(
     () =>
       workflowSummaries.filter(
@@ -3025,6 +3087,9 @@ function DispatchModal({
       pinPreviewRequired ||
       drop.uploading ||
       repoSetBlocked ||
+      // A GitHub name in the Repo field goes out only behind its clone: never while gh is still
+      // being asked, a clone is running, or the row is refused.
+      cloneSubmitRoute(cloneReadiness) === "hold" ||
       factoryBlocked ||
       (scoped && Boolean(draft.effort) && !launchEfforts.some((level) => level === draft.effort)) ||
       kindUnavailable ||
@@ -3063,6 +3128,15 @@ function DispatchModal({
 
   async function submit(operation: DispatchOperation, authorize?: (binding: DispatchClaimBinding) => Promise<string | undefined>): Promise<void> {
     if (submitting.current || !canSubmit(operation)) return;
+    // Every footer door (the buttons, ⌘↵, Guided's final submit) arrives here. With a GitHub name
+    // in the Repo field the clone runs first; the operation follows from the effect below once it
+    // lands and the Repo value is its checkout, so the draft that is sent never names the reference.
+    const cloneRoute = cloneSubmitRoute(cloneReadiness);
+    if (cloneRoute === "hold") return;
+    if (cloneRoute === "clone") {
+      await repoFieldClone.start(operation);
+      return;
+    }
     // Voice resolves native preparation while the attempt is still revocable.
     // Claim it immediately before the shared submission takes the draft.
     const prepared = authorize ? await settledWorkflowId(draft, true) : undefined;
@@ -3367,12 +3441,16 @@ function DispatchModal({
   }
 
   const uncertain = (id: string) => voiceFill?.unsure.includes(id) || undefined;
-  const repoNote = dispatchRepoNote({
+  const dispatchedRepoNote = dispatchRepoNote({
     value: draft.repoRoot,
     repos,
     loading: reposLoading,
     unavailable: reposUnavailable,
   });
+  // Under the preview the clone row replaces phase 1's GitHub note, and the first-run card its
+  // empty note. Off, both notes are as they were.
+  const repoNote = (firstRunCard && dispatchedRepoNote === "empty") || (repoFieldClone.shown && dispatchedRepoNote === "github")
+    ? null : dispatchedRepoNote;
   // The brief - repo, title, task - is shared by both modes but arranged differently:
   // Single leads repo-then-task with the title folded into Backlog details, Ensemble puts
   // repo and title side by side above the shared composer. One JSX definition each, so the
@@ -3415,6 +3493,9 @@ function DispatchModal({
         onPick={() => answerGuidedRepo()}
         // And dismissing the list ENDS the pass, on the press the dialog never sees.
         onEscape={() => guidedRepoEscaped()}
+        // Under the clone preview the list gains an On GitHub group under On this machine, on
+        // this field alone: attached repositories and every other combobox stay as they were.
+        remote={repoGitHubGroupOn ? { cloneFolder: githubCloneFolder } : undefined}
       />
       {/* The door closes the form first, as "Fix in Setup" does. The daemon's refusal of a
           non-checkout stays the backstop for anything this note does not catch. */}
@@ -3645,7 +3726,7 @@ function DispatchModal({
           }
         >
           <button className="icon-btn" aria-label="Close" onClick={onClose} disabled={busy}>
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>
@@ -3685,7 +3766,7 @@ function DispatchModal({
         {editing?.scheduleId && (
           <div className="rm-provenance-note">
             <span className="rm-provenance-text">
-              <span aria-hidden>◷</span> Scheduled by a recurring mission
+              <Icon icon={Clock} size="sm" /> Scheduled by a recurring mission
               {editing.scheduledFor != null
                 ? ` for ${formatScheduledFor(editing.scheduledFor)}`
                 : ""}
@@ -3788,6 +3869,27 @@ function DispatchModal({
         ) : (
           repoField
         )}
+        {/* The Repo field's own clone row, directly under the field it belongs to and ahead of the
+            first-run card. Like the card, a sibling of the Repo `<label>`, never inside it. */}
+        <RepoFieldCloneRow
+          clone={repoFieldClone}
+          // Part of the Repo field: lit with it at the Repo question, dimmed with it at the others.
+          className={guidedDimUnless("repo")}
+          disabled={busy}
+          onUseCheckout={(path) => { formClient?.edited("repository"); update({ repoRoot: path }); }}
+          onOpenSetup={(code) => { onClose(); openSetupFor(code); }}
+        />
+        {/* A sibling of the Repo `<label>`, never inside it: a label names its control from its
+            own text, and the card's fields would rewrite the Repo field's accessible name. */}
+        <DispatchFirstRunCard
+          repoCount={firstRunRepoCount}
+          onOpenSetup={(code) => { onClose(); openSetupFor(code); }}
+          onHandBack={(job) => {
+            update({ repoRoot: job.destination });
+            // The Repo question is answered by the checkout that just landed: Guided resumes at Kind.
+            answerGuidedRepo();
+          }}
+        />
 
         {taskField}
         {!ensembleMode && !tourDemo && isGrillFirstTaskKind(draft.kind) && (
@@ -4015,7 +4117,9 @@ function DispatchModal({
                     {draft.kind === "plan" && ` · Plan storage: ${(draft.planStorage ?? planStorage) === "local" ? "Local plan store" : "Repository"}`}
                   </span>
                 )}
-                <span className="dispatch-more-chev" aria-hidden>{advancedOpen ? "▴" : "▾"}</span>
+                <span className="dispatch-more-chev" aria-hidden>
+                  <Icon icon={advancedOpen ? ChevronUp : ChevronDown} size="sm" />
+                </span>
               </button>
             </Tooltip>
             {advancedOpen && (
@@ -4084,7 +4188,9 @@ function DispatchModal({
             "afterWork",
           )}${guidedAnchor("afterWork")}`}
         >
-          <span className="dispatch-workflow-mark" aria-hidden>⌘</span>
+          <span className="dispatch-workflow-mark" aria-hidden>
+            <Icon icon={Workflow} size="md" />
+          </span>
           <label className="dispatch-workflow-control">
             <span className="field-label">After work</span>
             <Tooltip label={AFTER_WORK_FIELD_TIP}>
@@ -4143,7 +4249,7 @@ function DispatchModal({
             </Tooltip>
           </label>
           <span className="dispatch-workflow-state">
-            <span aria-hidden>→</span>
+            <Icon icon={ArrowRight} size="sm" />
             {selectedWorkflowId ? "Foreman complete" : "No handoff"}
           </span>
           {/* The one question that says something the others do not have to: the row it
@@ -4203,7 +4309,7 @@ function DispatchModal({
                 </span>
                 {!detailsOpen && <span className="dispatch-more-summary">{backlogSummary}</span>}
                 <span className="dispatch-more-chev" aria-hidden>
-                  {detailsOpen ? "▴" : "▾"}
+                  <Icon icon={detailsOpen ? ChevronUp : ChevronDown} size="sm" />
                 </span>
               </button>
             </Tooltip>
@@ -4356,7 +4462,7 @@ function DispatchModal({
                                   )
                                 }
                               >
-                                ✕
+                                <Icon icon={X} size="xs" />
                               </button>
                             </Tooltip>
                           </span>
@@ -4401,7 +4507,7 @@ function DispatchModal({
                   {stackEdge && !selectedDependenciesUnmet && <span className="field-hint">{stackEdgeLabel(stackEdge)}</span>}
                   {selectedDependenciesUnmet && (
                     <span className="dispatch-wait-note">
-                      <span aria-hidden>◷</span> Waits for {unmetDependencyCount}{" "}
+                      <Icon icon={Clock} size="sm" /> Waits for {unmetDependencyCount}{" "}
                       {unmetDependencyCount === 1 ? "dependency" : "dependencies"} - it{" "}
                       {editing ? "stays in" : "lands in"} the backlog {draft.dependencies.some((dependency) => dependency.type === "plan") ? "until its exact plan publications and code merges are ready." : draft.dependencies.some((dependency) => isStackable(dependency) && (dependency.mode ?? stackingDefault) === "stack") ? "and dispatches when their PRs merge, or sooner on a Stack dependency once its PR is open and every other dependency has merged." : "and dispatches when their PRs merge."}
                     </span>
@@ -4434,7 +4540,7 @@ function DispatchModal({
             has to find; it closes the form first, and the draft survives the close. */}
         {envWarnings.map((check) => (
           <p className="dispatch-wait-note dispatch-env-note" key={check.id}>
-            <span aria-hidden>⚠</span>
+            <Icon icon={AlertTriangle} size="sm" />
             <span>
               <strong>{check.label}:</strong> {check.warning}
               {check.detail && <span className="dispatch-env-detail">{check.detail}</span>}
@@ -4476,6 +4582,18 @@ function DispatchModal({
           personaId={draftPersonaId(draft)}
           kind={draft.kind}
           pipelineRuntime={draft.kind === "pipeline" ? pipelineLaunchRuntime : null}
+        />
+
+        {/* Agent setup for a repository that has not run it (`docs/repo-setup.md`): a note, never a
+            gate. Start files a SEPARATE task, so nothing here reads or writes this form's fields
+            or its Submit. Following a receipt's Open link closes the form, which keeps its draft,
+            unless a dispatch is mid-flight and would lose its outcome. */}
+        <RepoSetupNote
+          repoRoots={[draft.repoRoot.trim(), ...attachedRepoRoots(draft)].filter(Boolean)}
+          onNavigate={() => {
+            if (busy || ensembleLaunch.launching) return;
+            onClose();
+          }}
         />
 
         {/* The refusal, and - when the daemon named one - the screen that clears it. The door
@@ -4582,6 +4700,8 @@ function DispatchModal({
             label={
               draftGap ? DISPATCH_DRAFT_GAP_REASON[draftGap]
                 : pinPreviewRequired ? pinPreviewHint
+                : cloneReadiness.kind === "blocked" ? cloneReadiness.reason
+                : cloneReadiness.kind === "ready" ? "Clone this repository from GitHub, then file the task against the checkout"
                 : editing ? "Keep it in the backlog" : "Shelve it without launching an agent"
             }
           >
@@ -4594,10 +4714,10 @@ function DispatchModal({
             {editing
               ? pending === "shelve"
                 ? "Saving…"
-                : "Save"
+                : cloneReadiness.kind === "none" ? "Save" : CLONE_OPERATION_LABELS.save
               : pending === "shelve"
                 ? "Shelving…"
-                : dispatchOperations.backlog.label}
+                : cloneReadiness.kind === "none" ? dispatchOperations.backlog.label : CLONE_OPERATION_LABELS.backlog}
             </button>
           </Tooltip>
         )}
@@ -4619,7 +4739,23 @@ function DispatchModal({
             Cancel
           </button>
         </Tooltip>
-        {ensembleMode ? (
+        {ensembleMode && cloneReadiness.kind !== "none" ? (
+          // A GitHub name in the Repo field: Review launch clones first, then reviews the plan
+          // against the checkout it landed in. Launch is the same second press it always is.
+          <Tooltip label={cloneReadiness.kind === "blocked" ? cloneReadiness.reason
+            : "Clone this repository from GitHub, then review the launch plan in the checkout (⌘/Ctrl+Enter)"}>
+            <button
+              type="button"
+              data-dialog-default
+              className="btn btn-primary"
+              disabled={cloneReadiness.kind !== "ready" || repoFieldClone.starting || !draft.intent.trim() || drop.uploading}
+              onClick={() => void repoFieldClone.start("review")}
+            >
+              {repoFieldClone.starting || (repoFieldClone.job !== null && repoFieldClone.job.state !== "done" && cloneReadiness.kind === "blocked")
+                ? "Cloning…" : CLONE_OPERATION_LABELS.review}
+            </button>
+          </Tooltip>
+        ) : ensembleMode ? (
           // The Ensemble two-step lives in the primary slot: Review until the plan
           // verifies, then a Reviewed chip beside Launch. One action row, like Single.
           <EnsembleLaunchControls launch={ensembleLaunch} />
@@ -4631,6 +4767,9 @@ function DispatchModal({
                 ? "Dependencies must complete first; schedule this in the backlog"
                 : selectedWorkflowBlocked
                   ? "Resolve the after-work Workflow requirement before dispatching"
+                : cloneReadiness.kind === "blocked" ? cloneReadiness.reason
+                : cloneReadiness.kind === "ready"
+                  ? "Clone this repository from GitHub, then launch the agent in the checkout (⌘/Ctrl+Enter)"
                 : "Provision a worktree and launch the agent now (⌘/Ctrl+Enter)"
             }
           >
@@ -4645,7 +4784,10 @@ function DispatchModal({
               ? "Dispatching…"
               : drop.uploading
                 ? "Uploading…"
-                : selectedDependenciesUnmet && editing ? "Waiting for dependencies" : dispatchOperations[primaryOperation].label}
+                : selectedDependenciesUnmet && editing ? "Waiting for dependencies"
+                : repoFieldClone.starting || cloneReadiness.kind === "blocked" && repoFieldClone.job !== null && repoFieldClone.job.state !== "done"
+                  ? "Cloning…"
+                : cloneReadiness.kind === "none" ? dispatchOperations[primaryOperation].label : CLONE_OPERATION_LABELS[primaryOperation]}
             </button>
           </Tooltip>
         )}
@@ -4747,7 +4889,7 @@ export function PushToSourceBlock({
     return (
       <div className="rm-provenance-note source-provenance-note">
         <span className="rm-provenance-text">
-          <span aria-hidden>↗</span> Filed upstream as{" "}
+          <Icon icon={ArrowUpRight} size="sm" /> Filed upstream as{" "}
           {link.url ? (
             <Tooltip label={`Open ${link.externalId} in a new tab`}>
               <a
@@ -4799,7 +4941,7 @@ export function PushToSourceBlock({
       // something the operator can fix in about a minute - and an action that appears on some
       // tasks and not others, with no explanation, reads as a bug.
       <p className="source-provenance-hint">
-        <span aria-hidden>↗</span> To create a GitHub issue from this task, add a GitHub
+        <Icon icon={ArrowUpRight} size="sm" /> To create a GitHub issue from this task, add a GitHub
         Issues task source for this repo in Settings.
       </p>
     );
@@ -4823,7 +4965,7 @@ export function PushToSourceBlock({
             The source's name is quoted because it is an arbitrary string in the middle of a
             sentence - unquoted, "any labels mission-control bugs filters on" reads as prose
             that has lost a word. */}
-        <span aria-hidden>↗</span> Not filed in an external tracker. The issue carries this
+        <Icon icon={ArrowUpRight} size="sm" /> Not filed in an external tracker. The issue carries this
         task's saved title and text, plus any labels &ldquo;{name}&rdquo; filters on.
         {failure && (
           // The refusal wears `dispatch-error` as well as its own layout class, so the two
@@ -4836,7 +4978,7 @@ export function PushToSourceBlock({
                 : "dispatch-error source-provenance-error"
             }
           >
-            <span aria-hidden>{outcomeUnknown ? "⚠" : "✕"}</span> {failure}
+            <Icon icon={outcomeUnknown ? AlertTriangle : X} size="sm" /> {failure}
           </span>
         )}
       </span>

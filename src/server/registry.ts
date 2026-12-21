@@ -1,10 +1,12 @@
+import type { SessionRemoteControl } from "@shared/remote-control.ts";
 import { managedTransferSource, managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
 import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { whatsNewSnapshot } from "./whats-new.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
@@ -21,6 +23,13 @@ import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
+import {
+  INBOX_SUMMARY_MAX_CACHED_GROUPS,
+  INBOX_SUMMARY_MAX_RESULT_BYTES,
+  type InboxReplyGroupSummary,
+  type InboxReplySummarySnapshot,
+  type InboxSummaryFallbackReason,
+} from "@shared/inbox/automatic-summaries.ts";
 import {
   MAX_REPLY_DELIVERY_FAILURES,
   type ReplyMute,
@@ -184,6 +193,7 @@ import { launchedSessionMatcher, spawnHasLaunchIdentity, verifiesEmulatorLaunch 
 import type {
   RuntimeMetaRead,
   SdkEvent,
+  SdkRemoteTurn,
   SdkUsage,
   SessionActivityRead,
   WorkCycleSignal,
@@ -331,6 +341,8 @@ import {
   retireTaskSessionClosure,
   taskHasPrCarryingBinding,
   updateWorkEpisodePr,
+  syncTaskWorkEpisodeBranch,
+  adoptMergedCreatedPrimaryPr,
   updateHistoricalTaskWorkEpisodePr,
   primaryRepoPrForTask,
   recordWorkEpisodeRepoPr,
@@ -342,6 +354,8 @@ import {
   recordManagedPrObservation,
   recordWorkEpisodeCreatedPr,
   unresolvedSiblingPrsForTask,
+  unadoptedCreatedPrsForTask,
+  createdPrOwnedByEpisode,
   stackHoldsTaskCompletion,
   stackDecisionPrsForTask,
   workEpisodeSiblingPrsForTask,
@@ -418,6 +432,8 @@ import {
   recordRetroStarted,
   loadRetroStartedSessionIds,
   forgetRetroStarted,
+  retroTaskIdForSession,
+  retroStartSessionsLinkedTo,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -823,6 +839,7 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // `repo_index_changed` too: which directories are indexed feeds the Dispatch picker only.
   // `repo_clone_changed` likewise: a clone job's progress is no stage figure, and a clone that
   // lands reaches the Line through its own index and task frames.
+  // `repo_setup_changed` too: a repository's agent setup choices feed the new-task form's note only.
   // `pipeline_upsert` / `pipeline_remove` are DELIBERATELY absent, and the question was
   // asked rather than skipped. The Line folds Mission Control's own execution - its
   // sessions, tasks, runs and ensembles - and a pipeline run is a second engine's, which
@@ -1252,9 +1269,10 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "reply_mutes":
     case "attention_dismissals_changed":
     case "settings_restored":
-      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+    case "worktree_cleanup_changed":
+      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
     case "settings_config_changed":
-      return event.domain === "ui" && featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+      return event.domain === "ui" && (featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID));
     default:
       return false;
   }
@@ -1296,6 +1314,15 @@ export class Registry extends EventEmitter {
   private readonly steered = new Map<string, SteeredTurn[]>();
   /** The last few receipts per note key, for the conversation's "received" label. */
   private readonly steerReceipts = new Map<string, SteerReceipt[]>();
+  /** The Remote Control turn each driver-run session is running now (`currentRemoteTurn`). */
+  private readonly remoteTurns = new Map<string, SdkRemoteTurn>();
+  /**
+   * The last few `prompt_id`s each session's Remote Control turns carried, and the ones the
+   * operator's own prompt hook already captured into Goal: one phone prompt reaches both the
+   * driver and the settings hook, and is captured once (`captureRemoteTurnPrompt`).
+   */
+  private readonly remotePromptIds = new Map<string, string[]>();
+  private readonly hookCapturedPromptIds = new Map<string, string[]>();
   /**
    * Driverless startup views, kept apart from `sessions` so no live-session consumer can
    * mistake a persisted row for an adopted driver. Bounded by the one startup restore read.
@@ -1357,6 +1384,13 @@ export class Registry extends EventEmitter {
    * `ReplyManager`. Never carries written or spoken text.
    */
   private voiceReplyDeliveryFailures = new Map<string, VoiceReplyDeliveryFailure>();
+  /**
+   * Bounded in-memory validated automatic Inbox Reply summaries (`focused-inbox` Phase 5), owned
+   * by `InboxSummaryScheduler`. Strictly cosmetic: excluded from Line placement and Inbox counts.
+   */
+  private inboxReplySummaries = new Map<string, InboxReplyGroupSummary>();
+  private inboxReplySummaryReasons = new Map<string, InboxSummaryFallbackReason>();
+  private inboxReplySummaryGeneration = 0;
   private tasks = new Map<string, Task>();
   /** Reusable workflow Personas, including archived rows for durable history links. */
   private personas = new Map<string, PersonaView>();
@@ -1802,6 +1836,12 @@ export class Registry extends EventEmitter {
    * and no problems" and hide the real answer the Storage panel reads from its route.
    */
   private storageHealth: StorageHealth | null = null;
+  /**
+   * Reads what automatic worktree cleanup flagged for the operator, live from its sweep. The
+   * sweep holds the one copy; the registry never keeps a second one.
+   */
+  private worktreeCleanupSequence = 0;
+  private worktreeCleanupAttentionReader: (() => WorktreeCleanupAttentionState) | null = null;
   /** Last Line fold emitted, for the same reason as the two above. */
   private lastLineSummary: LineSummary | null = null;
   private lastLineSummaryAt = 0;
@@ -1925,7 +1965,8 @@ export class Registry extends EventEmitter {
       pipelineCommissions: this.listPipelineCommissions(),
       pipelineRuns: this.listPipelineRuns(),
     });
-    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID)) return counts;
+    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID) &&
+        !(featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && this.workflowRunSummaries().some(run => run.attention))) return counts;
     const inbox = this.inboxFiguresNow();
     return inbox ? { ...counts, inbox } : counts;
   }
@@ -1973,7 +2014,9 @@ export class Registry extends EventEmitter {
       reports: this.reportsToRead(),
       voiceReplies: this.voiceRepliesNow(),
       replyMutes: this.listReplyMutes(),
+      focusedInbox: featureEnabled(FOCUSED_INBOX_FLAG_ID),
       ...(stalls ? { stalls } : {}),
+      worktreeCleanupAttention: this.worktreeCleanupAttention(),
       ui: getUiConfig(false),
       readDismissals: sources.readDismissals,
       readSnoozes: sources.readSnoozes,
@@ -2067,6 +2110,7 @@ export class Registry extends EventEmitter {
     voiceReplies?: VoiceReplyItem[];
     replyMutes?: ReplyMute[];
     voiceReplyDeliveryFailures?: VoiceReplyDeliveryFailure[];
+    inboxReplySummaries?: InboxReplySummarySnapshot;
     tasks: Task[];
     personas: PersonaView[];
     sessionActions: SessionAction[];
@@ -2099,6 +2143,8 @@ export class Registry extends EventEmitter {
     keepAwake: KeepAwakeStatus;
     pause: PauseState;
     storageHealth: StorageHealth | null;
+    worktreeCleanupSequence: number;
+    worktreeCleanupAttention: WorktreeCleanupAttentionState;
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
     const featureFlags = getFeatureFlagsConfig();
@@ -2113,6 +2159,7 @@ export class Registry extends EventEmitter {
       voiceReplies: this.voiceRepliesNow(),
       replyMutes: this.listReplyMutes(),
       voiceReplyDeliveryFailures: this.voiceReplyDeliveryFailuresNow(),
+      ...(featureEnabled(FOCUSED_INBOX_FLAG_ID) ? { inboxReplySummaries: this.inboxReplySummarySnapshot() } : {}),
       tasks: this.taskListForReads(),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
@@ -2165,8 +2212,37 @@ export class Registry extends EventEmitter {
       // The held state, pushed by `PauseManager` on every change - two nullable singletons.
       pause: this.pauseState,
       storageHealth: this.storageHealth,
+      worktreeCleanupSequence: this.worktreeCleanupSequence,
+      worktreeCleanupAttention: this.worktreeCleanupAttention(),
       latestSettingsRestore: this.latestSettingsRestore,
     };
+  }
+
+  /** Register the live reader of automatic worktree cleanup's attention state. */
+  setWorktreeCleanupAttentionReader(read: () => WorktreeCleanupAttentionState): void {
+    this.worktreeCleanupAttentionReader = read;
+  }
+
+  /** What automatic worktree cleanup flagged for the operator: the empty state while its flag is off. */
+  worktreeCleanupAttention(): WorktreeCleanupAttentionState {
+    if (!this.worktreeCleanupAttentionReader || !featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)) {
+      return EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE;
+    }
+    try {
+      return this.worktreeCleanupAttentionReader();
+    } catch (error) {
+      console.error("[worktrees] cleanup attention could not be read:", error);
+      return EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE;
+    }
+  }
+
+  /** Broadcast a changed attention state to every open dashboard. Never stored here. */
+  emitWorktreeCleanupChanged(state: WorktreeCleanupAttentionState): void {
+    this.emitEvent({
+      type: "worktree_cleanup_changed",
+      sequence: ++this.worktreeCleanupSequence,
+      state: featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID) ? state : EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE,
+    });
   }
 
   /** Adopt a recomputed storage aggregate. The service already dropped unchanged ones. */
@@ -2279,7 +2355,12 @@ export class Registry extends EventEmitter {
       const sessions = new Set(this.pendingReviews().filter(isIntentProposalReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
     }
-    if (!voiceWasOn && resolveFeatureFlag(VOICE_FLAG, config)) this.emitVoiceIndicators(storedVoiceUi().indicators);
+    if (
+      resolveFeatureFlag(VOICE_FLAG, config)
+      && (!voiceWasOn || placementsWereActive !== placementsAreActive)
+    ) {
+      this.emitVoiceIndicators(storedVoiceUi().indicators);
+    }
     if (shapingWasOn === false && resolveFeatureFlag("task-shaping", config)) this.republishShaping();
   }
 
@@ -2490,6 +2571,11 @@ export class Registry extends EventEmitter {
   /** Announce a clone job's change, so every open window re-reads the clone list. Carries the job id only. */
   emitRepoCloneChanged(id: string): void {
     this.emitEvent({ type: "repo_clone_changed", id });
+  }
+
+  /** Announce a repository's changed agent setup state, so an open new-task form re-reads its view. */
+  emitRepoSetupChanged(repoRoot: string): void {
+    this.emitEvent({ type: "repo_setup_changed", repoRoot });
   }
 
   /** Announce a saved database backup config, so every open Storage panel re-reads it. */
@@ -4594,6 +4680,15 @@ export class Registry extends EventEmitter {
       case "permission_mode":
         this.applyObservedPermissionMode(s, evt.mode);
         return;
+      case "remote_control": {
+        const next: Session = { ...s, remoteControl: nextRemoteControl(s.remoteControl, evt, now) };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
+      case "remote_turn":
+        this.applyRemoteTurn(s, evt, now);
+        return;
       case "state":
         this.applyDriverState(
           s,
@@ -4694,6 +4789,8 @@ export class Registry extends EventEmitter {
         // The same exited-then-linger-then-`session_remove` sequence a vanished pane gets.
         // `reason` and `resumable` are the supervisor's to act on (a resumable exit is what
         // a restart relaunches from); the card only ever needed to know it is over.
+        // The running remote turn ends with the session; its prompt ids go with the row (`remove`).
+        this.remoteTurns.delete(id);
         this.beginEviction(s, "runtime_departed");
         return;
     }
@@ -4889,10 +4986,14 @@ export class Registry extends EventEmitter {
     // read the branch from the checkout now and adopt it in place before the poller confirms
     // the PR. The ordinary discovery refresh remains authoritative for later branch moves.
     const gitBranch = s.gitBranch ?? (s.cwd ? gitInfo(s.cwd).branch : null);
-    const next: Session = { ...s, gitBranch };
+    const createdAt = Date.now();
+    const next: Session = {
+      ...s,
+      gitBranch,
+      ...(gitBranch !== null && s.gitBranch === null ? { lastSeen: Math.max(s.lastSeen, createdAt) } : {}),
+    };
     const episode = sessionWorkEpisodeFor(s.id);
     const recorded = this.applyCreatedPrimaryPr(next, episode, url);
-    const createdAt = Date.now();
     this.recordCreatedPrs(next, episode, urls, createdAt);
     this.resolveInspectionSummaries(next);
     this.sessions.set(next.id, next);
@@ -5100,6 +5201,7 @@ export class Registry extends EventEmitter {
         agentSessionId,
         transcriptPath,
         gitBranch,
+        ...(gitBranch !== null && target.gitBranch === null ? { lastSeen: Math.max(target.lastSeen, now) } : {}),
       };
       if (noteKeyFor(next) !== noteKeyFor(target)) {
         next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
@@ -6149,6 +6251,7 @@ export class Registry extends EventEmitter {
       // write through `upsertTask` does: a reset that cancels the task leaves nothing to wait for.
       if (isTerminalTask(task.status) && previous && !isTerminalTask(previous.status)) {
         this.clearAwaitingsForTask(task, previous, at);
+        this.releaseRetroStarts(task.id);
       }
     }
     this.resyncSessionTask(sessionId);
@@ -6456,10 +6559,7 @@ export class Registry extends EventEmitter {
         null,
         evidence.kind === "new_work" ? now : null,
       );
-      const taskId = dbTaskIdForSession(session.id);
-      if (episode && taskId && !taskWorkEpisodeForTask(taskId)) {
-        this.bindTaskToWorkEpisode(taskId, session.id, episode, now);
-      }
+      if (episode) this.bindActiveSessionTaskToEpisode(session.id, episode, now);
       return episode;
     }
     if (existing.agentSessionId !== session.agentSessionId) {
@@ -6605,13 +6705,37 @@ export class Registry extends EventEmitter {
     ) {
       const next = { ...existing, branch: session.gitBranch, updatedAt: now };
       replaceSessionWorkEpisode(next);
+      syncTaskWorkEpisodeBranch(session.id, existing.episodeId, existing.branch, session.gitBranch, now);
+      this.bindActiveSessionTaskToEpisode(session.id, next, now);
       return next;
     }
-    const taskId = dbTaskIdForSession(session.id);
-    if (taskId && !taskWorkEpisodeForTask(taskId)) {
-      this.bindTaskToWorkEpisode(taskId, session.id, existing, now);
-    }
+    this.bindActiveSessionTaskToEpisode(session.id, existing, now);
     return existing;
+  }
+
+  /**
+   * Bind a task whose `session_id` names `sessionId` to `episode` when no binding exists yet, or
+   * when an active task still carries an earlier session's binding (for example after retry or
+   * re-dispatch whose new session emitted its native identity after launch binding ran).
+   */
+  private bindActiveSessionTaskToEpisode(
+    sessionId: string,
+    episode: SessionWorkEpisode,
+    now: number,
+  ): void {
+    const taskId = dbTaskIdForSession(sessionId);
+    if (!taskId) return;
+    const existingBinding = taskWorkEpisodeForTask(taskId);
+    if (!existingBinding) {
+      this.bindTaskToWorkEpisode(taskId, sessionId, episode, now);
+      return;
+    }
+    if (existingBinding.sessionId !== sessionId) {
+      const owner = this.tasks.get(taskId) ?? getDurableTask(taskId);
+      if (owner && isActiveTask(owner.status)) {
+        this.bindTaskToWorkEpisode(taskId, sessionId, episode, now);
+      }
+    }
   }
 
   /**
@@ -7427,13 +7551,21 @@ export class Registry extends EventEmitter {
   applyDriverGit(
     snapshots: Map<string, { cwd: string; branch: string | null }>,
   ): void {
+    const now = Date.now();
     for (const [id, snapshot] of snapshots) {
       const s = this.sessions.get(id);
       if (!s || s.cwd !== snapshot.cwd || s.runtime !== "sdk" || s.state === "exited" || !taskHasRepository(s.task ?? {})) continue;
-      if (s.gitBranch === snapshot.branch) continue;
+      // Every refresh is also the session's heartbeat, branch change or not. A driver session has
+      // no other event that moves `lastSeen` while it sits on one branch, and `ensureWorkEpisode`
+      // refuses to adopt a branch into an episode that started after `lastSeen`. The write is the
+      // usual copy, set and gated emit. The gate sends nothing for a heartbeat alone because
+      // `lastSeen` is `alwaysEqual` in `SESSION_FIELD_COMPARATORS`: the discovery sweep moves it
+      // on every tick by definition, and no client renders it (the card's "last seen" reads
+      // `lastActivity`), so an unchanged branch must not churn SSE.
       const next: Session = {
         ...s,
         gitBranch: snapshot.branch,
+        lastSeen: Math.max(s.lastSeen, now),
       };
       this.sessions.set(next.id, next);
       if (!sessionEqual(s, next)) this.emitSession(next);
@@ -7471,6 +7603,20 @@ export class Registry extends EventEmitter {
       if (!taskHasRepository(s.task ?? {})) continue;
       let match = found.get(id) ?? null;
       const currentEpisode = sessionWorkEpisodeFor(id);
+      // A detached checkout has no branch for the branch poller to query. Preserve a link
+      // that this session's current episode itself created or owns while by-URL polling tracks it.
+      if (
+        match === null &&
+        s.gitBranch === null &&
+        s.prUrl !== null &&
+        currentEpisode !== null &&
+        !currentEpisode.awaitingAgentRebind &&
+        currentEpisode.agentSessionId === s.agentSessionId &&
+        ((currentEpisode.prUrl !== null && pullRequestKey(currentEpisode.prUrl) === pullRequestKey(s.prUrl)) ||
+          createdPrOwnedByEpisode(currentEpisode.episodeId, s.prUrl))
+      ) {
+        continue;
+      }
       if (
         match &&
         (match.branch !== s.gitBranch ||
@@ -7817,6 +7963,9 @@ export class Registry extends EventEmitter {
       // And the same-session stacked siblings, so their merge or close is observed after the
       // session has moved off their branches - or gone away entirely.
       for (const sibling of unresolvedSiblingPrsForTask(task.id)) urls.add(sibling.prUrl);
+      // And proof-grade created pull requests for episodes with no branch-polled primary yet
+      // (for example detached checkouts or sessions that left their branch before the first poll).
+      for (const created of unadoptedCreatedPrsForTask(task.id)) urls.add(created.prUrl);
     }
     for (const url of this.closedStackedPrUrls()) urls.add(url);
     return [...urls];
@@ -7977,14 +8126,28 @@ export class Registry extends EventEmitter {
     // `complete(..., satisfyDependents)` finishes once `TaskManager` acts on this record.
     // Widening either here would satisfy an edge from a merge that has completed nothing
     // yet, and would delete the very evidence the completion is about to read.
+    const now = Date.now();
+    const mergedByKey = new Map<string, { url: string; mergedAt: number }>();
+    for (const [url, mergedAt] of mergedUrls) {
+      const key = pullRequestKey(url);
+      if (!mergedByKey.has(key)) mergedByKey.set(key, { url, mergedAt });
+    }
+    const mergedAtFor = (prUrl: string): number | undefined =>
+      mergedUrls.get(prUrl) ?? mergedByKey.get(pullRequestKey(prUrl))?.mergedAt;
+    const mergeCommitFor = (prUrl: string): string | null => {
+      const direct = mergeCommits.get(prUrl);
+      if (direct) return direct;
+      const canonical = mergedByKey.get(pullRequestKey(prUrl))?.url;
+      return canonical ? (mergeCommits.get(canonical) ?? null) : null;
+    };
     for (const task of this.mergeObservationTasks()) {
-      let binding = bindings.get(task.id);
-      if (binding === undefined) {
+      let binding: TaskWorkEpisodeBinding | null = bindings.get(task.id) ?? null;
+      if (!bindings.has(task.id)) {
         binding = taskWorkEpisodeForTask(task.id);
         bindings.set(task.id, binding);
       }
       for (const candidate of [binding, ...(historical.get(task.id) ?? [])]) {
-        if (!candidate?.prUrl || !mergedUrls.has(candidate.prUrl)) continue;
+        if (!candidate?.prUrl || mergedAtFor(candidate.prUrl) === undefined) continue;
         addTarget({
           sessionId: candidate.sessionId,
           episodeId: candidate.episodeId,
@@ -7993,14 +8156,73 @@ export class Registry extends EventEmitter {
           prUrl: candidate.prUrl,
         });
       }
+      // Proof-grade created pull requests whose episode had no branch-polled primary (for example
+      // detached checkouts or sessions that left their branch before the first branch poll).
+      // Once one merges, promote it as the episode's primary so merge reconciliation and
+      // completion run through the one path. Only a stacked pull request's merge is held back
+      // until it reaches the default branch (`StackMergeWatch`, upstream of `mergedUrls`); any
+      // other merge counts here exactly as it does for an ordinary named-branch pull request.
+      for (const created of unadoptedCreatedPrsForTask(task.id)) {
+        if (mergedAtFor(created.prUrl) === undefined) continue;
+        const isCurrent: boolean = binding !== null && binding.episodeId === created.episodeId && binding.prUrl === null;
+        const matched: TaskWorkEpisodeBinding | null = isCurrent
+          ? binding
+          : (historical.get(task.id) ?? []).find((prior) => prior.episodeId === created.episodeId && prior.prUrl === null) ?? null;
+        if (!matched) continue;
+        if (!adoptMergedCreatedPrimaryPr(matched, created.prUrl, created.branch, !isCurrent, now)) continue;
+        const adoptedBranch: string | null = matched.branch ?? created.branch;
+        if (isCurrent && binding) {
+          binding = { ...binding, branch: adoptedBranch, prUrl: created.prUrl, updatedAt: now };
+          bindings.set(task.id, binding);
+        }
+        if (task.repoRoot) {
+          this.emit("task_pr_linked", {
+            taskId: task.id,
+            repoRoot: task.repoRoot,
+            prUrl: created.prUrl,
+            observedAt: now,
+          } satisfies TaskPrLinked);
+        }
+        addTarget({
+          sessionId: matched.sessionId,
+          episodeId: matched.episodeId,
+          agentSessionId: matched.agentSessionId,
+          branch: adoptedBranch,
+          prUrl: created.prUrl,
+        });
+      }
     }
     for (const target of targets.values()) {
+      const mergedAt = mergedAtFor(target.episode.prUrl);
+      if (mergedAt === undefined) continue;
       this.reconcileWorkEpisodeMerge(
         target.episode,
-        mergedUrls.get(target.episode.prUrl)!,
+        mergedAt,
         target.taskIds,
-        mergeCommits.get(target.episode.prUrl) ?? null,
+        mergeCommitFor(target.episode.prUrl),
       );
+      // Keep a live detached session's card chip in step when the by-URL path lands its merge.
+      const live = this.sessions.get(target.episode.sessionId);
+      const liveEpisode = live ? sessionWorkEpisodeFor(live.id) : null;
+      if (
+        live &&
+        live.gitBranch === null &&
+        liveEpisode?.episodeId === target.episode.episodeId &&
+        liveEpisode.agentSessionId === target.episode.agentSessionId &&
+        (live.prUrl !== target.episode.prUrl || live.prState !== "merged")
+      ) {
+        const updatedTask = this.repoPrSummaryFor({ ...live, prUrl: target.episode.prUrl, prState: "merged" });
+        const next: Session = {
+          ...live,
+          prUrl: target.episode.prUrl,
+          prNumber: prNumberFromUrl(target.episode.prUrl),
+          prState: "merged",
+          task: updatedTask,
+        };
+        this.resolveInspectionSummaries(next);
+        this.sessions.set(live.id, next);
+        this.emitSession(next);
+      }
       for (const binding of target.historical) {
         // This cleanup ran unconditionally before durable completion. Now the same
         // historical binding is also this task's merge evidence: `reconcileWorkEpisodeMerge`
@@ -8027,9 +8249,9 @@ export class Registry extends EventEmitter {
       let stamped = false;
       for (const repoPr of workEpisodeRepoPrsForTask(task.id)) {
         if (repoPr.mergedAt !== null) continue;
-        const mergedAt = mergedUrls.get(repoPr.prUrl);
+        const mergedAt = mergedAtFor(repoPr.prUrl);
         if (mergedAt === undefined) continue;
-        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommits.get(repoPr.prUrl) ?? null)) {
+        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommitFor(repoPr.prUrl))) {
           repoMerges += 1;
           stamped = true;
         }
@@ -8040,7 +8262,6 @@ export class Registry extends EventEmitter {
     // is finished, exactly like a secondary repository's merge, and for the same reasons none
     // of `reconcileWorkEpisodeMerge` applies: a sibling's merge alone completes nothing.
     const siblingTasks = new Set<string>();
-    const now = Date.now();
     for (const [url, mergedAt] of mergedUrls) {
       for (const taskId of markWorkEpisodeSiblingPrMerged(url, mergedAt, now)) siblingTasks.add(taskId);
     }
@@ -8131,6 +8352,16 @@ export class Registry extends EventEmitter {
   /** Non-exited sessions, for the runtime-meta poller to read model/context from. */
   liveSessions(): Session[] {
     return [...this.sessions.values()].filter((s) => s.state !== "exited");
+  }
+
+  /** A missed discovery sweep can mark a terminal exited before its active turn has settled. */
+  hasInFlightTerminalWork(): boolean {
+    for (const session of this.sessions.values()) {
+      if (session.runtime === "terminal" &&
+        ((session.stateConfirmed && (session.state === "working" || session.state === "starting"))
+          || session.workCycle?.active === true)) return true;
+    }
+    return false;
   }
 
   /**
@@ -8943,6 +9174,7 @@ export class Registry extends EventEmitter {
       if (key.startsWith(repoPrTargetKey(id, ""))) this.livePrs.delete(key);
     }
     this.announcedPrs.delete(id);
+    this.forgetRemoteTurns(id);
     this.hookSubagents.delete(id);
     this.discoveredIdentity.delete(id);
     this.checkedWarningHomes.delete(id);
@@ -8961,7 +9193,10 @@ export class Registry extends EventEmitter {
     this.retroStartedIds().delete(id);
     this.retroStartUnwritten.delete(id);
     try {
-      forgetRetroStarted(id);
+      // A retro task that is still going keeps its start: its review waits on the person, and the band finds the
+      // retro through this row when the worker's own row is gone. A finished one is forgotten with the worker.
+      const linked = retroTaskIdForSession(id);
+      if (!linked || isTerminalTask(this.tasks.get(linked)?.status ?? "done")) forgetRetroStarted(id);
     } catch (err) {
       console.error("[retro] could not forget a started retro for", id, err);
     }
@@ -9423,6 +9658,76 @@ export class Registry extends EventEmitter {
   /** The muted Reply speakers, as the snapshot carries them. */
   listReplyMutes(): ReplyMute[] {
     return [...this.replyMutes];
+  }
+
+  /** Publish a validated automatic Inbox Reply summary (`InboxSummaryScheduler` only). */
+  upsertInboxReplySummary(summary: InboxReplyGroupSummary): boolean {
+    if (summary.generation < this.inboxReplySummaryGeneration) return false;
+    const bytes = new TextEncoder().encode(JSON.stringify(summary)).byteLength;
+    if (bytes > INBOX_SUMMARY_MAX_RESULT_BYTES) return false;
+    if (summary.generation > this.inboxReplySummaryGeneration) {
+      this.inboxReplySummaryGeneration = summary.generation;
+    }
+    if (!this.inboxReplySummaries.has(summary.groupKey) && this.inboxReplySummaries.size >= INBOX_SUMMARY_MAX_CACHED_GROUPS) {
+      const oldest = this.inboxReplySummaries.keys().next().value;
+      if (oldest !== undefined) this.inboxReplySummaries.delete(oldest);
+    }
+    this.inboxReplySummaries.set(summary.groupKey, summary);
+    this.inboxReplySummaryReasons.delete(summary.groupKey);
+    this.emitEvent({ type: "inbox_reply_summary_upsert", summary });
+    return true;
+  }
+
+  /** Invalidate one group's derived AI summary and optionally record a safe local fallback reason. */
+  removeInboxReplySummary(groupKey: string, generation: number, reason?: InboxSummaryFallbackReason): boolean {
+    if (generation < this.inboxReplySummaryGeneration) return false;
+    if (generation > this.inboxReplySummaryGeneration) {
+      this.inboxReplySummaryGeneration = generation;
+    }
+    const hadSummary = this.inboxReplySummaries.delete(groupKey);
+    const prevReason = this.inboxReplySummaryReasons.get(groupKey);
+    if (reason) {
+      if (!this.inboxReplySummaryReasons.has(groupKey) && this.inboxReplySummaryReasons.size >= INBOX_SUMMARY_MAX_CACHED_GROUPS) {
+        const oldest = this.inboxReplySummaryReasons.keys().next().value;
+        if (oldest !== undefined) this.inboxReplySummaryReasons.delete(oldest);
+      }
+      this.inboxReplySummaryReasons.set(groupKey, reason);
+    } else {
+      this.inboxReplySummaryReasons.delete(groupKey);
+    }
+    if (!hadSummary && prevReason === reason) return false;
+    this.emitEvent(
+      reason
+        ? { type: "inbox_reply_summary_remove", groupKey, generation, reason }
+        : { type: "inbox_reply_summary_remove", groupKey, generation },
+    );
+    return true;
+  }
+
+  /** Clear all derived Inbox Reply summaries and advance the generation fence. */
+  clearInboxReplySummaries(generation: number): void {
+    const nextGen = Math.max(this.inboxReplySummaryGeneration, generation);
+    const hadAny = this.inboxReplySummaries.size > 0 || this.inboxReplySummaryReasons.size > 0 || nextGen !== this.inboxReplySummaryGeneration;
+    this.inboxReplySummaryGeneration = nextGen;
+    this.inboxReplySummaries.clear();
+    this.inboxReplySummaryReasons.clear();
+    if (hadAny) {
+      this.emitEvent({ type: "inbox_reply_summaries_clear", generation: nextGen });
+    }
+  }
+
+  /** Bounded snapshot of current derived Inbox Reply summaries and safe fallback reason codes. */
+  inboxReplySummarySnapshot(): InboxReplySummarySnapshot {
+    return {
+      generation: this.inboxReplySummaryGeneration,
+      summaries: [...this.inboxReplySummaries.values()],
+      reasons: Object.fromEntries(this.inboxReplySummaryReasons.entries()),
+    };
+  }
+
+  /** Notify in-process listeners (e.g. `InboxSummaryScheduler`) that a session was reset via `resetSession`. */
+  noteSessionReset(sessionId: string): void {
+    this.emit("session_reset", sessionId);
   }
 
   getReview(id: string): ReviewItem | undefined {
@@ -9987,6 +10292,7 @@ export class Registry extends EventEmitter {
     if (task.sessionId) this.resyncSessionTask(task.sessionId);
     if (isTerminalTask(task.status)) this.clearBlockersForTask(task, previous);
     if (isTerminalTask(task.status)) this.clearAwaitingsForTask(task, previous);
+    if (isTerminalTask(task.status)) this.releaseRetroStarts(task.id);
     if (isTerminalTask(task.status)) this.pruneTerminalTasks();
     if (dependenciesChanged && !deferDependencyCleanup) this.cleanupDependencyProvenance();
   }
@@ -10040,6 +10346,21 @@ export class Registry extends EventEmitter {
     if (removed) this.cleanupDependencyProvenance();
   }
 
+  /**
+   * A retro task that finished or was deleted no longer needs its start record to find it: the record stays
+   * only for a worker that still has its row (the band lists that retro as history until the worker goes,
+   * and `remove` forgets it then). The other half of `remove`'s rule, so a record is never left behind.
+   */
+  private releaseRetroStarts(retroTaskId: string): void {
+    try {
+      for (const sessionId of retroStartSessionsLinkedTo(retroTaskId)) {
+        if (!this.sessions.has(sessionId)) forgetRetroStarted(sessionId);
+      }
+    } catch (err) {
+      console.error("[retro] could not release the starts of retro task", retroTaskId, err);
+    }
+  }
+
   removeTask(id: string, opts?: { beforeCommit?: () => void }): void {
     const t = this.tasks.get(id);
     const commission = this.pipelineCommissionForTask(id);
@@ -10049,6 +10370,7 @@ export class Registry extends EventEmitter {
     // Published for a stored task too, not only a cached one: a task already evicted from
     // memory can still be held by a subscriber, such as the voice roster keeping its name.
     const cached = this.tasks.delete(id);
+    this.releaseRetroStarts(id);
     if (cached || stored) this.emitEvent({ type: "task_remove", id });
     if (t) this.syncSessionsForWorktree(t.worktreePath);
     if (t?.sessionId) this.resyncSessionTask(t.sessionId);
@@ -10192,11 +10514,14 @@ export class Registry extends EventEmitter {
    */
   waitForPromptAcceptedAtCwd(
     cwd: string,
-    timeoutMs: number,
+    timeoutMs: number | null,
     signal?: AbortSignal,
     sessionId?: string,
+    taskId?: string,
   ): Promise<boolean> {
-    if (signal?.aborted) return Promise.resolve(false);
+    if (signal?.aborted || (taskId !== undefined && this.getTask(taskId)?.status !== "dispatching")) {
+      return Promise.resolve(false);
+    }
     return new Promise<boolean>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -10211,8 +10536,14 @@ export class Registry extends EventEmitter {
       };
       const onAbort = (): void => finish(false);
 
-      timer = unref(setTimeout(() => finish(false), timeoutMs));
+      if (timeoutMs !== null) timer = unref(setTimeout(() => finish(false), timeoutMs));
       unsub = this.subscribe((e) => {
+        if ((e.type === "session_remove" && e.id === sessionId)
+          || (e.type === "task_remove" && e.id === taskId)
+          || (e.type === "task_upsert" && e.task.id === taskId && e.task.status !== "dispatching")) {
+          finish(false);
+          return;
+        }
         if (e.type === "session_upsert" && e.session.cwd === cwd && e.session.state === "working" &&
           (sessionId === undefined || e.session.id === sessionId)) {
           finish(true);
@@ -10647,11 +10978,12 @@ export class Registry extends EventEmitter {
         && parent.repo.toLowerCase() === parsed.repo.toLowerCase());
     };
     if (taskId !== null) return sameRepo(this.tasks.get(taskId) ?? getDurableTask(taskId) ?? undefined);
-    const wanted = url.toLowerCase();
+    const wantedKey = pullRequestKey(url);
     for (const task of this.tasks.values()) {
       if (!sameRepo(task)) continue;
       const bindings = [taskWorkEpisodeForTask(task.id), ...historicalTaskWorkEpisodeBindingsForTask(task.id)];
-      if (bindings.some((binding) => binding?.prUrl?.toLowerCase() === wanted)) return true;
+      if (bindings.some((binding) => binding?.prUrl && pullRequestKey(binding.prUrl) === wantedKey)) return true;
+      if (unadoptedCreatedPrsForTask(task.id).some((created) => pullRequestKey(created.prUrl) === wantedKey)) return true;
     }
     return false;
   }
@@ -12391,6 +12723,10 @@ export class Registry extends EventEmitter {
     if (reviewEcho || daemonEcho) return;
     const claim = this.claimHumanFollowUpEcho(s, spec, evt, prompt, now);
     if (claim.kind === "skip") return;
+    // A prompt the operator typed through Remote Control reaches this hook too. Its Remote Control
+    // turn captures it, with the words Claude Code recorded, so it is not captured twice.
+    if (claim.kind !== "capture" && this.isRemoteTurnPrompt(s, evt.promptId, prompt)) return;
+    if (evt.promptId) rememberPromptId(this.hookCapturedPromptIds, s.id, evt.promptId);
     if (claim.kind === "capture") {
       // Claim, capture and mark are one synchronous stretch. The acknowledging door resumes
       // on a later tick, so it sees either the untouched entry or the captured one, and a
@@ -12592,6 +12928,61 @@ export class Registry extends EventEmitter {
   }
 
   /**
+   * The Remote Control turn a driver-run session is running right now (plan section 4): from the
+   * driver's `started` emission until its `endedAt` one, null otherwise. `text` is the prompt
+   * hook's, null until the hook fires, and is never replaced by the transcript's while the turn
+   * runs.
+   */
+  currentRemoteTurn(sessionId: string): SdkRemoteTurn | null {
+    const turn = this.remoteTurns.get(sessionId);
+    return turn ? { ...turn } : null;
+  }
+
+  /**
+   * One `remote_turn` from a session's driver. The turn's working state and `turn_in_progress`
+   * travel on the driver's own `state` and `turn_done` events like any other turn's; this keeps the
+   * current remote turn, and on its ending captures the prompt as the operator's steering.
+   */
+  private applyRemoteTurn(s: Session, evt: Extract<SdkEvent, { kind: "remote_turn" }>, now: number): void {
+    const { kind: _kind, endedAt, ...turn } = evt;
+    if (turn.promptId) rememberPromptId(this.remotePromptIds, s.id, turn.promptId);
+    if (endedAt === undefined) {
+      this.remoteTurns.set(s.id, turn);
+      return;
+    }
+    // Only its own ending clears it: a later phone message may already have started a new turn
+    // while this one's transcript row was being read.
+    if (this.remoteTurns.get(s.id)?.commandUuid === turn.commandUuid) this.remoteTurns.delete(s.id);
+    // The phone inbox completes the answers this turn gave with the device its row named.
+    this.emit("remote_turn_ended", { sessionId: s.id, turn } satisfies RemoteTurnEnded);
+    if (!turn.text) return;
+    // The operator's own prompt hook may have captured these words first (an older bridge, or a
+    // hook that beat the driver's pairing); then they are in Goal already.
+    if (turn.promptId && this.hookCapturedPromptIds.get(s.id)?.includes(turn.promptId)) return;
+    // Accepted when it started, not when it ended: the agent reply it answers sits before the
+    // phone's row, which is written at submission. Endings arrive in start order (the driver's
+    // tracker), so an earlier phone message never lands after a later one.
+    this.captureAcceptedPrompt(s.id, turn.text, noteKeyFor(s), now, turn.startedAt);
+  }
+
+  /**
+   * Whether a prompt the operator's settings hook reported belongs to a Remote Control turn,
+   * which captures it itself. By `prompt_id` when the hook sent one; from a bridge too old to send
+   * it, by the running remote turn whose text it is (or whose text is not known yet).
+   */
+  private isRemoteTurnPrompt(s: Session, promptId: string | undefined, prompt: string): boolean {
+    if (promptId) return this.remotePromptIds.get(s.id)?.includes(promptId) ?? false;
+    const turn = this.remoteTurns.get(s.id);
+    return turn !== undefined && (turn.text === null || turn.text.trim() === prompt.trim());
+  }
+
+  private forgetRemoteTurns(id: string): void {
+    this.remoteTurns.delete(id);
+    this.remotePromptIds.delete(id);
+    this.hookCapturedPromptIds.delete(id);
+  }
+
+  /**
    * Put one accepted human instruction into the runtime-neutral Goal pipeline.
    *
    * Hook adapters decide which hook payload contains a human prompt and SDK callers decide
@@ -12605,6 +12996,11 @@ export class Registry extends EventEmitter {
     prompt: string,
     expectedNoteKey: string,
     now = Date.now(),
+    /**
+     * When the instruction was submitted, if earlier than its capture: a Remote Control turn is
+     * captured when it ends, but its reply context and order are those of its submission.
+     */
+    acceptedAt = now,
   ): SessionGoal | null {
     const s = this.sessions.get(id);
     if (!s || noteKeyFor(s) !== expectedNoteKey) return null;
@@ -12630,8 +13026,8 @@ export class Registry extends EventEmitter {
       : null;
     const patch: GoalPatch = {
       ...(releasesHandoff ? { handoffReleasedAt: now } : {}),
-      latestPromptAcceptedAt: now,
-      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt: now }),
+      latestPromptAcceptedAt: acceptedAt,
+      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt }),
       prompt: raw,
       focus: goalLine(raw),
       relationship: null,
@@ -12643,7 +13039,7 @@ export class Registry extends EventEmitter {
       ...(unclearHead ? { resolvedPromptRevision: unclearHead.revision - 1 } : {}),
       pendingPrompts: [
         ...(unclearHead ? [unclearHead] : prev?.pendingPrompts ?? []),
-        { revision, prompt: raw, acceptedAt: now },
+        { revision, prompt: raw, acceptedAt },
       ],
       ...(firstObjective
         ? {
@@ -14735,6 +15131,37 @@ const AWAITING_CONTEST_WINDOW_MS = 2 * 60_000;
 const STEER_RECEIPTS_KEPT = 5;
 
 /**
+ * `Session.remoteControl` after one driver report. The bridge id is the supervisor's alone and
+ * never copied here. `since` survives a reconnect; `movedAt` survives until Remote Control is off,
+ * so the dashboard shows the new-link notice once per move (D16).
+ */
+export function nextRemoteControl(
+  prev: SessionRemoteControl | undefined,
+  evt: Extract<SdkEvent, { kind: "remote_control" }>,
+  now: number,
+): SessionRemoteControl {
+  const at = new Date(now).toISOString();
+  const movedAt = evt.moved ? at : prev?.movedAt;
+  const moved = movedAt ? { movedAt } : {};
+  switch (evt.state) {
+    case "off":
+      return { state: "off" };
+    case "connecting": {
+      // A relaunch reconnecting to the same remote session keeps its link and the time it came on.
+      const kept = prev?.state === "on" || prev?.state === "connecting" ? prev : undefined;
+      return { state: "connecting", ...(kept?.url ? { url: kept.url } : {}), ...(kept?.since ? { since: kept.since } : {}), ...moved };
+    }
+    case "on": {
+      const url = evt.url ?? (prev?.state === "on" || prev?.state === "connecting" ? prev.url : undefined);
+      const since = (prev?.state === "on" || prev?.state === "connecting") && prev.since && !evt.moved ? prev.since : at;
+      return { state: "on", ...(url ? { url } : {}), since, ...moved };
+    }
+    case "error":
+      return { state: "error", error: evt.error ?? "Remote Control could not start.", ...moved };
+  }
+}
+
+/**
  * The identity fields (`id`, `agent`, `tty`, `startedAt`, `firstSeen`) are grouped
  * into a deliberate block up top since they share one reason; everything after
  * follows `Session`'s own field order, so the two can be diffed by eye.
@@ -14794,6 +15221,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   permissionModeNotice: byValue,
   contextNotice: byJson,
   connectorsNotice: byJson,
+  remoteControl: byJson,
   terminals: terminalsEqual,
   agentSessionId: byValue,
   transcriptPath: byValue,
@@ -15057,4 +15485,20 @@ function metaFromStatusLine(ingest: StatusLineIngest, now: number): SessionMeta 
 export function prNumberFromUrl(url: string): number | null {
   const m = /\/pull\/(\d+)/.exec(url);
   return m ? Number(m[1]) : null;
+}
+
+/** `remote_turn_ended`: a Remote Control turn's last `remote_turn`, after its transcript row was read. */
+export interface RemoteTurnEnded {
+  sessionId: string;
+  turn: SdkRemoteTurn;
+}
+
+/** How many `prompt_id`s per session `rememberPromptId` keeps: a phone prompt pairs within seconds. */
+const REMEMBERED_PROMPT_IDS = 32;
+
+/** Remember one `prompt_id` for a session, forgetting its oldest past `REMEMBERED_PROMPT_IDS`. */
+function rememberPromptId(map: Map<string, string[]>, sessionId: string, promptId: string): void {
+  const ids = (map.get(sessionId) ?? []).filter((id) => id !== promptId);
+  ids.push(promptId);
+  map.set(sessionId, ids.slice(-REMEMBERED_PROMPT_IDS));
 }

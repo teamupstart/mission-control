@@ -38,6 +38,13 @@ const {
 } = await import("../src/server/mission-mcp.ts");
 const { MISSION_MCP_CALLER_HEADER, MISSION_MCP_TOOL_HEADER, missionMcpCallTag } = await import("../src/shared/mission-mcp-calls.ts");
 const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+const { WORKFLOW_MCP_AUTHORING_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+const { PersonaManager } = await import("../src/server/workflows/personas.ts");
+const { SessionActionManager } = await import("../src/server/workflows/session-actions.ts");
+const { registerWorkflowLibraryMcpRoute } = await import("../src/server/workflows/library-mcp.ts");
+const { SCOUT_SUBMISSION_CREDENTIAL_HEADER } = await import("../src/shared/harness-runtime.mjs");
 const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
 const { COPILOT_PROFILE_ID } = await import("../src/server/copilot/supervisor.ts");
 const { COPILOT_KNOWLEDGE_HEADING, composeResidentLaunch, residentStandingSection } = await import("../src/server/residents/launch.ts");
@@ -179,6 +186,96 @@ test("every Act tool and update_copilot_settings pass on a human turn and are re
     const res = await call(copilot, tool);
     assert.equal(((await res.json()) as { code: string }).code, COPILOT_TOOL_NOT_ALLOWED, tool);
   }
+});
+
+test("workflow_library reads are tagged per operation and pass Copilot's gate on human and wake turns", async () => {
+  // Phase 1 of docs/plans/mcp-workflow-authoring/: Copilot may read the workflow library at any
+  // time. An unknown or malformed operation is never on the list.
+  const { WORKFLOW_LIBRARY_OPERATIONS } = await import("../src/shared/workflow-library-mcp.ts");
+  assert.equal(missionMcpCallTag("workflow_library", { operation: "get_workflow", input: {} }), "workflow_library:get_workflow");
+  assert.equal(missionMcpCallTag("workflow_library", {}), "workflow_library:unknown");
+  assert.equal(copilotToolAllowed("workflow_library:unknown"), false);
+  assert.equal(copilotToolAllowed("workflow_library"), false);
+  const copilot = credentialFor("copilot-library", COPILOT_PROFILE_ID);
+  for (const entry of WORKFLOW_LIBRARY_OPERATIONS.filter((operation) => operation.gate === "read")) {
+    const tag = `workflow_library:${entry.name}`;
+    assert.equal(copilotToolAllowed(tag), true, tag);
+    assert.equal((COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(tag), false, `${tag} is allowed on a wake`);
+    humanResidentTurn(copilotRunId);
+    assert.equal((await call(copilot, tag)).status, 200, `${tag} on a human turn`);
+    db.openDb().prepare("DELETE FROM resident_iterations WHERE run_id = ?").run(copilotRunId);
+    assert.ok(claimResidentWake(copilotRunId, "loop", null, Date.now()));
+    assert.equal((await call(copilot, tag)).status, 200, `${tag} on a wake turn`);
+  }
+  humanResidentTurn(copilotRunId);
+});
+
+test("workflow_library writes pass Copilot's gate on an operator turn and are refused on a wake turn", async () => {
+  // Phase 3 of docs/plans/mcp-workflow-authoring/: the existing gate refuses a wake-turn write
+  // before the route runs, with its own code. The route checks again (the next test).
+  const { WORKFLOW_LIBRARY_OPERATIONS } = await import("../src/shared/workflow-library-mcp.ts");
+  const writes = WORKFLOW_LIBRARY_OPERATIONS.filter((operation) => operation.gate !== "read");
+  assert.ok(writes.length > 0);
+  const copilot = credentialFor("copilot-library-writes", COPILOT_PROFILE_ID);
+  for (const entry of writes) {
+    const tag = `workflow_library:${entry.name}`;
+    assert.equal(copilotToolAllowed(tag), true, tag);
+    assert.ok((COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(tag), `${tag} is refused on a wake`);
+    humanResidentTurn(copilotRunId);
+    assert.equal((await call(copilot, tag)).status, 200, `${tag} on an operator turn`);
+    db.openDb().prepare("DELETE FROM resident_iterations WHERE run_id = ?").run(copilotRunId);
+    assert.ok(claimResidentWake(copilotRunId, "loop", null, Date.now()));
+    const res = await call(copilot, tag);
+    assert.equal(res.status, 403, `${tag} on a wake turn`);
+    assert.equal(((await res.json()) as { code: string }).code, COPILOT_WAKE_CANNOT_ACT, tag);
+  }
+  humanResidentTurn(copilotRunId);
+});
+
+test("the library route ties a Copilot write to its own tag and checks the turn again, whatever tag the gate saw", async (t) => {
+  // The route without the gate in front of it: what reaches it when a request's tag differs from
+  // its body, or when the turn changes while the body is read.
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  const workflows = new WorkflowManager(registry);
+  t.after(() => workflows.stop());
+  const personas = new PersonaManager(registry, workflows.store);
+  const sessionActions = new SessionActionManager(registry, workflows.store);
+  const route = new Hono();
+  registerWorkflowLibraryMcpRoute(route, { registry, workflows: () => workflows, personas: () => personas, sessionActions: () => sessionActions });
+  const copilot = credentialFor("copilot-library-route", COPILOT_PROFILE_ID);
+  const operator = credentialFor("operator-library-route");
+  const write = async (credential: string, tag: string | null, name: string) => {
+    const res = await route.request("/mcp/workflow-library", {
+      method: "POST",
+      headers: {
+        host: "127.0.0.1:7317",
+        "content-type": "application/json",
+        "x-harness-token": ensureToken(),
+        [SCOUT_SUBMISSION_CREDENTIAL_HEADER]: credential,
+        [MISSION_MCP_CALLER_HEADER]: credential,
+        ...(tag ? { [MISSION_MCP_TOOL_HEADER]: tag } : {}),
+      },
+      body: JSON.stringify({ operation: "create_workflow", input: { name } }),
+    });
+    return { status: res.status, code: ((await res.json()) as { code?: string }).code };
+  };
+  const created = () => workflows.store.listWorkflows(true).map((workflow) => workflow.name).filter((name) => name.startsWith("Route "));
+
+  // A read's tag passes the gate on a wake turn; the route refuses the write it carries.
+  db.openDb().prepare("DELETE FROM resident_iterations WHERE run_id = ?").run(copilotRunId);
+  assert.ok(claimResidentWake(copilotRunId, "loop", null, Date.now()));
+  assert.deepEqual(await write(copilot, "workflow_library:list_workflows", "Route wake read tag"), { status: 403, code: COPILOT_TOOL_NOT_ALLOWED });
+  assert.deepEqual(await write(copilot, null, "Route wake no tag"), { status: 403, code: COPILOT_TOOL_NOT_ALLOWED });
+  // The write's own tag, on a turn that became a wake after the gate let it through.
+  assert.deepEqual(await write(copilot, "workflow_library:create_workflow", "Route wake own tag"), { status: 403, code: COPILOT_WAKE_CANNOT_ACT });
+
+  // On an operator turn the write's own tag runs it, and a mismatched tag is still refused.
+  humanResidentTurn(copilotRunId);
+  assert.deepEqual(await write(copilot, "workflow_library:list_workflows", "Route operator read tag"), { status: 403, code: COPILOT_TOOL_NOT_ALLOWED });
+  assert.equal((await write(copilot, "workflow_library:create_workflow", "Route operator turn")).status, 200);
+  // Any other session is untouched, whatever it sends.
+  assert.equal((await write(operator, "workflow_library:list_workflows", "Route other session")).status, 200);
+  assert.deepEqual(created().sort(), ["Route operator turn", "Route other session"]);
 });
 
 test("Copilot's signed caller can withdraw its own filed question only", async (t) => {

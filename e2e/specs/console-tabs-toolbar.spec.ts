@@ -410,7 +410,8 @@ test("a session menu opens above a trigger in the lower half of the viewport", a
   await expect(detail.getByPlaceholder(/^Reply to this session/)).toBeEnabled();
 
   // A short window puts the real toolbar in the lower half, without moving or mocking it.
-  const viewport = { width: 1280, height: 440 };
+  // The compact topbar places the tab row near y=217px, so 410px keeps it cleanly below midpoint.
+  const viewport = { width: 1280, height: 410 };
   await dashboard.setViewportSize(viewport);
   const view = detail.getByRole("button", { name: "Conversation view" });
   await expect(view).toBeVisible();
@@ -448,7 +449,9 @@ test("a tall session menu scrolls within the space above or below its trigger", 
   await dashboard.addStyleTag({ content: ".session-toolbar-note { font-size: 18px; line-height: 1.6; }" });
   const control = detail.getByRole("button", { name: "Session control: Off" });
   const menu = dashboard.getByRole("menu", { name: "Control other sessions" });
-  for (const height of [440, 540]) {
+  // 410px puts the compact-chrome toolbar (y~217px) in the lower half; 500px puts it in the
+  // upper half while leaving ~242px below it so the enlarged menu overflows and scrolls.
+  for (const height of [410, 500]) {
     const viewport = { width: 1280, height };
     await dashboard.setViewportSize(viewport);
     // Let the responsive layout settle before the menu measures its trigger.
@@ -457,7 +460,7 @@ test("a tall session menu scrolls within the space above or below its trigger", 
     await expect(menu).toBeVisible();
     const trigger = (await control.boundingBox())!;
     const box = (await menu.boundingBox())!;
-    if (height === 440) {
+    if (height === 410) {
       expect(trigger.y).toBeGreaterThan(height / 2);
       expect(box.y + box.height).toBeLessThan(trigger.y);
     } else {

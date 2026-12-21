@@ -1,4 +1,4 @@
-// The clone routes, all behind the `repository-clone` preview flag (404 while it is off):
+// The clone routes, all behind the `repository-clone` flag (404 while it is off):
 //
 //   GET  /api/repos/clone/config         the clone folder and the suggestion
 //   PUT  /api/repos/clone/config         save the folder (operator only)
@@ -6,6 +6,7 @@
 //   POST /api/repos/clone                start a clone, or join the running one
 //   GET  /api/repos/clones               active jobs, then the last finished ones
 //   POST /api/repos/clones/:id/cancel    stop a job and remove what it wrote
+//   GET  /api/github/repositories        the picker's GitHub group (github-list.ts)
 //
 // The caller rule (D7 and DP1): a request `sessionControlCallerRefusal` marks as an agent or a
 // CLI - it carries the harness token, a scout credential or the agent actor header - may resolve,
@@ -17,6 +18,8 @@
 import type { Context, Hono } from "hono";
 import {
   RepoCloneConfigPutSchema,
+  RepoCloneRequestIdSchema,
+  type RepoCloneRequestCancelled,
   RepoCloneResolveSchema,
   RepoCloneStartSchema,
   type RepoCloneError,
@@ -30,6 +33,7 @@ import { parseBody } from "../http-body.ts";
 import { loopbackOriginOnly, trustedLoopbackJsonRequest } from "../loopback.ts";
 import { sessionControlCallerRefusal } from "../session-control.ts";
 import { cloneConfigView, cloneDirectorySuggestion, saveCloneDirectory, savedCloneDirectory, validateCloneDirectory } from "./config.ts";
+import { registerGitHubRepositoriesRoute } from "./github-list.ts";
 import { RepoCloneJobs, type RepoCloneJobDeps } from "./jobs.ts";
 import { chooseCloneDirectory, resolveRepoClone, statusForRepoCloneError } from "./resolve.ts";
 
@@ -55,7 +59,7 @@ function validatedSuggestion(suggestion: { path: string }): string | null {
 }
 
 /**
- * Register the six routes and return the job store, which the daemon also sweeps at start.
+ * Register the six routes (and the picker's GitHub list) and return the job store, which the daemon also sweeps at start.
  * The store lives as long as the app: jobs are in memory by design.
  */
 export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): RepoCloneJobs {
@@ -112,9 +116,14 @@ export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): Re
     if (who === "forbidden") return c.json({ error: "forbidden" }, 403);
     const parsed = await parseBody(c, RepoCloneStartSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
-    const { repository, directory: requested, layout, trust } = parsed.data;
+    const { repository, directory: requested, layout, trust, requestId } = parsed.data;
     // Before anything else: an agent or a CLI never grants trust, whatever else the request says.
     if (who === "agent" && trust !== "none") return fail(c, 403, NOT_OPERATOR_TRUST);
+
+    // A retry of a start the daemon still holds the job for is answered with that job, before the folder is chosen or
+    // judged again: the folder may have stopped passing the rules since, and the retry asks for nothing new.
+    const retained = requestId ? jobs.retainedJob(requestId) : null;
+    if (retained) return c.json({ job: retained, joined: true } satisfies RepoCloneStarted, 200);
 
     const reference = parseGitHubRepositoryReference(repository);
     if (!reference) {
@@ -126,7 +135,7 @@ export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): Re
     const folder = await chooseCloneDirectory(requested);
     if (!folder.ok) return fail(c, statusForRepoCloneError(folder.error), folder.error);
 
-    const started = jobs.start({ owner: reference.owner, name: reference.name, directory: folder.directory, layout, trust });
+    const started = jobs.start({ owner: reference.owner, name: reference.name, directory: folder.directory, layout, trust, ...(requestId ? { requestId } : {}) });
     if (!started.ok) return fail(c, started.status, started.error);
     // The operator confirming the suggestion is how the folder gets saved (D3). Only after the
     // request was accepted, so a refused start never saves a folder the operator did not get to use.
@@ -134,6 +143,16 @@ export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): Re
       saveCloneDirectory(folder.directory);
     }
     return c.json({ job: started.job, joined: started.joined } satisfies RepoCloneStarted, started.joined ? 200 : 202);
+  });
+
+  // Cancel by the id the client sent with its start: the job that request made, or, when there is none yet,
+  // a note that refuses the start if it arrives. How a client that never got the start answer cancels exactly its own clone.
+  app.post("/api/repos/clone/requests/:requestId/cancel", gate, async (c) => {
+    if (!loopbackOriginOnly(c)) return c.json({ error: "forbidden" }, 403);
+    if (caller(c) === "forbidden") return c.json({ error: "forbidden" }, 403);
+    const id = RepoCloneRequestIdSchema.safeParse(c.req.param("requestId"));
+    if (!id.success) return c.json({ error: id.error.issues[0]?.message ?? "That is not a request id." }, 400);
+    return c.json((await jobs.cancelByRequest(id.data)) satisfies RepoCloneRequestCancelled);
   });
 
   app.get("/api/repos/clones", gate, (c) => c.json({ jobs: jobs.list() } satisfies RepoClonesView));
@@ -145,6 +164,9 @@ export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): Re
     if (!result.found) return c.json({ error: "No clone with that id." }, 404);
     return c.json({ job: result.job, cancelled: result.cancelled });
   });
+
+  // The picker's GitHub group reads the same viewer and the same on-disk comparison.
+  registerGitHubRepositoriesRoute(app);
 
   return jobs;
 }

@@ -50,6 +50,10 @@ const app = buildApp({
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
 
+// The daemon's own bridge (src/server/index.ts): a flag change recounts the sessions it affects.
+const stopFlagBridge = flags.onFeatureFlagsChanged((config) => registry.emitFeatureFlags(config));
+after(() => stopFlagBridge());
+
 beforeEach(() => {
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
   fakeRuns = [];
@@ -122,7 +126,7 @@ const QUESTION = { id: "q", question: "Keep or delete?", options: [{ id: "keep",
 test("inboxStateFor maps task facts to the seven states and drops what has aged out", () => {
   const now = 10 * 24 * 3600 * 1000;
   const f = (over: Partial<Parameters<typeof shared.inboxStateFor>[0]>) =>
-    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, run: null, settledAt: now, now, ...over });
+    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, sessionNeedsYou: false, run: null, settledAt: now, now, ...over });
   const run = (status: WorkflowRunStatus, over: Partial<InboxRunFacts> = {}): InboxRunFacts => ({ status, actionWait: null, ...over });
   assert.equal(f({ hasPending: true }), "waiting");
   assert.equal(f({ taskStatus: "dispatching", hasPending: true }), "waiting");
@@ -138,6 +142,10 @@ test("inboxStateFor maps task facts to the seven states and drops what has aged 
   assert.equal(f({ run: run("waiting_for_pr") }), "running", "a run in any other open status is still running");
   assert.equal(f({ hasPending: true, run: run("blocked") }), "waiting", "a pending question comes first");
   assert.equal(f({ taskStatus: "backlog" }), "queued");
+  assert.equal(f({ taskStatus: "backlog", run: run("blocked", { attention: null }) }), "queued");
+  assert.equal(f({ taskStatus: "backlog", run: run("blocked", { attention: {
+    need: "hard", cause: "repair limit", since: 1, stopKey: "limit",
+  } }) }), "blocked");
   assert.equal(f({ taskStatus: "backlog", enabled: false }), "shelved");
   assert.equal(f({ taskStatus: "hibernated" }), "shelved", "a hibernated task is parked until the operator resumes it");
   assert.equal(f({ taskStatus: "hibernated", hasPending: true }), "waiting");
@@ -269,6 +277,32 @@ test("the inbox lists a repository's tasks by state, with needs-you ordered by a
     { kind: pending.kind, question: pending.question, options: pending.options, allowsText: pending.allowsText, dashboardOnly: pending.dashboardOnly },
     { kind: "question", question: "Keep or delete?", options: ["Keep", "Delete"], allowsText: false, dashboardOnly: false },
   );
+});
+
+test("a question's pending block names the recommended option, and a multi-select one keeps the dashboard link for an older mod", async () => {
+  const h = await homeIn("answer-dialog-pending");
+  const mine = { surface: "home-session" as const, repo: h.repo, session: h.sessionId };
+  addTask({ id: "ad-single", status: "running", sessionId: liveSession("w-ad-single"), repoRoot: h.repo }, mine);
+  addTask({ id: "ad-multi", status: "running", sessionId: liveSession("w-ad-multi"), repoRoot: h.repo }, mine);
+  const asked = reviews.create("w-ad-single", "input", "Q", "Keep?", [{
+    ...QUESTION, options: [{ id: "keep", label: "Keep" }, { id: "del", label: "Delete", recommended: true }],
+  }]);
+  const multiAsked = reviews.create("w-ad-multi", "input", "Q", "Which?", [{
+    id: "q", question: "Which packages?", multiSelect: true, allowOther: true,
+    options: [{ id: "web", label: "web" }, { id: "server", label: "server" }, { id: "cli", label: "cli" }],
+  }]);
+  const inbox = await inboxFor(h);
+  const single = inbox.items.find((i) => i.taskId === "ad-single")!.pending!;
+  assert.equal(single.recommended, "Delete");
+  assert.equal(single.multiSelect, undefined, "absent for a single-choice question");
+  assert.equal(single.dashboardOnly, false);
+  const multi = inbox.items.find((i) => i.taskId === "ad-multi")!.pending!;
+  assert.deepEqual(
+    { kind: multi.kind, options: multi.options, multiSelect: multi.multiSelect, allowsText: multi.allowsText, dashboardOnly: multi.dashboardOnly, recommended: multi.recommended },
+    { kind: "question", options: ["web", "server", "cli"], multiSelect: true, allowsText: true, dashboardOnly: true, recommended: undefined },
+  );
+  // The inbox is global and the registry shared: settled, these leave the other tests' counts alone.
+  for (const review of [asked, multiAsked]) reviews.resolve(review.id, "answer", "done", "human", null);
 });
 
 test("an item carries task shaping's state when the source has one, and nothing until then", async () => {
@@ -850,4 +884,38 @@ test("the global block counts a task with several pending requests as one waitin
   const scoped = await inboxFor(h);
   assert.ok(scoped.items.filter((i) => i.state === "waiting").length >= 2, "the scoped inbox lists each request as its own item");
   assert.equal(globalNow().waiting, waitingBefore + 1, "the global block counts the task once");
+});
+
+test("Needs you counts each verdict once, including sibling repositories, pending questions and taskless runs", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  const h = await homeIn("attention");
+  const sid = liveSession("w-attention");
+  addTask({ id: "t-attention", status: "failed", sessionId: sid, updatedAt: 1, repoRoot: h.repo }, null);
+  const stop = (id: string, status: string, need: string, since: number, session = sid) =>
+    runSummary(session, { id, status, repoRoot: join(h.repo, id), updatedAt: since,
+      attention: { need, since, cause: `cause of ${id}`, stopKey: id } });
+  fakeRuns = [
+    stop("stall", "running", "stall", 1),
+    stop("failure", "failed", "failed", 3),
+    stop("owed", "waiting_for_session", "owed", 2),
+    stop("manual", "blocked", "hard", 4, liveSession("w-manual")),
+    runSummary(sid, { status: "blocked", attention: null }),
+  ];
+  const listed = async () => {
+    const inbox = await inboxFor(h);
+    return inbox.needsYou.flatMap(id => {
+      const item = inbox.items.find(i => i.taskId === id)!;
+      if (!item.run?.attention) return [];
+      assert.equal(item.changedAt, item.run.attention.since);
+      assert.equal(item.state, "blocked");
+      return [item.run.blockedReason];
+    });
+  };
+  const expected = ["cause of owed", "cause of failure", "cause of manual", "cause of stall"];
+  assert.deepEqual(await listed(), expected);
+  reviews.create(sid, "input", "Q", "Q?", [QUESTION]);
+  assert.deepEqual(await listed(), expected, "a question cannot hide a workflow");
+  fakeRuns = [runSummary(sid, { status: "blocked", attention: null })];
+  assert.deepEqual(await listed(), []);
 });

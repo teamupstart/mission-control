@@ -10,8 +10,11 @@ import { fileURLToPath } from "node:url";
 import { getRequestListener } from "@hono/node-server";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { VERIFY_FAILURE_CAP } from "../src/server/foreman/queue-machine.ts";
+import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
+import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
+import { FOREMAN_LIVE_REMAINING_MS_HEADER, INTENT_MAX } from "../src/shared/protocol.ts";
 import { isWrapupPayload } from "../src/shared/queue.ts";
-import type { Session, SessionDiff, SessionQueue } from "../src/shared/types.ts";
+import type { Session, SessionDiff, SessionQueue, WorkItem } from "../src/shared/types.ts";
 import type { WorkflowStagedEvidenceList } from "../src/shared/workflow.ts";
 import { mkMuxHandle, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { waitForWorkerObservation } from "./helpers/worker-observation.ts";
@@ -154,9 +157,11 @@ async function startStub(
       const routed = route(req, url, raw);
       if (typeof routed === "function") return routed(req, res);
       // Existing fixture routes use a generic 200/null for unmodelled reads.
-      const answer = url.pathname.endsWith("/workflow-input-decisions") && (!routed || (routed.status === 200 && routed.json === null))
-        ? { status: 200, json: [] }
-        : routed;
+      let answer = routed;
+      if (!routed || (routed.status === 200 && routed.json === null)) {
+        if (url.pathname === "/api/health") answer = { status: 200, json: { ok: true } };
+        if (url.pathname.endsWith("/workflow-input-decisions")) answer = { status: 200, json: [] };
+      }
       const status = answer?.status ?? 200;
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(answer ? answer.json : null));
@@ -388,6 +393,162 @@ function cfg(over: Record<string, unknown> = {}): Record<string, unknown> {
 // burst when this file runs beside the rest of the unit suite.
 describe("prompted wrap-up worker", { concurrency: 4 }, () => {
 
+test("a queued Foreman send holds daemon admission through its drain refund without invoking a model", async t => {
+  const repo = tmp("foreman-drain-queue-");
+  const fake = mkFakeClaude({ fail: false });
+  const item: WorkItem = {
+    id: "queued-item", noteKey: "agent-1", seq: 0, intent: "Add retry handling.", state: "queued",
+    round: 1, baseSha: null, transcriptAnchor: null, gaps: [], sendAttempts: 2, verifyFailures: 0,
+    escalationReason: null, lastVerdict: null, approvedAt: null, proposedPayload: null,
+    recoveredAt: null, revision: 0, createdAt: 0, updatedAt: 0, sentAt: null, completedAt: null,
+  };
+  const session = mkSession(repo, { queue: {
+    openCount: 1, totalCount: 1, inFlightState: null, inFlightIntent: null, round: 1,
+    blockingGaps: 0, verifiedCount: 0, escalatedCount: 0, drained: false,
+    wrapupAskedAt: null, wrapupAnswered: false, updatedAt: 0,
+  } });
+  const queue = mkQueue(repo, { items: [item] });
+  const order: string[] = [];
+  let grant: ServerResponse | null = null;
+  let grantedId: string | undefined;
+  let drained = false;
+  let released = false;
+  const stub = await startStub((_req, url, raw) => {
+    const path = url.pathname;
+    if (path === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo] }) };
+    if (path === "/api/foreman/heartbeat") {
+      const request = JSON.parse(raw) as { liveWork?: { kind: string; id: string } };
+      if (!request.liveWork) return { status: 200, json: { leader: true, liveRun: drained ? "draining" : "live" } };
+      if (request.liveWork.kind === "acquire") {
+        if (drained) return { status: 409, json: { code: LIVE_RUN_DRAINING_CODE } };
+        order.push("acquire");
+        grantedId = request.liveWork.id;
+        return (_incoming, res) => {
+          grant = res;
+          res.once("close", () => {
+            if (grant !== res) return;
+            grant = null;
+            order.push("grant disconnected before release");
+          });
+          res.writeHead(200, { [FOREMAN_LIVE_REMAINING_MS_HEADER]: "10000" });
+          res.write("\n");
+        };
+      }
+      if (request.liveWork.id === grantedId && grant && !grant.destroyed) {
+        const response = grant;
+        grant = null;
+        order.push("release");
+        response.end();
+      } else order.push("unowned release");
+      released = true;
+      return { status: 204, json: null };
+    }
+    if (path === "/api/sessions") return { status: 200, json: [session] };
+    if (path === "/api/reviews" || path === "/api/queues") return { status: 200, json: [] };
+    if (path.endsWith("/goal")) return { status: 200, json: goalRecord };
+    if (path.endsWith("/queue")) return { status: 200, json: queue };
+    if (path.endsWith("/state")) {
+      const patch = JSON.parse(raw) as { state: WorkItem["state"]; sendAttempts: number };
+      order.push(`${patch.state}:${patch.sendAttempts}:${grant && !grant.destroyed ? "owned" : "unowned"}`);
+      item.state = patch.state;
+      item.sendAttempts = patch.sendAttempts;
+      return { status: 200, json: item };
+    }
+    if (path.endsWith("/inject")) {
+      order.push("inject");
+      drained = true;
+      return { status: 409, json: { error: "timed drain", code: LIVE_RUN_DRAINING_CODE, pasted: false } };
+    }
+    if (path.endsWith("/diff")) return { status: 200, json: { ok: true, headSha: "head", patch: "", truncated: false } };
+    if (path.endsWith("/transcript")) return { status: 200, json: { messages: [], truncated: false } };
+    return { status: 200, json: null };
+  });
+  t.after(stub.close);
+  const output = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 15_000, until: () => released });
+  assert.deepEqual(order, ["acquire", "sending:3:owned", "inject", "queued:2:owned", "release"], output);
+  assert.equal(readFileSync(fake.log, "utf8"), "", output);
+});
+
+test("automatic queue wrap-up holds daemon admission until its answer is saved", async t => {
+  const repo = tmp("foreman-drain-wrapup-");
+  const fake = mkFakeClaude({ fail: false });
+  const item: WorkItem = {
+    id: "completed-item", noteKey: "agent-1", seq: 0, intent: "Add retry handling.", state: "verified",
+    round: 1, baseSha: null, transcriptAnchor: null, gaps: [], sendAttempts: 1, verifyFailures: 0,
+    escalationReason: null, lastVerdict: null, approvedAt: null, proposedPayload: null,
+    recoveredAt: null, revision: 0, createdAt: 0, updatedAt: 0, sentAt: 0, completedAt: 1,
+  };
+  const queue = mkQueue(repo, { items: [item] });
+  const session = mkSession(repo, { queue: {
+    openCount: 0, totalCount: 1, inFlightState: null, inFlightIntent: null, round: 1,
+    blockingGaps: 0, verifiedCount: 1, escalatedCount: 0, drained: true,
+    wrapupAskedAt: null, wrapupAnswered: false, updatedAt: 0,
+  } });
+  const order: string[] = [];
+  let grant: ServerResponse | undefined;
+  let grantedId: string | undefined;
+  let expired = false;
+  let sentText: string | undefined;
+  const stub = await startStub((req, url, raw) => {
+    const path = url.pathname;
+    if (path === "/api/foreman/config") return { status: 200, json: cfg({
+      mode: "live", repoAllowlist: [repo], wrapupTriggers: ["drain"], wrapup: "pr",
+    }) };
+    if (path === "/api/foreman/heartbeat") {
+      const { liveWork } = JSON.parse(raw) as { liveWork?: { kind: string; id: string } };
+      if (!liveWork) return { status: 200, json: { leader: true, liveRun: expired ? "draining" : "live" } };
+      if (liveWork.kind === "acquire") {
+        if (expired) return { status: 409, json: { code: LIVE_RUN_DRAINING_CODE } };
+        order.push("acquire");
+        grantedId = liveWork.id;
+        return (_incoming, res) => {
+          grant = res;
+          res.once("close", () => {
+            if (grant !== res) return;
+            grant = undefined;
+            order.push("grant disconnected before release");
+          });
+          res.writeHead(200, { [FOREMAN_LIVE_REMAINING_MS_HEADER]: "10000" });
+          res.write("\n");
+        };
+      }
+      if (liveWork.id === grantedId && grant && !grant.destroyed) {
+        const response = grant;
+        grant = undefined;
+        order.push("release");
+        response.end();
+      } else order.push("unowned release");
+      return { status: 204, json: null };
+    }
+    if (path === "/api/sessions") return { status: 200, json: [session] };
+    if (path === "/api/reviews" || path === "/api/queues") return { status: 200, json: [] };
+    if (path.endsWith("/goal")) return { status: 200, json: goalRecord };
+    if (path.endsWith("/queue") && req.method === "GET") return { status: 200, json: queue };
+    if (path.endsWith("/workflow-completion")) return { status: 200, json: { claimed: false, reason: "no_binding" } };
+    if (path.endsWith("/queue/wrapup/drain")) {
+      order.push("mark");
+      queue.wrapupAskedAt = Date.now();
+    }
+    if (path.endsWith("/inject")) {
+      order.push("inject");
+      sentText = (JSON.parse(raw) as { text: string }).text;
+      expired = true;
+    }
+    if (path.endsWith("/queue/wrapup") && req.method === "PUT") {
+      order.push(grant && !grant.destroyed ? "owned answer" : "unowned answer");
+      queue.wrapupAnswer = (JSON.parse(raw) as { answer: string }).answer;
+    }
+    return { status: 200, json: null };
+  });
+  t.after(stub.close);
+  const output = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 15_000,
+    until: () => order.some(event => ["release", "unowned release", "unowned answer", "grant disconnected before release"].includes(event)) });
+  assert.deepEqual(order, ["acquire", "mark", "inject", "owned answer", "release"], output);
+  assert.ok(sentText, "the worker submitted a nonempty wrap-up");
+  assert.equal(queue.wrapupAnswer, sentText);
+  assert.equal(readFileSync(fake.log, "utf8"), "", output);
+});
+
 test("a daemon blip on the queue read never double-fires a wrap-up, and never stalls triage", async () => {
   // The bug this pins: `client.queue()` used to coerce a throw to `null`, and `null` is
   // ALSO the honest answer for "this session has no queue". So a 500 on that one route
@@ -537,6 +698,8 @@ test("a changed-file chat retires before verification or shipping", async () => 
     if (p === "/api/queues") return { status: 200, json: [] };
     if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
     if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    // No binding: the daemon's ownership answer for an unbound session.
+    if (p === "/api/sessions/s1/plan-publication") return { status: 200, json: { owner: "skill" } };
     if (p === "/api/sessions/s1/diff") {
       return {
         status: 200,
@@ -582,10 +745,323 @@ test("a changed-file chat retires before verification or shipping", async () => 
   await stub.close();
 
   assert.equal(retired, true, out);
+  assert.ok(stub.to("GET", "/api/sessions/s1/plan-publication").length > 0, `retired without reading the binding\n${out}`);
   assert.equal(stub.to("GET", "/api/sessions/s1/diff").length, 0, out);
   assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, out);
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
   assert.equal(claudeCalls(fake.log).length, 0, out);
+});
+
+/**
+ * A chat whose binding answer the worker cannot read. Retiring it as human-ended would consume
+ * a completion its Foreman Complete binding may own, so the worker holds and asks again.
+ */
+test("an unreadable binding holds a chat completion instead of retiring it", async () => {
+  const repo = tmp("pw-chat-unreadable-");
+  const fake = mkFakeClaude({ fail: false });
+  const session = mkSession(repo, { task: mkTaskSummary({ kind: "chat", workflowId: null }) });
+  const queue = mkQueue(repo);
+
+  const stub = await startStub((_req, url) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") {
+      return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapup: "pr" }) };
+    }
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/sessions") {
+      const now = Date.now();
+      return { status: 200, json: [{ ...session, lastSeen: now, lastActivity: now - 120_000 }] };
+    }
+    if (p === "/api/reviews") return { status: 200, json: [] };
+    if (p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    if (p === "/api/sessions/s1/plan-publication") {
+      return { status: 200, json: { owner: "unavailable", reason: "The workflow binding is paused or orphaned; resolve its ownership before publication" } };
+    }
+    return { status: 200, json: null };
+  });
+
+  // No `until`: the property is that nothing happens, so the worker runs two idle cadences.
+  const out = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 2 * IDLE_SETTLE_MS });
+  await stub.close();
+
+  assert.ok(stub.to("GET", "/api/sessions/s1/plan-publication").length >= 2, `the binding was never re-read\n${out}`);
+  assert.equal(stub.calls.filter((c) => c.path.endsWith("/wrapup/prompted")).length, 0, `retired on an unreadable binding\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, out);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+  assert.equal(claudeCalls(fake.log).length, 0, out);
+  assert.equal(
+    out.split("the workflow binding's ownership could not be read").length - 1,
+    1,
+    `the held binding was not logged exactly once for its generation\n${out}`,
+  );
+});
+
+/**
+ * The console bind chip attaches a Foreman Complete binding and never writes
+ * `task.workflowId`. That binding is the chat's explicit Workflow: the completion reaches the
+ * verifier and claims the bound run, through the session whose hooks lapsed and whose idle
+ * only the transcript poller observed.
+ */
+test("a chip-bound chat with a lapsed hook reaches verification and claims its binding", async () => {
+  const repo = tmp("pw-chat-chip-");
+  const fake = mkFakeClaude({ fail: false });
+  const session = mkSession(repo, {
+    task: mkTaskSummary({ kind: "chat", workflowId: null }),
+    instrumented: false,
+    stateConfirmed: true,
+  });
+  const stopAt = Date.now() - 120_000;
+  let queue = mkQueue(repo);
+
+  const stub = await startStub((_req, url, raw) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") {
+      return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapup: "pr" }) };
+    }
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/sessions") {
+      return { status: 200, json: [{ ...session, lastSeen: Date.now(), lastActivity: stopAt }] };
+    }
+    if (p === "/api/reviews") return { status: 200, json: [] };
+    if (p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    if (p === "/api/sessions/s1/plan-publication") {
+      return {
+        status: 200,
+        json: { owner: "workflow", bindingId: "binding-chip", workflowVersionId: "wfv-1", triggerMode: "foreman_complete" },
+      };
+    }
+    if (p === "/api/sessions/s1/diff") {
+      return {
+        status: 200,
+        json: { ok: true, patch: "diff --git a/up.ts b/up.ts\n+retry();\n", truncated: false, headSha: "abc123" },
+      };
+    }
+    if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/transcript") {
+      return {
+        status: 200,
+        json: {
+          messages: [{ role: "user", text: GOAL, tools: [] }, { role: "assistant", text: "Added a retry.", tools: [] }],
+          truncated: false,
+        },
+      };
+    }
+    if (p === "/api/sessions/s1/workflow-completion") {
+      const body = JSON.parse(raw) as { expectedWorkCycle: { generation: number } };
+      queue = { ...queue, promptedConsumedGeneration: body.expectedWorkCycle.generation, updatedAt: Date.now() };
+      return { status: 200, json: { claimed: true, runId: "run-chip", submissionId: "sub-1", state: "started" } };
+    }
+    if (p === "/api/sessions/s1/standards") return { status: 200, json: { docs: [], truncated: false } };
+    if (p === "/api/sessions/s1/queue/wrapup/prompted") return { status: 200, json: { ok: true } };
+    if (p === "/api/sessions/s1/inject") return { status: 200, json: { ok: true } };
+    return { status: 200, json: null };
+  });
+
+  const out = await runWorker({
+    port: stub.port,
+    claudeBin: fake.bin,
+    claudeLog: fake.log,
+    ms: 20_000,
+    until: () => stub.to("POST", "/api/sessions/s1/workflow-completion").length > 0,
+  });
+  await stub.close();
+
+  const claims = stub.to("POST", "/api/sessions/s1/workflow-completion");
+  assert.equal(claims.length, 1, `expected exactly one workflow claim\n${out}`);
+  assert.equal(stub.calls.filter((c) => c.path.endsWith("/wrapup/prompted")).length, 0, `retired as human-ended\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, `Straight to PR ran beside the binding\n${out}`);
+  assert.equal(claudeCalls(fake.log).length, 1, out);
+  assert.match(out, /workflow claimed prompted completion for run run-chip/);
+});
+
+const CHIP_BINDING = { owner: "workflow", bindingId: "binding-chip", workflowVersionId: "wfv-1", triggerMode: "foreman_complete" };
+
+/**
+ * A chip-bound chat whose one work-queue item is verified, so its queue has drained and the drain
+ * trigger owns the wrap-up. `planPublication` answers the binding read; `completion` answers the
+ * Workflow claim. Every write the drain could make is recorded by the stub.
+ */
+async function drainedChatStub(
+  repo: string,
+  opts: { planPublication: () => { status: number; json: unknown }; completion?: { status: number; json: unknown } },
+): Promise<Stub> {
+  const now = Date.now();
+  const session = mkSession(repo, {
+    task: mkTaskSummary({ kind: "chat", workflowId: null }),
+    queue: {
+      openCount: 0, totalCount: 1, inFlightState: null, inFlightIntent: null, round: 0, blockingGaps: 0,
+      verifiedCount: 1, escalatedCount: 0, drained: true, wrapupAskedAt: null, wrapupAnswered: false, updatedAt: now,
+    },
+  });
+  const queue = mkQueue(repo, {
+    items: [{
+      id: "item-1", noteKey: "agent-1", seq: 0, intent: "Add retry handling to the uploader.", state: "verified",
+      round: 0, baseSha: null, transcriptAnchor: null, gaps: [], sendAttempts: 1, verifyFailures: 0,
+      escalationReason: null, lastVerdict: "done", approvedAt: null, proposedPayload: null, recoveredAt: null,
+      revision: 1, createdAt: now - 300_000, updatedAt: now - 200_000, sentAt: now - 300_000, completedAt: now - 200_000,
+    }],
+  });
+  return startStub((_req, url) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") {
+      return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapupTriggers: ["drain"], wrapup: "pr" }) };
+    }
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/sessions") {
+      return { status: 200, json: [{ ...session, lastSeen: Date.now(), lastActivity: Date.now() - 120_000 }] };
+    }
+    if (p === "/api/reviews") return { status: 200, json: [] };
+    if (p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    if (p === "/api/sessions/s1/plan-publication") return opts.planPublication();
+    if (p === "/api/sessions/s1/diff") {
+      return { status: 200, json: { ok: true, patch: "diff --git a/up.ts b/up.ts\n+retry();\n", truncated: false, headSha: "abc123" } };
+    }
+    if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/workflow-completion") return opts.completion ?? { status: 200, json: null };
+    if (p.startsWith("/api/sessions/s1/queue/wrapup")) return { status: 200, json: { ok: true } };
+    if (p === "/api/sessions/s1/inject") return { status: 200, json: { ok: true } };
+    return { status: 200, json: null };
+  });
+}
+
+/**
+ * An `until` that is met only after `cond` has held for `windowMs` more, so the worker stays alive
+ * through a further idle cadence and a hold that lapses on its next tick is still observed.
+ */
+function andThenObserve(cond: (out: string) => boolean, windowMs: number): (out: string) => boolean {
+  let seenAt = 0;
+  return (out) => {
+    if (seenAt === 0 && cond(out)) seenAt = Date.now();
+    return seenAt > 0 && Date.now() - seenAt >= windowMs;
+  };
+}
+
+/** Every write by which a drained queue's wrap-up could act. */
+function drainWrites(stub: Stub): Recorded[] {
+  return stub.calls.filter((c) => c.method === "POST" && (c.path.startsWith("/api/sessions/s1/queue/wrapup") || c.path === "/api/sessions/s1/inject"));
+}
+
+test("a drained chat whose binding cannot be read holds its wrap-up and names why", async () => {
+  const repo = tmp("pw-drain-unreadable-");
+  const fake = mkFakeClaude({ fail: false });
+  const stub = await drainedChatStub(repo, { planPublication: () => ({ status: 503, json: { error: "Workflow manager unavailable" } }) });
+  // Two idle cadences, so a hold that lapsed into a skip or an ask on a later tick would show.
+  const out = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 2 * IDLE_SETTLE_MS });
+  await stub.close();
+
+  assert.ok(stub.to("GET", "/api/sessions/s1/plan-publication").length >= 2, `the binding was not re-read\n${out}`);
+  assert.deepEqual(drainWrites(stub), [], `the drain retired, asked or shipped on an unreadable binding\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, out);
+  assert.match(out, /automatic wrap-up held - the workflow binding's ownership could not be read: the ownership read failed/);
+});
+
+test("a drained chip-bound chat whose claim finds no binding holds instead of shipping", async () => {
+  const repo = tmp("pw-drain-nobinding-");
+  const fake = mkFakeClaude({ fail: false });
+  const stub = await drainedChatStub(repo, {
+    planPublication: () => ({ status: 200, json: CHIP_BINDING }),
+    completion: { status: 200, json: { claimed: false, reason: "no_binding" } },
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 20_000 + IDLE_SETTLE_MS,
+    until: andThenObserve((o) => o.includes("binding was removed before its claim"), IDLE_SETTLE_MS),
+  });
+  await stub.close();
+
+  assert.ok(stub.to("POST", "/api/sessions/s1/workflow-completion").length >= 1, `the bound drain never claimed\n${out}`);
+  assert.deepEqual(drainWrites(stub), [], `a chat with a detached binding was retired or shipped\n${out}`);
+  assert.match(out, /automatic wrap-up held - the workflow binding was removed before its claim/);
+});
+
+/** A chip-bound prompted chat whose stub answers the binding read through `planPublication`. */
+async function promptedChipChatStub(
+  repo: string,
+  opts: { planPublication: (stub: { transcriptRead: boolean }) => unknown; completion: unknown; consume: { status: number; json: unknown } },
+): Promise<Stub & { consumes: () => Recorded[] }> {
+  const session = mkSession(repo, { task: mkTaskSummary({ kind: "chat", workflowId: null }) });
+  const state = { transcriptRead: false };
+  const stub = await startStub((_req, url) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapup: "pr" }) };
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/sessions") return { status: 200, json: [{ ...session, lastSeen: Date.now(), lastActivity: Date.now() - 120_000 }] };
+    if (p === "/api/reviews") return { status: 200, json: [] };
+    if (p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: mkQueue(repo) };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    if (p === "/api/sessions/s1/plan-publication") return { status: 200, json: opts.planPublication(state) };
+    if (p === "/api/sessions/s1/diff") {
+      return { status: 200, json: { ok: true, patch: "diff --git a/up.ts b/up.ts\n+retry();\n", truncated: false, headSha: "abc123" } };
+    }
+    if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/transcript") {
+      state.transcriptRead = true;
+      return {
+        status: 200,
+        json: { messages: [{ role: "user", text: GOAL, tools: [] }, { role: "assistant", text: "Added a retry.", tools: [] }], truncated: false },
+      };
+    }
+    if (p === "/api/sessions/s1/workflow-completion") return { status: 200, json: opts.completion };
+    if (p === "/api/sessions/s1/standards") return { status: 200, json: { docs: [], truncated: false } };
+    if (p === "/api/sessions/s1/queue/wrapup/prompted") return opts.consume;
+    if (p === "/api/sessions/s1/inject") return { status: 200, json: { ok: true } };
+    return { status: 200, json: null };
+  });
+  return { ...stub, consumes: () => stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted") };
+}
+
+test("a binding detached while the verifier runs turns a chip-bound chat back into a human-ended one", async () => {
+  const repo = tmp("pw-chat-detach-");
+  const fake = mkFakeClaude({ fail: false });
+  // Bound for the decision; detached from the moment the verifier's evidence was gathered.
+  const stub = await promptedChipChatStub(repo, {
+    planPublication: (s) => s.transcriptRead ? { owner: "skill" } : CHIP_BINDING,
+    completion: { claimed: false, reason: "no_binding" },
+    consume: { status: 200, json: { ok: true } },
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 30_000,
+    until: () => stub.consumes().length > 0,
+  });
+  await stub.close();
+
+  assert.equal(claudeCalls(fake.log).length, 1, `expected one verification before the detach\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, `claimed after the binding detached\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, `shipped a chat with no Workflow\n${out}`);
+  const [retire] = stub.consumes();
+  const body = retire?.body as { directHandoff?: string; decision?: { outcome?: string; summary?: string } } | undefined;
+  assert.equal(body?.directHandoff ?? null, null, out);
+  assert.equal(body?.decision?.outcome, "retired", out);
+  assert.match(body?.decision?.summary ?? "", /linked chat task has no explicit Workflow/, out);
+});
+
+test("a chip-bound chat's direct-ship latch asks the daemon to prove no binding owns it", async () => {
+  const repo = tmp("pw-chat-latch-guard-");
+  const fake = mkFakeClaude({ fail: false });
+  // The claim saw no binding, but one is attached again by the time the latch is written. The
+  // daemon's consume refuses an `owner: "skill"` latch while a binding exists (409 here), and a
+  // refused latch must type nothing.
+  const stub = await promptedChipChatStub(repo, {
+    planPublication: () => CHIP_BINDING,
+    completion: { claimed: false, reason: "no_binding" },
+    consume: { status: 409, json: { error: "prompted work-cycle generation is no longer current" } },
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 30_000 + IDLE_SETTLE_MS,
+    until: andThenObserve(() => stub.consumes().length > 0, IDLE_SETTLE_MS),
+  });
+  await stub.close();
+
+  const latch = stub.consumes()[0]?.body as { directHandoff?: string; expectedPlanPublication?: unknown } | undefined;
+  assert.equal(latch?.directHandoff, "direct-ship", out);
+  assert.deepEqual(latch?.expectedPlanPublication, { owner: "skill" }, `the latch carried no unbound-owner guard\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, `typed the direct-ship instruction beside a binding\n${out}`);
 });
 
 test("an explicit chat Workflow reaches ordinary verification and claims that Workflow", async () => {
@@ -831,9 +1307,13 @@ test("a session skipped for unresolved intent claims its bound workflow on the t
 
 // Local bundles have no Git patch. Exercise the real worker through verification and
 // the claim boundary; the daemon's exact approval/publication gates have their own tests.
-for (const triggerMode of ["foreman_complete", "manual"] as const) test(`a local plan with an empty diff reaches its ${triggerMode} workflow`, async () => {
+for (const { triggerMode, blocked } of [
+  { triggerMode: "foreman_complete", blocked: false },
+  { triggerMode: "manual", blocked: false },
+  { triggerMode: "foreman_complete", blocked: true },
+] as const) test(`a local plan with an empty diff reaches its ${triggerMode} workflow${blocked ? " after an aggregate refusal" : ""}`, async () => {
   const repo = tmp("pw-local-plan-");
-  const fake = mkFixedVerdictClaude({ complete: true, summary: "The approved local bundle is ready for validation", gaps: [] });
+  const fake = mkFixedVerdictClaude({ complete: true, summary: "The approved local bundle is ready for validation", gaps: [] }, true);
   const session = mkSession(repo, {
     task: mkTaskSummary({ kind: "plan", workflowId: "local-plan-validation",
       planPolicy: { version: 2, storage: "local", commitPlanHtml: false } }),
@@ -855,9 +1335,13 @@ for (const triggerMode of ["foreman_complete", "manual"] as const) test(`a local
     if (p === "/api/sessions/s1/diff") return { status: 200, json: { ok: true, patch: "", truncated: false, headSha: "abc" } };
     if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
     if (p === "/api/sessions/s1/transcript") return { status: 200, json: {
-      messages: [{ role: "assistant", text: "Saved and approved the exact local plan revision; registered its complete Markdown evidence.", tools: [] }], truncated: false,
+      messages: [{ role: "assistant", text: blocked ? "Saved the approved local plan revision. The evidence tray is full."
+        : "Saved and approved the exact local plan revision; registered its complete Markdown evidence.", tools: [] }], truncated: false,
     } };
-    if (p === "/api/sessions/s1/workflow-evidence") return { status: 200, json: { ...registeredCommandEvidence(), registrationEligible: true } };
+    if (p === "/api/sessions/s1/workflow-evidence") return { status: 200, json: {
+      ...(blocked ? { images: [], artifacts: [], generation: 8, artifactAggregateBlocked: true } : registeredCommandEvidence()),
+      registrationEligible: true,
+    } };
     if (p === "/api/sessions/s1/standards") return { status: 200, json: { docs: [], truncated: false } };
     if (p === "/api/sessions/s1/workflow-completion") {
       if (triggerMode === "manual") return { status: 200, json: { claimed: false, reason: "manual_trigger" } };
@@ -886,6 +1370,7 @@ for (const triggerMode of ["foreman_complete", "manual"] as const) test(`a local
   assert.deepEqual((claims[0]!.body as { expectedPlanPublication: unknown }).expectedPlanPublication, publication);
   assert.equal(claudeCalls(fake.log).length, 1, out);
   assert.match(readFileSync(fake.prompt, "utf8"), /the local plan publication handoff/);
+  if (blocked) assert.match(readFileSync(fake.prompt, "utf8"), /known external blocker/);
   assert.equal(queue.promptedConsumedGeneration, 1, out);
   const consumes = stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted");
   if (triggerMode === "manual") {
@@ -1989,12 +2474,12 @@ function registeredCommandEvidence(
 
 async function runShipEvidenceScenario(input: {
   verdict: { complete: boolean; summary: string; gaps: FixedGap[]; resolved?: string[] };
-  evidence?: WorkflowStagedEvidenceList;
-  evidenceAfterVerification?: WorkflowStagedEvidenceList;
+  evidence?: WorkflowStagedEvidenceList & { artifactAggregateBlocked?: boolean };
+  evidenceAfterVerification?: WorkflowStagedEvidenceList & { artifactAggregateBlocked?: boolean };
   evidenceStatus?: number;
   evidenceReadsBeforeStop?: number;
   claimReason?: "no_binding" | "manual_trigger";
-  stopOn: "claim" | "consume" | "none";
+  stopOn: "claim" | "consume" | "none" | "refusal-hold";
   generation?: number;
   priorDecision?: NonNullable<SessionQueue["promptedDecision"]>;
   registrationEligible?: boolean | null;
@@ -2148,6 +2633,10 @@ async function runShipEvidenceScenario(input: {
       ? () => stub.to("POST", "/api/sessions/s1/workflow-completion").length > 0
       : input.stopOn === "consume"
         ? () => stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length > 0
+        : input.stopOn === "refusal-hold"
+        // Wait for the worker to process no_binding, not just for the claim request to arrive.
+        ? (output) => output.includes("the workflow owning the text refusal could not claim it")
+          || drainWrites(stub).length > 0
         : (output) => input.decisionReadFailure
           ? output.includes("could not read workflow input decisions")
             || output.includes("workflow input decisions changed or are unavailable")
@@ -2284,6 +2773,52 @@ for (const failure of ["initial unavailable", "changed after verification", "fin
   });
 }
 
+test("a recorded aggregate refusal lets otherwise complete work reach the workflow without crediting stale proof", async () => {
+  const stale = registeredCommandEvidence("intent:9:9", "other-episode");
+  const result = await runShipEvidenceScenario({
+    evidence: { ...stale, artifactAggregateBlocked: true },
+    verdict: { complete: true, summary: "Ready for workflow review", gaps: [] },
+    respectEvidencePolicy: true,
+    stopOn: "claim",
+  });
+  const prompt = readFileSync(result.prompt, "utf8");
+  assert.match(prompt, /artifact_aggregate refusal.*known external blocker/);
+  assert.doesNotMatch(prompt, /other-episode|Current-contract proof is required|Complete the workflow evidence registration/);
+  assert.equal(result.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 1, result.out);
+  assert.equal(result.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
+});
+
+test("an aggregate refusal holds completion without direct handoff if the workflow claim returns no_binding", async () => {
+  const result = await runShipEvidenceScenario({
+    registrationEligible: true,
+    evidence: { generation: 1, images: [], artifacts: [], artifactAggregateBlocked: true },
+    verdict: { complete: true, summary: "Ready for workflow review", gaps: [] },
+    claimReason: "no_binding",
+    stopOn: "refusal-hold",
+  });
+  assert.equal(result.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 1, result.out);
+  assert.match(result.out, /prompted wrap-up held - the workflow owning the text refusal could not claim it/);
+  assert.deepEqual(drainWrites(result.stub), [], "no generation consumption, wrap-up or direct instruction");
+});
+
+test("an aggregate refusal does not excuse unfinished work or survive a verification race", async () => {
+  const empty = { generation: 1, images: [], artifacts: [] };
+  const evidence = { ...empty, artifactAggregateBlocked: true };
+  const held = await runShipEvidenceScenario({
+    evidence, stopOn: "consume",
+    verdict: { complete: false, summary: "Incomplete", gaps: [{ ...UNVERIFIED_GAP, kind: "incomplete" }] },
+  });
+  assert.equal(held.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, held.out);
+  assert.match(JSON.stringify(held.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted")[0]?.body), /held/);
+  const changed = await runShipEvidenceScenario({
+    evidence, evidenceAfterVerification: empty, stopOn: "none",
+    verdict: { complete: true, summary: "Ready", gaps: [] },
+  });
+  assert.match(changed.out, /workflow evidence changed during verification/);
+  assert.equal(changed.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0);
+  assert.equal(changed.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
+});
+
 test("same-episode registered evidence is fenced into the prompt and a clean verdict claims", async () => {
   const result = await runShipEvidenceScenario({
     verdict: { complete: true, summary: "the implementation and verification are complete", gaps: [] },
@@ -2391,7 +2926,7 @@ test("the verification-evidence fallback claims only at its structural and verdi
   const cases: Array<{
     name: string;
     verdict: { complete: boolean; summary: string; gaps: FixedGap[] };
-    evidence?: WorkflowStagedEvidenceList;
+    evidence?: WorkflowStagedEvidenceList & { artifactAggregateBlocked?: boolean };
     claimReason?: "no_binding" | "manual_trigger";
     stopOn: "claim" | "consume";
     claimAttempts: number;
@@ -2404,6 +2939,15 @@ test("the verification-evidence fallback claims only at its structural and verdi
       name: "all blocking gaps are unverified",
       verdict: { complete: true, summary: "done except for visible verification output", gaps: [UNVERIFIED_GAP] },
       evidence: registeredCommandEvidence(),
+      stopOn: "claim",
+      claimAttempts: 1,
+      consumes: 0,
+      fallback: true,
+    },
+    {
+      name: "the daemon recorded a text capacity refusal and only verification proof is missing",
+      verdict: { complete: true, summary: "done except for visible verification output", gaps: [UNVERIFIED_GAP] },
+      evidence: { generation: 1, images: [], artifacts: [], artifactAggregateBlocked: true },
       stopOn: "claim",
       claimAttempts: 1,
       consumes: 0,
@@ -3176,6 +3720,11 @@ async function runIntentStalePass(opts: {
   blankGap?: boolean;
   /** The daemon refuses the card with an error that names no open card. */
   filingRefused?: boolean;
+  /**
+   * The daemon's refusal of a filing whose wording is the current intent's (`fileIntentProposal`):
+   * 409, an error, and no `state`, since no card of any kind was stored.
+   */
+  filingUnchanged?: boolean;
   /** The card's POST gets no answer: the connection drops, so the card may or may not be stored. */
   filingUnanswered?: boolean;
   /** Fields laid over the session's goal record, such as the operator's confirmation. */
@@ -3232,6 +3781,10 @@ async function runIntentStalePass(opts: {
         if (opts.filingRefused) {
           settledAt = Date.now();
           return { status: 500, json: { error: "the card could not be stored" } };
+        }
+        if (opts.filingUnchanged) {
+          settledAt = Date.now();
+          return { status: 409, json: { error: "That wording is already the intent, so no intent card was filed." } };
         }
         settledAt = Date.now();
         return { status: 201, json: { reviewId: "review-mismatch" } };
@@ -3370,20 +3923,66 @@ for (const budgetSpent of [true, false]) {
   });
 }
 
-test("a draft that fails still files the one card, offering the current intent in the box", async () => {
+for (const budgetSpent of [false, true]) {
+  test(`the daemon's refusal of an unchanged ${budgetSpent ? "budget_spent" : "stale"} filing is not read as an open card: ${budgetSpent ? "the escalation goes ahead" : "the gaps are delivered"}`, async () => {
+    // The draft failed, so the fallback is the current intent, and the daemon answers it as it does: 409, no card, no state.
+    const { stub, out, calls } = await runIntentStalePass({
+      preview: true, mismatch: "none", draftFails: true, filingUnchanged: true,
+      ...(budgetSpent ? { plainHold: true, budgetSpent: true } : {}),
+    });
+    const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+    assert.equal(filings.length, 1, out);
+    const body = filings[0]!.body as { trigger: string; proposedIntent: string };
+    assert.equal(body.trigger, budgetSpent ? "budget_spent" : "stale");
+    assert.equal(body.proposedIntent, SHIP_GOAL, "the filing carried the current intent");
+    assert.match(out, /intent mismatch card not filed \(That wording is already the intent/);
+    assert.doesNotMatch(out, /asked the operator whether the intent is out of date/, "the refusal is not an open card");
+    assert.doesNotMatch(out, /waiting for the operator/, out);
+    const claims = stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim");
+    const injects = stub.to("POST", "/api/sessions/s1/inject");
+    assert.equal(claims.length, 1, `the pass was not held\n${out}`);
+    if (budgetSpent) {
+      // The recovery budget is spent, so the pass escalates exactly as with the preview off.
+      assert.equal((claims[0]!.body as { attempt: number }).attempt, 4, out);
+      assert.equal(injects.length, 0, out);
+    } else {
+      // An ordinary hold: the verifier's gaps go to the session in the same pass.
+      assert.deepEqual(calls, ["verify-asked", "draft", "draft"], out);
+      assert.equal(injects.length, 1, out);
+      assert.match((injects[0]!.body as { text?: string }).text ?? "", /src\/lexer\.ts: no lexer retry exists/);
+    }
+  });
+}
+
+test("a draft that fails still sends the filing with the current intent, for which the daemon files no card", async () => {
   const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch: "none", draftFails: true });
   // `runStructured` re-prompts once after a reply it cannot parse, then gives up.
   assert.deepEqual(calls, ["verify-asked", "draft", "draft"], out);
   const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
-  assert.equal(filings.length, 1, `the card is filed even though the draft failed\n${out}`);
+  assert.equal(filings.length, 1, `the filing is sent even though the draft failed\n${out}`);
   const body = filings[0]!.body as { trigger: string; reason: string; gaps: string[]; proposedIntent: string };
   assert.equal(body.trigger, "stale");
   assert.equal(body.reason, "The operator asked for the lexer after the intent was written.");
   assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
-  assert.equal(body.proposedIntent, SHIP_GOAL, "the box holds the current intent");
-  assert.match(out, /could not draft a replacement intent .*; the card offers the current intent/);
+  assert.equal(body.proposedIntent, SHIP_GOAL, "the fallback is the current intent, which the daemon will not file a card for");
+  assert.match(out, /could not draft a replacement intent .*; with no new wording to offer, the daemon files no card/);
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
 });
+
+for (const budgetSpent of [false, true]) {
+  test(`a goal that carries the handoff hold, over-long, with a failed draft files no mismatch card (${budgetSpent ? "budget_spent" : "stale"})`, async () => {
+    // The hold sits past the first INTENT_MAX characters, where the worker's cut for a failed draft would lose it.
+    const objective = `${SHIP_GOAL}\n${"x".repeat(INTENT_MAX)}\n${GOAL_OPERATOR_HANDOFF_ONLY}`;
+    const { stub, out, calls } = await runIntentStalePass({
+      preview: true, mismatch: "none", draftFails: true, filingUnchanged: true,
+      ...(budgetSpent ? { plainHold: true, budgetSpent: true } : {}),
+      goal: { objective, prompt: objective, focus: SHIP_GOAL },
+    });
+    assert.equal(stub.to("POST", "/api/sessions/s1/intent/mismatch").length, 0, `no filing, so no truncated fallback\n${out}`);
+    assert.equal(calls.filter((c) => c === "draft").length, 0, `nothing was drafted\n${out}`);
+    assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+  });
+}
 
 test("a goal the operator confirmed at the current version tells the verifier so", async () => {
   const confirmedAt = Date.now() - 600_000;
@@ -3411,6 +4010,105 @@ test("a confirmation of an older version, or with the preview off, is not given 
     preview: false, mismatch: "none", goal: { operatorConfirmedAt: confirmedAt, operatorConfirmedVersion: 1 },
   });
   assert.deepEqual(off.calls, ["verify-plain"], `with the preview off the prompt is today's\n${off.out}`);
+});
+
+
+test("the unstarted-workflow due-time pass submits exactly once, including on a replay after a lost response", async () => {
+  // Phase 3's countdown ends in the worker, not the daemon: each pass reads the fleet view and
+  // claims every armed, due record through the daemon's claim route. The daemon wins only an
+  // armed record, so a replay after a lost response answers the run it already started. This
+  // pins the loop side over wall-clock time: the first claim's response is lost, the next pass
+  // replays it once, and once the view stops showing the record armed nothing claims again.
+  const repo = tmp("pw-unstarted-due-");
+  const fake = mkFakeClaude({ fail: false });
+  const dueAt = Date.now() - 1_000;
+  const result = {
+    cause: "human_ended", mode: "auto", dueAt, heldAt: null, armed: true,
+    bindingId: "bind-1", workflowVersionId: "wfv-1", episodeKey: "intent:1:1", generation: 1,
+    workflowName: "Ship", workflowVersion: 3,
+  };
+  const state = { started: 0, claims: 0, submitted: false };
+  const stub = await startStub((_req, url) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo] }) };
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/feature-flags") {
+      return { status: 200, json: { config: { enableAll: false, overrides: { "foreman-workflow-auto-submit": true } } } };
+    }
+    if (p === "/api/sessions" || p === "/api/reviews" || p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/workflow-unstarted") {
+      // The daemon's view after its submit: the record left `armed`, so the view stops offering it.
+      const view = { sessionId: "s1", autoBound: false, result: state.submitted ? { ...result, armed: false, dueAt: null } : result };
+      return { status: 200, json: { items: [view] } };
+    }
+    if (p === "/api/sessions/s1/workflow-unstarted/claim") {
+      state.claims += 1;
+      if (state.claims === 1) {
+        // The daemon starts the run, and the response never reaches the worker. The view is read
+        // again before the record's move is visible, so the next pass replays the claim.
+        state.started += 1;
+        return (_r: IncomingMessage, res: ServerResponse) => { res.destroy(); };
+      }
+      state.submitted = true;
+      return { status: 200, json: { runId: "run-1", idempotent: true } };
+    }
+    return { status: 200, json: null };
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 20_000 + IDLE_SETTLE_MS,
+    until: andThenObserve((o) => o.includes("auto-submitted Ship v3"), IDLE_SETTLE_MS),
+  });
+  await stub.close();
+
+  const claims = stub.to("POST", "/api/sessions/s1/workflow-unstarted/claim");
+  assert.equal(claims.length, 2, `one claim, then one replay after the lost response, then none\n${out}`);
+  for (const claim of claims) {
+    assert.deepEqual(claim.body, {
+      expected: { bindingId: "bind-1", workflowVersionId: "wfv-1", episodeKey: "intent:1:1", generation: 1 },
+    });
+  }
+  assert.equal(state.started, 1, "the daemon started one run");
+  assert.match(out, /s1: auto-submitted Ship v3 \(human_ended\), run run-1 \(already started\)/);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, `the due-time pass never types into a pane\n${out}`);
+  assert.equal(claudeCalls(fake.log).length, 0, "no model call");
+});
+
+test("the unstarted-workflow due-time pass claims nothing before the due time, or with the preview off", async () => {
+  for (const variant of ["not-due", "preview-off"] as const) {
+    const repo = tmp("pw-unstarted-wait-");
+    const fake = mkFakeClaude({ fail: false });
+    const result = {
+      cause: "human_ended", mode: "auto", dueAt: variant === "not-due" ? Date.now() + 600_000 : Date.now() - 1_000,
+      heldAt: null, armed: true, bindingId: "bind-1", workflowVersionId: "wfv-1", episodeKey: "intent:1:1",
+      generation: 1, workflowName: "Ship", workflowVersion: 3,
+    };
+    const stub = await startStub((_req, url) => {
+      const p = url.pathname;
+      if (p === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo] }) };
+      if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+      if (p === "/api/feature-flags") {
+        return { status: 200, json: { config: { enableAll: false, overrides: { "foreman-workflow-auto-submit": variant !== "preview-off" } } } };
+      }
+      if (p === "/api/sessions" || p === "/api/reviews" || p === "/api/queues") return { status: 200, json: [] };
+      if (p === "/api/workflow-unstarted") return { status: 200, json: { items: [{ sessionId: "s1", autoBound: false, result }] } };
+      if (p === "/api/sessions/s1/workflow-unstarted/claim") return { status: 202, json: { runId: "run-1", idempotent: false } };
+      return { status: 200, json: null };
+    });
+    const out = await runWorker({
+      port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 20_000 + IDLE_SETTLE_MS,
+      until: andThenObserve(() => stub.to("GET", "/api/feature-flags").length >= 2, IDLE_SETTLE_MS),
+    });
+    await stub.close();
+    // The worker reached the gate under test: two flag reads, and with the preview on, the view.
+    assert.ok(stub.to("GET", "/api/feature-flags").length >= 2, `${variant}: the worker never reached the flag gate\n${out}`);
+    if (variant === "not-due") {
+      assert.ok(stub.to("GET", "/api/workflow-unstarted").length >= 1, `the view was never read, so the due gate was not reached\n${out}`);
+    }
+    assert.equal(stub.to("POST", "/api/sessions/s1/workflow-unstarted/claim").length, 0, `${variant}: nothing claimed\n${out}`);
+    if (variant === "preview-off") {
+      assert.equal(stub.to("GET", "/api/workflow-unstarted").length, 0, `with the preview off the view is never read\n${out}`);
+    }
+  }
 });
 
 });

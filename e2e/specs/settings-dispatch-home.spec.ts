@@ -145,10 +145,10 @@ test("Dispatch is a rail peer under This screen, after Keyboard, and deep-links"
   await expect(thisScreen.getByRole("tab")).toHaveText([/Display$/, /Keyboard$/, /Dispatch$/]);
 
   const tab = thisScreen.getByRole("tab", { name: "Dispatch" });
-  // The glyph, asserted because it is a claim rather than decoration: `+` is the chord that
-  // opens the dispatch form and the keycap the topbar's Dispatch button already draws beside
-  // the same word, which is what makes this rail row recognisably about that surface.
-  await expect(tab).toHaveText(/^\+Dispatch$/);
+  // The Plus icon, asserted specifically because it matches the `+` affordance on the topbar's
+  // Dispatch button and makes this rail row recognisably about that surface.
+  await expect(tab).toHaveText("Dispatch");
+  await expect(tab.locator(".settings-nav-icon svg.lucide-plus[aria-hidden='true']")).toBeVisible();
   await tab.click();
   await expect(tab).toHaveAttribute("aria-selected", "true");
 

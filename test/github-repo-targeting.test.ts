@@ -62,7 +62,11 @@ const NO_REPOSITORY_ARGV = new Set([
   '["auth", "status", "--hostname", host]',
   '["api", "user", "--jq", ".login"]',
   // The clone service's viewer: the token's own organizations, read beside its login.
-  '["api", "user/orgs", "--paginate", "--jq", ".[].login"]',
+  '["api", "user/orgs?per_page=100", "--jq", ".[].login"]',
+  // The picker's GitHub group: GitHub's own rate-limit figure, and the signed-in account's own
+  // repositories (`viewer.repositories`) or a name search scoped by `user:` and `org:` qualifiers.
+  '["api", "rate_limit"]',
+  '["api", "graphql", ...args]',
   // `scripts/install-app.mjs`: `authProbe: () => ["api", "user", "--jq", ".login"]`.
   "GH_ARGS.authProbe()",
 ]);
@@ -80,6 +84,10 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
   "src/main/updater.ts": [
     { fn: "latestMainCommit", argv: "UPDATE_GH_ARGS.mainCommit()", how: "explicit", why: "`repos/${CANONICAL_REPO}/commits/main`, through `runGh`" },
   ],
+  "src/server/repo-clone/github-list.ts": [
+    { fn: "readBudget", argv: '["api", "rate_limit"]', how: "none", why: "GitHub's own GraphQL budget for the token, read free of charge" },
+    { fn: "graphql", argv: '["api", "graphql", ...args]', how: "none", why: "the token's own recent repositories, or a name search scoped to the token's own login and organizations" },
+  ],
   "src/server/repo-clone/jobs.ts": [
     { fn: "RepoCloneJobs.clone", argv: '["repo", "clone", `${resolution.owner}/${resolution.name}`, hidden, "--", "--progress", "--config", "protocol.file.allow=never"]', how: "explicit", why: "owner and name resolved by `gh repo view` from a reference `parseGitHubRepositoryReference` accepted, always on github.com" },
   ],
@@ -89,7 +97,7 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
   "src/server/repo-clone/viewer.ts": [
     { fn: "readViewer", argv: '["--version"]', how: "none", why: "the installed gh's own version" },
     { fn: "readViewer", argv: '["api", "user", "--jq", ".login"]', how: "none", why: "the token's own login" },
-    { fn: "readViewer", argv: '["api", "user/orgs", "--paginate", "--jq", ".[].login"]', how: "none", why: "the token's own organizations" },
+    { fn: "readViewer", argv: '["api", "user/orgs?per_page=100", "--jq", ".[].login"]', how: "none", why: "the token's own organizations, one page of at most a hundred" },
   ],
   "src/server/github/branch-update.ts": [
     { fn: "readBranchSnapshot", argv: '["api", "graphql", "-f", `query=${QUERY}`, "-F", `owner=${pr.owner}`, "-F", `name=${pr.repo}`, "-F", `number=${pr.number}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
@@ -184,6 +192,16 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
 
 /** Each `gh` binary the scanner cannot follow to a call, and why it runs nothing unclassified. */
 const GH_MENTIONS: Readonly<Record<string, readonly GhMention[]>> = {
+  "src/server/repo-setup/open-pr.ts": [
+    { fn: "findPreviousSetupRun", line: "const listed = await execute(\"gh\", repoSetupPrListArgs(origin.repository), { cwd: repo.path, timeoutMs: options.timeoutMs ?? REPO_SETUP_LOOKUP_TIMEOUT_MS });", why: "the agent setup lookup's runner seam (a test's fake gh); `repoSetupPrListArgs` always carries `--repo github.com/<owner>/<name>` with origin's repository, read by `repoSetupGitHubOrigin`, and no gh call is made without one" },
+  ],
+  "src/server/repo-setup/guards.ts": [
+    { fn: "repoSetupPrIsDraft", line: "const result = await (deps.run ?? run)(\"gh\", [\"pr\", \"view\", url, \"--json\", \"isDraft\"], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });", why: "the setup Pull Request stage's runner seam; the adopted pull request's URL names the repository" },
+    { fn: "mergedPullRequestCommits", line: "const result = await execute(\"gh\", [\"api\", \"--hostname\", \"github.com\", `repos/${repository}/commits/${oid}/pulls`], { cwd: checkout, timeoutMs: STAGE_TIMEOUT_MS });", why: "the default-branch check's runner seam; `api --hostname github.com` on `repos/<owner>/<name>/...` with origin's GitHub repository" },
+  ],
+  "src/shared/repo-setup.ts": [
+    { fn: "repoSetupPrCheckCommand", line: "const argv = [\"gh\", ...repoSetupPrListArgs(repository), \"--jq\", repoSetupPrJqFilter(candidates)];", why: "the agent setup task's first-step command, written into turn one; `repoSetupPrListArgs` carries `--repo github.com/<owner>/<name>` with origin's repository" },
+  ],
   "src/server/repo-clone/gh.ts": [
     { fn: "runGh", line: "return spawnStreaming(ghBin(), args, { ...options, env: { ...GH_ENVIRONMENT, ...options.env } });", why: "the clone service's one gh runner: it adds only the github.com host and no-prompt environment, and every caller names its repository in `args` (`jobs.ts` and `resolve.ts`) or asks about the token alone (`viewer.ts`)" },
   ],
@@ -216,6 +234,10 @@ const GH_MENTIONS: Readonly<Record<string, readonly GhMention[]>> = {
   ],
   "src/shared/setup-catalog.ts": [
     { fn: "<module>", line: 'argv: ["brew", "install", "gh"],', why: "the install remedy's package name" },
+    { fn: "<module>", line: 'argv: ["gh", "auth", "login", "--web", "--hostname", "github.com"],', why: "the gh-auth sign-in remedy Setup shows with the `repository-clone` preview; it signs in to github.com and names no repository" },
+  ],
+  "src/server/setup/install.ts": [
+    { fn: "<module>", line: '{ executable: "gh", argv: ["gh", "auth", "login", "--web", "--hostname", "github.com"], daemonHome: true },', why: "the approved sign-in argv the install route opens in a visible terminal; it signs in to github.com and names no repository" },
   ],
   "scripts/distribution-github.mjs": [
     { fn: "githubDistributionTransport", line: "export function githubDistributionTransport({command = 'gh', env = process.env} = {}) {", why: "every call it makes names `BINARY_REPO`: `api` on `repos/${BINARY_REPO}/...` and `release upload --repo BINARY_REPO`" },

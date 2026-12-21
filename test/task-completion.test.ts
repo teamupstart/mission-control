@@ -255,6 +255,28 @@ test("registered evidence states only the structural count and the zero-item fai
   assert.match(one, /complete=true with a blocking gap of kind "unverified"/);
 });
 
+test("evidence prompts require registration only for eligible workflows without a capacity blocker", () => {
+  for (const [registrationEligible, artifactAggregateBlocked, expected] of [
+    [true, false, "required"],
+    [true, true, "blocked"],
+    [false, false, "ineligible"],
+    [false, true, "ineligible"],
+  ] as const) {
+    for (const excludedCount of [0, 1]) {
+      const prompt = buildVerifyPrompt(mkVerifyInput({
+        registeredEvidence: {
+          registrationEligible, artifactAggregateBlocked, excludedCount, totalCount: 0, items: [], truncated: false,
+        },
+      }));
+      assert.equal(prompt.includes("Complete the workflow evidence registration"), expected === "required");
+      assert.equal(prompt.includes("known external blocker"), expected === "blocked");
+      assert.equal(prompt.includes("Workflow evidence registration is not required"), expected === "ineligible");
+      assert.equal(prompt.includes("Current-contract proof is required"), expected === "required" && excludedCount > 0);
+      assert.equal(prompt.includes("No evidence is registered for this work"), expected === "required" && !excludedCount);
+    }
+  }
+});
+
 test("registered evidence applies per-item and aggregate content caps", () => {
   const contract = taskCompletionContract("ship")!;
   const items = Array.from({ length: 24 }, (_, index) => ({
@@ -296,13 +318,13 @@ test("bugfix shares ship's deferred-shipping boundary while adding investigation
   assert.doesNotMatch(ship, /## Bug fix task/);
   assert.ok(bugfix.includes(`do not ${deferredImperativeList(bugfixContract)}`));
   assert.deepEqual(bugfixContract.deferred, shipContract.deferred);
-  const investigateIdx = bugfixContract.complete.findIndex((item) => /investigated before implementing/i.test(item));
-  const basisIdx = bugfixContract.complete.findIndex((item) => /evidence.*root cause or any remaining uncertainty.*options with their tradeoffs/i.test(item));
-  const askIdx = bugfixContract.complete.findIndex((item) => /asked which path to take through request_input.*answered before/i.test(item));
-  const implIdx = bugfixContract.complete.findIndex((item) => /chosen fix is implemented/i.test(item));
+  const investigateIdx = bugfixContract.complete.findIndex((item) => /deeply investigated to its root cause and reproduced where practical before framing options or implementing/i.test(item));
+  const basisIdx = bugfixContract.complete.findIndex((item) => /evidence.*root cause or any remaining uncertainty.*options with their tradeoffs.*remove, simplify, or avoid path when warranted/i.test(item));
+  const askIdx = bugfixContract.complete.findIndex((item) => /asked which path to take through request_input.*answered before implementing the chosen path/i.test(item));
+  const implIdx = bugfixContract.complete.findIndex((item) => /chosen path is implemented/i.test(item));
   assert.ok(
     investigateIdx >= 0 && basisIdx > investigateIdx && askIdx > basisIdx && implIdx > askIdx,
-    "bugfix completion contract must require investigation, operator-facing basis, request_input answer, and then implementation in order",
+    "bugfix completion contract must require deep root-cause investigation and reproduction, operator-facing basis with warranted remove/simplify/avoid options, request_input answer, and then implementation in order",
   );
 });
 

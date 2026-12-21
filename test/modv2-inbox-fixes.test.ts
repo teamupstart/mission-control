@@ -214,7 +214,6 @@ function harness(options: { inboxes?: HomeDispatchInbox[]; fix?: InboxController
     send: async () => ok({ ok: true as const, at: 1 }),
     answer: async () => ({ kind: "error", status: 500 }),
     residentAction: async () => ok({}),
-    retro: async () => ({ kind: "error", status: 404 }),
     fix: async (request) => {
       sent.push(request);
       return options.fix ? options.fix(request) : ok<HomeDispatchFixResult>({ ok: true, fixId: request.fixId, runId: request.runId, idempotent: false, status: "running", phase: "review", ...(request.rounds !== undefined ? { rounds: request.rounds as number } : {}) });
@@ -415,7 +414,6 @@ test("A list poll that began before a fix cannot put its older inbox back over t
     send: async () => ok({ ok: true as const, at: 1 }),
     answer: async () => ({ kind: "error", status: 500 }),
     residentAction: async () => ok({}),
-    retro: async () => ({ kind: "error", status: 404 }),
     fix: async (request) => ok<HomeDispatchFixResult>({ ok: true, fixId: request.fixId, runId: request.runId, idempotent: false, status: "running", phase: "review" }),
     after: (_ms, fn) => {
       timers.push(fn);

@@ -1,28 +1,38 @@
 import type { BoxProps, ButtonProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
 import { TASK_KIND_INFO } from "@shared/task.ts";
-import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
+import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type HealthyStatus, type KindCounts, type MissionStatus } from "./status.ts";
 import { BUILD_COMMAND } from "./version.ts";
 
 /**
  * The banner above the prompt, three rows in a bordered card, a blank row under the title:
  *
- *   ╭──────────────────────────────────────────────────────────────────────────────╮
- *   │ ▀▀ Mission Control                                    3 running · 1 needs you │
- *   │                                                                                │
- *   │ ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ backlog 2   ◆ residents 2    │
- *   │ Health  ● Daemon  ● Foreman  Open app ↗                                          │
- *   ╰──────────────────────────────────────────────────────────────────────────────╯
+ *   ╭────────────────────────────────────────────────────────────────────────────────────╮
+ *   │ ▀▀ Mission Control                                        7 sessions · 1 needs you │
+ *   │                                                                                    │
+ *   │ ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ◆ residents 1   ■ other 2 │ ■ backlog 2 │
+ *   │ Health  ● Daemon  ● Foreman  Open app ↗  i Open inbox  l Open launcher  a Answer 2 │
+ *   ╰────────────────────────────────────────────────────────────────────────────────────╯
  *
- * Who it is with the two counts that want a glance beside it, the open work by kind (the backlog
- * among them), then the machinery beneath it. Each kind's square is its dashboard accent
+ * Who it is with the two counts that want a glance beside it, then the live sessions by kind, then
+ * the machinery beneath it. The first count is every live session the daemon knows (its `sessions`
+ * block): task-backed or not, residents, Copilot and idle ones included. The kinds on the second row
+ * add up to it; `copilot`, `chat` and `other` are drawn only while non-zero, and the backlog follows a
+ * rule because it counts tasks, not sessions, and is not part of the sum. Against an older daemon with
+ * no `sessions` block the first count is `N running` and the row is the open tasks by kind, backlog
+ * among them, as before. Each kind's square is its dashboard accent
  * (`TASK_KIND_INFO`), so a kind reads the same color in both; the backlog's gray square and the
  * residents' purple diamond are the exceptions.
  * The logo is the dashboard's mark (src/web/public/favicon.svg) in two half-block cells: each `▀`
  * draws its top tile in its color and its bottom tile in its background. It is the brand, so it
  * never changes; the daemon's health has its own dot and border. The third row labels itself
  * Health: a dot for the daemon and one for Foreman, which breathes while the service is well and
- * is still otherwise, then the link that opens the dashboard. While the daemon is not well the row
- * names its address and the reason instead, and Foreman and the link are left out.
+ * is still otherwise, then the link that opens the dashboard, then the inbox toggle and the common
+ * commands as buttons (`CommandButton`), in the order given: with Headless mode on, the launcher
+ * toggle, Answer with how many questions it would open, Workflows and Retros with how many reviews and
+ * offers wait. While the
+ * daemon is not well the row names its address and the reason instead, and Foreman and the link are
+ * left out. A narrow band shortens or leaves out the commands, each below its own width, before
+ * anything the row had before them.
  *
  * The border is the theme's quiet gray while all is well and turns amber or red when it is not.
  *
@@ -46,6 +56,17 @@ export const LOGO = [
 
 /** Below this many columns the daemon line keeps the address and drops the sentence around it. */
 export const COMPACT_DAEMON_BELOW = 90;
+/**
+ * Where the common commands give way, each by its own width so the one added last can go first.
+ * In a card, with the longest words (`Foreman stopped`, `Close inbox`, a two-digit count), the row
+ * takes 123 columns with every button whole, 110 without Retros, 97 without Workflows, 91 with the
+ * launcher shortened to `l Launcher`, 79 without the launcher and 66 without Answer too.
+ */
+export const RETROS_HIDE_BELOW = 124;
+export const WORKFLOWS_HIDE_BELOW = 111;
+export const LAUNCHER_SHORT_BELOW = 100;
+export const LAUNCHER_HIDE_BELOW = 92;
+export const ANSWER_HIDE_BELOW = 80;
 /**
  * Rows the bordered card takes: its three rows, one blank row under the title, and the border.
  * With fewer the banner is drawn bare, its rows touching, so it still fits a short terminal.
@@ -71,7 +92,7 @@ export interface Totals {
 }
 
 /** What the second row counts: the open tasks of each kind, and the backlog, which is not a kind. */
-export type RowKind = CountedKind | "backlog";
+export type RowKind = CountedKind | "backlog" | "copilot" | "chat" | "other";
 
 export interface KindStat {
   kind: RowKind;
@@ -80,6 +101,11 @@ export interface KindStat {
   /** The glyph before the name, and its color. */
   mark: string;
   color: string;
+  /**
+   * Set apart from the entries before it, because it counts tasks, not sessions, and is not part of
+   * the row's sum. Only the backlog, and only beside the daemon's session figures.
+   */
+  apart?: true;
 }
 
 /** The second row: open tasks by kind, or why there are no counts to show. */
@@ -113,6 +139,8 @@ export interface BannerModel {
   open: { url: string } | null;
   frame: Frame;
   borderColor: Color;
+  /** The band's width, which decides which common commands fit (`fittedCommands`). */
+  columns: number;
 }
 
 export const HEALTH_COLOR: Record<BannerHealth, string> = {
@@ -156,8 +184,13 @@ const ROW_SHOWN: Record<RowKind, "always" | "when open"> = {
   document: "when open",
   resident: "always",
   pipeline: "when open",
+  copilot: "when open",
+  chat: "when open",
+  other: "when open",
 };
 const ROW_ORDER = Object.keys(ROW_SHOWN) as RowKind[];
+/** The row beside the daemon's session figures: sessions by kind, which sum to the total, then the backlog, which is tasks. */
+const SESSION_ROW_ORDER = ROW_ORDER.filter((kind) => kind !== "backlog");
 
 interface RowLook {
   label: string;
@@ -173,6 +206,9 @@ interface RowLook {
 const ROW_LOOK_OVERRIDES: Partial<Record<RowKind, RowLook>> = {
   backlog: { label: "backlog", mark: "■", color: BRAND.gray },
   resident: { label: "residents", mark: "◆", color: BRAND.purple },
+  copilot: { label: "copilot", mark: "◆", color: BRAND.blue },
+  chat: { label: "chat", mark: "■", color: BRAND.gray },
+  other: { label: "other", mark: "■", color: BRAND.gray },
 };
 
 const rowLook = (kind: RowKind): RowLook =>
@@ -181,6 +217,8 @@ const rowLook = (kind: RowKind): RowLook =>
 const TITLE = "Mission Control";
 /** Cells between the label, each service and the link on the third row. */
 const DAEMON_GAP = 2;
+/** What marks an entry set apart from the sum before it, drawn dim in front of it. */
+const APART_MARK = "│ ";
 /** The least space kept between the title and the totals. */
 const TITLE_GAP = 2;
 /** What the totals draw between entries, full and compact. */
@@ -216,15 +254,27 @@ function linesOf(entries: readonly string[], gap: number, room: number): number 
  */
 function totalsOf(status: MissionStatus, room: number): Totals | null {
   if (status.health !== "healthy") return null;
-  const { counts } = status;
-  const stats = [stat("running", counts.running), stat("needsYou", counts.needsYou)];
+  const { counts, sessions } = status;
+  // The daemon's own session total when it sends one, else the running tasks as before.
+  const first = sessions ? { ...stat("running", sessions.total), label: sessions.total === 1 ? "session" : "sessions" } : stat("running", counts.running);
+  const stats = [first, stat("needsYou", counts.needsYou)];
   const compact = widthOf(stats.map((s) => `${s.count} ${s.label}`), TOTALS_SEPARATOR.full.length) > room;
   return { stats, compact };
 }
 
-function kindStats(kinds: KindCounts, backlog: number): KindStat[] {
-  const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : kinds[kind]);
+function kindStats(status: HealthyStatus, kinds: KindCounts | null): KindStat[] {
+  const { sessions } = status;
+  const backlog = status.counts.backlog;
+  if (sessions) {
+    // Sessions by kind, summing to the total beside the title, then the backlog set apart.
+    const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : sessions.kinds[kind] ?? 0);
+    const shown = SESSION_ROW_ORDER.filter((kind) => ROW_SHOWN[kind] === "always" || countOf(kind) > 0);
+    return [...shown, "backlog" as const].map((kind) => ({ kind, count: countOf(kind), ...rowLook(kind), ...(kind === "backlog" ? { apart: true as const } : {}) }));
+  }
+  const open = kinds!;
+  const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : kind in open ? open[kind as CountedKind] : 0);
   return ROW_ORDER
+    .filter((kind) => kind !== "copilot" && kind !== "chat" && kind !== "other")
     .filter((kind) => ROW_SHOWN[kind] === "always" || countOf(kind) > 0)
     .map((kind) => ({ kind, count: countOf(kind), ...rowLook(kind) }));
 }
@@ -239,14 +289,15 @@ export const NO_KINDS_TEXT = {
 
 function workRow(status: MissionStatus, room: number): WorkRow {
   if (status.health !== "healthy") return { show: "unavailable", text: status.health === "connecting" ? NO_KINDS_TEXT.connecting : NO_KINDS_TEXT.unhealthy };
-  const { kinds } = status;
-  if (!kinds) return { show: "unavailable", text: NO_KINDS_TEXT.olderDaemon };
-  const stats = kindStats(kinds, status.counts.backlog);
-  const full = stats.map((k) => `${k.mark} ${k.label} ${k.count}`);
+  const { kinds, sessions } = status;
+  if (!kinds && !sessions) return { show: "unavailable", text: NO_KINDS_TEXT.olderDaemon };
+  const stats = kindStats(status, kinds);
+  const lead = (k: KindStat): string => (k.apart ? APART_MARK : "");
+  const full = stats.map((k) => `${lead(k)}${k.mark} ${k.label} ${k.count}`);
   const compact = widthOf(full, KINDS_GAP.full) > room;
   // Even without their marks the entries can outrun a narrow split: they then flow onto more lines
   // instead of running past the edge.
-  const lines = compact ? linesOf(stats.map((k) => `${k.label} ${k.count}`), KINDS_GAP.compact, room) : 1;
+  const lines = compact ? linesOf(stats.map((k) => `${lead(k)}${k.label} ${k.count}`), KINDS_GAP.compact, room) : 1;
   return { show: "kinds", kinds: stats, compact, wrap: lines > 1, lines };
 }
 
@@ -302,6 +353,7 @@ export function bannerModel(status: MissionStatus, columns: number, maxRows: num
     open: status.health === "healthy" && status.daemonUrl !== "" ? { url: status.daemonUrl } : null,
     frame,
     borderColor: BORDER[health],
+    columns,
   };
 }
 
@@ -339,6 +391,93 @@ export interface PaneToggle {
 /** The toggle's label: the band's own hotkey and what a press does. */
 export function paneToggleLabel(pane: Pick<PaneToggle, "open">): string {
   return pane.open ? PANE_TOGGLE_CLOSE : PANE_TOGGLE_OPEN;
+}
+
+/**
+ * A common command the Health row offers as a button after the inbox toggle. The row draws them in
+ * the order given; a press runs the command's own path, so the button and the command never differ.
+ */
+export interface CommandButton {
+  key: string;
+  hotkey: string;
+  label: string;
+  /** A shorter label for a band narrower than `below` columns. */
+  short?: { label: string; below: number };
+  /** Left out of a band narrower than this many columns; the one to go first has the highest. */
+  hideBelow: number;
+  /** Drawn quiet: nothing to do now, though the button stays where the person looks for it. */
+  quiet?: boolean;
+  onPress: () => void;
+}
+
+/** The commands a band `columns` wide has room for, each with the label it fits. */
+export function fittedCommands(columns: number, commands: readonly CommandButton[]): CommandButton[] {
+  return commands
+    .filter((command) => columns >= command.hideBelow)
+    .map((command) => (command.short && columns < command.short.below ? { ...command, label: command.short.label } : command));
+}
+
+/** The launcher's toggle, what `/mission-control-dispatch` opens. Not a digit: the menu holds those. */
+export const LAUNCHER_TOGGLE_HOTKEY = "l";
+
+export function launcherButton(launcher: { open: boolean; onToggle: () => void }): CommandButton {
+  return {
+    key: "launcher-toggle",
+    hotkey: LAUNCHER_TOGGLE_HOTKEY,
+    label: `${LAUNCHER_TOGGLE_HOTKEY} ${launcher.open ? "Close" : "Open"} launcher`,
+    short: { label: `${LAUNCHER_TOGGLE_HOTKEY} Launcher`, below: LAUNCHER_SHORT_BELOW },
+    hideBelow: LAUNCHER_HIDE_BELOW,
+    onPress: launcher.onToggle,
+  };
+}
+
+/** Answer, what `/mission-control-answer` opens. */
+export const ANSWER_HOTKEY = "a";
+
+/** `waiting` is how many questions a press would open. */
+export function answerButton(answer: { waiting: number; onPress: () => void }): CommandButton {
+  return {
+    key: "answer",
+    hotkey: ANSWER_HOTKEY,
+    label: answer.waiting > 0 ? `${ANSWER_HOTKEY} Answer ${answer.waiting}` : `${ANSWER_HOTKEY} Answer`,
+    hideBelow: ANSWER_HIDE_BELOW,
+    quiet: answer.waiting === 0,
+    onPress: answer.onPress,
+  };
+}
+
+/** Workflows, what `/mission-control-workflows` opens and closes. */
+export const WORKFLOWS_HOTKEY = "w";
+
+export function workflowsButton(workflows: { onPress: () => void }): CommandButton {
+  return {
+    key: "workflows",
+    hotkey: WORKFLOWS_HOTKEY,
+    label: `${WORKFLOWS_HOTKEY} Workflows`,
+    hideBelow: WORKFLOWS_HIDE_BELOW,
+    onPress: workflows.onPress,
+  };
+}
+
+/** Retros, what `/mission-control-retros` opens and closes. */
+export const RETROS_HOTKEY = "r";
+
+/** `count` is the reviews waiting plus the retros worth running; the button is drawn quiet while it is 0. */
+export function retrosButton(retros: { count: number; onPress: () => void }): CommandButton {
+  return {
+    key: "retros",
+    hotkey: RETROS_HOTKEY,
+    label: `${RETROS_HOTKEY} Retros ${retros.count}`,
+    hideBelow: RETROS_HIDE_BELOW,
+    quiet: retros.count === 0,
+    onPress: retros.onPress,
+  };
+}
+
+/** The Health row's buttons: the inbox toggle, then the common commands in order. */
+export interface BannerActions {
+  pane?: PaneToggle;
+  commands?: readonly CommandButton[];
 }
 
 /** The dot before the daemon: its color says how the daemon is, and a ring says it has not answered yet. */
@@ -379,9 +518,10 @@ function totalsCells(els: BannerElements, totals: Totals): RenderElement[] {
 function kindEntry(els: BannerElements, k: KindStat, compact: boolean): RenderElement {
   const idle = k.count === 0;
   const count = els.Text({ bold: !idle, dimColor: idle, children: String(k.count) });
+  const apart = k.apart ? [els.Text({ dimColor: true, children: APART_MARK })] : [];
   return compact
-    ? els.Text({ children: [els.Text({ color: k.color, dimColor: idle, children: `${k.label} ` }), count] })
-    : els.Text({ children: [els.Text({ color: k.color, dimColor: idle, children: `${k.mark} ` }), els.Text({ dimColor: true, children: `${k.label} ` }), count] });
+    ? els.Text({ children: [...apart, els.Text({ color: k.color, dimColor: idle, children: `${k.label} ` }), count] })
+    : els.Text({ children: [...apart, els.Text({ color: k.color, dimColor: idle, children: `${k.mark} ` }), els.Text({ dimColor: true, children: `${k.label} ` }), count] });
 }
 
 function workCells(els: BannerElements, work: WorkRow): RenderElement {
@@ -400,7 +540,7 @@ export const HEALTH_LABEL = "Health";
 /** The link that opens the dashboard in the browser, after the services. */
 export const OPEN_LABEL = "Open app ↗";
 
-function daemonRow(model: BannerModel, els: BannerElements, pane: PaneToggle | undefined): RenderElement[] {
+function daemonRow(model: BannerModel, els: BannerElements, actions: BannerActions): RenderElement[] {
   const { before, url, isLink, after } = model.daemon;
   const address = isLink && els.Link ? els.Link({ href: url, label: url }) : els.Text({ dimColor: true, children: url });
   const parts: RenderElement[] = [
@@ -441,13 +581,18 @@ function daemonRow(model: BannerModel, els: BannerElements, pane: PaneToggle | u
     // A label that cannot be pressed leaves the person no way to the app, so the address is shown too.
     if (els.Link && els.opensLinks === false) parts.push(els.Text({ dimColor: true, children: model.open.url }));
   }
-  if (pane && els.Button) {
+  const { pane, commands = [] } = actions;
+  if (!els.Button) return parts;
+  if (pane) {
     parts.push(els.Button({ key: "inbox-toggle", label: paneToggleLabel(pane), hotkey: PANE_TOGGLE_HOTKEY, onPress: pane.onToggle }));
+  }
+  for (const command of fittedCommands(model.columns, commands)) {
+    parts.push(els.Button({ key: command.key, label: command.label, hotkey: command.hotkey, onPress: command.onPress, ...(command.quiet ? { dimColor: true } : {}) }));
   }
   return parts;
 }
 
-function rows(model: BannerModel, els: BannerElements, spaced: boolean, pane: PaneToggle | undefined): RenderElement[] {
+function rows(model: BannerModel, els: BannerElements, spaced: boolean, actions: BannerActions): RenderElement[] {
   const logo = els.Text({ children: LOGO.map((cell) => els.Text({ color: cell.top, backgroundColor: cell.bottom, children: "▀" })) });
   return [
     els.Box({
@@ -463,14 +608,14 @@ function rows(model: BannerModel, els: BannerElements, spaced: boolean, pane: Pa
     }),
     // The one blank row sets the title apart from the rows below it, which read together.
     els.Box({ key: "work", flexDirection: "row", ...(spaced ? { marginTop: 1 } : {}), children: [workCells(els, model.work)] }),
-    els.Box({ key: "daemon", flexDirection: "row", gap: DAEMON_GAP, children: daemonRow(model, els, pane) }),
+    els.Box({ key: "daemon", flexDirection: "row", gap: DAEMON_GAP, children: daemonRow(model, els, actions) }),
   ];
 }
 
-/** `pane`, when given, adds the inbox toggle to the Health row. */
-export function bannerTree(model: BannerModel, els: BannerElements, pane?: PaneToggle): RenderElement {
+/** `actions`, when given, adds its buttons to the Health row: the inbox toggle and the common commands. */
+export function bannerTree(model: BannerModel, els: BannerElements, actions: BannerActions = {}): RenderElement {
   if (model.frame === "bare") {
-    return els.Box({ key: "banner", flexDirection: "column", paddingX: 1, children: rows(model, els, false, pane) });
+    return els.Box({ key: "banner", flexDirection: "column", paddingX: 1, children: rows(model, els, false, actions) });
   }
   return els.Box({
     key: "banner",
@@ -478,6 +623,6 @@ export function bannerTree(model: BannerModel, els: BannerElements, pane?: PaneT
     borderStyle: "round",
     borderColor: model.borderColor,
     paddingX: 1,
-    children: rows(model, els, true, pane),
+    children: rows(model, els, true, actions),
   });
 }

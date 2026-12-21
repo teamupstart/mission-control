@@ -8,6 +8,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { test as unconfigured } from "../fixtures/test.ts";
 import { expect, installPracticeModel, test as modelTest } from "../fixtures/voice-model.ts";
 import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
+import { readWithin, recordTrail } from "../fixtures/failure-trail.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { SKINS, textContrast } from "../fixtures/text-contrast.ts";
 import { holdToTalk, setupCards } from "../fixtures/voice-cards.ts";
@@ -236,9 +237,13 @@ test("every step passes by voice through the real router, and Practise again sta
   }
 });
 
-test("a granted listener starts practice despite an unavailable shell, listener loss keeps the same agents for typing, and Voice off closes them", async ({ dashboard: page, daemon }) => {
+test("a granted listener starts practice despite an unavailable shell, listener loss keeps the same agents for typing, and Voice off closes them", async ({ dashboard: page, daemon }, testInfo) => {
+  // Failure only: when the typed line never appears, say whether the daemon lapsed the listener
+  // and whether the page's stream carried it. Kinds and statuses only, never a body or page text.
+  const trail = recordTrail(page, path => path === "/events" || path === "/api/voice/mute");
   await setupCards(page, daemon, 1);
   const listener = await beListener(daemon, live);
+  let listenerStoppedAt = 0;
   try {
     const report = await fetch(daemon.baseURL + "/voice/shell-report", {
       method: "POST",
@@ -255,13 +260,29 @@ test("a granted listener starts practice despite an unavailable shell, listener 
     await practiceReady(page, daemon);
   } finally {
     listener.stop();
+    listenerStoppedAt = Date.now();
   }
   const agents = await practiceTasks(daemon);
   expect(agents.map(task => task.callSign).sort()).toEqual(["Echo", "Nova"]);
   const ids = agents.map(task => task.id).sort();
   // Let the daemon expire the real listener lease and publish the change to the open page.
   const line = page.getByRole("textbox", { name: "Type a line" });
-  await expect(line).toBeVisible({ timeout: VOICE_HELLO_LAPSE_MS + 15_000 });
+  try {
+    await expect(line).toBeVisible({ timeout: VOICE_HELLO_LAPSE_MS + 15_000 });
+  } catch (failure) {
+    const state = await readWithin(async () => {
+      const { state: daemonState } = await (await page.request.get(daemon.baseURL + "/api/voice/mute")).json();
+      return {
+        sinceListenerStopMs: Date.now() - listenerStoppedAt,
+        daemon: { mode: daemonState.mode, reasons: daemonState.reasons, listenerMicrophone: daemonState.listenerMicrophone },
+        voiceButton: await page.getByRole("button", { name: /^Voice:/ }).first().getAttribute("aria-label"),
+      };
+    });
+    const body = JSON.stringify({ state, traffic: trail.lines }, null, 2);
+    await testInfo.attach("voice-practice-listener-lapse", { body, contentType: "application/json" });
+    console.log("FAILURE TRAIL voice-practice-listener-lapse\n" + body);
+    throw failure;
+  }
   expect((await (await page.request.get(daemon.baseURL + "/api/voice/mute")).json()).state.reasons).toContain("listener");
   await line.fill("Echo, hello");
   await page.getByRole("button", { name: "Send line" }).click();
@@ -666,7 +687,7 @@ test("regression: a bare \"option B\" that Echo thanks you for passes the questi
     await practiceReady(page, daemon);
     await askForQuestion(page, daemon);
     const hint = page.getByRole("dialog", { name: "Attention inbox" }).locator(".vh-foot");
-    await expect(hint).toHaveText("Say option B. Focus the Other field to dictate your answer.");
+    await expect(hint).toHaveText("Say option B. Focus the answer field to dictate your answer.");
     await hint.scrollIntoViewIfNeeded();
     await evidence(page, "step-8-card-fill-on");
     await sayAccepted(daemon, "option B", live);
@@ -696,7 +717,7 @@ test("with Voice card fill without a name off, the default, a bare \"option B\" 
     // Echo's own message and the inbox's voice hint name the same words, without a call sign.
     await expect(page.getByLabel("Echo's reply")).toContainText('say "option B"', { timeout: 30_000 });
     const hint = page.getByRole("dialog", { name: "Attention inbox" }).locator(".vh-foot");
-    await expect(hint).toHaveText("Say option B. Focus the Other field to dictate your answer.");
+    await expect(hint).toHaveText("Say option B. Focus the answer field to dictate your answer.");
     await expect(hint).not.toContainText("Echo");
     await hint.scrollIntoViewIfNeeded();
     await evidence(page, "step-8-card-fill-off");

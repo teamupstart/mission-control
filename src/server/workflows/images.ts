@@ -21,6 +21,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import type { LlmImageInput } from "@shared/llm.ts";
 import type {
   WorkflowAgentEvidenceLocator,
+  WorkflowBinding,
   WorkflowAgentCommandEvidenceLocator,
   WorkflowAgentTextEvidenceLocator,
   WorkflowEvidenceImage,
@@ -51,7 +52,7 @@ import {
 } from "../scouts/repos.ts";
 import { resolveImageUpload } from "../uploads.ts";
 import { validateLlmImages } from "../llm/images.ts";
-import { WorkflowImageEvidenceError, withEvidenceItem } from "./evidence-error.ts";
+import { WorkflowImageEvidenceError, textAggregateError, withEvidenceItem } from "./evidence-error.ts";
 import { restorePersonaManifest } from "./persona-citations.ts";
 import { workflowLog } from "./log.ts";
 import { cleanupEntries, removeCleanupEntry } from "./cleanup-directory.ts";
@@ -332,6 +333,8 @@ export async function stageAgentWorkflowEvidence(input: {
   commandOutputs?: readonly WorkflowAgentCommandEvidenceLocator[];
   coverage?: readonly WorkflowEvidenceCoverageClaim[];
   withdrawClientCriterionIds?: readonly string[];
+  withdrawClientItemIds?: readonly string[];
+  liveOriginBinding?: () => WorkflowBinding | null;
   continuationContract?: string | null;
   now?: number;
   episodeKey?: string | null;
@@ -443,10 +446,7 @@ export async function stageAgentWorkflowEvidence(input: {
     }
     artifactAggregate += inspected.bytes;
     if (artifactAggregate > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes) {
-      throw new WorkflowImageEvidenceError(
-        "artifact_aggregate",
-        "Workflow text evidence exceeds the aggregate byte limit",
-      );
+      throw textAggregateError(input.store.listWorkflowEvidence(input.noteKey).artifacts, artifactAggregate, true);
     }
     writes.push({
       id: randomUUID(),
@@ -478,14 +478,12 @@ export async function stageAgentWorkflowEvidence(input: {
     const content = workflowCommandEvidenceContent(commandOutput);
     const data = Buffer.from(content, "utf8");
     artifactAggregate += data.byteLength;
-    if (
-      data.byteLength > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact
-      || artifactAggregate > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes
-    ) {
-      throw new WorkflowImageEvidenceError(
-        "artifact_aggregate",
-        "Workflow text evidence exceeds its byte limit",
-      );
+    if (data.byteLength > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact) {
+      throw new WorkflowImageEvidenceError("artifact_size",
+        `Command evidence exceeds ${WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact} bytes`);
+    }
+    if (artifactAggregate > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes) {
+      throw textAggregateError(input.store.listWorkflowEvidence(input.noteKey).artifacts, artifactAggregate, true);
     }
     writes.push({
       id: randomUUID(),
@@ -518,16 +516,29 @@ export async function stageAgentWorkflowEvidence(input: {
   // Only a self-contained, single-checkout registration can witness an entire packet.
   const checkout = before && root
     ? await checkoutDigest(root) : null;
-  return input.store.stageWorkflowEvidence(
-    input.noteKey,
-    writes,
-    input.now,
-    input.episodeKey ?? null,
-    coverageWrites,
-    input.withdrawClientCriterionIds,
-    checkout && checkout === before && input.continuationContract && root
-      ? { contract: input.continuationContract, root, checkout } : undefined,
-  );
+  try {
+    return input.store.stageWorkflowEvidence(
+      input.noteKey,
+      writes,
+      input.now,
+      input.episodeKey ?? null,
+      coverageWrites,
+      input.withdrawClientCriterionIds,
+      checkout && checkout === before && input.continuationContract && root
+        ? { contract: input.continuationContract, root, checkout } : undefined,
+      input.withdrawClientItemIds,
+      input.liveOriginBinding,
+    );
+  } catch (error) {
+    // Only a request that fit on its own and collided with existing staged bytes
+    // qualifies. Record it after rollback, without advancing the evidence generation.
+    if (input.episodeKey && artifactAggregate > 0
+        && error instanceof WorkflowImageEvidenceError && error.code === "artifact_aggregate") {
+      const binding = input.liveOriginBinding?.();
+      if (binding) input.store.recordTextRefusal(binding, input.episodeKey, writes, input.withdrawClientItemIds);
+    }
+    throw error;
+  }
 }
 
 /** Commands were digest-checked while decoding staging rows. Reopen path sources with

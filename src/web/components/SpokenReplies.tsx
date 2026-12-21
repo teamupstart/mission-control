@@ -52,13 +52,14 @@ function speechStatus(voice: VoiceState | null, choice: VoiceSpeechVoice | null)
   return `${reason.replace(/[.]$/u, "")}. Open Voice Setup and check the listener.`;
 }
 
-function SwitchRow({ label, description, checked, disabled, tooltip, anchor, onChange }: {
-  label: string; description: string; checked: boolean; disabled: boolean; tooltip: string; anchor?: string; onChange(checked: boolean): void;
+function SwitchRow({ label, description, note, checked, disabled, tooltip, anchor, onChange }: {
+  label: string; description: string; note?: string; checked: boolean; disabled: boolean; tooltip: string; anchor?: string; onChange(checked: boolean): void;
 }): React.JSX.Element {
   return <div className="kb-row" data-anchor={anchor}>
     <div className="kb-row-text">
       <span className="kb-row-label">{label}</span>
       <span className="kb-row-desc">{description}</span>
+      {note && <span className="kb-row-desc" role="note">{note}</span>}
     </div>
     <div className="kb-row-controls">
       <Tooltip label={tooltip}>
@@ -609,12 +610,31 @@ export function SpokenReplies({ state, voice, replyMutes, section = "playback", 
         <span aria-hidden="true">{speedLabel}</span>
       </div>
     </div>
-    {announcements && <div role="group" aria-label="During a call" data-anchor="voice/hold-during-calls">
-      <SwitchRow label="Hold spoken replies during calls" checked={replies.holdDuringCalls} disabled={!config}
-        description="Nothing is spoken while a call is detected. Keep what would have been said and play it from the tray or Recently heard after the call. Off, those lines are dropped. On at first."
-        tooltip={replies.holdDuringCalls ? "Drop spoken replies that arrive during a call" : "Keep spoken replies that arrive during a call to play after it"}
+    {/* Muting applies to every spoken line, with or without Spoken inbox announcements, so its switch is always offered. The hold is shown too, but disabled without that preview: no spoken replies are made then, so none can be held. */}
+    <div role="group" aria-label="During a call" data-anchor="voice/mute-during-calls">
+      <SwitchRow label="Mute spoken replies during calls" checked={replies.muteDuringCalls} disabled={!config}
+        description={replies.muteDuringCalls
+          ? "Nothing is spoken while a call is detected. Turn this off to hear replies during calls. On at first."
+          : "Replies play during a call exactly as they do any other time."}
+        note={replies.muteDuringCalls ? undefined : "Replies play through your speakers and may be heard on the call. Headphones are a good idea."}
+        tooltip={replies.muteDuringCalls ? "Let spoken replies play during a call" : "Stay silent while a call is detected"}
+        onChange={checked => {
+          // Playing and queueing are exclusive: muting off keeps nothing. Muting back on never turns the hold on by itself,
+          // because holding stores spoken words and so is always the operator's own choice. Nothing is remembered between the two.
+          setReply({ muteDuringCalls: checked, ...(!checked && { holdDuringCalls: false }) });
+        }} />
+      <SwitchRow label="Hold muted replies for after the call" checked={replies.holdDuringCalls} anchor="voice/hold-during-calls"
+        disabled={!config || !replies.muteDuringCalls || !announcements}
+        description={!announcements
+          ? "Needs Spoken inbox announcements. With it off, no spoken replies are made, so there is nothing to hold."
+          : replies.muteDuringCalls
+            ? "Keep what would have been said and play it from the tray or Recently heard after the call. Off, those lines are not kept; replies still file in the inbox as text. On at first."
+            : "Needs muting during calls. Replies that play during a call are not kept for later."}
+        tooltip={!announcements ? "Turn on Spoken inbox announcements to hold replies" : !replies.muteDuringCalls
+          ? "Turn on Mute spoken replies during calls to hold replies" : replies.holdDuringCalls
+            ? "Do not keep spoken replies that arrive during a call" : "Keep spoken replies that arrive during a call to play after it"}
         onChange={checked => setReply({ holdDuringCalls: checked })} />
-    </div>}
+    </div>
     {macListener && <p className="settings-hint">Install better Apple voices in {appleSettings}. Mission Control cannot download them.</p>}
     {(error || sampleFailed) && <p role="alert" className="settings-error">{error ?? "The sample did not finish. Check the listener and try again."}</p>}
   </>;

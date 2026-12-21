@@ -1,3 +1,5 @@
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import {
   inboxBadgeText,
@@ -31,16 +33,20 @@ export function InboxMark({
   figures,
   held,
   replyFailures = 0,
+  focusedInbox: focusedInboxProp,
   chord,
   onOpen,
 }: {
   figures: InboxMarkFigures;
   held: boolean;
   replyFailures?: number;
+  focusedInbox?: boolean;
   /** The formatted `inbox` binding, named in the tooltip; empty when unbound. */
   chord: string;
   onOpen: () => void;
 }): React.JSX.Element {
+  const focusedInboxFlag = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  const focusedInbox = focusedInboxProp ?? focusedInboxFlag;
   const asksBadge = inboxBadgeText(figures.asks);
   const failureBadge = asksBadge === null ? inboxBadgeText(replyFailures) : null;
   const reportsBadge = inboxBadgeText(figures.unreadReports);
@@ -49,11 +55,11 @@ export function InboxMark({
   const blueLength = arcs.blue * CIRCUMFERENCE;
   const centre = SIZE / 2;
   return (
-    <Tooltip label={inboxMarkTooltip(figures, held, chord, replyFailures)}>
+    <Tooltip label={inboxMarkTooltip(figures, held, chord, replyFailures, { focusedInbox })}>
       <button
         type="button"
         className={`inbox-mark${held ? " is-held" : ""}`}
-        aria-label={inboxMarkName(figures, held, replyFailures)}
+        aria-label={inboxMarkName(figures, held, replyFailures, { focusedInbox })}
         onClick={onOpen}
       >
         <svg className="inbox-mark-ring" width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} aria-hidden focusable="false">

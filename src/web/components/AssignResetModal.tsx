@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { AssignResetConfirm, Session } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { AgentDot } from "./session-bits.tsx";
@@ -66,7 +68,7 @@ export function AssignResetModal({
         <h2>Hand this task over?</h2>
         <Tooltip label="Close without handing the task over (Escape)">
           <button className="icon-btn" aria-label="Close" onClick={onClose} disabled={busy}>
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>

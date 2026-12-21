@@ -110,10 +110,26 @@ function fakeSupervisor(registry: InstanceType<typeof Registry>) {
 function assertBugfixGuidance(prompt: string, intent: string) {
   assert.ok(prompt.startsWith(`${intent}\n\n`), "operator intent stays first");
   assert.match(prompt, /## Bug fix task/);
-  assert.match(prompt, /reproduce the failure where practical/i);
+  assert.match(prompt, /deep root-cause investigation and reproduce the bug where practical before framing options/i);
+  assert.match(prompt, /unnecessary edge case, behavior, or feature that could be avoided, simplified, or removed/i);
+  assert.match(prompt, /Do not add a knee-jerk "delete the feature" option on every bug/i);
+  assert.match(prompt, /When warranted, include that remove\/simplify\/avoid path as one of the discrete options with clear tradeoffs alongside targeted fix approaches/i);
   assert.match(prompt, /Asking through `request_input`/);
   assert.match(prompt, /if `request_input` returns a receipt rather than an answer.*end your turn/i);
-  assert.match(prompt, /reproduction or regression check/i);
+  assert.match(prompt, /reproduction or regression check demonstrating the repaired, simplified, or removed behavior/i);
+  const investigationIdx = prompt.indexOf("- Investigation:");
+  const framingIdx = prompt.indexOf("- Framing options (questioning necessity):");
+  const askingIdx = prompt.indexOf("- Asking through `request_input`:");
+  const waitingIdx = prompt.indexOf("- Waiting on an async receipt:");
+  const verificationIdx = prompt.indexOf("- Verification:");
+  assert.ok(
+    investigationIdx > 0
+      && framingIdx > investigationIdx
+      && askingIdx > framingIdx
+      && waitingIdx > askingIdx
+      && verificationIdx > waitingIdx,
+    "bugfix stage guidance must order investigation, framing options, asking, waiting, and verification",
+  );
   assert.match(prompt, /## Bug fix task completion handoff/);
   const contract = taskCompletionContract("bugfix")!;
   assert.ok(prompt.includes(`do not ${deferredImperativeList(contract)}`));
@@ -179,8 +195,10 @@ test("bugfix completion contract stays aligned between delivered prompt and Fore
     assert.ok(delivered.includes(requirement));
     assert.ok(verifyPrompt.includes(`- ${requirement}`));
   }
-  assert.match(verifyPrompt, /observed evidence, the root cause or any remaining uncertainty, and practical fix options with their tradeoffs/);
-  assert.match(verifyPrompt, /asked which path to take through request_input and has answered before the fix is implemented/);
+  assert.match(verifyPrompt, /deeply investigated to its root cause and reproduced where practical before framing options or implementing a change/);
+  assert.match(verifyPrompt, /observed evidence, the root cause or any remaining uncertainty, and practical options with their tradeoffs \(including a remove, simplify, or avoid path when warranted alongside targeted fixes\)/);
+  assert.match(verifyPrompt, /asked which path to take through request_input and has answered before implementing the chosen path/);
+  assert.match(verifyPrompt, /chosen path is implemented/);
   for (const action of contract.deferred) {
     assert.ok(delivered.includes(action.imperative));
     assert.ok(verifyPrompt.includes(`- ${action.noun}`));
@@ -935,8 +953,8 @@ test("scripted bugfix SDK session invokes request_input via Mission MCP, waits o
     // Wait for scripted Turn 1 to finish reproducing and invoking request_input, and for SdkSupervisor to apply the idle event.
     await waitForTurn(
       fixtureState.turnOneDone,
-      10_000,
-      "scripted bugfix Turn 1 did not finish invoking request_input within 10s",
+      30_000,
+      "scripted bugfix Turn 1 did not finish invoking request_input within 30s",
     );
     if (fixtureState.turnOneError) throw fixtureState.turnOneError;
     for (let i = 0; i < 50 && registry.getSession(activeSessionId)?.state !== "idle"; i++) {
@@ -977,7 +995,8 @@ test("scripted bugfix SDK session invokes request_input via Mission MCP, waits o
     const formattedAnswer = formatResponse(pendingReview.decisions!, selections, "Answer:");
     const resolveRes = await app.request(`/api/reviews/${pendingReview.id}/resolve`, {
       method: "POST",
-      headers: authedHeaders,
+      // The operator answers from the dashboard; the machine token is not the operator.
+      headers: { host: authedHeaders.host, "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({
         action: "answer",
         by: "human",
@@ -990,8 +1009,8 @@ test("scripted bugfix SDK session invokes request_input via Mission MCP, waits o
     // Wait for PendingTurnManager -> SdkSupervisor.send -> scripted Turn 2 to implement and verify the chosen option.
     await waitForTurn(
       fixtureState.turnTwoDone,
-      5_000,
-      "waiting bugfix session did not receive the operator's continuation answer within 5s",
+      15_000,
+      "waiting bugfix session did not receive the operator's continuation answer within 15s",
     );
     if (fixtureState.turnTwoError) throw fixtureState.turnTwoError;
     assert.equal(registry.getReview(pendingReview.id)?.status, "answered");

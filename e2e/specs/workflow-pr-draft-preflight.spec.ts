@@ -5,6 +5,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 const EVIDENCE = artifactsDir("workflow-pr-draft-preflight");
@@ -36,6 +37,7 @@ async function api<T>(
 
 async function enablePullRequestWritingPreview(page: Page, daemon: DaemonHandle): Promise<void> {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await openFeatureFlagsAdvanced(page);
   const toggle = page.getByRole("button", { name: /^Pull request writing instructions:/ });
   await expect(toggle).toBeVisible({ timeout: 20_000 });
   if ((await toggle.getAttribute("aria-pressed")) !== "true") {
@@ -369,4 +371,78 @@ test("unstaged PR draft capture repairs automatically without operator action an
   await expect(contextLine).toContainText(
     "Evidence 2 of round 1, captured after staging the pull request draft. This refinement does not spend a Persona repair round.",
   );
+});
+
+test("a Preflight runner crash names its scrubbed cause in the run view, and reviewing again recovers the run", async ({
+  dashboard,
+  daemon,
+}) => {
+  test.setTimeout(180_000);
+
+  await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
+  await enablePullRequestWritingPreview(dashboard, daemon);
+  const versionId = await publishPrWorkflow(daemon, "E2E PR draft Preflight crash");
+
+  const sessionId = await dispatchSession(
+    dashboard,
+    daemon,
+    "Implement the change and stage a PR draft whose Preflight runner crashes.",
+    "e2e/pr-preflight-crash",
+  );
+  const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
+    workflowVersionId: versionId,
+    sessionId,
+    deliveryMode: "live",
+  });
+  // The fake Preflight runner exits 1 with an authenticating proxy URL on stderr while this
+  // marker is in the staged draft and the release file is absent.
+  await stageDraftAndWaitIdle(daemon, sessionId, "E2E_PREFLIGHT_PROXY_CRASH");
+
+  const submitted = await api<{ run: { id: string } }>(
+    daemon,
+    `/api/workflow-bindings/${binding.id}/submit`,
+    { requestId: "e2e-pr-preflight-crash-1" },
+  );
+  const runId = submitted.run.id;
+
+  // Both executions crash (the first, then the one transient retry), so capture stops on the
+  // Preflight code rather than parking for a draft repair.
+  await expect
+    .poll(async () => {
+      const detail = await api<{ run: { status: string; currentPhase: string; gateState: { code?: string } | null } }>(
+        daemon, `/api/workflow-runs/${runId}`);
+      return `${detail.run.status}:${detail.run.currentPhase}:${detail.run.gateState?.code ?? ""}`;
+    }, { message: "a crashing Preflight should stop capture with its own code", timeout: 60_000 })
+    .toBe("blocked:capture_error:pull_request_draft_preflight_unavailable");
+
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+  const header = dashboard.locator("header.wf-run-head");
+  // The operator reads which step failed, on which runner, and the runner's own error ...
+  await expect(header).toContainText(
+    "Pull request draft Preflight could not verify the reviewed content: the assessment on claude",
+    { timeout: 20_000 },
+  );
+  await expect(header).toContainText("proxy https://[redacted]@proxy.invalid:8080 refused the connection");
+  // ... and never the proxy's credentials.
+  await expect(header).not.toContainText("e2e-secret");
+  await expect(header).not.toContainText("e2e-user");
+  await shoot(dashboard, "04-preflight-crash-cause");
+
+  // The operator restarts the review once the runner recovers. The checkout is unchanged.
+  writeFileSync(join(daemon.recordDir, "preflight-proxy-release"), "release");
+  await header.getByRole("button", { name: "Start repair round 2" }).click();
+  const start = dashboard.getByRole("dialog", { name: "Start repair round 2" });
+  await start.getByRole("button", { name: "Start round 2" }).click();
+  await expect(start).toBeHidden();
+  await expect(header.getByRole("button", { name: "Review it anyway" })).toHaveCount(0);
+
+  await expect
+    .poll(async () => (await api<RunDetailProbe>(daemon, `/api/workflow-runs/${runId}`)).run.status,
+      { message: "the recovered Preflight should let the run reach its PR action", timeout: 90_000 })
+    .toBe("waiting_for_action");
+  const after = await api<RunDetailProbe>(daemon, `/api/workflow-runs/${runId}`);
+  expect(after.submissions.map((submission) => submission.round)).toEqual([1, 2]);
+  await expect(header).toContainText("No action needed", { timeout: 20_000 });
+  await expect(header).not.toContainText("could not verify the reviewed content");
+  await shoot(dashboard, "05-preflight-crash-recovered");
 });

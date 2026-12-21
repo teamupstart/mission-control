@@ -5,7 +5,13 @@ import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { awaitsOperator, hasBlocker, isAwaiting, settledIdle } from "@shared/session.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
-import { workflowEvidenceRequirement } from "@shared/task-completion.ts";
+import { workflowEvidenceRegistrationRequired, workflowEvidenceRequirement } from "@shared/task-completion.ts";
+import {
+  UNSTARTED_CHAT_RECOVERY_REASONS,
+  UNSTARTED_CONTINUATION_CAUSES,
+  unstartedAdmitsChat,
+  type WorkflowUnstartedView,
+} from "@shared/workflow-unstarted.ts";
 import type {
   PromptedCompletionDecision,
   PromptedRecoveryReason,
@@ -28,6 +34,7 @@ export interface ShipShepherdInput {
   humanOwnsSession: boolean;
   workflowOwnsSession: boolean;
   workflowEvidenceEligible: boolean;
+  artifactAggregateBlocked?: boolean;
   /** Advisory context for a held delivery. Never arms recovery or changes its budget. */
   earlierContinuationEvidence?: boolean;
   hasTaskOwnedOpenPr: boolean;
@@ -42,6 +49,13 @@ export interface ShipShepherdInput {
   featureEnabled: boolean;
   mayActLive: boolean;
   recoveryMinutes: number;
+  /**
+   * The daemon's unstarted-workflow view of this session (`foreman-workflow-auto-submit`), or
+   * null when the net is off or the session has no active Foreman Complete binding. It adds the
+   * `workflow_unstarted` continuation, admits a bound chat session for that and its held-gap
+   * relay, and stops held-gap relays while auto-submit is armed.
+   */
+  unstarted?: WorkflowUnstartedView | null;
   now: number;
 }
 
@@ -147,11 +161,12 @@ function decideShipRecovery(
   const { session: s, queue, now } = input;
   const task = s.task;
   if (!input.featureEnabled) return skip("pre-PR ship recovery is off");
-  if (
-    !task
-    || !heldGapRecoveryApplies(task.kind, input.planStartsWorkflowOnCompletion)
-    || !isActiveTask(task.status)
-  ) {
+  const unstarted = input.unstarted ?? null;
+  // The unstarted-workflow net admits one more kind of session, for its own two sends only: an
+  // invited chat session whose active Foreman Complete binding may be auto-submitted.
+  const ordinary = Boolean(task) && heldGapRecoveryApplies(task!.kind, input.planStartsWorkflowOnCompletion);
+  const boundChatOnly = !ordinary && Boolean(task) && unstartedAdmitsChat(task!.kind, unstarted?.autoBound ?? false);
+  if (!task || !(ordinary || boundChatOnly) || !isActiveTask(task.status)) {
     return skip("no running managed task is bound");
   }
   if (s.foremanInvite === null) return skip("Foreman is not invited into this session");
@@ -185,14 +200,33 @@ function decideShipRecovery(
   if (!settledIdle(s, now, settleMs)) return skip("the quiet window is not due");
   if (!input.mayActLive) return skip("Foreman is not live in a trusted repository");
 
-  const cause = recoveryCause(queue, cycle.generation, input.diffHasChanges, input.episodeKey);
+  const cause = recoveryCause(queue, cycle.generation, input.diffHasChanges, input.episodeKey, unstarted);
   if (!cause) return skip("prompted completion or another owner still owns this state");
+  if (boundChatOnly && !UNSTARTED_CHAT_RECOVERY_REASONS.has(cause.reason)) {
+    return skip("a bound chat session is only sent its unstarted-workflow continuation or held gaps");
+  }
   // A plan joins this path for one reason: a held verdict, or a verifier that kept failing,
-  // spends the cycle that alone would have started its workflow. The other causes are
-  // implementation-shaped - resume an empty checkout, review an ambiguous diff, finish a
-  // direct PR - and a workflow-owned plan has no such turn to take.
-  if (task.kind === "plan" && cause.reason !== "held_gaps" && cause.reason !== "verification_failed") {
+  // spends the cycle that alone would have started its workflow - or, with the net on, a bound
+  // workflow that did not start. The other causes are implementation-shaped - resume an empty
+  // checkout, review an ambiguous diff, finish a direct PR - and a workflow-owned plan has no
+  // such turn to take.
+  if (
+    task.kind === "plan"
+    && cause.reason !== "held_gaps"
+    && cause.reason !== "verification_failed"
+    && cause.reason !== "workflow_unstarted"
+  ) {
     return skip("a plan task is only sent its held completion gaps");
+  }
+  // While auto-submit is armed for this held completion, the countdown is the next step: no
+  // second or third relay of the same gaps.
+  if (
+    cause.reason === "held_gaps"
+    && unstarted?.result?.cause === "held"
+    && unstarted.result.armed
+    && unstarted.result.generation === cycle.generation
+  ) {
+    return skip("auto-submit is armed for this held completion");
   }
   const terminalMarker = shipRecoveryMarker({
     taskId: task.id,
@@ -220,6 +254,11 @@ function decideShipRecovery(
     decision: cause.decision,
   })) {
     if (current.lastDelivery === "escalated") return skip("ship recovery is already escalated");
+    // The continuation is sent once per intent episode. A later generation of the same episode -
+    // the continuation's own turn - is carried by the armed countdown, never sent another one.
+    if (cause.reason === "workflow_unstarted" && current.lastDelivery !== "confirmed_undelivered") {
+      return skip("the unstarted-workflow continuation was already sent for this instruction");
+    }
     if (current.nextEligibleAt !== null && now < current.nextEligibleAt) {
       return skip("the next recovery attempt is not due");
     }
@@ -275,8 +314,10 @@ function decideShipRecovery(
     episodeKey: input.episodeKey,
     attempt,
     marker,
-    payload: structuralPayload(cause, input.workflowEvidenceEligible, task.kind === "plan",
-      input.earlierContinuationEvidence && cause.decision?.episodeKey === input.episodeKey),
+    payload: cause.reason === "workflow_unstarted" && unstarted?.result
+      ? unstartedContinuation(unstarted.result, input.workflowEvidenceEligible, task.kind === "plan", input.artifactAggregateBlocked)
+      : structuralPayload(cause, input.workflowEvidenceEligible, task.kind === "plan", input.artifactAggregateBlocked,
+        input.earlierContinuationEvidence && cause.decision?.episodeKey === input.episodeKey),
     needsReview: cause.reason === "idle_ambiguous",
     decision: cause.decision,
   };
@@ -287,8 +328,24 @@ function recoveryCause(
   generation: number,
   diffHasChanges: boolean,
   episodeKey: string | null,
+  unstarted: WorkflowUnstartedView | null,
 ): RecoveryCause | null {
   const decision = queue.promptedDecision;
+  // The unstarted-workflow continuation, first: the daemon's classifier already checked this
+  // generation, episode and binding, and its retired or older decision is not the shepherd's to
+  // reinterpret. Causes 4 and 5 are notice only and never reach here (`mode: "notice"`); cause 6
+  // keeps its held-gap relay below. Armed or held, the countdown or the operator owns it.
+  const net = unstarted?.result ?? null;
+  if (
+    net
+    && net.mode === "auto"
+    && UNSTARTED_CONTINUATION_CAUSES.has(net.cause)
+    && net.generation === generation
+    && net.episodeKey === episodeKey
+  ) {
+    if (net.armed || net.heldAt !== null) return null;
+    return { reason: "workflow_unstarted", decision: decision ?? null };
+  }
   // A new accepted human prompt owns the session now. New-shape decisions prove which
   // earlier episode they judged; legacy decisions retain their historical behavior.
   if (typeof decision?.episodeKey === "string" && decision.episodeKey !== episodeKey) return null;
@@ -313,16 +370,18 @@ function structuralPayload(
   cause: RecoveryCause,
   workflowEvidenceEligible: boolean,
   planning: boolean,
+  artifactAggregateBlocked?: boolean,
   earlierContinuationEvidence?: boolean,
 ): string | null {
   switch (cause.reason) {
     case "held_gaps": {
       const storedGaps = cause.decision?.gaps ?? [];
-      const gaps = workflowEvidenceEligible ? storedGaps : storedGaps.filter((gap) =>
+      const registrationRequired = workflowEvidenceRegistrationRequired(workflowEvidenceEligible, artifactAggregateBlocked);
+      const gaps = registrationRequired ? storedGaps : storedGaps.filter((gap) =>
         (gap.kind !== undefined && gap.kind !== "unverified" && gap.kind !== "incomplete")
           || !workflowRegistrationOnly(gap.detail));
       const summary = cause.decision?.summary ?? "";
-      const obsoleteHold = !workflowEvidenceEligible && gaps.length === 0
+      const obsoleteHold = !registrationRequired && gaps.length === 0
         && (storedGaps.length > 0 || workflowRegistrationOnly(summary));
       const detail = gaps.length > 0
         ? gaps.map((gap, i) => `${i + 1}. ${gap.path ? `${gap.path}: ` : ""}${gap.detail}`).join("\n")
@@ -334,8 +393,8 @@ function structuralPayload(
         : planning
           ? "Foreman's completion review held this plan's handoff, so its bound workflow has not started. It found:"
           : "Foreman's completion review found blocking work that still belongs in this implementation turn:";
-      const registration = workflowEvidenceRequirement(workflowEvidenceEligible);
-      const evidence = workflowEvidenceEligible && earlierContinuationEvidence
+      const registration = workflowEvidenceRequirement(workflowEvidenceEligible, artifactAggregateBlocked);
+      const evidence = registrationRequired && earlierContinuationEvidence
         ? registration + " Evidence was registered before the continuation. Inspect the original packet and current checkout. "
           + "If current-contract proof is still required, register verified items and criterion links under their existing ids. "
           + "Address every outstanding verification and standards finding."
@@ -347,14 +406,39 @@ function structuralPayload(
         : `${heading}\n\n${detail}\n\n${evidence}\n\nAddress only these applicable implementation, documentation, test, or evidence gaps. Do not commit, push, create a pull request, merge, or expand repository scope. When the requested work is verified, report completion and end the turn so Mission Control can re-run the normal handoff.`;
     }
     case "idle_empty":
-      return `This invited task is still open, but its checkout has no changes and the session has been quiet. Re-read the durable task objective and begin or resume the requested implementation. Complete the required documentation and focused verification, then report completion and end the turn. ${workflowEvidenceRequirement(workflowEvidenceEligible)} Do not commit, push, create a pull request, merge, delete work, or expand repository scope.`;
+      return `This invited task is still open, but its checkout has no changes and the session has been quiet. Re-read the durable task objective and begin or resume the requested implementation. Complete the required documentation and focused verification, then report completion and end the turn. ${workflowEvidenceRequirement(workflowEvidenceEligible, artifactAggregateBlocked)} Do not commit, push, create a pull request, merge, delete work, or expand repository scope.`;
     case "direct_handoff_missing_pr":
       return "Continue the task's existing Straight-to-PR handoff on this same branch. First check whether this task already has an open pull request in any attached repository; if one exists, do not create another. If none exists, finish the already-authorized commit, push, and pull-request creation for the task-owned changes only, then follow its CI on the same branch. Do not merge, delete work, create another task, or expand repository scope.";
     case "idle_ambiguous":
       return null;
     case "verification_failed":
       return null;
+    // Built from the daemon's view, which names the workflow (`unstartedContinuation`).
+    case "workflow_unstarted":
+      return null;
   }
+}
+
+/**
+ * The one continuation the unstarted-workflow net sends before Foreman may start the bound
+ * workflow itself (plan section 5.3). It names the workflow, asks for the finished work to be
+ * verified and reported, and keeps publication with the workflow. A plan keeps its own handoff
+ * rule: it still commits and pushes the artifacts its phase tasks reference.
+ */
+export function unstartedContinuation(
+  result: Pick<NonNullable<WorkflowUnstartedView["result"]>, "workflowName" | "workflowVersion">,
+  workflowEvidenceEligible: boolean,
+  planning: boolean,
+  artifactAggregateBlocked?: boolean,
+): string {
+  const evidence = workflowEvidenceRequirement(workflowEvidenceEligible, artifactAggregateBlocked);
+  const boundary = planning
+    ? "Keep the planning handoff's commit-and-push rule for artifacts phase tasks reference. Do not create a pull request or merge; the workflow owns publication."
+    : "Do not commit, push, create a pull request or merge; the workflow owns publication.";
+  return `This task's bound workflow, ${result.workflowName} v${result.workflowVersion}, has not started. `
+    + "Re-read the task objective. If the requested work is complete, verify it, register any required workflow evidence, "
+    + "report completion and end the turn. If it is not complete, finish it first. "
+    + `${evidence} ${boundary}`;
 }
 
 /** Only discard complete, standalone registration statements; arbitrary legacy prose stays. */
@@ -373,6 +457,7 @@ function escalationSummary(cause: RecoveryCause): string {
     case "idle_ambiguous": return "The implementation remained stalled after three bounded recovery turns.";
     case "direct_handoff_missing_pr": return "No task-owned pull request appeared after three shipping continuations.";
     case "verification_failed": return "Foreman's completion verifier failed repeatedly.";
+    case "workflow_unstarted": return "The bound workflow did not start after the session's work finished.";
   }
 }
 

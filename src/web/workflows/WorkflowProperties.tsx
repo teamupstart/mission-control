@@ -1,5 +1,3 @@
-import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
 import { useWorkflowCommandSlots } from "./useWorkflowCommandSlots.ts";
 import type {
@@ -12,7 +10,10 @@ import type {
   WorkflowJudgeRepairPolicy,
   WorkflowDraftGraph,
   WorkflowMissingPrAction,
+  WorkflowResumptionPolicy,
 } from "@shared/workflow.ts";
+import { WORKFLOW_MCP_AUTHORING_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   CODERABBIT_COMMAND_STATUS_NOTE,
   DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
@@ -151,10 +152,9 @@ function JudgeRepairFields({ rounds, onRounds, onRoundsBlur, exhaustion, onExhau
   );
 }
 
-export function BuiltinRoundLimitField({ workflow, control, judgeLimits = false }: {
+export function BuiltinRoundLimitField({ workflow, control }: {
   workflow: WorkflowDefinition;
   control: WorkflowRoundLimitControl;
-  judgeLimits?: boolean;
 }): React.JSX.Element {
   const current = workflow.bindingDefaults.maxRepairRounds;
   const policy = workflow.bindingDefaults.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY;
@@ -168,21 +168,21 @@ export function BuiltinRoundLimitField({ workflow, control, judgeLimits = false 
   const rounds = parseRoundLimit(value);
   const perJudge = parseRoundLimit(judgeRounds);
   const disabled = control.disabled || control.saving;
-  const policyChanged = judgeLimits && (perJudge !== policy.maxRounds || exhaustion !== policy.exhaustion);
-  const hasOverride = shipped !== undefined || (judgeLimits && workflow.shippedJudgeRepairPolicy !== undefined);
+  const policyChanged = perJudge !== policy.maxRounds || exhaustion !== policy.exhaustion;
+  const hasOverride = shipped !== undefined || workflow.shippedJudgeRepairPolicy !== undefined;
   const save = (): void => {
-    if (disabled || rounds === null || (judgeLimits && perJudge === null)) return;
-    void control.onSave(rounds, judgeLimits && perJudge !== null ? { maxRounds: perJudge, exhaustion } : undefined);
+    if (disabled || rounds === null || perJudge === null) return;
+    void control.onSave(rounds, { maxRounds: perJudge, exhaustion });
   };
   const reset = async (): Promise<void> => {
-    if (!await control.onSave(null, judgeLimits ? null : undefined)) return;
+    if (!await control.onSave(null, null)) return;
     const shippedPolicy = workflow.shippedJudgeRepairPolicy ?? policy;
     setValue(String(shipped ?? current));
     setJudgeRounds(String(shippedPolicy.maxRounds));
     setExhaustion(shippedPolicy.exhaustion);
   };
   return (
-    <div className={judgeLimits ? "workflow-round-limit with-judge-limit" : "workflow-round-limit"}>
+    <div className="workflow-round-limit with-judge-limit">
       <label>Maximum repair rounds
         <input type="number" min={WORKFLOW_LIMITS.repairRoundsMin} max={WORKFLOW_LIMITS.repairRoundsMax}
           disabled={disabled} value={value} aria-invalid={rounds === null}
@@ -193,27 +193,24 @@ export function BuiltinRoundLimitField({ workflow, control, judgeLimits = false 
           Enter a whole number from {WORKFLOW_LIMITS.repairRoundsMin} through {WORKFLOW_LIMITS.repairRoundsMax}.
         </p>
       )}
-      {judgeLimits && <JudgeRepairFields rounds={judgeRounds} onRounds={setJudgeRounds}
-        exhaustion={exhaustion} onExhaustion={setExhaustion} disabled={disabled} />}
+      <JudgeRepairFields rounds={judgeRounds} onRounds={setJudgeRounds}
+        exhaustion={exhaustion} onExhaustion={setExhaustion} disabled={disabled} />
       <p className="settings-hint">
-        {judgeLimits
-          ? "Once the overall repair allowance is used, requesting another repair blocks the workflow. New bindings use these settings."
-          : <>{shipped === undefined ? "The value this build ships. " : `Changed from the ${shipped} this build ships. `}
-              The only setting you can change on a built-in workflow. New bindings start from it; existing bindings keep their own.</>}
+        Once the overall repair allowance is used, requesting another repair blocks the workflow. New bindings use these settings.
       </p>
       <div className="workflow-round-limit-actions">
         <Tooltip label="Save repair settings for new bindings of this built-in workflow">
-          <button type="button" className="btn"
-            disabled={disabled || rounds === null || (judgeLimits && perJudge === null) || (rounds === current && !policyChanged)}
+          <button type="button" className="btn btn-primary"
+            disabled={disabled || rounds === null || perJudge === null || (rounds === current && !policyChanged)}
             onClick={save}>
-            {control.saving ? "Saving…" : judgeLimits ? "Save repair settings" : "Save rounds"}
+            {control.saving ? "Saving…" : "Save repair settings"}
           </button>
         </Tooltip>
         {hasOverride && (
           <Tooltip label="Restore the repair settings shipped with this build">
             <button type="button" className="btn btn-ghost" disabled={disabled}
               onClick={() => void reset()}>
-              {judgeLimits ? "Reset repair settings" : `Reset to ${shipped}`}
+              Reset repair settings
             </button>
           </Tooltip>
         )}
@@ -243,6 +240,24 @@ function DraftJudgeRepairFields({ workflow, readOnly, onUpdate }: {
 }
 
 /**
+ * The workflow's `resumptionPolicy`, read-only. The builder has no control for it, but sessions
+ * and the API can set it, so the operator can at least see which one a draft carries. Shown only
+ * while the authoring preview is on.
+ */
+export function RepairResumptionRow({ policy }: { policy: WorkflowResumptionPolicy }): React.JSX.Element {
+  const labelId = useId();
+  return (
+    <div className="workflow-readonly-setting" role="group" aria-labelledby={labelId}>
+      <span id={labelId} className="workflow-readonly-setting-label">Repair resumption</span>
+      <span className="workflow-readonly-setting-value">
+        {policy === "auto" ? "Resumes automatically" : "Waits for a manual resubmit"}
+      </span>
+      <span className="settings-hint">Sessions and the API can change this.</span>
+    </div>
+  );
+}
+
+/**
  * The one set of workflow-level fields, shared by both right rails.
  *
  * The trigger, delivery and final-gate options used to be labelled with the plan phase that
@@ -262,7 +277,7 @@ export function WorkflowSettingsFields({
   /** Present for a built-in whose repair settings can be changed in place. */
   roundLimit?: WorkflowRoundLimitControl;
 }): React.JSX.Element {
-  const judgeLimits = useFeatureFlag(WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID);
+  const authoringPreview = useFeatureFlag(WORKFLOW_MCP_AUTHORING_FLAG_ID);
   return (
     <section className="workflow-policy-fields">
       <p className="workflow-eyebrow">Workflow settings</p>
@@ -283,15 +298,16 @@ export function WorkflowSettingsFields({
         </Tooltip>
       </label>
       {roundLimit && workflow.builtin
-        ? <BuiltinRoundLimitField key={workflow.id} workflow={workflow} control={roundLimit} judgeLimits={judgeLimits} />
+        ? <BuiltinRoundLimitField key={workflow.id} workflow={workflow} control={roundLimit} />
         : (
           <>
             <label>Maximum repair rounds
               <input disabled={readOnly} type="number" min={WORKFLOW_LIMITS.repairRoundsMin} max={WORKFLOW_LIMITS.repairRoundsMax} value={workflow.bindingDefaults.maxRepairRounds} onChange={(event) => onUpdate({ bindingDefaults: { ...workflow.bindingDefaults, maxRepairRounds: Number(event.target.value) } })} />
             </label>
-            {judgeLimits && <DraftJudgeRepairFields workflow={workflow} readOnly={readOnly} onUpdate={onUpdate} />}
+            <DraftJudgeRepairFields workflow={workflow} readOnly={readOnly} onUpdate={onUpdate} />
           </>
         )}
+      {authoringPreview && <RepairResumptionRow policy={workflow.resumptionPolicy} />}
       <WorkflowPolicyChoices
         legend="Evidence preflight"
         choices={WORKFLOW_EVIDENCE_READINESS_POLICIES}
@@ -336,6 +352,9 @@ export function WorkflowSettingsFields({
   );
 }
 
+/** How a warning entry is labelled in both rails, so it never reads as an error. */
+const WARNING_LABEL = "Warning";
+
 /**
  * Diagnostics as sentences, not codes.
  *
@@ -350,9 +369,23 @@ export function pipelineValidationSentences(
   stageCount: number,
 ): string[] {
   const errors = diagnostics.filter((item) => item.severity === "error");
-  if (errors.length === 0) return [];
-  if (stageCount === 0) return ["Add a reviewer to route the submission."];
-  return [...new Set(errors.map((item) => item.message))];
+  // Warnings follow the errors and never replace them. They block nothing, so the rail still
+  // says the draft is ready to publish beside them. Only builds with the authoring preview on
+  // pass the inputs that produce one.
+  const warnings = [...new Set(diagnostics
+    .filter((item) => item.severity === "warning")
+    .map((item) => `${WARNING_LABEL}: ${item.message}`))];
+  if (errors.length === 0) return warnings;
+  if (stageCount === 0) return ["Add a reviewer to route the submission.", ...warnings];
+  return [...new Set(errors.map((item) => item.message)), ...warnings];
+}
+
+/** "N errors", and "· M warnings" only when there is a warning, for the Graph rail's heading. */
+export function validationHeading(diagnostics: readonly WorkflowDiagnostic[]): string {
+  const errors = diagnostics.filter((item) => item.severity === "error").length;
+  const warnings = diagnostics.filter((item) => item.severity === "warning").length;
+  const counted = `Validation · ${errors} error${errors === 1 ? "" : "s"}`;
+  return warnings > 0 ? `${counted} · ${warnings} warning${warnings === 1 ? "" : "s"}` : counted;
 }
 
 /**
@@ -374,7 +407,11 @@ function DiagnosticList({
   return (
     <ul>
       {diagnostics.map((item, index) => (
-        <li key={`${item.code}-${item.nodeId ?? item.edgeId ?? index}`}>
+        <li
+          key={`${item.code}-${item.nodeId ?? item.edgeId ?? index}`}
+          className={item.severity === "warning" ? "workflow-diagnostic-warning" : undefined}
+        >
+          {item.severity === "warning" && <span className="workflow-diagnostic-severity">{WARNING_LABEL}</span>}
           <span className="workflow-diagnostic-message">{item.message}</span>
           <Tooltip label="The validator's own name for this rule - quote it in a bug report">
             <code className="workflow-diagnostic-code">{item.code}</code>
@@ -405,14 +442,14 @@ export function WorkflowPipelineProperties({
   roundLimit?: WorkflowRoundLimitControl;
 }): React.JSX.Element {
   const sentences = pipelineValidationSentences(diagnostics, stageCount);
+  const hasErrors = diagnostics.some((item) => item.severity === "error");
   return (
     <aside className="workflow-properties" aria-label="Workflow settings and validation">
       <WorkflowSettingsFields workflow={workflow} readOnly={readOnly} onUpdate={onUpdate} roundLimit={roundLimit} />
       <section className="workflow-validation">
         <h4>Validation</h4>
-        {sentences.length === 0
-          ? <p className="workflow-valid">{workflowValidSentence(workflow.builtin)}</p>
-          : <ul>{sentences.map((sentence) => <li key={sentence}>{sentence}</li>)}</ul>}
+        {!hasErrors && <p className="workflow-valid">{workflowValidSentence(workflow.builtin)}</p>}
+        {sentences.length > 0 && <ul>{sentences.map((sentence) => <li key={sentence}>{sentence}</li>)}</ul>}
       </section>
     </aside>
   );
@@ -453,8 +490,10 @@ export function WorkflowProperties({
   const visibleCommandSlots = useWorkflowCommandSlots();
   const selectedNode = selection?.kind === "node" ? workflow.draft.nodes.find((node) => node.id === selection.id) : null;
   const selectedEdge = selection?.kind === "edge" ? workflow.draft.edges.find((edge) => edge.id === selection.id) : null;
+  // With nothing selected, workflow-level errors narrow the list. A workflow-level warning (an
+  // outdated published snapshot) does not, so it never hides the node errors and Check warnings.
   const scoped = diagnostics.filter((item) =>
-    (!selection && !item.nodeId && !item.edgeId) ||
+    (!selection && !item.nodeId && !item.edgeId && item.severity === "error") ||
     (selection?.kind === "node" && item.nodeId === selection.id) ||
     (selection?.kind === "edge" && item.edgeId === selection.id),
   );
@@ -727,10 +766,9 @@ export function WorkflowProperties({
         )}
       </section>
       <section className="workflow-validation">
-        <h4>Validation · {errorCount} error{errorCount === 1 ? "" : "s"}</h4>
-        {diagnostics.length === 0
-          ? <p className="workflow-valid">{workflowValidSentence(workflow.builtin)}</p>
-          : <DiagnosticList diagnostics={scoped.length ? scoped : diagnostics} />}
+        <h4>{validationHeading(diagnostics)}</h4>
+        {errorCount === 0 && <p className="workflow-valid">{workflowValidSentence(workflow.builtin)}</p>}
+        {diagnostics.length > 0 && <DiagnosticList diagnostics={scoped.length ? scoped : diagnostics} />}
       </section>
     </aside>
   );

@@ -19,6 +19,7 @@ function mkSession(over: Partial<Session> = {}): Session {
   return {
     id: "s1",
     agent: "claude",
+    runtime: "terminal",
     state: "idle",
     cwd: "/repo",
     agentSessionId: "agent-1",
@@ -127,36 +128,26 @@ test("exactly one command is typed, and it is the literal /reload-skills", async
   assert.deepEqual(typed, ["/reload-skills"]);
 });
 
-test("an embedded session reloads without a pane read, because there is no pane to read", async () => {
-  // The gate above is a PANE read, and it answers null for every session that has no pane.
-  // Left in force, it refuses embedded sessions for ever - the panel says a skill is on and
-  // one of the machine's runtimes silently never hears about it, which is exactly the
-  // "toggle that silently no-ops" failure the rollback above exists to avoid.
+test("embedded SDK sessions are never reloaded, acked, or injected into", async () => {
+  // Regression for issue #2361: startSkillsReloader only drives terminal panes (`injectPrompt`).
+  // Claude SDK sessions watch their skills folders live, and Pi SDK does not run `/reload`.
+  // Refusing upfront prevents the ack-then-rollback loop against `skills_acks`.
   const { deps, log } = spy();
-  const sent = await reloadOne(mkSession({ runtime: "sdk", terminals: [] }), GEN, PRIOR, deps);
-  assert.equal(sent, true);
-  assert.deepEqual(log, [`ack:${GEN}`, "inject"], "no pane read, and the ack still precedes the send");
-});
+  assert.equal(await reloadOne(mkSession({ agent: "claude", runtime: "sdk", terminals: [] }), GEN, PRIOR, deps), false);
+  assert.deepEqual(log, [], "nothing read, acked, or injected for Claude SDK");
 
-test("an embedded session parked on a request is not typed at either", async () => {
-  // The pane read's QUESTION - is anything waiting on a human? - is answered from better
-  // evidence here: a driver reports what it is blocked on as structured data. The stakes are
-  // lower (a `send()` is a turn, not an Enter into whatever is highlighted), but sending a
-  // slash command in front of a pending ask is still not a thing to do unprompted.
-  const { deps, log } = spy();
-  const parked = mkSession({
-    runtime: "sdk",
-    terminals: [],
-    paneDialog: {
-      options: [{ number: 1, label: "Yes" }, { number: 2, label: "No" }],
-      highlighted: 0,
-      source: "driver",
-      requestId: "req-1",
-      kind: "permission",
-    },
-  });
-  assert.equal(await reloadOne(parked, GEN, PRIOR, deps), false);
-  assert.deepEqual(log, [], "nothing acked and nothing typed");
+  const transcript = HARNESSES.pi.transcript!;
+  const locate = transcript.locate;
+  transcript.locate = () => "/tmp/pi-sdk.jsonl";
+  try {
+    assert.equal(
+      await reloadOne(mkSession({ agent: "pi", runtime: "sdk", terminals: [], hooksSeen: false }), GEN, PRIOR, deps),
+      false,
+    );
+    assert.deepEqual(log, [], "nothing read, acked, or injected for Pi SDK");
+  } finally {
+    transcript.locate = locate;
+  }
 });
 
 test("a pane-backed session still pays for its pane read", async () => {

@@ -1,18 +1,37 @@
+import { existsSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { DEFAULT_CONTEXT_WINDOW, effectiveContextWindow, isLongContext, splitAgyModelId } from "@shared/model.ts";
 import type { RuntimeMetaRead, SessionActivityRead, TranscriptPassiveRead } from "../types.ts";
 import { readTailLines } from "../../util/file-tail.ts";
 
 // What one agy transcript line says about its session, for the passive poller.
 //
-// The format is agy's own `transcript.jsonl` (spike answer 16, measured on 1.5.28): one JSON
-// object per step with `step_index`, `source`, `type`, `status` and `created_at`. `USER_INPUT`
-// is a turn's prompt, `PLANNER_RESPONSE` a model response (`model`, `input_tokens`,
-// `cache_read_tokens`, `output_tokens`, then `content` or `tool_calls`) and `GENERIC` a tool
-// result. Every reader here is format-guarded: a line of another shape is skipped, never
-// guessed at, because agy is closed source and ships weekly.
+// The format is agy's own `transcript_full.jsonl` / `transcript.jsonl` (spike answer 16, measured
+// on 1.5.28): one JSON object per step with `step_index`, `source`, `type`, `status` and
+// `created_at`. `USER_INPUT` is a turn's prompt, `PLANNER_RESPONSE` a model response (`model`,
+// `input_tokens`, `cache_read_tokens`, `output_tokens`, then `content` or `tool_calls`) and
+// `GENERIC` a tool result. Every reader here is format-guarded: a line of another shape is skipped,
+// never guessed at, because agy is closed source and ships weekly.
 
 /** Bytes to scan from the tail for a passive read. */
 export const AGY_PASSIVE_TAIL_BYTES = 256 * 1024;
+
+/** agy's compact transcript: long fields middle-truncated at about 4 KiB, tool-call args JSON-encoded. */
+export const AGY_COMPACT_TRANSCRIPT = "transcript.jsonl";
+/** agy's full transcript, beside the compact one: untruncated steps with native tool-call args. */
+export const AGY_FULL_TRANSCRIPT = "transcript_full.jsonl";
+
+/**
+ * The sibling transcript of the other kind in the same logs directory: the full file beside a
+ * compact path (`kind` "full"), the compact file beside a full path (`kind` "compact"), and null
+ * for any other name. The one place the two names are paired, so the history reader and the
+ * passive poller cannot drift apart if agy renames either file.
+ */
+export function agySiblingTranscript(path: string, kind: "full" | "compact"): string | null {
+  const from = kind === "full" ? AGY_COMPACT_TRANSCRIPT : AGY_FULL_TRANSCRIPT;
+  const to = kind === "full" ? AGY_FULL_TRANSCRIPT : AGY_COMPACT_TRANSCRIPT;
+  return basename(path) === from ? join(dirname(path), to) : null;
+}
 
 /**
  * The context window of an agy model id, or the default when the id is unknown. Gemini 4
@@ -120,8 +139,22 @@ export function computeAgySessionActivity(list: readonly AgyStep[]): SessionActi
   return null;
 }
 
-/** One bounded tail read feeding both runtime metadata and idle/working activity. */
+/**
+ * One bounded tail read feeding both runtime metadata and idle/working activity.
+ *
+ * When a large untruncated `GENERIC` tool result pushes the latest model response or step out of
+ * `transcript_full.jsonl`'s tail window, falls back to sibling compact `transcript.jsonl` (whose
+ * fields are capped at ~4 KiB while preserving step metadata and token counts) for any missing field.
+ */
 export function agyPassiveRead(path: string): TranscriptPassiveRead {
   const list = steps(path);
-  return { meta: computeAgyRuntimeMeta(list), activity: computeAgySessionActivity(list) };
+  let meta = computeAgyRuntimeMeta(list);
+  let activity = computeAgySessionActivity(list);
+  const compact = !meta || !activity ? agySiblingTranscript(path, "compact") : null;
+  if (compact && existsSync(compact)) {
+    const compactSteps = steps(compact);
+    meta ??= computeAgyRuntimeMeta(compactSteps);
+    activity ??= computeAgySessionActivity(compactSteps);
+  }
+  return { meta, activity };
 }

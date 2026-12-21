@@ -282,7 +282,7 @@ test("Focused Inbox Phase 1: live controls across two windows, safe previews, re
     // Title-bar Reports visibility control from Settings > Inbox: turning Reports off hides rows and
     // unread count without marking read; turning it back on restores the same unread Reports.
     await page.goto(`${daemon.baseURL}/#/fleet`);
-    await expect(page.getByRole("button", { name: "Inbox, 0 to answer, 2 unread reports" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Inbox, 0 to answer, 2 items to read" })).toBeVisible();
     await peer.getByRole("checkbox", { name: "Reports" }).uncheck();
     await expect(page.getByRole("button", { name: "Inbox, 0 to answer" })).toBeVisible();
     await page.getByRole("button", { name: "Inbox, 0 to answer" }).click();
@@ -292,10 +292,10 @@ test("Focused Inbox Phase 1: live controls across two windows, safe previews, re
     await hiddenInbox.getByRole("button", { name: /Close/ }).click();
 
     await peer.getByRole("checkbox", { name: "Reports" }).check();
-    await expect(page.getByRole("button", { name: "Inbox, 0 to answer, 2 unread reports" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Inbox, 0 to answer, 2 items to read" })).toBeVisible();
 
     // Open Inbox on page, verify Concise preview, Caveats, References, Show full text / Show preview (without marking read).
-    await page.getByRole("button", { name: "Inbox, 0 to answer, 2 unread reports" }).click();
+    await page.getByRole("button", { name: "Inbox, 0 to answer, 2 items to read" }).click();
     const inbox = page.getByRole("dialog", { name: "Attention inbox" });
     await expect(inbox).toBeVisible();
     await expectContentClearsBorder(inbox);
@@ -902,7 +902,7 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
     "Build passed.\n\n| Check |\n| --- |\n| oneColumnReadySentinel |",
   );
   await page.goto(`${daemon.baseURL}/#/fleet`);
-  await page.getByRole("button", { name: /Inbox,.*2 unread reports/ }).click();
+  await page.getByRole("button", { name: /Inbox,.*2 items to read/ }).click();
   const formattedInbox = page.getByRole("dialog", { name: "Attention inbox" });
 
   await formattedInbox.getByRole("option", { name: /Indented snippet ready/ }).click();
@@ -1100,8 +1100,8 @@ voiceRepliesTest("Focused Inbox Phase 1: Replies visibility toggle and filing/sc
 
     await peer.setViewportSize({ width: 1280, height: 800 });
     await peer.goto(`${daemon.baseURL}/#/fleet`);
-    await expect(peer.getByRole("button", { name: "Inbox, 0 to answer, 1 unread report" })).toBeVisible();
-    await peer.getByRole("button", { name: "Inbox, 0 to answer, 1 unread report" }).click();
+    await expect(peer.getByRole("button", { name: "Inbox, 0 to answer, 1 item to read" })).toBeVisible();
+    await peer.getByRole("button", { name: "Inbox, 0 to answer, 1 item to read" }).click();
     const openInbox = peer.getByRole("dialog", { name: "Attention inbox" });
     await expect(repliesGroup(openInbox).getByRole("option")).toHaveCount(1);
     await expect(repliesGroup(openInbox).getByRole("option")).toContainText("The probe passed.");
@@ -1142,8 +1142,8 @@ voiceRepliesTest("Focused Inbox Phase 1: Replies visibility toggle and filing/sc
 
     // Show Replies again: the same unread Reply row and unread count return.
     await page.getByRole("checkbox", { name: "Replies" }).check();
-    await expect(peer.getByRole("button", { name: "Inbox, 0 to answer, 1 unread report" })).toBeVisible();
-    await peer.getByRole("button", { name: "Inbox, 0 to answer, 1 unread report" }).click();
+    await expect(peer.getByRole("button", { name: "Inbox, 0 to answer, 1 item to read" })).toBeVisible();
+    await peer.getByRole("button", { name: "Inbox, 0 to answer, 1 item to read" }).click();
     const restoredRepliesInbox = peer.getByRole("dialog", { name: "Attention inbox" });
     await expect(repliesGroup(restoredRepliesInbox).getByRole("option")).toHaveCount(1);
     await expect(repliesGroup(restoredRepliesInbox).getByRole("option")).toContainText("The probe passed.");

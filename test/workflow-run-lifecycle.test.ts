@@ -19,6 +19,7 @@ import {
   withInspectorGate,
   workflowCaptureFailure,
   workflowCheckCleanupBlock,
+  workflowInfrastructureFailure,
   workflowInspectorGate,
   workflowRoundLimitBudget,
   workflowRoundLimitParkedPhase,
@@ -379,6 +380,14 @@ test("the same three keys are a withheld retry or an exhausted node, by phase al
     workflowCheckCleanupBlock(record("blocked", WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE, detail)),
     { nodeId: "check-1", attempts: 3, error: "lease unresolved", attention: null },
   );
+});
+
+test("a manual infrastructure target can name its failure while only classified transport arms a deadline", () => {
+  const failure = { nodeId: "reviewer", failedAttemptId: "current-attempt", error: "Provider configuration is missing" };
+  const detail = record("blocked", "infrastructure_error", { ...failure, retryAt: 300_000 });
+  assert.deepEqual(workflowInfrastructureFailure(detail), failure);
+  const scheduled = { ...failure, transport: "connection", retryAt: 300_000 };
+  assert.deepEqual(workflowInfrastructureFailure(record("blocked", "infrastructure_error", scheduled)), scheduled);
 });
 
 test("a cleanup block carries what a person must do once the reclamation pass cannot finish", () => {

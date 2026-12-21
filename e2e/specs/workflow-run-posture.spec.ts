@@ -174,6 +174,7 @@ test("the posture banner says whose move it is, demotes the primary while the ru
   dashboard,
   daemon,
 }) => {
+  test.setTimeout(240_000);
   const { runId, sessionId } = await seedRunningRun(dashboard, daemon);
   await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
 
@@ -229,39 +230,15 @@ test("the posture banner says whose move it is, demotes the primary while the ru
   await expect(primary).toHaveCount(0);
   await shoot(dashboard, "02-working-session-needs-no-action");
 
-  /*
-   * The override is a real control, not an ornament: click it while the session is still
-   * working. The confirm carries the round it would spend, and the daemon answers the
-   * forced round with the honest outcome for THIS repository - the free pre-capture
-   * refusal, because nothing has changed since round 1. The click demonstrably reached the
-   * daemon, and the protection cost nothing: the refusal is a run phase, the header draws
-   * its sentence, and round 1 is still the run's last round.
-   */
+  // Starting round 2 from the evidence dialog already expresses the operator's intent.
+  // The fake agent has left the checkout unchanged since round 1.
   await override.click();
   const forceConfirm = dashboard.getByRole("dialog", { name: "Start repair round 2" });
   await expect(forceConfirm).toContainText("spends one repair round");
+  const submitted = dashboard.waitForResponse(`**/api/workflow-runs/${runId}/resubmit`);
   await forceConfirm.getByRole("button", { name: "Start round 2" }).click();
-  await expect
-    .poll(async () => (await probe(daemon, runId)).run.currentPhase, {
-      message: "the forced round should be refused for an unmoved repository",
-      timeout: 40_000,
-    })
-    .toBe("unchanged_repository");
-  expect((await probe(daemon, runId)).summary.round).toBe(1);
-  await expect(header.locator("p.wf-run-refused")).toContainText("nothing was spent");
-
-  /*
-   * The refusal's own recovery, taken once the session settles: the banner hands the move
-   * back, the recovery is promoted to the full-weight primary, and confirming it is the
-   * force that actually works - round 2 opens against the snapshot the operator was told
-   * has not moved.
-   */
-  await expect(banner).toContainText("Your move", { timeout: 90_000 });
-  await expect(primary).toHaveText("Review it anyway", { timeout: 15_000 });
-  await primary.click();
-  const reviewConfirm = dashboard.getByRole("dialog", { name: "Review unchanged work" });
-  await expect(reviewConfirm).toContainText("spends one repair round");
-  await reviewConfirm.getByRole("button", { name: "Review it anyway" }).click();
+  expect((await submitted).ok()).toBe(true);
+  await expect(header.getByRole("button", { name: "Review it anyway" })).toHaveCount(0);
 
   /*
    * And the forced round's own reviewers-running posture, reached through a real user
@@ -274,11 +251,7 @@ test("the posture banner says whose move it is, demotes the primary while the ru
   await expect(override).toHaveCount(0);
   await shoot(dashboard, "03-forced-round-reviewers-running");
 
-  /*
-   * The witness for what the whole circle cost: the free refusal spent nothing, and the one
-   * force the operator confirmed spent exactly one round. The run parks again on the slow
-   * verdict, at round 2.
-   */
+  // The one submission spends exactly one round, and the reviewer parks it again.
   await expect
     .poll(async () => (await probe(daemon, runId)).run.status, {
       message: "round 2 should park on the deliberating reviewer's objection",

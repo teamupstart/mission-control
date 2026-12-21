@@ -59,6 +59,8 @@ const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { standingInstructionsView, updateStandingInstructions } = await import(
   "../src/server/instructions/config.ts"
 );
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { STANDING_INSTRUCTIONS_HEADING, STANDING_INSTRUCTIONS_MULTI_HEADING } = await import("../src/server/instructions/compose.ts");
 const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const { HARNESSES } = await import("../src/server/harness/index.ts");
@@ -307,6 +309,18 @@ async function sdkDispatch(options: {
 }
 
 // ---- the decisive regression guard ----
+
+test("a task launch receives repository instructions without the resident-only setting", async () => {
+  const repo = seedRepo("task-with-resident-setting");
+  setRule(repo, RULE);
+  const residents = "Only residents receive this guidance.";
+  assert.ok(updateStandingInstructions({ expectedEtag: standingInstructionsView().etag, residents }).ok);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, enabled: true }).ok);
+  const run = await sdkDispatch({ agent: "claude", repo, taskId: "task-with-resident-setting", intent: "Check the branch" });
+  assert.equal(run.start.standingInstructions?.delivery.text, BLOCK);
+  assert.ok(!run.start.prompt.includes(residents));
+  assert.equal(run.registry.standingInstructionsFor(run.sessionId)?.text, BLOCK);
+});
 
 test("a repository with NO standing instructions dispatches a byte-identical prompt and argv", async () => {
   const repo = seedRepo("guard-repo");

@@ -42,6 +42,11 @@ const EVIDENCE = artifactsDir("workflow-session-action-authoring");
 const EXISTING_PR_URL = "https://github.com/owner/repo/pull/1539";
 const EXISTING_PR_KEY = "owner/repo#1539";
 
+// Keep pull-request-writing off so PR-action mismatch runs do not block on PR-draft preflight.
+test.beforeEach(async ({ daemon }) => {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
+});
+
 async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
   const response = await fetch(`${daemon.baseURL}${path}`, {
     method: method ?? (body === undefined ? "GET" : "POST"),

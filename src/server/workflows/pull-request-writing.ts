@@ -56,10 +56,19 @@ export class ReviewedPullRequestBaseChanged extends PullRequestDraftError {
 export class PullRequestDraftPreflightUnavailable extends PullRequestDraftError {
   static readonly code = "pull_request_draft_preflight_unavailable";
 
-  constructor() {
-    super("Pull request draft Preflight could not verify the reviewed content. Retry the review.");
+  /**
+   * `cause` names what actually failed - the provider, the model and its own bounded error - so
+   * the dashboard's capture error says why, rather than only that Preflight could not run.
+   */
+  constructor(cause?: string | null) {
+    const why = cause?.replace(/\s+/g, " ").trim().slice(0, PREFLIGHT_CAUSE_MAX);
+    super(why
+      ? `Pull request draft Preflight could not verify the reviewed content: ${/[.!?]$/.test(why) ? why : `${why}.`} Retry the review.`
+      : "Pull request draft Preflight could not verify the reviewed content. Retry the review.");
   }
 }
+
+const PREFLIGHT_CAUSE_MAX = 600;
 
 export type PullRequestDraftStagingCode =
   | typeof PULL_REQUEST_DRAFT_MISSING_CODE
@@ -349,6 +358,14 @@ export class WorkflowPullRequestWriting {
     try { this.reviewedPublicationCheckout(binding, submission); }
     catch (error) { return error instanceof ReviewedPullRequestBaseChanged; }
     return false;
+  }
+
+  /** A detached run can precede capture, or have a draft for an older checkout. */
+  detachedPublication(run: WorkflowRun, binding: WorkflowBinding, submission: WorkflowSubmission | null) {
+    const target = this.publicationCheckout(binding)?.target;
+    const reviewedPullRequest = submission && snapshotDraft(submission)
+      ? this.reviewed(run, binding, submission) : undefined;
+    return { reviewedPullRequest, stackInstruction: target ? renderTaskPublicationInstruction(target) : null };
   }
 
   publicationInstruction(binding: WorkflowBinding, submission: WorkflowSubmission): string | null {

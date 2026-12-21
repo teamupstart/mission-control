@@ -3,6 +3,7 @@ import { persistConfigPatch } from "./config-patch-storage.ts";
 import { randomUUID } from "node:crypto";
 import {
   seedHiddenDisplayItems,
+  seedLineHiddenDefault,
   SkinIdSchema,
   UI_CONFIG_DEFAULTS,
   UiConfigSchema,
@@ -13,7 +14,7 @@ import { SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import type { SettingDescriptor } from "./settings-dispatcher.ts";
 import { SKINS, isSkinId, skinById, type SkinId } from "@shared/skins.ts";
 import { STATE_DIR } from "./config.ts";
-import { getAppConfig, setAppConfig } from "./db.ts";
+import { getAppConfig, openDb, setAppConfig } from "./db.ts";
 import { readUiConfigSeed } from "./ui-config-seed.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import {
@@ -257,14 +258,16 @@ export function getUiConfig(persistMigration = true): UiConfig {
     const voice = reconcileVoiceForPreview(defaults.voice);
     return voice === defaults.voice ? defaults : { ...defaults, voice };
   }
-  // `seedHiddenDisplayItems` is shared rather than written here, for the reason its own
-  // comment gives: the browser's `localStorage` copy is what the FIRST PAINT reads, so a
-  // migration only the daemon performed would show the item switched on for one frame and
-  // then correct itself. Runs on the raw record, like the two above, so the absence of its
-  // marker still means "written before this build".
-  const migrated = migrateVoicePlacements(seedHiddenDisplayItems(migrateOnboarding(
-    migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
-  )));
+  // `seedHiddenDisplayItems` and `seedLineHiddenDefault` are shared rather than written here,
+  // for the reason their own comments give: the browser's `localStorage` copy is what the
+  // FIRST PAINT reads, so a migration only the daemon performed would show the old state for
+  // one frame and then correct itself. Both run on the raw record, like the ones above, so the
+  // absence of their markers still means "written before this build".
+  const migrated = migrateVoicePlacements(seedLineHiddenDefault(
+    seedHiddenDisplayItems(migrateOnboarding(
+      migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
+    )),
+  ));
   const parsed = UiConfigSchema.parse(migrated);
   const voice = reconcileVoiceForPreview(parsed.voice);
   const config = voice === parsed.voice ? parsed : { ...parsed, voice };
@@ -356,10 +359,33 @@ function writeUiConfig(patch: DaemonUiPatch & { namePromptSeen?: true }, voiceWr
   // A dismissal can arrive before the browser has adopted its legacy preferences.
   // Keep just the history until the first actual preference write.
   const history = readUiConfigSeed(patch);
-  if (history && (stored === undefined || readUiConfigSeed(stored))) {
-    setAppConfig(CONFIG_ENTRY, history);
+  const automaticSummariesToggled = current.inbox.automaticSummaries !== next.inbox.automaticSummaries;
+  const writeUiRow = () => {
+    if (history && (stored === undefined || readUiConfigSeed(stored))) {
+      setAppConfig(CONFIG_ENTRY, history);
+    } else {
+      persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);
+    }
+  };
+  if (automaticSummariesToggled) {
+    // Atomically close the durable activation epoch alongside any opt-out or re-enable write.
+    // On opt-out this guarantees `recording_active` cannot stay open if the write fails; on
+    // re-enable (`false -> true`) it ensures a fresh epoch is always minted even if a prior close
+    // failed or was bypassed.
+    const d = openDb();
+    d.exec("SAVEPOINT ui_automatic_summaries_sync");
+    try {
+      writeUiRow();
+      d.prepare("UPDATE inbox_summary_state SET recording_active = 0, updated_at = ? WHERE id = 1")
+        .run(Date.now());
+      d.exec("RELEASE SAVEPOINT ui_automatic_summaries_sync");
+    } catch (error) {
+      d.exec("ROLLBACK TO SAVEPOINT ui_automatic_summaries_sync");
+      d.exec("RELEASE SAVEPOINT ui_automatic_summaries_sync");
+      throw error;
+    }
   } else {
-    persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);
+    writeUiRow();
   }
   if (patch.voice) {
     voiceIndicatorVersion(next.voice, true);

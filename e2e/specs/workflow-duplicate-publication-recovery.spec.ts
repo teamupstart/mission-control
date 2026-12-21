@@ -10,7 +10,11 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
 import { expect, test } from "../fixtures/test.ts";
 
-test.use({ daemonEnv: { MISSION_INSPECTOR_POLL_MS: "3600000", MISSION_PR_POLL_MS: "800" } });
+// The publication comparison behind "already claimed" and Check again is bounded by a 500 ms wall-clock budget, and a
+// miss silently starts a fresh run or holds the recovery, so on a loaded runner this spec failed intermittently at those
+// two steps (a run that should have been `already_claimed` came back `started`). The assertions are unchanged; the
+// daemon is given a budget no busy machine misses. Production keeps the 500 ms default.
+test.use({ daemonEnv: { MISSION_INSPECTOR_POLL_MS: "3600000", MISSION_PR_POLL_MS: "800", MISSION_PUBLICATION_REVISION_BUDGET_MS: "30000" } });
 
 async function screenshot(target: Locator | Page, filename: string) {
   if (!process.env.MC_E2E_EVIDENCE) return;
@@ -31,6 +35,8 @@ test("Check again completes an eligible duplicate and settles its merged task", 
   await api("/api/foreman/config", { enabled: true, mode: "dry-run", trackCiFailures: true, autoBacklog: false }, "PUT");
   await api("/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
   await api("/api/inspector/config", { enabled: true, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
+  // Keep pull-request-writing off so duplicate publication recovery runs without staging a PR draft.
+  await api("/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
   const persona = await api<{ id: string }>("/api/personas", {
     name: "Publication reviewer", guidanceMarkdown: "Review the queued change. E2E_PASS_VERDICT",
   });
@@ -148,11 +154,51 @@ test("Check again completes an eligible duplicate and settles its merged task", 
   await expect.poll(async () => (await detail(duplicate.runId)).run.currentPhase, { timeout: 30_000 }).toBe("inspector_pr_closed");
   expect((await currentTask()).status).toBe("running");
 
+  /** Failure-only: the facts `recoverMergedDuplicate`'s checks compare, read back from the daemon after a hold. */
+  const recoveryHoldEvidence = async () => {
+    const pick = (value: unknown, keys: readonly string[]) => Object.fromEntries(
+      keys.map(key => [key, (value as Record<string, unknown> | null | undefined)?.[key]]));
+    const held = await detail(duplicate.runId);
+    const events = held.events.slice(-6).map(e => ({ kind: e.kind, payload: e.payload }));
+    const goal = await api<SessionGoal>(`/api/sessions/${session.id}/goal`);
+    const now = await currentSession();
+    const ledger = withDaemonDb(daemon, db => ({
+      row: db.prepare(`SELECT state, observed_state, observed_head_sha, head_sha, clean_review_head_sha, head_ref_name,
+        session_id, repo_root, url, review_posture, review_complete, last_error FROM inspector_prs WHERE key = ?`).get(key),
+      unresolvedFindings: db.prepare("SELECT COUNT(*) AS n FROM inspector_comments WHERE pr_key = ? AND status != 'resolved'")
+        .get(key),
+    }));
+    const evidence = {
+      run: { ...pick(held.run, ["status", "currentPhase", "gateState"]), events },
+      task: pick(await currentTask(), ["status", "kind", "branch", "workflowId", "sessionId", "dispatchedAt",
+        "extraRepos", "worktreePath", "repoRoot"]),
+      sessionAtClaim: pick(session, ["state", "lastActivity", "gitBranch", "cwd", "workCycle"]),
+      sessionNow: pick(now, ["state", "pause", "lastActivity", "gitBranch", "cwd", "queue", "blocker", "awaiting",
+        "prState", "workCycle"]),
+      goal: { ...pick(goal, ["relationship", "objectiveVersion", "promptRevision", "resolvedPromptRevision"]),
+        pendingPrompts: goal.pendingPrompts?.length },
+      ledger,
+      checkout: { head: git("rev-parse", "HEAD"), branch: git("branch", "--show-current"), status: git("status", "--porcelain") },
+      daemonLogTail: daemon.readLog().split("\n").slice(-30),
+    };
+    const body = JSON.stringify(evidence, null, 2);
+    await test.info().attach("duplicate-recovery-hold.json", { body, contentType: "application/json" });
+    console.log(`DUPLICATE RECOVERY HOLD EVIDENCE\n${body}`);
+  };
+
   await dashboard.goto(`${daemon.baseURL}/#/runs/${duplicate.runId}`);
   const header = dashboard.locator("header.wf-run-head");
   await expect(header.getByText("Blocked", { exact: true })).toBeVisible();
   await header.getByRole("button", { name: "Check again" }).click();
-  await expect(header.getByText("Completed", { exact: true })).toBeVisible();
+  // `recoverMergedDuplicate` leaves the run held, with the same `duplicate_publication_recovery_held` event, from any
+  // of a dozen unnamed checks. When the run does not complete, print what each of those checks reads, so a CI failure
+  // names the one that held (CI run 50218647478, shard 86, held without a reason and has not reproduced since).
+  try {
+    await expect(header.getByText("Completed", { exact: true })).toBeVisible();
+  } catch (error) {
+    await recoveryHoldEvidence();
+    throw error;
+  }
   const recovered = await detail(duplicate.runId);
   expect(recovered.run.status).toBe("completed");
   expect(recovered.events.filter(e => e.kind === "duplicate_publication_recovered")).toMatchObject([

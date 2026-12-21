@@ -20,6 +20,23 @@ const MAX_BRIEF_BYTES = 24 * 1024;
  */
 export const BRIEF_PATHS = ["personas/INSPECTOR.md", "INSPECTOR.md"] as const;
 
+/**
+ * Number of repository reads needed to probe `BRIEF_PATHS` plus `AGENTS.md`/`CLAUDE.md`
+ * along the repository root and ancestor directories of every content path.
+ */
+export function guidanceReadsForPaths(paths: Iterable<string>): number {
+  const directories = new Set([""]);
+  for (const itemPath of paths) {
+    let current = itemPath;
+    while (current.includes("/")) {
+      current = current.slice(0, current.lastIndexOf("/"));
+      if (directories.has(current)) break;
+      directories.add(current);
+    }
+  }
+  return BRIEF_PATHS.length + directories.size * 2; // AGENTS.md and CLAUDE.md
+}
+
 export interface Brief {
   text: string;
   /** Where it came from, so the prompt can tell the model the repo shipped no brief. */

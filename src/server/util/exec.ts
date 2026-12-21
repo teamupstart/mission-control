@@ -109,6 +109,15 @@ export interface RunResult {
 }
 
 /**
+ * A call that never answered: killed, overflowed, no exit code, or no process at all, which is
+ * how `run` reports a binary failing to start (not found, or refused by the kernel) alongside a
+ * `code` of 1. Nothing it printed says anything about the question it was asked.
+ */
+export function runUnanswered(r: RunResult): boolean {
+  return r.outcomeUnknown || r.overflowed || r.code === null || r.childPid === null;
+}
+
+/**
  * How a child that never reported its own exit ended: "timed out after 15 s" or "was killed
  * by SIGKILL". Null for a child that exited by itself, and for an overflow, which is a fact
  * about the output rather than about the child.
@@ -191,6 +200,8 @@ interface RunOptions {
    * this daemon's `git -C <slot>` for somebody working in that slot.
    */
   onSpawn?: (pid: number) => void;
+  /** After executable lookup, immediately before starting the child. May refuse by throwing. */
+  beforeSpawn?: () => void;
 }
 
 /**
@@ -225,6 +236,7 @@ export async function prepareRun(bin: string, args: string[], opts: RunOptions =
   const resolved = executable.path;
   const timeoutMs = opts.timeoutMs ?? 4000;
   return (onSpawn = opts.onSpawn) => new Promise((resolve) => {
+    opts.beforeSpawn?.();
     let child: ReturnType<typeof execFile>;
     let childPid: number | null = null;
     try {

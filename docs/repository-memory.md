@@ -30,6 +30,9 @@ reference line pointing at the index. That line is what makes the convention wor
 harnesses: Claude and Codex load the root doc natively, so an instruction in it reaches them
 the same way every other rule in that file does.
 
+Whether a repository's default branch has both `AGENTS.md` and this index is what
+[agent setup](repo-setup.md) checks, behind the `repo-setup` preview.
+
 ### What belongs in memory
 
 Repeatable, repo-scoped knowledge that makes the next session faster or stops it repeating a
@@ -212,8 +215,10 @@ holds. `POST /dispatch/tasks/<task-id>/retro` starts the retro: it finds the tas
 the same route as above, so a live worker is typed the retro, a worker that cannot receive text gets
 a backlog task, and a merged pull request gets the one follow-up task (asked twice, it is the same
 task). Its refusals are worded for the command line, and a failed delivery says whether the text
-reached the worker's prompt box, so the caller knows whether a retry would type the retro twice. See
-[Headless mode](headless-mode.md#one-global-status).
+reached the worker's prompt box, so the caller knows whether a retry would type the retro twice. Its
+optional body `{ "startNow": true }` dispatches the retro task at once where the daemon would file it.
+Claude Code's retro band (`/mission-control-retros`) runs retros and answers their memory reviews
+this way: see [The retro band](headless-mode.md#the-retro-band-preview).
 
 ## When the dashboard offers one
 

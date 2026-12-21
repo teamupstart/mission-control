@@ -12,12 +12,14 @@
 
 import { isActiveTask } from "./task-status.ts";
 import type { Session } from "./types.ts";
-import { hasBlocker, isAwaiting, reportBucket } from "./session.ts";
+import { hasBlocker, isAwaiting, isSettling, reportBucket } from "./session.ts";
 import { heldBySnoozedPlan } from "./async-input.ts";
 import { workflowRunIsOpen, workflowRunParkedOnSession, workflowRunResumesItself } from "./workflow.ts";
 import type { WorkflowExternalSourceKind, WorkflowRunSummary } from "./workflow.ts";
 import { unpushedClause } from "./unpushed.ts";
 import type { UnpushedCommits } from "./unpushed.ts";
+import { workflowUnstartedCauseText } from "./workflow-unstarted.ts";
+import type { WorkflowUnstartedCause, WorkflowUnstartedMode } from "./workflow-unstarted.ts";
 
 /**
  * What the daemon observed about each parked run's checkout, keyed by RUN id.
@@ -40,6 +42,43 @@ export type UnpushedByRun = ReadonlyMap<string, UnpushedCommits>;
 export const NO_UNPUSHED: UnpushedByRun = new Map();
 
 /**
+ * The daemon's unstarted-workflow projection for one session (`workflowUnstarted` with the names
+ * and live facts the row draws), keyed by SESSION id. A parameter for the reason `unpushed` is:
+ * it reads the queue row, the binding and Foreman's authority, which belong to the daemon. Empty
+ * whenever the `foreman-workflow-auto-submit` preview is off.
+ */
+export type UnstartedBySession = ReadonlyMap<string, WorkflowUnstartedFacts>;
+
+/** The shared empty projection. */
+export const NO_UNSTARTED: UnstartedBySession = new Map();
+
+/** What a `workflow-unstarted` stall carries, without its `kind`. */
+export interface WorkflowUnstartedFacts {
+  bindingId: string;
+  workflowVersionId: string;
+  workflowName: string;
+  workflowVersion: number;
+  /** The intent episode and generation a submit must name (`WorkflowUnstartedExpected`). */
+  episodeKey: string;
+  generation: number;
+  cause: WorkflowUnstartedCause;
+  mode: WorkflowUnstartedMode;
+  /** When Foreman submits on its own. Null in notice mode, and before the record is armed. */
+  dueAt: number | null;
+  heldAt: number | null;
+  /** Why the last submit for this episode was refused, or null. */
+  refusal: string | null;
+  /** The refusal's code, so the row can link the intent card for `intent_proposal_open`. */
+  refusalCode: string | null;
+  /** The objective the run would freeze, quoted above Accept intent and start workflow. */
+  objective: string | null;
+  /** Whether the Foreman worker holds its lease. When it does not, the row says so. */
+  foremanRunning: boolean;
+  /** When the work cycle completed: the episode's start, and the stall's clock. */
+  completedAt: number;
+}
+
+/**
  * Why a session is stuck. Ordered by how explicitly it is waiting on a human:
  * an escalation was handed to you deliberately, while the three silence kinds are
  * inferred from a clock.
@@ -55,7 +94,8 @@ export type StallKind =
   | "escalated"
   | "silent-working"
   | "unfinished-work"
-  | "workflow-parked";
+  | "workflow-parked"
+  | "workflow-unstarted";
 
 /**
  * The stall kinds that fire only on an IDLE session: the two rules that read "went quiet with
@@ -160,6 +200,7 @@ export type StallFacts =
     workflowName: string;
     status: WorkflowRunSummary["status"];
     round: number;
+    expectedSubmissionId?: string;
     /** Whether Resubmit can open the next round: a parked review the source no longer owns. */
     resubmittable: boolean;
     /**
@@ -174,7 +215,8 @@ export type StallFacts =
     kind: "escalated";
     /** What Foreman escalated, or null when its note carries no text. */
     text: string | null;
-  };
+  }
+  | ({ kind: "workflow-unstarted" } & Omit<WorkflowUnstartedFacts, "completedAt">);
 
 /** Open work that needs completion, rather than a resident's standing role. */
 export function hasOpenStallTask(s: Session): boolean {
@@ -211,7 +253,7 @@ function parkedRunFor(
   s: Session,
   runs: readonly WorkflowRunSummary[],
 ): WorkflowRunSummary | null {
-  return runs.find((run) => run.sessionId === s.id && workflowRunParkedOnSession(run.status))
+  return runs.find((run) => run.sessionId === s.id && !run.attention && workflowRunParkedOnSession(run.status))
     ?? null;
 }
 
@@ -264,7 +306,8 @@ function resubmittable(run: WorkflowRunSummary): boolean {
 }
 
 function factsFor(
-  kind: StallKind,
+  // A `workflow-unstarted` stall's facts are the daemon's projection (`unstartedStallFacts`).
+  kind: Exclude<StallKind, "workflow-unstarted">,
   s: Session,
   run: WorkflowRunSummary | null,
   unpushed: UnpushedByRun,
@@ -280,12 +323,14 @@ function factsFor(
       };
     case "workflow-parked": {
       const observed = unpushed.get(run!.id);
+      const expectedSubmissionId = run!.recovery?.resubmit?.expectedSubmissionId;
       return {
         kind,
         runId: run!.id,
         workflowName: run!.workflowName,
         status: run!.status,
         round: run!.round,
+        ...(expectedSubmissionId !== undefined ? { expectedSubmissionId } : {}),
         resubmittable: resubmittable(run!),
         externalSource: run!.deliveryMode === "live" ? null : run!.externalSource?.kind ?? null,
         unpushedCommits: observed?.state === "ahead" ? observed.commits : 0,
@@ -294,6 +339,36 @@ function factsFor(
     case "escalated":
       return { kind, text: s.note?.brief || s.note?.lastAction || s.note?.purpose || null };
   }
+}
+
+/**
+ * A `workflow-unstarted` stall's facts and dismissal key. The fingerprint is keyed on the binding,
+ * the intent episode and the cause rather than on every fact, so a row dismissed for one episode
+ * stays dismissed while that episode lasts, and its away alert fires once for it: a later
+ * generation, a refusal or a minute passing is the same episode. A new accepted human prompt, or a
+ * different cause, is a new one.
+ */
+export function unstartedStallFacts(projection: WorkflowUnstartedFacts): {
+  facts: Extract<StallFacts, { kind: "workflow-unstarted" }>;
+  fingerprint: string;
+} {
+  const { completedAt: _completedAt, ...rest } = projection;
+  void _completedAt;
+  return {
+    facts: { kind: "workflow-unstarted", ...rest },
+    fingerprint: JSON.stringify({
+      kind: "workflow-unstarted",
+      bindingId: projection.bindingId,
+      episodeKey: projection.episodeKey,
+      cause: projection.cause,
+    }),
+  };
+}
+
+/** The Stuck row's sentence for an unstarted workflow: which workflow, and why. */
+export function unstartedReason(projection: Pick<WorkflowUnstartedFacts, "workflowName" | "workflowVersion" | "cause">): string {
+  return `${projection.workflowName} v${projection.workflowVersion} has not started: `
+    + `${workflowUnstartedCauseText(projection.cause)}`;
 }
 
 /**
@@ -397,8 +472,9 @@ export function detectStall(
   unpushed: UnpushedByRun,
   now: number,
   th: StallThresholds = DEFAULT_STALL_THRESHOLDS,
+  unstarted: UnstartedBySession = NO_UNSTARTED,
 ): Stall | null {
-  if (s.state === "exited" || s.state === "stopping") return null;
+  if (isSettling(s)) return null;
   // Paused on purpose: silence is the point, and a stalled-session alert would only report
   // the operator's own decision back to them.
   if (s.pause) return null;
@@ -406,7 +482,15 @@ export function detectStall(
 
   // 1. Foreman escalated a decision to you and it is still sitting there. The most
   //    certain of the three: something explicitly asked for a human and got no reply.
-  if (s.note?.disposition === "escalated") {
+  //    Once the session resumes working (or starts a turn), or its activity moves past when
+  //    Foreman wrote the escalation, that escalation is no longer a live stall - so working
+  //    withdraws it immediately and going idle afterward never pops an old escalation back up.
+  if (
+    s.note?.disposition === "escalated" &&
+    s.state !== "working" &&
+    s.state !== "starting" &&
+    (s.lastActivity === null || s.lastActivity <= s.note.updatedAt)
+  ) {
     const age = now - s.note.updatedAt;
     if (age >= th.escalationMs) {
       return withFacts({
@@ -415,6 +499,31 @@ export function detectStall(
         forMs: age,
         reason: `escalated to you ${mins(age)}m ago, still unanswered`,
       }, factsFor("escalated", s, null, unpushed), s.note.updatedAt);
+    }
+  }
+
+  // 2. A bound Foreman Complete workflow that has not started after finished work. Checked
+  //    before the silence rules and before `unfinished-work`, so the session gets this one row,
+  //    and before the `instrumented` gate: one of its causes is exactly a session whose hooks
+  //    went quiet. The daemon's projection already required the session to be idle and every
+  //    other owner absent; the clock is the work cycle's completion, and the threshold the one
+  //    `unfinished-work` uses, because both ask how long to leave a quiet agent alone. An armed
+  //    auto row appears at once, because its countdown is the news, and so does a held one: the
+  //    operator just held it from the row, which must not vanish under the click.
+  const projection = unstarted.get(s.id);
+  if (projection && s.state === "idle") {
+    const age = now - projection.completedAt;
+    if (age >= th.unfinishedMs || projection.dueAt !== null || projection.heldAt !== null) {
+      const { facts, fingerprint } = unstartedStallFacts(projection);
+      return {
+        sessionId: s.id,
+        kind: "workflow-unstarted",
+        forMs: Math.max(0, age),
+        since: projection.completedAt,
+        reason: unstartedReason(projection),
+        facts,
+        fingerprint,
+      };
     }
   }
 
@@ -487,6 +596,50 @@ export function detectStall(
   return null;
 }
 
+/**
+ * Whether a previously-detected stall still applies to `session`'s live state.
+ *
+ * Shared by the daemon's live event pruning (`startAwayWatcher`) and the web client's
+ * cached-stall filter (`currentStalls`) so both enforce `detectStall`'s kind-by-kind rules
+ * without waiting out the 5-second watcher debounce or poll interval. Exhaustive over
+ * `StallKind`: adding a new stall rule requires naming its clearing condition here too.
+ */
+export function stallStillAppliesToSession(stall: Stall, session: Session): boolean {
+  if (isSettling(session) || session.pause) return false;
+  const activity = quietSince(session);
+  switch (stall.kind) {
+    case "escalated":
+      if (session.state === "working" || session.state === "starting") return false;
+      if (session.note) {
+        if (session.note.disposition !== "escalated") return false;
+        if (session.lastActivity !== null && session.lastActivity > session.note.updatedAt) return false;
+      }
+      if (stall.since !== undefined && session.lastActivity !== null && session.lastActivity > stall.since) {
+        return false;
+      }
+      return true;
+    case "silent-working":
+      if (session.state !== "working" && session.state !== "starting") return false;
+      if (stall.since !== undefined && activity > stall.since) return false;
+      return true;
+    case "unfinished-work":
+    case "workflow-parked":
+      if (session.state === "working" || session.state === "starting") return false;
+      if (stall.since !== undefined && activity > stall.since) return false;
+      return true;
+    case "workflow-unstarted": {
+      // Its clock is the work cycle, not the hook stream: a passive poll can move
+      // `lastActivity` past the completion without the session doing anything. A new turn, or a
+      // newer completed generation than the one the row names, is what withdraws it.
+      if (session.state !== "idle") return false;
+      const facts = stall.facts?.kind === "workflow-unstarted" ? stall.facts : null;
+      const cycle = session.workCycle;
+      if (!cycle || cycle.active) return false;
+      return facts === null || cycle.generation === facts.generation;
+    }
+  }
+}
+
 /** Every currently-stuck session, at most one stall each. */
 export function detectStalls(
   sessions: Session[],
@@ -494,6 +647,7 @@ export function detectStalls(
   unpushed: UnpushedByRun,
   now: number,
   th: StallThresholds = DEFAULT_STALL_THRESHOLDS,
+  unstarted: UnstartedBySession = NO_UNSTARTED,
 ): Stall[] {
   const runsBySession = new Map<string, WorkflowRunSummary[]>();
   for (const run of runs) {
@@ -506,7 +660,7 @@ export function detectStalls(
   const noRuns: readonly WorkflowRunSummary[] = [];
   const out: Stall[] = [];
   for (const s of sessions) {
-    const stall = detectStall(s, sessions, runsBySession.get(s.id) ?? noRuns, unpushed, now, th);
+    const stall = detectStall(s, sessions, runsBySession.get(s.id) ?? noRuns, unpushed, now, th, unstarted);
     if (stall) out.push(stall);
   }
   return out;

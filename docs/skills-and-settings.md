@@ -108,7 +108,8 @@ any mismatch and corrects it only when the task authorizes an edit.
 
 ### Edit the Pull Request skill
 
-Turn on **Pull request writing instructions** in **Settings → Feature flags**, then open
+**Pull request writing instructions** (`pull-request-writing`) is on by default (turn it off under
+**Settings → Feature flags → Advanced**). Open
 **Settings → Skills → Pull request writing instructions** beneath the Pull Request skill.
 The editor shows the active Markdown, its content revision, and whether it is **Shipped**
 or a **Personal copy**. The setting is machine-wide, applies across repositories and is
@@ -374,7 +375,9 @@ stage of [task shaping](task-shaping.md) records a skill routed with that point 
 
 How a running session picks up changes depends on its harness and runtime.
 
-- Claude Code gets `/reload-skills` when Mission Control can safely send it. Codex watches
+- Claude Code terminal sessions get `/reload-skills` when Mission Control can safely send
+  it; embedded Claude Code (Agent SDK) sessions pick up skill-folder changes automatically
+  through Claude Code's live watcher and do not wait on `/reload-skills`. Codex watches
   its skill roots and needs no reload command.
 - A Mission Control Pi terminal session gets `/reload` when its transcript confirms it is
   idle. Embedded Pi and hand-started Pi sessions read changes at their next launch.
@@ -388,10 +391,11 @@ How a running session picks up changes depends on its harness and runtime.
   are model-invoked, so each row carries an **enforcement badge** saying which rung it
   sits on. "When relevant" means exactly that.
 - **The "N sessions will pick this up" count is about the reload nudge, not about
-  reach.** It counts the sessions the daemon will type at, which is the ones whose harness
-  declares a reload command and whose per-session readiness source is currently available.
-  It excludes Codex sessions that watch automatically and operator-started Pi sessions that
-  require a restart, while counting identity-bound dispatched Pi sessions.
+  reach.** It counts the sessions the daemon will type at, which is the terminal sessions
+  whose harness declares a reload command for that runtime and whose per-session readiness
+  source is currently available. It excludes Codex and embedded Claude Code sessions that
+  watch automatically, plus embedded and operator-started Pi sessions that require a
+  restart, while counting identity-bound dispatched Pi terminal sessions.
 
 <a id="session-scoped-skills-preview"></a>
 
@@ -475,13 +479,14 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   `additionalDirectories`. Claude Code loads that folder's `.claude/skills` under the skills'
   own names, so `/<name>` and `/reload-skills` are unchanged. Measured against Claude Code
   2.1.341: a skill added to or removed from the folder is picked up live, and `/reload-skills`
-  re-reads it too.
+  re-reads it too. Terminal sessions still receive `/reload-skills` when idle; SDK sessions
+  rely on Claude Code's live watcher without `/reload-skills` being injected or required.
 - **How it reaches a Pi session.** Terminal launches and resumes add `--skill <folder>/pi`;
   Pi loads every skill beneath a folder named that way, as `/skill:<name>`, and `/reload`
   re-reads it. SDK launches, relaunches, clears and restores pass the same folder to Pi's
-  resource loader as `additionalSkillPaths`. The pinned SDK has a loader reload, but the
-  reload loop reaches an embedded session by sending `/reload` as a turn, which the SDK does not
-  run as a command, so an embedded Pi session reads its folder at its next launch.
+  resource loader as `additionalSkillPaths`. Because embedded Pi sessions do not take
+  `/reload` as a live reload command, an embedded Pi session reads its folder at its next
+  launch.
 - **How it reaches a Gemini session.** A launch with a folder starts agy from a private
   `--gemini-dir` (`agy-gemini-dir` in the launch's state home, `agy-home.ts`): links back to
   every entry of your `~/.gemini`, with `skills` a real folder holding a link to each entry of
@@ -518,8 +523,9 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   instead.
 - **Toggles.** A Skills change updates every live session's folder after the links are
   reconciled. A folder that
-  moved bumps the skills generation like a link change does, so the reload loop owes those
-  sessions their harness's reload (`/reload-skills`, `/reload`) exactly as before.
+  moved bumps the skills generation like a link change does, so the reload loop owes terminal
+  sessions of reload-capable harnesses their reload (`/reload-skills`, `/reload`), while
+  Claude SDK and Codex sessions pick up folder changes live without a reload command.
 - **Lifetime.** A terminal session's folder belongs to its launch's private state home and lives
   as long as that home, which the launch wrapper removes only after the agent exits, across
   daemon restarts. A Gemini session's private `--gemini-dir` lives in its state home and goes
@@ -533,7 +539,10 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   an instruction it cannot follow. A folder its launch did not carry is never left on disk, so
   discovery cannot tie a session to it. Before typing a skill invocation into a live session, the
   gate accepts a skill the session's folder holds **or** one a global link delivers to it, and
-  refuses only when neither does.
+  refuses only when neither does. If skills changed after the session started, terminal sessions
+  with a reload command wait for that reload, launch-only runtimes (embedded Pi and Gemini)
+  refuse with a restart-required message instead of sending an unloaded skill, and live-watching
+  runtimes (embedded Claude Code and Codex) proceed without waiting.
 
 #### Codex session skills
 
@@ -693,11 +702,14 @@ do not enable previews. See [Feature flags](feature-flags.md).
 **Task shaping** (`#/settings/task-shaping`) sits after Tasks and exists only while the
 `task-shaping` preview flag is on. It appears and disappears in the rail, the panel, settings
 search and the palette of every open window the moment the flag changes, with no reload. It
-lists the registered shapers by stage, imports a reviewed manifest switched off, switches each
-on or off, orders, dry-runs and removes them, and holds the caller identity and the two shaping
-budgets. Its settings are the `shaping` backup domain. See [Task shaping](task-shaping.md#settings).
+opens on **Is task shaping working?**, a checklist of the flags, the shapers found and switched
+on, sign-ins, unset environment variables, a **Run all** dry run of every switched-on shaper and
+the last shaped launch, each with its fix beside it. Below it, one compact line per shaper
+carries its on or off switch, and **Details** holds the rest of the row. It imports a reviewed
+manifest switched off, switches each shaper on or off, orders, dry-runs and removes them, and
+holds the caller identity and the two shaping budgets. Its settings are the `shaping` backup domain. See [Task shaping](task-shaping.md#settings).
 While the `shaper-sign-in` preview flag is also on, a shaper that signs in to an OAuth-protected
-server shows its sign-in in its row, with **Sign in** and **Sign out**, and the state follows a
+server shows its sign-in in its row's Details and in the checklist, with **Sign in** and **Sign out**, and the state follows a
 sign-in finished in another tab live. With the flag off the row says sign-in is switched off and
 offers no control. Tokens are never part of a settings backup. See
 [Signing in from Settings](task-shaping.md#signing-in-from-settings).
@@ -717,8 +729,8 @@ popover's old **Agent reports are listed in the inbox** switch. The categories a
 `ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
-(today's dark look), the light **Daylight** and **Paper** skins, and the dark **Blueprint**
-and **Neon Dusk** skins. A tile applies the moment it is picked,
+(today's dark look), the light **Daylight**, **Paper** and **Orca Light** skins, and the dark
+**Blueprint**, **Neon Dusk** and **Orca Dark** skins. A tile applies the moment it is picked,
 repainting the page behind the settings and persisting per machine in `app_config.ui.skin`,
 which settings backup carries with the rest of Display. See [Skins](ui.md#skins).
 
@@ -805,6 +817,8 @@ the one you are editing, instead of a drill-in that hid the other three while yo
 the one that failed. Adding a source is an inline form above that list; it still resolves the
 repo before the source exists, and the source still starts switched off.
 
+### Standing instructions
+
 **Standing instructions** is where an operator writes text that every session Mission
 Control opens into a given checkout receives. It fills the intersection nothing else covered:
 `AGENTS.md` is per-repository but committed, so it reaches every teammate on every machine,
@@ -821,6 +835,16 @@ Resolution selects the longest matching canonical repo-rooted path, so a package
 takes the place of its monorepo entry while still keeping the default. Clearing a package
 entry keeps only the default; removing it can reveal the monorepo's addition again.
 Subdirectories are legitimate keys.
+
+With the **Resident standing instructions** preview enabled, the **Every Resident** editor
+sits between **Every repository** and **Repositories**. It accepts up to 8,000 characters
+of Markdown and applies to new resident sessions, including residents without repositories.
+Mission Control sends repository instructions first, then this shared text, then the resident's
+role. Task sessions never receive the resident text. Save an empty box to clear it.
+Running residents keep the instructions shown in **See standing instructions**. To apply a
+save to a running resident, use **Restart resident** in its **Resident controls**, or
+**Restart on new profile** if a newer profile revision is available. The replacement receives
+the saved text and the previous session remains available to complete.
 
 Each card carries a **reach** block, and it is not decoration. It states, per harness *and*
 runtime, which sessions get the text and by which mechanism - a system-prompt append on

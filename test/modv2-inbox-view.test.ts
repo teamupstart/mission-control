@@ -33,9 +33,6 @@ const actions: InboxActions = {
   setFixPhrase: (text) => void answers.push({ fixPhrase: text }),
   fixRun: (fix, phrase) => void answers.push({ fixRun: fix.requestId, phrase }),
   dismissNotice: () => void answers.push({ dismissNotice: true }),
-  runRetro: (target) => void answers.push({ retro: target.taskId }),
-  dismissRetro: (taskId) => void answers.push({ dismissRetro: taskId }),
-  closeRetroPicker: () => void answers.push({ closeRetroPicker: true }),
   toggleSheet: () => void answers.push({ sheet: true }),
   toggleLaunch: (taskId) => void answers.push({ launch: taskId }),
   toggleLaunchSection: (taskId, sectionId) => void answers.push({ launch: taskId, section: sectionId }),
@@ -646,4 +643,19 @@ test("an option's detail is drawn with the controls, so a choice is never made w
   const detailed = { ...RETRO_FORM, decisions: RETRO_FORM.decisions.map((d) => ({ ...d, options: d.options.map((o) => (o.id === "skip" ? { ...o, detail: "Nothing is written to the repository." } : o)) })) };
   const lines = formView({}, detailed as typeof RETRO_FORM);
   assert.ok(lines.some((l) => l.includes("Skip it: Nothing is written to the repository.")), lines.join("\n"));
+});
+
+test("only a separate workflow row lacks a transcript, even when the task runtime is unknown", () => {
+  const taskId = "workflow-run:manual";
+  const attention = { cause: "workflow failed", since: 1, need: "failed" as const, stopKey: "manual" };
+  const row = item({ taskId, state: "blocked", runtime: null, run: run({ status: "failed", attention }) });
+  const task = { ...row, taskId: "finished-task" };
+  const sections = groupInbox(inbox([row, task], [taskId, task.taskId]), []);
+  const nodes = inboxNodes(snapshot({ tab: "needs-you", sections }), 48, actions);
+  const [standalone, finished] = nodes.filter(node => node.kind === "card");
+  assert.equal(standalone?.press, null);
+  assert.ok(finished?.press);
+  finished.press();
+  assert.equal(followed.at(-1), task.taskId);
+  assert.ok(read(nodes).some(line => line.includes("workflow failed")));
 });

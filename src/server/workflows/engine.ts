@@ -1,7 +1,7 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { usageFallbackRunner, isUsageExhaustion, ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
-import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
 import { getInspectorConfig, liveInspectorExecution } from "../inspector/config.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
@@ -12,7 +12,7 @@ import { liveInspectorGrants, localInspectorDenial } from "./local-inspector.ts"
 import { runSerialInspector, type SerialInspectorOptions } from "./local-inspector-serial.ts";
 import { RepositoryReview } from "./repository-review.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
-import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import { workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
@@ -53,6 +53,10 @@ import type { WorkflowVerdictNode } from "@shared/workflow.ts";
 import {
   WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE,
   workflowCheckCleanupBlock,
+  workflowInfrastructureFailure,
+  workflowInspectorGate,
+  withInspectorGate,
+  type PersonaTransportFailure,
   type WorkflowRunPhase,
 } from "@shared/workflow-lifecycle.ts";
 import {
@@ -77,6 +81,7 @@ import { type WorkflowStore, type WorkflowRunMetadata, workflowJson } from "./st
 import { readinessReviewDisagreementEvent } from "./readiness-disagreement.ts";
 import { normalizePersonaVerdict, parsePersonaVerdictReply, PersonaVerdictMiss, recoverClippedPersonaVerdictMiss, verdictRequestedChanges } from "./verdict.ts";
 import { workflowLog } from "./log.ts";
+import { classifyPersonaTransport, isPersonaProviderRetry, personaTransportCode, personaTransportFailure, PERSONA_INFRASTRUCTURE_COOL_OFFS_MS } from "./persona-transport.ts";
 import { ReviewCredentialMemory } from "./persona-workload/credentials.ts";
 import type { ReviewCredentials } from "./persona-workload/contracts.ts";
 import { resolveSubmissionImageInputs } from "./images.ts";
@@ -128,6 +133,19 @@ const PERSONA_PROVIDER_ERROR_CODES: Record<ProviderFailureKind, string> = {
 
 const PROVIDER_RETRY_WINDOW_MS = 10 * 60_000;
 const PROVIDER_RETRY_DELAY_CAP_MS = 60_000;
+
+function personaCorrectionBudget(attempt: WorkflowNodeAttempt): number {
+  return attempt.reviewInput && !attempt.reviewInput.autoInfrastructureRetry ? 2 : 1;
+}
+
+export function latestNodeAttempts(attempts: readonly WorkflowNodeAttempt[]): WorkflowNodeAttempt[] {
+  const latest = new Map<string, WorkflowNodeAttempt>();
+  for (const attempt of attempts) {
+    const previous = latest.get(attempt.nodeId);
+    if (!previous || previous.attempt < attempt.attempt) latest.set(attempt.nodeId, attempt);
+  }
+  return [...latest.values()];
+}
 
 /**
  * How long a Persona call that failed across a host suspension waits before it runs again.
@@ -185,6 +203,7 @@ export interface WorkflowEngineOptions {
   concurrency?: number;
   now?: () => number;
   retryBaseMs?: number;
+  infrastructureAutoRetry?: () => boolean;
   /** Where the engine learns the host slept through a call. Defaults to this process's monitor. */
   hostSuspend?: HostSuspendClock;
   runnerFor?: (id: LlmRunner["id"]) => LlmRunner;
@@ -562,6 +581,8 @@ export class WorkflowEngine {
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = new Set<Promise<void>>();
   private readonly settlingEnds = new Set<string>();
+
+  hasInFlightWork(): boolean { return this.inFlight.size > 0; }
   private scheduledAttempts = new Set<string>();
   private readonly scheduledCodeRabbitRuns = new Set<string>();
   /**
@@ -583,6 +604,7 @@ export class WorkflowEngine {
       ?? createReviewScheduler(options.concurrency ?? DEFAULT_REVIEW_CONCURRENCY);
     this.now = options.now ?? Date.now;
     this.retryBaseMs = options.retryBaseMs ?? RETRY_BASE_MS;
+    this.infrastructureAutoRetry = options.infrastructureAutoRetry ?? (() => featureEnabled(WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID));
     this.hostSuspend = options.hostSuspend ?? hostSuspendMonitor();
     this.runnerFor = options.runnerFor ?? llmRunner;
     this.resolveExecution = options.resolveExecution ?? resolvePersonaExecution;
@@ -604,12 +626,14 @@ export class WorkflowEngine {
   }
 
   private stopWatchingFallback?: () => void;
+  private readonly infrastructureAutoRetry: () => boolean;
 
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
     this.checkShutdown = new AbortController();
     let enabled = featureEnabled("workflow-persona-model-fallback");
+    let autoRetryEnabled = this.infrastructureAutoRetry();
     this.stopWatchingFallback = onFeatureFlagsChanged(() => {
       const next = featureEnabled("workflow-persona-model-fallback");
       const newlyEnabled = next && !enabled;
@@ -618,8 +642,14 @@ export class WorkflowEngine {
         for (const run of this.store.listOpenRunMetadata()) this.recoverBlockedQuota(run);
         this.wake();
       }
+      const autoRetryNext = this.infrastructureAutoRetry();
+      if (autoRetryNext !== autoRetryEnabled) {
+        autoRetryEnabled = autoRetryNext;
+        this.retryPausedInfrastructure(true);
+      }
     });
     this.recover();
+    this.retryPausedInfrastructure(true);
     this.wake();
   }
 
@@ -707,7 +737,7 @@ export class WorkflowEngine {
     this.wake();
   }
 
-  /** Continue a running submission from its existing receipts after an operator releases it. */
+  /** Continue a revived submission from its existing receipts and recover interrupted siblings. */
   continueSubmission(run: WorkflowRun, version: WorkflowVersion): void {
     const submission = this.store.latestSubmission(run.id);
     if (submission?.status === "running") {
@@ -1090,6 +1120,17 @@ export class WorkflowEngine {
         this.settleEnd(submission, version, endOutcome, { ...packet, completionPolicy: "none" });
         return;
       }
+      // An automatic retry can leave an exhausted sibling. Park it only after ready receipts
+      // have advanced and any reached End has had a chance to settle the run.
+      if (!changed && !actionBusy && pending.some(attempt =>
+        attempt.state === "completed" && attempt.reviewInput?.autoInfrastructureRetry)) {
+        const failed = latestNodeAttempts(pending).find(attempt => attempt.state === "error");
+        if (failed) {
+          const transport = this.eligiblePersonaTransport(failed);
+          this.blockInfrastructure(failed, run.id, failed.error ?? "Persona review failed", transport);
+          return;
+        }
+      }
     }
   }
 
@@ -1141,7 +1182,7 @@ export class WorkflowEngine {
   }
 
   private async pump(): Promise<void> {
-    if (this.stopped || this.pumping) return;
+    if (this.stopped || this.pumping || !liveRun.allowsStart()) return;
     this.pumping = true;
     try {
       const schedulingNow = this.now();
@@ -1263,6 +1304,8 @@ export class WorkflowEngine {
     checkLimitHeld = false,
     checkSlot?: CheckSlot,
   ): Promise<void> {
+    if (!liveRun.allowsStart()) return;
+    using _operation = liveRun.track();
     const resolved = this.resolveAttempt(initial);
     if (!resolved) return;
     const { submission, version, node } = resolved;
@@ -1444,12 +1487,17 @@ export class WorkflowEngine {
     // Set when the call that just failed overlapped a host suspension. Read once per
     // execution, right after `runStructured` returns.
     let hostSuspended = false;
+    let transportFailure: PersonaTransportFailure | null = null;
+    let deferred = false;
+    let executionRecorded = false;
     let unavailableCorrection: string | null = null;
     let firstConversationId: string | undefined;
     let openingUsage: LlmSpendModelUsage[] | undefined;
     let resumeId: string | undefined;
+    const autoRetry = claimed.reviewInput?.autoInfrastructureRetry === true;
     const observer: StructuredAttemptObserver = {
       start: (attempt, request) => {
+        if (!liveRun.allowsStart()) { deferred = true; return false; }
         if (
           this.store.getRun(run.id)?.status !== "running"
           || this.store.getSubmission(submission.id)?.status !== "running"
@@ -1485,6 +1533,11 @@ export class WorkflowEngine {
           if (resumeId && callResult.error) unavailableCorrection = `${callResult.error}. The correction call was not sent.`;
           return;
         }
+        if (deferred) {
+          this.store.finishLlmCall(id, "interrupted", 0, "live_run_draining", this.now());
+          return;
+        }
+        executionRecorded = true;
         const mark = callMarks.get(attempt);
         // Confirmed limits and authentication failures stand even if the host slept.
         hostSuspended = !!callResult.error
@@ -1499,19 +1552,23 @@ export class WorkflowEngine {
           hostSuspended
             ? "persona_host_suspended"
             : callResult.error
-            ? callResult.providerFailure ? PERSONA_PROVIDER_ERROR_CODES[callResult.providerFailure] : "persona_infrastructure"
+            ? transportFailure ? personaTransportCode(transportFailure, callResult.providerFailure === "retryable")
+              : callResult.providerFailure ? PERSONA_PROVIDER_ERROR_CODES[callResult.providerFailure] : "persona_infrastructure"
             : callResult.parsed
               ? null
               : "persona_parse",
           this.now(),
-          (callResult.providerFailure === "turn_limit" || callResult.providerFailure === "token_exhausted") ? callResult.error ?? undefined : undefined,
+          (callResult.providerFailure === "turn_limit" || callResult.providerFailure === "token_exhausted"
+            || (autoRetry && (callResult.providerFailure === "retryable" || callResult.providerFailure === "authentication")))
+            ? callResult.error ?? undefined : undefined,
         );
       },
     };
     // One durable budget covers parsing, local transport and contract correction. Confirmed
     // provider refusals spend elapsed time instead. Restart keeps the same operation identity;
-    // only an explicit operator retry starts another operation.
+    // resuming a blocked run starts a new operation.
     const consumed = claimed.reviewInput ? this.store.personaOperationCorrectionCalls(claimed.reviewInput.operationId) : 0;
+    const correctionBudget = personaCorrectionBudget(claimed);
     let verdict: PersonaVerdict | null = null;
     let failure = "Persona review execution budget exhausted";
     let providerFailure: ProviderFailureKind | null = null;
@@ -1602,7 +1659,8 @@ export class WorkflowEngine {
         if (previous instanceof ModelReplyMiss && previous.kind === "schema") replyMiss = previous;
       }
     }
-    for (let index = consumed; index < (claimed.reviewInput ? 2 : 1); index++) {
+    for (let index = consumed; index < correctionBudget; index++) {
+      transportFailure = null;
       if (readRepository && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) {
         this.handleInfrastructureFailure(claimed, run.id, "Persona repository access is turned off in Settings > Feature flags", true);
         return;
@@ -1619,22 +1677,30 @@ export class WorkflowEngine {
       let runDirect = runner?.run.bind(runner);
       let citationCorrectionOffset: number | undefined;
       const result = await runStructured(
-        (request) => readRepository ? this.repositoryReview.run({
-          attemptId: claimed.id, submissionId: submission.id, persona: node.persona, prompt: request,
-          ...(citationCorrectionOffset !== undefined ? { citationCorrectionOffset } : {}),
-          accounting: { runId: run.id, purpose: "persona_review", attempt: index + 1, callId: callIds.get(index + 1)! },
-          execution: { provider: repositoryProvider!, model: execution.model.id, ...(effort ? { effort } : {}) },
-          images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
-        }, this.checkShutdown.signal) : runDirect!(request, {
-          role: "workflow:persona",
-          model: execution.model.id,
-          ...(effort ? { effort } : {}),
-          timeoutMs: Math.min(PERSONA_TIMEOUT_MS, remainingMs),
-          images: resumeId ? [] : images,
-          ...(resumeId ? { reviewConversation: { resume: resumeId, openingUsage } } : request === prompt ? {
-            reviewConversation: { capture(id, usage) { firstConversationId = id; openingUsage = usage; } },
-          } : {}),
-        }),
+        async (request) => {
+          try {
+            return await (readRepository ? this.repositoryReview.run({
+              attemptId: claimed.id, submissionId: submission.id, persona: node.persona, prompt: request,
+              ...(citationCorrectionOffset !== undefined ? { citationCorrectionOffset } : {}),
+              accounting: { runId: run.id, purpose: "persona_review", attempt: index + 1, callId: callIds.get(index + 1)! },
+              execution: { provider: repositoryProvider!, model: execution.model.id, ...(effort ? { effort } : {}) },
+              images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
+            }, this.checkShutdown.signal) : runDirect!(request, {
+              role: "workflow:persona",
+              model: execution.model.id,
+              ...(effort ? { effort } : {}),
+              timeoutMs: Math.min(PERSONA_TIMEOUT_MS, remainingMs),
+              images: resumeId ? [] : images,
+              ...(resumeId ? { reviewConversation: { resume: resumeId, openingUsage } } : request === prompt ? {
+                reviewConversation: { capture(id, usage) { firstConversationId = id; openingUsage = usage; } },
+              } : {}),
+            }));
+          } catch (error) {
+            if (error instanceof LiveRunDraining) deferred = true;
+            else if (this.infrastructureAutoRetry()) transportFailure = classifyPersonaTransport(error);
+            throw error;
+          }
+        },
         index === 0 ? prompt : prompt + correctionSuffix(correction),
         (raw) => {
           const reply = parseReply(raw);
@@ -1705,11 +1771,21 @@ export class WorkflowEngine {
           },
         },
       );
+      // A call refused at the live deadline is deferred, never a missing correction: a resumed
+      // correction refused at its start reports no call, which would otherwise read as one.
+      if (deferred && result.kind !== "ok") {
+        const hadExecution = executionRecorded || (claimed.reviewInput !== undefined &&
+          this.store.personaOperationHasExecution(claimed.reviewInput.operationId));
+        this.store.deferAttempt(claimed.id, initial, { keepClaimedDirective: hadExecution });
+        this.onRunChanged(run.id);
+        return;
+      }
       if (unavailableCorrection) {
         this.handleInfrastructureFailure(claimed, run.id, unavailableCorrection, true);
         return;
       }
       if (result.kind === "ok") { verdict = result.value; break; }
+
       if (readRepository && this.repositoryReview.pendingCancellations(run.id, node.id).length) {
         this.handleInfrastructureFailure(claimed, run.id, result.reason, true);
         return;
@@ -1719,7 +1795,7 @@ export class WorkflowEngine {
         break;
       }
       if (result.providerFailure === "turn_limit" && claimed.reviewInput
-        && this.store.personaOperationCorrectionCalls(claimed.reviewInput.operationId) < 2) {
+        && this.store.personaOperationCorrectionCalls(claimed.reviewInput.operationId) < correctionBudget) {
         preparedRetry = fitTurnLimitCorrection();
         if (preparedRetry) continue;
       }
@@ -1741,7 +1817,8 @@ export class WorkflowEngine {
         return;
       }
       if (providerFailure === "retryable") {
-        this.scheduleProviderRetry(claimed, run.id, failure);
+        if (autoRetry) this.blockProviderRetryExhausted(claimed, run.id, failure);
+        else this.scheduleProviderRetry(claimed, run.id, failure);
         return;
       }
       if (providerFailure === "turn_limit") {
@@ -1752,7 +1829,8 @@ export class WorkflowEngine {
         this.blockTokenExhaustion(claimed, run.id, failure);
         return;
       }
-      this.handleInfrastructureFailure(claimed, run.id, failure, providerFailure === "authentication" || !!claimed.reviewInput);
+      this.handleInfrastructureFailure(claimed, run.id, failure,
+        providerFailure === "authentication" || !!claimed.reviewInput, undefined, transportFailure);
       return;
     }
     const latestRun = this.store.getRun(run.id);
@@ -1769,7 +1847,7 @@ export class WorkflowEngine {
       this.onRunChanged(run.id);
       return;
     }
-    const repairLimit = verdict.verdict === "fail" && featureEnabled(WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID)
+    const repairLimit = verdict.verdict === "fail"
       ? this.exhaustedJudgePolicy(latestRun, submission, node.id)
       : null;
     const routedVerdict = repairLimit?.exhaustion === "skip"
@@ -1985,6 +2063,12 @@ export class WorkflowEngine {
         scheduledSlot,
         abort.signal,
       );
+    } catch (error) {
+      if (!(error instanceof LiveRunDraining)) throw error;
+      // Local Inspector returns its reservation in the runner's finally block.
+      if (node.slot !== "inspector") this.store.releaseCheckRun(claimed.id, node.slot);
+      this.store.deferAttempt(claimed.id, initial);
+      this.onRunChanged(run.id);
     } finally {
       if (this.checkAttemptAborts.get(claimed.id) === abort) this.checkAttemptAborts.delete(claimed.id);
     }
@@ -2162,6 +2246,7 @@ export class WorkflowEngine {
          * locatability are all asked first, and none of them may spend a run.
          */
         reserveRun: () => {
+          liveRun.assertCanStart();
           const reservation = this.store.reserveCheckRun(
             run.id,
             claimed.id,
@@ -2185,6 +2270,7 @@ export class WorkflowEngine {
         // supervisor's durable identity by attempt id, and `claimed.id` is that id.
       }, deps);
     } catch (error) {
+      if (error instanceof LiveRunDraining) throw error;
       // A throw out of the runner is infrastructure by definition: nothing about the change
       // under review can be concluded from a gate that could not be asked.
       const reason = error instanceof Error ? error.message : String(error);
@@ -2394,6 +2480,10 @@ export class WorkflowEngine {
         if (call > 1) this.noteRefreshedLogin(run.id, attempt, provider, callId, call);
         return raw;
       } catch (error) {
+        if (error instanceof LiveRunDraining) {
+          this.store.finishLlmCall(callId, "interrupted", 0, "live_run_draining", this.now());
+          throw error;
+        }
         const authentication = error instanceof ProviderFailure && error.kind === "authentication";
         this.store.finishLlmCall(callId, "failed", 0, authentication ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
         if (!authentication || signal.aborted || Date.now() >= deadline || !credentials.takeRetry()) throw error;
@@ -2433,7 +2523,8 @@ export class WorkflowEngine {
     const run = this.store.getRun(runId);
     const submission = this.store.getSubmission(attempt.submissionId);
     if (run?.status !== "running" || submission?.status !== "running") {
-      this.store.finishAttempt(attempt.id, { state: "cancelled", error: reason }, this.now());
+      const state = this.isInfrastructureCooling(run, submission) ? "error" : "cancelled";
+      this.store.finishAttempt(attempt.id, { state, error: reason }, this.now());
       this.onRunChanged(runId);
       return;
     }
@@ -2457,21 +2548,21 @@ export class WorkflowEngine {
   private blockProviderRetryExhausted(attempt: WorkflowNodeAttempt, runId: string, reason: string): void {
     const run = this.store.getRun(runId);
     const submission = this.store.getSubmission(attempt.submissionId);
-    if (run?.status !== "running" || submission?.status !== "running") return;
+    const automaticRetry = attempt.reviewInput?.autoInfrastructureRetry === true;
+    const error = automaticRetry ? reason : `Provider retry window exhausted: ${reason}`;
+    if (run?.status !== "running" || submission?.status !== "running") {
+      const state = this.store.getAttempt(attempt.id)?.state;
+      const cooling = this.isInfrastructureCooling(run, submission);
+      if ((state === "running" && (automaticRetry || cooling)) || (state === "error" && cooling)) {
+        this.store.finishAttempt(attempt.id, { state: "error", error }, this.now());
+        this.onRunChanged(runId);
+      }
+      return;
+    }
     const state = attempt.reviewInput
       ? this.store.personaProviderRetryState(attempt.reviewInput.operationId) : null;
     this.store.finishAttempt(attempt.id, { state: "error", error: reason }, this.now());
-    this.store.setSubmissionState(submission.id, "failed", this.now());
-    this.store.setRunState(runId, "blocked", "infrastructure_error", {
-      nodeId: attempt.nodeId,
-      attempts: state?.failures ?? attempt.attempt,
-      error: `Provider retry window exhausted: ${reason}`,
-    }, this.now());
-    this.store.appendEvent(runId, "persona_infrastructure_exhausted", {
-      nodeId: attempt.nodeId, attempts: state?.failures ?? attempt.attempt,
-      error: reason,
-    }, this.now());
-    this.onRunChanged(runId);
+    this.blockInfrastructure(attempt, runId, error, personaTransportFailure(state?.lastCode ?? null), state?.failures);
   }
 
   private scheduleProviderRetry(
@@ -2486,7 +2577,7 @@ export class WorkflowEngine {
     }
     const run = this.store.getRun(runId);
     const submission = this.store.getSubmission(attempt.submissionId);
-    if (run?.status !== "running" || submission?.status !== "running") {
+    if ((run?.status !== "running" || submission?.status !== "running") && !this.isInfrastructureCooling(run, submission)) {
       if (!alreadyFinished) this.store.finishAttempt(attempt.id, { state: "cancelled", error: reason }, this.now());
       this.onRunChanged(runId);
       return;
@@ -2636,10 +2727,27 @@ export class WorkflowEngine {
     reason: string,
     exhausted = false,
     output?: WorkflowNodeAttempt["output"],
+    transport: PersonaTransportFailure | null = null,
   ): void {
     const currentRun = this.store.getRun(runId);
     const currentSubmission = this.store.getSubmission(attempt.submissionId);
     if (currentRun?.status !== "running" || currentSubmission?.status !== "running") {
+      if (attempt.reviewInput && this.isInfrastructureCooling(currentRun, currentSubmission)) {
+        const code = this.store.lastPersonaCallErrorCode(attempt.id);
+        if (code !== null) {
+          this.store.transact(() => {
+            this.store.finishAttempt(attempt.id, { state: "error", error: reason, output }, this.now());
+            // The peer may have parked us before our correction could start. Preserve the
+            // remaining calls of that operation for after revival.
+            if (personaTransportFailure(code) && this.hasInterruptedAttemptBudget(attempt)
+                && !this.repositoryReview.pendingCancellations(runId, attempt.nodeId).length) {
+              this.queueInterruptedAttempt(attempt, "Continuing a Persona interrupted by a sibling's infrastructure failure");
+            }
+          });
+          this.onRunChanged(runId);
+          return;
+        }
+      }
       this.store.finishAttempt(attempt.id, {
         state: "cancelled",
         error: `Audit-only infrastructure result after the submission stopped: ${reason}`,
@@ -2679,19 +2787,105 @@ export class WorkflowEngine {
       this.wake();
       return;
     }
-    const submission = this.store.getSubmission(attempt.submissionId);
-    if (submission) this.store.setSubmissionState(submission.id, "failed", this.now());
-    this.store.setRunState(runId, "blocked", "infrastructure_error", {
-      nodeId: attempt.nodeId,
-      attempts: attempt.attempt,
-      error: reason,
-    }, this.now());
-    this.store.appendEvent(runId, "persona_infrastructure_exhausted", {
-      nodeId: attempt.nodeId,
-      attempts: attempt.attempt,
-      error: reason,
-    }, this.now());
+    this.blockInfrastructure(attempt, runId, reason, transport);
+  }
+
+  private blockInfrastructure(attempt: WorkflowNodeAttempt, runId: string, error: string,
+    transport: PersonaTransportFailure | null, attempts = attempt.attempt): void {
+    const now = this.now();
+    const classified = this.eligiblePersonaTransport(attempt, transport);
+    const coolOff = classified && this.infrastructureAutoRetry()
+      ? PERSONA_INFRASTRUCTURE_COOL_OFFS_MS[this.store.infrastructureAutoRetries(runId, attempt.submissionId)] : undefined;
+    const run = this.store.getRunMetadata(runId);
+    const gate = run && workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
+    this.store.transact(() => {
+      this.store.setSubmissionState(attempt.submissionId, "failed", now);
+      this.store.setRunState(runId, "blocked", "infrastructure_error", withInspectorGate({
+        nodeId: attempt.nodeId, attempts, error,
+        ...((classified || attempt.reviewInput?.autoInfrastructureRetry) && { failedAttemptId: attempt.id }),
+        ...(classified && { transport: classified }),
+        ...(coolOff !== undefined && { retryAt: now + coolOff }),
+      }, gate), now);
+      this.store.appendEvent(runId, "persona_infrastructure_exhausted", { nodeId: attempt.nodeId, attempts, error }, now);
+    });
     this.onRunChanged(runId);
+  }
+
+  private isInfrastructureCooling(run: WorkflowRunMetadata | null, submission: WorkflowSubmission | null): boolean {
+    if (!run || submission?.status !== "failed") return false;
+    const failure = workflowInfrastructureFailure({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
+    return failure?.retryAt !== undefined && this.store.getAttempt(failure.failedAttemptId)?.submissionId === submission.id;
+  }
+
+  private eligiblePersonaTransport(attempt: WorkflowNodeAttempt, transport?: PersonaTransportFailure | null): PersonaTransportFailure | null {
+    if (!attempt.persona || !attempt.reviewInput) return null;
+    if (transport === undefined) {
+      const code = this.store.lastPersonaCallErrorCode(attempt.id);
+      // The provider window can expire on an attempt that has not made its first call.
+      // In that case the operation's last refusal still owns the transport classification.
+      const providerCode = code === null && attempt.error?.startsWith("Provider retry window exhausted:")
+        ? this.store.personaProviderRetryState(attempt.reviewInput.operationId)?.lastCode : undefined;
+      transport = personaTransportFailure(code ?? providerCode ?? null);
+    }
+    return transport && !this.store.lastPersonaOperationRejection(attempt.reviewInput.operationId) ? transport : null;
+  }
+
+  /** The workflow maintenance sweep also checks retry deadlines that passed during host sleep. */
+  retryPausedInfrastructure(releaseIfDisabled = false): void {
+    if (this.stopped || !liveRun.allowsStart()) return;
+    const enabled = this.infrastructureAutoRetry();
+    if (!enabled && !releaseIfDisabled) return;
+    const now = this.now();
+    for (const run of this.store.listOpenRunMetadata(["blocked"], "infrastructure_error")) {
+      try {
+        this.retryInfrastructure(run, enabled, now);
+      } catch (error) {
+        workflowLog("error", {
+          event: "infrastructure_auto_retry_failed", run: run.id,
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      }
+    }
+  }
+
+  private retryInfrastructure(run: WorkflowRunMetadata, enabled: boolean, now: number): void {
+    const record = { status: run.status, phase: run.currentPhase, gateState: run.gateState };
+    const failure = workflowInfrastructureFailure(record);
+    if (failure?.retryAt === undefined || (enabled && failure.retryAt > now)) return;
+    const failed = enabled ? this.store.getAttempt(failure.failedAttemptId) : null;
+    let manualSiblingFailure: WorkflowNodeAttempt | undefined;
+    if (failed) {
+      const attempts = this.store.listAttempts(failed.submissionId);
+      // In-flight siblings must finish writing their audit results before the submission is revived.
+      if (attempts.some(attempt => this.scheduledAttempts.has(attempt.id))) return;
+      manualSiblingFailure = latestNodeAttempts(attempts).find(attempt =>
+        attempt.nodeId !== failure.nodeId && attempt.state === "error"
+        && (!this.eligiblePersonaTransport(attempt) || this.repositoryReview.pendingCancellations(run.id, attempt.nodeId).length > 0));
+      const version = this.store.getWorkflowVersionById(run.workflowVersionId);
+      const node = version?.graph.nodes.find(item => item.id === failed.nodeId);
+      if (!manualSiblingFailure && version && node && isPersona(node) && !this.repositoryReview.pendingCancellations(run.id, failure.nodeId).length) {
+        const resumed = this.store.resumeInfrastructureRetry(run.id, failed, now);
+        if (resumed) {
+          this.continueSubmission(resumed, version);
+          this.onRunChanged(run.id);
+          return;
+        }
+      }
+    }
+    // The automatic claim is tied to its original attempt. When it can no longer run,
+    // build the manual offer from a failure that the current submission can actually retry.
+    const submission = this.store.latestSubmissionIdentity(run.id);
+    const failures = submission
+      ? latestNodeAttempts(this.store.listAttempts(submission.id)).filter(attempt => attempt.state === "error") : [];
+    const current = failures.find(attempt => attempt.id === manualSiblingFailure?.id)
+      ?? failures.find(attempt => attempt.nodeId === failure.nodeId) ?? failures.at(-1);
+    const transport = current && (current.id === failure.failedAttemptId ? failure.transport : this.eligiblePersonaTransport(current));
+    const detail = current ? {
+      nodeId: current.nodeId, attempts: current.attempt, failedAttemptId: current.id,
+      error: current.error ?? "Review execution failed", ...(transport && { transport }),
+    } : { nodeId: failure.nodeId, error: failure.error };
+    this.store.setRunState(run.id, "blocked", "infrastructure_error", withInspectorGate(detail, workflowInspectorGate(record)), now);
+    this.onRunChanged(run.id);
   }
 
   /** A provider-confirmed disconnect is not a review verdict or permission to spend more. */
@@ -2924,15 +3118,14 @@ export class WorkflowEngine {
       || typeof run.gateState.error !== "string" || !isUsageExhaustion(run.gateState.error)) return;
     const submission = this.store.latestSubmission(run.id);
     if (submission?.status !== "failed") return;
-    const latest = new Map<string, WorkflowNodeAttempt>();
-    for (const attempt of this.store.listAttempts(submission.id)) {
-      if ((latest.get(attempt.nodeId)?.attempt ?? 0) < attempt.attempt) latest.set(attempt.nodeId, attempt);
-    }
-    const failed = [...latest.values()].filter(a => a.state === "error" || a.state === "cancelled");
+    const failed = latestNodeAttempts(this.store.listAttempts(submission.id))
+      .filter(attempt => attempt.state === "error" || attempt.state === "cancelled");
     const gateNode = run.gateState.nodeId;
     if (!failed.some(a => a.state === "error" && a.nodeId === gateNode)
-      || !failed.every(a => this.canFallBack(a) &&
-        ["persona_provider_retryable", "persona_token_exhausted"].includes(this.store.lastPersonaCallErrorCode(a.id) ?? ""))) return;
+      || !failed.every(a => {
+        const code = this.store.lastPersonaCallErrorCode(a.id);
+        return this.canFallBack(a) && (code === "persona_token_exhausted" || isPersonaProviderRetry(code));
+      })) return;
     this.store.queuePersonaFallback(run.id, failed, run.currentPhase, this.now());
     this.onRunChanged(run.id);
   }
@@ -2998,17 +3191,27 @@ export class WorkflowEngine {
 
   private recoverSubmission(submission: WorkflowSubmission, version: WorkflowVersion): void {
     const runId = submission.runId;
+    const cooling = this.isInfrastructureCooling(this.store.getRunMetadata(runId), submission);
     for (const attempt of this.store.listAttempts(submission.id)) {
       if (!this.restartInterrupted(attempt)) continue;
+      // Recover Persona siblings' interrupted calls without overriding the saved cool-off.
+      // Checks still use normal recovery after revival, including their lease checks.
+      if (cooling && !attempt.persona) continue;
       if (version.graph.nodes.some(n => n.id === attempt.nodeId && n.kind === "check" && n.slot === "inspector") &&
           WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy === "automatic-v1") {
         this.store.waitForInspector(attempt.id, this.now(), "interruption");
         continue;
       }
       const callError = this.store.lastPersonaCallErrorCode(attempt.id);
+      const automaticRetry = attempt.reviewInput?.autoInfrastructureRetry === true;
+      const authenticationRequired = callError === PERSONA_PROVIDER_ERROR_CODES.authentication;
+      const providerRefusal = isPersonaProviderRetry(callError);
+      const failure = automaticRetry && authenticationRequired
+        ? attempt.error ?? "Provider authentication is required" : attempt.error;
       this.store.finishAttempt(attempt.id, {
         state: "error",
-        error: callError === PERSONA_TURN_LIMIT || callError === "persona_token_exhausted" ? attempt.error : "Interrupted by daemon restart",
+        error: callError === PERSONA_TURN_LIMIT || callError === "persona_token_exhausted"
+          || (automaticRetry && (providerRefusal || authenticationRequired)) ? failure : "Interrupted by daemon restart",
       }, this.now());
       // The same gate as the live path, and this is where it matters most: a daemon that
       // died mid-check leaves a lease its startup reconciliation could not prove empty,
@@ -3017,16 +3220,18 @@ export class WorkflowEngine {
       if (this.blockedByUnresolvedLease(attempt, runId, "Interrupted by daemon restart")) {
         continue;
       }
-      if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2)) {
-        this.finishTurnLimitedReview(attempt, submission, version, attempt.error);
+      if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= personaCorrectionBudget(attempt))) {
+        if (!cooling) this.finishTurnLimitedReview(attempt, submission, version, attempt.error);
         continue;
       }
       if (callError === "persona_token_exhausted") {
-        this.blockTokenExhaustion(attempt, runId, attempt.error ?? "Provider token limit reached");
+        if (!cooling) this.blockTokenExhaustion(attempt, runId, attempt.error ?? "Provider token limit reached");
         continue;
       }
-      if (callError === "persona_provider_retryable") {
-        this.scheduleProviderRetry(attempt, runId, attempt.error ?? "Provider call failed", true);
+      if (cooling && authenticationRequired) continue;
+      if (providerRefusal) {
+        if (automaticRetry) this.blockProviderRetryExhausted(attempt, runId, attempt.error ?? "Provider call failed");
+        else this.scheduleProviderRetry(attempt, runId, attempt.error ?? "Provider call failed", true);
         continue;
       }
       const providerState = attempt.reviewInput
@@ -3035,27 +3240,13 @@ export class WorkflowEngine {
         this.blockProviderRetryExhausted(attempt, runId, "Provider retry window ended during daemon restart");
         continue;
       }
-      if (attempt.reviewInput ? this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) < 2 : this.infraAttemptsSpent(attempt) < MAX_INFRA_ATTEMPTS) {
-        this.store.insertAttempt({
-          id: randomUUID(),
-          submissionId: attempt.submissionId,
-          nodeId: attempt.nodeId,
-          attempt: attempt.attempt + 1,
-          state: "retry_wait",
-          persona: attempt.persona,
-          checkEvidence: attempt.checkEvidence,
-          reviewInput: attempt.reviewInput,
-          inputFingerprint: attempt.inputFingerprint,
-          retryAt: this.now(),
-          error: "Retrying interrupted tool-less call",
-          now: this.now(),
-        });
-      } else {
-        this.store.setSubmissionState(submission.id, "failed", this.now());
-        this.store.setRunState(runId, "blocked", "infrastructure_error", {
-          nodeId: attempt.nodeId,
-          error: "Interrupted call exhausted its retry budget",
-        }, this.now());
+      if (this.hasInterruptedAttemptBudget(attempt)) {
+        this.queueInterruptedAttempt(attempt, "Retrying interrupted tool-less call");
+      } else if (!cooling) {
+        const transport = personaTransportFailure(callError);
+        if (this.store.getRun(runId)?.status !== "running") continue;
+        this.blockInfrastructure(attempt, runId,
+          failure ?? "Interrupted call exhausted its retry budget", transport);
       }
     }
     const currentSubmission = this.store.getSubmission(submission.id);
@@ -3063,31 +3254,24 @@ export class WorkflowEngine {
     if (currentSubmission?.status !== "running" || currentRun?.status !== "running") {
       return;
     }
-    const errored = version.graph.nodes.filter(isVerdictNode).flatMap((node) => {
-      const attempt = this.store.latestAttemptForNode(submission.id, node.id);
-      return attempt?.state === "error" ? [attempt] : [];
-    });
+    const latest = version.graph.nodes.filter(isVerdictNode).flatMap(node =>
+      this.store.latestAttemptForNode(submission.id, node.id) ?? []);
+    // A restart can land after claiming one automatic retry and before that Persona settles.
+    // Its eligible peers stay parked until the current attempt has used its reserved slot.
+    const autoRetryPending = latest.some(attempt => attempt.reviewInput?.autoInfrastructureRetry
+      && (attempt.state === "queued" || attempt.state === "retry_wait" || attempt.state === "running"));
+    const errored = latest.filter(attempt => attempt.state === "error"
+      && (!autoRetryPending || !this.eligiblePersonaTransport(attempt)));
     const exhausted = errored.find((attempt) => {
       const code = this.store.lastPersonaCallErrorCode(attempt.id);
-      if (code === PERSONA_TURN_LIMIT || code === "persona_provider_retryable" || code === "persona_token_exhausted") return false;
+      if (code === PERSONA_TURN_LIMIT || isPersonaProviderRetry(code) || code === "persona_token_exhausted") return false;
       return attempt.reviewInput
-        ? this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2
+        ? this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= personaCorrectionBudget(attempt)
         : this.infraAttemptsSpent(attempt) >= MAX_INFRA_ATTEMPTS;
     });
     if (exhausted) {
       const error = exhausted.error ?? "Infrastructure failure exhausted its retry budget";
-      const now = this.now();
-      this.store.setSubmissionState(submission.id, "failed", now);
-      this.store.setRunState(runId, "blocked", "infrastructure_error", {
-        nodeId: exhausted.nodeId,
-        attempts: exhausted.attempt,
-        error,
-      }, now);
-      this.store.appendEvent(runId, "persona_infrastructure_exhausted", {
-        nodeId: exhausted.nodeId,
-        attempts: exhausted.attempt,
-        error,
-      }, now);
+      this.blockInfrastructure(exhausted, runId, error, personaTransportFailure(this.store.lastPersonaCallErrorCode(exhausted.id)));
       return;
     }
     for (const attempt of errored) {
@@ -3095,7 +3279,7 @@ export class WorkflowEngine {
         break;
       }
       const callError = this.store.lastPersonaCallErrorCode(attempt.id);
-      if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2)) {
+      if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= personaCorrectionBudget(attempt))) {
         this.finishTurnLimitedReview(attempt, submission, version, attempt.error);
         continue;
       }
@@ -3103,8 +3287,9 @@ export class WorkflowEngine {
         this.blockTokenExhaustion(attempt, runId, attempt.error ?? "Provider token limit reached");
         break;
       }
-      if (callError === "persona_provider_retryable") {
-        this.scheduleProviderRetry(attempt, runId, attempt.error ?? "Provider call failed", true);
+      if (isPersonaProviderRetry(callError)) {
+        if (attempt.reviewInput?.autoInfrastructureRetry) this.blockProviderRetryExhausted(attempt, runId, attempt.error ?? "Provider call failed");
+        else this.scheduleProviderRetry(attempt, runId, attempt.error ?? "Provider call failed", true);
         continue;
       }
       const providerState = attempt.reviewInput
@@ -3142,5 +3327,21 @@ export class WorkflowEngine {
 
   private restartInterrupted(attempt: WorkflowNodeAttempt): boolean {
     return attempt.state === "running" && !this.scheduledAttempts.has(attempt.id);
+  }
+
+  private hasInterruptedAttemptBudget(attempt: WorkflowNodeAttempt): boolean {
+    return attempt.reviewInput
+      ? this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) < personaCorrectionBudget(attempt)
+      : this.infraAttemptsSpent(attempt) < MAX_INFRA_ATTEMPTS;
+  }
+
+  private queueInterruptedAttempt(attempt: WorkflowNodeAttempt, error: string): void {
+    const now = this.now();
+    this.store.insertAttempt({
+      id: randomUUID(), submissionId: attempt.submissionId, nodeId: attempt.nodeId,
+      attempt: attempt.attempt + 1, state: "retry_wait", persona: attempt.persona,
+      checkEvidence: attempt.checkEvidence, reviewInput: attempt.reviewInput,
+      inputFingerprint: attempt.inputFingerprint, retryAt: now, error, now,
+    });
   }
 }

@@ -1,4 +1,8 @@
 import { MACOS_TERMINAL_ID } from "@shared/terminal.ts";
+import { shaperSignInsRow } from "./shaper-sign-ins.ts";
+import { noteShaperFolderScan, shaperSignIns as shaperSignInService, shaperSignInEnabled } from "../shaping/sign-in/index.ts";
+import { discoverShapers } from "../shaping/discovery.ts";
+import { getShapingConfig } from "../shaping/index.ts";
 import { GH_MINIMUM_VERSION, ghVersionAtLeast } from "@shared/gh-version.ts";
 import { mcpTrustStatus } from "./mcp-trust.ts";
 import { codeRabbitAuthReading, codeRabbitVersionReading, CODERABBIT_MANAGED_ENV, type CodeRabbitVersionReading } from "../workflows/coderabbit.ts";
@@ -22,12 +26,15 @@ import {
   CMUX_SOCKET_CONTROL_REMEDY,
   ENVIRONMENT_ROW_METADATA,
   CODERABBIT_CHECK_REMEDY,
+  HERDR_DESKTOP_OPEN_REMEDY,
   HERDR_SERVER_REMEDY,
   INDEXED_REPOSITORIES_INFO,
   SETUP_DEPENDENCY_DISPLAY_ORDER,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
   setupDependencyFlagOn,
+  setupFamilyFlagOn,
+  setupRemedyFor,
   SETUP_FLAG_INPUTS,
   setupReadingFlags,
   TERMINAL_PAIR_INFO,
@@ -57,6 +64,7 @@ import { desiredSkillIds, skillDrift } from "../skills/reconcile.ts";
 import { binUnsupportedReason, resolveBin } from "../terminal/bin.ts";
 import { cmuxControlProbe } from "../terminal/cmux.ts";
 import { herdrServerProbe } from "../terminal/herdr.ts";
+import { herdrDesktopProbe } from "../terminal/herdr-desktop.ts";
 import { terminalBackendBin } from "../terminal/registry.ts";
 import { terminalTargetViews } from "../terminal/targets.ts";
 import { configuredTerminalTargetDeps } from "../terminals-config.ts";
@@ -362,6 +370,42 @@ async function herdrStatus(deps: SetupDeps): Promise<SetupProbeResult> {
   };
 }
 
+/** Needs both CLIs, an answering core and an open window; opening the app repairs the last two. */
+async function herdrDesktopStatus(deps: SetupDeps): Promise<SetupProbeResult> {
+  const installed = await terminalStatus("herdr-app", deps);
+  if (installed.state !== "satisfied") return { status: installed };
+  // Only the locator can answer for `hc`, which is not a terminal backend of its own.
+  if (deps.executableDiagnostic && !(await deps.executableDiagnostic("herdr-core"))) {
+    return {
+      status: {
+        state: "needs-setup",
+        why: "Herdr Desktop is installed but its hc command was not found. Mission Control reads and types into Herdr terminals through hc's core. Set MISSION_HERDR_CORE_BIN or put hc on PATH, then press Re-check.",
+        evidence: installed.evidence,
+      },
+    };
+  }
+  if (!deps.herdrDesktop) {
+    return { status: { state: "unknown", why: "Herdr Desktop check unavailable.", evidence: installed.evidence } };
+  }
+  const probe = await deps.herdrDesktop();
+  if (probe.core.state === "failed") {
+    return { status: { state: "needs-setup", why: probe.core.error, evidence: installed.evidence } };
+  }
+  if (typeof probe.window === "object") {
+    return { status: { state: "needs-setup", why: probe.window.failed, evidence: installed.evidence } };
+  }
+  if (probe.core.state === "stopped" || probe.window === "closed") {
+    const why = probe.window === "closed"
+      ? "Herdr Desktop is installed but not open. Mission Control opens new sessions as spaces in its window, so dispatch to Herdr Desktop fails until it is open."
+      : "Herdr Desktop is open but the herdr-core session Mission Control reads is not running. Check that the app and Mission Control use the same HC_SESSION.";
+    return {
+      status: { state: "needs-setup", why, evidence: installed.evidence },
+      remedy: HERDR_DESKTOP_OPEN_REMEDY,
+    };
+  }
+  return { status: { ...installed, evidence: `${installed.evidence} (herdr-core ${probe.core.version})` } };
+}
+
 /**
  * cmux, which installation alone answers for even less than Herdr's does.
  *
@@ -591,6 +635,7 @@ export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   tmux: (deps) => terminalStatus("tmux", deps),
   cmux: cmuxStatus,
   herdr: herdrStatus,
+  "herdr-app": herdrDesktopStatus,
   wezterm: (deps) => terminalStatus("wezterm", deps),
   ghostty: (deps) => terminalStatus("ghostty", deps),
   "gh-cli": ghCliStatus,
@@ -735,6 +780,7 @@ export function defaultSetupDeps(): SetupDeps {
     backendUnsupported: (id) => binUnsupportedReason(terminalBackendBin(id)),
     herdrServer: () => herdrServerProbe(),
     cmuxControl: () => cmuxControlProbe(),
+    herdrDesktop: () => herdrDesktopProbe(),
     factoryKeyPresent: async () => Boolean(await readFactoryApiKey(STATE_DIR)),
     ghBin,
     processEnv: () => process.env,
@@ -784,6 +830,18 @@ export function defaultSetupDeps(): SetupDeps {
       };
     },
     environmentChecks: environmentCheckViews,
+    shaperSignIns: {
+      enabled: shaperSignInEnabled,
+      view: () => shaperSignInService.view(),
+      config: getShapingConfig,
+      // Reported to the sign-in service as Settings' own reads of the folder are, so a folder shaper
+      // added since the daemon started is a connection the service lists and can sign in.
+      folder: async () => {
+        const scan = await discoverShapers();
+        noteShaperFolderScan(scan);
+        return scan;
+      },
+    },
     readBannerDismissal: getSetupBannerDismissal,
     writeBannerDismissal: setSetupBannerDismissal,
   };
@@ -802,6 +860,8 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   // rows under a stamp that says Voice is on, and the dashboard would never read it again.
   const flagEnabled = flagsAsOfNow(deps.flagEnabled ?? featureEnabled);
   const scoped: SetupDeps = { ...deps, flagEnabled };
+  // The Sign-ins row reads the same captured flags as its gate and the view's flagsKey, not the live ones.
+  const signInsSeam = deps.shaperSignIns && { ...deps.shaperSignIns, enabled: () => setupFamilyFlagOn("sign-ins", flagEnabled) };
   await deps.refreshPath?.();
   // Hidden dependencies are neither probed nor listed, so they cannot raise the banner or
   // count toward any family. See `shared/conductor-integration.ts`.
@@ -810,7 +870,7 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   const dependencyIds = availableSetupDependencyIds(deps.conductorIntegration?.() ?? conductorIntegrationEnabled())
     .filter((id) => setupDependencyFlagOn(id, flagEnabled))
     .filter((id) => id !== MACOS_TERMINAL_ID || showMacosTerminal);
-  const [probed, environment, repositories, catalog] = await Promise.all([
+  const [probed, environment, repositories, catalog, signInsRow] = await Promise.all([
     // A fresh object per check: per-check readings shared between rows key on it.
     Promise.all(dependencyIds.map((id) => runProbe(id, scoped))),
     deps.environmentChecks(deps.environment),
@@ -818,6 +878,8 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
     flagEnabled(ENTERPRISE_PACKAGES_FLAG)
       ? readEnterprisePackages(deps.environment, join(stateDir(), "enterprise-packages.json"), deps.piAgentDir)
       : undefined,
+    // Only while both flags are on, and only when a switched-on shaper names a connection.
+    setupFamilyFlagOn("sign-ins", flagEnabled) ? shaperSignInsRow(signInsSeam) : null,
   ]);
   const probeById = new Map(dependencyIds.map((id, i) => [id, probed[i]!]));
   const usable = targets.find((target) => target.unavailable === null);
@@ -846,13 +908,14 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
           requirement: info.requirement,
           enables: info.enables,
           // The probe's own remedy when this reading has one; see `SetupProbeResult`.
-          remedy: probe.remedy ?? info.remedy,
+          remedy: probe.remedy ?? setupRemedyFor(id, flagEnabled),
           status: probe.status,
         });
       }
     }
     if (family === "terminals") rows.push(derived);
     if (family === "repositories") rows.push(repositories);
+    if (family === "sign-ins" && signInsRow) rows.push(signInsRow);
     rows.push(...environmentRows.filter((row) => row.family === family));
   }
   const readingFlags = setupReadingFlags(flagEnabled);

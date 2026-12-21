@@ -1,9 +1,11 @@
+import { Check } from "lucide-react";
 import type {
   EnsembleMember,
   EnsembleRun,
   EnsembleStageAttempt,
   EnsembleSummary,
 } from "@shared/ensemble.ts";
+import { Icon } from "../components/Icon.tsx";
 import { projectEnsemblePipeline } from "./pipeline.ts";
 
 export function EnsemblePipeline({
@@ -37,7 +39,7 @@ export function EnsemblePipeline({
             aria-current={step.state === "active" || step.state === "blocked" ? "step" : undefined}
           >
             <span className="ensemble-pipeline-marker" aria-hidden>
-              {step.state === "complete" ? "✓" : index + 1}
+              {step.state === "complete" ? <Icon icon={Check} size="xs" /> : index + 1}
             </span>
             <span className="ensemble-pipeline-copy">
               <strong>{step.label}</strong>

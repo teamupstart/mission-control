@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 
 // Residents are easy to find: a resident launched from the top bar's Residents dock glows in
 // its profile's color with its label, sits at the top of its Board column ahead of a session
@@ -239,6 +240,7 @@ test("a resident launched from the dock glows, pins to the top of its column, ca
 
   // Settings > Display hides the marker: the ink goes, the pin stays.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Board cards");
   const marker = dashboard.getByRole("checkbox", { name: "Resident marker", exact: true });
   await expect(marker).toBeChecked();
   await marker.uncheck();
@@ -252,6 +254,7 @@ test("a resident launched from the dock glows, pins to the top of its column, ca
   await capture(dashboard, "06-marker-hidden-still-pinned");
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Board cards");
   await marker.check();
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
   await expect(idle.locator(".tile.is-resident")).toHaveCount(1);
@@ -461,6 +464,7 @@ test("Settings > Display > Top bar describes the Residents button as it draws, a
 }) => {
   await dashboard.setViewportSize({ width: 1920, height: 1000 });
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Top bar & Line");
   const panel = dashboard.locator('[data-anchor="display/topbar"]');
   await panel.scrollIntoViewIfNeeded();
   const sizes = panel.getByRole("radiogroup", { name: "Top bar: Residents" });
@@ -470,23 +474,24 @@ test("Settings > Display > Top bar describes the Residents button as it draws, a
   await expect(row.locator(".settings-toggle-label")).toHaveText("Residents");
   // The count is promised only while something is running: with none, the button has no number.
   await expect(row.locator(".settings-toggle-desc")).toHaveText(
-    "The Residents dock button. Minimized, it is drawn as its ⌂, plus the live count while any resident is running.",
+    "The Residents dock button. Minimized, it is drawn as its icon, plus the live count while any resident is running.",
   );
   await expect(sizes.getByRole("radio", { name: "Expanded" })).toBeChecked();
   await capture(row, "09-topbar-setting-residents");
 
-  // Minimized: the preview's button sheds its word and keeps the ⌂. Nothing is running, so it
+  // Minimized: the preview's button sheds its word and keeps its Home icon. Nothing is running, so it
   // carries no count - which is exactly what the description says.
   const preview = panel.locator(".topbar-preview .residents-btn");
   await sizes.getByRole("radio", { name: "Minimized" }).check();
   await expect(preview).toHaveClass(/\btb-compact\b/);
-  await expect(preview.locator(".residents-glyph")).toHaveText("⌂");
+  await expect(preview.locator(".residents-glyph svg.lucide-home[aria-hidden='true']")).toBeVisible();
   await expect(preview.locator(".residents-count")).toHaveCount(0);
 
   // And the real bar follows the stored choice.
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
   const button = dashboard.locator("header.topbar").getByRole("button", { name: "Residents - 0 live" });
   await expect(button).toHaveClass(/\btb-compact\b/);
+  await expect(button.locator(".residents-glyph svg.lucide-home[aria-hidden='true']")).toBeVisible();
   await expect(button.locator(".residents-count")).toHaveCount(0);
 });
 

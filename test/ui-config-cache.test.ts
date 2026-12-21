@@ -54,10 +54,10 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   // Board. Retiring Cards moved this to Console by accident; see `UI_CONFIG_DEFAULTS`.
   assert.equal(config.layout, "board");
   assert.equal(config.conversationView, "terminal");
-  // Condensed, which is deliberately NOT the no-op default - see `UI_CONFIG_DEFAULTS`.
-  // Pinned here because this one line decides the Line's band height for every profile
-  // that has never touched the control.
+  // The Line ships Disabled, with condensed as the default density if re-enabled.
   assert.equal(config.lineDensity, "condensed");
+  assert.equal(config.lineHidden, true);
+  assert.equal(config.lineHiddenDefaultApplied, true);
   // Today's look: a skin is opt-in.
   assert.equal(config.skin, "default");
   // A task's kind is marked on both surfaces out of the box, in the styles the operator
@@ -78,7 +78,7 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   // Every Inbox category on, and the Reports seed not yet taken.
   assert.deepEqual(config.inbox.categories, {
     sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: true,
-    stuck: true, waitingOnYou: true, replies: true, reports: true,
+    stuck: true, waitingOnYou: true, worktreeCleanup: true, replies: true, reports: true, workflowRuns: true,
   });
   assert.equal(config.inboxCategoriesSeeded, false);
   assert.equal(config.keybindingHints, true);
@@ -107,6 +107,15 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   assert.deepEqual(config.copilot, { dock: "bottom", size: "half", open: false, leftWidth: 380, heightPercent: null });
 });
 
+test("the sign-in reminders read as none from a cache without them, and only finite times survive", () => {
+  store.set("mission-control.ui", JSON.stringify({}));
+  assert.deepEqual(readCache().shapingSignInReminders, {});
+  store.set("mission-control.ui", JSON.stringify({ shapingSignInReminders: { a: 5, b: "soon", c: -1, d: null } }));
+  assert.deepEqual(readCache().shapingSignInReminders, { a: 5 });
+  store.set("mission-control.ui", JSON.stringify({ shapingSignInReminders: ["x"] }));
+  assert.deepEqual(readCache().shapingSignInReminders, {});
+});
+
 test("a written cache round-trips", () => {
   writeCache({
     layout: "console",
@@ -118,8 +127,9 @@ test("a written cache round-trips", () => {
     blockedFrameCollapsed: true,
     conversationView: "chat",
     lineDensity: "expanded",
-    // Off its default, so it cannot round-trip by falling back.
-    lineHidden: true,
+    // Off its default (Disabled), so it cannot round-trip by falling back.
+    lineHidden: false,
+    lineHiddenDefaultApplied: true,
     idleBandHidden: true,
     // Not Default, so it cannot round-trip by falling back to the default.
     skin: "daylight",
@@ -140,13 +150,15 @@ test("a written cache round-trips", () => {
       notify: { blockingQuestions: false, filedQuestions: false, reports: false, stuck: false },
       reportsInInbox: false,
     },
-    // Two categories off and writtenDetail off its default, so only a copied record round-trips them.
+    // Two categories off, writtenDetail off its default, and automaticSummaries off its default.
     inbox: {
       categories: {
         sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: false,
-        stuck: true, waitingOnYou: true, replies: true, reports: false,
+        stuck: true, waitingOnYou: true, worktreeCleanup: true, replies: true, reports: false, workflowRuns: true,
       },
+      workflowRuns: { stallMinutes: 42, alerts: "hard" },
       writtenDetail: "detailed",
+      automaticSummaries: false,
     },
     // Seeded, off its default, so only a copied field round-trips it.
     inboxCategoriesSeeded: true,
@@ -160,6 +172,7 @@ test("a written cache round-trips", () => {
     // Empty, off the all-seen default, so only a copied field round-trips it.
     announcedTours: [],
     trustStaged: ["/work/staged"],
+    shapingSignInReminders: { ["a".repeat(32)]: 1_800_000_000_000 },
     hiddenDisplayItems: ["cost"],
     // Head-seeded, which is what any record this build writes looks like. That is what makes
     // the list below round-trip VERBATIM rather than gaining the ships-hidden ids: a cache
@@ -201,7 +214,8 @@ test("a written cache round-trips", () => {
   assert.equal(config.blockedFrameCollapsed, true);
   assert.equal(config.conversationView, "chat");
   assert.equal(config.lineDensity, "expanded");
-  assert.equal(config.lineHidden, true);
+  assert.equal(config.lineHidden, false);
+  assert.equal(config.lineHiddenDefaultApplied, true);
   assert.equal(config.idleBandHidden, true);
   assert.equal(config.skin, "daylight");
   assert.equal(config.taskKindHeader, "off");
@@ -220,6 +234,8 @@ test("a written cache round-trips", () => {
   assert.equal(config.inbox.categories.reports, false);
   assert.equal(config.inbox.categories.stuck, true);
   assert.equal(config.inbox.writtenDetail, "detailed");
+  assert.equal(config.inbox.workflowRuns.stallMinutes, 42);
+  assert.equal(config.inbox.workflowRuns.alerts, "hard");
   assert.equal(config.inboxCategoriesSeeded, true);
   assert.equal(config.richText, false);
   assert.equal(config.keybindingHints, false);
@@ -230,6 +246,7 @@ test("a written cache round-trips", () => {
   assert.equal(config.namePromptSeen, false);
   assert.deepEqual(config.announcedTours, []);
   assert.deepEqual(config.trustStaged, ["/work/staged"]);
+  assert.deepEqual(config.shapingSignInReminders, { ["a".repeat(32)]: 1_800_000_000_000 });
   assert.deepEqual(config.hiddenDisplayItems, ["cost"]);
   assert.equal(config.groupBoardByRepo, false);
   assert.equal(config.boardSidebarAllSessions, true);
@@ -318,20 +335,46 @@ test("a density this build does not ship reads as the shipped one", () => {
   }
 });
 
-test("a cached Disabled Line survives a cold paint, and only a real true switches it off", () => {
-  // Dropping it here would draw the strip on the first frame and remove it the moment the
-  // daemon answered, stepping the whole fleet up by a band on every load.
-  store.set("mission-control.ui", JSON.stringify({ lineHidden: true, lineDensity: "expanded" }));
+test("the Line ships Disabled in a cold cache, migrates pre-upgrade caches once, and preserves re-enabling", () => {
+  // Empty cache reads as the shipped default: Disabled.
+  store.clear();
+  assert.equal(readCache().lineHidden, true);
+  assert.equal(readCache().lineHiddenDefaultApplied, true);
+
+  // Pre-upgrade cache (no marker) with the Line enabled is migrated to Disabled for first paint,
+  // while keeping its stored lineDensity.
+  store.set("mission-control.ui", JSON.stringify({ lineHidden: false, lineDensity: "expanded" }));
+  const migrated = readCache();
+  assert.equal(migrated.lineHidden, true);
+  assert.equal(migrated.lineDensity, "expanded", "switching off keeps the density to return to");
+  assert.equal(migrated.lineHiddenDefaultApplied, true);
+
+  // Post-upgrade cache (marker present) with the Line re-enabled survives a cold paint.
+  store.set("mission-control.ui", JSON.stringify({
+    lineHidden: false,
+    lineDensity: "expanded",
+    lineHiddenDefaultApplied: true,
+  }));
+  assert.equal(readCache().lineHidden, false);
+  assert.equal(readCache().lineDensity, "expanded");
+
+  // Post-upgrade cache with Disabled keeps the density to return to.
+  store.set("mission-control.ui", JSON.stringify({
+    lineHidden: true,
+    lineDensity: "expanded",
+    lineHiddenDefaultApplied: true,
+  }));
   assert.equal(readCache().lineHidden, true);
   assert.equal(readCache().lineDensity, "expanded", "switching off keeps the density to return to");
+
   // A cache from the build that stored Disabled as a density still reads as switched off.
   store.set("mission-control.ui", JSON.stringify({ lineDensity: "hidden" }));
   assert.equal(readCache().lineHidden, true);
   assert.equal(readCache().lineDensity, "condensed");
-  store.set("mission-control.ui", JSON.stringify({ lineHidden: "yes" }));
-  assert.equal(readCache().lineHidden, false);
-  store.clear();
-  assert.equal(readCache().lineHidden, false);
+
+  // Malformed values fall back to the shipped default (Disabled).
+  store.set("mission-control.ui", JSON.stringify({ lineHidden: "yes", lineHiddenDefaultApplied: true }));
+  assert.equal(readCache().lineHidden, true);
 });
 
 test("a skin this build does not ship reads as Default, and a cached one paints first", () => {

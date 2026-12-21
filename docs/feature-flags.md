@@ -135,7 +135,9 @@ The preview needs Voice addressing, Spoken inbox announcements, playback, an ava
 speaker and a connected listener. Push-to-talk works with the current desktop listener.
 [Always-on](voice.md#always-on-listener-qualification) requires a separately qualified audio route.
 While connected, holds bypass dictation and the send countdown. The active session can
-receive a live steer when supported and announce work milestones. Switching the preview
+receive a live steer when supported and announce work milestones.
+[Spoken answers](voice.md#spoken-answers-in-a-conversation) require a separate yes
+after readback starts. Protected decisions stay manual. Switching the preview
 off restores ordinary spoken delivery and announcement preferences. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
 the written transcript and inbox items in place. Turning it on again requires a new start.

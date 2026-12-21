@@ -31,11 +31,20 @@ export const ConversationMutationSchema = z.object({
 }).strict();
 export type ConversationMutation = z.infer<typeof ConversationMutationSchema>;
 
+/** A visible proposal pins the exact exchange. A manual edit can precede its
+ * snapshot, so it withdraws that review only within the observed call. */
+export const ConversationCancellationSchema = z.discriminatedUnion("scope", [
+  z.strictObject({ scope: z.literal("exchange"), reviewId: z.string().min(1).max(256), exchangeId: z.uuid() }),
+  z.strictObject({ scope: z.literal("review"), reviewId: z.string().min(1).max(256), generation: z.uuid() }),
+]);
+export type ConversationCancellation = z.infer<typeof ConversationCancellationSchema>;
+
 export interface VoiceConversation {
   generation: string;
   mode: "push-to-talk" | "always-on";
   status: "idle" | "connected";
   target: { sessionId: string; name: string } | null;
+  question?: { id: string; reviewId: string; phase: "asking" | "listening" | "queued" | "confirming" };
   unavailable: string | null;
 }
 
@@ -1107,7 +1116,8 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.callHold ?? null,
     state.speakerMuteRevision,
     state.conversation && [state.conversation.generation, state.conversation.mode, state.conversation.status,
-      state.conversation.target?.sessionId, state.conversation.target?.name, state.conversation.unavailable],
+      state.conversation.target?.sessionId, state.conversation.target?.name, state.conversation.unavailable,
+      state.conversation.question?.id, state.conversation.question?.reviewId, state.conversation.question?.phase],
   ]);
 }
 

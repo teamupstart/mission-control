@@ -15,6 +15,7 @@ const {
   "POST /voice/listener/form-coverage": formCoverage,
   "POST /api/voice/forms": formExchange,
   "PUT /api/voice/conversation": conversation,
+  "POST /api/voice/conversation/question/cancel": cancelQuestion,
   "GET /api/tours/voice-practice/preferences": practicePreferences,
   "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
   ...oracle
@@ -68,6 +69,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
   assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
   assert.equal(conversation, voiceDisabled, "PUT /api/voice/conversation");
+  assert.equal(cancelQuestion, voiceDisabled, "POST /api/voice/conversation/question/cancel");
   assert.equal(practicePreferences, '200 {"listeningMode":"always-on","playback":true}', "Voice-off practice exposes only the two saved choices");
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and

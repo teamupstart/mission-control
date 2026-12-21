@@ -53,6 +53,7 @@ interface WorkPorts {
   session(): Session | undefined;
   pendingReviews?(sessionId: string): ReviewItem[];
   speak(cue: WorkCue): boolean;
+  ask?(review: ReviewItem): boolean;
   correcting?(generation: number): boolean;
   refresh(): void;
   now(): number;
@@ -407,6 +408,7 @@ export class ConversationWork {
       }
       this.ports.refresh();
     }
+    if (this.ports.ask?.(review)) return true;
     const line = isRequestInputQuestion(review) ? "I have a question. Answer it in your inbox." :
       "I need a decision. Check your inbox.";
     const cue = { key: announcementKey.question(review.id), line, need: true, valid: current };

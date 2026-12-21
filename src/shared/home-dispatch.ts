@@ -124,6 +124,13 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * an interactive `startup` before its first prompt. Additive: an older mod ignores it.
    */
   repoSetup: RepoSetupRegistrationBlockSchema.optional(),
+  /**
+   * True instead of `repoSetup` when the setup view was still running at the registration's
+   * 500 ms deadline for a registration that would carry the block. The daemon lets the view
+   * finish and keeps its result briefly, so a mod that draws the row reads it once from
+   * `POST /dispatch/repo-setup/pending`. Additive: an older mod ignores it and draws no row.
+   */
+  repoSetupPending: z.literal(true).optional(),
 });
 export type HomeSessionRegistrationAnswer = z.infer<typeof HomeSessionRegistrationAnswerSchema>;
 
@@ -1334,6 +1341,8 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "GET", path: "/dispatch/retros", owner: "retro-band" },
   // A choice pressed on the Claude Code agent setup row (docs/repo-setup.md); `start` by phase 2.
   { method: "POST", path: "/dispatch/repo-setup", owner: "repo-setup" },
+  // The one read after a registration answered `repoSetupPending` (docs/repo-setup.md).
+  { method: "POST", path: "/dispatch/repo-setup/pending", owner: "repo-setup" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

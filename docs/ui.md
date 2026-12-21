@@ -1380,9 +1380,10 @@ available:
   The [Residents drawer](residents.md#the-residents-drawer)
   matches live cards by their text, including the latest message and pending questions. A fact is
   searched even while its card item is hidden in **Settings → Display**. Other session cards
-  exclude the live activity ticker ("running Bash"). Every word of the query must appear, each in
-  any field, so `codex mission-control`
-  finds Codex cards in that repository. Because the backlog is searched too, `ghostty` finds the
+  exclude the live activity ticker ("running Bash"). Every word or double-quoted phrase of the
+  query must appear, each in any field, so `codex mission-control`
+  finds Codex cards in that repository and `"auth refresh"` requires that exact phrase within one
+  field. Because the backlog is searched too, `ghostty` finds the
   queued *P5: Ghostty terminal emulator adapter* whether or not any live session matches, and
   the board stays on screen to show it. Console draws no tasks, so there a query
   matching only backlog items correctly reads as "nothing matches".

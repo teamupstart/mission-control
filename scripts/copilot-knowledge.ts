@@ -279,11 +279,11 @@ function renderFlags(): string {
   const rows = [...FEATURE_FLAGS]
     .sort(byLabel((flag) => flag.id))
     .map((flag) => {
-      const stage = flag.stage === "default-on" ? "on by default" : "optIn" in flag && flag.optIn ? "opt-in preview" : "preview";
+      const stage = flag.stage === "preview" && "optIn" in flag && flag.optIn ? "opt-in preview" : flag.stage;
       return `| \`${flag.id}\` | ${cell(flag.label)} | ${stage} | ${cell(flag.description)} |`;
     });
   return [
-    "Turn any of these on or off in Settings > Feature flags (`#/settings/feature-flags`); a change applies at once in every window. A preview is off until switched on, or until **Enable all** is on. An opt-in preview stays off under Enable all: only its own switch turns it on.",
+    "Set flags in Settings > Feature flags (`#/settings/feature-flags`). Changes apply in all windows immediately. Previews default off. **Enable all** enables previews. Opt-in previews require their own switch.",
     "",
     "| Flag | Label | Stage | What it does |",
     "| --- | --- | --- | --- |",

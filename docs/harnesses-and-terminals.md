@@ -597,26 +597,27 @@ finds the socket the way `hc` does: `HC_SOCKET`, then a top-level `socket` in
 passive discovery must not start one. Run the daemon with the same `HC_SESSION` as the window.
 
 A space is the session, a tab the window, and a core terminal the pane. The pane id is the
-terminal address and its root process id (`t7@4512`). Discovery lists only live terminals labelled with `herdr.space`, which are the
-ones the window shows. Unlabelled `hc` terminals are skipped because the window has no pane to
-focus for them. The core reports no tty, so discovery joins agents to panes by the terminal's root
-process. A terminal the core reports without a root process is not listed. Names come from the
-window, or from the core's `where` label while the window is closed.
+terminal address and its root process id (`t7@4512`). Discovery lists only local live terminals
+labelled with `herdr.space`, which are the ones the window shows. Unlabelled `hc` terminals and
+remote SSH addresses (`machine/t7`) are skipped. The core reports no tty, so discovery joins agents
+to panes by the terminal's root process. A terminal the core reports without a root process is not
+listed, while liveness checks still count live pending terminals in the recorded space directly on
+the core. Names come from the window, or from the core's `where` label while the window is closed.
 
 A fresh core numbers terminals from `t1` again, and after a core restart the window restores each
 terminal with its old address and space label but a new shell. So an address and label are not
-identity. Before every write, screen read, select, and raise, the adapter re-reads the terminal
+identity. Before every write, screen read, and focus raise, the adapter re-reads the terminal
 and requires it to be live, labelled with the recorded space, and running under the recorded
 root process. Otherwise the action is refused with **no longer the
 pane Mission Control recorded; refresh and try again**, and nothing is written.
 
 A dispatch opens a new space with the worktree as its folder and the agent's argv, which Herdr
-Desktop runs under the login shell. The adapter then checks that the new terminal is on the core
-it reads; a window showing a different core is the usual cause of a mismatch, so the space is
-closed and the error names `HC_SESSION`. It waits up to 15 seconds for the program to take the
-pane's foreground and closes the space if it never does. When the core cannot say, the space is
-kept and the outcome is reported as unknown, because closing a live agent is the worse mistake.
-With the window closed, the dispatch fails with **Herdr Desktop is not open. Open it from
+Desktop runs under the login shell. On one core connection, the adapter confirms that the new
+terminal is on the core it reads and in the requested folder, then waits up to 15 seconds for the
+program to take the pane's foreground; a window showing a different core (naming `HC_SESSION`), a
+mismatched folder, or a program that never starts closes the space. When the core cannot say, the
+space is kept and the outcome is reported as unknown, because closing a live agent is the worse
+mistake. With the window closed, the dispatch fails with **Herdr Desktop is not open. Open it from
 Settings > Setup, then try again.** The side pane is best effort.
 
 Paste uses `terminal.send`, which pastes (bracketed when the program enabled bracketed paste) and
@@ -628,13 +629,12 @@ because a shifted symbol's key depends on a keyboard layout the core does not kn
 map to the core's names (Escape is `esc`, Shift-Tab is `shift+tab`). Capture reads the visible
 screen.
 
-Focus calls `pane.focus` only when the window places the terminal in its recorded space, and
-otherwise leaves the pane to the raise step. Raise runs a bare `herdr-app` detached, which brings
-an open window forward or opens a closed one. It waits up to 10 seconds for the window to answer
-and up to 2 seconds for it to show the terminal in its space, re-checks the pane, then focuses it. A window that
-still shows another space is refused with an error naming `HC_SESSION`. It needs no
-terminal app, so its Setup row shows **Needs no terminal**. Rename renames the space, and close
-closes the space and every terminal in it.
+Focus verifies the pane on the core, runs a bare `herdr-app` detached to raise an open window or
+open a closed one, waits up to 10 seconds for `herdr-app ls` to answer and up to 2 seconds for the
+window to place the terminal in its recorded space, re-checks the pane, then calls `pane.focus`. A window that still
+shows another space is refused with an error naming `HC_SESSION`. It needs no terminal app, so its
+Setup row shows **Needs no terminal**. Rename renames the space, and close closes the space and
+every terminal in it.
 
 The Herdr Desktop row in **Settings > Setup** is satisfied only when both `herdr-app` and `hc` are
 found, the core Mission Control addresses answers, and the window is open and draws that core.

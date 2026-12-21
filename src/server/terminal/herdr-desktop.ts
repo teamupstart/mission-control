@@ -1,3 +1,6 @@
+import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
+
 import type { TerminalInventory } from "./inventory.ts";
 import { binUnsupportedReason } from "./bin.ts";
 import { defaultExec, type TerminalExec } from "./exec.ts";
@@ -6,10 +9,10 @@ import {
   CORE_STOPPED,
   createDesktopClient,
   defaultDesktopClientDeps,
+  ok,
   WINDOW_CLOSED,
   type AppSpace,
   type CoreSessionOps,
-  type CoreStatus,
   type CoreTerminal,
   type DesktopClient,
   type DesktopClientDeps,
@@ -77,10 +80,21 @@ export function desktopPaneId(terminal: CoreTerminal): string | null {
 }
 
 function paneParts(paneId: string): { address: string; pid: number } | null {
-  const match = /^(.+)@([1-9][0-9]*)$/.exec(paneId);
+  const match = /^([^/@]+)@([1-9][0-9]*)$/.exec(paneId);
   if (!match) return null;
   const pid = Number(match[2]);
   return Number.isSafeInteger(pid) ? { address: match[1]!, pid } : null;
+}
+
+function sameLocalCwd(requested: string, reported: string): boolean {
+  if (reported === requested) return true;
+  if (!isAbsolute(requested) || !isAbsolute(reported)) return false;
+  try {
+    // macOS aliases like /var -> /private/var must resolve to the same directory.
+    return realpathSync(requested) === realpathSync(reported);
+  } catch {
+    return false;
+  }
 }
 
 function unsupported(): TerminalResult | null {
@@ -188,7 +202,7 @@ export function herdrDesktopMultiplexer(
   const sleep = clientDeps.sleep ?? defaultDesktopClientDeps.sleep;
   const now = clientDeps.now ?? defaultDesktopClientDeps.now;
 
-  // Runs identity verification and the action on one handshaked core connection.
+  // One core connection keeps a core restart from slipping between verify and write.
   const withVerifiedPane = async <T>(
     target: MuxTarget,
     action: (core: CoreSessionOps, address: string) => Promise<DesktopResult<T>>,
@@ -209,40 +223,43 @@ export function herdrDesktopMultiplexer(
   };
 
   const stillOurs = (target: MuxTarget): Promise<DesktopResult<string>> =>
-    withVerifiedPane(target, async (_core, address) => ({ ok: true, value: address, outcomeUnknown: false }));
+    withVerifiedPane(target, async (_core, address) => ok(address));
 
-  // Herdr Desktop drops to the login shell on exit, so a distinct foreground pid means it started.
-  const launchStarted = async (address: string, space: string, initial: CoreTerminal): Promise<boolean | null> => {
-    const deadline = now() + LAUNCH_START_TIMEOUT_MS;
-    let last = startedState(initial, space);
-    if (last === true || (last === false && initial.state !== "live")) return last;
-    for (;;) {
-      if (now() >= deadline) return last;
-      await sleep(Math.min(LAUNCH_POLL_MS, Math.max(0, deadline - now())));
-      const got = await client.get(address);
-      if (got.ok) {
-        const terminal = got.value;
-        if (!terminal || terminal.state !== "live" || terminal.labels[SPACE_LABEL] !== space) return false;
-        last = startedState(terminal, space);
-      } else {
-        last = null;
-      }
-      if (last === true) return true;
+  const sendKeys = async (target: MuxTarget, keys: readonly string[]): Promise<TerminalResult> =>
+    asTerminal(await withVerifiedPane(target, (core, address) =>
+      keys.length === 0 ? Promise.resolve(ok<true>(true)) : core.keys(address, keys),
+    ));
+
+  const spaceAction = async (
+    action: () => Promise<DesktopResult<true>>,
+    verb: string,
+  ): Promise<TerminalResult> => {
+    const host = unsupported();
+    if (host) return host;
+    const done = await action();
+    if (!done.ok && done.code === WINDOW_CLOSED) {
+      return { ok: false, outcomeUnknown: false, error: `Herdr Desktop is not open, so its space cannot be ${verb}. Open it and try again.` };
     }
+    return asTerminal(done);
   };
 
-  const waitForPlacement = async (address: string, space: string): Promise<TerminalResult> => {
+  const waitForPlacement = async (
+    address: string,
+    space: string,
+    initial: readonly AppSpace[],
+  ): Promise<TerminalResult> => {
+    if (placements(initial).get(address)?.spaceId === space) return { ok: true, outcomeUnknown: false };
+    // A freshly opened window restores its spaces over a moment, not all at once.
     const deadline = now() + PLACEMENT_WAIT_MS;
-    for (;;) {
+    while (now() < deadline) {
+      await sleep(Math.min(POLL_INTERVAL_MS, deadline - now()));
       const shown = await client.spaces();
       if (!shown.ok) return asTerminal(shown);
       if (placements(shown.value).get(address)?.spaceId === space) {
         return { ok: true, outcomeUnknown: false };
       }
-      // A freshly opened window restores its spaces over a moment, not all at once.
-      if (now() >= deadline) return wrongSessionError(address, space);
-      await sleep(Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - now())));
     }
+    return wrongSessionError(address, space);
   };
 
   return {
@@ -261,8 +278,8 @@ export function herdrDesktopMultiplexer(
       const seen = new Set<string>();
       for (const terminal of listed.value) {
         const space = terminal.labels[SPACE_LABEL];
-        // Unlabelled terminals are hc workers the window does not show and cannot focus.
-        if (!space || terminal.state !== "live") continue;
+        // Skip unlabelled hc workers (not shown in the window) and remote machine/t7 terminals.
+        if (!space || terminal.state !== "live" || terminal.address.includes("/")) continue;
         const paneId = desktopPaneId(terminal);
         // Without a root pid the pane cannot be told apart from a restored one.
         if (!paneId) continue;
@@ -275,7 +292,7 @@ export function herdrDesktopMultiplexer(
       const where = shown.ok ? placements(shown.value) : new Map<string, Placement>();
       return eligible.map(({ terminal, space, paneId }) => {
         const placed = where.get(terminal.address);
-        // Ignore window names when the window places this terminal in another space.
+        // A window on another HC_SESSION can reuse `t1`, so never borrow names across spaces.
         const agreed = placed && placed.spaceId === space ? placed : null;
         const fallback = whereParts(terminal);
         return {
@@ -300,18 +317,9 @@ export function herdrDesktopMultiplexer(
         if (host) return host;
         const typed = typedKeys(text);
         if ("refused" in typed) return { ok: false, outcomeUnknown: false, error: typed.refused };
-        return asTerminal(await withVerifiedPane(target, (core, address) =>
-          typed.keys.length === 0
-            ? Promise.resolve({ ok: true, value: true, outcomeUnknown: false })
-            : core.keys(address, typed.keys),
-        ));
+        return sendKeys(target, typed.keys);
       },
-      keys: async (target, keys) =>
-        asTerminal(await withVerifiedPane(target, (core, address) =>
-          keys.length === 0
-            ? Promise.resolve({ ok: true, value: true, outcomeUnknown: false })
-            : core.keys(address, keys.map((key) => KEY_NAMES[key])),
-        )),
+      keys: (target, keys) => sendKeys(target, keys.map((key) => KEY_NAMES[key])),
       // `terminal.send` always presses Enter after the paste, so the paste reports submitted.
       paste: async (target, text, beforePaste) => {
         const sent = asTerminal(await withVerifiedPane(target, (core, address) =>
@@ -329,32 +337,15 @@ export function herdrDesktopMultiplexer(
     // herdr-core owns the pty and Herdr Desktop has no copy mode that could swallow input.
     paneMode: null,
 
-    // A closed window, or one that does not show the space yet, is left to `raise`, which opens
-    // the window and refuses a pane it still does not show.
-    select: async (target) => {
-      const ours = await stillOurs(target);
-      if (!ours.ok) return asTerminal(ours);
-      const shown = await client.spaces();
-      if (!shown.ok) {
-        return shown.code === WINDOW_CLOSED ? { ok: true, outcomeUnknown: false } : asTerminal(shown);
-      }
-      if (placements(shown.value).get(ours.value)?.spaceId !== target.session) {
-        return { ok: true, outcomeUnknown: false };
-      }
-      // The core can restart while the window answers; re-check just before focusing.
-      const rechecked = await stillOurs(target);
-      if (!rechecked.ok) return asTerminal(rechecked);
-      const focused = await client.focusTerminal(ours.value);
-      if (!focused.ok && focused.code === WINDOW_CLOSED) return { ok: true, outcomeUnknown: false };
-      return asTerminal(focused);
-    },
+    // `raise` opens or raises the window and focuses the pane; selecting first would duplicate it.
+    select: null,
 
     raise: async (target) => {
       const ours = await stillOurs(target);
       if (!ours.ok) return asTerminal(ours);
-      const raised = await client.raiseWindow();
-      if (!raised.ok) return raised;
-      const placed = await waitForPlacement(ours.value, target.session);
+      const shown = await client.raiseAndList();
+      if (!shown.ok) return asTerminal(shown);
+      const placed = await waitForPlacement(ours.value, target.session, shown.value);
       if (!placed.ok) return placed;
       const rechecked = await stillOurs(target);
       if (!rechecked.ok) return asTerminal(rechecked);
@@ -362,10 +353,21 @@ export function herdrDesktopMultiplexer(
     },
 
     sessions: {
-      alive: null,
+      // Queries core directly so a pending terminal with no pid yet is never mistaken for gone,
+      // and liveness never spawns `herdr-app ls`.
+      async alive(space) {
+        if (unsupported()) return null;
+        const listed = await client.list({ [SPACE_LABEL]: space });
+        if (!listed.ok) return null;
+        return listed.value.some((terminal) =>
+          !terminal.address.includes("/") &&
+          terminal.state === "live" &&
+          terminal.labels[SPACE_LABEL] === space,
+        );
+      },
       async serverStopped() {
         if (unsupported()) return null;
-        const status: DesktopResult<CoreStatus> = await client.hello();
+        const status = await client.hello();
         if (status.ok) return false;
         if (status.code !== CORE_STOPPED) return null;
         // `hc` and `herdr-core` are the same binary, and ps names whichever path started it.
@@ -401,20 +403,50 @@ export function herdrDesktopMultiplexer(
             : { ok: false, outcomeUnknown: true, error: `${error}; closing the space failed: ${closed.error}` };
         };
 
-        // The window may be showing a different core than the one this daemon reads.
-        const ours = await client.get(address);
-        if (!ours.ok && ours.code !== CORE_STOPPED) {
-          return { ok: false, outcomeUnknown: true, error: `Herdr Desktop created space ${space}, but herdr-core could not confirm it: ${ours.error}` };
-        }
-        if (!ours.ok || !ours.value || ours.value.labels[SPACE_LABEL] !== space) {
-          return rollback("Herdr Desktop is showing a different herdr-core session than Mission Control reads (check HC_SESSION)");
-        }
+        const WRONG_CORE = "Herdr Desktop is showing a different herdr-core session than Mission Control reads (check HC_SESSION)";
+        type LaunchVerdict = "ok" | { rollback: string } | { unknown: string };
 
-        const started = await launchStarted(address, space, ours.value);
-        if (started === false) return rollback("Herdr Desktop opened the space but the program did not start");
-        if (started === null) {
+        // Keep confirmation and start polling on one core connection so a launch never pays a
+        // handshake per poll or reads a restarted core's reused address.
+        const checked = await client.withCore<LaunchVerdict>(async (core) => {
+          const ours = await core.get(address);
+          if (!ours.ok) return ours;
+          if (!ours.value || ours.value.labels[SPACE_LABEL] !== space) return ok({ rollback: WRONG_CORE });
+          if (ours.value.cwd && !sameLocalCwd(spec.cwd, ours.value.cwd)) {
+            return ok({ rollback: `Herdr Desktop opened space ${space} in ${ours.value.cwd} instead of ${spec.cwd}` });
+          }
+          // Herdr Desktop drops to the login shell on exit, so a distinct foreground pid means it started.
+          const deadline = now() + LAUNCH_START_TIMEOUT_MS;
+          let started = startedState(ours.value, space);
+          if (started !== true && !(started === false && ours.value.state !== "live")) {
+            while (now() < deadline) {
+              await sleep(Math.min(LAUNCH_POLL_MS, deadline - now()));
+              const got = await core.get(address);
+              if (!got.ok) { started = null; break; }
+              const terminal = got.value;
+              if (!terminal || terminal.state !== "live" || terminal.labels[SPACE_LABEL] !== space) {
+                started = false;
+                break;
+              }
+              started = startedState(terminal, space);
+              if (started === true) break;
+            }
+          }
+          if (started === true) return ok("ok");
+          return ok(started === false
+            ? { rollback: "Herdr Desktop opened the space but the program did not start" }
+            : { unknown: "Herdr Desktop opened the space and could not say whether the program started" });
+        });
+        if (!checked.ok) {
+          return checked.code === CORE_STOPPED
+            ? rollback(WRONG_CORE)
+            : { ok: false, outcomeUnknown: true, error: `Herdr Desktop created space ${space}, but herdr-core could not confirm it: ${checked.error}` };
+        }
+        if (checked.value !== "ok") {
           // Closing a space that may hold a live agent is the worse mistake.
-          return { ok: false, outcomeUnknown: true, error: "Herdr Desktop opened the space and could not say whether the program started" };
+          return "rollback" in checked.value
+            ? rollback(checked.value.rollback)
+            : { ok: false, outcomeUnknown: true, error: checked.value.unknown };
         }
 
         if (spec.sidePane) {
@@ -424,16 +456,8 @@ export function herdrDesktopMultiplexer(
         return { ok: true, outcomeUnknown: false, session: space };
       },
       attachArgv: null,
-      rename: async (from, to) => unsupported() ?? client.renameSpace(from, to),
-      kill: async (space) => {
-        const host = unsupported();
-        if (host) return host;
-        const closed = await client.closeSpace(space);
-        if (!closed.ok && closed.code === WINDOW_CLOSED) {
-          return { ok: false, outcomeUnknown: false, error: "Herdr Desktop is not open, so its space cannot be closed. Open it and try again." };
-        }
-        return asTerminal(closed);
-      },
+      rename: (from, to) => spaceAction(() => client.renameSpace(from, to), "renamed"),
+      kill: (space) => spaceAction(() => client.closeSpace(space), "closed"),
       names: PLAIN_NAMES,
     },
   };
@@ -453,6 +477,7 @@ export async function herdrDesktopProbe(
     return { core: { state: "failed", error: host.error! }, window: { failed: host.error! } };
   }
   const client = createDesktopClient(exec, HERDR_DESKTOP_BIN, clientDeps);
+  // `ls` rather than `status`: the spaces it lists are what tell this core from another.
   const [status, shown] = await Promise.all([client.hello(), client.spaces()]);
   const core: HerdrDesktopProbe["core"] = status.ok
     ? { state: "ready", version: status.value.version }
@@ -469,7 +494,7 @@ export async function herdrDesktopProbe(
   return { core, window };
 }
 
-// Opens Herdr Desktop and waits for the daemon's own core to answer; another core is not a repair.
+// A window on another HC_SESSION is not a repair, so wait for the daemon's own core.
 export async function herdrDesktopOpen(
   exec: TerminalExec = defaultExec,
   clientDeps: Partial<DesktopClientDeps> = {},
@@ -503,6 +528,6 @@ export async function herdrDesktopOpen(
         error: `Herdr Desktop is open, but no herdr-core answers at ${client.socketPath()}. Check that the app and Mission Control use the same HC_SESSION.`,
       };
     }
-    await sleep(Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - now())));
+    await sleep(Math.min(POLL_INTERVAL_MS, deadline - now()));
   }
 }

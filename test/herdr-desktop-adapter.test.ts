@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { createConnection, type Socket } from "node:net";
 
+import { focus } from "../src/server/actions.ts";
 import {
   coreSocketPath,
   HERDR_CORE_GENERATION,
@@ -20,12 +22,15 @@ import { setTerminalPreviewFlagReader } from "../src/server/terminal/previews.ts
 import type { TerminalExec } from "../src/server/terminal/exec.ts";
 import type { MuxTarget } from "../src/server/terminal/types.ts";
 import type { RunResult } from "../src/server/util/exec.ts";
+import type { Session } from "../src/shared/types.ts";
 import { fakeHerdrSocket, type HerdrRequest } from "./helpers/herdr-socket.ts";
+import { fakeEmulator, fakeMultiplexer, fakeTerminals } from "./helpers/terminal-fakes.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const SPACE = "sp0123456789abcdef";
 const OTHER_SPACE = "spfedcba9876543210";
 const TARGET: MuxTarget = { session: SPACE, windowIndex: 1, paneId: "t3@100" };
+const LAUNCH_SPEC = { name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false } as const;
 
 function run(stdout: string, code = 0, stderr = ""): RunResult {
   return { stdout, stderr, code, outcomeUnknown: false, overflowed: false };
@@ -33,8 +38,9 @@ function run(stdout: string, code = 0, stderr = ""): RunResult {
 
 interface FakeTerminal {
   address: string;
-  pid: number;
+  pid: number | null;
   state: string;
+  cwd?: string;
   labels: Record<string, string>;
   foreground?: { pid: number; name: string; cwd: string } | null;
 }
@@ -44,6 +50,7 @@ function terminal(over: Partial<FakeTerminal> = {}): FakeTerminal {
     address: "t3",
     pid: 100,
     state: "live",
+    cwd: "/repo",
     labels: { "herdr.space": SPACE, where: "api / main" },
     foreground: { pid: 200, name: "claude", cwd: "/repo" },
     ...over,
@@ -54,13 +61,19 @@ function send(socket: Socket, message: unknown): void {
   socket.write(`${JSON.stringify(message)}\n`);
 }
 
-async function fakeCore(
-  terminals: FakeTerminal[],
-  generation = HERDR_CORE_GENERATION,
-  dropAfterWrite = false,
-  unanswered: readonly string[] = [],
-) {
-  const fake = await fakeHerdrSocket((request: HerdrRequest, socket) => {
+interface FakeCoreOptions {
+  generation?: number;
+  dropAfterWrite?: boolean;
+  unanswered?: readonly string[];
+}
+
+function helloReply(id: unknown, generation = HERDR_CORE_GENERATION) {
+  return { jsonrpc: "2.0", id, result: { generation, version: "0.1.23", core: { id: "core-1" } } };
+}
+
+async function fakeCore(terminals: FakeTerminal[], options: FakeCoreOptions = {}) {
+  const { generation = HERDR_CORE_GENERATION, dropAfterWrite = false, unanswered = [] } = options;
+  return fakeHerdrSocket((request: HerdrRequest, socket) => {
     const id = request.id;
     const params = request.params as Record<string, unknown>;
     if (unanswered.includes(request.method)) return;
@@ -70,14 +83,16 @@ async function fakeCore(
     }
     switch (request.method) {
       case "hello":
-        send(socket, { jsonrpc: "2.0", id, result: { generation, version: "0.1.23", core: { id: "core-1" } } });
+        send(socket, helloReply(id, generation));
         return;
-      case "server.status":
-        send(socket, { jsonrpc: "2.0", id, result: { version: "0.1.23", core: { id: "core-1" } } });
+      case "terminal.list": {
+        const filter = params.labels as Record<string, string> | undefined;
+        const matched = filter
+          ? terminals.filter((t) => Object.entries(filter).every(([k, v]) => t.labels[k] === v))
+          : terminals;
+        send(socket, { jsonrpc: "2.0", id, result: { terminals: matched } });
         return;
-      case "terminal.list":
-        send(socket, { jsonrpc: "2.0", id, result: { terminals } });
-        return;
+      }
       case "terminal.get": {
         const found = terminals.find((t) => t.address === params.terminal);
         send(socket, found
@@ -96,7 +111,19 @@ async function fakeCore(
         send(socket, { jsonrpc: "2.0", id, error: { code: -32601, message: "unknown method" } });
     }
   });
-  return fake;
+}
+
+async function withFakeCore(
+  terminals: FakeTerminal[],
+  fn: (core: Awaited<ReturnType<typeof fakeCore>>) => Promise<void>,
+  options?: FakeCoreOptions,
+): Promise<void> {
+  const core = await fakeCore(terminals, options);
+  try {
+    await fn(core);
+  } finally {
+    await core.close();
+  }
 }
 
 interface AppCall {
@@ -118,9 +145,11 @@ function fakeApp(
   };
 }
 
-const LS = (spaceName = "api") => run(JSON.stringify({
-  spaces: [{ id: SPACE, name: spaceName, tabs: [{ id: "tb1", name: "main", terminals: [{ terminal: "t3", pane: "p1" }] }] }],
+const LS = (spaceName = "api", spaceId = SPACE, pane = "p1") => run(JSON.stringify({
+  spaces: [{ id: spaceId, name: spaceName, tabs: [{ id: "tb1", name: "main", terminals: [{ terminal: "t3", pane }] }] }],
 }));
+const OPEN_STATUS = () => run(JSON.stringify({ open: true }));
+const NEW_SPACE = () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" }));
 const CLOSED = () => run("", 1, "herdr-app: no Herdr window is open");
 const OK_DO = () => run(JSON.stringify({ ok: true }));
 
@@ -139,10 +168,9 @@ function coreRequests(requests: HerdrRequest[]): string[] {
   return requests.map((request) => request.method).filter((method) => method !== "hello");
 }
 
-/** The adapter is macOS-only and a preview; most cases run as a macOS host with the flag on. */
-async function asMac<T>(fn: () => Promise<T>, flagOn = true): Promise<T> {
+async function asPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T>, flagOn = true): Promise<T> {
   const original = process.platform;
-  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  Object.defineProperty(process, "platform", { value: platform, configurable: true });
   setTerminalPreviewFlagReader(() => flagOn);
   try {
     return await fn();
@@ -151,6 +179,8 @@ async function asMac<T>(fn: () => Promise<T>, flagOn = true): Promise<T> {
     setTerminalPreviewFlagReader(() => false);
   }
 }
+
+const asMac = <T>(fn: () => Promise<T>, flagOn = true) => asPlatform("darwin", fn, flagOn);
 
 test("text is typed only where a key name types exactly that character", () => {
   assert.deepEqual(typedKeys("ls -la\n"), { keys: ["l", "s", "space", "-", "l", "a", "enter"] });
@@ -162,13 +192,13 @@ test("text is typed only where a key name types exactly that character", () => {
   }
 });
 
-test("discovery lists only window-shown live terminals, named by the window", async () => {
-  const core = await fakeCore([
+test("discovery lists only window-shown local live terminals, named by the window", () =>
+  withFakeCore([
     terminal(),
     terminal({ address: "t4", labels: {} }),
     terminal({ address: "t5", state: "finished" }),
-  ]);
-  try {
+    terminal({ address: "vps/t7", pid: 500 }),
+  ], async (core) => {
     const panes = await asMac(() => herdrDesktopMultiplexer(fakeApp({ ls: () => LS() }), deps(core.path)).list());
     assert.deepEqual(panes, [{
       session: SPACE,
@@ -180,22 +210,15 @@ test("discovery lists only window-shown live terminals, named by the window", as
       tty: null,
       cwd: "/repo",
     }]);
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
-test("a closed window still lists the core's terminals by their where label", async () => {
-  const core = await fakeCore([terminal({ labels: { "herdr.space": SPACE, where: "web app / tests" } })]);
-  try {
+test("a closed window still lists the core's terminals by their where label", () =>
+  withFakeCore([terminal({ labels: { "herdr.space": SPACE, where: "web app / tests" } })], async (core) => {
     const panes = await asMac(() => herdrDesktopMultiplexer(fakeApp({ ls: CLOSED }), deps(core.path)).list());
     assert.equal(panes?.[0]?.sessionName, "web app");
     assert.equal(panes?.[0]?.windowName, "tests");
     assert.equal(panes?.[0]?.windowIndex, 0);
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
 test("a stopped core is unknown to discovery, and nothing is started to find out", async () => {
   const calls: AppCall[] = [];
@@ -205,10 +228,9 @@ test("a stopped core is unknown to discovery, and nothing is started to find out
   assert.deepEqual(calls, [], "no herdr-app or hc command runs while the core is down");
 });
 
-test("a reused address in another space is refused before any byte is written", async () => {
+test("a reused address in another space is refused before any byte is written", () =>
   // A fresh core numbers from t1 again, so t3 can name a different terminal than the one recorded.
-  const core = await fakeCore([terminal({ labels: { "herdr.space": OTHER_SPACE } })]);
-  try {
+  withFakeCore([terminal({ labels: { "herdr.space": OTHER_SPACE } })], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     const result = await asMac(() => mux.write.keys(TARGET, ["enter"]));
     assert.equal(result.ok, false);
@@ -219,42 +241,55 @@ test("a reused address in another space is refused before any byte is written", 
     assert.equal(pasted.submitted, false);
     assert.equal(await asMac(() => mux.capture!(TARGET)), null);
     assert.deepEqual(coreRequests(core.requests).filter((m) => m !== "terminal.get"), []);
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
-test("a restored terminal with the same address and space but a new shell is refused", async () => {
-  const core = await fakeCore([terminal({ pid: 101 })]);
-  try {
+test("a restored terminal, missing pid, or remote address is refused before any byte is written", () =>
+  withFakeCore([terminal({ pid: 101 })], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     const pasted = await asMac(() => mux.write.paste!(TARGET, "rm -rf build"));
     assert.equal(pasted.ok, false);
     assert.equal(pasted.outcomeUnknown, false);
     assert.match(pasted.error ?? "", /no longer the pane Mission Control recorded/);
-    assert.match(
-      (await asMac(() => mux.write.keys({ ...TARGET, paneId: "t3" }, ["enter"]))).error ?? "",
-      /carries no process to confirm it by/,
-    );
+    for (const badId of ["t3", "vps/t7@100"]) {
+      assert.match(
+        (await asMac(() => mux.write.keys({ ...TARGET, paneId: badId }, ["enter"]))).error ?? "",
+        /carries no process to confirm it by/,
+      );
+    }
     assert.deepEqual(coreRequests(core.requests).filter((m) => m !== "terminal.get"), []);
-  } finally {
-    await core.close();
-  }
+  }));
+
+test("a terminal with no root pid is not offered in discovery, while alive still counts it", async () => {
+  const calls: AppCall[] = [];
+  await withFakeCore([
+    terminal({ pid: 0 }),
+    terminal({ address: "t4", pid: null, labels: { "herdr.space": OTHER_SPACE } }),
+    terminal({ address: "t5", state: "finished", labels: { "herdr.space": "spfinished" } }),
+    terminal({ address: "vps/t7", pid: 500, labels: { "herdr.space": "spremote" } }),
+  ], async (core) => {
+    const mux = herdrDesktopMultiplexer(fakeApp({ ls: () => LS() }, calls), deps(core.path));
+    assert.deepEqual(await asMac(() => mux.list()), []);
+    assert.equal(await asMac(() => mux.sessions!.alive!(SPACE)), true, "spawn_pending terminal keeps space alive");
+    assert.equal(await asMac(() => mux.sessions!.alive!(OTHER_SPACE)), true, "null-pid live terminal keeps space alive");
+    assert.equal(await asMac(() => mux.sessions!.alive!("spfinished")), false, "finished terminal is not alive");
+    assert.equal(await asMac(() => mux.sessions!.alive!("spremote")), false, "remote SSH terminal is ignored");
+    assert.equal(await asMac(() => mux.sessions!.alive!("spmissing")), false);
+    assert.equal(await asMac(() => mux.sessions!.alive!(SPACE), false), null, "preview off returns unknown");
+    assert.deepEqual(calls, [], "liveness checks never spawn herdr-app");
+    const listCalls = core.requests.filter((r) => r.method === "terminal.list");
+    assert.deepEqual(listCalls[1]?.params, { labels: { "herdr.space": SPACE } });
+  });
+
+  const missing = join(tempDir("mission-hc-missing-"), "none.sock");
+  assert.equal(
+    await asMac(() => herdrDesktopMultiplexer(fakeApp({}), deps(missing)).sessions!.alive!(SPACE)),
+    null,
+    "stopped core cannot prove a space absent",
+  );
 });
 
-test("a terminal with no root pid is not offered, because it cannot be told from a restored one", async () => {
-  const core = await fakeCore([terminal({ pid: 0 })]);
-  try {
-    const panes = await asMac(() => herdrDesktopMultiplexer(fakeApp({ ls: () => LS() }), deps(core.path)).list());
-    assert.deepEqual(panes, []);
-  } finally {
-    await core.close();
-  }
-});
-
-test("a connection lost after a write is outcome-unknown, so the prompt is not pasted again", async () => {
-  const core = await fakeCore([terminal()], HERDR_CORE_GENERATION, true);
-  try {
+test("a connection lost after a write is outcome-unknown, so the prompt is not pasted again", () =>
+  withFakeCore([terminal()], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     const pasted = await asMac(() => mux.write.paste!(TARGET, "hello"));
     assert.equal(pasted.ok, false);
@@ -262,23 +297,18 @@ test("a connection lost after a write is outcome-unknown, so the prompt is not p
     assert.equal(pasted.submitted, false);
     const keyed = await asMac(() => mux.write.keys(TARGET, ["enter"]));
     assert.equal(keyed.outcomeUnknown, true);
-  } finally {
-    await core.close();
-  }
-});
+  }, { dropAfterWrite: true }));
 
-test("herdr-app never inherits the identity of a Herdr Desktop terminal the daemon runs in", async () => {
-  const core = await fakeCore([terminal()]);
-  const calls: AppCall[] = [];
-  const spawns: { args: readonly string[]; options: Record<string, unknown> }[] = [];
-  let statusReads = 0;
-  try {
+test("herdr-app never inherits the identity of a Herdr Desktop terminal the daemon runs in", () =>
+  withFakeCore([terminal()], async (core) => {
+    const calls: AppCall[] = [];
+    const spawns: { args: readonly string[]; options: Record<string, unknown> }[] = [];
+    let lsReads = 0;
     const inherited = {
       HC_SOCKET: core.path, HC_TERMINAL_ID: "t9", HC_TERMINAL_SOCKET: "/x.sock", HC_SCOPE: "s", KEEP: "1",
     };
     const mux = herdrDesktopMultiplexer(fakeApp({
-      status: () => (++statusReads < 2 ? CLOSED() : run(JSON.stringify({ open: true }))),
-      ls: () => LS(),
+      ls: () => (++lsReads < 2 ? CLOSED() : LS()),
       "do pane.focus": OK_DO,
     }, calls), deps(core.path, {
       env: () => inherited,
@@ -298,27 +328,20 @@ test("herdr-app never inherits the identity of a Herdr Desktop terminal the daem
         assert.equal(env?.[name], undefined, `${name} is dropped`);
       }
     }
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
-test("a finished terminal is refused, and a missing one says it no longer exists", async () => {
+test("a finished terminal is refused, and a missing one says it no longer exists", () => {
   const table = [terminal({ state: "finished" })];
-  const core = await fakeCore(table);
-  try {
+  return withFakeCore(table, async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     assert.match((await asMac(() => mux.write.keys(TARGET, ["enter"]))).error ?? "", /has finished/);
     table.length = 0;
     assert.match((await asMac(() => mux.write.keys(TARGET, ["enter"]))).error ?? "", /no longer exists/);
-  } finally {
-    await core.close();
-  }
+  });
 });
 
-test("keys are sent by herdr-core name, and paste reports that it submitted", async () => {
-  const core = await fakeCore([terminal()]);
-  try {
+test("keys are sent by herdr-core name, and paste reports that it submitted", () =>
+  withFakeCore([terminal()], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     assert.equal((await asMac(() => mux.write.keys(TARGET, ["escape", "shift-tab", "enter"]))).ok, true);
     const keys = core.requests.find((request) => request.method === "terminal.keys");
@@ -330,216 +353,236 @@ test("keys are sent by herdr-core name, and paste reports that it submitted", as
     assert.equal(admitted, 1, "the admission guard runs once, before the send");
     const sent = core.requests.find((request) => request.method === "terminal.send");
     assert.deepEqual(sent?.params, { terminal: "t3", text: "multi\nline" });
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
-test("text a key name cannot type is refused without reaching the core", async () => {
-  const core = await fakeCore([terminal()]);
-  try {
+test("text a key name cannot type is refused without reaching the core", () =>
+  withFakeCore([terminal()], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     const result = await asMac(() => mux.write.text(TARGET, "echo hi!"));
     assert.equal(result.ok, false);
     assert.match(result.error ?? "", /cannot type "!"/);
     assert.equal(core.connectionCount, 0);
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
-test("a core speaking another generation is refused before the request is sent", async () => {
-  const core = await fakeCore([terminal()], HERDR_CORE_GENERATION + 1);
-  try {
+test("a core speaking another generation is refused before the request is sent", () =>
+  withFakeCore([terminal()], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     const result = await asMac(() => mux.write.keys(TARGET, ["enter"]));
     assert.equal(result.ok, false);
     assert.match(result.error ?? "", /protocol generation/);
     assert.deepEqual(coreRequests(core.requests), []);
-  } finally {
-    await core.close();
-  }
-});
+  }, { generation: HERDR_CORE_GENERATION + 1 }));
 
-test("a launch opens a space, checks it is on this core and that the program started", async () => {
-  const core = await fakeCore([terminal()]);
-  const calls: AppCall[] = [];
-  try {
-    const mux = herdrDesktopMultiplexer(fakeApp({
-      "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
-    }, calls), deps(core.path));
+test("a launch opens a space, checks it is on this core and that the program started", () =>
+  withFakeCore([terminal()], async (core) => {
+    const calls: AppCall[] = [];
+    const mux = herdrDesktopMultiplexer(fakeApp({ "do space.new": NEW_SPACE }, calls), deps(core.path));
     const result = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude", "--model", "x y"], select: false, sidePane: false,
+      ...LAUNCH_SPEC, argv: ["claude", "--model", "x y"],
     }));
     assert.deepEqual(result, { ok: true, outcomeUnknown: false, session: SPACE });
     assert.deepEqual(calls[0]?.args.slice(0, 2), ["do", "space.new"]);
     assert.deepEqual(JSON.parse(calls[0]!.args[2]!), {
       name: "api", folder: "/repo", argv: ["claude", "--model", "x y"], focus: false, machine: "",
     });
-  } finally {
-    await core.close();
-  }
+  }));
+
+test("a launch accepts a symlink-aliased cwd and rolls back a mismatched cwd", async () => {
+  const root = tempDir("mission-hc-cwd-");
+  const realRepo = join(root, "real-repo");
+  const aliasRepo = join(root, "alias-repo");
+  mkdirSync(realRepo);
+  symlinkSync(realRepo, aliasRepo);
+
+  await withFakeCore([terminal({ cwd: realpathSync(realRepo) })], async (core) => {
+    const mux = herdrDesktopMultiplexer(fakeApp({ "do space.new": NEW_SPACE }), deps(core.path));
+    assert.deepEqual(
+      await asMac(() => mux.sessions!.spawnDetached({ ...LAUNCH_SPEC, cwd: aliasRepo })),
+      { ok: true, outcomeUnknown: false, session: SPACE },
+    );
+  });
+
+  await withFakeCore([terminal({ cwd: "/Users/op" })], async (core) => {
+    const calls: AppCall[] = [];
+    const mux = herdrDesktopMultiplexer(
+      fakeApp({ "do space.new": NEW_SPACE, "do space.close": OK_DO }, calls),
+      deps(core.path),
+    );
+    const bad = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
+    assert.equal(bad.ok, false);
+    assert.equal(bad.outcomeUnknown, false);
+    assert.match(bad.error ?? "", /in \/Users\/op instead of \/repo/);
+    assert.equal(calls.at(-1)?.args[1], "space.close");
+  });
 });
 
-test("a window showing another core is rolled back and named", async () => {
-  const core = await fakeCore([]);
-  const calls: AppCall[] = [];
-  try {
-    const mux = herdrDesktopMultiplexer(fakeApp({
-      "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
-      "do space.close": OK_DO,
-    }, calls), deps(core.path));
-    const result = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false,
-    }));
+test("a window showing another core is rolled back and named", () =>
+  withFakeCore([], async (core) => {
+    const calls: AppCall[] = [];
+    const mux = herdrDesktopMultiplexer(
+      fakeApp({ "do space.new": NEW_SPACE, "do space.close": OK_DO }, calls),
+      deps(core.path),
+    );
+    const result = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
     assert.equal(result.ok, false);
     assert.equal(result.outcomeUnknown, false);
     assert.match(result.error ?? "", /different herdr-core session.*HC_SESSION/);
     assert.deepEqual(JSON.parse(calls[1]!.args[2]!), { id: SPACE, confirmed: true });
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
-test("a program that never takes the pane fails the launch and closes its space", async () => {
-  const core = await fakeCore([terminal({ foreground: { pid: 100, name: "zsh", cwd: "/repo" } })]);
-  const calls: AppCall[] = [];
-  try {
-    const mux = herdrDesktopMultiplexer(fakeApp({
-      "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
-      "do space.close": OK_DO,
-    }, calls), deps(core.path));
-    const result = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false,
-    }));
+test("a program that never takes the pane polls on one core connection, fails, and closes its space", () =>
+  withFakeCore([terminal({ foreground: { pid: 100, name: "zsh", cwd: "/repo" } })], async (core) => {
+    const calls: AppCall[] = [];
+    const mux = herdrDesktopMultiplexer(
+      fakeApp({ "do space.new": NEW_SPACE, "do space.close": OK_DO }, calls),
+      deps(core.path),
+    );
+    const result = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
     assert.equal(result.ok, false);
     assert.match(result.error ?? "", /did not start/);
     assert.equal(calls.at(-1)?.args[1], "space.close");
-  } finally {
-    await core.close();
-  }
-});
+    assert.equal(core.connectionCount, 1, "start polling stays on one handshaked core connection");
+    assert.ok(core.requests.filter((r) => r.method === "terminal.get").length > 10);
+  }));
 
 test("a launch the core cannot confirm keeps its space and says the outcome is unknown", async () => {
-  const core = await fakeCore([terminal({ foreground: null })]);
-  const calls: AppCall[] = [];
-  try {
-    const mux = herdrDesktopMultiplexer(fakeApp({
-      "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
-      "do space.close": OK_DO,
-    }, calls), deps(core.path));
-    const result = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false,
-    }));
+  await withFakeCore([terminal({ foreground: null })], async (core) => {
+    const calls: AppCall[] = [];
+    const mux = herdrDesktopMultiplexer(
+      fakeApp({ "do space.new": NEW_SPACE, "do space.close": OK_DO }, calls),
+      deps(core.path),
+    );
+    const result = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
     assert.equal(result.ok, false);
     assert.equal(result.outcomeUnknown, true);
+    assert.equal(core.connectionCount, 1);
     assert.ok(calls.every((call) => call.args[1] !== "space.close"), "a space that may hold an agent is kept");
+  });
+
+  let gets = 0;
+  const droppedCalls: AppCall[] = [];
+  const dropped = await fakeHerdrSocket((request, socket) => {
+    if (request.method === "hello") send(socket, helloReply(request.id));
+    else if (request.method === "terminal.get") {
+      gets += 1;
+      if (gets === 1) send(socket, { jsonrpc: "2.0", id: request.id, result: terminal({ foreground: { pid: 100, name: "zsh", cwd: "/repo" } }) });
+      else socket.destroy();
+    }
+  });
+  try {
+    const mux = herdrDesktopMultiplexer(
+      fakeApp({ "do space.new": NEW_SPACE, "do space.close": OK_DO }, droppedCalls),
+      deps(dropped.path),
+    );
+    const result = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
+    assert.equal(result.ok, false);
+    assert.equal(result.outcomeUnknown, true);
+    assert.equal(gets, 2, "mid-poll disconnect aborts promptly as unknown");
+    assert.ok(droppedCalls.every((call) => call.args[1] !== "space.close"));
   } finally {
-    await core.close();
+    await dropped.close();
   }
 });
 
-test("a rollback whose close fails is outcome-unknown", async () => {
-  const core = await fakeCore([terminal({ foreground: { pid: 100, name: "zsh", cwd: "/repo" } })]);
-  try {
+test("a rollback whose close fails is outcome-unknown", () =>
+  withFakeCore([terminal({ foreground: { pid: 100, name: "zsh", cwd: "/repo" } })], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({
-      "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
+      "do space.new": NEW_SPACE,
       "do space.close": () => run(JSON.stringify({ error: "busy" }), 1),
     }), deps(core.path));
-    const result = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false,
-    }));
+    const result = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
     assert.equal(result.ok, false);
     assert.equal(result.outcomeUnknown, true);
     assert.match(result.error ?? "", /did not start; closing the space failed/);
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
-test("a closed window fails a launch with the way to open it, and starts nothing else", async () => {
-  const core = await fakeCore([]);
-  const calls: AppCall[] = [];
-  try {
+test("a closed window fails a launch with the way to open it, and starts nothing else", () =>
+  withFakeCore([], async (core) => {
+    const calls: AppCall[] = [];
     const mux = herdrDesktopMultiplexer(fakeApp({ "do space.new": CLOSED }, calls), deps(core.path));
-    const result = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false,
-    }));
+    const result = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
     assert.equal(result.ok, false);
     assert.match(result.error ?? "", /not open\. Open it from Settings > Setup/);
     assert.equal(calls.length, 1);
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
-test("raise opens or raises the window, then focuses the exact terminal", async () => {
-  const core = await fakeCore([terminal()]);
-  const calls: AppCall[] = [];
-  let spawned = 0;
-  let statusReads = 0;
-  try {
+test("focus delegates to raise once, polling ls directly without a separate status call", () =>
+  withFakeCore([terminal()], async (core) => {
+    const calls: AppCall[] = [];
+    let spawned = 0;
+    let lsReads = 0;
     const mux = herdrDesktopMultiplexer(fakeApp({
-      status: () => (++statusReads < 3 ? CLOSED() : run(JSON.stringify({ open: true }))),
-      ls: () => LS(),
+      ls: () => (++lsReads < 3 ? CLOSED() : LS()),
       "do pane.focus": OK_DO,
     }, calls), deps(core.path, { spawnDetached: () => { spawned += 1; return { unref() {} }; } }));
+    assert.equal(mux.select, null);
     const result = await asMac(() => mux.raise!(TARGET));
     assert.deepEqual(result, { ok: true, outcomeUnknown: false });
     assert.equal(spawned, 1);
-    assert.equal(statusReads, 3, "it waits for the window to answer before focusing");
+    assert.equal(lsReads, 3, "it waits for the window to answer ls before focusing");
+    assert.deepEqual(calls.map((c) => c.args[0]), ["ls", "ls", "ls", "do"]);
     assert.deepEqual(JSON.parse(calls.at(-1)!.args[2]!), { terminal: "t3" });
-  } finally {
-    await core.close();
-  }
-});
 
-test("select with the window closed is not an error, because raise opens it", async () => {
-  const core = await fakeCore([terminal()]);
-  try {
-    const mux = herdrDesktopMultiplexer(fakeApp({ "do pane.focus": CLOSED, ls: CLOSED }), deps(core.path));
-    assert.deepEqual(await asMac(() => mux.select!(TARGET)), { ok: true, outcomeUnknown: false });
-  } finally {
-    await core.close();
-  }
-});
+    // Already-open window through actions.focus pays two core checks (before and after the
+    // window answers), one ls, and one pane.focus.
+    const openCalls: AppCall[] = [];
+    const openMux = herdrDesktopMultiplexer(
+      fakeApp({ ls: () => LS(), "do pane.focus": OK_DO }, openCalls),
+      deps(core.path),
+    );
+    const session = {
+      id: "s1",
+      name: "api",
+      runtime: "terminal",
+      terminals: [{
+        kind: "multiplexer", backend: "herdr-app", session: SPACE, sessionName: "api",
+        windowIndex: 1, windowName: "main", paneId: TARGET.paneId,
+      }],
+    } as unknown as Session;
+    const beforeConns = core.connectionCount;
+    const focused = await asMac(() => focus(
+      session,
+      fakeTerminals(fakeMultiplexer(), fakeEmulator(), fakeMultiplexer({ id: "cmux" }), undefined, undefined, undefined, openMux),
+    ));
+    assert.deepEqual(focused, { ok: true });
+    assert.equal(core.connectionCount - beforeConns, 2);
+    assert.deepEqual(openCalls.map((c) => c.args.slice(0, 2)), [["ls"], ["do", "pane.focus"]]);
+  }));
 
-test("serverStopped is true only when no socket answers and no core process runs", async () => {
+test("serverStopped is true only when no socket answers and no core process runs, querying ps once", async () => {
   const missing = join(tempDir("mission-hc-missing-"), "none.sock");
-  const stopped = herdrDesktopMultiplexer(fakeApp({}), deps(missing));
-  assert.equal(await asMac(() => stopped.sessions!.serverStopped!()), true);
+  let psCalls = 0;
+  const countingPs: TerminalExec = async (bin) => {
+    if (bin.endsWith("ps")) {
+      psCalls += 1;
+      return run(`${process.getuid?.() ?? 0} /bin/zsh\n`);
+    }
+    return run("", 1, "unexpected");
+  };
+  assert.equal(await asMac(() => herdrDesktopMultiplexer(countingPs, deps(missing)).sessions!.serverStopped!()), true);
+  assert.equal(psCalls, 1);
+
   const startedAsHc = herdrDesktopMultiplexer(fakeApp({}, [], "/Users/op/.local/bin/hc"), deps(missing));
   assert.equal(await asMac(() => startedAsHc.sessions!.serverStopped!()), false, "a core started as hc is still running");
 
-  const core = await fakeCore([]);
-  try {
-    const running = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
-    assert.equal(await asMac(() => running.sessions!.serverStopped!()), false);
-  } finally {
-    await core.close();
-  }
+  await withFakeCore([], async (core) => {
+    assert.equal(await asMac(() => herdrDesktopMultiplexer(fakeApp({}), deps(core.path)).sessions!.serverStopped!()), false);
+  });
 });
 
 test("off macOS, and with the preview off, every path says why and touches nothing", async () => {
   const calls: AppCall[] = [];
   const missing = join(tempDir("mission-hc-missing-"), "none.sock");
   const mux = herdrDesktopMultiplexer(fakeApp({}, calls), deps(missing));
-  const spec = { name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false };
 
-  const original = process.platform;
-  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
-  setTerminalPreviewFlagReader(() => true);
-  try {
+  await asPlatform("linux", async () => {
     assert.equal(await mux.list(), null);
-    assert.equal((await mux.sessions!.spawnDetached(spec)).error, HERDR_DESKTOP_UNSUPPORTED_REASON);
-  } finally {
-    Object.defineProperty(process, "platform", { value: original, configurable: true });
-    setTerminalPreviewFlagReader(() => false);
-  }
+    assert.equal((await mux.sessions!.spawnDetached(LAUNCH_SPEC)).error, HERDR_DESKTOP_UNSUPPORTED_REASON);
+  });
 
   await asMac(async () => {
     assert.equal(await mux.list(), null);
-    assert.equal((await mux.sessions!.spawnDetached(spec)).error, HERDR_DESKTOP_PREVIEW_OFF);
+    assert.equal((await mux.sessions!.spawnDetached(LAUNCH_SPEC)).error, HERDR_DESKTOP_PREVIEW_OFF);
     assert.equal((await herdrDesktopOpen(fakeApp({}, calls), deps(missing))).error, HERDR_DESKTOP_PREVIEW_OFF);
   }, false);
   assert.deepEqual(calls, []);
@@ -551,17 +594,14 @@ test("Setup's probe reads the core and the window separately", async () => {
     await asMac(() => herdrDesktopProbe(fakeApp({ ls: CLOSED }), deps(missing))),
     { core: { state: "stopped" }, window: "closed" },
   );
-  const core = await fakeCore([terminal()]);
-  try {
+  await withFakeCore([terminal()], async (core) => {
     assert.deepEqual(
       await asMac(() => herdrDesktopProbe(fakeApp({ ls: () => LS() }), deps(core.path))),
       { core: { state: "ready", version: "0.1.23" }, window: "open" },
     );
     const empty = () => run(JSON.stringify({ spaces: [] }));
     assert.equal((await asMac(() => herdrDesktopProbe(fakeApp({ ls: empty }), deps(core.path)))).window, "open");
-  } finally {
-    await core.close();
-  }
+  });
 });
 
 test("Setup and the Open repair refuse a window that shows another core", async () => {
@@ -570,16 +610,12 @@ test("Setup and the Open repair refuse a window that shows another core", async 
       { terminal: "t3", pane: "p1" }, { terminal: "mini/t1", pane: "p2" },
     ] }] }],
   }));
-  const core = await fakeCore([terminal()]);
-  try {
+  await withFakeCore([terminal()], async (core) => {
     const probe = await asMac(() => herdrDesktopProbe(fakeApp({ ls: otherCore }), deps(core.path)));
     assert.equal(probe.core.state, "ready");
     assert.match(typeof probe.window === "object" ? probe.window.failed : "", /different herdr-core session.*HC_SESSION/);
 
-    const opened = await asMac(() => herdrDesktopOpen(
-      fakeApp({ status: () => run(JSON.stringify({ open: true })), ls: otherCore }),
-      deps(core.path),
-    ));
+    const opened = await asMac(() => herdrDesktopOpen(fakeApp({ status: OPEN_STATUS, ls: otherCore }), deps(core.path)));
     assert.equal(opened.ok, false);
     assert.equal(opened.outcomeUnknown, false);
     assert.match(opened.error ?? "", /different herdr-core session/);
@@ -589,42 +625,31 @@ test("Setup and the Open repair refuse a window that shows another core", async 
     }));
     const remote = await asMac(() => herdrDesktopProbe(fakeApp({ ls: remoteOnly }), deps(core.path)));
     assert.equal(remote.window, "open", "terminals on another machine say nothing about this core");
-  } finally {
-    await core.close();
-  }
+  });
 });
 
-test("focus re-checks the pane after the window answers, so a restored shell is never focused", async () => {
+test("raise re-checks the pane after the window answers, so a restored shell is never focused", async () => {
   const terminals = [terminal()];
-  const core = await fakeCore(terminals);
-  try {
-    for (const action of ["select", "raise"] as const) {
-      terminals[0] = terminal();
-      const calls: AppCall[] = [];
-      const mux = herdrDesktopMultiplexer(fakeApp({
-        status: () => run(JSON.stringify({ open: true })),
-        ls: () => {
-          terminals[0] = terminal({ pid: 101 });
-          return LS();
-        },
-        "do pane.focus": OK_DO,
-      }, calls), deps(core.path));
-      const result = await asMac(() => mux[action]!(TARGET));
-      assert.equal(result.ok, false, action);
-      assert.match(result.error ?? "", /no longer the pane Mission Control recorded/);
-      assert.equal(calls.some((call) => call.args[1] === "pane.focus"), false, `${action} never focuses the replacement`);
-    }
-  } finally {
-    await core.close();
-  }
+  await withFakeCore(terminals, async (core) => {
+    const calls: AppCall[] = [];
+    const mux = herdrDesktopMultiplexer(fakeApp({
+      status: OPEN_STATUS,
+      ls: () => {
+        terminals[0] = terminal({ pid: 101 });
+        return LS();
+      },
+      "do pane.focus": OK_DO,
+    }, calls), deps(core.path));
+    const result = await asMac(() => mux.raise!(TARGET));
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /no longer the pane Mission Control recorded/);
+    assert.equal(calls.some((call) => call.args[1] === "pane.focus"), false, "the replacement is never focused");
+  });
 });
 
 test("opening from Setup fails while the window shows a core this daemon cannot reach", async () => {
   const missing = join(tempDir("mission-hc-missing-"), "none.sock");
-  const result = await asMac(() => herdrDesktopOpen(
-    fakeApp({ status: () => run(JSON.stringify({ open: true })) }),
-    deps(missing),
-  ));
+  const result = await asMac(() => herdrDesktopOpen(fakeApp({ status: OPEN_STATUS }), deps(missing)));
   assert.equal(result.ok, false);
   assert.match(result.error ?? "", /no herdr-core answers at .*HC_SESSION/);
 });
@@ -644,9 +669,8 @@ test("the core socket is found in hc's own order", () => {
   assert.equal(at({ XDG_STATE_HOME: "relative" }), "/Users/op/.local/state/herdr-core/default/default.sock");
 });
 
-test("verified reads and writes share one core connection and hello uses no second RPC", async () => {
-  const core = await fakeCore([terminal()]);
-  try {
+test("verified reads and writes share one core connection and hello uses no second RPC", () =>
+  withFakeCore([terminal()], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     assert.equal(await asMac(() => mux.capture!(TARGET)), "screen text");
     assert.equal(core.connectionCount, 1, "capture checks identity and reads on one connection");
@@ -658,58 +682,33 @@ test("verified reads and writes share one core connection and hello uses no seco
     const probed = await asMac(() => herdrDesktopProbe(fakeApp({ ls: () => LS() }), deps(core.path)));
     assert.deepEqual(probed, { core: { state: "ready", version: "0.1.23" }, window: "open" });
     assert.equal(core.requests.some((request) => request.method === "server.status"), false);
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
 test("mismatched or duplicate JSON-RPC response ids never double-write or mask outcome-unknown", async () => {
-  const duplicateHello = await fakeHerdrSocket((request, socket) => {
-    if (request.method === "hello") {
-      send(socket, { jsonrpc: "2.0", id: 1, result: { generation: HERDR_CORE_GENERATION, version: "0.1.23", core: { id: "core-1" } } });
-      return;
+  const cases = [
+    { label: "duplicate hello id", reply: helloReply(1) },
+    { label: "error for another id", reply: { jsonrpc: "2.0", id: 99, error: { code: -32000, message: "stray refusal" } } },
+  ];
+  for (const { label, reply } of cases) {
+    const socket = await fakeHerdrSocket((request, conn) => {
+      if (request.method === "hello") send(conn, helloReply(request.id));
+      else if (request.method === "terminal.get") send(conn, { jsonrpc: "2.0", id: request.id, result: terminal() });
+      else send(conn, reply);
+    });
+    try {
+      const mux = herdrDesktopMultiplexer(fakeApp({}), deps(socket.path));
+      const pasted = await asMac(() => mux.write.paste!(TARGET, "once"));
+      assert.equal(pasted.ok, false, label);
+      assert.equal(pasted.outcomeUnknown, true, label);
+      assert.equal(socket.requests.filter((r) => r.method === "terminal.send").length, 1, label);
+    } finally {
+      await socket.close();
     }
-    if (request.method === "terminal.get") {
-      send(socket, { jsonrpc: "2.0", id: request.id, result: terminal() });
-      return;
-    }
-    // Reply to terminal.send with a duplicate id: 1 instead of its own id.
-    send(socket, { jsonrpc: "2.0", id: 1, result: { generation: HERDR_CORE_GENERATION, version: "0.1.23", core: { id: "core-1" } } });
-  });
-  try {
-    const mux = herdrDesktopMultiplexer(fakeApp({}), deps(duplicateHello.path));
-    const pasted = await asMac(() => mux.write.paste!(TARGET, "once"));
-    assert.equal(pasted.ok, false);
-    assert.equal(pasted.outcomeUnknown, true);
-    assert.equal(duplicateHello.requests.filter((r) => r.method === "terminal.send").length, 1);
-  } finally {
-    await duplicateHello.close();
-  }
-
-  const wrongErrorId = await fakeHerdrSocket((request, socket) => {
-    if (request.method === "hello") {
-      send(socket, { jsonrpc: "2.0", id: 1, result: { generation: HERDR_CORE_GENERATION, version: "0.1.23", core: { id: "core-1" } } });
-      return;
-    }
-    if (request.method === "terminal.get") {
-      send(socket, { jsonrpc: "2.0", id: request.id, result: terminal() });
-      return;
-    }
-    send(socket, { jsonrpc: "2.0", id: 99, error: { code: -32000, message: "stray refusal" } });
-  });
-  try {
-    const mux = herdrDesktopMultiplexer(fakeApp({}), deps(wrongErrorId.path));
-    const pasted = await asMac(() => mux.write.paste!(TARGET, "once"));
-    assert.equal(pasted.ok, false);
-    assert.equal(pasted.outcomeUnknown, true, "an error for another id cannot prove the write was refused");
-  } finally {
-    await wrongErrorId.close();
   }
 });
 
-test("beforePaste runs after verification and rejects before any send bytes are written", async () => {
-  const core = await fakeCore([terminal()]);
-  try {
+test("beforePaste runs after verification and rejects before any send bytes are written", () =>
+  withFakeCore([terminal()], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     await assert.rejects(
       () => asMac(() => mux.write.paste!(TARGET, "secret", () => { throw new Error("draining"); })),
@@ -721,14 +720,10 @@ test("beforePaste runs after verification and rejects before any send bytes are 
     const stale = await asMac(() => mux.write.paste!({ ...TARGET, paneId: "t3@999" }, "secret", () => { called += 1; }));
     assert.equal(stale.ok, false);
     assert.equal(called, 0, "beforePaste does not run when identity verification refuses");
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
 test("empty writes still honor host gates and pane identity without sending an empty keys RPC", async () => {
-  const core = await fakeCore([terminal({ pid: 999 })]);
-  try {
+  await withFakeCore([terminal({ pid: 999 })], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
     await asMac(async () => {
       assert.equal((await mux.write.text(TARGET, "")).error, HERDR_DESKTOP_PREVIEW_OFF);
@@ -747,53 +742,36 @@ test("empty writes still honor host gates and pane identity without sending an e
     const staleKeys = await asMac(() => mux.write.keys(TARGET, []));
     assert.equal(staleKeys.ok, false);
     assert.match(staleKeys.error ?? "", /no longer the pane Mission Control recorded/);
-  } finally {
-    await core.close();
-  }
+  });
 
-  const live = await fakeCore([terminal()]);
-  try {
+  await withFakeCore([terminal()], async (live) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(live.path));
     assert.deepEqual(await asMac(() => mux.write.text(TARGET, "")), { ok: true, outcomeUnknown: false });
     assert.deepEqual(await asMac(() => mux.write.keys(TARGET, [])), { ok: true, outcomeUnknown: false });
     assert.equal(live.requests.some((r) => r.method === "terminal.keys"), false);
-  } finally {
-    await live.close();
-  }
+  });
 });
 
 test("discovery skips herdr-app ls when no live shown terminal exists and rejects duplicate addresses", async () => {
-  const idle = await fakeCore([terminal({ labels: {} }), terminal({ address: "t4", state: "finished" })]);
   const calls: AppCall[] = [];
-  try {
-    const panes = await asMac(() => herdrDesktopMultiplexer(fakeApp({}, calls), deps(idle.path)).list());
-    assert.deepEqual(panes, []);
+  await withFakeCore([terminal({ labels: {} }), terminal({ address: "t4", state: "finished" })], async (idle) => {
+    assert.deepEqual(await asMac(() => herdrDesktopMultiplexer(fakeApp({}, calls), deps(idle.path)).list()), []);
     assert.deepEqual(calls, [], "idle core costs no herdr-app subprocess");
-  } finally {
-    await idle.close();
-  }
+  });
 
-  const dup = await fakeCore([terminal(), terminal({ pid: 101 })]);
-  try {
-    const panes = await asMac(() => herdrDesktopMultiplexer(fakeApp({}, calls), deps(dup.path)).list());
-    assert.equal(panes, null);
+  await withFakeCore([terminal(), terminal({ pid: 101 })], async (dup) => {
+    assert.equal(await asMac(() => herdrDesktopMultiplexer(fakeApp({}, calls), deps(dup.path)).list()), null);
     assert.deepEqual(calls, [], "duplicate address aborts before spawning herdr-app");
-  } finally {
-    await dup.close();
-  }
+  });
 
-  const finishedTwin = await fakeCore([terminal({ state: "finished", pid: 99 }), terminal()]);
-  try {
+  await withFakeCore([terminal({ state: "finished", pid: 99 }), terminal()], async (finishedTwin) => {
     const panes = await asMac(() => herdrDesktopMultiplexer(fakeApp({ ls: () => LS() }), deps(finishedTwin.path)).list());
     assert.deepEqual(panes?.map((pane) => pane.paneId), ["t3@100"], "a finished twin is not a duplicate");
-  } finally {
-    await finishedTwin.close();
-  }
+  });
 });
 
-test("an unanswered write times out as outcome-unknown and is not sent twice", async () => {
-  const core = await fakeCore([terminal()], HERDR_CORE_GENERATION, false, ["terminal.send", "terminal.keys"]);
-  try {
+test("an unanswered write times out as outcome-unknown and is not sent twice", () =>
+  withFakeCore([terminal()], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path, { sendTimeoutMs: 50, actionTimeoutMs: 50 }));
     const pasted = await asMac(() => mux.write.paste!(TARGET, "hello"));
     assert.equal(pasted.ok, false);
@@ -803,26 +781,13 @@ test("an unanswered write times out as outcome-unknown and is not sent twice", a
     assert.equal(keyed.ok, false);
     assert.equal(keyed.outcomeUnknown, true);
     assert.equal(core.requests.filter((r) => r.method === "terminal.send").length, 1);
-  } finally {
-    await core.close();
-  }
-});
+  }, { unanswered: ["terminal.send", "terminal.keys"] }));
 
-test("select leaves an unshown pane to raise, and raise refuses one the window never shows", async () => {
-  const core = await fakeCore([terminal()]);
-  const wrongWindow = () => run(JSON.stringify({
-    spaces: [{ id: OTHER_SPACE, name: "other", tabs: [{ id: "tb1", name: "main", terminals: [{ terminal: "t3", pane: "p1" }] }] }],
-  }));
-  const calls: AppCall[] = [];
-  try {
-    const mux = herdrDesktopMultiplexer(fakeApp({
-      status: () => run(JSON.stringify({ open: true })),
-      ls: wrongWindow,
-      "do pane.focus": OK_DO,
-    }, calls), deps(core.path));
-
-    assert.deepEqual(await asMac(() => mux.select!(TARGET)), { ok: true, outcomeUnknown: false });
-
+test("raise refuses a pane the window never shows and waits for cold-start hydration", () =>
+  withFakeCore([terminal()], async (core) => {
+    const wrongWindow = () => LS("other", OTHER_SPACE);
+    const calls: AppCall[] = [];
+    const mux = herdrDesktopMultiplexer(fakeApp({ ls: wrongWindow, "do pane.focus": OK_DO }, calls), deps(core.path));
     const raised = await asMac(() => mux.raise!(TARGET));
     assert.equal(raised.ok, false);
     assert.match(raised.error ?? "", /does not show terminal t3.*HC_SESSION/);
@@ -831,7 +796,6 @@ test("select leaves an unshown pane to raise, and raise refuses one the window n
     // Cold-start window that reports empty spaces briefly before hydrating still succeeds.
     let lsCalls = 0;
     const hydrating = herdrDesktopMultiplexer(fakeApp({
-      status: () => run(JSON.stringify({ open: true })),
       ls: () => (++lsCalls < 3 ? run(JSON.stringify({ spaces: [] })) : LS()),
       "do pane.focus": OK_DO,
     }), deps(core.path));
@@ -841,27 +805,21 @@ test("select leaves an unshown pane to raise, and raise refuses one the window n
     // A window that shows other spaces first is polled until ours appears.
     let otherCalls = 0;
     const settling = herdrDesktopMultiplexer(fakeApp({
-      status: () => run(JSON.stringify({ open: true })),
       ls: () => (++otherCalls < 3 ? wrongWindow() : LS()),
       "do pane.focus": OK_DO,
     }), deps(core.path));
     assert.deepEqual(await asMac(() => settling.raise!(TARGET)), { ok: true, outcomeUnknown: false });
     assert.equal(otherCalls, 3);
-  } finally {
-    await core.close();
-  }
-});
+  }));
 
-test("kill and timed-out app mutations keep outcomeUnknown and never spawn an extra ls", async () => {
-  const core = await fakeCore([terminal()]);
-  const calls: AppCall[] = [];
-  try {
+test("kill, rename, and timed-out app mutations keep outcomeUnknown and never spawn an extra ls", () =>
+  withFakeCore([terminal()], async (core) => {
+    const calls: AppCall[] = [];
     const timedOut: TerminalExec = async (_bin, args) => {
       calls.push({ args, env: undefined });
       return { stdout: JSON.stringify({ error: "partial" }), stderr: "herdr-app: no Herdr window", code: 1, outcomeUnknown: true, overflowed: false };
     };
-    const mux = herdrDesktopMultiplexer(timedOut, deps(core.path));
-    const killed = await asMac(() => mux.sessions!.kill!(SPACE));
+    const killed = await asMac(() => herdrDesktopMultiplexer(timedOut, deps(core.path)).sessions!.kill!(SPACE));
     assert.equal(killed.ok, false);
     assert.equal(killed.outcomeUnknown, true, "timed-out space.close stays outcome-unknown");
     assert.equal(calls.length, 1, "no second herdr-app ls runs to guess why close failed");
@@ -869,44 +827,40 @@ test("kill and timed-out app mutations keep outcomeUnknown and never spawn an ex
     const overflowed: TerminalExec = async () => ({
       stdout: "", stderr: "maxBuffer exceeded", code: 1, outcomeUnknown: false, overflowed: true,
     });
-    const spawned = await asMac(() => herdrDesktopMultiplexer(overflowed, deps(core.path)).sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false,
-    }));
+    const spawned = await asMac(() => herdrDesktopMultiplexer(overflowed, deps(core.path)).sessions!.spawnDetached(LAUNCH_SPEC));
     assert.equal(spawned.ok, false);
     assert.equal(spawned.outcomeUnknown, true, "overflowed space.new stays outcome-unknown");
 
     const closedCalls: AppCall[] = [];
-    const closedKill = await asMac(() => herdrDesktopMultiplexer(
-      fakeApp({ "do space.close": CLOSED }, closedCalls),
+    const closedMux = herdrDesktopMultiplexer(
+      fakeApp({ "do space.close": CLOSED, "do space.rename": CLOSED }, closedCalls),
       deps(core.path),
-    ).sessions!.kill!(SPACE));
+    );
+    const closedKill = await asMac(() => closedMux.sessions!.kill!(SPACE));
     assert.equal(closedKill.ok, false);
     assert.equal(closedKill.outcomeUnknown, false);
     assert.match(closedKill.error ?? "", /not open, so its space cannot be closed/);
-    assert.equal(closedCalls.length, 1, "WINDOW_CLOSED is read from space.close itself");
-  } finally {
-    await core.close();
-  }
-});
+    const closedRename = await asMac(() => closedMux.sessions!.rename(SPACE, "new"));
+    assert.equal(closedRename.ok, false);
+    assert.equal(closedRename.outcomeUnknown, false);
+    assert.match(closedRename.error ?? "", /not open, so its space cannot be renamed/);
+    assert.equal(closedCalls.length, 2, "WINDOW_CLOSED is read from space.close and space.rename themselves");
+  }));
 
 test("connect failures outside missing or refused sockets are not classified as core stopped", async () => {
   const eaccesDeps: Partial<DesktopClientDeps> = deps("/unused.sock", {
-    connect: () => {
-      const error = Object.assign(new Error("permission denied"), { code: "EACCES" });
-      throw error;
-    },
+    connect: () => { throw Object.assign(new Error("permission denied"), { code: "EACCES" }); },
   });
-  const probe = await asMac(() => herdrDesktopProbe(fakeApp({ ls: () => LS() }), eaccesDeps));
+  const probe = await asMac(() => herdrDesktopProbe(fakeApp({ status: OPEN_STATUS }), eaccesDeps));
   assert.equal(probe.core.state, "failed");
   assert.match(probe.core.state === "failed" ? probe.core.error : "", /EACCES/);
 });
 
-test("raiseWindow reports async spawn errors immediately as outcome-known failures", async () => {
-  const core = await fakeCore([terminal()]);
-  let statusCalls = 0;
-  try {
+test("raise reports async spawn errors immediately as outcome-known failures", () =>
+  withFakeCore([terminal()], async (core) => {
+    let lsCalls = 0;
     const mux = herdrDesktopMultiplexer(fakeApp({
-      status: () => { statusCalls += 1; return CLOSED(); },
+      ls: () => { lsCalls += 1; return CLOSED(); },
     }), deps(core.path, {
       spawnDetached: () => ({
         on(_event, listener) { queueMicrotask(() => listener(new Error("spawn ENOENT"))); },
@@ -917,18 +871,14 @@ test("raiseWindow reports async spawn errors immediately as outcome-known failur
     assert.equal(result.ok, false);
     assert.equal(result.outcomeUnknown, false);
     assert.match(result.error ?? "", /spawn ENOENT/);
-    assert.equal(statusCalls, 1, "exits immediately instead of polling until deadline");
-  } finally {
-    await core.close();
-  }
-});
+    assert.equal(lsCalls, 1, "exits immediately instead of polling until deadline");
+  }));
 
 test("herdrDesktopOpen waits for core startup after window opens and fails fast on protocol mismatch", async () => {
-  const core = await fakeCore([]);
-  let connects = 0;
-  try {
+  await withFakeCore([], async (core) => {
+    let connects = 0;
     const result = await asMac(() => herdrDesktopOpen(
-      fakeApp({ status: () => run(JSON.stringify({ open: true })) }),
+      fakeApp({ status: OPEN_STATUS }),
       deps(core.path, {
         connect: (socketPath) => {
           connects += 1;
@@ -939,15 +889,12 @@ test("herdrDesktopOpen waits for core startup after window opens and fails fast 
     ));
     assert.deepEqual(result, { ok: true, outcomeUnknown: false });
     assert.equal(connects, 4, "three tries for the core, then one read to compare it with the window");
-  } finally {
-    await core.close();
-  }
+  });
 
-  const mismatch = await fakeCore([], HERDR_CORE_GENERATION + 1);
-  let mismatchConnects = 0;
-  try {
+  await withFakeCore([], async (mismatch) => {
+    let mismatchConnects = 0;
     const result = await asMac(() => herdrDesktopOpen(
-      fakeApp({ status: () => run(JSON.stringify({ open: true })) }),
+      fakeApp({ status: OPEN_STATUS }),
       deps(mismatch.path, {
         connect: (socketPath) => {
           mismatchConnects += 1;
@@ -958,13 +905,11 @@ test("herdrDesktopOpen waits for core startup after window opens and fails fast 
     assert.equal(result.ok, false);
     assert.match(result.error ?? "", /protocol generation/);
     assert.equal(mismatchConnects, 1, "incompatible core is not retried");
-  } finally {
-    await mismatch.close();
-  }
+  }, { generation: HERDR_CORE_GENERATION + 1 });
 
   let missingConnects = 0;
   const missing = await asMac(() => herdrDesktopOpen(
-    fakeApp({ status: () => run(JSON.stringify({ open: true })) }),
+    fakeApp({ status: OPEN_STATUS }),
     deps("/nonexistent/hc.sock", {
       connect: () => {
         missingConnects += 1;
@@ -981,117 +926,79 @@ test("spawnDetached rolls back when daemon core is stopped, skips duplicate get,
   // Daemon core stopped while window opened a space on another core: roll back instead of leaking.
   const missing = join(tempDir("mission-hc-missing-"), "none.sock");
   const stoppedCalls: AppCall[] = [];
-  const stoppedLaunch = await asMac(() => herdrDesktopMultiplexer(fakeApp({
-    "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
-    "do space.close": OK_DO,
-  }, stoppedCalls), deps(missing)).sessions!.spawnDetached({
-    name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false,
-  }));
+  const stoppedLaunch = await asMac(() => herdrDesktopMultiplexer(
+    fakeApp({ "do space.new": NEW_SPACE, "do space.close": OK_DO }, stoppedCalls),
+    deps(missing),
+  ).sessions!.spawnDetached(LAUNCH_SPEC));
   assert.equal(stoppedLaunch.ok, false);
   assert.equal(stoppedLaunch.outcomeUnknown, false);
   assert.match(stoppedLaunch.error ?? "", /HC_SESSION/);
   assert.equal(stoppedCalls.at(-1)?.args[1], "space.close");
 
   // Fast launch evaluates the initial terminal.get without an immediate second poll, and splits only in the recorded space.
-  const core = await fakeCore([terminal()]);
-  const splitCalls: AppCall[] = [];
-  try {
+  await withFakeCore([terminal()], async (core) => {
+    const splitCalls: AppCall[] = [];
     const mux = herdrDesktopMultiplexer(fakeApp({
-      "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
+      "do space.new": NEW_SPACE,
       ls: () => LS(),
       "do pane.split": () => run(JSON.stringify({ terminal: "t4" })),
     }, splitCalls), deps(core.path));
-    const launched = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: true,
-    }));
+    const launched = await asMac(() => mux.sessions!.spawnDetached({ ...LAUNCH_SPEC, sidePane: true }));
     assert.deepEqual(launched, { ok: true, outcomeUnknown: false, session: SPACE });
     assert.equal(core.requests.filter((r) => r.method === "terminal.get").length, 1, "initial get answers launchStarted");
     assert.deepEqual(JSON.parse(splitCalls.at(-1)!.args[2]!), { direction: "right", pane: "p1" });
-  } finally {
-    await core.close();
-  }
+  });
 
   // pid: 0 is unknown, never falsely treated as foreground !== 0.
-  const noPid = await fakeCore([terminal({ pid: 0 })]);
-  try {
-    const mux = herdrDesktopMultiplexer(fakeApp({
-      "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
-      "do space.close": OK_DO,
-    }), deps(noPid.path));
-    const unknown = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false,
-    }));
+  await withFakeCore([terminal({ pid: 0 })], async (noPid) => {
+    const mux = herdrDesktopMultiplexer(
+      fakeApp({ "do space.new": NEW_SPACE, "do space.close": OK_DO }),
+      deps(noPid.path),
+    );
+    const unknown = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
     assert.equal(unknown.ok, false);
     assert.equal(unknown.outcomeUnknown, true);
-  } finally {
-    await noPid.close();
-  }
+  });
 
   // Space label changing mid-poll aborts launch and rolls back instead of reading another space's foreground pid.
   const replacedCalls: AppCall[] = [];
   let gets = 0;
   const replacedCore = await fakeHerdrSocket((request, socket) => {
-    if (request.method === "hello") {
-      send(socket, { jsonrpc: "2.0", id: request.id, result: { generation: HERDR_CORE_GENERATION, version: "0.1.23", core: { id: "core-1" } } });
-      return;
-    }
-    if (request.method === "terminal.get") {
+    if (request.method === "hello") send(socket, helloReply(request.id));
+    else if (request.method === "terminal.get") {
       gets += 1;
       const entry = gets === 1
         ? terminal({ foreground: { pid: 100, name: "zsh", cwd: "/repo" } })
         : terminal({ labels: { "herdr.space": OTHER_SPACE }, foreground: { pid: 200, name: "claude", cwd: "/repo" } });
       send(socket, { jsonrpc: "2.0", id: request.id, result: entry });
-      return;
+    } else {
+      send(socket, { jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "unknown" } });
     }
-    send(socket, { jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "unknown" } });
   });
   try {
-    const mux = herdrDesktopMultiplexer(fakeApp({
-      "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
-      "do space.close": OK_DO,
-    }, replacedCalls), deps(replacedCore.path));
-    const res = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: false,
-    }));
+    const mux = herdrDesktopMultiplexer(
+      fakeApp({ "do space.new": NEW_SPACE, "do space.close": OK_DO }, replacedCalls),
+      deps(replacedCore.path),
+    );
+    const res = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
     assert.equal(res.ok, false);
     assert.equal(res.outcomeUnknown, false);
+    assert.equal(replacedCore.connectionCount, 1);
     assert.equal(replacedCalls.at(-1)?.args[1], "space.close");
   } finally {
     await replacedCore.close();
   }
 
   // sidePane split refuses a colliding terminal address in another space without failing the launch.
-  const wrongSpaceCore = await fakeCore([terminal()]);
-  const wrongSpaceCalls: AppCall[] = [];
-  try {
+  await withFakeCore([terminal()], async (wrongSpaceCore) => {
+    const wrongSpaceCalls: AppCall[] = [];
     const mux = herdrDesktopMultiplexer(fakeApp({
-      "do space.new": () => run(JSON.stringify({ space: SPACE, tab: "tb1", terminal: "t3" })),
-      ls: () => run(JSON.stringify({
-        spaces: [{ id: OTHER_SPACE, name: "other", tabs: [{ id: "tb1", name: "main", terminals: [{ terminal: "t3", pane: "p9" }] }] }],
-      })),
+      "do space.new": NEW_SPACE,
+      ls: () => LS("other", OTHER_SPACE, "p9"),
       "do pane.split": () => run(JSON.stringify({ terminal: "t9" })),
     }, wrongSpaceCalls), deps(wrongSpaceCore.path));
-    const launched = await asMac(() => mux.sessions!.spawnDetached({
-      name: "api", cwd: "/repo", argv: ["claude"], select: false, sidePane: true,
-    }));
+    const launched = await asMac(() => mux.sessions!.spawnDetached({ ...LAUNCH_SPEC, sidePane: true }));
     assert.deepEqual(launched, { ok: true, outcomeUnknown: false, session: SPACE });
     assert.equal(wrongSpaceCalls.some((c) => c.args[1] === "pane.split"), false);
-  } finally {
-    await wrongSpaceCore.close();
-  }
-});
-
-test("serverStopped queries ps once for both herdr-core and hc", async () => {
-  const missing = join(tempDir("mission-hc-missing-"), "none.sock");
-  let psCalls = 0;
-  const exec: TerminalExec = async (bin) => {
-    if (bin.endsWith("ps")) {
-      psCalls += 1;
-      return run(`${process.getuid?.() ?? 0} /bin/zsh\n`);
-    }
-    return run("", 1, "unexpected");
-  };
-  const stopped = herdrDesktopMultiplexer(exec, deps(missing));
-  assert.equal(await asMac(() => stopped.sessions!.serverStopped!()), true);
-  assert.equal(psCalls, 1);
+  });
 });

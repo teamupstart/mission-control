@@ -38,6 +38,7 @@ export function forgetTerminalTargets(): void {
   generation += 1;
   cached = null;
   inFlight = null;
+  memoPreviews = null;
 }
 
 /**

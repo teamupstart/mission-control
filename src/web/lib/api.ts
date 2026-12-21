@@ -879,6 +879,14 @@ export type RepoSetupChoiceResult =
   | { ok: true; answer: RepoSetupChoiceAnswer }
   | { ok: false; refusal: RepoSetupRefusal | null; receipt: string };
 
+/**
+ * How long a choice may take before the form stops waiting. Start looks for an earlier setup pull
+ * request on GitHub (up to 20 s) before it files, so this is well past the daemon's own work and
+ * only ends a request that never completes, which would leave every choice disabled. A choice that
+ * did go through is picked up by the `repo_setup_changed` reread.
+ */
+export const REPO_SETUP_REQUEST_TIMEOUT_MS = 90_000;
+
 export async function chooseRepoSetup(repoRoot: string, repoName: string, choice: RepoSetupChoice): Promise<RepoSetupChoiceResult> {
   const unavailable = (): RepoSetupChoiceResult => ({
     ok: false,
@@ -890,6 +898,7 @@ export async function chooseRepoSetup(repoRoot: string, repoName: string, choice
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ repoRoot, choice }),
+      signal: AbortSignal.timeout(REPO_SETUP_REQUEST_TIMEOUT_MS),
     });
     const body: unknown = await res.json().catch(() => null);
     if (res.ok) {

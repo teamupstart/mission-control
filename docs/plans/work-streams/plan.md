@@ -2,7 +2,12 @@
 
 Status: scope with every product decision made. Drafted 2026-12-19, then refined the same day in
 a grill session with Jordan (five rounds, D1 to D21 below). Implementation waits on the Phase 0
-mock-up review (D22). Owner: Jordan.
+mock-up review (D22 and D23). Owner: Jordan.
+
+The [phase index](phased-plan.md) records the merge gates, current repository findings and
+verification owners. Jordan chose repository-native planning on 2026-12-20 to keep the
+phase guides beside this tracked source. Review uses static HTML and an Inbox decision on
+the text. Only the Markdown goes into the planning pull request.
 
 ## Goal
 
@@ -72,6 +77,16 @@ implementation task depends on the Phase 0 task. Before Phase 0 completes, it up
 waiting implementation task so that the task names the selected mock-ups it must build. See
 [Task structure](#task-structure).
 
+### Additional decisions from the phasing interview, 2026-12-20
+
+- **D24.** When a never-used work stream is selected by a recurring mission or task source,
+  Delete shows the references and requires reassignment first. It never silently redirects
+  future work to Default.
+- **D25.** When an Inbox action, voice command or direct link opens a session outside the
+  window's stream filter, reveal it in All streams in that window.
+- **D26.** In the first dashboard release, voice can select an existing open work stream or
+  Default in Dispatch. Keep the four guided steps.
+
 ## Design
 
 ### 1. Membership lives on the task
@@ -104,20 +119,25 @@ A new table, `work_streams`:
 | `name` | Trimmed, 1 to 48 characters. Unique case-insensitively among all streams that exist, open or archived, so reopening never clashes. Creating a name an archived stream holds is refused with "Reopen it or choose another name". |
 | `color` | One swatch from the same fixed palette as the repository group swatch (D15). |
 | `status` | `open` or `archived`. |
-| `first_task_at` | Set once, when the first task joins. Deletion is allowed only while it is `NULL` (D18). |
+| `first_task_at` | Set once, when the first task joins. Deletion requires `NULL` and no current references (D18, D24). |
 | `created_at`, `archived_at`, `updated_at` | Timestamps. |
 
 Each open stream also carries task counts by status (`backlog`, `active`, `hibernated`,
 `done`, `failed`, `cancelled`), a count of open sessions, and a needs-you count, all computed by
-the daemon. The browser cannot count them itself: the Registry keeps only the 50 most recent
-finished tasks (`RECENT_TERMINAL_TASKS`) and emits `task_remove` for older ones.
+the daemon. The browser cannot count them itself: the Registry limits evictable finished tasks to the 50 most recent
+rows (`RECENT_TERMINAL_TASKS`) and emits `task_remove` for older ones.
 
 **Bounds** (the change contracts require them to be stated and pinned by a test):
 
 - At most 50 open streams through creation or a manual reopen. An automatic reopen (D7, D21)
   is never refused, because refusing it would strand live work.
-- The snapshot carries the open streams plus the 20 most recently archived.
-- Older archived streams are fetched page by page from the Work streams page.
+- Each reconnect snapshot carries at most **50 open** named summaries in ascending id order
+  and **20 archived** summaries by descending archive time, then descending id. Default
+  counts sit separately. Include totals, continuation cursors and the needs-you count for
+  open streams outside the window. Keep repository, task and session lists out of summaries.
+- Both collections are paged. Every stream remains reachable through the list and by id,
+  including one automatically reopened beyond the first 50. Absence from the snapshot
+  never proves a stream was archived or deleted.
 
 ### 3. Completion and reopening
 
@@ -131,13 +151,14 @@ it and the dashboard explains with it:
 | Open sessions whose tasks are all finished | Enabled. The dialog lists them and offers **Close N sessions**, which runs Complete & close for each. It can be declined (D6). |
 | Only done, failed or cancelled tasks | Enabled, with a plain confirmation. |
 
-- The route re-reads the counts inside its transaction and refuses with the same reason if
-  anything changed after the dialog opened.
+- The route checks the dialog snapshot before acting and re-reads readiness in the archive
+  transaction. Reject unexpected changes. Report partial cancellations and leave the stream
+  open on failure. Close confirmed sessions only after commit.
 - Archiving sets `status = archived` and `archived_at`. Tasks keep their stream id, so a reopened
   stream has its history intact.
 - Dispatching or moving a task into an archived stream is refused, and the pickers never list
   archived streams.
-- **Automatic reopen (D7, D21).** On every task write, the daemon checks whether the task's
+- **Automatic reopen (D7, D21).** On every task write while enabled, the daemon checks whether the task's
   stream is archived and the task is non-terminal or newly created. If so it reopens the stream
   in the same transaction and emits a status notice: "Payments v2 reopened: Fix retry backoff
   is working again". The rule lives in one place, so requeue, retry, `reopenIfWorkResumed`,
@@ -204,8 +225,7 @@ Fleet  Library  Runs  Scouts            [◆ Payments v2  ▾  ×]  [Filter sess
 
 - It is preselected from the filter (D9), and **New work stream…** creates one inline.
 - It touches `DispatchDraft`, `EMPTY_DISPATCH_DRAFT`, `draftsEqual`, `draftFromTask`,
-  `taskUpdatePatch`, `nativeDispatchInput` and `DispatchSchema`, and optionally the voice form
-  targets.
+  `taskUpdatePatch`, `nativeDispatchInput` and `DispatchSchema`, and the voice form targets (D26).
 - The guided pass keeps its four steps. The field is prefilled, so it needs no step.
 
 **Session.** A stream chip in the `.detail-sub` band of `ConsoleDetail`, beside
@@ -223,7 +243,7 @@ stream**.
 command palette, modelled on `EnsembleRuns` and the recurring missions' archive:
 
 - open streams with counts, the repositories they touch, and needs-you;
-- rename, colour, **Mark complete** (section 3), and delete for a stream that never had a task;
+- rename, colour, **Mark complete** (section 3), and delete for a stream that never had a task and has no remaining references (D24);
 - a **Completed** section, paged, with **Reopen**.
 
 **Command palette.** A provider listing open streams ("Filter to Payments v2"), plus **New work
@@ -234,7 +254,9 @@ stream**.
 **Routes (Phase 1).** All mutations are parsed with `parseBody` and limited to operator callers
 (D12):
 
-- `GET /api/work-streams` (`?status=archived&cursor=` for history)
+- `GET /api/work-streams?status=open&cursor=…` (open by default, at most 50 per page)
+- `GET /api/work-streams?status=archived&cursor=…` (at most 20 per page)
+- `GET /api/work-streams/:id` for a specific stream, including one outside the snapshot
 - `POST /api/work-streams`
 - `POST /api/work-streams/:id/update` (name, colour)
 - `POST /api/work-streams/:id/complete`, with the dialog's choices: `backlog: "move-to-default" | "cancel"` and `closeSessions: boolean`
@@ -275,7 +297,7 @@ matching entries.
   - the table in the base schema;
   - `migrateWorkStreams`: the table, `addColumn(tasks, work_stream_id)`, then an index on
     `(work_stream_id, status)`;
-  - `CURRENT_DATABASE_SCHEMA_VERSION` 170 to 171 with its log line;
+  - advance `CURRENT_DATABASE_SCHEMA_VERSION` from the merge base by one with its log line (177 at phasing);
   - the `upsertTask` column list;
   - an upgrade test.
 - **`src/server/registry.ts`:**
@@ -300,12 +322,18 @@ Add `work-streams` at stage `preview` in `FEATURE_FLAGS`
 (`src/shared/feature-flag-registry.ts`), gated as follows:
 
 - the routes use `requireFeature`;
-- the snapshot field is gated;
+- the snapshot field and stream events are gated;
 - the dashboard gates the switcher, Dispatch field, chips, card marker and page with
   `useFeatureFlag`.
 
 With the flag off, stored stream ids are kept and ignored, and the fleet is one undivided view
-again. The flag follows the usual three pull requests: preview, default-on, retire. When Phase 2
+again. On every enable and on startup with the flag enabled, reconcile durable memberships
+before serving stream reads, counts or snapshots. Reopen each archived stream with any
+non-terminal task (`!isTerminalTask` covers backlog, dispatching, running and hibernated).
+Leave terminal-only and empty archives alone. This uses the same uncapped automatic reopen
+rule as live writes. Repeating the check produces no second transition or notice.
+
+The flag follows the usual three pull requests: preview, default-on, retire. When Phase 2
 ships, ask whether it gets a "what's new" card.
 
 ## Out of scope
@@ -326,13 +354,16 @@ ships, ask whether it gets a "what's new" card.
 
 **Unit tests (`test/`):**
 
-- the database upgrade from 170 opens and adds the table, column and index;
+- the database upgrade from both 170 and the immediate previous version opens and adds the table, column and index;
 - the name rules, including uniqueness across archived streams;
 - the readiness predicate for every row of the table in section 3;
 - one case per row of the [creation-path table](#4-how-a-new-task-gets-its-stream);
 - the reopen rule: a terminal task becoming active, a requeue, and an inherited new task each
   reopen an archived stream, in the same write;
-- snapshot bounds and count recomputation on a move;
+- enable and restart with separate backlog-only, hibernated-only, dispatching-only and
+  running-only archives, plus terminal-only and empty controls;
+- exceed 50 open streams by automatic reopen, pin reconnect size and counts, find every id
+  through pagination and direct lookup, and check count recomputation on a move;
 - route refusals:
   - completing while running or hibernated work remains;
   - dispatching or moving into an archived stream;
@@ -360,7 +391,7 @@ ships, ask whether it gets a "what's new" card.
   stream back with its notice.
 
 **Definition of done:** the repository's usual gates (`typecheck`, `lint`, `konsistent`,
-`build`, `smoke`, `test:e2e`).
+`build`, `smoke`, `test:e2e`). Run only affected unit and browser tests locally. CI runs the full suites.
 
 ## Phases
 
@@ -377,6 +408,10 @@ ships, ask whether it gets a "what's new" card.
      9. the Mark complete dialog;
      10. the reopen notice;
      11. the command palette entries.
+   - Include every additional view as well, including voice selection, the recurring mission
+     editor, task source settings, deletion with references and the display setting. Use
+     Jordan's chosen Orca look in light and dark. The [inventory](phase-0-designs.md)
+     sets the minimum and covers newly discovered views.
    - Each view's designs sit side by side on one self-contained page, written under the
      git-ignored `docs/mockups/work-streams/` as the mockups skill requires.
    - Jordan selects one design per view. The selected mock-ups move beside this plan in
@@ -384,7 +419,7 @@ ships, ask whether it gets a "what's new" card.
      them, and the rejected designs stay uncommitted.
    - Every implementation task depends on this one. Before completing, it updates each of
      them to name the mock-ups it must build (D23, [Task structure](#task-structure)).
-1. **Foundation, behind the flag, no UI.**
+1. **Foundation, behind the flag, no dashboard workflow.**
    - The table and column, the shared module, routes, snapshot and events.
    - The stream resolver in `TaskManager.create` with automatic inheritance on every path in
      section 4, and the reopen rule.
@@ -392,17 +427,18 @@ ships, ask whether it gets a "what's new" card.
    - Unit tests.
 2. **Dashboard: the first usable release (D20).**
    - The Fleet switcher with the address filter, needs-you counts and the resident exemption.
-   - The Dispatch field with inline creation.
+   - The Dispatch field with inline creation and spoken selection of an open stream or Default.
    - The session chip with Move, and the card marker.
    - The backlog filter, chip and bulk move.
    - The Work streams page with complete, reopen, rename, colour and delete.
-   - The five Playwright specs and `docs/work-streams.md`.
+   - The five core Playwright specs, voice coverage and `docs/work-streams.md`.
 3. **Agents and command line.**
    - MCP `create_task.workStream`, `list_tasks.workStreamId` and `list_work_streams`.
    - `mctl ls` and `mctl run` with `--stream`.
    - Stream fields on recurring missions and task sources.
    - The command palette provider.
-4. **Later, as use shows the need.**
+
+**Deferred ideas, outside the scheduled phases.**
    - Grouping the board by stream, per-stream Foreman caps and Sitrep grouping.
    - The telemetry ref and automatic completion.
    - Stream descriptions and Dispatch defaults.
@@ -414,11 +450,12 @@ When this plan is phased into Mission Control tasks, the shape is fixed by D22 a
 
 **Dependencies.**
 
-- **Phase 0, the mock-up task**, is created first and depends on nothing.
+- **Every task**, including Phase 0, directly waits for the planning pull request and both
+  outstanding Orca implementation merges named in the [index](phased-plan.md). This replaces
+  the original assumption that Phase 0 could start immediately. It has no phase predecessor.
 - **Every implementation task**, in Phases 1, 2 and 3, carries a `type: "task"` dependency on
   the Phase 0 task. The dependency is not satisfied until Phase 0 completes, so no
-  implementation session starts before the mock-ups are chosen. Phase 1 has no UI of its own,
-  but it waits too: the chosen designs can change its data and route shapes, such as what the
+  implementation session starts before the mock-ups are chosen. Phase 1 also waits because the chosen designs can change its data and route shapes, such as what the
   switcher counts or what the Mark complete dialog sends.
 - The order among Phases 1 to 3 is unchanged: Phase 2 depends on Phase 1, and Phase 3 on
   Phase 2.
@@ -427,7 +464,7 @@ When this plan is phased into Mission Control tasks, the shape is fixed by D22 a
 
 **What Phase 0 must finish before it completes.**
 
-1. Produce at least five mock-ups for each of the eleven views listed under Phase 0.
+1. Produce at least five mock-ups for every affected view, including all eleven originally listed.
 2. Get Jordan's selection, one per view, through `request_input`.
 3. Move the selected mock-ups beside this plan in `docs/plans/work-streams/` and commit them
    with the plan.
@@ -437,11 +474,10 @@ When this plan is phased into Mission Control tasks, the shape is fixed by D22 a
    - its intent names, view by view, the selected mock-up files it must implement;
    - its acceptance criteria say that the built UI matches them.
    Phase 1's intent names any data or route shape a selected design needs.
-6. Only then complete, which satisfies the dependency and releases Phase 1.
+6. Only then submit the design change for review. Its merge releases Phase 1.
 
-If the implementation tasks do not exist yet when Phase 0 finishes, they are created afterwards
-with the same intents and the same dependency on Phase 0. That dependency is already satisfied,
-so they can start at once.
+Schedule all four tasks before the planning pull request merges. Phase 0 verifies the three
+backlog updates before its own merge. A missing or dispatched task blocks that handoff.
 
 **What the implementation tasks must do.**
 

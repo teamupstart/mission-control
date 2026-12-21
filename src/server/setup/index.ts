@@ -26,6 +26,7 @@ import {
   CMUX_SOCKET_CONTROL_REMEDY,
   ENVIRONMENT_ROW_METADATA,
   CODERABBIT_CHECK_REMEDY,
+  HERDR_DESKTOP_OPEN_REMEDY,
   HERDR_SERVER_REMEDY,
   INDEXED_REPOSITORIES_INFO,
   SETUP_DEPENDENCY_DISPLAY_ORDER,
@@ -63,6 +64,7 @@ import { desiredSkillIds, skillDrift } from "../skills/reconcile.ts";
 import { binUnsupportedReason, resolveBin } from "../terminal/bin.ts";
 import { cmuxControlProbe } from "../terminal/cmux.ts";
 import { herdrServerProbe } from "../terminal/herdr.ts";
+import { herdrDesktopProbe } from "../terminal/herdr-desktop.ts";
 import { terminalBackendBin } from "../terminal/registry.ts";
 import { terminalTargetViews } from "../terminal/targets.ts";
 import { configuredTerminalTargetDeps } from "../terminals-config.ts";
@@ -368,6 +370,42 @@ async function herdrStatus(deps: SetupDeps): Promise<SetupProbeResult> {
   };
 }
 
+/** Needs both CLIs, an answering core and an open window; opening the app repairs the last two. */
+async function herdrDesktopStatus(deps: SetupDeps): Promise<SetupProbeResult> {
+  const installed = await terminalStatus("herdr-app", deps);
+  if (installed.state !== "satisfied") return { status: installed };
+  // Only the locator can answer for `hc`, which is not a terminal backend of its own.
+  if (deps.executableDiagnostic && !(await deps.executableDiagnostic("herdr-core"))) {
+    return {
+      status: {
+        state: "needs-setup",
+        why: "Herdr Desktop is installed but its hc command was not found. Mission Control reads and types into Herdr terminals through hc's core. Set MISSION_HERDR_CORE_BIN or put hc on PATH, then press Re-check.",
+        evidence: installed.evidence,
+      },
+    };
+  }
+  if (!deps.herdrDesktop) {
+    return { status: { state: "unknown", why: "Herdr Desktop check unavailable.", evidence: installed.evidence } };
+  }
+  const probe = await deps.herdrDesktop();
+  if (probe.core.state === "failed") {
+    return { status: { state: "needs-setup", why: probe.core.error, evidence: installed.evidence } };
+  }
+  if (typeof probe.window === "object") {
+    return { status: { state: "needs-setup", why: probe.window.failed, evidence: installed.evidence } };
+  }
+  if (probe.core.state === "stopped" || probe.window === "closed") {
+    const why = probe.window === "closed"
+      ? "Herdr Desktop is installed but not open. Mission Control opens new sessions as spaces in its window, so dispatch to Herdr Desktop fails until it is open."
+      : "Herdr Desktop is open but the herdr-core session Mission Control reads is not running. Check that the app and Mission Control use the same HC_SESSION.";
+    return {
+      status: { state: "needs-setup", why, evidence: installed.evidence },
+      remedy: HERDR_DESKTOP_OPEN_REMEDY,
+    };
+  }
+  return { status: { ...installed, evidence: `${installed.evidence} (herdr-core ${probe.core.version})` } };
+}
+
 /**
  * cmux, which installation alone answers for even less than Herdr's does.
  *
@@ -597,6 +635,7 @@ export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   tmux: (deps) => terminalStatus("tmux", deps),
   cmux: cmuxStatus,
   herdr: herdrStatus,
+  "herdr-app": herdrDesktopStatus,
   wezterm: (deps) => terminalStatus("wezterm", deps),
   ghostty: (deps) => terminalStatus("ghostty", deps),
   "gh-cli": ghCliStatus,
@@ -741,6 +780,7 @@ export function defaultSetupDeps(): SetupDeps {
     backendUnsupported: (id) => binUnsupportedReason(terminalBackendBin(id)),
     herdrServer: () => herdrServerProbe(),
     cmuxControl: () => cmuxControlProbe(),
+    herdrDesktop: () => herdrDesktopProbe(),
     factoryKeyPresent: async () => Boolean(await readFactoryApiKey(STATE_DIR)),
     ghBin,
     processEnv: () => process.env,

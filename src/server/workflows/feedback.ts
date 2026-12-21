@@ -48,7 +48,7 @@ const TRUNCATION_NOTICE = "\n\n[Workflow repair packet truncated deterministical
  */
 const REVIEW_ESCALATION_REINFORCEMENT = reviewEscalationReinforcement();
 const INSPECTOR_DEFERRAL_INSTRUCTION =
-  "If the operator chooses to skip or defer a finding, reply on its GitHub thread with that decision (or state it plainly when not posted) so Inspector or the operator can resolve it on this head without unnecessary code changes or an empty commit.";
+  "If the operator chooses to skip or defer a posted finding, reply on its GitHub thread with that decision so Inspector or the operator can resolve it on this head without unnecessary code changes or an empty commit; for an unposted finding, state the decision plainly and leave resolution to the operator in Mission Control.";
 const FINAL_INSTRUCTION =
   `Preserve the user's explicit intent. ${REVIEW_ESCALATION_REINFORCEMENT} Make only changes supported by this packet, then verify the work.`;
 const encoder = new TextEncoder();

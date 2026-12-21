@@ -262,8 +262,18 @@ test("a session sends a scout to Inbox Reports with inline and expanded evidence
   await expect(expand).toBeHidden();
   await expect(frame).toBeHidden();
   await expect(card).toContainText("Resume rebuilt the session");
+  const archive = card.getByRole("button", { name: "Open archive" });
+  await expect(archive).toBeVisible();
+  await expect(card.getByRole("button", { name: "Open report" })).toHaveCount(0);
   await enable(true);
   await expect(frame.contentFrame().getByRole("heading", { name: heading })).toBeVisible();
+  await enable(false);
+  await expect(frame).toBeHidden();
+  await capture(page, "scout-preview-off", page);
+  await archive.click();
+  await expect(inbox).toBeHidden();
+  await expect(page.getByRole("region", { name: "Scout report" }).frameLocator("iframe")
+    .getByRole("heading", { name: heading })).toBeVisible();
   expect((await history()).reports[0]!.readAt).toBeNull();
 });
 

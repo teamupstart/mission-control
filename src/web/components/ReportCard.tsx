@@ -270,7 +270,7 @@ export function ReportCard({
               </Tooltip>
             </p>
           )}
-          {(report.document || (inline && report.publishedArchiveKey)) && (
+          {(report.document || report.publishedArchiveKey) && (
             <div className={report.document ? "agent-report-document" : "report-scout-inline"}>
               <ReportDocumentControls
                 inline={inline}
@@ -351,15 +351,17 @@ function ReportDocumentControls({
     <>
       {report.document && <p className="inbox-line">Attached: {report.document.name}</p>}
       <div className="agent-report-actions">
-        <InboxActionButton
-          action="open-report"
-          label={inline ? "Expand report" : undefined}
-          name={author}
-          className="btn"
-          tooltip={inline ? "Read the report in a larger window without marking it read" : "Read the attached document from the copy stored when this report was posted. It does not mark the report read"}
-          cardOpen
-          onClick={onOpenDocument}
-        />
+        {(report.document || inline) && (
+          <InboxActionButton
+            action="open-report"
+            label={inline ? "Expand report" : undefined}
+            name={author}
+            className="btn"
+            tooltip={inline ? "Read the report in a larger window without marking it read" : "Read the attached document from the copy stored when this report was posted. It does not mark the report read"}
+            cardOpen
+            onClick={onOpenDocument}
+          />
+        )}
         {published ? (
           <>
             {report.document && <span className="agent-report-published" role="status">Published</span>}

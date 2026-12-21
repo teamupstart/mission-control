@@ -3,7 +3,8 @@ import { InboxVoiceFoot } from "./InboxVoiceFoot.tsx";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../lib/voice-roster.ts";
 import { useContext, useEffect, useId, useState, type ReactNode } from "react";
-import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ReportDocumentPreview } from "./ReportDocumentReader.tsx";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { comparePairedReplyToReport } from "@shared/inbox/report-pairs.ts";
 import { reportUpdatedNote, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import { hasInlineExternalLink, plainLinkText, safeExternalHref } from "@shared/inbox-links.ts";
@@ -71,6 +72,7 @@ export function ReportCard({
   report,
   open,
   target,
+  archivesRevision,
   onToggle,
   onMarkRead,
   onReply,
@@ -104,7 +106,8 @@ export function ReportCard({
   muted?: boolean;
   /** Mute the report's author. Absent draws no Mute control. */
   onMute?: () => void;
-  /** Open the attached document's stored copy in the reader. */
+  archivesRevision?: number;
+  /** Expand the scout or the attached document's stored copy in the reader. */
   onOpenDocument: () => void;
   /** Publish the attached document as a scout archive. Its outcome comes back in `publishState`. */
   onPublish: () => void;
@@ -138,6 +141,7 @@ export function ReportCard({
   /** Optional deep-linked Reply id: expands the paired original if it matches. */
   deepLinkReplyId?: string | null;
 }): React.JSX.Element {
+  const inline = useFeatureFlag(INBOX_SCOUT_REPORTS_FLAG_ID);
   const author = useReportAuthorIdentity(report.author);
   const name = spokenNameLabel(author);
   const subject = useAuthorSubject(report);
@@ -266,14 +270,22 @@ export function ReportCard({
               </Tooltip>
             </p>
           )}
-          {report.document && (
-            <ReportDocumentControls
-              report={report}
-              onOpenDocument={onOpenDocument}
-              onPublish={onPublish}
-              publishState={publishState}
-              onOpenArchive={onOpenArchive}
-            />
+          {(report.document || (inline && report.publishedArchiveKey)) && (
+            <div className={report.document ? "agent-report-document" : "report-scout-inline"}>
+              <ReportDocumentControls
+                inline={inline}
+                report={report}
+                onOpenDocument={onOpenDocument}
+                onPublish={onPublish}
+                publishState={publishState}
+                onOpenArchive={onOpenArchive}
+              />
+              {inline && (
+                <div className="report-inline">
+                  <ReportDocumentPreview report={report} archivesRevision={archivesRevision} />
+                </div>
+              )}
+            </div>
           )}
           {pairedReply && (
             <PairedReplySection
@@ -318,6 +330,7 @@ export function ReportCard({
  * problem it named, and nothing was published.
  */
 function ReportDocumentControls({
+  inline,
   report,
   onOpenDocument,
   onPublish,
@@ -327,6 +340,7 @@ function ReportDocumentControls({
   report: ReportItem;
   onOpenDocument: () => void;
   onPublish: () => void;
+  inline: boolean;
   publishState: ReportPublishState;
   onOpenArchive: () => void;
 }): React.JSX.Element {
@@ -334,20 +348,21 @@ function ReportDocumentControls({
   const { busy, refusal } = publishState;
   const published = report.publishedArchiveKey !== null;
   return (
-    <div className="agent-report-document">
-      <p className="inbox-line">Attached: {report.document!.name}</p>
+    <>
+      {report.document && <p className="inbox-line">Attached: {report.document.name}</p>}
       <div className="agent-report-actions">
         <InboxActionButton
           action="open-report"
+          label={inline ? "Expand report" : undefined}
           name={author}
           className="btn"
-          tooltip="Read the attached document from the copy stored when this report was posted. It does not mark the report read"
+          tooltip={inline ? "Read the report in a larger window without marking it read" : "Read the attached document from the copy stored when this report was posted. It does not mark the report read"}
           cardOpen
           onClick={onOpenDocument}
         />
         {published ? (
           <>
-            <span className="agent-report-published" role="status">Published</span>
+            {report.document && <span className="agent-report-published" role="status">Published</span>}
             <InboxActionButton
               action="open-archive"
               name={author}
@@ -384,7 +399,7 @@ function ReportDocumentControls({
           )}
         </div>
       )}
-    </div>
+    </>
   );
 }
 

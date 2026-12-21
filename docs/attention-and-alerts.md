@@ -191,6 +191,12 @@ The tool returns at once so the agent can carry on.
   was posted, and **Publish as scout**, which saves that document to the scout archive only when
   you press it and then reads **Published** with **Open archive**. See
   [Agent reports](sessions.md#agent-reports).
+- With **Scout reports in Inbox** enabled in **Settings > Feature flags**, a session can
+  [send a scout to Reports](archives.md#send-a-scout-to-inbox). Select it under **To read**
+  to see the sandboxed page inline. Follow a captured link or use **Report and evidence**
+  to switch files, including Markdown companions. **Expand report** opens a larger reader.
+  The preview also shows attached HTML and Markdown documents inline. Turning it off hides
+  the previews and keeps the entries, read state and archives.
 - A report stays in **to read** until you press **Mark read**, reply to it, or start a follow-up
   task from it that is dispatched. Opening it, opening its document, publishing it, or opening
   the inbox does not clear it; Mission

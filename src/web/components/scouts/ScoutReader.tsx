@@ -1,22 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ChevronDown, ChevronRight, Pencil } from "lucide-react";
 import type {
   ArchiveArtifactRole,
-  ArchiveArtifactView,
   ArchiveDetail,
 } from "@shared/archives.ts";
 import { ARCHIVE_TEXT_LIMITS } from "@shared/archives.ts";
 import type { OpenTargetId } from "@shared/open-targets.ts";
 import { api, type ActionResult } from "../../lib/api.ts";
 import { formatBytes } from "../../lib/format.ts";
-import {
-  HTML_PREVIEW_LINK_MESSAGE,
-  HTML_PREVIEW_SANDBOX,
-  htmlPreviewSource,
-} from "../../lib/htmlPreview.ts";
+import { ScoutArtifactPreview } from "./ScoutArtifactPreview.tsx";
 import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../../lib/clipboard.ts";
 import { Icon } from "../Icon.tsx";
-import { Markdown } from "../Markdown.tsx";
 import { OpenInMenu } from "../OpenInMenu.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { DeleteButton } from "../DeleteButton.tsx";
@@ -32,35 +26,6 @@ const ROLE_WORD: Record<ArchiveArtifactRole, string> = {
   supporting: "Supporting",
 };
 
-/** The largest artifact this pane will render inline rather than offer as a download. */
-const MAX_INLINE_PREVIEW_BYTES = 2 * 1024 * 1024;
-
-/**
- * The media type WITHOUT its parameters.
- *
- * A manifest records `text/html; charset=utf-8`, not `text/html`, so every equality test
- * against a bare type silently fails and the primary report renders as its own source in a
- * `<pre>` instead of in the sandbox. Caught by opening a real archive; no type says this,
- * because both spellings are a `string`.
- */
-function mediaEssence(mediaType: string): string {
-  return mediaType.split(";")[0]!.trim().toLowerCase();
-}
-
-function isTextual(mediaType: string): boolean {
-  const essence = mediaEssence(mediaType);
-  return (
-    essence.startsWith("text/") ||
-    essence === "application/json" ||
-    essence === "application/xml"
-  );
-}
-
-function isMarkdown(artifact: ArchiveArtifactView): boolean {
-  return mediaEssence(artifact.mediaType) === "text/markdown"
-    || artifact.archivePath.endsWith(".md");
-}
-
 /** A delivered follow-up's timestamp in the operator's locale. */
 function promptTimeLabel(at: string): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -68,16 +33,6 @@ function promptTimeLabel(at: string): string {
     timeStyle: "short",
   }).format(new Date(at));
 }
-
-/** What an artifact's bytes turned into, once fetched. */
-type Loaded =
-  | { kind: "html"; text: string }
-  | { kind: "markdown"; text: string }
-  | { kind: "text"; text: string }
-  | { kind: "image"; url: string }
-  | { kind: "opaque" }
-  | { kind: "error"; error: string }
-  | { kind: "loading" };
 
 export function ScoutReader({
   detail,
@@ -108,117 +63,17 @@ export function ScoutReader({
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   /** Prompt context is open on arrival; collapsing it is per-archive and not persisted. */
   const [promptsOpen, setPromptsOpen] = useState(true);
-  const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
   const copyBundle = useCopyFeedback({ resetOn: detail?.key ?? null });
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
-  /** The object URL currently on screen, revoked whenever it is replaced or unmounted. */
-  const objectUrl = useRef<string | null>(null);
-  /**
-   * The artifact on screen, readable from the message listener.
-   *
-   * A ref rather than a dependency: the listener is registered per archive, and re-binding
-   * it on every artifact selection would be churn for a value it only ever reads at the
-   * moment a link is clicked.
-   */
-  const activeIdRef = useRef<string | null>(null);
-
   const artifacts = useMemo(() => detail?.artifacts ?? [], [detail]);
   const promptCount = detail?.prompts?.entries.length ?? 0;
   // The primary report opens by default; a scout's answer is the point of the page.
   const activeId = selectedArtifactId ?? detail?.primaryArtifactId ?? artifacts[0]?.id ?? null;
   const active = artifacts.find((artifact) => artifact.id === activeId) ?? null;
-  activeIdRef.current = activeId;
 
   useEffect(() => setSelectedArtifactId(null), [detail?.key]);
   useEffect(() => setPromptsOpen(true), [detail?.key]);
-
-  const releaseUrl = useCallback((): void => {
-    if (objectUrl.current) {
-      URL.revokeObjectURL(objectUrl.current);
-      objectUrl.current = null;
-    }
-  }, []);
-
-  useEffect(() => releaseUrl, [releaseUrl]);
-
-  useEffect(() => {
-    if (!detail || !active) {
-      setLoaded({ kind: "opaque" });
-      return;
-    }
-    const controller = new AbortController();
-    releaseUrl();
-    setLoaded({ kind: "loading" });
-    const isImage = mediaEssence(active.mediaType).startsWith("image/");
-    const textual = isTextual(active.mediaType);
-    if (!isImage && !textual) {
-      // Unknown or binary stays downloadable and openable, but is never rendered as text -
-      // dumping a PNG's bytes into a <pre> is not a preview, it is a hang.
-      setLoaded({ kind: "opaque" });
-      return;
-    }
-    if (active.bytes > MAX_INLINE_PREVIEW_BYTES) {
-      setLoaded({ kind: "opaque" });
-      return;
-    }
-    void api.archiveArtifact(detail.key, active.id, controller.signal).then(async (result) => {
-      if (controller.signal.aborted) return;
-      if (!result.ok) {
-        setLoaded({ kind: "error", error: result.error });
-        return;
-      }
-      if (isImage) {
-        const url = URL.createObjectURL(result.value.blob);
-        objectUrl.current = url;
-        setLoaded({ kind: "image", url });
-        return;
-      }
-      const text = await result.value.blob.text();
-      if (controller.signal.aborted) return;
-      if (mediaEssence(active.mediaType) === "text/html") setLoaded({ kind: "html", text });
-      else if (isMarkdown(active)) setLoaded({ kind: "markdown", text });
-      else setLoaded({ kind: "text", text });
-    });
-    return () => controller.abort();
-  }, [detail, active, releaseUrl]);
-
-  /*
-   * The receiving half of the shared preview's link bridge.
-   *
-   * A relative link inside an archived report resolves to a VERIFIED companion artifact or
-   * to nothing at all. There is no path arithmetic and no fallback that hands the href to
-   * the browser: the iframe has already cancelled the navigation, and every unclaimed link
-   * staying inert is the designed outcome, not a gap. External URLs, schemes and escaping
-   * paths never reach here - capture refused them - but an unclaimed link is still the
-   * ordinary case for a citation the report deliberately left as text.
-   */
-  useEffect(() => {
-    if (!detail) return;
-    const onMessage = (event: MessageEvent): void => {
-      const data = event.data as { type?: string; href?: string } | null;
-      if (data?.type !== HTML_PREVIEW_LINK_MESSAGE || typeof data.href !== "string") return;
-      // Against the document the link was clicked IN, not the primary report. A companion
-      // HTML artifact sits in its own directory, so resolving its relative links against
-      // the primary's would miss every artifact and leave the link silently inert.
-      const from = artifacts.find((a) => a.id === activeIdRef.current)
-        ?? artifacts.find((a) => a.id === detail.primaryArtifactId);
-      if (!from) return;
-      const base = from.archivePath.slice(0, from.archivePath.lastIndexOf("/") + 1);
-      // Normalized against the report directory, then matched against a captured artifact's
-      // own archive path. A miss is simply not claimed.
-      let resolved: string;
-      try {
-        resolved = new URL(data.href, `mission:/${base}`).pathname.replace(/^\//, "");
-      } catch {
-        return;
-      }
-      const match = artifacts.find((a) => a.archivePath === resolved);
-      if (match) setSelectedArtifactId(match.id);
-    };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [detail, artifacts]);
 
   async function openArtifact(target: OpenTargetId): Promise<void> {
     if (!detail || !active) return;
@@ -460,31 +315,7 @@ export function ScoutReader({
               <p className="scouts-sandbox-note mono">
                 sandboxed {active.archivePath} · scripts and network blocked
               </p>
-              {loaded.kind === "loading" ? (
-                <p className="scouts-loading" role="status">Loading…</p>
-              ) : loaded.kind === "error" ? (
-                <p className="scouts-doc-error" role="alert">{loaded.error}</p>
-              ) : loaded.kind === "html" ? (
-                <iframe
-                  className="scouts-preview"
-                  title={`Report ${active.archivePath}`}
-                  sandbox={HTML_PREVIEW_SANDBOX}
-                  srcDoc={htmlPreviewSource(loaded.text)}
-                />
-              ) : loaded.kind === "markdown" ? (
-                <div className="scouts-markdown"><Markdown>{loaded.text}</Markdown></div>
-              ) : loaded.kind === "image" ? (
-                <img className="scouts-image" src={loaded.url} alt={active.archivePath} />
-              ) : loaded.kind === "text" ? (
-                <pre className="scouts-text">{loaded.text}</pre>
-              ) : (
-                <p className="scouts-opaque">
-                  {active.bytes > MAX_INLINE_PREVIEW_BYTES
-                    ? `This file is ${formatBytes(active.bytes)}, too large to preview here.`
-                    : `Mission Control does not preview ${active.mediaType} files.`}
-                  {" "}Download it or open it in another application.
-                </p>
-              )}
+              <ScoutArtifactPreview key={`${detail.key}:${active.id}`} detail={detail} active={active} onSelect={setSelectedArtifactId} />
             </>
           ) : (
             <p className="scouts-opaque">

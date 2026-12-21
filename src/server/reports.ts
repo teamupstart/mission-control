@@ -888,7 +888,17 @@ export class ReportManager {
    * this author's own reports still waiting to be read, naming the ones it could have meant, and a
    * document that is not an `.html` or `.md` file inside the session's checkout within the cap.
    */
-  async post(session: Session, input: PostReportBody): Promise<ReportItem> {
+  post(session: Session, input: PostReportBody): Promise<ReportItem> {
+    return this.createReport(session, input, null);
+  }
+
+  /** Only the archive owner supplies a key. Retries preserve even a read or superseded report. */
+  async postScout(session: Session, scout: { key: string; title: string; summary: string }): Promise<ReportItem> {
+    const input = PostReportBodySchema.parse({ title: scout.title, body: scout.summary });
+    return this.createReport(session, input, scout.key);
+  }
+
+  private async createReport(session: Session, input: PostReportBody, archiveKey: string | null): Promise<ReportItem> {
     const author = this.authorFor(session);
     const replaced = input.replaces ? this.replaceable(author, input.replaces) : null;
     // Capture the caller's episode before awaiting document staging so an implicit request lookup
@@ -907,13 +917,20 @@ export class ReportManager {
     // before the transaction commits, so a commit that then fails, or anything thrown after the
     // copy, would otherwise leave a document under an id no row will ever name.
     let storedDir: string | null = null;
-    let result: {
+    let result: { existing: ReportItem } | {
       created: ReportItem;
       superseded: ReportItem | null;
       inheritedLink?: { requestId: string; conversationKey: string | null };
     };
     try {
       result = inTransaction(() => {
+        const d = openDb();
+        // A competing delivery may have committed while this report was being prepared.
+        // Check under the same write lock as the insert and skip all post-commit effects on replay.
+        if (archiveKey !== null) {
+          const existing = d.prepare("SELECT * FROM reports WHERE published_archive_key = ?").get(archiveKey) as Row | undefined;
+          if (existing) return { existing: this.item(existing) };
+        }
         // Re-checked inside the transaction: a Mark read or another replacement that landed while
         // the document was being read must not leave two latest reports in one chain.
         const currentRow = replaced ? readRow(replaced.id) : undefined;
@@ -922,18 +939,17 @@ export class ReportManager {
           throw new ReportRefusal(this.replaceRefusal(author, input.replaces!), 409);
         }
         const inheritedLink = currentRow ? verifiedLinkOf(currentRow) ?? undefined : undefined;
-        const d = openDb();
         const placeholder = `pending:${randomUUID()}`;
         const inserted = d.prepare(
           `INSERT INTO reports (id, session_id, task_id, repository, author_key, author_name, author_spoken_name,
              author_is_reference_name, author_resident_profile_id, title, body, url, document_name, document_kind, root_id,
-             version, created_at, root_created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             version, created_at, root_created_at, published_archive_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           placeholder, session.id, session.task?.id ?? null, session.repoRoot ?? null, author.key, author.labels?.fallback ?? author.name,
           author.labels?.spoken ?? null, Number(author.referenceNameActive !== undefined), author.residentProfileId, input.title, input.body, input.url ?? null, document?.name ?? null,
           document?.kind ?? null, replaced?.rootId ?? placeholder, replaced ? replaced.version + 1 : 1, now,
-          replaced?.rootCreatedAt ?? now,
+          replaced?.rootCreatedAt ?? now, archiveKey,
         );
         const id = reportId(Number(inserted.lastInsertRowid));
         d.prepare("UPDATE reports SET id = ?, root_id = CASE WHEN root_id = ? THEN ? ELSE root_id END WHERE seq = ?")
@@ -956,6 +972,7 @@ export class ReportManager {
       if (storedDir) rmSync(storedDir, { recursive: true, force: true });
       throw error;
     }
+    if ("existing" in result) return result.existing;
     const { created, superseded, inheritedLink } = result;
     this.bindRequest(created.id, session.id, input.requestId, inheritedLink, startingEpisode);
     const published = this.getRow(created.id) ?? created;

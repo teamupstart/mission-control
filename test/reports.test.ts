@@ -200,6 +200,45 @@ test("a post stores the report with its author, task and repository, and tells e
   assert.deepEqual(upserts(events).map((r) => r.id), [report.id]);
 });
 
+test("a scout retry during attribution inserts and broadcasts only one report", async (t) => {
+  const { reports, events } = wired();
+  const session = mkSession({ id: "s-overlap", cwd: checkout() });
+  const scout = { key: "producer~overlap", title: "Finding", summary: "Observed" };
+  const author = reports.authorFor(session);
+  let retry: Promise<ReportItem> | undefined;
+  // Interleave a second delivery after preparation starts but before the first insert.
+  t.mock.method(reports, "authorFor", () => {
+    retry = reports.postScout(session, scout);
+    return author;
+  }, { times: 1 });
+  const posted = await reports.postScout(session, scout);
+  assert(retry);
+  assert.equal((await retry).id, posted.id);
+  assert.equal(reports.listForSession(session.id).length, 1);
+  const delivered = upserts(events).filter((item) => item.publishedArchiveKey === scout.key);
+  assert.deepEqual(delivered.map((item) => item.id), [posted.id]);
+});
+
+test("direct scout retries reuse one linked report, including after read and restart", async () => {
+  const { reports, events } = wired();
+  const session = mkSession({ id: "s-scout", cwd: checkout() });
+  const scout = { key: "producer~scout", title: "First finding", summary: "The original summary" };
+  const [posted, retry] = await Promise.all([reports.postScout(session, scout), reports.postScout(session, scout)]);
+  assert.equal(retry.id, posted.id);
+  assert.equal(posted.sessionId, session.id);
+  assert.equal(posted.document, null);
+  assert.deepEqual(upserts(events).filter((item) => item.id === posted.id).map((item) => item.publishedArchiveKey), [scout.key]);
+  reports.markRead(posted.id, "mark-read");
+  const restarted = wired().reports;
+  const same = await restarted.postScout(session, { ...scout, summary: "Changed" });
+  assert.equal(same.readBy, "mark-read");
+  assert.equal(same.body, scout.summary);
+  assert.equal(restarted.listForSession(session.id).length, 1);
+  await restarted.reconcilePublishedArchives(async () => false, [scout.key]);
+  assert.equal(restarted.get(posted.id)?.publishedArchiveKey, null);
+  assert.equal(restarted.get(posted.id)?.body, scout.summary);
+});
+
 test("a session with no repository posts a report whose repository is null", async () => {
   const { reports } = wired();
   const report = await reports.post(mkSession({ id: "s-norepo", repoRoot: null, cwd: checkout() }), { title: "t", body: "b" });

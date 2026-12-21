@@ -150,6 +150,7 @@ export interface InboxReportControls extends ReportEntryControls {
   onPublish: (report: ReportItem) => void;
   /** Its Publish as scout state: in flight, and why the last attempt published nothing. */
   publishStateFor: (report: ReportItem) => ReportPublishState;
+  archivesRevision?: number;
   /** Go to its published archive. */
   onOpenArchive: (report: ReportItem) => void;
   /** Explicitly labeled transactional joint read for a visible Report + paired Reply. */
@@ -437,6 +438,7 @@ export function AttentionInbox({
       onOpenDocument={() => reports.onOpenDocument(report)}
       onPublish={() => reports.onPublish(report)}
       publishState={reports.publishStateFor(report)}
+      archivesRevision={reports.archivesRevision}
       onOpenArchive={() => reports.onOpenArchive(report)}
       error={readRefused.get(report.id) ?? null}
     />
@@ -1387,6 +1389,7 @@ function InboxItem({
               onOpenDocument={() => reports.onOpenDocument(report)}
               onPublish={() => reports.onPublish(report)}
               publishState={reports.publishStateFor(report)}
+              archivesRevision={reports.archivesRevision}
               onOpenArchive={() => reports.onOpenArchive(report)}
               error={readRefused.get(report.id) ?? null}
               onDismiss={onDismissReport?.(report)}

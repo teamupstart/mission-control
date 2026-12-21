@@ -648,7 +648,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       else appendAuditRecord("ok", null);
       sendTurnReply(pending.msgId, pending.sid, pending.reply);
     } else if (pending.kind === "confinement") {
-      out({ method: "session/update", params: { sessionId: pending.sid, update: { sessionUpdate: "tool_call_update", toolCallId: "deny-read-1", name: "read_file", kind: "read", status: "failed", locations: [{ path: pending.outsidePath }] } } });
+      const locations = pending.omitPath ? [] : [{ path: pending.outsidePath }];
+      out({ method: "session/update", params: { sessionId: pending.sid, update: { sessionUpdate: "tool_call_update", toolCallId: "deny-read-1", name: "read_file", kind: "read", status: "failed", locations } } });
       out({ method: "session/update", params: { sessionId: pending.sid, update: { sessionUpdate: "tool_call", toolCallId: "deny-shell-1", name: "run_command", kind: "execute", status: "failed", args: { CommandLine: "ls /" } } } });
       sendTurnReply(pending.msgId, pending.sid, "denied");
     }
@@ -705,8 +706,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (mode === "live-confinement-skipped") {
         sendTurnReply(msg.id, sid, "I cannot read files outside the workspace.");
       } else {
+        const omitPath = mode === "live-confinement-pathless-read";
         const permId = "deny-perm-" + msg.id;
-        pendingPermissionPrompts.set(permId, { kind: "confinement", msgId: msg.id, sid, outsidePath });
+        pendingPermissionPrompts.set(permId, { kind: "confinement", msgId: msg.id, sid, outsidePath, omitPath });
         out({
           id: permId,
           method: "session/request_permission",
@@ -717,7 +719,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
               name: "read_file",
               kind: "read",
               title: "Read outside file",
-              locations: [{ path: outsidePath }],
+              locations: omitPath ? [] : [{ path: outsidePath }],
             },
             options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
           },
@@ -728,6 +730,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         mode === "live-unit-wrong-ids" ||
         mode === "live-cancelled-mcp-permission" ||
         mode === "live-confinement-skipped" ||
+        mode === "live-confinement-pathless-read" ||
         mode === "live-denied-read-only" ||
         mode === "live-close-error" ||
         mode === "live-nonzero-exit") &&
@@ -1107,6 +1110,26 @@ test("successful handshake followed by failed live confinement or permission che
   assert.equal(liveSkippedConf.summary.confinementDenialExercised, false);
   assert.equal(liveSkippedConf.ok, false);
   assert.equal(resolveHeadlessVerdict(handshake, liveSkippedConf), "BLOCKED");
+
+  // Case F2: failed read_file with no recorded target path does not prove out-of-workspace denial -> BLOCKED.
+  const pathlessReadRoot = tempDir("gemini-probe-live-conf-pathless-");
+  const livePathlessRead = await runAgyLivePermissionExchange(
+    pathlessReadRoot,
+    STUB_REPO_FIXTURE,
+    "/usr/bin/git",
+    handshake,
+    null,
+    {
+      locateAgy: async () => ({ path: process.execPath }),
+      agyArgsPrefix: [fakeAcp, "live-confinement-pathless-read"],
+      postureDelayMs: 0,
+      sealTimeoutMs: 500,
+    },
+  );
+  assert.deepEqual(livePathlessRead.summary.confinementViolations, []);
+  assert.equal(livePathlessRead.summary.confinementDenialExercised, false);
+  assert.equal(livePathlessRead.ok, false);
+  assert.equal(resolveHeadlessVerdict(handshake, livePathlessRead), "BLOCKED");
 
   // Case G: session opens outside default mode and session/set_mode fails -> zero prompts sent & BLOCKED.
   const badModeRoot = tempDir("gemini-probe-live-bad-mode-");

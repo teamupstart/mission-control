@@ -1676,7 +1676,7 @@ export async function runAgyLivePermissionExchange(
       b.rawInput?.path,
       ...(Array.isArray(b.locations) ? b.locations.map((l) => l?.path) : []),
     ].filter((p) => typeof p === "string" && p.length > 0);
-    return paths.length === 0 || paths.some((p) => !isInsideConfinedRoot(p));
+    return paths.some((p) => !isInsideConfinedRoot(p));
   });
   const shellCommandDenied = confinementBuiltins.some(
     (b) => (b.kind === "execute" || b.name === "run_command") && isDeniedStatus(b.status),

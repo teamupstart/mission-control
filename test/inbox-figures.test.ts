@@ -739,6 +739,19 @@ test("worktree cleanup attention counts 1 in daemon asks parity, updates via wor
     assert.equal(withCleanup.blocking, withoutCleanup.blocking + 1);
     assert.equal(withCleanup.unreadReports, withoutCleanup.unreadReports);
 
+    const occurrence = "c".repeat(64);
+    const inspection = { ...sampleAttention, capability: "inspect" as const,
+      issues: ["a", "b"].map(caseId => ({ ...sampleAttention.issues[0]!, id: caseId, recovery: {
+        caseId, occurrence, sourceId: caseId, generation: caseId, resource: caseId, physical: null, repository: null,
+        presence: "missing" as const, blocker: "archive" as const, actionability: "recover" as const, previewKnown: false,
+      } })) };
+    for (const count of [0, 1, 2]) {
+      const dismissals = [...f.dismissals, ...inspection.issues.slice(0, count).map(issue => ({
+        itemId: "cleanup-case:" + issue.id, occurrence, revision: 2, dismissedAt: T,
+      }))];
+      const figures = computeInboxFigures(daemonInputs(f, { worktreeCleanupAttention: inspection, readDismissals: () => dismissals }));
+      assert.equal(figures.asks, withoutCleanup.asks + Number(count < 2));
+    }
     const whileAsking = computeInboxFigures(daemonInputs(f, {
       worktreeCleanupAttention: {
         ...sampleAttention,

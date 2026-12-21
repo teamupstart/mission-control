@@ -392,7 +392,7 @@ export function AttentionInbox({
   const [refused, setRefused] = useState<
     ReadonlyMap<string, { error: string; said: ReadonlySet<string> }>
   >(new Map());
-  const dismiss = (item: AttentionItem) => () => {
+  const dismiss = (item: AttentionItem, selection?: readonly string[]) => () => {
     setRefused((current) => {
       if (!current.has(item.id)) return current;
       const next = new Map(current);
@@ -404,7 +404,9 @@ export function AttentionInbox({
     // reports something new.
     const keys = rules && item.kind === "session_stuck"
       ? [stallRuleDismissalKey(item.session.id, item.stall.kind)]
-      : attentionDismissalKeys(item);
+      : selection && item.kind === "worktree_cleanup"
+        ? attentionDismissalKeys({ ...item, state: { ...item.state, issues: item.state.issues.filter(issue => selection.includes(issue.id)) } })
+        : attentionDismissalKeys(item);
     void onDismiss(keys).then((error) => {
       if (error) setRefused((current) => new Map(current).set(item.id, { error, said }));
     });
@@ -491,6 +493,7 @@ export function AttentionInbox({
         files={files}
         onOpenPath={openInboxPath}
         onDismiss={dismiss(item)}
+        onDismissCases={ids => dismiss(item, ids)()}
         onLeave={onClose}
         rules={item.kind === "workflow_run" ? workflowRules : rules}
         onDismissReport={dismissReport}
@@ -1000,6 +1003,7 @@ function InboxItem({
   onOpenRun,
   onComplete,
   onDismiss,
+  onDismissCases,
   onReplyBox,
   files,
   onOpenPath,
@@ -1028,6 +1032,7 @@ function InboxItem({
   onComplete?: (sessionId: string) => void;
   /** Dismiss this row, for a card that draws its own Dismiss from the action registry. */
   onDismiss: () => void;
+  onDismissCases: (ids: string[]) => void;
   onReplyBox?: (sessionId: string, present: boolean) => void;
   files?: SessionFilesController;
   onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
@@ -1328,6 +1333,7 @@ function InboxItem({
     case "worktree_cleanup":
       return (
         <WorktreeCleanupInboxCard
+          onDismissCases={onDismissCases}
           state={item.state}
           dismissButton={dismissButton}
           onOpenSession={onOpenSession}

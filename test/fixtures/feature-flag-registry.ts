@@ -34,6 +34,7 @@ export const HERDR_DESKTOP_FLAG_ID = "herdr-desktop" as const;
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
 export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;

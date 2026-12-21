@@ -217,6 +217,7 @@
   "GET /api/worktrees": "503 {\"error\":\"worktree operations unavailable\"}",
   "GET /api/worktrees/automatic-cleanup/held": "503 {\"error\":\"automatic worktree cleanup is unavailable\"}",
   "GET /api/worktrees/config": "503 {\"error\":\"worktree operations unavailable\"}",
+  "GET /api/worktrees/inbox-cleanup/cases": "404 {\"error\":\"Cleanup inspection is disabled\"}",
   "GET /api/worktrees/leftovers": "503 {\"error\":\"worktree operations unavailable\"}",
   "GET /api/worktrees/manual/requests/:requestId": "503 {\"error\":\"native worktree manager unavailable\"}",
   "GET /dispatch/catalog/:name": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",

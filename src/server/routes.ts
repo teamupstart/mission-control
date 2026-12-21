@@ -23,7 +23,7 @@ import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
 import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
-import { HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -463,7 +463,7 @@ import { advertisedDaemonCapabilities, LIVE_RUN_DRAINING_CODE } from "@shared/da
 import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
-  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -2519,6 +2519,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   });
 
+  app.get("/api/worktrees/inbox-cleanup/cases", (c) => {
+    if (!worktreeSweep?.recoveryEnabled()) return c.json({ error: "Cleanup inspection is disabled" }, 404);
+    const offset = Number(c.req.query("offset") ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "Invalid offset" }, 400);
+    const page = worktreeSweep.casePage(offset);
+    const rows = new Map(listAttentionDismissals().map(row => [row.itemId, row]));
+    const dismissed: Record<string, number> = {};
+    for (const issue of page.issues) {
+      const info = issue.recovery;
+      const row = rows.get(cleanupCaseKey(info).itemId);
+      if (row?.occurrence === info.occurrence) dismissed[info.caseId] = row.revision;
+    }
+    return c.json({ ...page, dismissed });
+  });
+
   // Snapshot-bound direct cleanup for the Attention Inbox: acts strictly on fixed itemIds[]
   // currently flagged by automatic worktree cleanup, never accepting a wildcard.
   app.post("/api/worktrees/inbox-cleanup", async (c) => {
@@ -2531,6 +2546,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!cleanup) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
     const parsed = await parseBody(c, InboxWorktreeCleanupRequestSchema);
     if (!parsed.ok) return parsed.res;
+    if (featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID)) {
+      return c.json({ error: "Refresh required. Inspect cleanup cases in Worktrees.", code: "refresh-required" }, 409);
+    }
     return c.json(await cleanup.run(parsed.data.itemIds));
   });
 
@@ -11459,7 +11477,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     async (c) => {
       const parsed = await parseBody(c, DismissAttentionItemsSchema);
       if (!parsed.ok) return parsed.res;
-      const written = dismissAttentionItems(parsed.data.items, Date.now());
+      const written = dismissAttentionItems(parsed.data.items, Date.now(), id => worktreeSweep?.caseOccurrence(id));
       if (!written.stored) {
         return c.json({
           error: "another window dismissed this since this one last looked - check it and dismiss again",

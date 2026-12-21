@@ -812,8 +812,8 @@ async function defaultResolveIssuePaths(
   holdingRoot?: string,
   lookupTask?: (taskId: string) => Task | null,
 ): Promise<Array<{ path: string; label: string }>> {
-  const parsed = parseCleanupIssueId(issue.id);
-  if (parsed?.targetKind === "task-checkout" && lookupTask) {
+  const parsed = parseCleanupIssueId(issue.recovery?.sourceId ?? issue.id);
+  if (!issue.recovery && parsed?.targetKind === "task-checkout" && lookupTask) {
     const task = lookupTask(parsed.key);
     if (task) {
       const checkouts = taskCheckouts(task);

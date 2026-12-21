@@ -198,7 +198,7 @@ export function BacklogFilterButtons({
       <Tooltip
         label={
           !searchShown
-            ? "Search the backlog by title, intent, label or repository"
+            ? 'Search the backlog by title, intent, label or repository. Wrap words in "quotes" for an exact phrase.'
             : filter.query
               ? "Clear and hide the backlog search"
               : "Hide the backlog search"

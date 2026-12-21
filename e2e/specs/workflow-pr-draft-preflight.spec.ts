@@ -428,17 +428,13 @@ test("a Preflight runner crash names its scrubbed cause in the run view, and rev
   await expect(header).not.toContainText("e2e-user");
   await shoot(dashboard, "04-preflight-crash-cause");
 
-  // The runner recovers. The operator restarts the review from the run view: nothing in the
-  // repository moved, so the dashboard asks to review the same work again.
+  // The operator restarts the review once the runner recovers. The checkout is unchanged.
   writeFileSync(join(daemon.recordDir, "preflight-proxy-release"), "release");
   await header.getByRole("button", { name: "Start repair round 2" }).click();
   const start = dashboard.getByRole("dialog", { name: "Start repair round 2" });
   await start.getByRole("button", { name: "Start round 2" }).click();
   await expect(start).toBeHidden();
-  await expect(header).toContainText("The repository has not changed since round 1", { timeout: 20_000 });
-  await header.getByRole("button", { name: "Review it anyway" }).click();
-  const confirmation = dashboard.getByRole("dialog", { name: "Review unchanged work" });
-  await confirmation.getByRole("button", { name: "Review it anyway" }).click();
+  await expect(header.getByRole("button", { name: "Review it anyway" })).toHaveCount(0);
 
   await expect
     .poll(async () => (await api<RunDetailProbe>(daemon, `/api/workflow-runs/${runId}`)).run.status,

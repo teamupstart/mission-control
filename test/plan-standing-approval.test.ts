@@ -64,7 +64,10 @@ async function fixture(options: { messageable?: boolean } = {}) {
     return await res.json() as { id: string; sessionId: string; wait?: string; receipt?: string };
   };
   const ask = async (decisions?: object[]): Promise<ReviewItem> => registry.getReview((await post(decisions)).id)!;
-  const resolve = (reviewId: string, body: object) => app.request(`/api/reviews/${reviewId}/resolve`, { method: "POST", headers, body: JSON.stringify(body) });
+  // The operator answers from the dashboard (same-origin); Foreman answers with the machine token.
+  const dashboard = { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" };
+  const resolve = (reviewId: string, body: object, h: Record<string, string> = dashboard) =>
+    app.request(`/api/reviews/${reviewId}/resolve`, { method: "POST", headers: h, body: JSON.stringify(body) });
   const approve = { action: "answer", response: "Approved", selections: [{ decisionId: "approve-final-bundle", selected: ["approve"], other: null }] };
   const grants = () => openDb().prepare("SELECT task_id, review_id FROM managed_plan_standing_approvals WHERE task_id = ?").all(task.id).map((row) => ({ ...row }));
   return { id, task, registry, reviews, service, authority, input, ask, send, post, resolve, approve, grants };
@@ -166,7 +169,8 @@ test("only the operator's submitted final-bundle answer can grant a standing app
   const f = await fixture();
   const bundle = await f.ask();
 
-  const byForeman = await f.resolve(bundle.id, { ...f.approve, by: "foreman", approveFutureBundles: true });
+  const byForeman = await f.resolve(bundle.id, { ...f.approve, by: "foreman", approveFutureBundles: true },
+    { host: "127.0.0.1:7317", "content-type": "application/json", "x-harness-token": ensureToken(), "x-mission-operation-actor": "foreman" });
   assert.equal(byForeman.status, 403);
   assert.equal(f.registry.getReview(bundle.id)?.status, "pending", "a refused grant leaves the question open");
 

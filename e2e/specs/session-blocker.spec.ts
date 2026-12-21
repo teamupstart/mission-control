@@ -345,3 +345,120 @@ test("a long blocker reason in a narrow pane keeps both controls reachable and e
   await expect(dashboard.getByRole("region", { name: "Session blocker" })).toHaveCount(0);
   await expect.poll(async () => (await sessions(daemon)).some((s) => s.blocker)).toBe(false);
 });
+
+/**
+ * Resting the pointer on the bottom edge of a card must not oscillate its geometry or drop
+ * `:hover`. A `:hover` rule that translates the card upward moves the card's own hit box off
+ * the pointer, cancelling `:hover` and dropping it back onto the pointer every frame - visible
+ * as jitter to a person and fatal to Playwright's click stability check when a prior route
+ * click leaves the pointer in that edge band (issue #2496).
+ */
+async function expectBottomEdgeHoverStable(page: Page, card: Locator, label: string): Promise<void> {
+  await expect(card).toBeVisible();
+  await page.mouse.move(0, 0);
+  await settled(card);
+  const rest = (await card.boundingBox())!;
+  const restBorder = await card.evaluate((el) => getComputedStyle(el).borderTopColor);
+  // 0.5px inside the bottom edge sits inside both a 1px and a 2px hover-lift band.
+  await page.mouse.move(rest.x + rest.width / 2, rest.y + rest.height - 0.5);
+  const frames = await card.evaluate((el) => new Promise<Array<{
+    hovered: boolean;
+    y: number;
+    bottom: number;
+    transform: string;
+    transformRunning: boolean;
+    border: string;
+  }>>((resolve) => {
+    const out: Array<{
+      hovered: boolean;
+      y: number;
+      bottom: number;
+      transform: string;
+      transformRunning: boolean;
+      border: string;
+    }> = [];
+    const tick = () => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const transformRunning = el.getAnimations().some((a) =>
+        a.playState === "running" && (a as CSSTransition).transitionProperty === "transform",
+      );
+      out.push({
+        hovered: el.matches(":hover"),
+        y: rect.y,
+        bottom: rect.bottom,
+        transform: style.transform,
+        transformRunning,
+        border: style.borderTopColor,
+      });
+      if (out.length < 8) requestAnimationFrame(tick);
+      else resolve(out);
+    };
+    requestAnimationFrame(tick);
+  }));
+  for (const frame of frames) {
+    expect(frame.hovered, `${label} dropped :hover while pointer rested on its bottom edge`).toBe(true);
+    expect(Math.abs(frame.y - rest.y), `${label} shifted vertically on bottom-edge hover`).toBeLessThanOrEqual(0.1);
+    expect(
+      Math.abs(frame.bottom - (rest.y + rest.height)),
+      `${label} bottom edge moved on hover`,
+    ).toBeLessThanOrEqual(0.1);
+    expect(frame.transform, `${label} applied a transform on hover`).toBe("none");
+    expect(frame.transformRunning, `${label} ran a transform transition on hover`).toBe(false);
+  }
+  await expect.poll(
+    () => card.evaluate((el) => getComputedStyle(el).borderTopColor),
+    { message: `${label} kept non-geometric border-color hover feedback` },
+  ).not.toBe(restBorder);
+}
+
+test("hovering the bottom edge of a board tile, backlog card, or display hub card stays stable and clickable", async ({
+  dashboard,
+  daemon,
+}) => {
+  const session = await dispatchIdleAgent(dashboard, daemon, "wait on the platform team");
+  const queued = await dashboard.request.post(`${daemon.baseURL}/api/tasks`, {
+    data: {
+      repoRoot: daemon.repo,
+      title: "Queued hover stability task",
+      intent: "keep the backlog card stationary on hover",
+      kind: "ship",
+      agent: "claude",
+      backlog: true,
+      workflowId: null,
+    },
+  });
+  expect(queued.ok(), await queued.text()).toBe(true);
+  await useBoardLayout(dashboard, daemon);
+  await reportBlocker(daemon, session.id);
+
+  // Settings > Display hub card keeps its box still when hovered at its bottom edge.
+  await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  const hubCard = dashboard
+    .getByRole("region", { name: "Display sections" })
+    .getByRole("button", { name: "Board cards", exact: true });
+  await expectBottomEdgeHoverStable(dashboard, hubCard, "display hub card");
+
+  // Back on the board: both the backlog card and the blocked session tile stay stationary on
+  // bottom-edge hover, and clicking `.tile-name` directly from that resting pointer opens the detail.
+  await dashboard.goto(`${daemon.baseURL}/#/fleet`);
+  const backlogCard = dashboard.locator("main.board .bl-card", { hasText: "Queued hover stability task" });
+  await expectBottomEdgeHoverStable(dashboard, backlogCard, "backlog card");
+
+  const tile = dashboard
+    .locator("main.board section.board-col.tone-attention")
+    .getByRole("region", { name: "Blocked" })
+    .locator(".tile.is-blocked");
+  await expectBottomEdgeHoverStable(dashboard, tile, "blocked board tile");
+
+  // Leave the pointer resting on the tile's bottom edge and click its title directly, matching
+  // the CI failure geometry where a prior route click left the pointer on that edge.
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await tile.screenshot({ path: `${EVIDENCE}07-bottom-edge-hovered-tile.png` });
+    console.log("CAPTURED e2e/.artifacts/session-blocker/07-bottom-edge-hovered-tile.png");
+  }
+  await sampleTileStability(dashboard, ".tile.is-blocked .tile-name");
+  await tile.locator(".tile-name").click();
+  await expect(dashboard.getByRole("region", { name: "Session blocker" })).toBeVisible();
+});

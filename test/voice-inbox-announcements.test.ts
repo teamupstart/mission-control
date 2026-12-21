@@ -70,22 +70,23 @@ test("the speaker voices are the Supertonic 3 catalog, and a resident revision w
 });
 
 test("the inbox switches start on, private announcements off, and older configs parse with those defaults", () => {
-  assert.deepEqual(VOICE_CONFIG_DEFAULTS.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
+  assert.deepEqual(VOICE_CONFIG_DEFAULTS.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, muteDuringCalls: true, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
   assert.deepEqual(VoiceConfigSchema.parse({ speech: { playback: true } }).spokenReplies, VOICE_CONFIG_DEFAULTS.spokenReplies);
   const patched = applyVoiceConfigPatch(VOICE_CONFIG_DEFAULTS, { spokenReplies: { reports: false } });
-  assert.deepEqual(patched.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
+  assert.deepEqual(patched.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, muteDuringCalls: true, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
 });
 
 test("spoken reply patches validate the same fields as saved settings and leave omitted fields alone", () => {
   const settings = {
     workStarted: true, completionAcknowledgment: true, directAnswers: false, scope: "explicit", intent: "invitations",
-    inboxQuestions: false, reports: false, privateAnnouncements: true, sayCallSign: true, speakerOverlay: false, liveCaptions: true, holdDuringCalls: false,
+    inboxQuestions: false, reports: false, privateAnnouncements: true, sayCallSign: true, speakerOverlay: false, liveCaptions: true, muteDuringCalls: true, holdDuringCalls: false,
     replyFiling: "always", replyScope: "all", replyRetentionDays: 3, answerLength: "extended",
   } satisfies VoiceConfig["spokenReplies"];
   const saved = VoiceConfigSchema.parse({ spokenReplies: settings });
   assert.deepEqual(saved.spokenReplies, settings);
   for (const [key, value] of Object.entries(settings)) {
-    const oneField = { spokenReplies: { [key]: value } };
+    // A stored `holdDuringCalls` alone is the old single switch (migrated, see the next test), so say muting is on.
+    const oneField = { spokenReplies: key === "holdDuringCalls" ? { muteDuringCalls: true, [key]: value } : { [key]: value } };
     assert.deepEqual(VoiceConfigPatchSchema.parse(oneField), oneField);
     assert.deepEqual(VoiceConfigSchema.parse(oneField).spokenReplies, { ...VOICE_CONFIG_DEFAULTS.spokenReplies, [key]: value });
     const invalid = { spokenReplies: { [key]: "unsupported" } };
@@ -105,7 +106,7 @@ test("saying the call sign starts off, and a config stored before it existed rea
   const older = { workStarted: true, completionAcknowledgment: true, directAnswers: false, scope: "explicit", intent: "invitations",
     inboxQuestions: false, reports: false, privateAnnouncements: true } as const;
   const read = VoiceConfigSchema.parse({ spokenReplies: older });
-  assert.deepEqual(read.spokenReplies, { ...older, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
+  assert.deepEqual(read.spokenReplies, { ...older, sayCallSign: false, speakerOverlay: true, liveCaptions: false, muteDuringCalls: true, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
   assert.equal(applyVoiceConfigPatch(read, { spokenReplies: { sayCallSign: true } }).spokenReplies.sayCallSign, true);
 });
 

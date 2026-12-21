@@ -38,6 +38,8 @@ test("the rail selects one family at a time and unmounts the rest", async ({ pag
   await expect(rail).toBeVisible();
   await expect(page.locator(".setup-panel")).toHaveCSS("max-width", "1060px");
   for (const family of FAMILIES) await expect(railItem(page, family)).toBeVisible();
+  // Sign-ins opts in to hiding while no row names a connection, so it is not a rail item here.
+  await expect(railItem(page, "Sign-ins")).toHaveCount(0);
 
   // GitHub holds the only required gap in this fixture, so that is where it opens.
   await expectRowStatus(page, "dependency-gh-cli", "Missing");

@@ -4,7 +4,11 @@ import { operatorAnswersSection } from "../review/prompt.ts";
 import type { StandardsDoc } from "../standards.ts";
 import { PREFS_END, fromChild, instructionsSection } from "./prefs.ts";
 import { verifierTranscript } from "./verifier-transcript.ts";
-import { workflowEvidenceRequirement, type TaskCompletionContract } from "@shared/task-completion.ts";
+import {
+  workflowEvidenceRegistrationRequired,
+  workflowEvidenceRequirement,
+  type TaskCompletionContract,
+} from "@shared/task-completion.ts";
 
 // The verify prompt: "did the agent actually finish THIS item, to this repo's
 // bar?". Evidence-only by decision - it judges the diff, transcript and registered evidence and never
@@ -35,6 +39,7 @@ export interface RegisteredEvidenceItem {
 
 export interface RegisteredEvidenceInput {
   registrationEligible: boolean;
+  artifactAggregateBlocked?: boolean;
   items: RegisteredEvidenceItem[];
   totalCount: number;
   excludedCount?: number;
@@ -257,9 +262,12 @@ export function buildVerifyPrompt(input: VerifyInput): string {
 
   if (input.registeredEvidence) {
     const evidence = input.registeredEvidence;
+    const registrationRequired = workflowEvidenceRegistrationRequired(
+      evidence.registrationEligible, evidence.artifactAggregateBlocked,
+    );
     lines.push(
       "## Registered evidence (trusted structural facts from Mission Control)",
-      workflowEvidenceRequirement(evidence.registrationEligible),
+      workflowEvidenceRequirement(evidence.registrationEligible, evidence.artifactAggregateBlocked),
       "",
     );
     if (evidence.continuationStatus === "revalidated") {
@@ -269,11 +277,11 @@ export function buildVerifyPrompt(input: VerifyInput): string {
       lines.push(`${evidence.excludedCount} registered items belong to another or unknown intent episode and are excluded.`);
       if (evidence.continuationStatus === "stale") lines.push("The checkout or evidence files no longer match the registration.");
       if (evidence.continuationStatus === "unavailable") lines.push("Mission Control could not verify the checkout or read the registered files.");
-      if (evidence.registrationEligible && !evidence.totalCount) {
+      if (registrationRequired && !evidence.totalCount) {
         lines.push("Current-contract proof is required. Recheck the work and register verified evidence through submit_workflow_evidence.");
       }
     }
-    if (evidence.totalCount === 0 && evidence.registrationEligible && !evidence.excludedCount) {
+    if (evidence.totalCount === 0 && registrationRequired && !evidence.excludedCount) {
       lines.push(
         "No evidence is registered for this work, so the contract clause 'evidence registration",
         "is done' is not satisfied.",

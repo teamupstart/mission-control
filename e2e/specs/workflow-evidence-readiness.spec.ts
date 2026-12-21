@@ -1027,11 +1027,6 @@ for (const grant of [false, true]) test(`manual resubmission retries failed mapp
   await expectContentClearsBorder(fresh);
   await fresh.getByRole("button", { name: "Preview fresh evidence" }).click();
   await expect(fresh).toBeHidden();
-  await header.getByRole("button", { name: "Preview unchanged" }).click();
-  const unchanged = dashboard.getByRole("dialog", { name: "Preview unchanged work" });
-  await expectContentClearsBorder(unchanged);
-  await unchanged.getByRole("button", { name: "Preview unchanged" }).click();
-  await expect(unchanged).toBeHidden();
   await expect.poll(async () => (await api<{ run: { status: string } }>(daemon, runPath)).run.status)
     .toBe("waiting_for_evidence_readiness");
   const detail = await api<{ submissions: WorkflowSubmission[]; llmCalls: Array<{ submissionId: string; purpose: string }> }>(daemon, runPath);

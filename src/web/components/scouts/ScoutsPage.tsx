@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MoreHorizontal, X } from "lucide-react";
 import type { ArchiveIndexStatus, ArchiveSummary } from "@shared/archives.ts";
 import { ARCHIVE_INDEX_STATUSES } from "@shared/archives.ts";
 import type { MissionRoute, ScoutFilters } from "../../workflows/useWorkflowRoute.ts";
@@ -6,6 +7,7 @@ import { formatBytes } from "../../lib/format.ts";
 import { useScoutsCatalog } from "./useScoutsCatalog.ts";
 import { ScoutDeleteModal, type ScoutDeleteTarget } from "./ScoutDeleteModal.tsx";
 import { ScoutReader } from "./ScoutReader.tsx";
+import { Icon } from "../Icon.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { DeleteButton } from "../DeleteButton.tsx";
 import { SCOUT_STATUS_WORD, scoutLabel } from "./scout-labels.ts";
@@ -316,9 +318,9 @@ export function ScoutsPage({
           <div className="scouts-filters">
             {activeFilters.session && (
               <Tooltip label="Clear the source session filter">
-                <button type="button" className="btn btn-ghost" aria-label="Clear session filter"
+                <button type="button" className="btn btn-ghost scouts-session-chip" aria-label="Clear session filter"
                   onClick={() => setFilters({ ...activeFilters, session: undefined })}>
-                  Session reports ×
+                  Session reports <Icon icon={X} size="xs" />
                 </button>
               </Tooltip>
             )}
@@ -453,7 +455,7 @@ export function ScoutsPage({
                             });
                           }}
                         >
-                          ⋯
+                          <Icon icon={MoreHorizontal} size="sm" />
                         </DeleteButton>
                       </div>
                     </li>

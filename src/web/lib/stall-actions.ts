@@ -30,6 +30,7 @@ const DONE: Record<string, string> = {
   resubmit: "Resubmitted the run.",
   "submit-unstarted": "Started the workflow.",
   "accept-and-start": "Accepted the intent and started the workflow.",
+  "hold-unstarted": "Held auto-submit for this instruction.",
   message: "Message sent.",
 };
 

@@ -49,6 +49,17 @@ export function setupFlagsRefresh(
 }
 
 /**
+ * Whether the shaping config's key `next` (`shapingSetupKey`) is a reason to read Setup again,
+ * given the key the latest read was taken under: it differs, and there is a key at all. A read
+ * taken before the first snapshot had none, so the first key to arrive reads again (and only
+ * while both sign-in flags are on, since the key is null otherwise); a key that goes away with
+ * the flags is the flag stamp's to answer (`setupFlagsRefresh`).
+ */
+export function shapingKeyRefresh(readWith: string | null, next: string | null): boolean {
+  return next !== null && next !== readWith;
+}
+
+/**
  * Mount-time and operator-requested reads only. Machine setup has no polling side effects.
  *
  * `flagsKey` is the live stamp of the preview flags Setup reads (`setupReadingFlags`, "" for
@@ -56,7 +67,12 @@ export function setupFlagsRefresh(
  * key (`setupFlagsRefresh`), so a family that follows a flag appears with its rows and a row about
  * flags reads the switch just made - including a switch between the mount read and the snapshot.
  */
-export function useSetupChecks(enabled: boolean, flagsKey: string | null = null): SetupChecksState {
+export function useSetupChecks(
+  enabled: boolean,
+  flagsKey: string | null = null,
+  /** What in the shaping config decides the Sign-ins row (`shapingSetupKey`); a change reads Setup again. */
+  shapingKey: string | null = null,
+): SetupChecksState {
   const [view, setView] = useState<SetupChecksSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +85,12 @@ export function useSetupChecks(enabled: boolean, flagsKey: string | null = null)
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
+  // The shaping key the latest read was taken under, so a key that arrives or changes afterwards reads again.
+  const shapingKeyNow = useRef(shapingKey);
+  shapingKeyNow.current = shapingKey;
+  const readWithKey = useRef<string | null>(null);
   const refresh = useCallback(async (): Promise<void> => {
+    readWithKey.current = shapingKeyNow.current;
     const id = ++request.current;
     setLoading(true);
     setError(null);
@@ -99,5 +120,10 @@ export function useSetupChecks(enabled: boolean, flagsKey: string | null = null)
     settledFlags.current = next.settled;
     if (next.refresh) void refresh();
   }, [flagsKey, enabled, view, loading, refresh]);
+  // A shaper switched on or off, or replaced, changes which sign-ins Setup lists: read it again
+  // when the config frame says so. The first key seen is the mount read's own, so it reads nothing.
+  useEffect(() => {
+    if (enabled && shapingKeyRefresh(readWithKey.current, shapingKey)) void refresh();
+  }, [shapingKey, enabled, refresh]);
   return { view, loading, error, refresh, dismissBanner };
 }

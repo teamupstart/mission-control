@@ -1,5 +1,7 @@
+import { Clock } from "lucide-react";
 import type { MissionSchedule } from "@shared/schedules.ts";
 import { cadenceSentence, formatInstantLong } from "../../lib/schedules.ts";
+import { Icon } from "../Icon.tsx";
 import { RepositoryName } from "../RepositoryName.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { ScheduleSpine } from "./ScheduleSpine.tsx";
@@ -40,7 +42,7 @@ export function ArchivedScheduleDetail({
     <div className="rm-detail">
       <div className="rm-detail-id">
         <span className="rm-row-icon" aria-hidden>
-          ◷
+          <Icon icon={Clock} size="md" />
         </span>
         <div className="rm-detail-name">
           <h3>{schedule.name}</h3>

@@ -1,5 +1,5 @@
 import { liveRun as instanceRun, LiveRunDraining } from "../live-run.ts";
-import { RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON, RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
+import { RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON, RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, isSystemResident, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
 import { awaitsOperator } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 import { sessionMessages, type SessionMessages } from "../harness/index.ts";
@@ -214,6 +214,14 @@ export class ResidentLoop {
     const cycle = session.workCycle;
     if (cycle?.active || session.state !== "idle") {
       if (run.nextWakeAt !== null) { humanResidentTurn(id); this.cancelTimer(id); this.publish(id); }
+      // A turn Mission Control did not deliver, on a resident standing by on call, is a phone
+      // message over Remote Control: the operator's, handled like a dashboard message (D21). A
+      // system resident's unclassified turn is left alone, so its origin still fails closed.
+      else if (run.loopState === "waiting" && !residentLoops(run.settings.loop) && !isSystemResident(run)) {
+        this.idleCompactionChecked.delete(id);
+        humanResidentTurn(id);
+        this.publish(id);
+      }
       return;
     }
     if (cycle?.completedAt !== null && cycle?.completedAt !== undefined &&
@@ -530,7 +538,7 @@ export class ResidentLoop {
     const epoch = residentOwedRestatementEpoch(run.id);
     if (epoch === null) return null;
     let restatement: string;
-    try { restatement = residentStandingRestatement(run, this.deps.registry.getTask(run.taskId)); }
+    try { restatement = this.composeRestatement(run); }
     catch (error) { console.error(`[residents] could not restate the standing task for run ${run.id}:`, error); return null; }
     this.prefaced.set(turnId, { runId: run.id, epoch });
     return `${restatement}\n\nThe operator's message follows.`;
@@ -601,8 +609,11 @@ export class ResidentLoop {
    */
   private restatement(run: ResidentRun): string | null {
     if (!residentRestatementOwed(run.id)) return null;
-    try { return residentStandingRestatement(run, this.deps.registry.getTask(run.taskId)); }
+    try { return this.composeRestatement(run); }
     catch (error) { console.error(`[residents] could not restate the standing task for run ${run.id}:`, error); return null; }
+  }
+  private composeRestatement(run: ResidentRun): string {
+    return residentStandingRestatement(run, this.deps.registry.getTask(run.taskId), getResidentRun(run.id)?.sharedInstructions);
   }
   private findMarker(session: Session, claim: ResidentIteration, run: ResidentRun): number | null {
     if (claim.transcript_offset === null) return null;

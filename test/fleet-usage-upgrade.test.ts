@@ -269,3 +269,27 @@ test("schema 167 replaces pre-167 fleet triggers and rebuilds buckets so quota-o
   db.exec("UPDATE usage_ledger SET cost_basis = 'quota-only' WHERE note_key = 'quota'");
   assert.equal(readFleetLedger(db, 0, 0).estimatedCostToday, 1.25);
 });
+
+test("the automation twin probe seeks its expression index for every caller shape", async t => {
+  const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+  const { automationTwinKey, sessionHasNoAutomationTwin } = await import("../src/server/fleet-session-attribution.ts");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+  // A TEXT column on the probe side gives the indexed expression TEXT affinity, and the planner
+  // then SCANs every automation row per probed row: six minutes for the schema 167 rebuild on a
+  // 256k-row ledger. These are the shapes the backfills, triggers and reads pass.
+  const probes = [
+    ["usage_ledger.note_key", "SELECT 1 FROM usage_ledger WHERE spend_kind='session' AND"],
+    ["r.otel_session_id", "SELECT 1 FROM usage_ledger r WHERE r.spend_kind='automation' AND"],
+    [automationTwinKey("r"), "SELECT 1 FROM usage_ledger r WHERE r.spend_kind='automation' AND"],
+  ] as const;
+  for (const [probe, outer] of probes) {
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${outer} ${sessionHasNoAutomationTwin(probe)}`).all() as Array<{ detail: string }>)
+      .map(row => row.detail);
+    assert.ok(
+      plan.includes("SEARCH automation USING INDEX idx_ledger_automation_twin (<expr>=?)"),
+      `${probe} seeks the twin index: ${plan.join(" | ")}`,
+    );
+  }
+});

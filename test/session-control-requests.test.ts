@@ -158,9 +158,13 @@ test("no tool, agent, review answer or controlling session can accept an ask", a
     f.clicks.delete(requestId);
   }
 
-  // The review channel: there is no review, so neither a body-asserted human nor Foreman answers it.
-  for (const by of ["human", "foreman"]) {
-    const answered = await f.call(`/api/reviews/${raised.id}/resolve`, { action: "approve", by });
+  // The review channel: there is no review, so neither the operator's dashboard nor Foreman answers it.
+  // (A caller with neither proof is refused before the lookup: test/review-resolve-caller.test.ts.)
+  for (const [by, auth] of [
+    ["human", { ...f.headers, "sec-fetch-site": "same-origin" }],
+    ["foreman", { ...f.headers, "x-harness-token": ensureToken(), "x-mission-operation-actor": "foreman" }],
+  ] as const) {
+    const answered = await f.call(`/api/reviews/${raised.id}/resolve`, { action: "approve", by }, auth);
     assert.equal(answered.status, 404, by);
   }
 

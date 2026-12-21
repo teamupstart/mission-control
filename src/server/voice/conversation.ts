@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { awaitsOperator } from "@shared/session.ts";
+import { ConversationQuestions, type ExchangeOutcome, type QuestionOwner } from "./conversation-questions.ts";
+import { activePaneDialog, awaitsOperator } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 import { ConversationWork, type WorkCue } from "./conversation-work.ts";
 import { canMessage } from "@shared/pane.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, speechSafeTopic } from "@shared/voice-announcements.ts";
-import type { ConversationMutation, VoiceConversation, VoiceState } from "@shared/voice.ts";
+import type { ConversationCancellation, ConversationMutation, VoiceConversation, VoiceState } from "@shared/voice.ts";
 import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -36,6 +37,7 @@ export interface ConversationPorts {
   state(): VoiceState;
   listener(): string | null;
   unavailable(voiceId: string): string | null;
+  questions?: QuestionOwner;
   operatorName(): string;
   hostNowUs(): number;
   publish(): void;
@@ -66,13 +68,50 @@ export class VoiceConversationCoordinator {
     notice?: QueueNotice; uncertain?: boolean;
   }>();
   readonly work: ConversationWork;
+  private readonly questions?: ConversationQuestions;
+  private readonly outcomes = new Set<(event: ExchangeOutcome) => void>();
+
+  readbackOverlap(onsetUs: number, job: string) {
+    this.questions?.readbackOverlap(onsetUs, job);
+  }
+
+  cancelQuestion(request: ConversationCancellation): "cancelled" | "inactive" | "conflict" {
+    if (this.questions?.cancel(request)) return "cancelled";
+    // Edits can also target inbox-only reviews. Distinguish confirmed absence
+    // in this call from a refusal or a request against a different generation.
+    if (request.scope === "review" && request.generation === this.target?.generation &&
+        this.questions?.projection?.reviewId !== request.reviewId) return "inactive";
+    return "conflict";
+  }
+
+  observeExchange(listener: (event: ExchangeOutcome) => void) {
+    this.outcomes.add(listener);
+    return () => this.outcomes.delete(listener);
+  }
+
   private readonly observers = new Set<(event: PlaybackObservation) => void>();
   private unsubscribe?: () => void;
   private transitioning = false;
   private available = false;
 
   constructor(private readonly ports: ConversationPorts) {
+    if (ports.questions) {
+      this.questions = new ConversationQuestions({
+        owner: ports.questions,
+        target: () => {
+          const target = this.target;
+          const session = target && ports.registry.getSession(target.sessionId);
+          if (!target || !session || activePaneDialog(session) || !this.valid(target)) return;
+          return { ...target, member: session.task?.ensemble?.ordinal };
+        },
+        nowUs: ports.hostNowUs,
+        say: (line, key, current) => !!this.target && this.say(this.target, line, key, { current, privateExchange: true }),
+        changed: () => queueMicrotask(() => { if (this.target) ports.publish(); }),
+        terminal: event => { for (const listener of this.outcomes) listener(event); },
+      });
+    }
     this.work = new ConversationWork({
+      ask: review => this.questions?.offer(review) ?? false,
       session: () => this.target ? ports.registry.getSession(this.target.sessionId) : undefined,
       pendingReviews: id => ports.registry.actionablePendingReviews(id),
       speak: cue => !!this.target && this.say(this.target, cue.line, cue.key, { cue }),
@@ -86,6 +125,7 @@ export class VoiceConversationCoordinator {
   private watchTarget() {
     this.unsubscribe ??= this.ports.registry.subscribe(event => {
       if (!this.target) return;
+      if (event.type === "review_upsert") this.questions?.revalidate();
       if (event.type === "session_upsert" && event.session.id === this.target.sessionId) {
         this.revalidate();
         const live = this.target && this.ports.registry.getSession(this.target.sessionId);
@@ -105,6 +145,7 @@ export class VoiceConversationCoordinator {
   projection(unavailable: string | null, mode: VoiceConversation["mode"] = "push-to-talk"): VoiceConversation {
     const target = this.target;
     return { generation: this.generation, mode, status: target ? "connected" : "idle",
+      ...(this.questions?.projection && { question: this.questions.projection }),
       target: target ? { sessionId: target.sessionId, name: target.name } : null, unavailable };
   }
 
@@ -137,6 +178,7 @@ export class VoiceConversationCoordinator {
 
   revalidate() {
     if (this.target && !this.transitioning && !this.valid(this.target)) this.retire();
+    else this.questions?.revalidate();
   }
 
   private transition(next: Readonly<Target> | null) {
@@ -149,6 +191,7 @@ export class VoiceConversationCoordinator {
       clearTimeout(request.notice?.retry);
     }
     this.requests.clear();
+    this.questions?.retire();
     this.work.detach(next ? "switch" : "end");
     try {
       this.ports.speech().stopAll();
@@ -167,7 +210,7 @@ export class VoiceConversationCoordinator {
   }
 
   retire() { if (this.target) this.transition(null); }
-  dispose() { this.retire(); this.observers.clear(); }
+  dispose() { this.retire(); this.observers.clear(); this.outcomes.clear(); }
 
   change({ action, sessionId, generation }: ConversationMutation): string | null {
     if (this.transitioning || generation !== this.generation) return "The conversation changed. Try again.";
@@ -215,6 +258,7 @@ export class VoiceConversationCoordinator {
       return true;
     }
     if (!target) return false;
+    if (this.questions?.accept(turn)) return true;
     let committed: string | undefined;
     const queued = (id: string) => {
       committed = id;
@@ -377,9 +421,9 @@ export class VoiceConversationCoordinator {
   }
 
   private say(target: Readonly<Target>, text: string, eventKey = "conversation:" + randomUUID(),
-    { filing, at = Date.now(), cue, current, handedOff, unplayed }: {
+    { filing, at = Date.now(), cue, current, handedOff, unplayed, privateExchange }: {
       filing?: ReplyFiling | null; at?: number; cue?: WorkCue; current?: (handoff: boolean) => boolean; handedOff?: () => void;
-      unplayed?: () => void;
+      unplayed?: () => void; privateExchange?: boolean;
     } = {}) {
     // Freshness gates the first start. Retried fetches still require the same live conversation.
     let started = false;
@@ -389,11 +433,12 @@ export class VoiceConversationCoordinator {
     const generation = target.generation;
     const report = (jobId: string, outcome: PlaybackObservation["outcome"], atUs = this.ports.hostNowUs()) => {
       const event = { generation, eventKey, jobId, atUs, outcome };
+      this.questions?.playback(event);
       for (const listener of this.observers) listener(event);
     };
     let jobId = "";
     const job = this.ports.speech().open("announcement", "", null, {
-      conversation: generation, eventKey, priority: cue ? "background" : "interactive", kind: cue?.need ? "needs-you" : cue ? "update" : "reply",
+      conversation: generation, eventKey, privateExchange, priority: cue ? "background" : "interactive", kind: cue?.need ? "needs-you" : cue ? "update" : "reply",
       speaker: target.sourceKey, voice: { engine: "neural", id: target.voiceId },
       valid, checkHandoff: () => valid(true) && (cue?.ready?.() ?? true), render: () => text,
       handedOff: () => {

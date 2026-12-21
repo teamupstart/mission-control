@@ -1664,7 +1664,8 @@ These rules hold across phases:
    `sdk_sessions` row carrying the task id; the task existing is never evidence. Later phases add
    columns with `addColumn` and an upgrade test.
 4. **Persona and instructions are standing instructions**, appended after repository standing
-   instructions by the composer at the dispatcher's one resident call site, recorded in
+   instructions and the preview's shared resident-only section by the composer at the
+   dispatcher's one resident call site, recorded in
    `session_standing_instructions` and replayed on resume.
 5. **Session control comes only from desktop Launch or Restart on new profile clicks.**
    `launchResident()` arms it, the launch route's `ResidentManager.launch` consumes it, and the Registry's existing grant is
@@ -1828,6 +1829,11 @@ A skin is CSS only, and it is added in four places:
    paint wrong on your background (inks, text on solid fills, the failure family, the
    canvas, the `--select-chevron` data URI). Add an `@import` for it to
    `src/web/skins/index.css` in registry order. Default has no file: it is `:root`.
+   The shared chrome roles that buttons, fields, menus and dialogs paint with
+   (`--primary-fill`, `--primary-ink`, `--control-surface`, `--surface-hover`,
+   `--dialog-surface`, `--dialog-border`, `--elevation-floating`, `--focus-ring` and their
+   siblings in `:root`) default to mixes of the palette above, so a skin restates one only to
+   look different from that default. The Orca skins restate them all.
 3. **Pass `test/skins.test.ts`.** Against `--bg`, `--panel` and `--panel-2`, `--fg`, `--muted`,
    `--dim`, `--working`, `--idle`, `--attention`, `--danger` and `--held` must clear 4.5:1 and
    `--exited` 3:1, and the swatches must equal the file's values. Fix the skin, never the

@@ -1,10 +1,11 @@
 import { realpathSync } from "node:fs";
 import type { Session, Task } from "@shared/types.ts";
-import { expectedStackBase } from "@shared/stacking.ts";
-import { latestStackedPr } from "../db.ts";
-import { parsePrUrl } from "../inspector/github.ts";
+import { expectedStackBase, parentMergedOffDefault, STACK_DEPTH_LIMITS } from "@shared/stacking.ts";
+import { getInspectorPrForTarget, latestStackedPr } from "../db.ts";
+import { parsePrUrl, type PrRefs } from "../inspector/github.ts";
 import { run } from "../util/exec.ts";
-import { defaultStackGitHub, type StackGitHub } from "./github.ts";
+import { FULL_SHA } from "../workflows/commit-id.ts";
+import { defaultStackGitHub, prInRepositories, type StackGitHub } from "./github.ts";
 
 /** The verified base a stacked task's review diff is taken against. */
 export interface StackDiffBase {
@@ -41,8 +42,6 @@ const defaultRepoGit: RepoGit = async (repoRoot, args) => {
   const result = await run("git", ["-C", repoRoot, ...args], { timeoutMs: 15_000 });
   return { ok: result.code === 0 && !result.outcomeUnknown && !result.overflowed, stdout: result.stdout };
 };
-
-const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 function canonical(path: string): string {
   try {
@@ -81,14 +80,73 @@ async function worktreeHead(
 }
 
 /**
+ * Evidence only. A squash can remove every earlier merge from the default branch's
+ * history. Prove each merge against the next PR's head, then start the next comparison
+ * from that PR's own merge commit. Never infer a link from a branch name or a cached verdict.
+ */
+async function carriedReviewBase(
+  root: string, parentTaskId: string, url: string, current: PrRefs, github: StackGitHub,
+): Promise<{ branch: string; sha: string }> {
+  const fail = (reason: string): never => {
+    throw new StackDiffBaseError(`stacked base could not be refreshed: ${url}: ${reason}`);
+  };
+  const primary = await github.primaryRepository(root);
+  const pr = parsePrUrl(url);
+  if (!primary || !pr || !prInRepositories(url, [primary])) return fail("cannot verify the stack's primary repository");
+  let currentNumber = pr.number;
+  const repository = `${primary.owner}/${primary.repo}`.toLowerCase();
+  const seen = new Set<number>();
+  const prove = async (merge: string, head: string) => {
+    const result = await github.isAncestor(root, primary.owner, primary.repo, merge, head);
+    if (!result.ok || result.value !== true) fail(result.error ?? `cannot confirm ${merge} in ${head}`);
+  };
+  while (true) {
+    seen.add(currentNumber);
+    const merge = current.mergeCommitSha;
+    if (!merge || !FULL_SHA.test(merge) || !current.baseRefName || current.mergedAt == null || !Number.isFinite(current.mergedAt)) {
+      return fail("missing merge commit, base or merge time");
+    }
+    if (current.baseRefName === current.defaultBranch) {
+      const sha = current.defaultBranchSha;
+      if (!sha || !FULL_SHA.test(sha)) return fail("missing default branch tip");
+      await prove(merge, sha);
+      return { branch: current.defaultBranch, sha };
+    }
+
+    const stack = getInspectorPrForTarget(repository, currentNumber)?.stack;
+    const target = stack && parsePrUrl(stack.parentPrUrl);
+    if (!stack || !target || (seen.size === 1 && stack.taskId !== parentTaskId) || !prInRepositories(stack.parentPrUrl, [primary])) {
+      return fail("missing or mismatched stack lineage");
+    }
+    if (seen.has(target.number) || seen.size >= STACK_DEPTH_LIMITS.max) return fail("cyclic or overlong stack");
+    const next = await github.prRefs(root, stack.parentPrUrl);
+    if (!next.ok || !next.value) return fail(next.error ?? `cannot read ${stack.parentPrUrl}`);
+    const carrier = next.value;
+    if (carrier.headRepository?.toLowerCase() !== repository || carrier.headRefName !== current.baseRefName
+        || carrier.defaultBranch !== current.defaultBranch || !FULL_SHA.test(carrier.headSha)) {
+      return fail(`cannot verify the receiving branch of ${stack.parentPrUrl}`);
+    }
+    if (carrier.state !== "OPEN" && (carrier.state !== "MERGED" || carrier.mergedAt == null
+        || current.mergedAt > carrier.mergedAt)) {
+      return fail(`${stack.parentPrUrl} was closed or its merge order is unconfirmed`);
+    }
+    await prove(merge, carrier.headSha);
+    if (carrier.state === "OPEN") return { branch: carrier.headRefName, sha: carrier.headSha };
+    current = carrier;
+    currentNumber = target.number;
+    url = stack.parentPrUrl;
+  }
+}
+
+/**
  * The base a stacked task's review diff must use, refreshed and verified, or null for a task
  * that was not cut on a parent (whose diff keeps the default-branch rule).
  *
  * The base is the adopted pull request's CURRENT base, read from GitHub for this review, when
  * one exists - the branch the pull request will actually be reviewed and merged against - and
  * the expected base from the parent's current state before a pull request exists. A merged
- * or closed parent selects the default branch, even if its head branch has been deleted.
- * A confirmed missing base also selects the current default, regardless of parent state.
+ * (into default) or closed parent selects the default branch. A merge into another stack
+ * branch needs a proven path to a live base, even if that branch has since disappeared.
  * The base keeps moving while the child is reviewed, so it is fetched at the repository root on
  * every call and its tip checked against what origin advertises.
  *
@@ -120,6 +178,7 @@ export async function resolveStackDiffBase(
   // base the pull request may never have had, or no longer has.
   let branch: string;
   let defaultBranch: string | null;
+  let provenTip: string | null = null;
   if (row) {
     const current = await github.prRefs(task.repoRoot, row.url);
     if (!current.ok || !current.value?.baseRefName) {
@@ -135,19 +194,26 @@ export async function resolveStackDiffBase(
     branch = task.stackBaseBranch;
     defaultBranch = null;
   } else {
-    // Dispatch facts are provenance, not a live base. Use the same rule as PR base
-    // correction, including when the parent merged before the dependency watcher caught up.
+    // Read fresh parent facts even before the dependency watcher catches up. A carried
+    // merge can establish a comparison without authorizing a PR base correction.
     const parent = await github.prRefs(task.repoRoot, task.stackPrUrl);
-    const expected = parent.ok && parent.value
-      ? expectedStackBase(parent.value, parent.value.defaultBranch || null)
-      : null;
-    if (!expected) {
-      throw new StackDiffBaseError(
-        `stacked base could not be refreshed: could not resolve the base from parent ${task.stackPrUrl}: ${parent.error ?? "GitHub reported no parent state or base"}`,
-      );
+    const refs = parent.ok ? parent.value : null;
+    if (refs && parentMergedOffDefault(refs)) {
+      const carried = await carriedReviewBase(task.repoRoot, task.stackParentTaskId, task.stackPrUrl, refs, github);
+      branch = carried.branch;
+      provenTip = carried.sha;
+      // A missing open carrier does not establish that its work reached default.
+      defaultBranch = null;
+    } else {
+      defaultBranch = refs?.defaultBranch || null;
+      const expected = refs && expectedStackBase(refs, defaultBranch);
+      if (!expected || (refs?.state === "MERGED" && !refs.baseRefName)) {
+        throw new StackDiffBaseError(
+          `stacked base could not be refreshed: could not resolve the base from parent ${task.stackPrUrl}: ${parent.error ?? "GitHub reported no parent state or base"}`,
+        );
+      }
+      branch = expected;
     }
-    branch = expected;
-    defaultBranch = parent.value?.defaultBranch || null;
   }
   let tip = await github.branchSha(task.repoRoot, branch);
   // A positively absent base cannot be refreshed by resubmission. Recover against the
@@ -159,14 +225,17 @@ export async function resolveStackDiffBase(
   if (!tip.ok) {
     throw new StackDiffBaseError(`stacked base could not be refreshed: ${branch}: ${tip.reason}`);
   }
+  if (provenTip && tip.value !== provenTip) {
+    throw new StackDiffBaseError(`stacked base could not be refreshed: ${branch} differs from the verified GitHub tip`);
+  }
   const child = checkout ? await worktreeHead(task.repoRoot, checkout, git) : null;
   if (!child) {
     throw new StackDiffBaseError(`stacked base could not be refreshed: ${checkout ?? "the checkout"} is not a worktree of ${task.repoRoot}`);
   }
-  const mergeBase = await git(task.repoRoot, ["merge-base", child.head, tip.value]);
+  const mergeBase = await git(task.repoRoot, ["merge-base", "--all", child.head, tip.value]);
   const base = mergeBase.stdout.trim();
   if (!mergeBase.ok || !FULL_SHA.test(base)) {
-    throw new StackDiffBaseError(`stacked base could not be refreshed: ${branch} (${tip.value.slice(0, 12)}) shares no history with ${child.head.slice(0, 12)}`);
+    throw new StackDiffBaseError(`stacked base could not be refreshed: ${branch} (${tip.value.slice(0, 12)}) has no unique merge base with ${child.head.slice(0, 12)}`);
   }
   return { branch, sha: tip.value, mergeBase: base, repoRoot: task.repoRoot, head: child.head, headBranch: child.branch };
 }

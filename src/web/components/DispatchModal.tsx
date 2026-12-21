@@ -10,6 +10,18 @@ import { dependencyInputKey, dependencyInputOf } from "@shared/task-bulk.ts";
 import { STACKING_SHIPPED_DEFAULT, type StackingMode } from "@shared/stacking.ts";
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
+  AlertTriangle,
+  ArrowRight,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  MessageSquare,
+  Workflow,
+  X,
+} from "lucide-react";
+import { Icon } from "./Icon.tsx";
+import {
   TASK_KINDS,
   type Task,
   type Session,
@@ -204,6 +216,7 @@ import {
   type DispatchOpening,
   type SeeWorkTourDispatchPreview,
 } from "../lib/dispatch-mode.ts";
+import { RepoSetupNote } from "./RepoSetupNote.tsx";
 import { StandingInstructionsNote } from "./StandingInstructionsNote.tsx";
 import type { EnsembleStrategyId } from "@shared/ensemble.ts";
 import { supportsManagedPipelineHost, type PipelineLaunchRuntime } from "@shared/pipeline.ts";
@@ -575,11 +588,7 @@ function GrillFirstBar({
           disabled={value === undefined}
           onClick={() => onChange(!(value === true))}
         >
-          <svg viewBox="0 0 16 16" aria-hidden focusable="false">
-            <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" />
-            <path d="M6.6 5.6a1.4 1.4 0 1 1 1.9 1.3c-.4.2-.5.4-.5.8" />
-            <circle cx="8" cy="9.1" r=".3" />
-          </svg>
+          <Icon icon={MessageSquare} size="sm" />
           Grill me first
           {overridden && <span className="grill-chip-dot" aria-hidden />}
         </button>
@@ -1664,7 +1673,12 @@ function DispatchModal({
    * That persisted progress is read only where a pass applies. Edit and Ensemble forms must
    * hold the no-pass value even while the separate new-dispatch draft has saved progress.
    */
-  const pass = guidedApplies ? (guidedPass ?? startGuidedPass()) : NO_GUIDED_PASS;
+  // The first question of an untouched draft is built once per opening, not once per render. The repo-focus effect below
+  // is keyed on the pass OBJECT, so a fresh object on every render would take the caret back to the repo field whenever
+  // anything re-rendered the modal while the operator was on another field. Clear still restarts a pass: it stores a new
+  // `startGuidedPass()` through `setPass`, which changes the object this reads.
+  const untouchedPass = useMemo(() => startGuidedPass(), []);
+  const pass = guidedApplies ? (guidedPass ?? untouchedPass) : NO_GUIDED_PASS;
   const setPass = useCallback(
     (next: GuidedPass | null): void => onGuidedPassChange?.(next),
     [onGuidedPassChange],
@@ -3712,7 +3726,7 @@ function DispatchModal({
           }
         >
           <button className="icon-btn" aria-label="Close" onClick={onClose} disabled={busy}>
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>
@@ -3752,7 +3766,7 @@ function DispatchModal({
         {editing?.scheduleId && (
           <div className="rm-provenance-note">
             <span className="rm-provenance-text">
-              <span aria-hidden>◷</span> Scheduled by a recurring mission
+              <Icon icon={Clock} size="sm" /> Scheduled by a recurring mission
               {editing.scheduledFor != null
                 ? ` for ${formatScheduledFor(editing.scheduledFor)}`
                 : ""}
@@ -4103,7 +4117,9 @@ function DispatchModal({
                     {draft.kind === "plan" && ` · Plan storage: ${(draft.planStorage ?? planStorage) === "local" ? "Local plan store" : "Repository"}`}
                   </span>
                 )}
-                <span className="dispatch-more-chev" aria-hidden>{advancedOpen ? "▴" : "▾"}</span>
+                <span className="dispatch-more-chev" aria-hidden>
+                  <Icon icon={advancedOpen ? ChevronUp : ChevronDown} size="sm" />
+                </span>
               </button>
             </Tooltip>
             {advancedOpen && (
@@ -4172,7 +4188,9 @@ function DispatchModal({
             "afterWork",
           )}${guidedAnchor("afterWork")}`}
         >
-          <span className="dispatch-workflow-mark" aria-hidden>⌘</span>
+          <span className="dispatch-workflow-mark" aria-hidden>
+            <Icon icon={Workflow} size="md" />
+          </span>
           <label className="dispatch-workflow-control">
             <span className="field-label">After work</span>
             <Tooltip label={AFTER_WORK_FIELD_TIP}>
@@ -4231,7 +4249,7 @@ function DispatchModal({
             </Tooltip>
           </label>
           <span className="dispatch-workflow-state">
-            <span aria-hidden>→</span>
+            <Icon icon={ArrowRight} size="sm" />
             {selectedWorkflowId ? "Foreman complete" : "No handoff"}
           </span>
           {/* The one question that says something the others do not have to: the row it
@@ -4291,7 +4309,7 @@ function DispatchModal({
                 </span>
                 {!detailsOpen && <span className="dispatch-more-summary">{backlogSummary}</span>}
                 <span className="dispatch-more-chev" aria-hidden>
-                  {detailsOpen ? "▴" : "▾"}
+                  <Icon icon={detailsOpen ? ChevronUp : ChevronDown} size="sm" />
                 </span>
               </button>
             </Tooltip>
@@ -4444,7 +4462,7 @@ function DispatchModal({
                                   )
                                 }
                               >
-                                ✕
+                                <Icon icon={X} size="xs" />
                               </button>
                             </Tooltip>
                           </span>
@@ -4489,7 +4507,7 @@ function DispatchModal({
                   {stackEdge && !selectedDependenciesUnmet && <span className="field-hint">{stackEdgeLabel(stackEdge)}</span>}
                   {selectedDependenciesUnmet && (
                     <span className="dispatch-wait-note">
-                      <span aria-hidden>◷</span> Waits for {unmetDependencyCount}{" "}
+                      <Icon icon={Clock} size="sm" /> Waits for {unmetDependencyCount}{" "}
                       {unmetDependencyCount === 1 ? "dependency" : "dependencies"} - it{" "}
                       {editing ? "stays in" : "lands in"} the backlog {draft.dependencies.some((dependency) => dependency.type === "plan") ? "until its exact plan publications and code merges are ready." : draft.dependencies.some((dependency) => isStackable(dependency) && (dependency.mode ?? stackingDefault) === "stack") ? "and dispatches when their PRs merge, or sooner on a Stack dependency once its PR is open and every other dependency has merged." : "and dispatches when their PRs merge."}
                     </span>
@@ -4522,7 +4540,7 @@ function DispatchModal({
             has to find; it closes the form first, and the draft survives the close. */}
         {envWarnings.map((check) => (
           <p className="dispatch-wait-note dispatch-env-note" key={check.id}>
-            <span aria-hidden>⚠</span>
+            <Icon icon={AlertTriangle} size="sm" />
             <span>
               <strong>{check.label}:</strong> {check.warning}
               {check.detail && <span className="dispatch-env-detail">{check.detail}</span>}
@@ -4564,6 +4582,18 @@ function DispatchModal({
           personaId={draftPersonaId(draft)}
           kind={draft.kind}
           pipelineRuntime={draft.kind === "pipeline" ? pipelineLaunchRuntime : null}
+        />
+
+        {/* Agent setup for a repository that has not run it (`docs/repo-setup.md`): a note, never a
+            gate. Start files a SEPARATE task, so nothing here reads or writes this form's fields
+            or its Submit. Following a receipt's Open link closes the form, which keeps its draft,
+            unless a dispatch is mid-flight and would lose its outcome. */}
+        <RepoSetupNote
+          repoRoots={[draft.repoRoot.trim(), ...attachedRepoRoots(draft)].filter(Boolean)}
+          onNavigate={() => {
+            if (busy || ensembleLaunch.launching) return;
+            onClose();
+          }}
         />
 
         {/* The refusal, and - when the daemon named one - the screen that clears it. The door
@@ -4859,7 +4889,7 @@ export function PushToSourceBlock({
     return (
       <div className="rm-provenance-note source-provenance-note">
         <span className="rm-provenance-text">
-          <span aria-hidden>↗</span> Filed upstream as{" "}
+          <Icon icon={ArrowUpRight} size="sm" /> Filed upstream as{" "}
           {link.url ? (
             <Tooltip label={`Open ${link.externalId} in a new tab`}>
               <a
@@ -4911,7 +4941,7 @@ export function PushToSourceBlock({
       // something the operator can fix in about a minute - and an action that appears on some
       // tasks and not others, with no explanation, reads as a bug.
       <p className="source-provenance-hint">
-        <span aria-hidden>↗</span> To create a GitHub issue from this task, add a GitHub
+        <Icon icon={ArrowUpRight} size="sm" /> To create a GitHub issue from this task, add a GitHub
         Issues task source for this repo in Settings.
       </p>
     );
@@ -4935,7 +4965,7 @@ export function PushToSourceBlock({
             The source's name is quoted because it is an arbitrary string in the middle of a
             sentence - unquoted, "any labels mission-control bugs filters on" reads as prose
             that has lost a word. */}
-        <span aria-hidden>↗</span> Not filed in an external tracker. The issue carries this
+        <Icon icon={ArrowUpRight} size="sm" /> Not filed in an external tracker. The issue carries this
         task's saved title and text, plus any labels &ldquo;{name}&rdquo; filters on.
         {failure && (
           // The refusal wears `dispatch-error` as well as its own layout class, so the two
@@ -4948,7 +4978,7 @@ export function PushToSourceBlock({
                 : "dispatch-error source-provenance-error"
             }
           >
-            <span aria-hidden>{outcomeUnknown ? "⚠" : "✕"}</span> {failure}
+            <Icon icon={outcomeUnknown ? AlertTriangle : X} size="sm" /> {failure}
           </span>
         )}
       </span>

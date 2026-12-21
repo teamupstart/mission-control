@@ -128,3 +128,16 @@ test("an option row names its kind in the accessible name, so the chip is not vi
   assert.match(html, /aria-label="Dispatch an agent…, command"/);
   assert.match(html, /role="option"/);
 });
+
+test("palette rows render category-default Lucide icons", () => {
+  // Unprompted palette rows inherit PALETTE_KIND_INFO[row.kind].icon.
+  const html = render(true);
+  assert.match(
+    html,
+    /aria-label="Dispatch an agent…, command"[^>]*><span class="pal-row-icon" aria-hidden="true"><svg[^>]*class="[^"]*lucide-terminal[^"]*"/,
+  );
+  assert.match(
+    html,
+    /aria-label="Launch a Best of N ensemble…, strategy"[^>]*><span class="pal-row-icon" aria-hidden="true"><svg[^>]*class="[^"]*lucide-layers[^"]*"/,
+  );
+});

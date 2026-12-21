@@ -1,4 +1,6 @@
+import { ArrowUp } from "lucide-react";
 import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
+import { Icon } from "./Icon.tsx";
 import { CONTEXT_NOTICE_LABELS } from "@shared/context-fit.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
 import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -25,6 +27,7 @@ import { withAttachments } from "@shared/attachments.ts";
 import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { pipelineDrivenSentence } from "@shared/pipeline.ts";
 import { liveActivity } from "@shared/session.ts";
+import { remoteTurnTag } from "@shared/remote-control.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import { api, fetchSubagentLaunch, fetchTranscriptBefore } from "../lib/api.ts";
 import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
@@ -112,7 +115,8 @@ import {
 import { Tooltip } from "./Tooltip.tsx";
 import { ConversationArtifacts } from "./ConversationArtifacts.tsx";
 import { AdvisorNote } from "./AdvisorNote.tsx";
-import { shapedTurnFor, ShapingTurnCard, useDeliveredShaping, type ShapedTurn } from "./ShapingTurnCard.tsx";
+import { pendingRevealAction, shapedTurnFor, ShapingTurnCard, useDeliveredShaping, type ShapedTurn } from "./ShapingTurnCard.tsx";
+import { shapingRevealKey } from "./ShapingChip.tsx";
 import { InProgressRow } from "./InProgressRow.tsx";
 import { useDisplayChoice, useDisplayItems } from "../lib/board-card.ts";
 import { hasSubagents } from "@shared/subagents.ts";
@@ -287,6 +291,14 @@ export interface TranscriptHandle {
   /** Open find-in-conversation and focus its box. Reports false when there is no
    *  panel mounted, so the caller can reveal the conversation first. */
   openFind: () => boolean;
+  /**
+   * Scroll to the task context card, flash its turn and open it. True when a card is drawn, or
+   * will be once its text has loaded; false when none is drawn - no shaped turn is loaded, the
+   * turn is paged out, or find is highlighting it, which draws the turn whole. A card still
+   * waiting on its text is revealed when the text arrives, and if none is drawn then,
+   * `onUnavailable` runs instead, so the caller's fallback is never lost.
+   */
+  revealTaskContext: (onUnavailable?: () => void) => boolean;
 }
 
 export type TranscriptScrollDistance = "arrow" | "page";
@@ -330,6 +342,53 @@ const FIND_INITIAL: FindState = { query: "", caseSensitive: false, scope: "all",
  * be dropped or pasted onto the reply box; they upload as they land and ride along
  * as paths. Closing the panel closes the stream, so the server stops tailing.
  */
+/** Shared composer Send / Queue / Uploading button so all three states render and test directly. */
+export function ComposerSendButton({
+  canSend,
+  dialogOpen,
+  sending,
+  uploading,
+  paused,
+  onSend,
+}: {
+  canSend: boolean;
+  dialogOpen: boolean;
+  sending: boolean;
+  uploading: boolean;
+  paused: boolean;
+  onSend: () => void;
+}): React.JSX.Element {
+  return (
+    <Tooltip
+      label={
+        !canSend
+          ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
+          : dialogOpen
+            ? "Answer the prompt above first"
+            : uploading
+              ? "Waiting for the attachments to finish uploading"
+              : paused
+                ? "Queue this reply - it is delivered when the session resumes (Enter)"
+                : "Send this reply to the agent's prompt (Enter)"
+      }
+    >
+      <button
+        className={`btn btn-send${paused ? " is-queue" : ""}${uploading ? " is-uploading" : ""}`}
+        disabled={!canSend || dialogOpen || sending || uploading}
+        onClick={onSend}
+      >
+        {/* A paused session holds what you send in its queue, so the button says what
+            pressing it will actually do. Normal Send keeps its visually-hidden label
+            beside the upward send arrow so role/text queries still read "Send". */}
+        <Icon icon={ArrowUp} size="sm" />
+        <span className="send-label">
+          {uploading ? "Uploading…" : paused ? "Queue" : "Send"}
+        </span>
+      </button>
+    </Tooltip>
+  );
+}
+
 export function TranscriptPanel({
   session,
   canSend,
@@ -690,7 +749,18 @@ export function TranscriptPanel({
    * names and the text a handover is cut from are the ones the log draws and find searches.
    */
   const deliveredShaping = useDeliveredShaping(session);
-  const shapedTurn = useMemo(() => shapedTurnFor(visible, deliveredShaping), [visible, deliveredShaping]);
+  // Bumped by `revealTaskContext`; the card opens when it sees a value it did not mount with.
+  const [revealNonce, setRevealNonce] = useState(0);
+  const shapedTurn = useMemo(() => {
+    const turn = shapedTurnFor(visible, deliveredShaping);
+    return turn ? { ...turn, reveal: revealNonce } : null;
+  }, [visible, deliveredShaping, revealNonce]);
+  // What the handle reads, because it is built once and must see the draw it is called after.
+  // The launch the card is for: a reveal is asked for one launch's card, never for whichever comes next.
+  const launchKey = deliveredShaping ? shapingRevealKey(deliveredShaping.record, deliveredShaping.taskId) : null;
+  const shapedRef = useRef({ turn: shapedTurn, loading: deliveredShaping?.delivered.kind === "loading", launchKey });
+  shapedRef.current = { turn: shapedTurn, loading: deliveredShaping?.delivered.kind === "loading", launchKey };
+  const pendingReveal = useRef<{ launchKey: string; onUnavailable?: () => void } | null>(null);
   /**
    * The conversation as rows, computed once and shared by the renderer and the
    * search. Both MUST walk the same list: hits are addressed by row id and offset,
@@ -822,6 +892,28 @@ export function TranscriptPanel({
   }, [jump, terminal]);
 
   /**
+   * Take the reader to the task context card and open it. The card is looked up in the DOM, as
+   * the jump above does for any turn, because "drawn" is a fact about what is on screen: the turn
+   * may be paged out, or drawn whole and literal while find highlights it.
+   */
+  const revealCard = useCallback((): boolean => {
+    const turn = shapedRef.current.turn;
+    if (!turn || !turnElement(logRef.current, turn.id)?.querySelector(".task-context-turn")) return false;
+    setJump((j) => ({ id: turn.id, nonce: (j?.nonce ?? 0) + 1 }));
+    setRevealNonce((n) => n + 1);
+    return true;
+  }, []);
+  // A reveal that arrived while the card's text was loading runs once it has loaded.
+  useEffect(() => {
+    const pending = pendingReveal.current;
+    if (!pending) return;
+    const action = pendingRevealAction(pending.launchKey, launchKey, deliveredShaping?.delivered.kind === "loading");
+    if (action === "wait") return;
+    pendingReveal.current = null;
+    if (action === "run" && !revealCard()) pending.onUnavailable?.();
+  }, [deliveredShaping, launchKey, shapedTurn, revealCard]);
+
+  /**
    * Flash the turn that was jumped to, then let it settle back into the conversation.
    *
    * Separate from the scroll above so that switching rendering mid-read re-centres the
@@ -940,7 +1032,13 @@ export function TranscriptPanel({
       setFind((f) => f ?? FIND_INITIAL);
       return true;
     },
-  }), []);
+    revealTaskContext: (onUnavailable) => {
+      if (revealCard()) return true;
+      if (!shapedRef.current.loading || !shapedRef.current.launchKey) return false;
+      pendingReveal.current = { launchKey: shapedRef.current.launchKey, onUnavailable };
+      return true;
+    },
+  }), [revealCard]);
 
   // The reply's attachments are the panel's own, and unlike the TEXT beside them they
   // do not survive a collapse - so their thumbnails are ours to release. Read through
@@ -1881,29 +1979,14 @@ export function TranscriptPanel({
               legend the full row width instead pushed it under the box and cost the
               transcript a line. Inside this column the legend wraps. */}
           {pauseControls.has("composer") && <ComposerPauseButton session={session} />}
-          <Tooltip
-            label={
-              !canSend
-                ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
-                : dialogOpen
-                  ? "Answer the prompt above first"
-                  : drop.uploading
-                    ? "Waiting for the attachments to finish uploading"
-                    : session.pause
-                      ? "Queue this reply - it is delivered when the session resumes (Enter)"
-                      : "Send this reply to the agent's prompt (Enter)"
-            }
-          >
-            <button
-              className={`btn btn-send${session.pause ? " is-queue" : ""}`}
-              disabled={!canSend || dialogOpen || sending || drop.uploading}
-              onClick={() => void send()}
-            >
-              {/* A paused session holds what you send in its queue, so the button says what
-                  pressing it will actually do. */}
-              {drop.uploading ? "Uploading…" : session.pause ? "Queue" : "Send"}
-            </button>
-          </Tooltip>
+          <ComposerSendButton
+            canSend={canSend}
+            dialogOpen={dialogOpen}
+            sending={sending}
+            uploading={drop.uploading}
+            paused={Boolean(session.pause)}
+            onSend={() => void send()}
+          />
           {/* One row, two columns, matching the conversation above it: the box and Send are
               the first and end where the log ends, and this legend is the second, the same
               width as the Observed activity rail it sits under. Fixed width rather than sized
@@ -2329,7 +2412,7 @@ function Turn({
     // moving between them is told nothing about which is which. The name is the byline
     // already drawn below, so it repeats one word rather than the message.
     <article
-      className={`turn turn-${m.origin ?? m.role}${flashed ? " is-flashed" : ""}${receivedBy ? " is-received" : ""}`}
+      className={`turn turn-${m.origin === "remote" ? "user turn-remote" : m.origin ?? m.role}${flashed ? " is-flashed" : ""}${receivedBy ? " is-received" : ""}`}
       aria-label={who}
       data-turn-id={m.id}
     >
@@ -2337,6 +2420,7 @@ function Turn({
           "you" would match the label above every message the human ever sent. */}
       <div className="turn-role">
         {m.origin === "session" && m.originSession ? <DelegatedByline source={m.originSession} /> : who}
+        {m.origin === "remote" && <span className="turn-remote-tag">{remoteTurnTag(m.clientPlatform)}</span>}
         {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
         {receivedBy && <span className="turn-received" role="status">✓ received by {receivedBy}</span>}
         <ConversationTimestamp at={m.ts} className="turn-time" />
@@ -2554,13 +2638,15 @@ function TerminalTurn({
   if (m.role === "user") {
     const foreman = m.origin === "foreman";
     const delegated = m.origin === "session";
-    // A delegated turn's shell host is the sending session, on the `session` host.
+    const remote = m.origin === "remote";
+    // A delegated turn's shell host is the sending session, on the `session` host; a Remote
+    // Control turn is the operator on claude.ai (picked mock-up view 6).
     const host = delegated && m.originSession
       ? `${m.originSession.name.replace(/\s+/g, "-")}@session`
-      : `${who.replace(/\s+/g, "-")}@mission`;
+      : `${who.replace(/\s+/g, "-")}@${remote ? "claude.ai" : "mission"}`;
     return (
       <article
-        className={`pty-entry pty-user${foreman ? " pty-foreman" : ""}${delegated ? " pty-session" : ""}${flashed ? " is-flashed" : ""}`}
+        className={`pty-entry pty-user${foreman ? " pty-foreman" : ""}${delegated ? " pty-session" : ""}${remote ? " pty-remote" : ""}${flashed ? " is-flashed" : ""}`}
         aria-label={who}
         data-turn-id={m.id}
       >
@@ -2597,6 +2683,7 @@ function TerminalTurn({
               )}
             </span>
           )}
+          {remote && <span className="pty-remote-tag">{remoteTurnTag(m.clientPlatform)}</span>}
           {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
           {!foreman && <ConversationTimestamp at={m.ts} className="pty-time" />}
         </p>

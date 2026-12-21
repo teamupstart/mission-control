@@ -1,4 +1,6 @@
 import { useEffect, useId, useRef } from "react";
+import { Check, ChevronRight } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import {
   GUIDED_STEPS,
   type GuidedPass,
@@ -95,7 +97,7 @@ export function GuidedRail({
             <li className="dispatch-guided-slot" key={step.id}>
               {index > 0 && (
                 <span className="dispatch-guided-tick" aria-hidden>
-                  ›
+                  <Icon icon={ChevronRight} size="xs" />
                 </span>
               )}
               {answered && answer ? (
@@ -111,7 +113,7 @@ export function GuidedRail({
                     onClick={() => onJump(step.id)}
                   >
                     <span className="dispatch-guided-num" aria-hidden>
-                      ✓
+                      <Icon icon={Check} size="xs" />
                     </span>
                     <span className="dispatch-guided-value">
                       {answer.accent && (

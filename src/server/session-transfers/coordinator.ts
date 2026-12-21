@@ -250,7 +250,10 @@ export class SessionTransferCoordinator {
       // can roll back either partially cleared task pointer without replaying a stop.
       transfer = this.change(transfer, { facts: { ...transfer.facts, sourceProcess, stopStarted: true },
         reason: "Stopping the embedded conversation before terminal launch" });
-      if (supervisor) await supervisor.stop(source.id);
+      // Continue in terminal ends the embedded session, and with it Remote Control (D17): turned
+      // off before the driver goes, as the button's tooltip says. The terminal session offers
+      // Send /remote-control instead.
+      if (supervisor) await supervisor.stop(source.id, { endRemoteControl: true });
       else if (!await this.sourceExitProven(transfer)) throw new Error("The original agent's process exit is not yet confirmed");
       transfer = this.change(transfer, { state: "launching", reason: "Opening the terminal; launch outcome is not yet known",
         facts: { ...transfer.facts, sourceStopped: true, launchAt: Date.now(), launchOutcome: "unknown" } });

@@ -11,7 +11,7 @@ import { AGENT_TYPES } from "@shared/types.ts";
 import { visibleAgentTypes } from "@shared/harness-capabilities.ts";
 import { EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { IntentChangesLedger } from "./IntentChangesLedger.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { useFeatureFlag, useFeatureFlagLookup } from "../useFeatureFlag.ts";
 import type { ForemanEpisode, ForemanEpisodeSummary, NoteDisposition } from "@shared/types.ts";
 import type { ModelChoiceSpec } from "@shared/model-choice.ts";
 import { FOREMAN_EPISODE_LEDGER, episodeOutcome } from "@shared/foreman.ts";
@@ -20,6 +20,8 @@ import {
   FOREMAN_DEFAULT_TAB,
   FOREMAN_SETTINGS_TABS,
   foremanTabForAnchor,
+  foremanAnchorVisible,
+  foremanVisibleAnchors,
   type ForemanSettingsTabId,
 } from "../lib/foreman-settings-tabs.ts";
 import { ago } from "./InspectorSettingsPanel.tsx";
@@ -429,6 +431,8 @@ export function ForemanSettingsPanel({
   const { config, status, episodes, update, error } = state;
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const editableIntent = useFeatureFlag(EDITABLE_INTENT_FLAG_ID);
+  // One flag answer for every preview-gated row and its tab's count (`FOREMAN_FLAGGED_ANCHORS`).
+  const flagOn = useFeatureFlagLookup();
   const allowlist = config?.repoAllowlist ?? [];
   // Same rule as the two skip flags below: an absence renders as the schema default the
   // daemon is already enforcing, so a web build newer than its daemon never draws a posture
@@ -442,6 +446,7 @@ export function ForemanSettingsPanel({
   const skipScoutWrapup = config?.skipScoutWrapup !== false;
   const skipReviewArtifactWrapup = config?.skipReviewArtifactWrapup !== false;
   const shipRecoveryMinutes = config?.shipRecoveryMinutes ?? 20;
+  const autoSubmitUnstarted = config?.autoSubmitUnstartedWorkflows !== false;
   const now = Date.now();
   const [tab, setTab] = useState<ForemanSettingsTabId>(FOREMAN_DEFAULT_TAB);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -601,8 +606,9 @@ export function ForemanSettingsPanel({
           >
             {FOREMAN_SETTINGS_TABS.map((group) => {
               const selected = tab === group.id;
-              const count =
-                group.anchors.length === 1 ? "1 setting" : `${group.anchors.length} settings`;
+              // A preview-gated row counts only while its flag draws it.
+              const shown = foremanVisibleAnchors(group, flagOn).length;
+              const count = shown === 1 ? "1 setting" : `${shown} settings`;
               return (
                 <Tooltip key={group.id} label={`Show Foreman ${group.label} settings - ${count}`}>
                   <button
@@ -626,7 +632,7 @@ export function ForemanSettingsPanel({
                         label. The count still reaches assistive tech through the tab's
                         tooltip description, which spells out "5 settings". */}
                     <span className="sc-tab-count" aria-hidden="true">
-                      {group.anchors.length}
+                      {shown}
                     </span>
                   </button>
                 </Tooltip>
@@ -773,6 +779,35 @@ export function ForemanSettingsPanel({
                   permission.
                 </p>
               </div>
+
+              {foremanAnchorVisible("foreman/auto-submit-unstarted-workflows", flagOn) && (
+                <div className="kb-row" data-anchor="foreman/auto-submit-unstarted-workflows">
+                  <div className="kb-row-text">
+                    <span className="kb-row-label">Auto-submit idle bound workflows</span>
+                    <span className="settings-hint">
+                      When a session bound at Foreman Complete finishes and its workflow does not
+                      start, Foreman sends one continuation, then starts the workflow if the
+                      session is still idle after the quiet window above. Hold on the inbox row
+                      stops it for that instruction.
+                    </span>
+                  </div>
+                  <div className="kb-row-controls">
+                    <Tooltip label="Starts the bound workflow without a click once the session has stayed idle. The workflow's reviewers judge whether the work meets its intent. Off, Foreman only shows the inbox row with Submit now.">
+                      <label className="skill-switch">
+                        <input
+                          type="checkbox"
+                          checked={autoSubmitUnstarted}
+                          disabled={!config}
+                          aria-label="Auto-submit idle bound workflows"
+                          onChange={(e) =>
+                            void update({ autoSubmitUnstartedWorkflows: e.target.checked })
+                          }
+                        />
+                      </label>
+                    </Tooltip>
+                  </div>
+                </div>
+              )}
             </ConsoleCard>
           </div>
 

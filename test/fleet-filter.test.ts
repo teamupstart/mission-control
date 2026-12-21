@@ -80,6 +80,15 @@ test("every query word must appear, each in any field", () => {
   assert.equal(matchesSessionFilter(session, "codex ghostty"), false);
 });
 
+test("quoted phrases in fleet search match exact sequences within a single field", () => {
+  const session = mkSession({ name: "Ship the search fix", repoRoot: "/w/mission-control", agent: "codex" });
+
+  assert.equal(matchesSessionFilter(session, '"search fix"'), true);
+  assert.equal(matchesSessionFilter(session, '"search fix" codex'), true);
+  assert.equal(matchesSessionFilter(session, '"ship fix"'), false, "words are not adjacent");
+  assert.equal(matchesSessionFilter(session, '"fix codex"'), false, "phrase cannot cross fields");
+});
+
 test("the context meter, cost, last-seen time and full paths are searchable", () => {
   const session = mkSession({
     name: "Busy card",

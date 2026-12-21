@@ -1,3 +1,4 @@
+import { ladderDetail } from "./helpers/workflow-ladder.ts";
 /**
  * What is at stake: the two amber figures in the topbar must not contradict each other.
  *
@@ -408,3 +409,35 @@ test("preview: while held, asks is the held fold's control requests and the tool
   assert.equal(inboxFigures(foldAttention({ sessions: [asking()], reviews: [question], ensembles: [], inboxRules: true })).asks, 1);
 });
 
+
+test("one ask per workflow, including two repositories on one amber session, with no backstop", async () => {
+  const { workflowNeedYou } = await import("../src/shared/inbox/figures.ts");
+  const { workflowSnoozeId } = await import("../src/shared/inbox/fold.ts");
+  const session = mkSession({ state: "awaiting_input" });
+  const run = (id: string, need: "stall" | "owed" | "failed" | "hard", since: number) => ({
+    ...ladderDetail("changes").summary, id, sessionId: session.id,
+    attention: { need, since, cause: "Stopped", stopKey: id + ":stop" },
+  });
+  const first = run("a", "hard", 3);
+  const input = { sessions: [session], reviews: [], ensembles: [], inboxRules: true,
+    workflowRuns: [first, run("b", "stall", 1), run("c", "failed", 4), run("d", "owed", 2), first] };
+  const fold = foldAttention(input);
+  assert.deepEqual(fold.items.map(item => item.id), ["d", "a", "c", "b"].map(id => "workflow-run:" + id));
+  assert.equal(fold.total, 4);
+  assert.equal(workflowNeedYou(fold, [session.id]), fold.total);
+  assert.equal(inboxFigures(fold).bySession.get(session.id)?.blocking, 4);
+  assert.equal(foldAttention({ ...input, categories: { workflowRuns: false } }).total, 0);
+  const itemId = "workflow-run:a";
+  assert.deepEqual(attentionDismissalKeys(fold.items[1]!), [{ itemId, occurrence: "a:stop" }]);
+  assert.equal(foldAttention({ ...input, dismissed: new Map([[itemId, "a:stop"]]) }).total, 3);
+  assert.equal(foldAttention({ ...input, dismissed: new Map([[itemId, "a:old"]]) }).total, 4);
+  const snoozes = new Map([[workflowSnoozeId("a", "a:stop"), { rule: "workflow-run", until: 10 }]]);
+  const later = foldAttention({ ...input, snoozes, now: 5 });
+  assert.equal(later.total, 3);
+  assert.equal(inboxFigures(later).snoozed, 1);
+  assert.equal(later.snoozedWorkflowRuns?.[0]?.run.id, "a");
+  assert.equal(foldAttention({ ...input, snoozes, now: 10 }).total, 4);
+  first.attention.stopKey = "a:new";
+  assert.equal(foldAttention({ ...input, snoozes, now: 5 }).total, 4);
+  assert.equal(foldAttention({ ...input, sessions: [] }).total, 0);
+});

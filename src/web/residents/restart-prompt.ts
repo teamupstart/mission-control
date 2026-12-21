@@ -1,7 +1,7 @@
 import { createContext } from "react";
 
 /**
- * Called once Restart on new profile has succeeded, with the task of the run it replaced.
+ * Called once Restart has succeeded, with the task of the run it replaced.
  *
  * Restart leaves the original task and session open on purpose, and the operator is offered the
  * chance to complete them right then, wherever Restart was clicked - a card menu, the Console
@@ -10,4 +10,4 @@ import { createContext } from "react";
  * session's band keeps offering Complete afterwards. Null where no App is mounted, as in
  * static-markup tests.
  */
-export const ResidentRestartPromptContext = createContext<((replacedTaskId: string) => void) | null>(null);
+export const ResidentRestartPromptContext = createContext<((replacedTaskId: string, sameProfile: boolean) => void) | null>(null);

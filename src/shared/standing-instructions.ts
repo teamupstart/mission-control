@@ -105,9 +105,10 @@ export const STANDING_INSTRUCTIONS_MECHANISMS = [
 ] as const;
 export type StandingInstructionsMechanism = (typeof STANDING_INSTRUCTIONS_MECHANISMS)[number];
 
-/** The stored document: a machine-wide default plus per-repository additions. */
+/** The stored document: repository instructions and a separate resident-only block. */
 export interface StandingInstructionsConfig {
   default: string;
+  residents: string;
   repositories: Record<string, string>;
 }
 
@@ -176,7 +177,7 @@ function withinKey(repoPath: string, root: string): boolean {
  * from an absent key: removing it may reveal a shorter matching repository key.
  */
 export function resolveStandingInstructions(
-  config: StandingInstructionsConfig,
+  config: Pick<StandingInstructionsConfig, "default" | "repositories">,
   repoPath: string | null,
 ): ResolvedStandingInstructions {
   const fallback = (): ResolvedStandingInstructions =>

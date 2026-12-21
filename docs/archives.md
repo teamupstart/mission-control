@@ -248,7 +248,9 @@ Inbox report id alongside the archive key. Omitting the option keeps the submiss
 An opted-in call while the preview is off is refused before capture. A call already accepted
 can finish after the flag changes. If delivery fails after capture, retry the same directory
 from the same live session. A retry uses the original metadata and reuses any existing Inbox
-entry, even if already read. A revision needs a fresh directory. Deleting the archive clears
+entry, even if already read. If a temporarily unavailable archive returns, a verified retry
+restores the link on that entry without sending another notification. A revision needs a
+fresh directory. Deleting the archive clears
 the link and leaves the summary and read state intact. Ordinary attached documents still use
 [Publish as scout](#how-a-report-produces-one).
 

@@ -586,7 +586,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      Remote Control turn. No backfill: every older answer reads as answered from the dashboard.
 // 178: pending text staging refusals for the current workflow binding and intent episode.
 // 179: read-only worktree cleanup case observations, empty until preview activation.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 179;
+// 180: reports keep the original scout submission key even when archive access is cleared.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 180;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7356,7 +7357,8 @@ function migrate(d: DatabaseSync): void {
       follow_up_task_id          TEXT,
       announced_as               TEXT,
       announced_at               INTEGER,
-      published_archive_key      TEXT
+      published_archive_key      TEXT,
+      scout_submission_key       TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_reports_session ON reports(session_id, seq);
     CREATE INDEX IF NOT EXISTS idx_reports_to_read ON reports(read_at, superseded_by);
@@ -7393,6 +7395,16 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "reports", "request_link_source", "TEXT");
     addColumn(d, "reports", "request_conversation_key", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
+    // Only direct submissions have an archive without an attached document. Preserve
+    // the earliest delivery if an older preview already created duplicate reports.
+    if (addColumn(d, "reports", "scout_submission_key", "TEXT")) {
+      d.exec(`UPDATE reports SET scout_submission_key = published_archive_key WHERE seq IN (
+        SELECT MIN(seq) FROM reports WHERE published_archive_key IS NOT NULL AND document_name IS NULL
+        GROUP BY published_archive_key
+      )`);
+    }
+    d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_reports_scout_submission
+      ON reports(scout_submission_key) WHERE scout_submission_key IS NOT NULL`);
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}

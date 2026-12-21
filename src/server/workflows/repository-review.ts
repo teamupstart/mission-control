@@ -89,7 +89,12 @@ export async function localRepositoryExecutor(
   return new LocalPersonaWorkloadExecutor({
     materializer: service, repositoryMcpBundle: repositoryMcpServerPath(),
     nodeBinary: node.command, nodeEnvironment: node.env, gitBinary: git,
-    providerBinary: provider => deps.binary(provider === "gemini" ? "agy" : provider),
+    providerBinary: (provider, transport) =>
+      provider === "gemini"
+        ? transport === "sdk"
+          ? Promise.resolve("")
+          : deps.binary("agy")
+        : deps.binary(provider),
     providers: { claude: runProvider, codex: runProvider, gemini: runProvider },
     ownWorkspace: (id, path) => local.recordHome(id, path),
     providerEnvironment: deps.providerEnvironment,

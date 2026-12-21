@@ -213,7 +213,7 @@ test("repository-reading Persona configured on Gemini shows staged-accurate refu
   const personaCard = dashboard.getByRole("article").filter({ hasText: "Gemini repo reviewer" });
   await expect(personaCard).toBeVisible();
   await expect(personaCard).toContainText(
-    "This Persona reads the repository, which currently requires Claude Code or Codex. Choose Claude Code or Codex in Settings > Models.",
+    "This Persona reads the repository, which currently requires Claude Code or Codex. Choose Claude Code or Codex for this Persona in Settings > Models or on the Persona.",
   );
   await expect(personaCard).not.toContainText("Gemini is supported for Local Inspector reviews only");
   await screenshot(personaCard, "persona-refusal");

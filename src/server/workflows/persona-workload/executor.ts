@@ -48,7 +48,10 @@ export interface LocalPersonaWorkloadExecutorOptions {
   /** Variables `nodeBinary` needs to run as Node.js, such as `ELECTRON_RUN_AS_NODE`. */
   nodeEnvironment?: Readonly<Record<string, string>>;
   gitBinary: string;
-  providerBinary: (provider: WorkloadProvider) => Promise<string>;
+  providerBinary: (
+    provider: WorkloadProvider,
+    transport?: PersonaWorkloadRequest["execution"]["transport"],
+  ) => Promise<string>;
   /** After registration the durable owner removes this home once its process group is empty. */
   ownWorkspace?: (workloadId: string, path: string) => void;
   /** Explicit provider authentication only. Never pass the daemon environment or Mission credentials. */
@@ -283,7 +286,10 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         ?? REPOSITORY_PROVIDERS[request.execution.provider];
       const output = await runProvider({
         request,
-        binary: await this.options.providerBinary(request.execution.provider),
+        binary: await this.options.providerBinary(
+          request.execution.provider,
+          request.execution.transport,
+        ),
         cwd,
         env,
         mcp: {

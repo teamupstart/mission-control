@@ -492,7 +492,7 @@ export function localInspectorQuotaDiagnostic(
  */
 export function personaRepositoryProviderRefusal(active: boolean = isGeminiLocalInspectorActive()): string {
   if (!active) {
-    return "This Persona reads the repository, which currently requires Claude Code or Codex. Choose Claude Code or Codex in Settings > Models.";
+    return "This Persona reads the repository, which currently requires Claude Code or Codex. Choose Claude Code or Codex for this Persona in Settings > Models or on the Persona.";
   }
-  return "Repository-reading Personas currently require Claude Code or Codex (Gemini is supported for Local Inspector reviews only). Choose Claude Code or Codex for this Persona in Settings > Models.";
+  return "Repository-reading Personas currently require Claude Code or Codex (Gemini is supported for Local Inspector reviews only). Choose Claude Code or Codex for this Persona in Settings > Models or on the Persona.";
 }

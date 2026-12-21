@@ -523,6 +523,7 @@ export const PERSONA_WORKLOAD_PROMPT_CHARS = 2_000_000;
 export const WORKLOAD_PROVIDERS = ["claude", "codex", "gemini"] as const;
 export type WorkloadProvider = (typeof WORKLOAD_PROVIDERS)[number];
 export const INSPECTOR_REPOSITORY_PROVIDERS = ["claude", "codex", "gemini"] as const;
+export type InspectorRepositoryProvider = (typeof INSPECTOR_REPOSITORY_PROVIDERS)[number];
 export const PERSONA_REPOSITORY_PROVIDERS = ["claude", "codex"] as const;
 export const REPOSITORY_REVIEW_PROVIDERS = PERSONA_REPOSITORY_PROVIDERS;
 export type RepositoryReviewProvider = (typeof REPOSITORY_REVIEW_PROVIDERS)[number];
@@ -534,6 +535,18 @@ export type RepositoryReviewPurpose = "inspector_review" | "persona_review";
  * Defaults fail-closed to `"persona_review"` (`claude`, `codex` only) so callers that omit
  * `purpose` never accidentally allow Gemini on repository-reading Personas.
  */
+export function isRepositoryReviewProvider(
+  value: string,
+  purpose?: "persona_review",
+): value is RepositoryReviewProvider;
+export function isRepositoryReviewProvider(
+  value: string,
+  purpose: "inspector_review",
+): value is InspectorRepositoryProvider;
+export function isRepositoryReviewProvider(
+  value: string,
+  purpose: RepositoryReviewPurpose,
+): value is WorkloadProvider;
 export function isRepositoryReviewProvider(
   value: string,
   purpose: RepositoryReviewPurpose = "persona_review",
@@ -609,8 +622,8 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
 }).refine(r => !r.inspectorUnit || r.accounting.purpose === "inspector_review",
   "Unit reviews require Local Inspector").refine(request => (request.accounting.purpose === "persona_review") === Boolean(request.persona),
   "Persona workload identity must match the review purpose").refine(request =>
-    request.execution.provider !== "gemini" || request.accounting.purpose === "inspector_review",
-  "Gemini repository workloads are only supported for Local Inspector").refine(request =>
+    isRepositoryReviewProvider(request.execution.provider, request.accounting.purpose),
+  "Provider is not supported for this repository review purpose").refine(request =>
     request.execution.provider === "gemini"
       ? request.execution.transport !== undefined
       : request.execution.transport === undefined,

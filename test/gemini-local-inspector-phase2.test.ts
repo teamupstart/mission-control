@@ -6,7 +6,9 @@ import { dirname, join } from "node:path";
 import type {
   GeminiWorkloadUsage,
   PersonaWorkloadRequest,
+  RepositoryReviewProvider,
   RepositoryViewDescriptor,
+  WorkloadProvider,
 } from "../src/shared/repository-access.ts";
 import { DEFAULT_WORKFLOW_POLICY } from "../src/shared/workflow.ts";
 import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
@@ -161,6 +163,17 @@ test("isRepositoryReviewProvider defaults fail-closed to persona_review and allo
   assert.equal(isRepositoryReviewProvider("claude", "inspector_review"), true);
   assert.equal(isRepositoryReviewProvider("codex", "inspector_review"), true);
   assert.equal(isRepositoryReviewProvider("pi", "inspector_review"), false);
+
+  // Compile-time narrowing check: persona_review narrows WorkloadProvider to RepositoryReviewProvider
+  // in the true branch and retains "gemini" (never `never`) in the false branch.
+  const candidate: WorkloadProvider = "gemini";
+  if (isRepositoryReviewProvider(candidate, "persona_review")) {
+    const narrowed: RepositoryReviewProvider = candidate;
+    assert.fail(`unexpected persona provider ${narrowed}`);
+  } else {
+    const excluded: "gemini" = candidate;
+    assert.equal(excluded, "gemini");
+  }
 });
 
 test("PersonaWorkloadRequestSchema enforces transport and purpose constraints for Gemini vs Claude/Codex", () => {
@@ -792,15 +805,101 @@ test("staged Persona repositoryAccess refusal copy reflects isGeminiLocalInspect
   const gated = personaRepositoryProviderRefusal(false);
   assert.equal(
     gated,
-    "This Persona reads the repository, which currently requires Claude Code or Codex. Choose Claude Code or Codex in Settings > Models.",
+    "This Persona reads the repository, which currently requires Claude Code or Codex. Choose Claude Code or Codex for this Persona in Settings > Models or on the Persona.",
   );
   assert.doesNotMatch(gated, /Gemini is supported/);
 
   const active = personaRepositoryProviderRefusal(true);
   assert.equal(
     active,
-    "Repository-reading Personas currently require Claude Code or Codex (Gemini is supported for Local Inspector reviews only). Choose Claude Code or Codex for this Persona in Settings > Models.",
+    "Repository-reading Personas currently require Claude Code or Codex (Gemini is supported for Local Inspector reviews only). Choose Claude Code or Codex for this Persona in Settings > Models or on the Persona.",
   );
+});
+
+test("localRepositoryExecutor resolves executables by transport so Gemini SDK workloads do not require agy", async () => {
+  const { localRepositoryExecutor } = await import("../src/server/workflows/repository-review.ts");
+  const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+  const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
+  const binaryCalls: string[] = [];
+  const receivedBinaries: Array<{ transport: string | undefined; binary: string }> = [];
+
+  const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore());
+  const executor = await localRepositoryExecutor(
+    service,
+    {
+      recordHome() {},
+      async runProvider(launch) {
+        receivedBinaries.push({
+          transport: launch.request.execution.transport,
+          binary: launch.binary,
+        });
+        throw new RepositoryCapabilityError("unsupported_transport");
+      },
+    },
+    {
+      nodeRuntime: async () => ({ command: process.execPath, env: {} }),
+      binary: async (id) => {
+        binaryCalls.push(id);
+        if (id === "agy") throw new RepositoryCapabilityError("missing_binary");
+        return `/fake/${id}`;
+      },
+      providerEnvironment: async () => ({}),
+    },
+  );
+  // Swap materializer on the created executor for an in-memory lease so dispatch reaches providerBinary.
+  const opts = (executor as unknown as {
+    options: {
+      materializer: {
+        materialize: (identity: Record<string, string>) => Promise<{
+          identity: Record<string, string>;
+          descriptor: RepositoryViewDescriptor;
+          objectDirectory: string;
+          release: () => Promise<void>;
+        }>;
+      };
+    };
+  }).options;
+  opts.materializer = {
+    async materialize(identity) {
+      return {
+        identity,
+        descriptor: { ...emptyView, snapshotDigest: identity.digest! },
+        objectDirectory: "/tmp/obj",
+        release: async () => {},
+      };
+    },
+  };
+
+  // 1. Gemini SDK transport reaches runProvider with binary "" without ever resolving `agy`.
+  for await (const _ of executor.dispatch(
+    baseInspectorRequest({
+      workloadId: "wl-sdk-no-agy",
+      execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "sdk" },
+    }),
+    AbortSignal.timeout(10_000),
+  )) {
+    // consume
+  }
+  assert.deepEqual(binaryCalls, ["git"]);
+  assert.deepEqual(receivedBinaries, [{ transport: "sdk", binary: "" }]);
+
+  // 2. Gemini headless transport resolves `agy` and fails closed with missing_binary when absent.
+  let headlessResult: unknown;
+  for await (const event of executor.dispatch(
+    baseInspectorRequest({
+      workloadId: "wl-headless-needs-agy",
+      execution: { provider: "gemini", model: "gemini-2.5-pro", transport: "headless" },
+    }),
+    AbortSignal.timeout(10_000),
+  )) {
+    if (event.type === "terminal") headlessResult = event.result;
+  }
+  assert.deepEqual(binaryCalls, ["git", "agy"]);
+  assert.deepEqual(headlessResult, {
+    status: "failed",
+    code: "capability_mismatch",
+    capabilityReason: "missing_binary",
+  });
 });
 
 test("runtime capability, auth, and quota diagnostics name actionable Gemini remedies without generic Claude/Codex copy", () => {

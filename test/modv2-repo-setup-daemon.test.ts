@@ -281,7 +281,7 @@ test("Start pressed through the mod files the one separate setup task and toasts
   assert.deepEqual([(await viewOf(repo)).prompt.show, (await viewOf(repo)).prompt.hiddenBecause], [false, "task-open"]);
 });
 
-test("Start on a repository with no GitHub origin is refused 503 unavailable, and the row toasts that receipt and leaves", async () => {
+test("Start on a repository with no GitHub origin is refused 503 unavailable, and the row toasts that receipt and leaves", async (t) => {
   const repo = needsSetup();
   const cli = await startupWithBlock(repo, "cli-2c");
   const drawn = drawnRow(cli.sessionId, cli.answer);
@@ -291,9 +291,10 @@ test("Start on a repository with no GitHub origin is refused 503 unavailable, an
   assert.equal(refusal.kind, "unavailable");
   assert.equal(toast, refusal.receipt);
   assert.equal(drawn.state().phase, "gone");
+  t.diagnostic(`press s (no GitHub origin) -> ${request.method} ${request.path} ${JSON.stringify(request.body)} -> ${request.status} ${JSON.stringify(request.reply)}; toast: ${JSON.stringify(toast)}`);
 });
 
-test("Not now pressed through the mod is recorded for the session's repository: the receipt is toasted, and the next session draws no row", async () => {
+test("Not now pressed through the mod is recorded for the session's repository: the receipt is toasted, and the next session draws no row", async (t) => {
   const repo = needsSetup();
   const name = repo.split("/").at(-1)!;
   const cli = await startupWithBlock(repo, "cli-3");
@@ -305,11 +306,15 @@ test("Not now pressed through the mod is recorded for the session's repository: 
   });
   assert.equal(toast, contract.repoSetupReceipt({ kind: "later", repoName: name }));
   assert.equal(drawn.state().phase, "gone");
-  assert.equal((await registerStartup(repo, "cli-4")).repoSetup, undefined, "the quiet period hides the row from the next session");
-  assert.equal((await viewOf(repo)).prompt.hiddenBecause, "quiet");
+  const next = await registerStartup(repo, "cli-4");
+  assert.equal(next.repoSetup, undefined, "the quiet period hides the row from the next session");
+  const view = await viewOf(repo);
+  assert.equal(view.prompt.hiddenBecause, "quiet");
+  t.diagnostic(`press h -> ${request.method} ${request.path} ${JSON.stringify(request.body)} -> ${request.status} ${JSON.stringify(request.reply)}; toast: ${JSON.stringify(toast)}`);
+  t.diagnostic(`next session's registration repoSetup: ${JSON.stringify(next.repoSetup)}; setup view: ${JSON.stringify({ show: view.prompt.show, hiddenBecause: view.prompt.hiddenBecause })}`);
 });
 
-test("Never pressed through the mod is recorded and lists the repository for the dashboard's Ask again", async () => {
+test("Never pressed through the mod is recorded and lists the repository for the dashboard's Ask again", async (t) => {
   const repo = needsSetup();
   const name = repo.split("/").at(-1)!;
   const cli = await startupWithBlock(repo, "cli-5");
@@ -318,8 +323,12 @@ test("Never pressed through the mod is recorded and lists the repository for the
   assert.equal(toast, contract.repoSetupReceipt({ kind: "never", repoName: name }));
   const list = contract.RepoSetupNeverListSchema.parse(await (await app.request("/api/repos/setup/never", { headers: { host: mod.host } })).json());
   assert.equal(list.repos.length, 1);
-  assert.equal((await registerStartup(repo, "cli-6")).repoSetup, undefined);
-  assert.equal((await viewOf(repo)).prompt.hiddenBecause, "never");
+  const next = await registerStartup(repo, "cli-6");
+  assert.equal(next.repoSetup, undefined);
+  const view = await viewOf(repo);
+  assert.equal(view.prompt.hiddenBecause, "never");
+  t.diagnostic(`press n -> ${request.method} ${request.path} ${JSON.stringify(request.body)} -> ${request.status} ${JSON.stringify(request.reply)}; toast: ${JSON.stringify(toast)}`);
+  t.diagnostic(`Never list: ${list.repos.length} repository; next session's registration repoSetup: ${JSON.stringify(next.repoSetup)}; setup view hiddenBecause: ${view.prompt.hiddenBecause}`);
 });
 
 /**

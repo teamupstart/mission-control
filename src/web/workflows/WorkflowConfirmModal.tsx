@@ -1,4 +1,6 @@
+import { X } from "lucide-react";
 import { useState } from "react";
+import { Icon } from "../components/Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "../components/Overlay.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { DeleteButton } from "../components/DeleteButton.tsx";
@@ -120,7 +122,7 @@ export function WorkflowConfirmModal({
           <h2>{request.title}</h2>
           <Tooltip label={request.closeHint ?? "Close without changing the workflow (Escape)"}>
             <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-              ✕
+              <Icon icon={X} size="sm" />
             </button>
           </Tooltip>
         </header>

@@ -1,3 +1,5 @@
+import { ArrowLeft, ArrowRight, X } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { judgeRepairSkipped } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
@@ -1638,7 +1640,7 @@ function RunWorklist({
                   disabled={selectedIndex <= 0}
                   onClick={() => selectIn(items[selectedIndex - 1]?.key ?? null)}
                 >
-                  ← Previous
+                  <Icon icon={ArrowLeft} size="xs" /> Previous
                 </button>
               </Tooltip>
               <Tooltip label="Show the next item in this segment">
@@ -1649,7 +1651,7 @@ function RunWorklist({
                   disabled={selectedIndex < 0 || selectedIndex >= items.length - 1}
                   onClick={() => selectIn(items[selectedIndex + 1]?.key ?? null)}
                 >
-                  Next →
+                  Next <Icon icon={ArrowRight} size="xs" />
                 </button>
               </Tooltip>
             </div>
@@ -2445,7 +2447,7 @@ export function FrozenImagePreview({
         <strong className="attach-preview-name">{image.displayName}</strong>
         <Tooltip label="Close the preview (Escape)">
           <button type="button" className="icon-btn" aria-label="Close" autoFocus onClick={onClose}>
-            ✕
+            <Icon icon={X} size="sm" />
           </button>
         </Tooltip>
       </header>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ChevronDown, ChevronRight, Pencil } from "lucide-react";
 import type {
   ArchiveArtifactRole,
   ArchiveArtifactView,
@@ -14,6 +15,7 @@ import {
   htmlPreviewSource,
 } from "../../lib/htmlPreview.ts";
 import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../../lib/clipboard.ts";
+import { Icon } from "../Icon.tsx";
 import { Markdown } from "../Markdown.tsx";
 import { OpenInMenu } from "../OpenInMenu.tsx";
 import { Tooltip } from "../Tooltip.tsx";
@@ -264,7 +266,7 @@ export function ScoutReader({
         <header className="scouts-head">
           <Tooltip label="Return to the archive list">
             <button type="button" className="btn btn-ghost scouts-back" onClick={onBack}>
-              <span aria-hidden>←</span> All scouts
+              <Icon icon={ArrowLeft} size="sm" /> All scouts
             </button>
           </Tooltip>
           <p className="scouts-eyebrow">Scout report</p>
@@ -288,7 +290,9 @@ export function ScoutReader({
                   onClick={onRenameStart}
                 >
                   <span className="card-title-name">{scoutLabel(detail)}</span>
-                  <span className="rename-pencil" aria-hidden>✎</span>
+                  <span className="rename-pencil" aria-hidden>
+                    <Icon icon={Pencil} size="xs" />
+                  </span>
                 </button>
               </Tooltip>
             </h1>
@@ -401,7 +405,9 @@ export function ScoutReader({
                   aria-expanded={promptsOpen}
                   onClick={() => setPromptsOpen((open) => !open)}
                 >
-                  <span className="scouts-prompt-caret" aria-hidden>{promptsOpen ? "\u25be" : "\u25b8"}</span>
+                  <span className="scouts-prompt-caret" aria-hidden>
+                    <Icon icon={promptsOpen ? ChevronDown : ChevronRight} size="xs" />
+                  </span>
                   Prompt context
                   <span className="mono scouts-prompt-count">
                     {promptCount} prompt{promptCount === 1 ? "" : "s"}

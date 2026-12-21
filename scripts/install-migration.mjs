@@ -557,14 +557,14 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
       validateMigrationTarget(plan);
       // The new build is in place: its service comes back before the app does, so the app attaches to it.
       await startService(journal, ports, plan.target, "restarted-from-target", plan.source);
-      // In an in-place or app-name transaction, every check that can refuse the launch runs before
-      // the launch is recorded as intended, so a refusal leaves `target-staged` with nothing
-      // spawned. Recovery still proves that, with the same launch scan it runs at
-      // `target-launching`, before it restores. A protocol-1 relocation keeps its checks after the
-      // launch is recorded, and with them its refusal to restore without a launch record.
-      if (plan.kind) await ports.prepareTargetLaunch?.(plan);
+      // In an in-place update, every check that can refuse the launch runs before the launch is
+      // recorded as intended, so a refusal leaves `target-staged` with nothing spawned. Recovery
+      // still proves that, with the same launch scan it runs at `target-launching`, before it
+      // restores. Every other transaction keeps its checks after the launch is recorded, and with
+      // them its refusal to restore without a launch record.
+      if (plan.kind === "in-place") await ports.prepareTargetLaunch?.(plan);
       publish("target-launching");
-      if (!plan.kind) await ports.prepareTargetLaunch?.(plan);
+      if (plan.kind !== "in-place") await ports.prepareTargetLaunch?.(plan);
       journal.targetProcess = await ports.launchTarget(plan);
       ports.checkpoint?.("target-launched");
       publish("target-staged");
@@ -620,8 +620,8 @@ async function restartServiceFromUntouchedSource(journal, ports) {
 }
 
 function recordMigrationRecoveryFailure(journal, message) {
-  // In place and on an app-name migration there is one installation and its recovery copy, not two.
-  const inspect = journal.plan.kind ? "inspect the installed app and its recovery copy" : "inspect both installations";
+  // In place there is one installation and its recovery copy, not two.
+  const inspect = journal.plan.kind === "in-place" ? "inspect the installed app and its recovery copy" : "inspect both installations";
   message = `${message} Manual recovery is required; ${inspect} before retrying.`.slice(0, 2000);
   try {
     atomicMigrationJson(join(journal.plan.stateDirectory, "update-outcome.json"), {
@@ -664,16 +664,13 @@ export async function restoreMigration(journal, ports, policy, cause = journal.f
   journal.repairs = [];
   journal.inventory = null;
   atomicMigrationJson(join(plan.stateDirectory, MIGRATION_JOURNAL), journal);
-  const outcome = {
+  atomicMigrationJson(join(plan.stateDirectory, "update-outcome.json"), {
     schema: 1, result: "failure", targetVersion: plan.targetIdentity.version,
     recordedAt: new Date().toISOString(),
     message: migrationRollbackMessage("The personal installation did not commit.", cause, "The retained system app and previous receipt are unchanged. Check the update log, then prepare the update again."),
-  };
-  atomicMigrationJson(join(plan.stateDirectory, "update-outcome.json"), outcome);
+  });
   requireUnchangedSource(plan);
   await startService(journal, ports, plan.source, "restarted-from-source", plan.target);
-  // A protocol-1 relocation reopens the retained system app as it always has: a failed reopen
-  // fails the recovery, which then records it.
   await ports.launchSource(plan.source);
 }
 
@@ -711,8 +708,7 @@ async function restoreInPlace(journal, ports, cause) {
 }
 
 /**
- * Reopen the app an in-place or app-name rollback just restored and verified, after its outcome
- * is durable.
+ * Reopen the app an in-place rollback just restored and verified, after its outcome is durable.
  *
  * The restore is the recovery; this reopen is a courtesy to the person waiting. A reopen that
  * fails therefore leaves the restore's outcome standing, adds why the app did not reopen and asks
@@ -842,14 +838,13 @@ async function restoreRename(journal, ports, cause) {
   }
   journal.stage = "restored";
   atomicMigrationJson(join(plan.stateDirectory, MIGRATION_JOURNAL), journal);
-  const outcome = {schema: 1, result: "failure",
+  atomicMigrationJson(join(plan.stateDirectory, "update-outcome.json"), {schema: 1, result: "failure",
     targetVersion: plan.targetIdentity.version, recordedAt: new Date().toISOString(),
-    message: migrationRollbackMessage("The app-name migration did not commit.", cause, "The previous app and exact receipt are unchanged.")};
-  atomicMigrationJson(join(plan.stateDirectory, "update-outcome.json"), outcome);
+    message: migrationRollbackMessage("The app-name migration did not commit.", cause, "The previous app and exact receipt are unchanged.")});
   await startService(journal, ports, plan.source, "restarted-from-source", plan.target);
   ensureBackupDirectory(plan);
   renameSync(join(plan.stateDirectory, MIGRATION_JOURNAL), join(dirname(plan.backup), "restored-journal.json"));
   rmSync(join(plan.stateDirectory, MIGRATION_ACK), {force: true});
-  removeLaunchRecords(plan.stateDirectory);
-  await relaunchRestored(journal, ports, outcome);
+  rmSync(join(plan.stateDirectory, MIGRATION_LAUNCH), {force: true});
+  await ports.launchSource(plan.source);
 }

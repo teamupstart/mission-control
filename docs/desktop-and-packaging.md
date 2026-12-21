@@ -622,7 +622,7 @@ window, because it must leave the bundle before the helper can restore it, so it
 notice "Mission Control is restoring the previous version after an interrupted update. It will
 reopen on its own." instead of quitting with no sign.
 
-In an in-place or app-name transaction, every check that can refuse the new build's launch runs
+In an in-place update, every check that can refuse the new build's launch runs
 before the journal records `target-launching`: `lsregister`, the LaunchServices wait and the
 launchd sweep. A refusal leaves
 `target-staged` with nothing spawned. `target-launching` is published immediately before `open`,
@@ -649,7 +649,7 @@ attempt and nothing in flight, within the transaction's wait deadline, and only 
 rollback go ahead. A
 bundle process whose arguments cannot be read refuses recovery without signalling anything.
 
-In an in-place or app-name transaction, both writers of the launch record, the target recording
+In an in-place update, both writers of the launch record, the target recording
 itself and recovery claiming it, publish it whole and exclusively. The record is written to a private sibling and hard-linked into place,
 which fails when another owner published first, so an interrupted writer never leaves a partial
 record. The restore removes any sibling a killed writer left. A record that names another attempt,
@@ -671,7 +671,7 @@ record reads the journal again: if a rollback archived it meanwhile, or finished
 withdraws its record and refuses to start. The rollback archives the journal before it removes
 its claim, so a launch that resumes after that cannot register.
 
-After a verified in-place or app-name restore the helper reopens the previous app. The bundle's own app executable,
+After a verified in-place restore the helper reopens the previous app. The bundle's own app executable,
 registered as a Foreground app and running, counts as reopened whoever opened it and whenever it
 appears, including while the relaunch checks run: recovery runs in the helper, never inside the
 app it relaunches. A helper or tool inside the bundle does not count. Any relaunch step can fail
@@ -680,10 +680,10 @@ because the restored app is starting at that moment: the first LaunchServices lo
 listed and refuses it as unregistered, or `open` reports a failure as the person's own open wins.
 A failed step is forgiven when the app has registered by then, and otherwise its own error stands. A reopen that fails leaves the rollback's outcome
 in place, adds why the app did not reopen and asks the operator to open Mission Control. It is not
-reported as a failed recovery. A protocol-1 relocation reopens the retained system app as it
-always has: a reopen that fails fails the recovery. Recovery advice for in-place and app-name transactions names only
-the one app: quit Mission Control and open it again. Only a protocol-1 relocation sends the
-operator back to the retained system app.
+reported as a failed recovery. In-place recovery advice names only the one app: quit Mission
+Control and open it again. A protocol-1 relocation and an app-name migration keep their original
+recovery, relaunch and advice: a reopen that fails fails the recovery, and the advice still points
+to the retained system app.
 
 Snapshots stay on disk while their executable is mapped. A later update lock holder may remove
 only a positively identified dead helper's completed snapshot with no pending journal obligation.
@@ -1042,7 +1042,7 @@ app and reopen the system app after its launch record appears; if it never appea
 the interrupted installation manually. A failed recovery records the original failure and
 the recovery failure together when the state directory remains writable. This relocation
 safeguard is unchanged by the [in-place recovery](#where-the-work-happens-and-why-it-splits)
-scan, which applies only to in-place and app-name transactions.
+scan, which applies only to in-place updates.
 
 Receipt commitment is the recovery boundary. After that, open or reinstall the personal app;
 Mission Control will not automatically start an older system runtime against potentially upgraded

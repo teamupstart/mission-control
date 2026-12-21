@@ -898,3 +898,38 @@ test('a startup whose attempt is retired before it publishes never removes the n
   assert.ok(advanced, 'the startup never published');
   assert.equal(existsSync(record) ? readFileSync(record, 'utf8') : null, nextRecord, 'this startup removed the next attempt\'s record');
 });
+
+// The app-name (rename) migration is outside this in-place fix: it keeps its original behavior.
+
+test('an app-name migration keeps its original launch handling: checks after the launch is recorded, refusal without a record', async (t) => {
+  const f = inPlaceFixture(t, {rename: true});
+  assert.equal(f.plan.kind, 'rename');
+  const stages: string[] = [];
+  const {mac} = scriptedMac({apps: () => '', lsregisterCode: 1});
+  const result = await runMigration(f.plan, {...launchPorts(f, mac), checkpoint: (stage: string) => { stages.push(stage); }});
+  assert.equal(result.committed, false);
+  assert.ok(stages.includes('target-launching'), 'the rename ran its pre-open checks before recording the launch');
+  assert.match(result.error ?? '', /Recovery failed: The personal app launch has no recorded process identity yet\. Close the personal app, then reopen the retained system app to recover\./);
+});
+
+test('an app-name migration whose relaunch fails after its restore still reports the failed recovery', async (t) => {
+  const f = inPlaceFixture(t, {rename: true});
+  f.ports.waitForReady = async () => { throw new Error('renamed app never confirmed readiness'); };
+  f.ports.launchSource = async () => { throw new Error('LaunchServices could not open the migration app.'); };
+  const result = await runMigration(f.plan, f.ports);
+  assert.equal(result.committed, false);
+  assert.match(result.error ?? '', /Recovery failed: LaunchServices could not open the migration app\./);
+  assert.match(outcome(f.stateDirectory).message, /Manual recovery is required; inspect both installations before retrying\./);
+});
+
+test('an app-name migration handed to recovery at startup gets no in-place restoring notice', async (t) => {
+  const f = inPlaceFixture(t, {rename: true});
+  await interruptedAtLaunch(f);
+  const journal = readMigrationJournal(f.stateDirectory) as MigrationJournal;
+  atomicMigrationJson(join(f.stateDirectory, MIGRATION_JOURNAL), {...journal, owner: {pid: DEAD_PID, identity: 'exited helper'}});
+  const handoffs: unknown[] = [];
+  const gate = await migrationStartupGate({stateDirectory: f.stateDirectory, runningBundle: f.plan.target, port: 1,
+    spawnRecovery: async (options) => { handoffs.push(options); return join(f.stateDirectory, 'update-runtimes', 'fixture'); }});
+  assert.deepEqual(gate, {proceed: false, committed: false, fresh: false});
+  assert.equal(handoffs.length, 1, 'the rename was not handed to recovery as before');
+});

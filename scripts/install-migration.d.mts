@@ -58,7 +58,7 @@ export interface MigrationPorts {
   prepareTargetLaunch?(plan: MigrationPlan): Promise<void>;
   launchTarget(plan: MigrationPlan): Promise<ProcessRecord>; waitForReady(journal: MigrationJournal): Promise<void>;
   stopTarget(journal: MigrationJournal): Promise<void>;
-  /** `inPlace`: the relaunch after an in-place or app-name restore, which counts the restored app as reopened whoever opened it. */
+  /** `inPlace`: the relaunch after an in-place restore, which counts the restored app as reopened whoever opened it. */
   launchSource(source: string, options?: {inPlace?: boolean}): Promise<void>;
 }
 export function runMigration(plan: MigrationPlan, ports: MigrationPorts, options?: {policy?: MigrationPolicy; lock?: LockOperations}): Promise<{ committed: boolean; journal: MigrationJournal; error?: string; diagnostic?: string }>;

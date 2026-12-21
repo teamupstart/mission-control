@@ -115,12 +115,12 @@ async function openMigrationApp(bundle, args, mac, stateDirectory = process.env.
 }
 
 /**
- * What to do after an interrupted attempt, worded for the transaction's kind. In place and on an
- * app-name migration there is one app: opening it again starts recovery, which restores the
- * previous version. Only a protocol-1 relocation keeps a separate system app to go back to.
+ * What to do after an interrupted attempt. In place there is one app: opening it again starts
+ * recovery, which restores the previous version. Every other transaction keeps its original
+ * advice; this change is about the in-place update only.
  */
 export function migrationRecoveryAdvice(plan) {
-  return plan.kind ? "Quit Mission Control and open it again; it restores the previous version on its own."
+  return plan.kind === "in-place" ? "Quit Mission Control and open it again; it restores the previous version on its own."
     : "Close the personal app, then reopen the retained system app to recover.";
 }
 
@@ -334,10 +334,10 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
     stopTarget: async (journal) => {
       const {plan} = journal;
       if (journal.targetProcess) return stopMigrationProcess(journal.targetProcess, plan);
-      // A protocol-1 relocation keeps its own safeguard: a launch recorded as intended with no
-      // process identity preserves both bundles, and recovery refuses to relaunch the system app
-      // until the target's launch record appears.
-      if (!plan.kind) {
+      // Outside the in-place update - a protocol-1 relocation, an app-name migration - the original
+      // safeguard stands: a launch recorded as intended with no process identity preserves both
+      // bundles, and recovery refuses to relaunch until the target's launch record appears.
+      if (plan.kind !== "in-place") {
         if (journal.stage !== "target-launching") return;
         const recorded = readLaunchRecord(plan);
         if (!recorded) throw new Error("The personal app launch has no recorded process identity yet. Close the personal app, then reopen the retained system app to recover.");
@@ -397,7 +397,7 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
         await checkMigrationLaunch(source, mac);
         return openMigrationApp(source, [], mac);
       }
-      // After an in-place or app-name restore. The restored app may already be open, or open while the checks below run: startup
+      // After an in-place restore. The restored app may already be open, or open while the checks below run: startup
       // recovery inside the unchanged source itself, or an instance someone opened while the
       // helper restored it. Either is the relaunch this step exists for, at whichever look it
       // appears; waiting for that registration to disappear would refuse a healthy app. Only the
@@ -441,13 +441,9 @@ export function recordMigrationLaunch(plan) {
   const refused = () => new Error(`This launch arrived after the update was already being rolled back, so it will not start. ${migrationRecoveryAdvice(plan)}`);
   const record = {nonce: plan.nonce, pid: process.pid, identity, bundle: plan.target,
     commit: plan.targetIdentity.commit, stateDirectory: plan.stateDirectory};
-  // A protocol-1 relocation's target records itself exclusively, exactly as before.
-  if (!plan.kind) {
-    try { publishLaunchRecord(plan, record); }
-    catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      throw refused();
-    }
+  // Outside the in-place update the target records itself exactly as before.
+  if (plan.kind !== "in-place") {
+    writeFileSync(join(plan.stateDirectory, MIGRATION_LAUNCH), JSON.stringify(record), {flag: "wx", mode: 0o600});
     return;
   }
   // A launch of an attempt that is no longer the pending one touches nothing: to it, the current
@@ -518,7 +514,7 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
     return { proceed: true, committed: false, fresh: false };
   }
   let journal = readMigrationJournal(stateDirectory, policy);
-  if (journal.stage === "restored" && nonce) throw new Error(journal.plan.kind ? "This update attempt was rolled back. Open Mission Control again to use the previous version." : "This migration attempt was restored. Open the retained system app.");
+  if (journal.stage === "restored" && nonce) throw new Error(journal.plan.kind === "in-place" ? "This update attempt was rolled back. Open Mission Control again to use the previous version." : "This migration attempt was restored. Open the retained system app.");
   if (journal.stage === "complete" || journal.stage === "restored") return { proceed: true, committed: journal.stage === "complete", fresh: false };
   const { plan } = journal;
   const ports = migrationRuntimePorts({ port });
@@ -552,7 +548,7 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
         "--parent-pid", String(process.pid), "--state-dir", stateDirectory, "--log-path", join(stateDirectory, "update.log"),
         "--staged-bundle", plan.stagedBundle, "--staged-revision", plan.stagedRevision, "--recovery", "1",
       ]});
-    return {proceed: false, committed: false, fresh: false, notice: MIGRATION_RECOVERY_NOTICE};
+    return {proceed: false, committed: false, fresh: false, ...(plan.kind === "in-place" ? {notice: MIGRATION_RECOVERY_NOTICE} : {})};
   }
   if (target && !migrationIsCommitted(journal, migrationReceipt(stateDirectory))) {
     if (!nonce) throw new Error("An uncommitted personal app cannot start. Reopen the system app to recover the interrupted update.");
@@ -560,7 +556,7 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
     if (realpathSync(runningBundle) !== join(realpathSync(dirname(plan.target)), basename(plan.target))) throw new Error("The migration target resolves to another app.");
     await beforeLaunchRecord?.();
     recordMigrationLaunch(plan);
-    if (!sameMigrationProcess(journal.owner)) throw new Error(`The update helper exited before this build was confirmed. ${migrationRecoveryAdvice(plan)}`);
+    if (!sameMigrationProcess(journal.owner)) throw new Error(plan.kind === "in-place" ? `The update helper exited before this build was confirmed. ${migrationRecoveryAdvice(plan)}` : "The migration helper exited. Reopen the system app to recover the interrupted update.");
     verifyAssets(plan.target);
     // With the service restarted from this build the daemon may still be binding the port; any other daemon on it is
     // refused, so wait out only the service's own startup.
@@ -575,7 +571,7 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
     });
   }
   await boundedMigrationWait(() => !sameMigrationProcess(journal.owner), "An update helper is still running. Reopen Mission Control after it finishes.", { timeout });
-  if (target && !migrationIsCommitted(journal, migrationReceipt(stateDirectory))) throw new Error(`The update did not commit. ${migrationRecoveryAdvice(plan)}`);
+  if (target && !migrationIsCommitted(journal, migrationReceipt(stateDirectory))) throw new Error(plan.kind === "in-place" ? `The update did not commit. ${migrationRecoveryAdvice(plan)}` : "The migration did not commit. Close the personal app and reopen the retained system app to recover.");
   journal = await recoverMigration(stateDirectory, ports, { policy });
   if (journal?.stage === "restored") return { proceed: runningBundle === plan.source, committed: false, fresh: false };
   // A committed target starts only after forward recovery published its marker. The

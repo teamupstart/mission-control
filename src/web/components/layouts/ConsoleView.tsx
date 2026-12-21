@@ -1,4 +1,6 @@
+import { ChevronLeft } from "lucide-react";
 import { useTourTargetRef } from "../../tour/target-context.tsx";
+import { Icon } from "../Icon.tsx";
 import type { Session } from "@shared/types.ts";
 import { pipelineRunKeyOf } from "@shared/pipeline.ts";
 import { provisioningTasks } from "@shared/session.ts";
@@ -15,7 +17,7 @@ import {
   type FleetToneGroup,
   stalledInOrder,
 } from "../../lib/fleet-order.ts";
-import { NO_STALLED_SESSIONS } from "../../lib/stalled.ts";
+import { NO_STALLED_SESSIONS, stalledCardProps } from "../../lib/stalled.ts";
 import { BlockedRailHead } from "../BlockedGroup.tsx";
 import { heldSessionIds, newestSessionRun } from "../../lib/held.ts";
 import { NO_AWAITING_SESSIONS } from "../../lib/awaiting.ts";
@@ -93,6 +95,7 @@ export function ConsoleView(props: SessionViewProps & {
     // App's one set, on App's one clock, so this draws the order the arrow keys walk.
     props.awaitingIds ?? NO_AWAITING_SESSIONS,
     props.stalledById ?? NO_STALLED_SESSIONS,
+    props.workflowInboxLinks,
   );
   // The rows drawn under Idle's Stalled rule, which alone carry the stalled mark.
   const stalledHere = stalledInOrder(order.groups);
@@ -170,7 +173,7 @@ export function ConsoleView(props: SessionViewProps & {
       pipelineCommissionRun={commissionRun}
       onOpenPipelineCommission={props.onOpenPipelineCommission}
       resident={props.residentBySession?.get(s.id) ?? null}
-      stall={stalledHere.has(s.id) ? props.stalledById?.get(s.id) ?? null : null}
+      {...stalledCardProps(props, stalledHere, s.id)}
     />
   };
 
@@ -329,7 +332,7 @@ export function ConsoleView(props: SessionViewProps & {
               {props.onBackToBoard && (
                 <Tooltip label="Back to the board (Esc)">
                   <button className="board-back" aria-label="Back to the board" onClick={props.onBackToBoard}>
-                    ‹
+                    <Icon icon={ChevronLeft} size="sm" />
                   </button>
                 </Tooltip>
               )}
@@ -365,7 +368,7 @@ export function ConsoleView(props: SessionViewProps & {
             key={active.id}
             view={props}
             session={active}
-            stall={stalledHere.has(active.id) ? props.stalledById?.get(active.id) ?? null : null}
+            {...stalledCardProps(props, stalledHere, active.id)}
             // A folded rail has no head, so the Board drill-in's way back moves to the detail
             // head. Undefined in the Console layout, which has no board to go back to.
             onBack={railFolded ? props.onBackToBoard : undefined}

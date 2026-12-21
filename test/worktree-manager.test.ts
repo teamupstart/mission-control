@@ -432,6 +432,25 @@ test("native Git operations fail closed when a subprocess outcome is unknown", a
   assertUnknown(merged, /git merge-base --is-ancestor/);
 });
 
+test("native Return rechecks the advertised default and can settle on the third fetch", async () => {
+  const { origin, clone } = mkOriginAndClone("mission-return-moving-default-");
+  let fetches = 0;
+  const git = new NativeWorktreeGit(async (bin, args, opts) => {
+    const result = await run(bin, args, opts);
+    if (args.includes("fetch") && ++fetches <= 2) {
+      gitIn(origin, "commit", "--allow-empty", "-qm", `merge ${fetches}`);
+    }
+    // Between observations the server changes which branch it publishes as HEAD.
+    if (args.includes("rev-parse") && fetches === 1) gitIn(origin, "branch", "-m", "trunk");
+    return result;
+  });
+  const identity = worktreeRepositoryIdentity(clone);
+  assert.ok(identity);
+  const result = await git.fetchDefaultSha(identity);
+  assert.equal(fetches, 3);
+  assert.deepEqual(result, { ok: true, value: gitIn(origin, "rev-parse", "HEAD") });
+});
+
 test("concurrent acquires receive different exact slots and respect capacity", async (t) => {
   const { clone, sha } = repository("mission-native-concurrent-");
   let announceFirstAdd!: () => void;

@@ -68,7 +68,7 @@ const tmux = fakeMultiplexer({
 });
 const focusTerminals = {
   ...configuredTerminalDeps,
-  multiplexers: { tmux, herdr: fakeMultiplexer({ id: "herdr" }), cmux: fakeMultiplexer({ id: "cmux" }) },
+  multiplexers: { tmux, herdr: fakeMultiplexer({ id: "herdr" }), "herdr-app": fakeMultiplexer({ id: "herdr-app" }), cmux: fakeMultiplexer({ id: "cmux" }) },
   emulators: { ...configuredTerminalDeps.emulators, wezterm: fakeIterm, ghostty: fakeIterm, iterm: fakeIterm },
   installed: () => true,
 };
@@ -453,7 +453,8 @@ test("a draft missing its words or its repository is refused and kept", async ()
 
   const noRepo = await confirm(draft.draftId, "backlog");
   assert.equal(noRepo.status, 400);
-  assert.equal((await noRepo.json() as any).error, "the task needs a repo");
+  // Cloning is on by default, so the refusal says how to get a repository.
+  assert.equal((await noRepo.json() as any).error, 'the task needs a repo: clone one with "mctl clone owner/name", or start Claude Code in a checkout');
   assert.equal((await post("/dispatch/drafts/" + draft.draftId, { sessionId: "s1", repo })).status, 200, "kept");
   assert.equal((await confirm(draft.draftId, "backlog")).status, 200);
 });
@@ -866,10 +867,7 @@ test("with cloning available, the repository refusal says how to get one, indexe
     return (await answer.json() as any).error;
   };
   try {
-    // Preview off (the default): the sentence is the one it has always been.
-    assert.equal(await refused(), "the task needs a repo");
-
-    flags.applyFeatureFlagIntent({ kind: "flag", id: "repository-clone", enabled: true });
+    // The flag is untouched (the default is on): the sentence says how to get a repository.
     assert.equal(await refused(), 'the task needs a repo: clone one with "mctl clone owner/name", or start Claude Code in a checkout');
 
     // A repository in the index and a draft that still names none: the way to get one is still said.
@@ -877,10 +875,10 @@ test("with cloning available, the repository refusal says how to get one, indexe
     assert.equal((await listReposScan({ rescan: true })).repos.length, 1);
     assert.equal(await refused(), 'the task needs a repo: clone one with "mctl clone owner/name", or start Claude Code in a checkout');
 
-    // And the preview off again: the short sentence, whatever is indexed.
+    // An explicit off stays off: the short sentence, whatever is indexed.
     flags.applyFeatureFlagIntent({ kind: "flag", id: "repository-clone", enabled: false });
     assert.equal(await refused(), "the task needs a repo");
   } finally {
-    flags.applyFeatureFlagIntent({ kind: "flag", id: "repository-clone", enabled: false });
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "repository-clone", enabled: true });
   }
 });

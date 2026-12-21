@@ -88,14 +88,62 @@ without a separate **Re-check**. While `MISSION_WORKSPACE_DIRS` is set, the edit
 and keeps the saved list read-only. Indexing offers a checkout to pickers; it grants
 nothing, and Trust stays separate.
 
-With the [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview)
-preview on, an install whose index holds no repository sees the **Clone your first repository**
-card above the add-directory form, which clones a GitHub repository by name, asks where clones go, and offers
-trust in the same click. A **Clone folder** row below the editor always shows where clones land
-(the suggestion is marked "suggested, not saved yet" until you confirm one) and changes it, and a
-**Clones** list keeps recent clones with their status. Setup's **GitHub authentication** row then
-signs in with one click (**Sign in with gh**, which opens `gh auth login --web` in a terminal you
-choose).
+#### Your first repository
+
+[Clone repositories from GitHub](configuration.md#clone-repositories-from-github) is on by
+default, so an install with nothing cloned yet has a way forward without leaving the dashboard.
+(An install that switched it off under **Settings > Feature flags > Advanced** sees the plain
+empty-index notes below instead, and its **Set up repositories** buttons open the directory editor.)
+
+1. **The card appears wherever you would look first.** While no repository is indexed, the
+   **Clone your first repository** card is in Dispatch's Repo step (plain and Guided), above the
+   add-directory form here, and behind **Dispatch your first agent** and **Set up repositories** on
+   the empty fleet. It leaves once the index holds a repository, except while it holds a clone you just made, so the
+   clone's own success notice stays until you move on. An install whose index already holds a
+   checkout never sees it. Checkouts in folders that are not indexed do not count until you index
+   them: **My checkouts are elsewhere** on the card does that.
+2. **Sign in to GitHub if you have not.** The card asks `gh` about what you type, so it needs
+   Setup's **GitHub CLI** and **GitHub authentication** rows ready. A signed-out row offers
+   **Sign in with gh** here and on the card: it opens `gh auth login --web --hostname github.com` in
+   a terminal you choose; finish the browser sign-in, then press **Re-check**. Without the CLI the
+   card says so and offers **Open Setup**.
+3. **Name the repository.** Type `owner/name` or paste a `github.com` address into **Clone from
+   GitHub**. Once you stop typing, the card shows what `gh` found (owner, visibility, size, and
+   where the clone would land), or says in a sentence why it cannot: not found, or not readable by
+   the signed-in account; an organization that enforces SAML SSO, with a link to authorize it. A
+   repository already on this machine is offered with **Use it**.
+4. **Confirm where clones go.** **Clone into** is the one choice the card requires. Until you save a
+   folder it shows a suggestion (the folder that directly holds the most of your checkouts, or the
+   first of `~/workspace`, `~/code`, `~/dev` and `~/upstart` that exists, otherwise `~/code`) and
+   **Clone** stays off until you press **Use this folder** or change it. One clone folder serves
+   every owner; each checkout lands in `<folder>/<name>`, or `<folder>/<owner>-<name>` when that
+   name is taken by something else. A folder is refused, in a sentence beside the control, when it
+   is relative, the filesystem root, your home directory or above it, inside Mission Control's state
+   or inside a repository, or, while `MISSION_WORKSPACE_DIRS` sets the index, outside every indexed
+   directory. The **Clone folder** row below keeps showing it, and **change** edits it later.
+5. **Choose the trust.** The trust box is offered in the same click and is never required. It is
+   ticked when the owner is your signed-in account or one of your organizations, and unticked with
+   "You are not a member of `<owner>`" otherwise. Ticked, it trusts every repository in the clone
+   folder (so a later clone there needs no asking) while Trusted folders is on, or that one
+   repository otherwise; a folder an existing trusted folder already covers says so and asks
+   nothing. Trust grants Foreman, Workflows and GitHub Inspector. It never grants YOLO merges, and
+   indexing a clone never grants anything by itself.
+6. **Clone.** The clone runs as a job you can watch, **Cancel clone** (which removes the partial
+   folder) and, after a failure, **Retry**. When it finishes the checkout is indexed, the card says
+   what was trusted and lists any agent configuration the repository carries (`.claude/settings.json`
+   and whether it defines hooks, `.mcp.json`, `AGENTS.md`, `CLAUDE.md`, `.codex/`), so you know what
+   the first agent started there will load. In Dispatch the checkout fills the Repo field, with its
+   notice kept under it until you submit or close the form; Guided continues at Kind.
+7. **Dispatch.** From then on the Repo field offers the checkout, and the footer's **Dispatch now**
+   and **Add to backlog** work as they do on any install. The first dispatch needs nothing else
+   Mission Control has not already told you about in Setup.
+
+**Cloning without the card.** On any install, a GitHub name typed into Dispatch's Repo field gets a
+clone row under it and **Clone and dispatch**, and the picker lists **On GitHub** repositories under
+your local ones; see [Clone from the Repo field](configuration.md#clone-repositories-from-github).
+On a machine with no dashboard, `mctl clone owner/name` does the same through the daemon; see
+[Getting your first repository](headless-mode.md#getting-your-first-repository-mctl-clone). A
+**Clones** list under the **Clone folder** row keeps recent clones with their status.
 
 An install that existed before [Trusted folders](configuration.md#trusted-folders) became the
 default also sees a one-time **Trust your repository folders** card above the row. It lists each
@@ -145,6 +193,21 @@ the row reads **Needs setup** with the reason and **Retry**. It follows the down
 every window, without a Re-check. Both rows are optional, so neither raises the Setup banner. See
 [Voice addressing](voice.md#the-speech-model).
 
+The **Sign-ins** family appears only while **Task shaping** (`task-shaping`) and **Shaper sign-in**
+(`shaper-sign-in`) are both on and a switched-on shaper names a server that asks you to sign in.
+Your organization's shaping file names those servers. Its one recommended row, **Sign in to your task
+shaping services**, lists each such connection with the shaper's name, the server and scope, and the
+same controls as [Settings > Task shaping](task-shaping.md#signing-in-from-settings), so a first
+sign-in needs no trip to that panel. The rows follow the live sign-in list in every window: signing
+in, or the server ending a sign-in, moves the tick and the family's count without a **Re-check**.
+The row is recommended, never required, because tasks still start while a shaper is not signed in.
+Until you sign in, that shaper is not called, and each session it would have shaped shows Context
+degraded with the reason. The family is hidden while no row names a connection, and Setup is read
+again when a shaper is switched on or off. A change made only in the shapers folder is picked up at
+the next read. When the server ends a sign-in, an
+[app banner](task-shaping.md#from-setup-and-the-app-banner) says so, because Setup's own reminder
+counts required rows only.
+
 The **Runtime** family identifies the process serving this dashboard: the app's bundled
 Electron runtime, development Electron, or standalone Node. Connecting an Electron window to
 an existing source daemon does not change that daemon's runtime. Older daemons without this
@@ -180,6 +243,12 @@ answer, and the panel re-reads the machine on its own, so a repaired row reports
 manual **Re-check**. A Herdr older than the supported release is reported with its compatibility
 reason and is not offered a start, because starting it repairs nothing. While the server is down,
 discovery simply sees no Herdr workspaces and logs nothing.
+
+With the opt-in Herdr Desktop preview on, a Herdr Desktop row follows the Herdr row. It needs both
+the `herdr-app` and `hc` command-line tools, the herdr-core session Mission Control reads, and an
+open window. A closed window or a stopped core offers **Open Herdr Desktop**, which opens the app
+and reports success only once that core answers. See
+[Herdr Desktop](harnesses-and-terminals.md#herdr-desktop).
 
 The cmux row reports three facts for the same reason, and two of them are not installation.
 cmux's control socket exists only while its **app is running**, and cmux ships

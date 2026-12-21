@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { CircleDot, MoreHorizontal } from "lucide-react";
 import type {
   SessionActionWaitReason,
   WorkflowCheckStatus,
@@ -27,6 +28,7 @@ import {
   type PipelineStatus,
 } from "./pipeline-bits.tsx";
 import { WorkflowCanvas } from "./WorkflowCanvas.tsx";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import {
   carriedStageStatus,
@@ -81,7 +83,9 @@ function PipelineActionsMenu({
           role="button"
           aria-haspopup="menu"
           aria-label={`Actions for ${label}`}
-        >•••</summary>
+        >
+          <Icon icon={MoreHorizontal} size="sm" />
+        </summary>
       </Tooltip>
       <div className="wf-pipeline-item-menu-pop" role="menu" aria-label={`Actions for ${label}`}>
         {onFeedback && (
@@ -495,7 +499,11 @@ export function RunPipeline({
                     disabled={member.disabled}
                     hasDirective={member.directiveActive}
                     notice={member.directiveActive
-                      ? <span className="wf-pipeline-directive-mark">● Critical feedback active</span>
+                      ? (
+                          <span className="wf-pipeline-directive-mark">
+                            <Icon icon={CircleDot} size="xs" /> Critical feedback active
+                          </span>
+                        )
                       : null}
                     onOpen={member.openWorklist
                       ?? (member.kind === "persona" && member.nodeId && onOpenPersonaDirective

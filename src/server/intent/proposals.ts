@@ -44,7 +44,7 @@ import {
 } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { noteKeyFor, type PreparedIntentChange, type Registry } from "../registry.ts";
-import type { ReviewManager } from "../reviews.ts";
+import type { RemoteAnswer, ReviewManager } from "../reviews.ts";
 import { clampPrompt, clampPromptWithin } from "../util/prompt-text.ts";
 import { WorkflowStore } from "../workflows/store.ts";
 import { sendIntentNotice } from "./notice.ts";
@@ -363,6 +363,8 @@ export interface IntentAnswerer {
   surface: IntentSurface;
   /** Committed with the answer: the `/dispatch` door's receipt. */
   alsoPersist?: () => void;
+  /** A Remote Control turn's answer (`remote_inbox_answer`): its `via`, written with the answer. */
+  remote?: RemoteAnswer;
 }
 
 export type IntentProposalResolution =
@@ -526,6 +528,7 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
     },
     false,
     prepared.publish,
+    answerer.remote,
   );
   if (!updated) return refused(409, INTENT_ANSWER_ERRORS.settled);
   // Republished with its outcome, so the inbox and any open modal read the settled card.

@@ -157,11 +157,29 @@ test("PR draft preflight needs_changes delivers actionable findings and recovers
     },
   });
   t.after(() => h.stop());
-  h.reportIdle();
+  const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+  const { EventStream } = await import("../src/server/sdk/event-stream.ts");
+  const supervisor = new SdkSupervisor(h.registry);
+  const events = new EventStream();
+  const done = { kind: "turn_done" as const, usage: null };
+  const { id: owner } = supervisor.adopt({
+    registration: {
+      id: "sdk:preflight-owner", agent: "codex", name: "Preflight owner", cwd: checkout,
+      gitRoot: checkout, repoRoot: checkout, gitBranch: "feature", initialState: "idle",
+    },
+    durable: { taskId: null, agentSessionId: "draft-owner", model: null, effort: null, turnInProgress: false },
+    handle: {
+      events, isDrainedAfter: event => event === done,
+      send: async () => "started", sendIfIdle: async () => "started",
+      interrupt: async () => {}, answer: async () => {}, stop: async () => events.end(),
+      setPermissionMode: null, setEffort: null, setModel: null, clearContext: null,
+    },
+  });
+  t.after(() => supervisor.stopAll());
 
   const bound = h.manager.createBinding({
     workflowVersionId: h.versionId,
-    sessionId: h.sessionId,
+    sessionId: owner,
     deliveryMode: "live",
   });
   assert.ok(bound.ok, JSON.stringify(bound));
@@ -169,7 +187,7 @@ test("PR draft preflight needs_changes delivers actionable findings and recovers
   await stageDraft(h, {
     title: "fix(workflows): repairable PR draft preflight",
     body: "## Summary\n\nInitial draft without migration note.",
-  });
+  }, undefined, owner);
 
   const submitted = await h.manager.submit(bound.value.id, { requestId: "preflight-auto-1" });
   assert.ok(submitted.ok, JSON.stringify(submitted));
@@ -195,12 +213,24 @@ test("PR draft preflight needs_changes delivers actionable findings and recovers
   assert.match(delivery.payload, /contestations/i);
   assert.equal(deliveryKindLabel("pull_request_draft_preflight"), "PR draft preflight");
 
-  // Agent revises ONLY the staged PR text (no git changes) and settles idle.
+  // Reproduce an extra reservation left behind by a stray working frame before
+  // the actual repair starts. Staging alone must not unblock the running turn.
+  events.emit({ kind: "state", state: "working", activity: null });
+  await waitFor(() => supervisor.hasOutstandingTurn(owner), "working backstop was not recorded");
+  assert.equal(await supervisor.send(owner, { text: delivery.payload }), "started");
   await stageDraft(h, {
     title: "fix(workflows): repairable PR draft preflight",
     body: "## Summary\n\nRevised draft.\n\n## Migration Note\n\nAdds nullable task_id column to reviews.",
+  }, undefined, owner);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(runId).length, 1);
+  assert.equal(h.store.getRun(runId)?.status, "waiting_for_session");
+  assert.deepEqual(h.store.latestEvent(runId, "resumption_withheld")?.payload, {
+    reason: "session_busy", submissionId: firstSubmissionId, round: 1,
   });
-  h.reportIdle();
+  events.emit(done);
+  await waitFor(() => h.registry.getSession(owner)?.workCycle?.active === false, "turn did not complete");
+  assert.equal(h.registry.getSession(owner)?.state, "idle");
 
   // Automatic resumption recaptures without operator intervention and spends no Persona repair round.
   await h.manager.sweepResumptions(SETTLED());

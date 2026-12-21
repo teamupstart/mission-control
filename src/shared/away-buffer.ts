@@ -362,6 +362,7 @@ const KIND_ORDER: { kind: AlertKind; one: string; many: string }[] = [
   { kind: "review", one: "to review", many: "to review" },
   { kind: "foreman", one: "Foreman ask", many: "Foreman asks" },
   { kind: "workflow", one: "workflow update", many: "workflow updates" },
+  { kind: "workflow-attention", one: "workflow wait", many: "workflow waits" },
   { kind: "workflow-repeat", one: "review loop", many: "review loops" },
   { kind: "ensemble", one: "ensemble update", many: "ensemble updates" },
   // Worded by `reportsPart` rather than one/many: the line names who posted.

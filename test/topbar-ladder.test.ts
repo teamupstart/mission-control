@@ -319,7 +319,7 @@ test("filter compaction keeps both interactive pulse controls visible", () => {
     2,
     "the lone live trigger must regain full rounding for focus and a held term",
   );
-  for (const { body } of soleSurvivor) assert.match(body, /border-radius:\s*999px/);
+  for (const { body } of soleSurvivor) assert.match(body, /border-radius:\s*(?:calc\(var\(--radius-sm\)\s*-\s*1px\)|var\(--radius-sm\))/);
 });
 
 test("Dispatch never degrades, and the labels that do are marked", () => {

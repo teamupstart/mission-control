@@ -200,6 +200,7 @@ export type StallFacts =
     workflowName: string;
     status: WorkflowRunSummary["status"];
     round: number;
+    expectedSubmissionId?: string;
     /** Whether Resubmit can open the next round: a parked review the source no longer owns. */
     resubmittable: boolean;
     /**
@@ -252,7 +253,7 @@ function parkedRunFor(
   s: Session,
   runs: readonly WorkflowRunSummary[],
 ): WorkflowRunSummary | null {
-  return runs.find((run) => run.sessionId === s.id && workflowRunParkedOnSession(run.status))
+  return runs.find((run) => run.sessionId === s.id && !run.attention && workflowRunParkedOnSession(run.status))
     ?? null;
 }
 
@@ -322,12 +323,14 @@ function factsFor(
       };
     case "workflow-parked": {
       const observed = unpushed.get(run!.id);
+      const expectedSubmissionId = run!.recovery?.resubmit?.expectedSubmissionId;
       return {
         kind,
         runId: run!.id,
         workflowName: run!.workflowName,
         status: run!.status,
         round: run!.round,
+        ...(expectedSubmissionId !== undefined ? { expectedSubmissionId } : {}),
         resubmittable: resubmittable(run!),
         externalSource: run!.deliveryMode === "live" ? null : run!.externalSource?.kind ?? null,
         unpushedCommits: observed?.state === "ahead" ? observed.commits : 0,
@@ -505,11 +508,12 @@ export function detectStall(
   //    went quiet. The daemon's projection already required the session to be idle and every
   //    other owner absent; the clock is the work cycle's completion, and the threshold the one
   //    `unfinished-work` uses, because both ask how long to leave a quiet agent alone. An armed
-  //    auto row (the auto-submit phase) appears at once: its countdown is the news.
+  //    auto row appears at once, because its countdown is the news, and so does a held one: the
+  //    operator just held it from the row, which must not vanish under the click.
   const projection = unstarted.get(s.id);
   if (projection && s.state === "idle") {
     const age = now - projection.completedAt;
-    if (age >= th.unfinishedMs || projection.dueAt !== null) {
+    if (age >= th.unfinishedMs || projection.dueAt !== null || projection.heldAt !== null) {
       const { facts, fingerprint } = unstartedStallFacts(projection);
       return {
         sessionId: s.id,

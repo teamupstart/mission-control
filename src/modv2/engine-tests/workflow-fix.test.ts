@@ -385,3 +385,23 @@ test("a new Mission Control request drops a pending fix: a yes after it does not
   expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-1" }))).not.toMatch(/Added 2 repair rounds/);
   expect(fixPosts(seen).length).toBe(0);
 });
+
+test("workflow_fix lists evidence-only moves but can propose and confirm Skip judge", async ($, on) => {
+  reset();
+  daemon.fixes = [
+    { ...RESTART, id: "run-again", label: "Run again", input: "evidence-packet", reason: "Needs an evidence packet." },
+    { id: "skip-judge", requestId: "skip-id", label: "Skip judge and continue", role: "primary", explanation: "", confirmation: null, runnable: true },
+  ];
+  daemon.fixReply.body = { ok: true, fixId: "skip-judge", runId: "run-1", idempotent: false, status: "running", phase: "review" };
+  const { clock, seen } = world(on);
+  await start($, clock);
+  expect(resultText(await $.tool.run({ tool: TOOL, task: "Auth refactor" }))).toContain("Needs an evidence packet.");
+  expect(resultText(await $.tool.run({ tool: TOOL, task: "Auth refactor", fix: "run-again" }))).toContain("dashboard");
+  const offer = resultText(await $.tool.run({ tool: TOOL, task: "Auth refactor", fix: "skip-judge" }));
+  expect(offer).toContain("Skip judge and continue");
+  expect(fixPosts(seen)).toEqual([]);
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  await clock.settle();
+  await $.tool.run({ tool: TOOL, confirm: "mcfix-1" });
+  expect(fixPosts(seen)[0].body).toMatchObject({ fixId: "skip-judge", requestId: "skip-id" });
+});

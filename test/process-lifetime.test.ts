@@ -235,7 +235,8 @@ test("the process-tree scanner sees every spelling, and nothing that is not a sp
 test("no process-group spawn or signal is written outside the seam", () => {
   // Herdr's server is launched to outlive the daemon and is never signalled, so it is not a
   // supervised tree; its injected spawn's `detached` option is pinned by its own tests.
-  const daemonised = "src/server/terminal/herdr-client.ts";
+  // Herdr Desktop's window is opened the same way, to outlive the daemon and never be signalled.
+  const daemonised = new Set(["src/server/terminal/herdr-client.ts", "src/server/terminal/herdr-desktop-client.ts"]);
   // Here `detached` is a git checkout's detached-HEAD state (or a review's detached flag in a
   // JSON reply, or a repository snapshot removal's `detached` column), so these files are held
   // only to the spawn-reachable rule.
@@ -255,7 +256,7 @@ test("no process-group spawn or signal is written outside the seam", () => {
         const file = relative(".", path);
         if (file === SEAM) continue;
         for (const site of processTreeSites(file, readFileSync(path, "utf8"), detachedHead.has(file))) {
-          if (file === daemonised && site.endsWith(" detached")) continue;
+          if (daemonised.has(file) && site.endsWith(" detached")) continue;
           offenders.push(site);
         }
       }

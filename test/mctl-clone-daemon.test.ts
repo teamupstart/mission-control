@@ -20,10 +20,11 @@ for (const name of ["MISSION_WORKSPACE_DIRS", "MISSION_WORKSPACE_DIR", "FLEET_WO
   delete process.env[name];
 }
 
-const { closeDb, openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb, setAppConfig } = await import("../src/server/db.ts");
+const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { applyFeatureFlagIntent, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
 const { REPOSITORY_CLONE_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { savedCloneDirectory, saveCloneDirectory } = await import("../src/server/repo-clone/config.ts");
 const { setRepoIndexConfig } = await import("../src/server/repo-index.ts");
@@ -80,7 +81,9 @@ function cli(extra: Partial<CliIo> = {}) {
 }
 
 beforeEach(() => {
-  applyFeatureFlagIntent({ kind: "flag", id: REPOSITORY_CLONE_FLAG_ID, enabled: true });
+  // An untouched install: no stored choice, so cloning is on by the flag's own stage.
+  setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: false, overrides: {} });
+  reloadFeatureFlags();
   execFileSync("rm", ["-rf", clones]);
   saveCloneDirectory("");
   setRepoIndexConfig({ directories: [] });
@@ -239,9 +242,9 @@ test("a repository gh cannot read exits 1 with the daemon's sentence", async () 
   assert.equal(cloneCalls.filter((c) => c.path === "/api/repos/clone").length, 0);
 });
 
-test("with the preview off the daemon's 404 becomes the preview message", async () => {
+test("with cloning switched off the daemon's 404 becomes the turned-off message", async () => {
   applyFeatureFlagIntent({ kind: "flag", id: REPOSITORY_CLONE_FLAG_ID, enabled: false });
   const r = cli();
   assert.equal(await runCli(["clone", "ada/tool"], r.io), 1);
-  assert.match(r.err(), /cloning is a preview and is turned off/);
+  assert.match(r.err(), /cloning is turned off/);
 });

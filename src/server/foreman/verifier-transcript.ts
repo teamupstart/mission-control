@@ -1,4 +1,5 @@
 import type { TranscriptMessage } from "@shared/types.ts";
+import { operatorTurn } from "@shared/types.ts";
 import { formatTranscriptBody, formatTranscriptMessage } from "./prompt.ts";
 
 const CAP = 60_000;
@@ -77,7 +78,7 @@ function excerpt(messages: TranscriptMessage[]): string {
     if (!body) continue;
     const source = record(i, body, message.role === "assistant" ? reportKinds(body) : []);
     prose.set(i, source);
-    if (message.role === "user" && !message.origin && !message.originUnresolved) operator.push(source);
+    if (operatorTurn(message)) operator.push(source);
   }
 
   // A source is charged once, with one role label and separator per selected

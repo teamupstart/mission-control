@@ -121,7 +121,7 @@ test("without a terminal, from the app, or with cloning off, nothing is asked", 
   const result = await repositories.run({ live: false, prompt: p.value, deps: deps(off) });
   assert.equal(result.status, "skipped");
   assert.equal(result.hidden, true);
-  assert.match(result.message, /cloning is a preview and is turned off/);
+  assert.match(result.message, /cloning is turned off/);
   assert.deepEqual(p.asked, []);
 });
 

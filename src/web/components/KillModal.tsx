@@ -1,6 +1,8 @@
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { sessionEndActions } from "../lib/session-end-actions.ts";
 import { useState } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { Session } from "@shared/types.ts";
 import { muxHandle } from "@shared/pane.ts";
 import { KILL_TASK_WARNING_TAIL, killTerminatesText, killWorktreeText } from "@shared/session-end-copy.ts";
@@ -80,7 +82,7 @@ export function KillModal({
               onClick={onClose}
               disabled={busy}
             >
-              ✕
+              <Icon icon={X} size="md" />
             </button>
           </Tooltip>
         </header>

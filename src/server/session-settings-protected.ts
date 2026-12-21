@@ -26,6 +26,7 @@ export const protectedSettings = [
   operatorSetting("voice.decisionKey", "voice-mode", "Credentials are managed by the operator.", "Voice decision credentials"),
   operatorSetting("voice.heard", "voice-heard", "Heard text may contain private speech."),
   operatorSetting("instructions.standing.default", "standing-instructions-default", "Instructions are injected into future agent launches."),
+  operatorSetting("instructions.standing.residents", "standing-instructions-residents", "Instructions are injected into future resident launches."),
   operatorSetting("instructions.standing.repositories", "standing-instructions-repositories", "Repository instructions are injected into future agent launches."),
   operatorSetting("reports.muted", "reports-muted", "Only the operator may change which authors are muted."),
   operatorSetting("cost.enabled", "cost-track", "Controls usage export and edits user-local Claude settings."),

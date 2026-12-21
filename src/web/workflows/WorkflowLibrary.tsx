@@ -67,6 +67,8 @@ import {
   readRequestedWorkflowVersion,
   rememberWorkflowId,
 } from "./workflowSelection.ts";
+import { Workflow } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { DeleteButton } from "../components/DeleteButton.tsx";
 import { LibraryBackRow } from "../library/LibraryBackRow.tsx";
@@ -1020,7 +1022,7 @@ export function WorkflowLibrary({
 
       <div className="workflow-builder-main">
         {!selectedId && (
-          <section className="workflow-empty"><span className="workflow-empty-mark">◇</span><h3>Build a review workflow</h3><p>Create a draft, then connect Session, Personas, joins, and End outcomes.</p><Tooltip label="Create a new workflow draft"><button className="btn" disabled={transitioning} onClick={() => void create()}>New workflow</button></Tooltip></section>
+          <section className="workflow-empty"><span className="workflow-empty-mark" aria-hidden="true"><Icon icon={Workflow} size="lg" /></span><h3>Build a review workflow</h3><p>Create a draft, then connect Session, Personas, joins, and End outcomes.</p><Tooltip label="Create a new workflow draft"><button className="btn btn-primary" disabled={transitioning} onClick={() => void create()}>New workflow</button></Tooltip></section>
         )}
         {draft.loading && <section className="workflow-empty"><p>Loading workflow…</p></section>}
         <WorkflowLoadError error={draft.error} canRetry={Boolean(selectedId && !draft.loading && (!workflow || draft.versionsStale))} onRetry={() => void draft.reload()} />
@@ -1176,7 +1178,7 @@ export function WorkflowLibrary({
                     Discard unreadable publish request
                   </button>
                 </Tooltip> : <Tooltip label={retryingPublish ? "Retry the original publish request" : workflow.builtin ? "Built-in workflows ship already published" : validation?.valid === false ? "Fix the validation errors before publishing" : alreadyPublished ? "This draft is already published" : "Publish this draft as a new immutable version"}>
-                  <button className="btn" ref={tourPublishRef} disabled={transitioning || workflowPublishBlocked({
+                  <button className="btn btn-primary" ref={tourPublishRef} disabled={transitioning || workflowPublishBlocked({
                     dirty: draft.dirty, saving: draft.saving, conflicted: Boolean(draft.conflict),
                     valid: retryingPublish || Boolean(validation?.valid), alreadyPublished: alreadyPublished && !retryingPublish,
                     archived: workflow.archivedAt !== null && !retryingPublish, builtin: workflow.builtin,

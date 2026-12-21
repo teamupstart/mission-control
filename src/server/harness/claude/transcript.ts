@@ -127,6 +127,25 @@ function advisorResult(
 interface ClaudeRecord {
   id: string; ts: number; role: "user" | "assistant"; text: string; tools: ToolCall[];
   parentId?: string | null; final?: boolean; toolResult?: boolean; advisor?: TranscriptAdvisor; takenMidTurn?: boolean;
+  generation?: { provider?: string | null; model?: string | null; endpoint?: string | null };
+  /** Set on a prompt typed through Remote Control (`remoteControlPlatform`): the device it came from. */
+  clientPlatform?: string;
+}
+
+/**
+ * The device a Remote Control prompt was typed on, or null for any other record.
+ *
+ * Claude Code writes a prompt that reached it from claude.ai/code or the Claude app with
+ * `origin: { kind: "human" }` and the device in `clientPlatform` (`"android"` on 2.1.353). A prompt
+ * the SDK host wrote (Mission Control's own sends) carries `turnOrigin: "sdk"` and no `origin`. Both
+ * carry a `turnAttributionKey`, so that field alone says nothing about who typed. The row is the
+ * CLI's own durable record, so the tag survives a daemon restart without anything remembered here.
+ */
+function remoteControlPlatform(rec: Record<string, unknown>, nested?: Record<string, unknown>): string | null {
+  const origin = (nested?.origin ?? rec.origin) as { kind?: unknown } | null | undefined;
+  if (!origin || typeof origin !== "object" || origin.kind !== "human") return null;
+  const platform = nested?.clientPlatform ?? rec.clientPlatform;
+  return typeof platform === "string" && platform.trim() ? platform.trim() : null;
 }
 
 function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
@@ -174,8 +193,22 @@ function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
     && (typeof rec.parentUuid === "string" || rec.parentUuid === null) ? rec.parentUuid : undefined;
   const final = rec.type === "assistant" && role === "assistant" && typeof rec.uuid === "string" && !!rec.uuid
     && !rec.parent_tool_use_id && m.stop_reason === "end_turn" && !!text && !tools.length && !advisor;
+  const model = role === "assistant" && typeof m.model === "string" && m.model.trim() ? m.model.trim() : null;
+  const provider = role === "assistant" && typeof rec.provider === "string" && rec.provider.trim()
+    ? rec.provider.trim()
+    : role === "assistant" && typeof m.provider === "string" && m.provider.trim()
+      ? m.provider.trim()
+      : null;
+  const endpoint = role === "assistant" && typeof rec.apiBaseUrl === "string" && rec.apiBaseUrl.trim()
+    ? rec.apiBaseUrl.trim()
+    : null;
+  const generation = role === "assistant" && (model || provider || endpoint)
+    ? { model, provider, ...(endpoint ? { endpoint } : {}) }
+    : undefined;
+  const clientPlatform = rec.type === "user" && role === "user" && !hasToolResult ? remoteControlPlatform(rec) : null;
   return { ...claudeIdentity(rec, role, text), role, text, tools, parentId, final, advisor,
-    toolResult: role === "user" && hasToolResult && !conversationText(text) };
+    ...(generation ? { generation } : {}),
+    toolResult: role === "user" && hasToolResult && !conversationText(text), ...(clientPlatform ? { clientPlatform } : {}) };
 }
 
 function claudeIdentity(rec: Record<string, unknown>, role: string, text: string) {
@@ -209,26 +242,27 @@ function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
   }
   const record = decodeClaudeRecord(o);
   if (!record) return;
-  const { id, role, text, parentId, final, takenMidTurn } = record;
+  const { id, role, text, parentId, final, takenMidTurn, generation } = record;
   if (record.toolResult) {
     if (parentId !== undefined) emit({ kind: "link", id, parentId });
   } else if (role === "user" && /^\[Request interrupted by user(?: for tool use)?\]$/u.test(text)) {
     emit({ kind: "abort" });
   } else {
-    emit({ kind: "message", id, role, text, parentId, final, confirmsUptake: takenMidTurn });
+    emit({ kind: "message", id, role, text, parentId, final, confirmsUptake: takenMidTurn, ...(generation ? { generation } : {}) });
   }
 }
 
 export function toMessage(o: unknown): TranscriptMessage | null {
   const record = decodeClaudeRecord(o);
   if (!record || record.toolResult) return null;
-  const { role, tools, ts, id, advisor, takenMidTurn } = record;
+  const { role, tools, ts, id, advisor, takenMidTurn, clientPlatform } = record;
   // Claude emits local-command scaffolding as user prose. Hide it in the conversation.
   const text = role === "user" ? conversationText(record.text) : record.text;
   if (!text && !tools.length && !advisor) return null;
   const receipt = record.final && writtenReplyReceipt(text);
   return { id, role, text, tools, ts, ...(advisor && { advisor }), ...(takenMidTurn && { takenMidTurn }),
-    ...(receipt && { writtenReplyReceipt: receipt }) };
+    ...(receipt && { writtenReplyReceipt: receipt }),
+    ...(clientPlatform && { origin: "remote" as const, clientPlatform }) };
 }
 
 /**
@@ -242,12 +276,15 @@ export function toMessage(o: unknown): TranscriptMessage | null {
  *
  * `commandMode: "prompt"` with no `origin` is what a person typed. The same attachment also
  * carries background-task completions (`task-notification`) and messages from a peer agent
- * (an `origin` naming it); neither is the operator speaking.
+ * (an `origin` naming it); neither is the operator speaking. A Remote Control prompt taken into a
+ * running turn may carry `origin: { kind: "human" }` with its device; that is the operator too,
+ * typed on their phone, so it is kept and tagged rather than dropped as a peer's.
  */
 function queuedPrompt(rec: Record<string, unknown>): ClaudeRecord | null {
   const a = rec.attachment as Record<string, unknown> | undefined;
   if (!a || typeof a !== "object" || a.type !== "queued_command") return null;
-  if (a.commandMode !== "prompt" || a.origin != null) return null;
+  const clientPlatform = remoteControlPlatform(rec, a);
+  if (a.commandMode !== "prompt" || (a.origin != null && !clientPlatform)) return null;
   let text = "";
   if (typeof a.prompt === "string") text = a.prompt;
   else if (Array.isArray(a.prompt)) {
@@ -258,7 +295,8 @@ function queuedPrompt(rec: Record<string, unknown>): ClaudeRecord | null {
     }
   }
   text = text.trim();
-  return { ...claudeIdentity(rec, "user", text), role: "user", text, tools: [], takenMidTurn: true };
+  return { ...claudeIdentity(rec, "user", text), role: "user", text, tools: [], takenMidTurn: true,
+    ...(clientPlatform ? { clientPlatform } : {}) };
 }
 
 // ---- the current TodoWrite narration -------------------------------------

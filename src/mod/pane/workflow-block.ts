@@ -165,7 +165,7 @@ export function cellWidth(text: string): number {
 }
 
 /** `text` cut to `cells` terminal cells, ending in `…` when cut. */
-function fitCells(text: string, cells: number): string {
+export function fitCells(text: string, cells: number): string {
   if (cellWidth(text) <= cells) return text;
   if (cells <= 0) return "";
   let out = "";

@@ -188,9 +188,9 @@ test("with its flag off, Task shaping is not drawn and naming it renders Display
 test("with its flag on, Task shaping is a Sessions category whose panel renders", () => {
   const flags = { enableAll: false, overrides: { "task-shaping": true } };
   const html = render("task-shaping", { settingsStatus: status(), flags });
-  assert.match(railMarkup(html), /settings-nav-item is-active"[^>]*><span[^>]*>⧈<\/span>Task shaping/);
+  assert.match(railMarkup(html), /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Task shaping/);
   assert.match(html, /<section class="settings-section task-shaping" aria-label="Task shaping">/);
-  for (const anchor of ["task-shaping/identity", "task-shaping/limits", "task-shaping/shapers", "task-shaping/import"]) {
+  for (const anchor of ["task-shaping/checklist/verify", "task-shaping/identity", "task-shaping/limits", "task-shaping/shapers", "task-shaping/import"]) {
     assert.ok(html.includes(`data-anchor="${anchor}"`), `missing ${anchor}`);
   }
   assert.match(html, /No shapers registered\. Import a manifest to add one\./);
@@ -206,7 +206,7 @@ test("Reports is a Sessions category with the guidance and the muted agents", ()
     flags,
     reportMutes: [{ authorKey: "session:s-loud", authorName: "Loud agent", mutedAt: 1 }],
   });
-  assert.match(railMarkup(html), /settings-nav-item is-active"[^>]*><span[^>]*>✉<\/span>Reports/);
+  assert.match(railMarkup(html), /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Reports/);
   assert.match(html, /<section class="settings-section reports-settings" aria-label="Reports">/);
   for (const anchor of ["reports/guidance", "reports/muted"]) assert.ok(html.includes(`data-anchor="${anchor}"`), `missing ${anchor}`);
   assert.match(html, /<h4>Report guidance<\/h4>/);
@@ -370,7 +370,7 @@ test("opens on Display by default: the Display hub shows, skills does not", () =
   const html = render();
   assert.match(html, DISPLAY_HUB);
   assert.doesNotMatch(html, SKILLS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>▦<\/span>Display/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Display/);
 });
 
 function renderDisplaySection(jumpAnchor: string): string {
@@ -496,7 +496,7 @@ test("Keyboard is a category of its own: its panel shows, the others don't", () 
   const html = render("keyboard");
   assert.match(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, SKILLS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⌨<\/span>Keyboard/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Keyboard/);
 });
 
 test("Harnesses is a category of its own: its panel shows, the others don't", () => {
@@ -504,7 +504,7 @@ test("Harnesses is a category of its own: its panel shows, the others don't", ()
   assert.match(html, HARNESSES_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, SKILLS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⚙<\/span>Harnesses/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Harnesses/);
 });
 
 // Task sources is the category that lets something CREATE work without a human typing it,
@@ -516,7 +516,7 @@ test("Task sources is a category of its own: its panel shows, the others don't",
   assert.match(html, TASK_SOURCES_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, HARNESSES_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⇊<\/span>Task sources/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Task sources/);
 });
 
 // Conductor is the category that lets Mission Control READ another program's state files.
@@ -537,7 +537,7 @@ test("Standing instructions is a category of its own: its panel shows, the other
   assert.doesNotMatch(html, COST_ONLY);
   assert.match(
     html,
-    /settings-nav-item is-active"[^>]*><span[^>]*>\u270e<\/span>Standing instructions/,
+    /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Standing instructions/,
   );
 });
 
@@ -555,7 +555,7 @@ test("Conductor is a category of its own: its panel shows, the others don't", { 
   assert.match(html, CONDUCTOR_ONLY);
   assert.doesNotMatch(html, TASK_SOURCES_ONLY);
   assert.doesNotMatch(html, MODELS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⇶<\/span>Conductor/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Conductor/);
 });
 
 // A static render runs no effects, so this is the pre-poll state - the state a first-run
@@ -583,7 +583,7 @@ test("Models is a category of its own: its panel shows, the others don't", () =>
   assert.match(html, MODELS_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, TASK_SOURCES_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>◈<\/span>Models/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Models/);
 });
 
 // A static render runs no effects, so this is the pre-poll state - the state a first-run
@@ -604,7 +604,7 @@ test("Cost is a category of its own: its panel shows, the others don't", () => {
   assert.match(html, COST_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, HARNESSES_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>\$<\/span>Cost/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Cost/);
 });
 
 test("the cost panel says every number is an estimate", () => {
@@ -635,7 +635,7 @@ test("the route's category swaps the panel: skills shows, keyboard does not", ()
   assert.match(html, SKILLS_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   // The active item moved to Skills.
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>✦<\/span>Skills/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Skills/);
 });
 
 test("exactly one category is active at a time", () => {
@@ -698,7 +698,7 @@ test("GitHub Inspector is a category of its own: its panel shows, the others don
   assert.match(html, INSPECTOR_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, SKILLS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⌕<\/span>GitHub Inspector/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>GitHub Inspector/);
 });
 
 // A static render runs no effects, so the controls are waiting for the daemon's config.
@@ -732,7 +732,7 @@ test("Shipping is a category of its own: its panel shows, the others don't", () 
   assert.match(html, SHIPPING_ONLY);
   assert.doesNotMatch(html, INSPECTOR_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⚑<\/span>Shipping/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Shipping/);
 });
 
 // Ships disarmed, with the documented soak. A static render runs no effects, so this is

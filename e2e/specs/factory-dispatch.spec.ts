@@ -1,9 +1,14 @@
-import { build } from "esbuild";
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Page } from "@playwright/test";
-import type { Session, Task } from "../../src/shared/types.ts";
+import { build } from "esbuild";
+import { EventSource } from "eventsource";
+import type { SetupChecksSnapshot } from "../../src/shared/setup-catalog.ts";
+import type { ServerEvent, Session, Task } from "../../src/shared/types.ts";
+import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { test as base, expect } from "../fixtures/test.ts";
@@ -31,7 +36,11 @@ const test = base.extend<{ verifiedFixture: boolean }>({
           } }],
         });
       }
-      await provide({ MISSION_DROID_BIN: binary, ...(verifiedFixture ? { MC_E2E_FEATURE_FLAGS_BUNDLE: outfile } : {}) });
+      await provide({
+        MISSION_DROID_BIN: binary,
+        GIT_ALLOW_PROTOCOL: "file", // The fixture remotes resolve to local bare repositories.
+        ...(verifiedFixture ? { MC_E2E_FEATURE_FLAGS_BUNDLE: outfile } : {}),
+      });
     } finally {
       rmSync(binary, { force: true });
       rmSync(outfile, { force: true });
@@ -56,17 +65,203 @@ async function openDocument(page: Page, repo: string) {
   return dialog;
 }
 
-function records(home: string): Array<{ method: string; pid?: number; cwd?: string; home?: string; params?: { sessionId: string; modelId?: string; reasoningEffort?: string; mcpServers?: Array<{ name: string; env: Record<string, string> }> }; result?: unknown }> {
+interface FactoryRecord {
+  method: string;
+  pid?: number;
+  cwd?: string;
+  home?: string;
+  params?: {
+    sessionId: string;
+    cwd?: string;
+    modelId?: string;
+    reasoningEffort?: string;
+    mcpServers?: Array<{ name: string; env: Record<string, string> }>;
+  };
+  sessionId?: string;
+  turn?: string;
+  requestId?: string;
+  result?: unknown;
+}
+
+function records(home: string): FactoryRecord[] {
   const file = join(home, "factory-fixture.jsonl");
   return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
 }
 
-const alive = (pid: number) => {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-};
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
 
-async function post(baseURL: string, path: string, data: unknown) {
-  return fetch(baseURL + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
+async function post(baseURL: string, path: string, data: unknown, timeout = 10_000) {
+  return fetch(baseURL + path, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data),
+    signal: AbortSignal.timeout(timeout),
+  });
+}
+
+async function get<T>(daemon: DaemonHandle, path: string): Promise<T> {
+  const response = await fetch(daemon.baseURL + path, { signal: AbortSignal.timeout(10_000) });
+  expect(response.ok, `${path} responded with ${response.status}`).toBe(true);
+  return await response.json() as T;
+}
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 5_000 }).trim();
+}
+
+async function pinFactorySetup(daemon: DaemonHandle) {
+  writeFileSync(join(daemon.home, "FACTORY_API_KEY"), key, { mode: 0o600 });
+  await setFeatureFlag(daemon.baseURL, "editable-intent", false);
+  await setFeatureFlag(daemon.baseURL, flag, true);
+}
+
+const workerFile = "proof/factory-worker.txt";
+const workerText = "mission-factory-worker-v1\n";
+const workerIntent = `Create only ${workerFile} with exactly ${JSON.stringify(workerText)}, then go idle.`;
+const workerDigest = "4e7518fc8f9d322010583b55cecdaef12053e76c43543a6fbb68fbc510f928a5";
+const workerTraffic = (daemon: DaemonHandle) => records(daemon.home).filter(({ method }) => method !== "start");
+const gitStatus = (cwd: string) => git(cwd, "status", "--porcelain=v1", "--untracked-files=all", "--ignored");
+
+function slotFor(daemon: DaemonHandle, path: string) {
+  return withDaemonDb(daemon, (db) => db.prepare(`
+    SELECT state, active_lease_id AS lease, active_owner_key AS owner, active_owner_kind AS kind,
+           last_released_lease_id AS released, last_released_owner_key AS releasedOwner,
+           current_head_sha AS head, main_checkout_root AS repo
+      FROM worktree_slots JOIN worktree_pools ON pool_id = worktree_pools.id
+     WHERE path = ?
+  `).get(path));
+}
+
+function verifiedArtifact(path: string) {
+  expect(lstatSync(path).isFile()).toBe(true);
+  expect(realpathSync(path)).toBe(path);
+  const bytes = readFileSync(path);
+  expect(bytes).toEqual(Buffer.from(workerText, "utf8"));
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(workerDigest);
+  return bytes;
+}
+
+async function requestWorkerArtifact(page: Page, daemon: DaemonHandle) {
+  const origin = join(dirname(daemon.workspace), "origins", "demo-repo.git");
+  expect(git(daemon.repo, "remote", "get-url", "--all", "origin")).toBe(origin);
+  expect(git(daemon.repo, "remote", "get-url", "--push", "--all", "origin")).toBe(origin);
+  const baseSha = git(origin, "rev-parse", "HEAD");
+  const refs = git(origin, "show-ref", "--head");
+  const expectUnchangedOrigin = () => {
+    expect(git(origin, "show-ref", "--head")).toBe(refs);
+    expect(lstatSync(join(origin, workerFile), { throwIfNoEntry: false })).toBeUndefined();
+    expect(git(daemon.repo, "rev-parse", "HEAD")).toBe(baseSha);
+    expect(gitStatus(daemon.repo)).toBe("");
+  };
+  expectUnchangedOrigin();
+  await pinFactorySetup(daemon);
+  const dialog = await openDocument(page, daemon.repo);
+  await dialog.getByLabel("Agent").selectOption("factory");
+  await dialog.getByPlaceholder("What should this agent do?").fill(workerIntent);
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url() === `${daemon.baseURL}/api/tasks` && r.request().method() === "POST", { timeout: 20_000 }),
+    dialog.getByRole("button", { name: "Dispatch now" }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  const { id } = await response.json() as Task;
+  const taskById = async () => (await get<Task[]>(daemon, "/api/tasks")).find((task) => task.id === id);
+  const sessionForTask = async () => (await get<Session[]>(daemon, "/api/sessions")).find((session) => session.task?.id === id);
+  await expect.poll(taskById).toMatchObject({ status: "running", kind: "document", provider: "mission",
+    worktreePath: expect.any(String), worktreeLeaseId: expect.any(String), baseSha, repoRoot: daemon.repo,
+    extraRepos: [], workflowId: null, sessionId: expect.any(String) });
+  await expect.poll(sessionForTask).toMatchObject({ runtime: "sdk", agent: "factory", agentSessionId: expect.any(String),
+    paneDialog: { requestId: expect.any(String), operatorInboxOnly: true } });
+  const task = (await taskById())!;
+  const session = (await sessionForTask())!;
+  const cwd = task.worktreePath!;
+  const artifact = join(cwd, workerFile);
+  const owner = `${task.id}:0`;
+  const expectLease = () => {
+    expect(slotFor(daemon, cwd)).toMatchObject({ state: "leased", lease: task.worktreeLeaseId, owner, kind: "task",
+      head: baseSha, repo: daemon.repo });
+    expect(realpathSync(cwd)).toBe(cwd);
+    expect(git(cwd, "rev-parse", "HEAD")).toBe(baseSha);
+    expect(git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")).toBe(join(daemon.repo, ".git"));
+  };
+  expectLease();
+  expect(cwd).not.toBe(daemon.repo);
+  expect(session).toMatchObject({ id: task.sessionId, cwd });
+  const traffic = workerTraffic(daemon);
+  expect(traffic).toEqual([
+    expect.objectContaining({ method: "droid.initialize_session", cwd, pid: session.pid,
+      params: expect.objectContaining({ cwd, sessionId: session.agentSessionId }) }),
+    expect.objectContaining({ method: "droid.add_user_message", sessionId: session.agentSessionId, turn: expect.any(String),
+      text: expect.stringContaining(workerIntent) }),
+    expect.objectContaining({ method: "droid.request_permission", sessionId: session.agentSessionId, turn: traffic[1]?.turn,
+      name: "Create", toolUseId: `tool-${traffic[1]?.turn}`, requestId: expect.any(String) }),
+  ]);
+  const row = page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title });
+  await row.click();
+  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  await inbox.getByRole("option", { name: /Allow Factory Droid to perform/ }).click();
+  await expect(inbox).toContainText(`Create ${workerFile}`);
+  await expect(inbox).toContainText(workerText.trim());
+  expect(lstatSync(artifact, { throwIfNoEntry: false })).toBeUndefined();
+  expect(gitStatus(cwd)).toBe("");
+  return { task, taskById, session, sessionForTask, inbox, row, cwd, artifact, traffic, baseSha, owner, expectLease, expectUnchangedOrigin };
+}
+
+type Worker = Awaited<ReturnType<typeof requestWorkerArtifact>>;
+
+async function answerWorker(page: Page, daemon: DaemonHandle, worker: Worker, allow: boolean) {
+  const { session, inbox, traffic, sessionForTask } = worker;
+  const url = `${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/select-option`;
+  const label = allow ? "Allow once" : "Deny";
+  const number = allow ? 1 : 2;
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url() === url && r.request().method() === "POST", { timeout: 20_000 }),
+    inbox.getByRole("button", { name: new RegExp(label) }).click(),
+  ]);
+  expect(response.request().postDataJSON()).toMatchObject({ number, label, requestId: session.paneDialog!.requestId });
+  expect(response.ok(), await response.text()).toBe(true);
+  await page.keyboard.press("Escape");
+  const rail = page.getByRole("region", { name: "Conversation rail" });
+  await expect(rail.getByText(allow ? "Result received" : "Did not run", { exact: true })).toBeVisible();
+  await expect.poll(sessionForTask).toMatchObject({ state: "idle", paneDialog: null });
+  expect(workerTraffic(daemon)).toEqual([...traffic, expect.objectContaining({ method: "answer", sessionId: session.agentSessionId,
+    turn: traffic[1]!.turn, requestId: traffic[2]!.requestId, result: { selectedOption: allow ? "proceed_once" : "cancel" } })]);
+}
+
+async function cancelWorker(daemon: DaemonHandle, worker: Worker, pid: number) {
+  const { task, session, taskById, cwd, artifact, baseSha, owner } = worker;
+  const source = new EventSource(`${daemon.baseURL}/events`);
+  let subscribed = false;
+  let removed = false;
+  source.onmessage = ({ data }) => {
+    const event = JSON.parse(data) as ServerEvent;
+    if (event.type === "snapshot") subscribed = event.sessions.some(({ id }) => id === session.id);
+    if (event.type === "session_remove" && event.id === session.id) removed = true;
+  };
+  try {
+    await expect.poll(() => subscribed).toBe(true);
+    expect(alive(pid)).toBe(true);
+    const response = await post(daemon.baseURL, `/api/tasks/${task.id}/cancel`, {}, 55_000);
+    expect(response.ok, await response.text()).toBe(true);
+    await expect.poll(() => removed).toBe(true);
+    expect((await get<Session[]>(daemon, "/api/sessions")).some(({ id }) => id === session.id)).toBe(false);
+    expect(alive(pid)).toBe(false);
+    expect(await taskById()).toMatchObject({ status: "cancelled", worktreePath: null, worktreeLeaseId: null });
+    expect(slotFor(daemon, cwd)).toMatchObject({ state: "available", lease: null, kind: null, owner: null,
+      released: task.worktreeLeaseId, releasedOwner: owner, head: baseSha });
+    expect(lstatSync(artifact, { throwIfNoEntry: false })).toBeUndefined();
+    expect(git(cwd, "rev-parse", "HEAD")).toBe(baseSha);
+    expect(gitStatus(cwd)).toBe("");
+    worker.expectUnchangedOrigin();
+  } finally {
+    source.close();
+  }
 }
 
 test("Setup readiness and a switched-on flag do not release the shipped Droid preview", async ({ dashboard: page, daemon }) => {
@@ -75,6 +270,10 @@ test("Setup readiness and a switched-on flag do not release the shipped Droid pr
   await setFeatureFlag(daemon.baseURL, "editable-intent", false);
   expect((await post(daemon.baseURL, "/api/tasks", input)).status).toBe(400);
   await setFeatureFlag(daemon.baseURL, flag, true);
+  const checks = await get<SetupChecksSnapshot>(daemon, "/api/setup/checks");
+  for (const id of ["factory-droid-cli", "factory-droid-key"]) {
+    expect(checks.rows.find(({ rowId }) => rowId.source === "dependency" && rowId.id === id)?.status.state).toBe("satisfied");
+  }
   const catalogs = await page.request.get(`${daemon.baseURL}/api/harnesses/models?refresh=1`);
   expect(catalogs.ok()).toBe(true);
   expect((await catalogs.json()).factory.choices).toEqual([]);
@@ -84,17 +283,75 @@ test("Setup readiness and a switched-on flag do not release the shipped Droid pr
   const dialog = await openDocument(page, daemon.repo);
   await expect(dialog.getByRole("option", { name: "Factory Droid" })).toHaveCount(0);
   expect(records(daemon.home)).toEqual([]);
+  expect(await get<Task[]>(daemon, "/api/tasks")).toEqual([]);
+  expect(await get<Session[]>(daemon, "/api/sessions")).toEqual([]);
+  expect(withDaemonDb(daemon, (db) => db.prepare("SELECT count(*) AS count FROM worktree_slots").get())).toEqual({ count: 0 });
 });
 
 test.describe("offline verified release boundary", () => {
   test.use({ verifiedFixture: true });
 
+  test("allows one Droid worker artifact in its lease, restores it, and returns the checkout on Cancel", async ({ dashboard: page, daemon }, info) => {
+    const worker = await requestWorkerArtifact(page, daemon);
+    const { task, session, sessionForTask, taskById, cwd, artifact, row } = worker;
+    // Identical choice text and number without the displayed request ID must not grant anything.
+    const unbound = await post(daemon.baseURL, `/api/sessions/${session.id}/select-option`, { number: 1, label: "Allow once" });
+    expect(unbound.status).toBe(409);
+    expect(await unbound.text()).toContain("attention inbox");
+    expect(lstatSync(artifact, { throwIfNoEntry: false })).toBeUndefined();
+    expect(workerTraffic(daemon)).toEqual(worker.traffic);
+
+    await answerWorker(page, daemon, worker, true);
+    const bytes = verifiedArtifact(artifact);
+    expect(gitStatus(cwd)).toBe(`?? ${workerFile}`);
+    worker.expectUnchangedOrigin();
+    await info.attach("factory-worker.txt", { body: bytes, contentType: "text/plain" });
+    await info.attach("factory-worker.sha256", { body: workerDigest, contentType: "text/plain" });
+    const beforeRestart = workerTraffic(daemon);
+    const nativeHome = beforeRestart[0]!.home;
+    const nativePids = () => records(daemon.home)
+      .filter((entry) => entry.method === "start" && entry.home === nativeHome).map(({ pid }) => pid);
+    expect(nativePids()).toEqual([session.pid]);
+
+    await daemon.shutdown();
+    expect(alive(session.pid)).toBe(false);
+    await daemon.restart();
+    await expect.poll(sessionForTask).toMatchObject({ id: session.id, agentSessionId: session.agentSessionId, cwd,
+      runtime: "sdk", state: "idle", paneDialog: null });
+    const restored = (await sessionForTask())!;
+    expect(await taskById()).toMatchObject({ sessionId: session.id, worktreePath: cwd, worktreeLeaseId: task.worktreeLeaseId,
+      baseSha: task.baseSha, status: "running" });
+    worker.expectLease();
+    expect(verifiedArtifact(artifact)).toEqual(bytes);
+    expect(gitStatus(cwd)).toBe(`?? ${workerFile}`);
+    const afterRestart = [...beforeRestart, expect.objectContaining({ method: "droid.load_session", pid: restored.pid,
+      cwd, home: nativeHome, sessionId: session.agentSessionId, params: expect.objectContaining({ sessionId: session.agentSessionId }) })];
+    expect(workerTraffic(daemon)).toEqual(afterRestart);
+    await page.reload();
+    await row.click();
+    await expect(page.getByText("Droid wrote the worker proof.", { exact: true })).toHaveCount(1);
+    await expect(page.getByRole("region", { name: "Conversation rail" }).getByText("Result received", { exact: true })).toHaveCount(1);
+    await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toHaveCount(0);
+
+    await cancelWorker(daemon, worker, restored.pid);
+    await expect(row).toHaveCount(0);
+    expect(workerTraffic(daemon)).toEqual(afterRestart);
+    expect(nativePids()).toEqual([session.pid, restored.pid]);
+  });
+
+  test("Deny settles the same Droid Create request without writing the artifact", async ({ dashboard: page, daemon }) => {
+    const worker = await requestWorkerArtifact(page, daemon);
+    await answerWorker(page, daemon, worker, false);
+    await expect(page.getByText("Droid did not write the worker proof.", { exact: true })).toBeVisible();
+    expect(lstatSync(worker.artifact, { throwIfNoEntry: false })).toBeUndefined();
+    expect(gitStatus(worker.cwd)).toBe("");
+    await cancelWorker(daemon, worker, worker.session.pid);
+  });
+
   test("dispatches a pinned Droid, answers in Attention, and resumes without replay", async ({ dashboard: page, daemon }) => {
     test.setTimeout(90_000);
     const input = { kind: "document", repoRoot: daemon.repo, title: "Droid startup refusal", intent: "Say hello", agent: "factory", workflowId: null };
-    writeFileSync(join(daemon.home, "FACTORY_API_KEY"), key, { mode: 0o600 });
-    await setFeatureFlag(daemon.baseURL, "editable-intent", false);
-    await setFeatureFlag(daemon.baseURL, flag, true);
+    await pinFactorySetup(daemon);
     expect((await post(daemon.baseURL, "/api/tasks", { ...input, kind: "chat" })).ok).toBe(false);
     expect((await post(daemon.baseURL, "/api/tasks", { ...input, runtime: "terminal" })).ok).toBe(false);
     expect((await post(daemon.baseURL, "/api/tasks", { ...input, extraRepoRoots: [daemon.secondRepo] })).ok).toBe(false);
@@ -198,9 +455,9 @@ test.describe("offline verified release boundary", () => {
     expect(alive(launch.pid!)).toBe(false);
     expect(existsSync(launch.home!)).toBe(true);
     await daemon.restart();
-    await expect.poll(async () => (await sessionForTask())?.agentSessionId).toBe(session.agentSessionId);
-    await expect.poll(async () => (await sessionForTask())?.state).toBe("idle");
+    await expect.poll(sessionForTask).toMatchObject({ agentSessionId: session.agentSessionId, state: "idle", paneDialog: null });
     expect(records(daemon.home).filter((entry) => entry.method === "droid.add_user_message")).toHaveLength(2);
+    expect(records(daemon.home).filter((entry) => entry.method === "droid.request_permission")).toHaveLength(2);
     const resumed = records(daemon.home).find((entry) => entry.method === "droid.load_session")!;
     expect(resumed.params?.sessionId).toBe(session.agentSessionId);
     expect(resumed.home).toBe(launch.home);

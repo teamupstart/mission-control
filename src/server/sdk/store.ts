@@ -599,6 +599,71 @@ export function setSdkSessionEffort(
     .run(effort, now, id);
 }
 
+/** What a session's operator asked of Remote Control (`remote-control` preview), as stored. */
+export interface SdkSessionRemoteControl {
+  wanted: boolean;
+  /** The remote session (`cse_...`) the next relaunch reattaches, or null for a new one. */
+  bridgeId: string | null;
+  /** The operator's private link. Never logged. */
+  url: string | null;
+  /** ISO time of the last change, or null when it was never turned on. */
+  changedAt: string | null;
+}
+
+export function getSdkSessionRemoteControl(id: string): SdkSessionRemoteControl | null {
+  const row = openDb()
+    .prepare(`SELECT remote_control_wanted, remote_control_bridge_id, remote_control_url, remote_control_changed_at
+                FROM sdk_sessions WHERE id = ?`)
+    .get(id) as { remote_control_wanted: number; remote_control_bridge_id: string | null; remote_control_url: string | null; remote_control_changed_at: string | null } | undefined;
+  if (!row) return null;
+  return {
+    wanted: row.remote_control_wanted === 1,
+    bridgeId: row.remote_control_bridge_id,
+    url: row.remote_control_url,
+    changedAt: row.remote_control_changed_at,
+  };
+}
+
+/**
+ * Record what the driver accepted: on with its remote session and link, or off, which forgets both
+ * so the next enable makes a new link. Written only after the driver answered, like the other
+ * live controls, so a restart never promises a state the session refused.
+ */
+export function setSdkSessionRemoteControl(
+  id: string,
+  value: { wanted: boolean; bridgeId: string | null; url: string | null },
+  now = new Date(),
+): void {
+  openDb()
+    .prepare(`UPDATE sdk_sessions SET remote_control_wanted = ?, remote_control_bridge_id = ?, remote_control_url = ?,
+                remote_control_changed_at = ?, updated_at = ? WHERE id = ?`)
+    .run(value.wanted ? 1 : 0, value.wanted ? value.bridgeId : null, value.wanted ? value.url : null, now.toISOString(), now.getTime(), id);
+}
+
+/**
+ * The session ended but its remote session was not confirmed closed: nothing may re-enable it
+ * (`wanted` off, the link gone), and the remote session id stays as the record of a remote
+ * session that may still be open. A later driver's off does not reach it, so it never clears it.
+ */
+export function markSdkSessionRemoteControlUnclosed(id: string, now = new Date()): void {
+  openDb()
+    .prepare(`UPDATE sdk_sessions SET remote_control_wanted = 0, remote_control_url = NULL, remote_control_changed_at = ?,
+                updated_at = ? WHERE id = ?`)
+    .run(now.toISOString(), now.getTime(), id);
+}
+
+/**
+ * Keep the remote session an automatic re-enable reported (a reattach, or the new one a refused
+ * reattach started), without touching whether it is wanted: a late answer must not turn back on a
+ * session the operator has since turned off.
+ */
+export function noteSdkSessionRemoteBridge(id: string, bridgeId: string | null, url: string | null, now = new Date()): void {
+  openDb()
+    .prepare(`UPDATE sdk_sessions SET remote_control_bridge_id = ?, remote_control_url = ?, remote_control_changed_at = ?
+               WHERE id = ? AND remote_control_wanted = 1`)
+    .run(bridgeId, url, now.toISOString(), id);
+}
+
 /**
  * The third of the three, and the one that was missing.
  *

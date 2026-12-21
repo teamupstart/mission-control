@@ -1,4 +1,6 @@
+import { ArrowRight, Cpu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { actionWaitSentence } from "../workflows/run-model.ts";
+import { Icon } from "./Icon.tsx";
 import { inspectorChipView, type InspectorChipView, type InspectorTone } from "@shared/inspector-chip.ts";
 import { prCheckSummary } from "@shared/pr-check-details.ts";
 import { ChecksFailedIcon, PrChecksStatus } from "./PrChecksStatus.tsx";
@@ -93,8 +95,8 @@ export function SessionWhere({ session }: { session: Session }): React.JSX.Eleme
   return (
     <Tooltip label={RUNTIME_TITLE}>
       <span className="name-source runtime-chip" aria-label={RUNTIME_TITLE}>
-        <span className="runtime-glyph" aria-hidden>
-          ◈
+        <span className="runtime-glyph" aria-hidden="true">
+          <Icon icon={Cpu} size="xs" />
         </span>
         {/* Its own element so the LABEL is what shrinks on a narrow card. Left as the
             chip's bare text it is an atomic box: the pill would be clipped mid-word with
@@ -111,7 +113,7 @@ export function RuntimeTileFlag({ session }: { session: Session }): React.JSX.El
   return (
     <Tooltip label={RUNTIME_TITLE}>
       <span className="tile-flag runtime-flag" aria-label={RUNTIME_TITLE}>
-        ◈ {RUNTIME_LABEL}
+        <Icon icon={Cpu} size="xs" /> {RUNTIME_LABEL}
       </span>
     </Tooltip>
   );
@@ -1801,8 +1803,8 @@ export function StateBadge({
           {/* Its own element so the console header's ladder can shed it: this button is the
               one thing that row is never allowed to hide, so what it gives up on a narrow
               pane is the chord hint and this arrow (`detailHeadLadder.ts`, rung 1). */}
-          <span className="badge-go" aria-hidden>
-            →
+          <span className="badge-go" aria-hidden="true">
+            <Icon icon={ArrowRight} size="xs" />
           </span>
         </button>
       </Tooltip>
@@ -2672,7 +2674,7 @@ export function SessionRailFoldButton({ onFold }: { onFold: () => void }): React
         aria-keyshortcuts={ariaKeyshortcuts(bindings.sessionRail)}
         onClick={onFold}
       >
-        «
+        <Icon icon={PanelLeftClose} size="sm" />
       </button>
     </Tooltip>
   );
@@ -2717,7 +2719,9 @@ export function FoldedSessionRail({
         aria-keyshortcuts={ariaKeyshortcuts(bindings.sessionRail)}
         onClick={onUnfold}
       >
-        <span className="session-rail-strip-glyph" aria-hidden>»</span>
+        <span className="session-rail-strip-glyph" aria-hidden="true">
+          <Icon icon={PanelLeftOpen} size="sm" />
+        </span>
         {groups.filter((g) => g.count > 0).map((g) => (
           <FoldedRailCount key={g.tone} group={g} pulses={g.tone === "attention" ? pulses : 0} />
         ))}

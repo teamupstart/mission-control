@@ -141,6 +141,7 @@ import {
 import { isSystemResidentTask } from "./residents/store.ts";
 import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
+import { REPO_SETUP_SKILL_ID, repoSetupLaunchRecheck } from "./repo-setup/guards.ts";
 import { grillAction, grillFirstForAgent, grillSkillId } from "./grill-first.ts";
 import { withTaskKindContract } from "./task-contract.ts";
 import type { shapeTask } from "./shaping/engine.ts";
@@ -367,6 +368,11 @@ export class Dispatcher {
        * construction: this launch's conversation does not exist yet.
        */
       planSkills?: typeof planSkillsForAgent;
+      /**
+       * An agent setup task's launch recheck (`docs/repo-setup.md`). A seam so a test can drive
+       * the previous-run lookup with a fake `gh`; production takes `repoSetupLaunchRecheck`.
+       */
+      repoSetupRecheck?: typeof repoSetupLaunchRecheck;
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
       workflowPullRequestDraftEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean | undefined;
@@ -779,12 +785,18 @@ export class Dispatcher {
         : null;
       const grillFirst = grillFirstAction ? grillFirstForAgent(task.agent, grillFirstAction) : null;
       if (grillFirst && !grillFirst.ok) throw new Error(grillFirst.message);
+      // An agent setup task asks again at every launch, in the same place and for the same
+      // reason: its skill gate, another open setup task, an earlier run's open pull request or a
+      // GitHub that cannot answer throws here, before any worktree, and lands the task in
+      // `failed` with the reason on its card. Null for every other task.
+      const repoSetup = await (this.deps.repoSetupRecheck ?? repoSetupLaunchRecheck)(task);
       // The skills turn one will tell the agent to run. Under session-scoped skills the checks
       // above could only ask the catalog; once the launch has prepared its skill folder,
       // `undeliveredSkillProblem` asks whether each one actually reaches the session.
       const requiredSkillIds = [
         ...(planSkills ? [PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID] : []),
         ...(grillFirstAction ? [grillSkillId(grillFirstAction)] : []),
+        ...(repoSetup ? [REPO_SETUP_SKILL_ID] : []),
       ];
       // `multiRepoDispatch`, enforced ONCE here for BOTH runtimes rather than per launch
       // path. A task that attaches repositories and cannot be given write access to them
@@ -980,6 +992,7 @@ export class Dispatcher {
         withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock), {
           planSkills: planSkills?.ok ? planSkills.commands : null,
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
+          repoSetupFirstStep: repoSetup?.firstStepBlock ?? null,
           workflowEvidence,
           workflowPullRequestDraft,
           planDiscovery,

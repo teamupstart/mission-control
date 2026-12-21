@@ -41,35 +41,30 @@ export const PAGE_SEGMENTS = [
     id: "fleet",
     action: "fleet",
     label: "Fleet",
-    glyph: "▦",
     hint: "The fleet of running sessions, their tasks and their reviews",
   },
   {
     id: "library",
     action: "workflows",
     label: "Library",
-    glyph: "⌗",
     hint: "The Library - workflows, Personas, actions, ensemble strategies and intake",
   },
   {
     id: "runs",
     action: "runs",
     label: "Runs",
-    glyph: "▷",
     hint: "Workflow Runs - live and finished workflow reviews",
   },
   {
     id: "scouts",
     action: "scouts",
     label: "Scouts",
-    glyph: "⌖",
     hint: "Scouts - finished investigations and the evidence they kept",
   },
 ] as const satisfies readonly {
   id: "fleet" | "library" | "runs" | "scouts";
   action: ActionId;
   label: string;
-  glyph: string;
   hint: string;
 }[];
 
@@ -167,7 +162,7 @@ const COMPACTABLE_ITEMS = [
     id: segment.id,
     kind: "compactable" as const,
     label: segment.label,
-    description: `The ${segment.label} page button. Minimized, it is drawn as its ${segment.glyph} alone.`,
+    description: `The ${segment.label} page button. Minimized, it is drawn as its icon alone.`,
   })),
   {
     id: "missions",
@@ -185,7 +180,7 @@ const COMPACTABLE_ITEMS = [
     id: "residents",
     kind: "compactable",
     label: "Residents",
-    description: "The Residents dock button. Minimized, it is drawn as its ⌂, plus the live count while any resident is running.",
+    description: "The Residents dock button. Minimized, it is drawn as its icon, plus the live count while any resident is running.",
   },
 ] as const satisfies readonly TopbarItem[];
 

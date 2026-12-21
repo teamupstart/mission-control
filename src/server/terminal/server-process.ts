@@ -10,7 +10,11 @@ import type { TerminalExec } from "./exec.ts";
  * running" answer: a server on another socket would still be a process, and finding one keeps
  * a home whose identity cannot be checked.
  */
-export async function userProcessRunning(exec: TerminalExec, name: string): Promise<boolean | null> {
+export async function userProcessRunning(
+  exec: TerminalExec,
+  name: string | readonly string[],
+): Promise<boolean | null> {
+  const targets = typeof name === "string" ? new Set([name]) : new Set(name);
   const uid = process.getuid?.();
   if (uid === undefined) return null;
   const result = await exec(FIXED_OS_EXECUTABLES.macProcessStatus, ["-A", "-o", "uid=,comm="], { timeoutMs: 10_000 });
@@ -23,7 +27,7 @@ export async function userProcessRunning(exec: TerminalExec, name: string): Prom
     if (Number(match[1]) !== uid) continue;
     // macOS reports the executable path, Linux the short name; tmux may retitle itself
     // `tmux: server`. The first word of the basename is the executable either way.
-    if (basename(match[2]!).split(/[:\s]/)[0] === name) return true;
+    if (targets.has(basename(match[2]!).split(/[:\s]/)[0]!)) return true;
   }
   return false;
 }

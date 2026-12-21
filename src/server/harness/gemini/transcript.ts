@@ -180,7 +180,20 @@ function agyReplyEvidence(raw: unknown, emit: EmitReplyRecord): void {
   const decoded = step ? decode(step) : null;
   if (!decoded) return;
   if (decoded.text || decoded.tools.length > 0) {
-    emit({ kind: "message", id: decoded.id, role: decoded.role, text: decoded.text, final: decoded.final });
+    const rawModel = step && typeof step.record.model === "string" && step.record.model.trim()
+      ? step.record.model.trim()
+      : null;
+    const generation = decoded.role === "assistant" && rawModel
+      ? { provider: "google", model: rawModel }
+      : undefined;
+    emit({
+      kind: "message",
+      id: decoded.id,
+      role: decoded.role,
+      text: decoded.text,
+      final: decoded.final,
+      ...(generation ? { generation } : {}),
+    });
   }
   if (decoded.interrupted) emit({ kind: "abort" });
 }

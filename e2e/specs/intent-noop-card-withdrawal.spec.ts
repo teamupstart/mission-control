@@ -1,10 +1,9 @@
 import type { Page } from "@playwright/test";
-import { resolvedSessionIntent } from "../../src/shared/goal.ts";
-import type { ReviewItem, SessionGoal } from "../../src/shared/types.ts";
+import type { ReviewItem } from "../../src/shared/types.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { api, dispatch, intentRead, sendMessage, setFlag } from "../fixtures/intent.ts";
+import { api, dispatch, intentRead, resolvedIntent, sendMessage, setFlag } from "../fixtures/intent.ts";
 
 // A proposal whose wording is the session's intent asks the operator nothing (docs/sessions.md,
 // "Intent cards"). A card that was filed before that rule is withdrawn when the editable-intent flag
@@ -47,15 +46,12 @@ test("a no-op card filed before the rule is withdrawn from the Inbox, and an unc
   const url = `/api/sessions/${encodeURIComponent(proposing)}`;
   // The objective is stored at dispatch, but its prompt revision resolves a moment later, and the
   // mismatch route refuses an unresolved intent. Wait for the resolved one before filing.
-  let goal: SessionGoal | null = null;
-  await expect.poll(async () => {
-    goal = await api<SessionGoal>(daemon, `${url}/goal`);
-    return resolvedSessionIntent(goal)?.objective ?? null;
-  }).toBe(current);
+  const expectedIntent = await resolvedIntent(daemon, proposing);
+  expect(expectedIntent.objective).toBe(current);
   const filed = await dashboard.request.post(`${daemon.baseURL}${url}/intent/mismatch`, {
     headers: { "x-mission-operation-actor": "foreman" },
     data: {
-      expectedIntent: resolvedSessionIntent(goal), trigger: "stale", proposedIntent: "Write the release notes and the upgrade guide",
+      expectedIntent, trigger: "stale", proposedIntent: "Write the release notes and the upgrade guide",
       reason: "The deliverable changed.", gaps: ["The upgrade guide is missing."],
     },
   });

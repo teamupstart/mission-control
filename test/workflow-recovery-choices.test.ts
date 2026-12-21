@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { WorkflowRunDetail, WorkflowVersion } from "../src/shared/workflow.ts";
+import type { WorkflowNodeAttempt, WorkflowRunDetail, WorkflowVersion } from "../src/shared/workflow.ts";
 import { WorkflowActionRequestSchema, workflowActionPath, workflowRunTooLargeResult } from "../src/shared/workflow-mcp.ts";
 import {
   captureAlternativeMove,
@@ -171,6 +171,36 @@ test("a run that is not stopped, or offers no move, has no choices", () => {
   const running = blockedDetail({ phase: "round_limit", round: 6 });
   running.run.status = "running";
   assert.equal(recoveryChoicesFor(running), null);
+});
+
+test("a Persona cool-off suppresses session choices until Retry can target the current failure", () => {
+  const previous = { nodeId: "review", failedAttemptId: "timed-out-attempt", error: "Timed out", transport: "timeout" };
+  const detail = blockedDetail({ phase: "infrastructure_error", gateState: { ...previous, retryAt: 300_000 } });
+  detail.submissions[0]!.status = "failed";
+  const attempt = { id: previous.failedAttemptId, nodeId: previous.nodeId, submissionId: "submission-1", attempt: 1, state: "error" } as WorkflowNodeAttempt;
+  detail.attempts.push(attempt);
+  detail.summary.infrastructureFailure = { cause: "Reviewer timed out", retryAt: 300_000 };
+  const cooling = withWorkflowRecovery(detail);
+  assert.equal(cooling.summary.recovery?.primary, "retry");
+  assert.equal(recoveryChoicesFor(cooling), null);
+  assert.equal(recoveryChoicesFor(cooling, true), null);
+
+  const current = { ...attempt, id: "current-failure", attempt: 2 };
+  cooling.attempts.push(current);
+  cooling.run.gateState = { nodeId: current.nodeId, failedAttemptId: current.id, error: "Provider refused the call" };
+  cooling.summary.infrastructureFailure = { cause: "Reviewer could not finish. Provider refused the call", retryAt: null };
+  const manual = withWorkflowRecovery(cooling);
+  for (const inboxCards of [false, true]) {
+    const choices = recoveryChoicesFor(manual, inboxCards);
+    const choice = choices?.choices.find(option => option.kind === "retry");
+    assert.equal(choice?.mode, "session");
+    assert.equal(choice.label, "Retry the failed call");
+    const request = WorkflowActionRequestSchema.parse(choice.request);
+    assert.equal(request.action, "retry");
+    assert.equal(request.runId, detail.run.id);
+    assert.equal(request.parameters.nodeAttemptId, current.id);
+    assert.equal(choices?.ask === null, inboxCards);
+  }
 });
 
 test("choices stay small enough for the MCP result ceiling", () => {

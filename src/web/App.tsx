@@ -61,7 +61,7 @@ import { LiveSessionsContext } from "./lib/inbox-subject.ts";
 import { voiceReviewEligible } from "@shared/voice-form-inbox.ts";
 import { useVoiceNavigation } from "./components/VoiceNavigation.tsx";
 import { useVoiceForms } from "./lib/voice-forms.ts";
-import { useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
+import { useConversationQuestions, useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
 import { VoiceHintsContext } from "./lib/agent-names.ts";
 import { NO_SPOKEN_NAMES, VoiceRosterContext } from "./lib/voice-roster.ts";
 import { sessionCallSign, withCurrentReferenceNames } from "@shared/display-name.ts";
@@ -94,6 +94,7 @@ import { agentLaunchAction } from "@shared/session-launch.ts";
 import { sessionTransferUnresolved } from "@shared/session-transfer.ts";
 import { api, acknowledgeTelemetryOrganizationNotice, fetchReport, fetchRepos } from "./lib/api.ts";
 import { pinnedToShow, placeReport, reportToShow, resolvedReport, type ReportPlacement } from "./lib/report-notification.ts";
+import { reportPairSnapshotToken } from "@shared/inbox/report-pairs.ts";
 import { markAllReportsRead } from "./lib/report-state.ts";
 import { markReplyGroupRead } from "./lib/reply-batch.ts";
 import type { ReportItem } from "@shared/reports.ts";
@@ -102,7 +103,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -157,7 +158,7 @@ import { settingsGearDot } from "./lib/settings-dots.ts";
 import { WORKFLOW_LAUNCH_FIX_DOORS } from "./lib/workflow-fix.ts";
 import type { WorkflowLaunchFix } from "@shared/workflow.ts";
 import type { EnvironmentCheckId } from "@shared/environment-checks.ts";
-import { SETUP_REPOSITORY_ANCHORS, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { SETUP_REPOSITORY_ANCHORS, setupFamilyFlagOn, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
 import { setupReportsNoRepositories } from "@shared/setup-banner.ts";
 import { ShipLogPage } from "./components/ShipLogPage.tsx";
 import { ScoutsPage } from "./components/scouts/ScoutsPage.tsx";
@@ -189,6 +190,9 @@ import { useCost } from "./useCost.ts";
 import { useLlm } from "./useLlm.ts";
 import { useAlertSettings } from "./lib/alertSettings.ts";
 import { useAwayMode } from "./lib/awayMode.ts";
+import { workflowNeedYou } from "@shared/inbox/figures.ts";
+import { workflowInboxRows } from "@shared/inbox/fold.ts";
+import { workflowRunParkedOnSession } from "@shared/workflow.ts";
 import { useStalls } from "./lib/stalls.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
 import { detailLayer, useLayoutMode, type LayoutMode } from "./lib/layout.ts";
@@ -283,6 +287,7 @@ import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesRes
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
 import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
+import { CleanupContext } from "./components/CleanupCases.tsx";
 import { AttentionDismissalsContext, PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds, selectSessionModalReviews } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
 import { detailSessionLookup, residentPlacement as placeResidents, unnumberedResidents } from "./lib/resident-placement.ts";
@@ -303,9 +308,13 @@ import { UpdateDialog } from "./components/UpdateDialog.tsx";
 import { SettingsRestoredBanner } from "./components/SettingsRestoredBanner.tsx";
 import { WhatsNew } from "./components/WhatsNew.tsx";
 import { SetupBanner } from "./components/SetupBanner.tsx";
+import { ShaperSignInLapseBanner } from "./components/ShaperSignInLapseBanner.tsx";
 import { StorageBanner, useStorageNotifications } from "./components/StorageBanner.tsx";
 import { OrganizationTelemetryNotice } from "./components/OrganizationTelemetryNotice.tsx";
 import { useSetupChecks } from "./useSetupChecks.ts";
+import { ShaperSignInProvider } from "./useShaperSignIn.ts";
+import { ShapingRunAllProvider } from "./useShapingRunAll.ts";
+import { shapingSetupKey } from "./lib/shaping-sign-ins.ts";
 import { useGuidedDispatch } from "./lib/guided-dispatch.ts";
 import { activateDeleteShortcut, deleteShortcutMatchesChord } from "./lib/delete-shortcut.ts";
 import { GuidedTourController } from "./tour/GuidedTourController.tsx";
@@ -511,6 +520,8 @@ export function App(): React.JSX.Element {
     voiceReplies,
     replyMutes,
     voiceReplyDeliveryFailures,
+    inboxReplySummaries,
+    inboxReplySummaryReasons,
     tasks: streamTasks,
     personas,
     sessionActions,
@@ -545,6 +556,7 @@ export function App(): React.JSX.Element {
     storageHealth,
     harnessesRevision,
     worktreesRevision,
+    worktreeCleanupAttention,
     repoCloneRevision,
     storageConfigRevision,
     attentionDismissalsRevision,
@@ -670,7 +682,10 @@ export function App(): React.JSX.Element {
   // What a click on a report notification does. Assigned further down, once the inbox's fold
   // exists; the notifier reads it when the click lands, so the toast never holds a stale one.
   const openReportFromNotification = useRef<(reportId: string) => void>(() => undefined);
+  const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
+  const workflowAlerts = useUiConfig().inbox.workflowRuns.alerts;
   useNotifier(alertScope, alertSettings, hasSnapshot, {
+    workflowAlerts: workflowInbox ? workflowAlerts : undefined,
     notify: alertSettings.notify,
     // Still away until the daemon has closed the window and marked what its digest counted, and
     // unknown (null) until its first answer, so a report stamped during page load waits for it.
@@ -709,7 +724,12 @@ export function App(): React.JSX.Element {
     () => (hasSnapshot ? setupReadingFlags((id) => resolveFeatureFlag(id, featureFlags)) ?? "" : null),
     [hasSnapshot, featureFlags],
   );
-  const setup = useSetupChecks(true, liveSetupFlags);
+  // What Setup's Sign-ins row depends on in the shaping config, only while the row can exist: both flags on.
+  const signInsSetupKey = useMemo(
+    () => (hasSnapshot && setupFamilyFlagOn("sign-ins", (id) => resolveFeatureFlag(id, featureFlags)) ? shapingSetupKey(shaping) : null),
+    [hasSnapshot, featureFlags, shaping],
+  );
+  const setup = useSetupChecks(true, liveSetupFlags, signInsSetupKey);
   // Owned here for the same reason as `cost` above: two surfaces read one answer. The Library
   // shelf badges reviewer cards with it and the Persona editor badges the open row, and a copy
   // per surface would mean two requests and two chances to disagree about the same file.
@@ -729,6 +749,7 @@ export function App(): React.JSX.Element {
   // Storage's size and free-space warnings, as a desktop notification when the operator asked.
   useStorageNotifications(storageHealth);
   const voiceHints = spokenNames && !!voice && voice.mode !== "off";
+  const questionFor = useConversationQuestions(voiceHints ? voice?.conversation : undefined, reviews);
   const formClient = useVoiceForms(voiceHints && connected && resolveFeatureFlag(VOICE_FORM_FILL_FLAG, featureFlags)
     && route.page !== "voice-card" && route.page !== "voice-practice"
     && voice.mode !== "muted" && voice.mode !== "unavailable" ? voiceWindowId : undefined);
@@ -914,8 +935,14 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
       sessionNameFor: (sessionId: string) => streamSessions.find((session) => session.id === sessionId)?.name ?? null,
+      aiSummaryFor: (groupKey: string, snapshotToken: string, detail) => {
+        const candidate = inboxReplySummaries.get(groupKey);
+        if (!candidate || candidate.snapshotToken !== snapshotToken || candidate.detail !== detail) return null;
+        return candidate;
+      },
+      summaryReasonFor: (groupKey: string) => inboxReplySummaryReasons.get(groupKey) ?? null,
     };
-  }, [playingReplyJob, voice, streamSessions, residentRuns]);
+  }, [playingReplyJob, voice, streamSessions, residentRuns, inboxReplySummaries, inboxReplySummaryReasons]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
@@ -977,6 +1004,21 @@ export function App(): React.JSX.Element {
       if (!report.publishedArchiveKey) return;
       setInbox(null);
       navigate({ page: "scouts", archiveKey: report.publishedArchiveKey });
+    },
+    onMarkReadWithReply: async (report, reply) => {
+      const pairToken = reportPairSnapshotToken(report, reply);
+      const result = await api.markReportReadWithReply(report.id, {
+        reportVersion: report.version,
+        replyId: reply.id,
+        pairToken,
+      });
+      if (!result.ok) {
+        if (result.timedOut) refreshPinned(report.id);
+        return result.error ?? "Could not mark the report and reply read together";
+      }
+      setOpenReportId((current) => (current === report.id ? null : current));
+      refreshPinned(report.id);
+      return null;
     },
   }), [reportEntryControls, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1535,7 +1577,7 @@ export function App(): React.JSX.Element {
   const [resetSessionId, setResetSessionId] = useState<string | null>(null);
   const [completeSessionId, setCompleteSessionId] = useState<string | null>(null);
   /** Set while the Complete dialog is Restart's offer, so it can say why it opened. */
-  const [restartPromptSessionId, setRestartPromptSessionId] = useState<string | null>(null);
+  const [restartPrompt, setRestartPrompt] = useState<{ sessionId: string; sameProfile: boolean } | null>(null);
   const [killSessionId, setKillSessionId] = useState<string | null>(null);
   const [requeueSessionId, setRequeueSessionId] = useState<string | null>(null);
   // The session the Return to backlog confirm was showing when it sent its request. Requeueing
@@ -1811,18 +1853,18 @@ export function App(): React.JSX.Element {
   }, [followUpRequest]);
   const closeComplete = useCallback(() => {
     setCompleteSessionId(null);
-    setRestartPromptSessionId(null);
+    setRestartPrompt(null);
   }, []);
   /**
-   * Restart on new profile succeeded somewhere - a card menu, the band, the dock or the
+   * Restart succeeded somewhere - a card menu, the band, the dock or the
    * Residents page - and left the original task open. Offer to complete it now, with the
    * ordinary Complete dialog over whatever page the operator is on; Cancel keeps it open, and
    * the replaced session's band keeps the offer afterwards.
    */
-  const promptRestartCompletion = useCallback((replacedTaskId: string) => {
+  const promptRestartCompletion = useCallback((replacedTaskId: string, sameProfile: boolean) => {
     const session = sessionsRef.current.find((candidate) => candidate.task?.id === replacedTaskId);
     if (!session) return;
-    setRestartPromptSessionId(session.id);
+    setRestartPrompt({ sessionId: session.id, sameProfile });
     setCompleteSessionId(session.id);
   }, []);
   /**
@@ -3754,10 +3796,14 @@ export function App(): React.JSX.Element {
   // `did not start` figure opening the inbox on the newest one instead of the board.
   const inboxLaunchFailures = resolveFeatureFlag(INBOX_LAUNCH_FAILURES_FLAG_ID, featureFlags);
   const inboxCategories = useUiConfig().inbox.categories;
-  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules);
+  // Read only once the daemon's flag snapshot is applied. Before it, `inboxRules` is the registry
+  // stage (default-on), which a stored off contradicts; the daemon answers a read it gates with a
+  // 404, so asking early logs a console error on every load of an install with the flag off.
+  const reminders = inboxRules || workflowInbox;
+  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, reminders && hasSnapshot);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
   // inbox holds back as it does for unknown dismissals.
-  const attentionHeld = attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null);
+  const attentionHeld = attentionDismissals.dismissed === null || (reminders && attentionSnoozes.snoozes === null);
   // Idle's Stalled section: the idle stalls, by session, that the Board and the
   // Console rail draw under the Stalled rule and the inbox no longer folds. One map, handed to the
   // fleet ordering below and to both views, so the arrow keys walk the order the columns draw.
@@ -3765,6 +3811,20 @@ export function App(): React.JSX.Element {
     () => stalledSessions(stalls, attentionDismissals.dismissed, inboxRules),
     [stalls, attentionDismissals.dismissed, inboxRules],
   );
+  // Idle points to the first visible parked run in Inbox order. A session can also
+  // have an unrelated real stall, which keeps its own facts and dismissal.
+  const workflowInboxLinks = useMemo(() => {
+    const links = new Map<string, string>();
+    if (!workflowInbox || attentionHeld || !inboxCategories.workflowRuns) return links;
+    const { workflowRows } = workflowInboxRows({
+      workflowRuns, categories: inboxCategories, dismissed: attentionDismissals.dismissed ?? undefined,
+      snoozes: attentionSnoozes.snoozes ?? undefined, now: Date.now(),
+    }, new Map(streamSessions.map(session => [session.id, session])));
+    for (const { id, session, run } of workflowRows) {
+      if (workflowRunParkedOnSession(run.status) && !links.has(session.id)) links.set(session.id, id);
+    }
+    return links;
+  }, [attentionDismissals.dismissed, inboxCategories, attentionSnoozes.snoozes, attentionHeld, workflowRuns, workflowInbox, streamSessions]);
   const dismissAttention = attentionDismissals.dismiss;
   const dismissStall = useCallback(async (sessionId: string, stall: Stall) => {
     const name = sessionsRef.current.find(session => session.id === sessionId)?.name;
@@ -3811,11 +3871,11 @@ export function App(): React.JSX.Element {
     });
     return orderSessions(
       matched, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
-      awaitingIds, stalledById,
+      awaitingIds, stalledById, workflowInboxLinks,
     );
   }, [sessions, placement, fleetQuery, allCallSigns, residentBySession, residentSearchNow,
     residentLoopFeedback, layout, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey,
-    pinnedResidents, blockedPlacement, awaitingIds, stalledById]);
+    pinnedResidents, blockedPlacement, awaitingIds, stalledById, workflowInboxLinks]);
   const visible = fleet.sessions;
   voiceFocusFleet.current = visible;
   // The sessions Idle's Stalled section draws, which are the only stalls the inbox leaves out
@@ -3825,15 +3885,19 @@ export function App(): React.JSX.Element {
   // filter: a card a search hides is still in Idle, and finding it again must not move its stall.
   const stalledDrawn = useMemo(() => {
     if (stalledById.size === 0) return NO_STALLED_DRAWN;
-    if (!fleetQuery) return stalledInOrder(fleet.groups);
+    const drawnStalls = (groups: typeof fleet.groups) => {
+      const drawn = stalledInOrder(groups);
+      return workflowInboxLinks.size ? new Set([...drawn].filter(id => stalledById.has(id))) : drawn;
+    };
+    if (!fleetQuery) return drawnStalls(fleet.groups);
     const placed = placement.excluded.size > 0
       ? sessions.filter((s) => !placement.excluded.has(s.id))
       : sessions;
-    return stalledInOrder(orderSessions(
+    return drawnStalls(orderSessions(
       placed, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
-      awaitingIds, stalledById,
+      awaitingIds, stalledById, workflowInboxLinks,
     ).groups);
-  }, [stalledById, fleetQuery, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
+  }, [stalledById, workflowInboxLinks, fleetQuery, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
     pipelineRunByKey, pinnedResidents, blockedPlacement, awaitingIds]);
   /**
    * The session whose detail is open: the fleet list first, then - in Drawer placement - the
@@ -4029,10 +4093,12 @@ export function App(): React.JSX.Element {
   // the same input with every category on to name why a Needs you session counts no ask.
   const attentionInput = useMemo<AttentionInput | null>(
     () =>
-      attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null)
+      attentionDismissals.dismissed === null || (reminders && attentionSnoozes.snoozes === null)
         ? null
         : {
             sessions,
+            ...(workflowInbox ? { workflowRuns, categories: { workflowRuns: inboxCategories.workflowRuns } } : {}),
+            ...(reminders && attentionSnoozes.snoozes ? { snoozes: attentionSnoozes.snoozes, now: Date.now() } : {}),
             reviewSessions: streamSessions,
             reviews: pendingReviews,
             residentRuns,
@@ -4050,8 +4116,6 @@ export function App(): React.JSX.Element {
                   reports,
                   categories: inboxCategories,
                   inboxRules: true,
-                  ...(attentionSnoozes.snoozes ? { snoozes: attentionSnoozes.snoozes } : {}),
-                  now: Date.now(),
                 }
               : alertSettings.reportsInInbox ? { reports, mutedAuthors: mutedReportAuthors } : {}),
             // Stuck rows fold the daemon's stalls, and leave the idle ones Idle's Stalled section
@@ -4059,11 +4123,15 @@ export function App(): React.JSX.Element {
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
             ...(inboxLaunchFailures ? { launchFailures: true } : {}),
             ...(focusedInbox ? { focusedInbox: true } : {}),
+            worktreeCleanupAttention,
             ...inboxReplies,
           },
     [
       sessions,
       streamSessions,
+      workflowRuns,
+      workflowInbox,
+      reminders,
       pendingReviews,
       stalls,
       stalledDrawn,
@@ -4081,6 +4149,7 @@ export function App(): React.JSX.Element {
       attentionSnoozes.snoozes,
       inboxLaunchFailures,
       focusedInbox,
+      worktreeCleanupAttention,
       inboxReplies,
     ],
   );
@@ -4143,7 +4212,7 @@ export function App(): React.JSX.Element {
     () => (inboxRules ? inboxFigures(attention, { snoozedQuestions: snoozed.length }) : null),
     [inboxRules, attention, snoozed.length],
   );
-  const snoozedFigure = titleBarFigures ? titleBarFigures.snoozed : snoozed.length;
+  const snoozedFigure = titleBarFigures ? titleBarFigures.snoozed : snoozed.length + (attention.snoozedWorkflowRuns?.length ?? 0);
   // Under the preview, `need you` and `working` are the Board's own Needs you and Working columns
   // over the whole fleet: every session, unfiltered and with drawer residents in, placed with the
   // same inputs as `stalledDrawn`, so a search or the drawer never changes them.
@@ -4158,13 +4227,17 @@ export function App(): React.JSX.Element {
           blockedPlacement,
           awaiting: awaitingIds,
           stalls: stalledById,
+          workflowInboxLinks,
         })
       : null),
     [inboxRules, sessions, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents,
-      blockedPlacement, awaitingIds, stalledById],
+      blockedPlacement, awaitingIds, stalledById, workflowInboxLinks],
   );
   // The `need you` tooltip: what it counts, and why a Needs you session adds no ask, from the
   // fold's own inputs. While the inbox is held the hold is the one cause it names.
+  const needYou = workflowInbox
+    ? workflowNeedYou(attention, titleBarCounts?.needYouIds ?? sessions.filter(s => stateDisplay(s).tone === "attention").map(s => s.id))
+    : titleBarCounts?.needYou ?? counts.attention;
   const needYouTip = useMemo(() => {
     if (!titleBarCounts || !titleBarFigures) return undefined;
     const gaps = attentionInput === null
@@ -4175,8 +4248,8 @@ export function App(): React.JSX.Element {
           () => foldAttention({ ...attentionInput, categories: undefined }),
           new Set(snoozed.map((entry) => entry.session.id)),
         );
-    return needYouTooltip({ needYou: titleBarCounts.needYou, filtered: fleetQuery !== "", held: attentionHeld, gaps });
-  }, [titleBarCounts, titleBarFigures, attentionInput, attentionHeld, snoozed, fleetQuery]);
+    return needYouTooltip({ needYou, workflow: needYou !== titleBarCounts.needYou, filtered: fleetQuery !== "", held: attentionHeld, gaps });
+  }, [needYou, titleBarCounts, titleBarFigures, attentionInput, attentionHeld, snoozed, fleetQuery]);
   const reportsById = useMemo(() => new Map(reports.map((report) => [report.id, report])), [reports]);
   // The band's report as the window's state moves on: followed to its replacement, and gone once
   // a Reports row lists it (`pinnedToShow`).
@@ -4903,6 +4976,8 @@ export function App(): React.JSX.Element {
     }),
     awaitingIds,
     stalledById,
+    workflowInboxLinks,
+    onOpenInboxItem: focusEntryKey => setInbox({ focusSessionId: null, focusEntryKey }),
     onDismissStall: dismissStall,
     residentReplacementBySession,
     onFocusSession: focusSession,
@@ -6218,12 +6293,15 @@ export function App(): React.JSX.Element {
   return (
     <OverlayHost value={overlays}>
       <FeatureFlagsContext.Provider value={featureFlags}>
+      <ShaperSignInProvider signIns={shapingSignIns} config={shaping}>
+      <ShapingRunAllProvider>
       <RepoCloneRevisionContext.Provider value={repoCloneRevision}>
       <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
       <HeldSessionsContext.Provider value={heldIds}>
       <UnstartedWorkflowsContext.Provider value={unstartedWorkflows}>
       <PausedResidentsContext.Provider value={pausedResidents}>
+      <CleanupContext.Provider value={worktreeCleanupAttention}>
       <AttentionDismissalsContext.Provider value={attentionDismissals.dismissed}>
       <ResidentNamesContext.Provider value={residentNames}>
       <LiveSessionsContext.Provider value={sessions}>
@@ -6235,7 +6313,7 @@ export function App(): React.JSX.Element {
         routeFailureToNotices={independentVoicePlacement}
         onMuteFailureChange={setVoiceMuteFailure}
       >
-      <VoiceAnswersContext.Provider value={voiceHints ? { planFormsByVoice: voice?.planFormsByVoice ?? true, answers: voiceAnswers, windowId: connected ? voiceWindowId : undefined } : null}>
+      <VoiceAnswersContext.Provider value={voiceHints ? { conversation: voice?.conversation, questionFor, planFormsByVoice: voice?.planFormsByVoice ?? true, answers: voiceAnswers, windowId: connected ? voiceWindowId : undefined } : null}>
       <VoiceRosterContext.Provider value={voiceRoster}>
       <InboxReplyBoxesContext.Provider value={inboxReplyBoxes}>
       <LaunchFailureProvider value={launchFailureControls}>
@@ -6265,7 +6343,7 @@ export function App(): React.JSX.Element {
           connected={connected}
           keepAwake={keepAwakeStatus}
           sessions={sessions.length}
-          attention={titleBarCounts ? titleBarCounts.needYou : counts.attention}
+          attention={needYou}
           working={titleBarCounts ? titleBarCounts.working : counts.working}
           {...(needYouTip !== undefined ? { needYouTip } : {})}
           {...(titleBarFigures
@@ -6361,6 +6439,7 @@ export function App(): React.JSX.Element {
           onReload={() => window.location.reload()}
         />
         <SetupBanner view={setup.view} onDismiss={setup.dismissBanner} />
+        <ShaperSignInLapseBanner setup={setup.view} />
         <FleetPauseBanner />
         <StorageBanner health={storageHealth} />
         <OrganizationTelemetryNotice
@@ -6594,7 +6673,6 @@ export function App(): React.JSX.Element {
               voiceConfig={voiceConfig}
               featureFlagsSettings={featureFlagsSettings}
               shapingSettings={shapingSettings}
-              shapingSignIns={shapingSignIns}
               reportMutes={reportMutes}
               replyMutes={repliesOn ? replyMutes : undefined}
               voice={voice}
@@ -6637,6 +6715,8 @@ export function App(): React.JSX.Element {
                 focusSession(sessionId);
                 setIntentTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
               }}
+              // Task shaping's last shaped launch: the fleet, that session.
+              onOpenSession={(sessionId) => focusSession(sessionId)}
               onOpenForemanProfile={() => navigate({
                 page: "library",
                 shelf: "personas",
@@ -6949,7 +7029,7 @@ export function App(): React.JSX.Element {
           )}
           overlays={(
             <>
-              {/* In the slot every page shares: Restart on new profile offers it from the
+              {/* In the slot every page shares: Restart offers it from the
                   Residents page and the dock as well as the fleet. */}
               {completeSession && (
                 <CompleteModal
@@ -6958,8 +7038,10 @@ export function App(): React.JSX.Element {
                   tourOutcome={
                     completeSession.task?.id === seeWorkTourTaskId ? "Tour demo" : undefined
                   }
-                  lead={restartPromptSessionId === completeSession.id
-                    ? "Restart ended this session's run and is moving the resident to its new profile revision. This session stays open: complete it now, or cancel to keep it - its band keeps this offer."
+                  lead={restartPrompt?.sessionId === completeSession.id
+                    ? restartPrompt.sameProfile
+                      ? "Restart ended this session's run and is starting a replacement. You can complete this session now or leave it open and complete it later from its resident banner."
+                      : "Restart ended this session's run and is moving the resident to its new profile revision. This session stays open: complete it now, or cancel to keep it - its band keeps this offer."
                     : undefined}
                   resident={completeResident}
                   onCompleted={() => { episodeHistory.refresh(); onKilled(completeSession.id); }}
@@ -7029,6 +7111,7 @@ export function App(): React.JSX.Element {
                     if (sessionId === copilotSession?.id) openCopilotConsole();
                     else focusSession(sessionId);
                   }}
+                  onOpenWorktreeSettings={() => openSettingsAnchor("worktrees", "worktrees/automatic-cleanup")}
                   onOpenPipelineCommission={openPipelineCommission}
                   onShowLaunchFailure={showLaunchFailure}
                   onComplete={setCompleteSessionId}
@@ -7051,6 +7134,7 @@ export function App(): React.JSX.Element {
                   // The question stays pending; "to answer" brings the operator back to decide.
                   onOpenPath={openSessionPathOnFleet}
                   rules={inboxRules ? inboxRulesControls : undefined}
+                  workflowRules={workflowInbox ? inboxRulesControls : undefined}
                   initialView={inbox.restoreView ?? null}
                   onOpenInboxSettings={openInboxSettings}
                 />
@@ -7317,12 +7401,15 @@ export function App(): React.JSX.Element {
       </LiveSessionsContext.Provider>
       </ResidentNamesContext.Provider>
       </AttentionDismissalsContext.Provider>
+      </CleanupContext.Provider>
       </PausedResidentsContext.Provider>
       </UnstartedWorkflowsContext.Provider>
       </HeldSessionsContext.Provider>
       </FleetPauseContext.Provider>
       </ModelCatalogProvider>
       </RepoCloneRevisionContext.Provider>
+      </ShapingRunAllProvider>
+      </ShaperSignInProvider>
       </FeatureFlagsContext.Provider>
     </OverlayHost>
   );

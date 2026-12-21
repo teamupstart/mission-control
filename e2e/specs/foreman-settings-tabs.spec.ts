@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
-import { FOREMAN_SETTINGS_TABS } from "../../src/web/lib/foreman-settings-tabs.ts";
+import { FOREMAN_SETTINGS_TABS, foremanVisibleAnchors } from "../../src/web/lib/foreman-settings-tabs.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 
@@ -13,7 +13,8 @@ const GROUPS = ["Posture", "Launches", "Safety"] as const;
 function declaredCount(name: (typeof GROUPS)[number]): number {
   const group = FOREMAN_SETTINGS_TABS.find((candidate) => candidate.label === name);
   if (!group) throw new Error(`no Foreman settings group is labelled ${name}`);
-  return group.anchors.length;
+  // Every preview is off in this suite, so a preview-gated row is neither drawn nor counted.
+  return foremanVisibleAnchors(group, () => false).length;
 }
 
 function controls(page: Page): Locator {

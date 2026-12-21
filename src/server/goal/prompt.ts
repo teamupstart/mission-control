@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GOAL_MAX_CHARS, GOAL_OPERATOR_HANDOFF_ONLY, goalLine } from "@shared/goal.ts";
 import type { GoalRecentPrompt, Session, SessionGoal, TranscriptMessage } from "@shared/types.ts";
+import { operatorTurn } from "@shared/types.ts";
 import type { TranscriptWindow } from "../harness/types.ts";
 import { clampPrompt } from "../util/prompt-text.ts";
 
@@ -327,7 +328,7 @@ export function answeredReply(
   if (!window || !prompt) return null;
   const target = flat(prompt);
   if (!target) return null;
-  const human = (m: TranscriptMessage) => m.role === "user" && !m.origin && !m.originUnresolved;
+  const human = (m: TranscriptMessage) => operatorTurn(m);
   const matches = window.messages.flatMap((m, index) =>
     human(m) && flat(clampPrompt(m.text.trim())) === target ? [index] : []);
   const outside: AnsweredReply = { text: null, unavailable: "outside the window", clipped: false };
@@ -419,6 +420,8 @@ function formatForGoal(messages: TranscriptMessage[]): string {
  */
 function speaker(m: TranscriptMessage): string {
   if (m.role !== "user") return `[${m.role}]`;
+  // A Remote Control turn is the operator typing on their phone, so it reads as theirs.
+  if (operatorTurn(m)) return "[user]";
   if (m.origin) return `[automation: ${m.origin}]`;
   return m.originUnresolved ? "[unattributed]" : "[user]";
 }

@@ -161,8 +161,8 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/shaping/transports/group-stdio.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "a stdio MCP shaper's server, resolved through the locator by the mcp transport and spawned without a shell in its own process group, stopped with its group when the run ends" },
   ],
-  "src/server/standards.ts": [
-    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git standards reader" },
+  "src/server/terminal/herdr-desktop-client.ts": [
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Herdr Desktop path resolved by the catalog-backed bin spec; spawned bare, detached and unreferenced so the window it raises or opens never belongs to the daemon" },
   ],
   "src/server/terminal/herdr-client.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Herdr path resolved by the catalog-backed status probe before server startup" },
@@ -182,6 +182,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   ],
   "src/server/voice/supervised-listener.ts": [
     { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "the voice supervisor starts its child through the pinned platform filesystem sandbox before granting playback authority" },
+  ],
+  "src/server/util/git-tree.ts": [
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git blob prefix reader (`gitBlobPrefix`): the standards reader's evidence-commit documents and the agent setup check's AGENTS.md link target, read offline when asked, stopped at its byte limit, deadline or caller's signal" },
   ],
   "src/server/util/git.ts": [
     { operation: "spawnSync", command: "executable.path", contract: "locator-result", reason: "the module's one bounded synchronous Git call: the bare-config parser for repository identity (cached for configs without includes), branch ancestry, and remote URLs as Git decodes them" },

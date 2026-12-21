@@ -11,6 +11,8 @@ import "@xyflow/react/dist/style.css";
 // reached by reusable review cards, including server-rendered component tests, while this file
 // is the one surface that actually boots the stylesheet-aware Vite application.
 import "react-diff-view/style/index.css";
+// The bundled Geist face, declared before the stylesheet that names it in `--sans`.
+import "./fonts.css";
 import "./styles.css";
 import "./voice-cards.css";
 // Directly after the base stylesheet, so a skin's `:root[data-skin]` overrides win on order as

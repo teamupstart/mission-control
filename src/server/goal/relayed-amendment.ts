@@ -6,7 +6,7 @@ import { WorkflowStore } from "../workflows/store.ts";
 import { INTENT_MAX, type ResolveReview } from "@shared/protocol.ts";
 import type { ReviewActor, ReviewItem, Session } from "@shared/types.ts";
 import type { Registry } from "../registry.ts";
-import type { ReviewManager } from "../reviews.ts";
+import type { RemoteAnswer, ReviewManager } from "../reviews.ts";
 import { loadAmendmentProposal, type GoalAmendmentProposal } from "./amendment-proposal.ts";
 import { openDb } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -108,7 +108,7 @@ export function isInactiveGoalAmendment(registry: Registry, review: ReviewItem):
 
 /** A private click authorizes just the daemon-filed review it names. */
 export function resolveGoalAmendment(registry: Registry, reviews: ReviewManager, id: string,
-  resolution: ResolveReview, by: ReviewActor, desktopConfirmed: boolean) {
+  resolution: ResolveReview, by: ReviewActor, desktopConfirmed: boolean, remote?: RemoteAnswer) {
   const review = registry.getReview(id);
   if (!review || !isGoalAmendmentReview(review)) return null;
   const proposal = loadAmendmentProposal(openDb(), id);
@@ -127,6 +127,6 @@ export function resolveGoalAmendment(registry: Registry, reviews: ReviewManager,
     || !amendmentCurrent(registry, proposal))
     return refused(409, "The session, task, workflow, Goal revision or pending confirmation changed.");
   const change = registry.prepareConfirmedAmendment(proposal.sessionId, proposal.instruction, proposal.objective, proposal.senderId, id);
-  const updated = reviews.resolve(id, "answer", "Confirmed Goal amendment", by, answers, change.persist, false, change.publish)!;
+  const updated = reviews.resolve(id, "answer", "Confirmed Goal amendment", by, answers, change.persist, false, change.publish, remote)!;
   return { kind: "committed" as const, review: updated };
 }

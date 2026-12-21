@@ -65,7 +65,8 @@ test("Phase 1 run rows receive defaults and only a launched live run is adopted 
   const { ResidentProfileRevisionSchema } = await import("../src/shared/residents.ts");
   store.createResidentProfile({ id: "old-profile", at: 1, settings: ResidentProfileRevisionSchema.parse({ identity: { name: "Old profile" }, persona: { personaId: "p" } }) });
   for (const id of ["live", "pending", "failed", "ended"]) {
-    const run = store.getResidentRun(id)!.run;
+    const { run, sharedInstructions } = store.getResidentRun(id)!;
+    assert.equal(sharedInstructions, "", "an older run never gains instructions it did not launch with");
     assert.equal(run.iteration, 0); assert.equal(run.lastSeq, 0); assert.equal(run.nextWakeAt, null);
     assert.equal(run.settings.loop.delaySeconds, 300);
     store.adoptResidentLaunch(id, 100); store.adoptResidentLaunch(id, 200);

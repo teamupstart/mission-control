@@ -745,3 +745,31 @@ test("a refused Copilot turn has its own Did not fit row, though the fleet rows 
   assert.equal(fold.items[0]!.kind === "session_context" && fold.items[0]!.session.id, "s-copilot");
   assert.equal(fold.total, 1);
 });
+
+test("cleanup filters each material occurrence before counting one ask, across peer and answer revisions", () => {
+  const state = everyKind().worktreeCleanupAttention!;
+  const make = (caseId: string, occurrence = caseId.repeat(64)) => ({
+    ...state.issues[0]!, id: caseId, recovery: {
+      caseId, generation: caseId, occurrence, sourceId: "task:" + caseId, presence: "missing" as const,
+      blocker: "archive" as const, actionability: "recover" as const, previewKnown: false,
+      physical: null, repository: null, resource: caseId,
+    },
+  });
+  const dismissed = new Map<string, string>();
+  const fold = (...issues: ReturnType<typeof make>[]) => foldAttention(base({
+    dismissed, worktreeCleanupAttention: { ...state, issues, capability: "inspect", resurfaceRevision: dismissed.size },
+  }));
+  const first = fold(make("a"), make("b"));
+  assert.equal(first.total, 1);
+  for (const key of attentionDismissalKeys(first.items[0]!)) dismissed.set(key.itemId, key.occurrence);
+  assert.equal(dismissed.size, 2);
+  assert.equal(fold(make("a")).total, 0);
+  assert.equal(fold(make("b"), { ...make("a"), reason: "detail refreshed" }).total, 0);
+  for (const issue of [make("a", "x".repeat(64)), make("c")]) {
+    const next = fold(make("b"), issue);
+    assert.equal(next.total, 1);
+    const item = next.items[0]!;
+    assert.ok(item.kind === "worktree_cleanup");
+    assert.deepEqual(item.state.issues, [issue]);
+  }
+});

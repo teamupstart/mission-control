@@ -4254,8 +4254,8 @@ leaves whatever **Install integrations** registered machine-wide alone.
 
 ### Agent reports
 
-An agent tells you it has finished something you need to read with the Mission Control MCP tool
-`post_report`. It takes a one-line `title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
+An agent posts to your Inbox with the Mission Control MCP tool `post_report`. It takes a one-line
+`title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
 `.html` or `.md` `file`, an http(s) `url`, `replaces` (the id of one of its own earlier unread
 reports), and `requestId` (the originating request id from a `[mission-control:...]` request marker
 when answering a specific operator request). A standalone report needs no `requestId` and creates
@@ -4263,13 +4263,13 @@ no Reply; under [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), 
 `requestId` (or, when omitted, the only open request for this session within 24 hours) lets the Inbox pair a matching unread Reply
 beside the report without copying Reply text into permanent report storage or altering report
 history on `GET /api/sessions/:id/reports`. The tool returns at once with a receipt naming the report's id (`r-42`) and telling the
-agent not to wait for a reply. Its description tells the agent when to report: by default, when
-asked to, or when it has finished something you must read to act. You can change that sentence,
-and reset it, in Settings > **Reports**
+agent not to wait for a reply. By default, the description tells agents to report when you ask
+for a report or an update, and to deliver a requested scout as the report. You can edit and reset
+this guidance in Settings > **Reports**
 ([When reports get chatty](attention-and-alerts.md#when-reports-get-chatty)). The session's MCP
 child reads it once as it starts (`GET /mcp/reports/guidance`, with a short timeout and the
 default on any failure), so a change reaches sessions started afterwards and a running session
-keeps what it started with. Progress stays on `report_status`, and anything urgent or needing
+keeps what it started with. Unsolicited progress goes to `report_status`, and anything urgent or needing
 your decision is a `request_input` question; that half of the description never changes. When the
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) preview is on,
 `GET /mcp/reports/guidance` also supplies a separate `style` paragraph matching

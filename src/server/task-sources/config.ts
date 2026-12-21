@@ -1,9 +1,10 @@
-import { clearSourceSync } from "./sync-store.ts";
+import { clearSourceSync, invalidateSourceKindReviews } from "./sync-store.ts";
+import { sourceKindRefresh } from "./index.ts";
 import { TaskSourcesConfigSchema } from "@shared/task-source.ts";
 import type { TaskSourcesConfigPatch } from "@shared/protocol.ts";
 import type { TaskSourceInstance, TaskSourcesConfig } from "@shared/task-source.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { discardWritebacks, forgetTaskSourceSeen, getAppConfig, setAppConfig } from "../db.ts";
+import { discardWritebacks, forgetTaskSourceSeen, getAppConfig, inTransaction, setAppConfig } from "../db.ts";
 
 // Which task sources are configured, and how. A schema-validated blob over the
 // `app_config` KV - the same pattern as `harnesses.ts` / `foreman/config.ts` /
@@ -41,15 +42,21 @@ export function taskSourceById(id: string): TaskSourceInstance | undefined {
  * remembers owing.
  */
 export function setTaskSourcesConfig(patch: TaskSourcesConfigPatch): TaskSourcesConfig {
-  const before = new Set(getTaskSourcesConfig().sources.map((s) => s.id));
+  const before = getTaskSourcesConfig().sources;
   const next = TaskSourcesConfigSchema.parse(patch);
-  setAppConfig(CONFIG_ENTRY, next);
-  const kept = new Set(next.sources.map((s) => s.id));
-  for (const id of before) {
-    if (kept.has(id)) continue;
-    forgetTaskSourceSeen(id);
-    clearSourceSync(id);
-    discardWritebacks(id);
-  }
+  const kept = new Map(next.sources.map(source => [source.id, source]));
+  inTransaction(() => {
+    setAppConfig(CONFIG_ENTRY, next);
+    for (const source of before) {
+      const replacement = kept.get(source.id);
+      if (!replacement) {
+        forgetTaskSourceSeen(source.id);
+        clearSourceSync(source.id);
+        discardWritebacks(source.id);
+      } else if (sourceKindRefresh(source)?.revision !== sourceKindRefresh(replacement)?.revision) {
+        invalidateSourceKindReviews(source.id);
+      }
+    }
+  });
   return next;
 }

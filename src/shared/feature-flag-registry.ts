@@ -16,6 +16,7 @@ export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as 
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
+export const GITHUB_KIND_MAPPING_EDITOR_FLAG_ID = "github-kind-mapping-editor" as const;
 
 /**
  * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
@@ -98,6 +99,7 @@ export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-
  * `docs/worktrees-and-checks.md#automatic-worktree-cleanup`.
  */
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 
 /**
  * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
@@ -215,6 +217,14 @@ export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+    label: "GitHub task kind mapping editor",
+    description: "Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["github", "issues", "task source", "labels", "mapping", "bugfix", "task kind"],
+  },
   {
     id: REPO_SETUP_FLAG_ID,
     label: "Agent setup prompts",
@@ -410,6 +420,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
+  },
+  {
+    id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
+    label: "Worktree cleanup recovery",
+    description: "Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.",
+    stage: "preview",
+    sessionSetting: "Requires automatic worktree cleanup. The Inbox supports inspection only.",
+    keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

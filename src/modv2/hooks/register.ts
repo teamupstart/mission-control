@@ -27,7 +27,7 @@ import {
 import { RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
 import { resetRunGate, runGateBashRefusal, runGatePrompt, runGateTaskRefusal, runGateTaskResult, runGateTurnComplete } from "./run-gate.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
-import { CONTROL_DISPATCH_COMMAND, LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
+import { CONTROL_DISPATCH_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import { isPersonReply } from "./launcher-tool.ts";
 import { WORKFLOW_FIX_TOOL_ID, dropPendingWorkflowFix, startWorkflowFix, stopWorkflowFix, workflowFixPromptSubmitted, workflowFixRegistered, workflowFixTool } from "./workflow-fix.ts";
@@ -503,18 +503,18 @@ async function saved(write: Promise<unknown>, text: string): Promise<{ text: str
   }
 }
 
-/** `/mission-dispatch`: the launcher at any point in the session (`launcher-command.ts`). */
-async function dispatchCommand($: EngineInterface, args: string, requireLauncherFlag = true): Promise<{ text?: string; exitCode?: number }> {
+/** `/mission-control-dispatch`: the launcher at any point in the session (`launcher-command.ts`). It rides on Headless mode alone, not on the launcher's own flag. */
+async function dispatchCommand($: EngineInterface, args: string): Promise<{ text?: string; exitCode?: number }> {
   const command = parseLauncherCommand(args);
-  if (!requireLauncherFlag && command.type !== "launcher") {
-    // Behind Headless mode alone: `inbox` and `pane` check it live too. The launcher arguments register
+  if (command.type !== "launcher") {
+    // `inbox` and `pane` check Headless mode live too. The launcher arguments register
     // inside `summonLauncher`, so they are not asked twice.
     const refused = await headlessRefusal();
     if (refused !== null) return { text: refused, exitCode: 1 };
   }
   if (command.type === "inbox") return focusInboxCommand($);
   if (command.type === "pane") return toggleComponent($, "inbox");
-  const refused = await summonLauncher($, command, { requireLauncherFlag });
+  const refused = await summonLauncher($, command, { requireLauncherFlag: false });
   // An opened launcher answers nothing: the menu or the steps above the prompt are the answer.
   return refused === null ? {} : { text: refused, exitCode: 1 };
 }
@@ -531,7 +531,6 @@ export function register(on: On, options: PluginOptions): void {
         ...SHORTCUT_COMMANDS.map((shortcut) => ({ name: shortcut.command, description: shortcut.description, isHidden: true as const, immediate: true as const, isTerminalOnly: true as const })),
       ].map((command) => $.command.register(command)),
     );
-    await $.command.register(LAUNCHER_COMMAND);
     await $.command.register(CONTROL_DISPATCH_COMMAND);
     await $.command.register(ANSWER_COMMAND);
     await $.command.register(ADDED_COMMAND);
@@ -629,12 +628,11 @@ export function register(on: On, options: PluginOptions): void {
   // The same two-call rule for a fix to a blocked workflow run: a first call proposes, a confirm runs it after the person's reply.
   on("tool.run", { tool: WORKFLOW_FIX_TOOL_ID }, async ($, e) => ({ result: await workflowFixTool($, e as unknown as Record<string, unknown>) }));
 
-  on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
   on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherLive() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
   on("command.run", { command: RETRO_ALIAS_COMMAND.name }, async ($) => openRetroBand($, () => closeWorkflowBand($)));
   on("command.run", { command: RETRO_BAND_COMMAND.name }, async ($, e) => toggleRetroBand($, typeof e.args === "string" ? e.args : "", () => closeWorkflowBand($)));
   on("command.run", { command: WORKFLOW_BAND_COMMAND.name }, async ($, e) => toggleWorkflowBand($, typeof e.args === "string" ? e.args : "", () => closeRetroBand($)));
-  on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
+  on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
   // Part of Headless mode, read live when it runs (`answer-dialog.ts`); the only way the dialog opens, with the banner's Answer button.
   on("command.run", { command: ANSWER_COMMAND.name }, async () => answerCommand());
 

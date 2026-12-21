@@ -49,7 +49,7 @@ const rows = launcherMenuRows();
 let headlessOn = false;
 /** The daemon has answered for the session wired now: until then the launcher is not live and names no session. */
 let registered = false;
-/** The text the launcher put in the box itself (`/mission-dispatch {kind} {words}`, a restored refusal): Enter files it even when it reads as a slash command. */
+/** The text the launcher put in the box itself (`/mission-control-dispatch {kind} {words}`, a restored refusal): Enter files it even when it reads as a slash command. */
 let prefilled: string | null = null;
 /** ctrl+q was pressed over a collapsed paste: the submission that expands it files to the backlog. */
 let backlogIntent = false;
@@ -488,7 +488,7 @@ export async function headlessRefusal(): Promise<string | null> {
 }
 
 /**
- * `/mission-dispatch` opening the menu, or a kind's steps, at any point in the session. The flag is
+ * `/mission-control-dispatch` opening the menu, or a kind's steps, at any point in the session. The flag is
  * read fresh from a registration first, because flags apply live: with Headless mode off the
  * person is told so and nothing is drawn. Returns the line to show, or `null` once the launcher is up.
  */

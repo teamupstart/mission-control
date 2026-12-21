@@ -1,9 +1,9 @@
 import type { CoreHost, CoreStateKey, ModAskAnswer, ModAskQuestion, ModBand, ModHost, ModPaneOpen, ModPaneTab, ModState } from "./host.ts";
 import { createModCore, type ModCore } from "./core.ts";
-import { DAEMON_REQUEST_DEADLINE_MS, DISPATCH_COMMAND, MOD_VERSION, PANE_REQUEST_ID } from "./constants.ts";
-import { reportFlowFailure, reportLauncherFailure } from "./flows/failure.ts";
-import { FLOW_BUSY_TEXT, createFlowGate, type FlowGate } from "./flows/gate.ts";
-import { launcherStarter, runDispatchCommand } from "./flows/index.ts";
+import { DAEMON_REQUEST_DEADLINE_MS, MOD_VERSION, PANE_REQUEST_ID } from "./constants.ts";
+import { reportLauncherFailure } from "./flows/failure.ts";
+import { createFlowGate, type FlowGate } from "./flows/gate.ts";
+import { launcherStarter } from "./flows/index.ts";
 import { daemonBaseUrl, readDaemonToken, type DaemonEnv } from "./daemon-link.ts";
 import { createPaneController, renderPane, type PaneController } from "./pane/index.ts";
 import { drawBand, drawNodes } from "./pane/draw.ts";
@@ -30,7 +30,7 @@ import { runQueued } from "./write-queue.ts";
 export function register(on: EngineOn, _options: unknown): void {
   let core: ModCore | null = null;
   // What the flows need to speak for this session (7.11): set at session start, cleared at its end.
-  let flowSession: { sessionId: string; cwd: string; live: () => boolean; reminded: Set<string>; launcherDrafts: Set<string> } | null = null;
+  let flowSession: { sessionId: string; cwd: string; live: () => boolean } | null = null;
   let flowHost: FlowHostType | null = null;
   // One flow at a time for the session; a new session gets a new gate, so a stale flow never blocks it.
   let flowGate: FlowGate = createFlowGate();
@@ -76,10 +76,7 @@ export function register(on: EngineOn, _options: unknown): void {
     if (mine !== generation) return next(e);
     flowHost = host;
     flowGate = createFlowGate();
-    flowSession = { sessionId, cwd: e.cwd, live: () => mine === generation, reminded: new Set<string>(), launcherDrafts: new Set<string>() };
-    // The slash command is the way in.
-    await $.command.register({ name: DISPATCH_COMMAND, description: "Dispatch a task to Mission Control, or open its pane", argumentHint: "[kind] [what to do] | inbox | check | pane" }).catch((error: unknown) => logRegistrationFailure($, error));
-    if (mine !== generation) return next(e);
+    flowSession = { sessionId, cwd: e.cwd, live: () => mine === generation };
     const started = createModCore(host, {
       sessionId,
       cwd: e.cwd,
@@ -209,38 +206,14 @@ export function register(on: EngineOn, _options: unknown): void {
     }
     return closed;
   });
-
-  // Flows (P11) and pane tabs (P12) register here, one line each.
-  on("command.run", { command: DISPATCH_COMMAND }, async ($, e) => {
-    if (!flowHost || !flowSession || core?.phase() !== "active") return { text: FLOW_UNAVAILABLE_TEXT };
-    // The dialogs outlive the hook (as the S10 spike ran them), and every line the person needs
-    // is a notice, so the command itself answers nothing (an empty result prints no output line).
-    const host = flowHost;
-    const session = flowSession;
-    const gate = flowGate;
-    const args = typeof e.args === "string" ? e.args : "";
-    void gate
-      .run(() => runDispatchCommand(host, session, args))
-      .then((ran) => { if (ran.busy) host.notice(FLOW_BUSY_TEXT); })
-      .catch((error: unknown) => reportFlowFailure(host, (text) => $.ui.log(text, { to: "debug" }), error, session));
-    return {};
-  });
 }
 
-/** A command the engine refused to register simply stops existing; this leaves a line on the debug channel to say why. */
-function logRegistrationFailure($: Engine, error: unknown): void {
-  const detail = error instanceof Error ? error.message : String(error);
-  $.ui.log(`mission-control: could not register the ${DISPATCH_COMMAND} command: ${detail}`, { to: "debug" });
-}
-
-/** What the command says when headless mode is not connected (flag off, daemon down, modApi mismatch). */
-const FLOW_UNAVAILABLE_TEXT = "Mission Control headless mode is not available in this session.";
 type FlowHostType = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneClose" | "paneIsOpen" | "paneState">;
 
 // The pane and the flows are exported so the built `hooks/register.js` carries them: a later
 // phase's registration lines call them, and the build keeps whatever the entry point reaches.
 export { renderPane, PANE_TABS, createPaneController } from "./pane/index.ts";
-export { runDispatchCommand, runDispatchFlow, runLauncher } from "./flows/index.ts";
+export { runDispatchFlow, runLauncher } from "./flows/index.ts";
 
 /** What the render hooks draw: written by the host's `banner` and `band`, read by `ui.render`. */
 interface GlanceView {
@@ -264,14 +237,12 @@ type EngineOn = {
   (event: "ui.render", matcher: { component: string; requestId?: string }, hook: Hook): void;
   (event: "ui.focus", matcher: { component: string; requestId?: string }, hook: Hook): void;
   (event: "ui.close", matcher: { id: string }, hook: Hook): void;
-  (event: "command.run", matcher: { command: string }, hook: Hook): void;
 };
 // The engine's events are richer; this is the part the mod reads.
 type EngineEvent = { cwd: string; isInteractive: boolean; props?: { hasSurvey?: boolean; placement?: "dock" | "inline" | "widget"; bodyColumns?: number }; [field: string]: unknown };
 interface Engine {
   session: { id: () => Promise<string>; turns: () => Promise<number> };
   env: { get: (name: string) => Promise<string | undefined> };
-  command: { register: (spec: { name: string; description: string; argumentHint?: string }) => Promise<unknown> };
   prompt: { fill: (input: { text: string; mode?: "replace" }) => Promise<{ isFilled?: boolean }> };
   http: { fetch: (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{ status: number; text: string }> };
   fs: { read: (path: string) => Promise<string> };
@@ -380,7 +351,7 @@ async function askDialog($: Engine, question: ModAskQuestion): Promise<ModAskAns
     // The engine words a person's Esc as "no answer (dismissed)": that one is silent for the launcher. Both a
     // dismissal and a refusal reach here as a plain `HooksError` with no code or kind (checked in the engine
     // test harness), so the message is the only signal there is. If a future engine rewords it, Esc reads as a
-    // refusal and shows the failure line: loud and recoverable through /mission-dispatch, never a silent miss.
+    // refusal and shows the failure line: loud and recoverable through /mission-control-dispatch, never a silent miss.
     // The two engine tests pin both directions, so a rewording fails them before it ships.
     if (/\bdismissed\b/i.test(reason)) return { kind: "dismissed" };
     // Anything else is a dialog the engine refused. Throwing sends it down the flow's failure path (the

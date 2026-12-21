@@ -1,21 +1,33 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
-import { DISPATCH_COMMAND } from "../src/mod/constants.ts";
 import { DAEMON_DOWN_NOTICE, TOKEN_REFUSED_NOTICE } from "../src/mod/core.ts";
 import { FLOW_OFF_NOTICE } from "../src/mod/flows/dispatch.ts";
 import {
+  CONTROL_DISPATCH_COMMAND,
   LAUNCHER_BUSY,
-  LAUNCHER_COMMAND,
   LAUNCHER_FLAG_OFF,
   parseLauncherCommand,
   registrationFailedLine,
 } from "../src/modv2/hooks/launcher-command.ts";
 
-test("the command keeps v1's name and arguments, and needs the terminal", () => {
-  assert.equal(LAUNCHER_COMMAND.name, DISPATCH_COMMAND);
-  assert.equal(LAUNCHER_COMMAND.name, "mission-dispatch");
-  assert.equal(LAUNCHER_COMMAND.argumentHint, "[kind] [what to do] | inbox | check | pane");
-  assert.equal(LAUNCHER_COMMAND.isTerminalOnly, true);
+test("the launcher command is /mission-control-dispatch, takes the kind, brief and pane arguments, and needs the terminal", () => {
+  assert.equal(CONTROL_DISPATCH_COMMAND.name, "mission-control-dispatch");
+  assert.equal(CONTROL_DISPATCH_COMMAND.argumentHint, "[kind] [what to do] | inbox | check | pane");
+  assert.equal(CONTROL_DISPATCH_COMMAND.isTerminalOnly, true);
+});
+
+test("no mod registers /mission-dispatch: the v2 hooks name no such command and src/mod registers none", () => {
+  const registered = (dir: string) => readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(ts|tsx)$/.test(entry.name) && !entry.parentPath.includes("engine-tests"))
+    .map((entry) => join(entry.parentPath, entry.name));
+  for (const file of registered("src/mod")) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), /command\.register|command\.run/, `${file} must not register or run a slash command`);
+  }
+  for (const file of registered("src/modv2")) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), /["'`]mission-dispatch["'`]/, `${file} must not name the removed command`);
+  }
 });
 
 test("no arguments opens the menu", () => {
@@ -60,7 +72,7 @@ test("the flag-off line says the preview is off, where to turn it on, and how to
   assert.doesNotMatch(`${LAUNCHER_FLAG_OFF} ${LAUNCHER_BUSY}`, /\/mission-dispatch/);
 });
 
-test("a registration that did not answer is told in v1's words", () => {
+test("a registration that did not answer is told in the old start dialog's words", () => {
   assert.equal(registrationFailedLine({ kind: "down" }), DAEMON_DOWN_NOTICE);
   assert.equal(registrationFailedLine({ kind: "off" }), FLOW_OFF_NOTICE);
   assert.equal(registrationFailedLine({ kind: "unauthorized" }), TOKEN_REFUSED_NOTICE);

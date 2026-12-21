@@ -195,7 +195,7 @@ test("fake host table: every other ModHost member records exactly what it was gi
     ["toast", () => h.toast("t"), () => fake.toasts],
     ["band", () => h.band(band), () => fake.bands],
     ["band cleared", () => h.band(undefined), () => fake.bands],
-    ["fillPrompt", () => h.fillPrompt("/mission-dispatch "), () => fake.prompts],
+    ["fillPrompt", () => h.fillPrompt("/mission-control-dispatch "), () => fake.prompts],
     ["modelWrite", () => h.modelWrite({ source: "prompt-nudge", text: "m" }), () => fake.modelWrites],
     ["link", () => h.link("http://x/"), () => fake.links],
     ["paneClose", () => h.paneClose(), () => fake.paneCloses],
@@ -206,7 +206,7 @@ test("fake host table: every other ModHost member records exactly what it was gi
     seen.push(structuredClone(read()));
   }
   assert.deepEqual(seen, [
-    ["n"], ["t"], [band], [band, undefined], ["/mission-dispatch "],
+    ["n"], ["t"], [band], [band, undefined], ["/mission-control-dispatch "],
     [{ source: "prompt-nudge", text: "m" }], ["http://x/"], 1,
   ]);
   assert.deepEqual(fake.calls.map((c) => c.type), [

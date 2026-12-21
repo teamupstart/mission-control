@@ -18,7 +18,7 @@ with one menu, one task chip, and one picker card, drawn in the `AbovePrompt` ba
      after `/clear`.
    - The conversation, at any time: Claude calls the `start_dispatch` tool when the person asks,
      in any words, for Mission Control work. Claude never offers it unprompted.
-   - Revised: v1's `/mission-dispatch` is kept as a third way in. It opens the same menu or chip
+   - Revised: v1's `/mission-control-dispatch` is kept as a third way in. It opens the same menu or chip
      at any point in the session, including a resume or after `/clear`. It adds no new free-text
      vocabulary: a kind word it recognizes opens that kind's chip, and any other text opens the
      chip for the kind the text suggests, with the text as the description. The person still
@@ -26,7 +26,7 @@ with one menu, one task chip, and one picker card, drawn in the `AbovePrompt` ba
      still no `/mission-control [kind] [text]` command.
 2. **Free text only ever becomes the task description.** Kind, repo, After work and when to start
    are always picked from lists the daemon supplies, whether the person or Claude chose first.
-   Revised: `/mission-dispatch` with free text only suggests a kind to open the chip on; the
+   Revised: `/mission-control-dispatch` with free text only suggests a kind to open the chip on; the
    chip still offers the daemon's lists, and nothing is filed until Enter.
 3. **One flat first menu.** Plain verb rows, with the kind name in the description so the
    dashboard vocabulary still shows:
@@ -50,7 +50,7 @@ with one menu, one task chip, and one picker card, drawn in the `AbovePrompt` ba
 5. **The prompt is the description field.** Picking a task row replaces the menu with a task chip
    (kind, repo, After work) whose key line says what to describe. Enter files the task. Esc on a chip picked
    from the menu goes back to the menu on that row, keeping the choices made (the hint reads
-   `esc back`); on a chip opened by `/mission-dispatch {kind}` it returns to plain chat (the hint
+   `esc back`); on a chip opened by `/mission-control-dispatch {kind}` it returns to plain chat (the hint
    reads `esc cancel`). Revised: the first version returned to plain chat from every chip; the
    shipped launcher goes back to the menu where it can.
 6. **No confirm step.** Enter does what the chip says. A toast confirms the result with the task
@@ -62,7 +62,7 @@ with one menu, one task chip, and one picker card, drawn in the `AbovePrompt` ba
    `Select` scrolls its options but does not filter (see "Not built yet").
 8. **No Check in row.** An earlier draft ended the menu with Check in, which opened the inbox.
    It was dropped as redundant: the inbox pane has its own ways in (the banner's `i Open inbox`
-   toggle and `/mission-dispatch inbox`, `check` or `pane`), so the menu holds only new work and
+   toggle and `/mission-control-dispatch inbox`, `check` or `pane`), so the menu holds only new work and
    Just chat. Those ways belong to the inbox pane's own change. Until it lands, this build reserves
    the three words and the command says the pane is not available.
 9. **Not ready means no menu.** The menu shows only if the daemon answers registration within
@@ -182,7 +182,7 @@ phase 1.
 
 - Document the launcher for modv2 (done, in `docs/headless-mode.md`), and record what v1
   behavior modv2 deliberately drops (the dialog chain, `More...` paging, the waiting draft).
-  `/mission-dispatch` is kept, not dropped (decision 1).
+  `/mission-control-dispatch` is kept, not dropped (decision 1).
 - Still to do: add the inline confirmation sentence to
   [Change contracts](../../agent-guides/change-contracts.md).
 

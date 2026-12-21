@@ -1,14 +1,13 @@
 // Headless mode: the one pane toggle (spec 7.22). The mod engine cannot receive a chord such as
 // `ctrl+x p` (`ui.key` is never raised for chords, and a Button `action` only names an existing engine
-// binding), so the toggle is the band button's `1` hotkey and `/mission-dispatch pane`. Both read the
-// same state, and the hint in the banner and the band's label say what they do now.
+// binding), so the toggle is the band button's `1` hotkey. It reads the
+// same state as the banner, and the hint in the banner and the band's label say what they do now.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { bandFor } from "../src/mod/attention.ts";
 import { bannerLines } from "../src/mod/banner.ts";
 import { MOD_VERSION } from "../src/mod/constants.ts";
 import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
-import { runDispatchCommand } from "../src/mod/flows/command.ts";
 import { CANNED_INBOX, CANNED_REGISTRATION, FAKE_SESSION_ID, createFakeDaemon, createFakeModHost } from "./helpers/home-dispatch-fakes.ts";
 
 const FACTS: ModSessionFacts = {
@@ -20,7 +19,6 @@ const FACTS: ModSessionFacts = {
   interactive: true,
 };
 
-const SESSION = { sessionId: FAKE_SESSION_ID, cwd: "/fake/repo", reminded: new Set<string>(), launcherDrafts: new Set<string>() };
 
 function world(registration: object = {}) {
   const daemon = createFakeDaemon({ routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, daemonVersion: MOD_VERSION, ...registration } }) } });
@@ -111,28 +109,6 @@ test("a toggle before the daemon answers does nothing", async () => {
   assert.deepEqual([fake.paneOpens.length, fake.paneCloses], [0, 0]);
 });
 
-test("/mission-dispatch pane toggles: it opens a closed pane as it was and closes an open one", async () => {
-  const { fake, core } = world();
-  await core.start();
-  assert.equal(fake.paneIsOpen, true);
-  await runDispatchCommand(fake.host, SESSION, "pane");
-  assert.equal(fake.paneIsOpen, false);
-  assert.equal(fake.paneCloses, 1);
-  await runDispatchCommand(fake.host, SESSION, "pane");
-  assert.equal(fake.paneIsOpen, true);
-  assert.equal(fake.paneOpens.at(-1)?.tab, undefined, "as it was: no tab asked for");
-  assert.equal(fake.paneOpens.at(-1)?.focus, true);
-});
-
-test("/mission-dispatch inbox and check still open, never close", async () => {
-  const { fake, core } = world();
-  await core.start();
-  await runDispatchCommand(fake.host, SESSION, "inbox");
-  assert.equal(fake.paneIsOpen, true);
-  assert.equal(fake.paneCloses, 0);
-  assert.deepEqual(fake.paneOpens.at(-1), { tab: "needs-you", focus: true });
-});
-
 test("the banner with the pane open reads close, with the same builder as the daemon's line", () => {
   const answer = { ...CANNED_REGISTRATION, daemonVersion: MOD_VERSION };
   assert.match(bannerLines(answer, "open")[0]!, /ctrl\+x tab 1 close$/);
@@ -145,22 +121,6 @@ test("a chord is not offered: no hint in the banner names ctrl+x p", async () =>
   const { fake, core } = world({ banner: undefined });
   await core.start();
   for (const lines of fake.banners) for (const line of lines ?? []) assert.ok(!line.includes("ctrl+x p"), line);
-});
-
-test("a close made by /mission-dispatch pane is a dismissal: neither a poll nor a reconnect opens the pane again", async () => {
-  const { fake, core } = world();
-  await core.start();
-  await runDispatchCommand(fake.host, SESSION, "pane");
-  assert.equal(fake.paneIsOpen, false);
-  const opens = fake.paneOpens.length;
-  await core.tick();
-  assert.equal(fake.paneOpens.length, opens);
-  // And a pane opened again by the command is wanted: a close after that is a new dismissal.
-  await runDispatchCommand(fake.host, SESSION, "pane");
-  assert.equal(fake.paneIsOpen, true);
-  await runDispatchCommand(fake.host, SESSION, "pane");
-  await core.tick();
-  assert.equal(fake.paneIsOpen, false);
 });
 
 test("the core's own close when the daemon goes away is not a dismissal", async () => {

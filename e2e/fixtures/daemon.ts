@@ -316,6 +316,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   }
   writeProductAuthorizationBin(home);
   const herdrEnabled = extraEnv.MC_E2E_HERDR === "1";
+  const herdrDesktopEnabled = extraEnv.MC_E2E_HERDR_DESKTOP === "1";
   const piOnLoginShellOnly = extraEnv.MC_E2E_PI_LOGIN_SHELL_ONLY === "1";
   const piOnVersionManagerShimOnly =
     extraEnv.MC_E2E_PI_VERSION_MANAGER_SHIM_ONLY === "1";
@@ -579,10 +580,11 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     GHOSTTY_BIN: join(home, "missing-ghostty"),
     ITERM_BIN: join(home, "missing-iterm"),
     // Herdr Desktop and its core, plus the core's socket, so no spec can reach the window or
-    // terminals of a Herdr Desktop installed on the machine running it.
-    MISSION_HERDR_APP_BIN: join(home, "missing-herdr-app"),
-    MISSION_HERDR_CORE_BIN: join(home, "missing-hc"),
-    HC_SOCKET: join(home, "missing-hc.sock"),
+    // terminals of a Herdr Desktop installed on the machine running it. Only a spec that sets
+    // MC_E2E_HERDR_DESKTOP gets the fakes, and their socket lives in the disposable home.
+    MISSION_HERDR_APP_BIN: herdrDesktopEnabled ? bins.herdrApp : join(home, "missing-herdr-app"),
+    MISSION_HERDR_CORE_BIN: herdrDesktopEnabled ? bins.herdrCore : join(home, "missing-hc"),
+    HC_SOCKET: join(home, herdrDesktopEnabled ? "hc.sock" : "missing-hc.sock"),
     // The keep-awake provider, redirected at a fake that records its argv. With the
     // override present this daemon is "supported" on any platform - which is the point:
     // Linux CI drives the full manager/route/SSE path, and no test run ever places a
@@ -766,6 +768,24 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     weztermSocket.unref();
   }
 
+  // The fake herdr-core is a process of its own, as the real one is, so the daemon reaches it
+  // only through its socket. The window CLI the daemon execs asks this core for every answer.
+  let herdrDesktopCore: ChildProcess | null = null;
+  if (herdrDesktopEnabled) {
+    herdrDesktopCore = spawn(process.execPath, [bins.herdrCore, "serve", isolatedEnv.HC_SOCKET!, String(process.pid)], {
+      env: isolatedEnv,
+      stdio: "ignore",
+    });
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(isolatedEnv.HC_SOCKET!)) {
+      if (Date.now() > deadline) {
+        herdrDesktopCore.kill("SIGKILL");
+        throw new Error("the fake herdr-core did not open its socket");
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+
   /** Spawn the daemon bundle and wire its log and exit tracking to the shared state. */
   const spawnDaemon = (): ChildProcess => {
     exited = null;
@@ -850,6 +870,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     if (weztermSocket?.listening) {
       await new Promise<void>((resolve) => weztermSocket.close(() => resolve()));
     }
+    herdrDesktopCore?.kill("SIGTERM");
     // Retried past late `git` writers, and through directories the daemon left without a search
     // bit, such as a repository snapshot's removal-slot guard in transit. See `removeDaemonHome`.
     removeDaemonHome(home);

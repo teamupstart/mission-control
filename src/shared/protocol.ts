@@ -8020,6 +8020,7 @@ export type SubmitWorkflowEvidence = z.infer<typeof SubmitWorkflowEvidenceSchema
 
 export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewInput, WorkflowPersonaReviewInput> = z.object({
   fallbackRunner: z.literal("codex").optional(),
+  autoInfrastructureRetry: z.literal(true).optional(),
   version: z.literal(1),
   citationManifest: z.object({
     images: z.array(WorkflowEvidenceImageSchema.shape.id).max(WORKFLOW_IMAGE_LIMITS.maxCount),

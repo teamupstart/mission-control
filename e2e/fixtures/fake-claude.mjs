@@ -98,6 +98,10 @@ const FRESH_SESSION_IDS = process.env.MC_E2E_RECORD_DIR !== undefined
 const SESSION_ID = process.env.MC_E2E_SESSION_ID ?? RESUME_ID ?? (FRESH_SESSION_IDS ? randomUUID() : sessionIdForCwd());
 // Put the hard-limit diagnostic beyond the provider error text retained by the daemon.
 const TOKEN_REFUSAL_DIAGNOSTIC = `${"provider detail ".repeat(24)}prompt exceeds model token limit`;
+const PERSONA_PROVIDER_REFUSAL = {
+  type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "api_error",
+  errors: ["Provider configuration is missing"],
+};
 
 /**
  * A process-scoped snapshot of the operator's Claude authentication.
@@ -674,6 +678,10 @@ if (process.argv.includes("--setting-sources=")) {
           is_error: true, terminal_reason: "api_error",
           errors: [TOKEN_REFUSAL_DIAGNOSTIC] }));
         process.exit(1);
+      }
+      if (prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")) {
+        process.stdout.write(JSON.stringify(PERSONA_PROVIDER_REFUSAL));
+        process.exit(0);
       }
       process.stdout.write(JSON.stringify({ result: headlessAnswer(prompt) }));
       process.exit(0);
@@ -1252,6 +1260,10 @@ function runHeadlessSdk() {
       emit({ type: "result", subtype: "error_during_execution", is_error: true,
         terminal_reason: "api_error", session_id: SESSION_ID,
         errors: [TOKEN_REFUSAL_DIAGNOSTIC] });
+      process.exit(0);
+    }
+    if (prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")) {
+      emit({ ...PERSONA_PROVIDER_REFUSAL, session_id: SESSION_ID });
       process.exit(0);
     }
     if (prompt.includes("Preflight the frozen pull request draft.") && prompt.includes(PREFLIGHT_PROXY_CRASH)

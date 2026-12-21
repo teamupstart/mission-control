@@ -290,6 +290,7 @@ import {
 } from "./context.ts";
 import {
   WorkflowEngine,
+  latestNodeAttempts,
   sessionActionCompleteEdges,
   type WorkflowEngineOptions,
 } from "./engine.ts";
@@ -3863,13 +3864,9 @@ export class WorkflowManager {
       return { ok: true, value: { run: this.store.getRun(run.id) ?? run, submission } };
     }
     const attempts = this.store.listAttempts(submission.id);
-    const latestAttempts = new Map<string, WorkflowNodeAttempt>();
-    for (const attempt of attempts) {
-      const prior = latestAttempts.get(attempt.nodeId);
-      if (!prior || attempt.attempt > prior.attempt) latestAttempts.set(attempt.nodeId, attempt);
-    }
-    // Keep attempt chronology: replacing a Map value preserves the node's first position.
-    const currentAttempts = attempts.filter((attempt) => latestAttempts.get(attempt.nodeId)?.id === attempt.id);
+    const currentIds = new Set(latestNodeAttempts(attempts).map(attempt => attempt.id));
+    // Keep attempt chronology when selecting the most recent failure across nodes.
+    const currentAttempts = attempts.filter(attempt => currentIds.has(attempt.id));
     const failed = input.nodeAttemptId
       ? currentAttempts.find((attempt) => attempt.id === input.nodeAttemptId)
       : currentAttempts.reverse().find((attempt) => attempt.state === "error");
@@ -13711,6 +13708,7 @@ export class WorkflowManager {
           // Also here rather than on a timer of its own: this asks whether provider-owned
           // cleanup for a blocked run has settled. One observer, one interval, one answer.
           this.engine.resumeClearedCheckCleanup();
+          this.engine.retryPausedInfrastructure();
           this.attention.tick();
           this.publishHandoffs.tick();
         },

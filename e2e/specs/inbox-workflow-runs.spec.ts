@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import type { LlmRunnerId } from "../../src/shared/llm.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -28,9 +30,9 @@ async function changeCheckout(daemon: DaemonHandle, sessionId: string) {
 }
 
 // Republish SQL-seeded state through the same manager path the Runs page uses.
-async function publish(daemon: DaemonHandle, runId: string) {
+async function publish(daemon: DaemonHandle, runId: string, requestId = "inbox-review", feedback = "E2E_DIRECTIVE_PASS_VERDICT") {
   await api(daemon, `/api/workflow-runs/${runId}/set-persona-directive`, {
-    nodeId: "reviewer", requestId: "inbox-review", feedback: "E2E_DIRECTIVE_PASS_VERDICT",
+    nodeId: "reviewer", requestId, feedback,
   });
 }
 
@@ -62,6 +64,179 @@ test("Grant on an automatic run withdraws its only card and counts without confi
   expect(detail.run.maxRepairRounds).toBe(3);
   expect(detail.events).toContainEqual(expect.objectContaining({ kind: "recovery_move",
     payload: expect.objectContaining({ surface: "inbox", move: "grant-rounds" }) }));
+});
+
+const timeoutFailure = { nodeId: "reviewer", error: "codex exec timed out", transport: "timeout" };
+
+async function seedCoolingRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId) {
+  const { runId } = await seedRoundLimitedRun(page, daemon, reviewerRunner);
+  await preview(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-infrastructure-auto-retry", enabled: true }, "PUT");
+  const failedAttemptId = withDaemonDb(daemon, db => {
+    const row = db.prepare(`SELECT a.id, s.id AS submissionId FROM workflow_node_attempts a
+      JOIN workflow_submissions s ON s.id = a.submission_id WHERE s.run_id = ? AND a.node_id = 'reviewer'
+      ORDER BY s.round DESC LIMIT 1`).get(runId)!;
+    db.prepare("DELETE FROM workflow_edge_receipts WHERE source_attempt_id = ?").run(row.id);
+    db.prepare("UPDATE workflow_node_attempts SET state = 'error', verdict_json = NULL, error = ? WHERE id = ?").run(timeoutFailure.error, row.id);
+    db.prepare("UPDATE workflow_submissions SET status = 'failed' WHERE id = ?").run(row.submissionId);
+    db.prepare("UPDATE workflow_runs SET current_phase = 'infrastructure_error', gate_state_json = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify({ ...timeoutFailure, failedAttemptId: row.id, retryAt: Date.now() + 300_000 }), Date.now(), runId);
+    return String(row.id);
+  });
+  await publish(daemon, runId);
+  await expect(mark(page, 0)).toBeVisible();
+  return { runId, failedAttemptId };
+}
+
+test("the Runs timeline shows both automatic Persona retries", async ({ dashboard: page, daemon }) => {
+  const { runId } = await seedCoolingRun(page, daemon, "codex");
+  await publish(daemon, runId, "timeline-provider-disconnect", "E2E_PERSONA_CONNECTION_LOST");
+  const detail = () => api<{
+    run: { status: string };
+    summary: { infrastructureFailure?: { cause: string; retryAt: number | null } };
+    events: Array<{ kind: string; payload: { retry?: number; reason?: string } }>;
+  }>(daemon, `/api/workflow-runs/${runId}`);
+  // Move each deadline into the past. The real daemon sweep dispatches the calls and records their events.
+  const expireCoolOff = () => withDaemonDb(daemon, db => {
+    db.prepare("UPDATE workflow_runs SET gate_state_json = json_set(gate_state_json, '$.retryAt', ?) WHERE id = ?")
+      .run(Date.now() - 1, runId);
+  });
+  expireCoolOff();
+  await expect.poll(async () => (await detail()).summary.infrastructureFailure, { timeout: 45_000 })
+    .toMatchObject({ cause: "Never satisfied lost its connection", retryAt: expect.any(Number) });
+  expireCoolOff();
+  await expect.poll(async () => (await detail()).summary.infrastructureFailure, { timeout: 45_000 })
+    .toEqual({ cause: "Never satisfied lost its connection", retryAt: null });
+  const exhausted = await detail();
+  expect(exhausted.run.status).toBe("blocked");
+  expect(exhausted.events.filter(event => event.kind === "infrastructure_auto_retry")
+    .map(event => ({ retry: event.payload.retry, reason: event.payload.reason }))).toEqual([
+    { retry: 1, reason: "timeout" }, { retry: 2, reason: "connection" },
+  ]);
+
+  await page.goto(daemon.baseURL + "/#/runs/" + runId);
+  const timeline = page.locator(".wf-run-timeline");
+  const retries = timeline.getByRole("listitem").filter({ has: page.getByText("Infrastructure auto retry", { exact: true }) });
+  await expect(retries).toHaveCount(2);
+  await expect(retries.nth(0)).toContainText(/Never satisfied.*retry 1 · reason timeout/);
+  await expect(retries.nth(1)).toContainText(/Never satisfied.*retry 2 · reason connection/);
+  await retries.last().scrollIntoViewIfNeeded();
+  await expect(retries.nth(0)).toBeInViewport();
+  await expect(retries.nth(1)).toBeInViewport();
+  await capture(page, "infrastructure-auto-retry-timeline");
+});
+
+test("a cooling Persona stays out of the Inbox, then an exhausted retry offers recovery", async ({ dashboard: page, daemon }) => {
+  const { runId, failedAttemptId } = await seedCoolingRun(page, daemon);
+  await mark(page, 0).click();
+  await expect(card(page)).toHaveCount(0);
+  const runs = await page.context().newPage();
+  await runs.goto(daemon.baseURL + "/#/runs/" + runId);
+  await expect(runs.getByText(/Never satisfied timed out\. The Persona will retry on this submission after/).first()).toBeVisible();
+  await capture(runs, "infrastructure-cool-off");
+  await runs.close();
+
+  withDaemonDb(daemon, db => db.prepare("UPDATE workflow_runs SET gate_state_json = ?, updated_at = ? WHERE id = ?")
+    .run(JSON.stringify({ ...timeoutFailure, failedAttemptId }), Date.now(), runId));
+  await publish(daemon, runId, "inbox-infrastructure-exhausted");
+  await expect(card(page)).toContainText("Never satisfied timed out");
+  const retry = card(page).getByRole("button", { name: "Retry the failed call" });
+  await expect(retry).toBeVisible();
+  await capture(page, "infrastructure-retry");
+  const response = page.waitForResponse(r => r.url().endsWith(`/api/workflow-runs/${runId}/retry`));
+  await retry.click();
+  const accepted = await response;
+  expect(accepted.ok()).toBe(true);
+  expect(accepted.request().postDataJSON()).toMatchObject({ nodeAttemptId: failedAttemptId });
+  await expect(card(page)).toBeHidden();
+  await expect.poll(async () => (await api<{ run: { status: string } }>(daemon, `/api/workflow-runs/${runId}`)).run.status).toBe("completed");
+  const detail = await api<{ events: Array<{ kind: string; payload: unknown }> }>(daemon, `/api/workflow-runs/${runId}`);
+  expect(detail.events).toContainEqual(expect.objectContaining({ kind: "manual_infrastructure_retry",
+    payload: expect.objectContaining({ nodeAttemptId: failedAttemptId }) }));
+});
+
+test("Inbox Retry targets the current failure after a scheduled Persona attempt is superseded", async ({ dashboard: page, daemon }) => {
+  const { runId, failedAttemptId } = await seedCoolingRun(page, daemon);
+  const currentAttemptId = randomUUID();
+  withDaemonDb(daemon, db => {
+    db.prepare(`INSERT INTO workflow_node_attempts (
+        id, submission_id, node_id, attempt, state, persona_snapshot_json, review_input_json,
+        input_fingerprint, error, created_at, updated_at
+      ) SELECT ?, submission_id, node_id, attempt + 1, 'error', persona_snapshot_json, review_input_json,
+        input_fingerprint, 'Provider configuration is missing', ?, ?
+      FROM workflow_node_attempts WHERE id = ?`).run(currentAttemptId, Date.now(), Date.now(), failedAttemptId);
+    db.prepare("UPDATE workflow_runs SET gate_state_json = json_set(gate_state_json, '$.retryAt', ?) WHERE id = ?")
+      .run(Date.now() - 1, runId);
+  });
+  await mark(page, 1).click();
+  await expect(card(page)).toContainText("Never satisfied could not finish. Provider configuration is missing");
+  await capture(page, "infrastructure-retry-current-failure");
+  const response = page.waitForResponse(r => r.url().endsWith(`/api/workflow-runs/${runId}/retry`));
+  await card(page).getByRole("button", { name: "Retry the failed call" }).click();
+  const accepted = await response;
+  expect(accepted.ok()).toBe(true);
+  expect(accepted.request().postDataJSON()).toMatchObject({ nodeAttemptId: currentAttemptId });
+  await expect(card(page)).toBeHidden();
+  await expect.poll(async () => (await api<{ run: { status: string } }>(daemon, `/api/workflow-runs/${runId}`)).run.status).toBe("completed");
+});
+
+test("Inbox Retry identifies a provider refusal from an automatic Persona retry", async ({ dashboard: page, daemon }) => {
+  const { runId, failedAttemptId } = await seedCoolingRun(page, daemon);
+  await publish(daemon, runId, "inbox-provider-refusal", "E2E_PERSONA_PROVIDER_REFUSAL");
+  withDaemonDb(daemon, db => db.prepare("UPDATE workflow_runs SET gate_state_json = json_set(gate_state_json, '$.retryAt', ?) WHERE id = ?")
+    .run(Date.now() - 1, runId));
+
+  await mark(page, 1).click();
+  await expect(card(page)).toContainText(/Never satisfied could not finish.*Provider configuration is missing/);
+  await capture(page, "infrastructure-retry-provider-refusal");
+  const detail = await api<{ events: Array<{ kind: string; payload: { attemptId: string } }> }>(daemon, `/api/workflow-runs/${runId}`);
+  const automatic = detail.events.filter(event => event.kind === "infrastructure_auto_retry");
+  expect(automatic).toHaveLength(1);
+  const currentAttemptId = automatic[0]!.payload.attemptId;
+  expect(currentAttemptId).not.toBe(failedAttemptId);
+
+  await publish(daemon, runId, "inbox-provider-restored");
+  const response = page.waitForResponse(r => r.url().endsWith(`/api/workflow-runs/${runId}/retry`));
+  await card(page).getByRole("button", { name: "Retry the failed call" }).click();
+  const accepted = await response;
+  expect(accepted.ok()).toBe(true);
+  expect(accepted.request().postDataJSON()).toMatchObject({ nodeAttemptId: currentAttemptId });
+  await expect(card(page)).toBeHidden();
+  await expect.poll(async () => (await api<{ run: { status: string } }>(daemon, `/api/workflow-runs/${runId}`)).run.status).toBe("completed");
+});
+
+test("the Inbox keeps a Persona authentication failure after daemon restart", async ({ dashboard: page, daemon }) => {
+  const { runId, failedAttemptId } = await seedCoolingRun(page, daemon);
+  await daemon.shutdown();
+  // A stopped fixture lets us seed the committed provider result before the engine handled it.
+  const automaticAttemptId = withDaemonDb(daemon, db => {
+    const now = Date.now();
+    const attemptId = randomUUID();
+    const { submission_id: submissionId } = db.prepare("SELECT submission_id FROM workflow_node_attempts WHERE id = ?").get(failedAttemptId)!;
+    db.prepare(`INSERT INTO workflow_node_attempts (
+        id, submission_id, node_id, attempt, state, persona_snapshot_json, review_input_json,
+        input_fingerprint, error, created_at, updated_at
+      ) SELECT ?, submission_id, node_id, attempt + 1, 'running', persona_snapshot_json,
+        json_set(review_input_json, '$.operationId', ?, '$.autoInfrastructureRetry', json('true')),
+        input_fingerprint, 'Provider sign-in expired', ?, ?
+      FROM workflow_node_attempts WHERE id = ?`).run(attemptId, randomUUID(), now, now, failedAttemptId);
+    db.prepare(`INSERT INTO workflow_llm_calls (id, run_id, submission_id, node_attempt_id,
+      purpose, runner_id, model_id, attempt, state, started_at, finished_at, duration_ms, error_code)
+      VALUES (?, ?, ?, ?, 'persona_review', 'claude', 'fake', 1, 'failed', ?, ?, 1, 'provider_authentication_required')`)
+      .run(randomUUID(), runId, submissionId, attemptId, now, now + 1);
+    db.prepare("UPDATE workflow_submissions SET status = 'running', completed_at = NULL WHERE id = ?").run(submissionId);
+    db.prepare("UPDATE workflow_runs SET status = 'running', current_phase = 'persona_review', gate_state_json = NULL WHERE id = ?").run(runId);
+    return attemptId;
+  });
+  await daemon.restart();
+  await page.reload();
+
+  await mark(page, 1).click();
+  await expect(card(page)).toContainText("Never satisfied could not finish. Provider sign-in expired");
+  await expect(card(page).getByRole("button", { name: "Retry the failed call" })).toHaveCount(0);
+  const detail = await api<{ attempts: Array<{ id: string; error: string }> }>(daemon, `/api/workflow-runs/${runId}`);
+  expect(detail.attempts.find(attempt => attempt.id === automaticAttemptId)?.error).toBe("Provider sign-in expired");
+  await capture(page, "infrastructure-retry-authentication-restart");
 });
 
 test("settings, snooze and dismissal follow one stop, then Runs resubmits the next", async ({ dashboard: page, daemon }) => {

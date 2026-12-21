@@ -2,7 +2,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import type { ServerEvent } from "../../src/shared/types.ts";
+import { WORKTREE_CLEANUP_ISSUE_LIMIT } from "../../src/shared/worktree-automatic-cleanup.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect, test } from "../fixtures/test.ts";
 
@@ -479,4 +482,229 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   expect(finalSweep.ok()).toBe(true);
   await expect(table).toHaveCount(0, { timeout: 30_000 });
   await expect(dashboard.getByRole("button", { name: /^Inbox, 0 to answer/ })).toBeVisible();
+});
+
+async function seedMissingCases(dashboard: Page, daemon: DaemonHandle) {
+  const api = daemon.baseURL + "/api";
+  async function flag(id: string, enabled: boolean) {
+    expect((await dashboard.request.put(api + "/feature-flags", { data: { kind: "flag", id, enabled } })).ok()).toBe(true);
+  }
+  await flag("inbox-title-bar", true);
+  await flag("worktree-cleanup-recovery", false);
+  await daemon.shutdown();
+  const root = join(daemon.home, "worktrees");
+  mkdirSync(root, { recursive: true });
+  const names = ["Review deployment notes", "Compare storage options"];
+  withDaemonDb(daemon, db => {
+    for (const [index, name] of names.entries()) {
+      const path = join(root, "scout-" + index);
+      git(daemon.repo, "worktree", "add", "--detach", path);
+      const now = Date.now();
+      db.prepare(`INSERT INTO tasks (id, title, intent, kind, agent, repo_root, worktree_path, provider,
+        status, created_at, updated_at, completed_at) VALUES (?, ?, ?, 'ship', 'claude', ?, ?, 'git', 'cancelled', ?, ?, ?)`)
+        .run("scout-" + index, name, name, daemon.repo, path, now, now, now);
+    }
+  });
+  await daemon.restart();
+  await expect.poll(() => withDaemonDb(daemon, db =>
+    db.prepare("SELECT task_id FROM task_worktree_retention WHERE task_id LIKE 'scout-%'").all().length),
+  { timeout: 60_000 }).toBe(2);
+  await expect.poll(async () => {
+    const view = await (await dashboard.request.get(api + "/worktrees")).json();
+    return !view.automaticCleanup.running && !!view.automaticCleanup.last;
+  }).toBe(true);
+  // Only these disposable fixture checkouts. Leave one registration behind.
+  git(daemon.repo, "worktree", "remove", join(root, "scout-0"));
+  rmSync(join(root, "scout-1"), { recursive: true });
+  withDaemonDb(daemon, db => db.prepare(`UPDATE task_worktree_retention SET cleanup_state = 'blocked',
+    last_error = 'archive capture failed' WHERE task_id LIKE 'scout-%'`).run());
+  await flag("worktree-cleanup-recovery", true);
+  return { api, flag, names };
+}
+
+test("Settings navigates cleanup cases in both directions and disables navigation at each boundary", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  // Two full pages and a short final page exercise both directions from the middle.
+  // These interrupted moves live only in the fixture's holding area.
+  const limit = WORKTREE_CLEANUP_ISSUE_LIMIT;
+  const names = Array.from({ length: 2 * limit + 2 }, (_, i) => "review-checkout-" + i);
+  const heldAt = Date.now();
+  for (const [index, name] of names.entries()) {
+    const id = `${heldAt}-${(0xa0000000 + index).toString(16)}`;
+    const entry = join(daemon.home, "worktree-holding", id);
+    const originalPath = join(daemon.home, "worktrees", name);
+    mkdirSync(join(entry, "content"), { recursive: true });
+    writeFileSync(join(entry, "manifest.json"), JSON.stringify({
+      version: 1, id, kind: "checkout", class: "task-checkout", originalPath, source: originalPath,
+      repoRoot: null, heldAt, purgeAt: heldAt + 86_400_000, bytes: 0, state: "moving",
+    }));
+  }
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: { kind: "flag", id: "worktree-cleanup-recovery", enabled: true },
+  })).ok()).toBe(true);
+  await dashboard.setViewportSize({ width: 1400, height: 960 });
+  await dashboard.goto(daemon.baseURL + "/#/settings/worktrees");
+  const cases = dashboard.getByRole("region", { name: "Cleanup cases" });
+  await expect(cases.getByRole("heading", { name: `Cleanup cases (${names.length})` })).toBeVisible();
+  const labels = cases.getByText(/^review-checkout-\d+$/);
+  const previous = cases.getByRole("button", { name: "Previous cases" });
+  const next = cases.getByRole("button", { name: "Next cases" });
+  await expect(labels).toHaveCount(limit);
+  const first = await labels.allTextContents();
+  await expect(previous).toBeDisabled();
+  await expect(next).toBeEnabled();
+  await next.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "recovery-first-page");
+
+  await next.click();
+  await expect(labels.first()).not.toHaveText(first[0]!);
+  await expect(labels).toHaveCount(limit);
+  const middle = await labels.allTextContents();
+  await expect(previous).toBeEnabled();
+  await expect(next).toBeEnabled();
+
+  await next.click();
+  await expect(labels).toHaveCount(2);
+  const last = await labels.allTextContents();
+  expect([...first, ...middle, ...last].sort()).toEqual(names.sort());
+  await expect(previous).toBeEnabled();
+  await expect(next).toBeDisabled();
+  await cases.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "recovery-last-page");
+
+  await previous.click();
+  await expect(labels).toHaveText(middle);
+  await expect(previous).toBeEnabled();
+  await expect(next).toBeEnabled();
+  await previous.click();
+  await expect(labels).toHaveText(first);
+  await expect(previous).toBeDisabled();
+  await expect(next).toBeEnabled();
+});
+
+type CleanupWindow = Window & {
+  cleanupReplay: (frames: Array<[sequence: number, revision: number, visible: boolean] | "reconnect">) => void;
+};
+
+test("recovery ignores duplicate and older sequences and projection revisions, then resets on reconnect", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  await seedMissingCases(dashboard, daemon);
+  await dashboard.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        if (String(url) !== "/events") return;
+        this.addEventListener("message", event => {
+          if (!event.isTrusted) return;
+          const snapshot = JSON.parse(event.data) as ServerEvent;
+          if (snapshot.type !== "snapshot" || !snapshot.worktreeCleanupAttention) return;
+          const original = snapshot.worktreeCleanupAttention;
+          const send = (frame: ServerEvent) => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }));
+          (window as CleanupWindow).cleanupReplay = frames => {
+            for (const frame of frames) {
+              if (frame === "reconnect") {
+                send({ ...snapshot, worktreeCleanupSequence: 3, worktreeCleanupAttention: { ...original, revision: 1 } });
+                continue;
+              }
+              const [sequence, revision, visible] = frame;
+              const state = visible ? original : { ...original, issues: [], totalCases: 0, visibleCases: 0 };
+              send({ type: "worktree_cleanup_changed", sequence, state: { ...state, revision } });
+            }
+          };
+        });
+      }
+    };
+  });
+  // The dashboard fixture is already on Fleet. Install the replay listener before its stream opens.
+  await dashboard.reload();
+  const mark = (count: number) => dashboard.getByRole("button", { name: new RegExp("^Inbox, " + count + " to answer") });
+  await expect(mark(1)).toBeVisible();
+  await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay([[50, 100, false]]));
+  await expect(mark(0)).toBeVisible();
+  // Either stale frame would restore the card and advance the revision beyond the
+  // next valid update. Open the Inbox to check what actually rendered between frames.
+  await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay([[50, 110, true], [49, 111, true]]));
+  await mark(0).click();
+  const inbox = dashboard.getByRole("dialog", { name: "Attention inbox" });
+  await expect(inbox).toContainText("Nothing to answer");
+  await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay([[51, 101, true]]));
+  await expect(inbox.getByRole("region", { name: "Worktree cleanup" })).toBeVisible();
+  await inbox.getByRole("button", { name: "Close (esc)" }).click();
+  await expect(mark(1)).toBeVisible();
+  // Both sequences advance. Only the projection revision prevents these empty
+  // frames from clearing the card. Reopen Inbox after each to check the rendered state.
+  for (const [sequence, revision] of [[52, 101], [53, 100]] as const) {
+    await dashboard.evaluate(([seq, rev]) => (window as CleanupWindow).cleanupReplay([[seq, rev, false]]),
+      [sequence, revision] as const);
+    await mark(1).click();
+    await expect(inbox.getByRole("region", { name: "Worktree cleanup" })).toBeVisible();
+    await inbox.getByRole("button", { name: "Close (esc)" }).click();
+    await expect(mark(1)).toBeVisible();
+  }
+  await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay([[54, 102, false]]));
+  await expect(mark(0)).toBeVisible();
+  await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay(["reconnect"]));
+  await expect(mark(1)).toBeVisible();
+  await dashboard.evaluate(() => (window as CleanupWindow).cleanupReplay([[3, 10, true], [4, 2, false]]));
+  await expect(mark(0)).toBeVisible();
+});
+
+test("recovery keeps missing cases dismissed across windows and reopens one in Worktrees", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const { api, flag, names } = await seedMissingCases(dashboard, daemon);
+  const legacy = await dashboard.request.post(api + "/worktrees/inbox-cleanup", { data: { itemIds: ["task:scout-0"] } });
+  expect(legacy.status()).toBe(409);
+  const peer = await dashboard.context().newPage();
+  await dashboard.setViewportSize({ width: 1400, height: 960 });
+  const mark = (page: Page, count: number) => page.getByRole("button", { name: new RegExp("^Inbox, " + count + " to answer") });
+  for (const page of [dashboard, peer]) {
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await expect(mark(page, 1)).toBeVisible();
+  }
+  await mark(dashboard, 1).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  await expect(card).toContainText("No Git registration");
+  await expect(card).toContainText("Git registration remains");
+  await expect(card.getByRole("button", { name: /Clean up/ })).toHaveCount(0);
+  await card.getByRole("checkbox", { name: /Select Review deployment/ }).check();
+  await shoot(dashboard, "recovery-inspection");
+  const dismissSelected = card.getByRole("button", { name: /Dismiss selected/ });
+  await dismissSelected.hover();
+  await expect(dashboard.locator(".tooltip").filter({ hasText: "Hide the selected cases from Inbox and keep their files" })).toBeVisible();
+  await dismissSelected.click();
+  await expect(card).not.toContainText(names[0]!);
+  await expect(mark(peer, 1)).toBeVisible();
+  await dashboard.setViewportSize({ width: 440, height: 850 });
+  await expect(card.getByRole("button", { name: /Dismiss Compare storage/ })).toBeVisible();
+  await shoot(dashboard, "recovery-narrow");
+  await card.getByRole("button", { name: /Dismiss Compare storage/ }).click();
+  await expect(mark(peer, 0)).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await shoot(dashboard, "recovery-cleared");
+  await dashboard.getByRole("dialog", { name: "Attention inbox" }).getByRole("button", { name: "Close (esc)" }).click();
+  expect((await dashboard.request.post(api + "/worktrees/automatic-cleanup/run", { data: {} })).ok()).toBe(true);
+  await peer.reload();
+  await expect(mark(peer, 0)).toBeVisible();
+  await dashboard.setViewportSize({ width: 1400, height: 960 });
+  await dashboard.goto(daemon.baseURL + "/#/settings/worktrees");
+  const cases = dashboard.getByRole("region", { name: "Cleanup cases" });
+  const restore = cases.getByRole("button", { name: "Show in Inbox" });
+  await expect(restore).toHaveCount(2);
+  await cases.scrollIntoViewIfNeeded();
+  await expect(restore.first()).toBeInViewport();
+  await shoot(dashboard, "recovery-restore");
+  await restore.first().hover();
+  await expect(dashboard.locator(".tooltip").filter({ hasText: "Return this cleanup case to Inbox" })).toBeVisible();
+  await restore.first().click();
+  await expect(restore).toHaveCount(1);
+  await mark(peer, 1).click();
+  const peerCard = peer.getByRole("region", { name: "Worktree cleanup" });
+  await expect(peerCard.getByRole("checkbox")).toHaveCount(1);
+  await peerCard.getByRole("button", { name: /Dismiss Worktree cleanup/i }).click();
+  await expect(mark(dashboard, 0)).toBeVisible();
+  await flag("worktree-cleanup-recovery", false);
+  await expect(cases).toHaveCount(0);
+  await flag("worktree-cleanup-recovery", true);
+  await expect(restore).toHaveCount(2);
+  await peer.close();
 });

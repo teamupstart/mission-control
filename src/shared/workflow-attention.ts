@@ -38,6 +38,7 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
 
   const { id, status, phase, round, updatedAt } = run;
   if (status === "blocked") {
+    if (run.infrastructureFailure?.retryAt != null) return null;
     const record = { status, phase, gateState: ctx.gateState ?? null };
     const resumption = workflowResumption(record);
     if (resumption?.action === "preparation" && resumption.recovery.state === "pending") return null;
@@ -47,7 +48,7 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
         && ctx.now - updatedAt <= ctx.thresholdMs) return null;
     return {
       need: "hard", stopKey: ctx.offerKey ?? recoveryKey(id, phase, round),
-      since: updatedAt, cause: blockedPhaseClause(phase),
+      since: updatedAt, cause: run.infrastructureFailure?.cause ?? blockedPhaseClause(phase),
     };
   }
   if (status === "failed") {

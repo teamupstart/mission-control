@@ -18,6 +18,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
+import { setTerminalPreviewFlagReader } from "./terminal/previews.ts";
 import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { unstartedProjections } from "./workflow-unstarted.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
@@ -288,6 +289,7 @@ sweepUploads();
 // The reconciler leaves a preview harness's skills directory alone until it is told the flag.
 setPreviewHarnessGate(() => featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
 configureFactoryPreview(featureEnabled);
+setTerminalPreviewFlagReader(featureEnabled);
 // Terminal sessions outlive a restart, and none is known until discovery's first pass: until
 // then the global skill cleanup removes no folder's links (see `setSessionBundleSessions` below).
 setSessionBundleSessions(null);
@@ -1450,6 +1452,11 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   () => void shutdown("duration"));
   // First, so a stall anywhere in the startup work below is already observed.
   startDaemonLoopWatchdog();
+  // Reading checkout previews can take minutes. Start only after binding, with
+  // the registry ready to publish the completed inspection to early clients.
+  if (worktreeSweep.recoveryEnabled()) {
+    void worktreeSweep.revalidateAttention().catch(error => console.error("[worktrees] startup inspection failed", error));
+  }
   if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
   // Restoration remains serial, but is no longer on the listener's critical path. Terminal
   // discovery and every first-observation reconciliation still wait for every prepared SDK

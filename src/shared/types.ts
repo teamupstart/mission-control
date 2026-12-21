@@ -2357,6 +2357,10 @@ export type PrChecks = "passing" | "failing" | "pending";
 
 // ---- dispatched tasks (agents) ----
 
+export const SHIP_TASK_KIND = "ship";
+export const BUGFIX_TASK_KIND = "bugfix";
+export const DOCUMENT_TASK_KIND = "document";
+
 /**
  * What a dispatched task is FOR: ship = deliver a change (PR/merge);
  * scout = investigate/audit and report; plan = produce a reviewed plan, which can then
@@ -2376,7 +2380,7 @@ export type PrChecks = "passing" | "failing" | "pending";
  * APPEND, never reorder: `ship` at index 0 is the default every automated writer takes,
  * and the read paths that degrade an unknown persisted kind land on it.
  */
-export const TASK_KINDS = ["ship", "scout", "plan", "pipeline", "chat", "bugfix", "document", "resident"] as const;
+export const TASK_KINDS = [SHIP_TASK_KIND, "scout", "plan", "pipeline", "chat", BUGFIX_TASK_KIND, DOCUMENT_TASK_KIND, "resident"] as const;
 
 export type TaskKind = (typeof TASK_KINDS)[number];
 
@@ -4517,6 +4521,8 @@ export type ServerEvent =
        * The empty state while `automatic-worktree-cleanup` is off. Optional so a snapshot from
        * an older daemon still parses; absent reads as nothing flagged.
        */
+      /** Orders cleanup frames across live preview changes. A reconnect starts a new sequence. */
+      worktreeCleanupSequence?: number;
       worktreeCleanupAttention?: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState;
       /**
        * The latest committed restore marker, or null when this daemon has restored nothing.
@@ -4783,7 +4789,7 @@ export type ServerEvent =
    * flagged worktree was resolved elsewhere, or a question about them was asked or answered.
    * Carries the whole bounded state (at most 128 records), replaced whole by the receiver.
    */
-  | { type: "worktree_cleanup_changed"; state: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState }
+  | { type: "worktree_cleanup_changed"; sequence?: number; state: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState }
   /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing

@@ -36,13 +36,13 @@ const SKINS = {
   Paper: { id: "paper", bg: "rgb(242, 235, 222)", fg: "rgb(42, 35, 24)", scheme: "light", minimap: "rgb(108, 95, 74)" },
   Blueprint: { id: "blueprint", bg: "rgb(11, 37, 71)", fg: "rgb(238, 245, 255)", scheme: "dark", minimap: "rgb(118, 132, 155)" },
   "Neon Dusk": { id: "neon-dusk", bg: "rgb(18, 10, 31)", fg: "rgb(244, 236, 255)", scheme: "dark", minimap: "rgb(118, 132, 155)" },
-  "Orca Dark": { id: "orca-dark", bg: "rgb(10, 10, 10)", fg: "rgb(240, 240, 240)", scheme: "dark", minimap: "rgb(118, 132, 155)" },
-  "Orca Light": { id: "orca-light", bg: "rgb(245, 245, 245)", fg: "rgb(10, 10, 10)", scheme: "light", minimap: "rgb(94, 94, 94)" },
+  "Graphite Dark": { id: "orca-dark", bg: "rgb(10, 10, 10)", fg: "rgb(240, 240, 240)", scheme: "dark", minimap: "rgb(118, 132, 155)" },
+  "Graphite Light": { id: "orca-light", bg: "rgb(245, 245, 245)", fg: "rgb(10, 10, 10)", scheme: "light", minimap: "rgb(94, 94, 94)" },
 } as const;
 
 /** The skins that go beyond colour - a display face, a backdrop, a glow, re-rounded radii -
  *  and so must be shown to leave the layout where Default put it. */
-const DECORATED_SKINS = ["Paper", "Blueprint", "Neon Dusk", "Orca Dark", "Orca Light"] as const;
+const DECORATED_SKINS = ["Paper", "Blueprint", "Neon Dusk", "Graphite Dark", "Graphite Light"] as const;
 
 const BUILTIN_BUTTON = /^No-Mistakes Review \(High Rigor\)\s*built-in\b/i;
 
@@ -243,7 +243,7 @@ async function openDisplaySettings(page: Page): Promise<ReturnType<Page["getByRo
   return picker;
 }
 
-test("Paper, Blueprint, Neon Dusk, Orca Dark and Orca Light each apply live, persist, and leave the topbar, the Line and Dispatch where Default put them", async ({
+test("Paper, Blueprint, Neon Dusk, Graphite Dark and Graphite Light each apply live, persist, and leave the topbar, the Line and Dispatch where Default put them", async ({
   page,
   daemon,
 }) => {
@@ -436,7 +436,7 @@ async function dispatchDialogPaint(page: Page): Promise<DialogPaint> {
   return paint;
 }
 
-test("the Orca skins repaint the shared dialog, buttons and type, Default keeps its blue primary, and Geist loads from the dashboard itself", async ({
+test("the Graphite skins repaint the shared dialog, buttons and type, Default keeps its blue primary, and Geist loads from the dashboard itself", async ({
   page,
   daemon,
 }) => {
@@ -475,13 +475,15 @@ test("the Orca skins repaint the shared dialog, buttons and type, Default keeps 
 
   // ---- each Orca skin: its own surface and an inverted monochrome primary ----
   const orca = {
-    "Orca Dark": { surface: "rgb(23, 23, 23)", border: "rgb(56, 56, 56)", primaryFill: "rgb(229, 229, 229)", primaryInk: "rgb(23, 23, 23)" },
-    "Orca Light": { surface: "rgb(255, 255, 255)", border: "rgb(212, 212, 212)", primaryFill: "rgb(23, 23, 23)", primaryInk: "rgb(250, 250, 250)" },
+    "Graphite Dark": { surface: "rgb(23, 23, 23)", border: "rgb(56, 56, 56)", primaryFill: "rgb(229, 229, 229)", primaryInk: "rgb(23, 23, 23)" },
+    "Graphite Light": { surface: "rgb(255, 255, 255)", border: "rgb(212, 212, 212)", primaryFill: "rgb(23, 23, 23)", primaryInk: "rgb(250, 250, 250)" },
   } as const;
   /** Each skin's --panel: the settings page itself repaints onto it. */
-  const panel = { "Orca Dark": "rgb(23, 23, 23)", "Orca Light": "rgb(255, 255, 255)" } as const;
+  const panel = { "Graphite Dark": "rgb(23, 23, 23)", "Graphite Light": "rgb(255, 255, 255)" } as const;
   for (const [name, want] of Object.entries(orca) as [keyof typeof orca, (typeof orca)[keyof typeof orca]][]) {
     const picker = await openDisplaySettings(page);
+    await expect(picker.getByRole("radio", { name: /orca/i })).toHaveCount(0);
+    await expect(picker.getByText(name, { exact: true })).toBeVisible();
     await picker.getByRole("radio", { name, exact: true }).check();
     await expectPainted(page, name);
     await expect.poll(() => storedSkin(daemon.baseURL)).toBe(SKINS[name].id);
@@ -490,6 +492,10 @@ test("the Orca skins repaint the shared dialog, buttons and type, Default keeps 
     await expect(picker.locator("label").filter({ has: page.getByRole("radio", { name: "Default", exact: true }) }))
       .toHaveCSS("background-color", panel[name]);
     await shoot(page, `${SKINS[name].id}-settings`);
+    await page.getByRole("button", { name: "All Display", exact: true }).click();
+    const themeCard = page.getByRole("region", { name: "Display sections" })
+      .getByRole("button", { name: "Theme & layout", exact: true });
+    await expect(themeCard.getByText(name, { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "← Fleet" }).click();
     // The fleet draws no `main` landmark (only Settings and the other pages do), so the page
     // reached is named by its own words: the empty fleet's title, set in this skin's --fg.
@@ -509,8 +515,8 @@ const CONTROLS = {
   Default: { fill: "rgb(23, 28, 35)", hairline: "rgb(47, 55, 66)", floating: "rgb(20, 24, 30)" },
   Daylight: { fill: "rgb(255, 255, 255)", hairline: "rgb(188, 197, 208)", floating: "rgb(255, 255, 255)" },
   Paper: { fill: "rgb(251, 247, 239)", hairline: "rgb(194, 178, 148)", floating: "rgb(251, 247, 239)" },
-  "Orca Dark": { fill: "rgb(20, 20, 20)", hairline: "rgb(56, 56, 56)", floating: "rgb(23, 23, 23)" },
-  "Orca Light": { fill: "rgb(255, 255, 255)", hairline: "rgb(212, 212, 212)", floating: "rgb(255, 255, 255)" },
+  "Graphite Dark": { fill: "rgb(20, 20, 20)", hairline: "rgb(56, 56, 56)", floating: "rgb(23, 23, 23)" },
+  "Graphite Light": { fill: "rgb(255, 255, 255)", hairline: "rgb(212, 212, 212)", floating: "rgb(255, 255, 255)" },
 } as const;
 
 async function putJson(url: string, body: unknown): Promise<void> {

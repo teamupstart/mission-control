@@ -12,7 +12,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Workflow attention](workflows.md#workflow-attention-preview) (`workflow-inbox-cards`),
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
-[Background service](background-service.md#the-preview-flag) (`background-service`) and
+[Background service](background-service.md#the-preview-flag) (`background-service`),
+[Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) (`herdr-desktop`, opt-in) and
 [Remote Control](sessions.md#remote-control) (`remote-control`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
@@ -53,6 +54,9 @@ The workflow flags [Live review for ensemble winners](ensembles.md#the-workflow-
 [Persona repository access](#persona-repository-access) (`persona-repository-access`) and
 [Inspector review recovery](inspector-and-shipping.md#recover-an-exhausted-review-allowance) (`inspector-review-recovery`)
 are on by default. See [Inbox and workflow flags on by default](#inbox-and-workflow-flags-on-by-default).
+The [Workflow infrastructure auto-retry preview](workflows.md#workflow-infrastructure-auto-retry-preview)
+uses the setting `featureFlags.workflow-infrastructure-auto-retry`. Only the operator can
+change this flag because it authorizes additional Persona calls.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`.
 `lease-owned-slot-state`, `pooled-ignored-sweep` and `workflow-judge-repair-limits` are retired.
@@ -132,7 +136,9 @@ The preview needs Voice addressing, Spoken inbox announcements, playback, an ava
 speaker and a connected listener. Push-to-talk works with the current desktop listener.
 [Always-on](voice.md#always-on-listener-qualification) requires a separately qualified audio route.
 While connected, holds bypass dictation and the send countdown. The active session can
-receive a live steer when supported and announce work milestones. Switching the preview
+receive a live steer when supported and announce work milestones.
+[Spoken answers](voice.md#spoken-answers-in-a-conversation) require a separate yes
+after readback starts. Protected decisions stay manual. Switching the preview
 off restores ordinary spoken delivery and announcement preferences. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
 the written transcript and inbox items in place. Turning it on again requires a new start.
@@ -173,6 +179,14 @@ Enterprise package recommendations (`enterprise-packages`) stays a preview, by t
 decision: its bundled catalog is Upstart's, so an installation outside Upstart that turned it on by
 default would be shown an Upstart-only package. An untouched installation shows no recommendations
 section.
+
+## Worktree cleanup recovery
+
+[Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview)
+(`worktree-cleanup-recovery`) starts off. It requires **Automatic worktree cleanup**.
+Turn it on to inspect outstanding cases, dismiss them individually and reopen them in
+Worktrees. The daemon disables direct Inbox cleanup while this preview is active.
+Turning it off restores the earlier Inbox controls and keeps the case decisions.
 
 ## Automatic worktree cleanup
 
@@ -657,7 +671,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
-| `repo-setup` | preview | The repository setup routes (`GET` and `POST /api/repos/setup`, `GET /api/repos/setup/never`), `POST /dispatch/repo-setup` (also behind `headless-mode`), and the `repoSetup` block in a Claude Code registration answer. Off, the `/api` routes answer 404 with `feature: "repo-setup"`, `POST /dispatch/repo-setup` answers the same once it passes the `headless-mode` gate (with headless mode off it answers that gate's 404, naming `headless-mode`; see [Routes](repo-setup.md#routes)), and no answer carries the block. Not gated: the schema 171 migration, the shared contract, the gatherer's `checkRepositorySetup` and the move of the tree readers to `src/server/util/git-tree.ts` | [Agent setup for a repository](repo-setup.md) |
+| `repo-setup` | preview | The repository setup routes (`GET` and `POST /api/repos/setup`, `GET /api/repos/setup/never`), `POST /dispatch/repo-setup` and `POST /dispatch/repo-setup/pending` (also behind `headless-mode`), and the `repoSetup` block and `repoSetupPending` flag in a Claude Code registration answer. Off, the `/api` routes answer 404 with `feature: "repo-setup"`, both `/dispatch` routes answer the same once it passes the `headless-mode` gate (with headless mode off it answers that gate's 404, naming `headless-mode`; see [Routes](repo-setup.md#routes)), and no answer carries the block or the pending flag. Not gated: the schema 171 migration, the shared contract, the gatherer's `checkRepositorySetup` and the move of the tree readers to `src/server/util/git-tree.ts` | [Agent setup for a repository](repo-setup.md) |
 | `setup-tours` | default-on | An illustrated tour gallery with a Start button for each tour, in place of the Settings sidebar's Help & tours links | [Guided tours](ui.md#guided-tours) |
 | `achievements` | default-on | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
 | `copilot` | default-on | The Copilot system resident and its docs lookup routes. On, the daemon's supervisor starts Copilot's one live run when the daemon starts, relaunches it when it ends, and restarts it on new settings. The `builtin:copilot` profile is listed and launchable by that supervisor alone, the Residents page shows its **Copilot** section, and its overrides routes (`/api/residents/profiles/builtin:copilot/overrides`) serve it. The lookup routes are `POST /mcp/copilot/docs/search` and `POST /mcp/copilot/docs/read`, behind `copilot_search_docs` and `copilot_read_doc`. Off, the supervisor stops relaunching and ends the live run when it is next idle, the profile is neither listed nor launchable, the section is not shown, and the overrides and lookup routes answer 404. `GET /api/copilot/status` answers either way and reports whether the flag is on. Not gated: the generated knowledge digest and `dist/copilot/docs-index.json`, which every build carries. Copilot itself can never switch the flag off | [Copilot](copilot.md) |
@@ -672,6 +686,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `inbox-direct-answers` | default-on | Multiline direct free-form answer/context textarea on every `request_input` choice and individual plan decision, plus stacked actions on free-text `request_input` cards. Off, choice questions keep their option-only controls and draft text stays intact | [Feature flags](#feature-flags) |
 | `storage-ledger` | default-on | Persists allocated storage usage and full-check schedules across daemon restarts. Off, measurement runs walk-only without reading or updating the ledger | [Saved usage and walk history](storage.md#saved-usage-and-walk-history) |
 | `relayed-goal-amendments` | default-on | Exposes a running implementation session's resolved Goal to verified controllers and lets them propose Goal amendments confirmed in the attention inbox. Off, `read_sessions` omits `goal` and `propose_goal_amendment` is refused | [Confirming a relayed Goal amendment](sessions.md#confirming-a-relayed-goal-amendment) |
+| `worktree-cleanup-recovery` | preview | Per-case inspection and dismissal in Inbox and reopening in Worktrees. Requires automatic worktree cleanup. | [Cleanup recovery preview](worktrees-and-checks.md#cleanup-recovery-preview) |
 | `automatic-worktree-cleanup` | default-on | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the settings keys `worktrees.automaticCleanup.mode`, `.holdDays` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) |
 | `pull-request-writing` | default-on | Personal pull request writing instructions editor in Settings > Skills, `/api/skills/pull-request-writing`, and scoped workflow draft pinning and readback. Off, new drafts use shipped instructions while keeping any saved personal copy intact | [Edit the Pull Request skill](skills-and-settings.md#edit-the-pull-request-skill) |
 | `resident-loop-settings` | default-on | Exposes `residents.<profile-id>.loopSchedule` in `mission_settings` and applies saved schedule edits to running residents live. Off, schedule keys are hidden and running residents adopt edited hours on restart | [Resident loop settings](residents.md#resident-loop-settings) |
@@ -683,6 +698,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `ensemble-live-review` | default-on | The **Live** delivery mode for the Workflow handoff to a confirmed ensemble winner, in Ensemble dispatch and on external bindings. Off, Live is refused and Preview with Manual remains | [The Workflow handoff](ensembles.md#the-workflow-handoff) |
 | `persona-repository-access` | default-on | The Persona editor's **Read-only repository access** control, saving and publishing a read grant, and dispatching a read-enabled reviewer against the captured checkout. Off, a read grant is refused and a read-enabled reviewer blocks before it can read the checkout; published grants and audit history stay readable | [Persona repository access](#persona-repository-access) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
+| `github-kind-mapping-editor` | preview | The **Advanced** GitHub label mapping editor in Settings > Task sources. Sources continue using their saved mappings when the editor is hidden. | [GitHub label mapping](dispatch-and-backlog.md#task-kind-from-a-github-label) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. Together with `task-shaping` it also gates Setup's Sign-ins family and the sign-in lapse banner. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `resident-card-names` | default-on | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |

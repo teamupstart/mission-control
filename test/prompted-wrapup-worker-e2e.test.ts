@@ -1307,9 +1307,13 @@ test("a session skipped for unresolved intent claims its bound workflow on the t
 
 // Local bundles have no Git patch. Exercise the real worker through verification and
 // the claim boundary; the daemon's exact approval/publication gates have their own tests.
-for (const triggerMode of ["foreman_complete", "manual"] as const) test(`a local plan with an empty diff reaches its ${triggerMode} workflow`, async () => {
+for (const { triggerMode, blocked } of [
+  { triggerMode: "foreman_complete", blocked: false },
+  { triggerMode: "manual", blocked: false },
+  { triggerMode: "foreman_complete", blocked: true },
+] as const) test(`a local plan with an empty diff reaches its ${triggerMode} workflow${blocked ? " after an aggregate refusal" : ""}`, async () => {
   const repo = tmp("pw-local-plan-");
-  const fake = mkFixedVerdictClaude({ complete: true, summary: "The approved local bundle is ready for validation", gaps: [] });
+  const fake = mkFixedVerdictClaude({ complete: true, summary: "The approved local bundle is ready for validation", gaps: [] }, true);
   const session = mkSession(repo, {
     task: mkTaskSummary({ kind: "plan", workflowId: "local-plan-validation",
       planPolicy: { version: 2, storage: "local", commitPlanHtml: false } }),
@@ -1331,9 +1335,13 @@ for (const triggerMode of ["foreman_complete", "manual"] as const) test(`a local
     if (p === "/api/sessions/s1/diff") return { status: 200, json: { ok: true, patch: "", truncated: false, headSha: "abc" } };
     if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
     if (p === "/api/sessions/s1/transcript") return { status: 200, json: {
-      messages: [{ role: "assistant", text: "Saved and approved the exact local plan revision; registered its complete Markdown evidence.", tools: [] }], truncated: false,
+      messages: [{ role: "assistant", text: blocked ? "Saved the approved local plan revision. The evidence tray is full."
+        : "Saved and approved the exact local plan revision; registered its complete Markdown evidence.", tools: [] }], truncated: false,
     } };
-    if (p === "/api/sessions/s1/workflow-evidence") return { status: 200, json: { ...registeredCommandEvidence(), registrationEligible: true } };
+    if (p === "/api/sessions/s1/workflow-evidence") return { status: 200, json: {
+      ...(blocked ? { images: [], artifacts: [], generation: 8, artifactAggregateBlocked: true } : registeredCommandEvidence()),
+      registrationEligible: true,
+    } };
     if (p === "/api/sessions/s1/standards") return { status: 200, json: { docs: [], truncated: false } };
     if (p === "/api/sessions/s1/workflow-completion") {
       if (triggerMode === "manual") return { status: 200, json: { claimed: false, reason: "manual_trigger" } };
@@ -1362,6 +1370,7 @@ for (const triggerMode of ["foreman_complete", "manual"] as const) test(`a local
   assert.deepEqual((claims[0]!.body as { expectedPlanPublication: unknown }).expectedPlanPublication, publication);
   assert.equal(claudeCalls(fake.log).length, 1, out);
   assert.match(readFileSync(fake.prompt, "utf8"), /the local plan publication handoff/);
+  if (blocked) assert.match(readFileSync(fake.prompt, "utf8"), /known external blocker/);
   assert.equal(queue.promptedConsumedGeneration, 1, out);
   const consumes = stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted");
   if (triggerMode === "manual") {
@@ -2465,12 +2474,12 @@ function registeredCommandEvidence(
 
 async function runShipEvidenceScenario(input: {
   verdict: { complete: boolean; summary: string; gaps: FixedGap[]; resolved?: string[] };
-  evidence?: WorkflowStagedEvidenceList;
-  evidenceAfterVerification?: WorkflowStagedEvidenceList;
+  evidence?: WorkflowStagedEvidenceList & { artifactAggregateBlocked?: boolean };
+  evidenceAfterVerification?: WorkflowStagedEvidenceList & { artifactAggregateBlocked?: boolean };
   evidenceStatus?: number;
   evidenceReadsBeforeStop?: number;
   claimReason?: "no_binding" | "manual_trigger";
-  stopOn: "claim" | "consume" | "none";
+  stopOn: "claim" | "consume" | "none" | "refusal-hold";
   generation?: number;
   priorDecision?: NonNullable<SessionQueue["promptedDecision"]>;
   registrationEligible?: boolean | null;
@@ -2624,6 +2633,10 @@ async function runShipEvidenceScenario(input: {
       ? () => stub.to("POST", "/api/sessions/s1/workflow-completion").length > 0
       : input.stopOn === "consume"
         ? () => stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length > 0
+        : input.stopOn === "refusal-hold"
+        // Wait for the worker to process no_binding, not just for the claim request to arrive.
+        ? (output) => output.includes("the workflow owning the text refusal could not claim it")
+          || drainWrites(stub).length > 0
         : (output) => input.decisionReadFailure
           ? output.includes("could not read workflow input decisions")
             || output.includes("workflow input decisions changed or are unavailable")
@@ -2760,6 +2773,52 @@ for (const failure of ["initial unavailable", "changed after verification", "fin
   });
 }
 
+test("a recorded aggregate refusal lets otherwise complete work reach the workflow without crediting stale proof", async () => {
+  const stale = registeredCommandEvidence("intent:9:9", "other-episode");
+  const result = await runShipEvidenceScenario({
+    evidence: { ...stale, artifactAggregateBlocked: true },
+    verdict: { complete: true, summary: "Ready for workflow review", gaps: [] },
+    respectEvidencePolicy: true,
+    stopOn: "claim",
+  });
+  const prompt = readFileSync(result.prompt, "utf8");
+  assert.match(prompt, /artifact_aggregate refusal.*known external blocker/);
+  assert.doesNotMatch(prompt, /other-episode|Current-contract proof is required|Complete the workflow evidence registration/);
+  assert.equal(result.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 1, result.out);
+  assert.equal(result.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
+});
+
+test("an aggregate refusal holds completion without direct handoff if the workflow claim returns no_binding", async () => {
+  const result = await runShipEvidenceScenario({
+    registrationEligible: true,
+    evidence: { generation: 1, images: [], artifacts: [], artifactAggregateBlocked: true },
+    verdict: { complete: true, summary: "Ready for workflow review", gaps: [] },
+    claimReason: "no_binding",
+    stopOn: "refusal-hold",
+  });
+  assert.equal(result.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 1, result.out);
+  assert.match(result.out, /prompted wrap-up held - the workflow owning the text refusal could not claim it/);
+  assert.deepEqual(drainWrites(result.stub), [], "no generation consumption, wrap-up or direct instruction");
+});
+
+test("an aggregate refusal does not excuse unfinished work or survive a verification race", async () => {
+  const empty = { generation: 1, images: [], artifacts: [] };
+  const evidence = { ...empty, artifactAggregateBlocked: true };
+  const held = await runShipEvidenceScenario({
+    evidence, stopOn: "consume",
+    verdict: { complete: false, summary: "Incomplete", gaps: [{ ...UNVERIFIED_GAP, kind: "incomplete" }] },
+  });
+  assert.equal(held.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, held.out);
+  assert.match(JSON.stringify(held.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted")[0]?.body), /held/);
+  const changed = await runShipEvidenceScenario({
+    evidence, evidenceAfterVerification: empty, stopOn: "none",
+    verdict: { complete: true, summary: "Ready", gaps: [] },
+  });
+  assert.match(changed.out, /workflow evidence changed during verification/);
+  assert.equal(changed.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0);
+  assert.equal(changed.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
+});
+
 test("same-episode registered evidence is fenced into the prompt and a clean verdict claims", async () => {
   const result = await runShipEvidenceScenario({
     verdict: { complete: true, summary: "the implementation and verification are complete", gaps: [] },
@@ -2867,7 +2926,7 @@ test("the verification-evidence fallback claims only at its structural and verdi
   const cases: Array<{
     name: string;
     verdict: { complete: boolean; summary: string; gaps: FixedGap[] };
-    evidence?: WorkflowStagedEvidenceList;
+    evidence?: WorkflowStagedEvidenceList & { artifactAggregateBlocked?: boolean };
     claimReason?: "no_binding" | "manual_trigger";
     stopOn: "claim" | "consume";
     claimAttempts: number;
@@ -2880,6 +2939,15 @@ test("the verification-evidence fallback claims only at its structural and verdi
       name: "all blocking gaps are unverified",
       verdict: { complete: true, summary: "done except for visible verification output", gaps: [UNVERIFIED_GAP] },
       evidence: registeredCommandEvidence(),
+      stopOn: "claim",
+      claimAttempts: 1,
+      consumes: 0,
+      fallback: true,
+    },
+    {
+      name: "the daemon recorded a text capacity refusal and only verification proof is missing",
+      verdict: { complete: true, summary: "done except for visible verification output", gaps: [UNVERIFIED_GAP] },
+      evidence: { generation: 1, images: [], artifacts: [], artifactAggregateBlocked: true },
       stopOn: "claim",
       claimAttempts: 1,
       consumes: 0,

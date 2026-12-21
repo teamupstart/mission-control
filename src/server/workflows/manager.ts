@@ -2668,12 +2668,12 @@ export class WorkflowManager {
       extraRepos: [],
     };
     const goal = this.registry.getGoal(session.id);
-    const episodeKey = resolvedSessionIntent(goal)?.episodeKey ?? null;
+    const episodeKey = resolvedSessionIntent(goal)?.episodeKey;
     const root = activeTask?.worktreePath ?? session.cwd;
     return stageAgentWorkflowEvidence({
       episodeKey,
-      // Inspection can span a change of work. Only the original binding and
-      // episode can record a refusal or receive credit for a successful retry.
+      // File inspection can outlast the binding or episode. Check both before
+      // applying withdrawals, recording a refusal or crediting a retry.
       liveOriginBinding: () => {
         const current = this.agentEvidenceBinding(sessionId);
         if (!current || current.noteKey !== binding.noteKey || current.id !== binding.id ||

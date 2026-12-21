@@ -6955,6 +6955,12 @@ export class WorkflowStore {
       return tray;
     };
     return transaction(this.db, () => {
+      // A client ID can be reused by newer work during file inspection.
+      // Reject the whole swap before resolving any IDs against the current tray.
+      if ((withdrawClientItemIds.length || withdrawClientCriterionIds.length) && liveOriginBinding && !liveOriginBinding()) {
+        throw new WorkflowImageEvidenceError("stale_evidence_withdrawal",
+          "The workflow binding or intent episode changed. Check the current evidence before retrying the withdrawal.");
+      }
       this.db.prepare(
         `INSERT OR IGNORE INTO workflow_evidence_owners (
            note_key, generation, all_generation, updated_at

@@ -668,6 +668,36 @@ async function finishFileRegistrationLast(
 }
 
 for (const change of ["episode", "binding"] as const) {
+  test(`a stale withdrawal cannot delete a command replaced by the new ${change}`, async t => {
+    const { repo, workflows, binding, session, registry, submit, part, command, completion } =
+      await stageRefusedPlanPart(`plan-stale-withdrawal-${change}`);
+    assert.equal((await command("old result")).status, 200);
+    writeFileSync(join(repo, "swap.txt"), "old plan");
+    const swap = () => submit({
+      withdrawClientItemIds: ["check"],
+      artifacts: [{ ...part("swap"), path: "swap.txt" }],
+    });
+    let current: Awaited<ReturnType<typeof completion>> = null;
+    const late = await finishFileRegistrationLast(t, join(repo, "swap.txt"), swap, async () => {
+      if (change === "episode") {
+        registry.upsertGoal(session.id, { promptRevision: 2, resolvedPromptRevision: 2, relationship: "steer" });
+      } else {
+        assert.ok(workflows.archiveBinding(binding.id).ok);
+        assert.ok(workflows.createBinding({ workflowVersionId: binding.workflowVersionId, sessionId: session.id }).ok);
+      }
+      assert.equal((await command("new result")).status, 200);
+      current = await completion();
+      assert.ok(current?.artifacts.some(item => item.clientItemId === "check"));
+    });
+    assert.equal(late.status, 409);
+    assert.equal((await late.json() as { code: string }).code, "stale_evidence_withdrawal");
+    assert.deepEqual(await completion(), current, "the entire stale swap must leave the new tray and generation intact");
+    assert.equal((await submit({ withdrawClientItemIds: ["check"] })).status, 200);
+    const afterWithdrawal = await completion();
+    assert.ok(afterWithdrawal);
+    assert.ok(!afterWithdrawal.artifacts.some(item => item.clientItemId === "check"));
+  });
+
   test(`a late file refusal cannot overwrite the current ${change}'s command refusal`, async t => {
     const { repo, workflows, binding, session, registry, submit, part, command, completion } =
       await stageRefusedPlanPart(`plan-late-${change}`);
@@ -847,6 +877,9 @@ test("a bound session with no task registers against its own single checkout", a
     // path never resolved, and pinning the status keeps a later widening honest.
     assert.equal(escape.status, 409);
     assert.equal((await escape.json() as { code: string }).code, "artifact_path");
+    const withdrawal = await evidenceRequest(app, { env: { cwd: repo }, cwd: repo, withdrawClientItemIds: ["taskless"] });
+    assert.equal(withdrawal.status, 200, "a binding without an intent episode can still withdraw its own evidence");
+    assert.deepEqual(workflows.stagedEvidence(bound.value.id)?.artifacts, []);
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });

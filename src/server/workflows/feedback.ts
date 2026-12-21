@@ -48,7 +48,7 @@ const TRUNCATION_NOTICE = "\n\n[Workflow repair packet truncated deterministical
  */
 const REVIEW_ESCALATION_REINFORCEMENT = reviewEscalationReinforcement();
 const INSPECTOR_DEFERRAL_INSTRUCTION =
-  "If the operator chooses to skip or defer a finding, reply on its GitHub thread with that decision (or state it plainly when not posted) so it can be resolved on this head without unnecessary code changes or an empty commit.";
+  "If the operator chooses to skip or defer a finding, reply on its GitHub thread with that decision (or state it plainly when not posted) so Inspector or the operator can resolve it on this head without unnecessary code changes or an empty commit.";
 const FINAL_INSTRUCTION =
   `Preserve the user's explicit intent. ${REVIEW_ESCALATION_REINFORCEMENT} Make only changes supported by this packet, then verify the work.`;
 const encoder = new TextEncoder();
@@ -709,11 +709,12 @@ export function renderInspectorFeedback(input: InspectorFeedbackInput): Rendered
     ? `${REVIEW_ESCALATION_REINFORCEMENT} ${INSPECTOR_DEFERRAL_INSTRUCTION} Address the findings and reply to their GitHub threads with evidence. The published tree differs from the earlier reviewed tree, so a fresh full workflow review is required even if no code changes are needed. Verify and push any repairs, then finish this turn so Mission Control can review the published work.`
     : input.policy === "restart_workflow"
     // `restart_workflow` no longer asks for a signal, for `FINAL_INSTRUCTION`'s reason. The
-    // `inspector_only` arm below still ends in "wait for Inspector to review that new head",
-    // which remains literally true: that policy is resolved by the Inspector poller observing
-    // a pushed head, not by anything the session reports.
+    // `inspector_only` arm below ends in "wait for Inspector to review that new head" when code
+    // changes are pushed; when the operator defers a finding with no code changes,
+    // `waiting_for_new_head` in `manager.ts` (`reconcileHumanResolvedFindingsForHead`) also
+    // accepts same-head thread resolution without requiring an empty commit.
     ? `${REVIEW_ESCALATION_REINFORCEMENT} ${INSPECTOR_DEFERRAL_INSTRUCTION} Fix the findings, verify the work, then commit and push it.`
-    : `This published policy permits bypassing Personas only for this GitHub Inspector repair. ${REVIEW_ESCALATION_REINFORCEMENT} ${INSPECTOR_DEFERRAL_INSTRUCTION} Fix the findings, verify the work, commit and push a new head, then wait for GitHub Inspector to review that new head.`;
+    : `This published policy permits bypassing Personas only for this GitHub Inspector repair. ${REVIEW_ESCALATION_REINFORCEMENT} ${INSPECTOR_DEFERRAL_INSTRUCTION} For findings that require code changes, fix the findings, verify the work, commit and push a new head, then wait for GitHub Inspector to review that new head.`;
   const policyInstruction = input.pullRequestDraftRequired
     && (input.freshPublishedReview || input.policy === "restart_workflow")
     ? `${basePolicyInstruction}\n\n${pullRequestWritingDraftInstructions()}`

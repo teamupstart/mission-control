@@ -260,7 +260,7 @@ test("Inspector feedback reinforces escalating material or deep-corner-case find
   const escalation =
     /Before implementing a judge or reviewer finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through `request_input` with options, tradeoffs, and your recommendation\./;
   const deferral =
-    /If the operator chooses to skip or defer a finding, reply on its GitHub thread with that decision \(or state it plainly when not posted\) so it can be resolved on this head without unnecessary code changes or an empty commit\./;
+    /If the operator chooses to skip or defer a finding, reply on its GitHub thread with that decision \(or state it plainly when not posted\) so Inspector or the operator can resolve it on this head without unnecessary code changes or an empty commit\./;
 
   const restart = render([finding("major", "major")], "restart_workflow");
   assert.match(restart.payload, escalation);

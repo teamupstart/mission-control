@@ -150,8 +150,8 @@ the daemon sends the block, and the read's timing, are in [Routes](repo-setup.md
   an earlier setup pull request still open) toasts its receipt. See
   [the setup task](repo-setup.md#the-setup-task).
 - **Not now** quiets the repository for 7 days, in the dashboard and in Claude Code alike.
-- **Never** hides it until Ask again, which only the dashboard will offer, in Settings > Dispatch;
-  that list arrives with the dashboard note (phase 3), so until then a Never stays.
+- **Never** hides it until **Ask again**, which the dashboard offers in its Settings list (see
+  [In the dashboard](repo-setup.md#in-the-dashboard)).
 
 Each choice posts `POST /dispatch/repo-setup` for this session's repository and toasts the
 daemon's receipt, a refusal's included, and the row leaves. A press that gets no receipt toasts

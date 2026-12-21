@@ -72,10 +72,14 @@ const CASES = [
  * What the started Claude Code must not inherit from whatever launched this check: its own session's
  * identity (`CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ID`, a child-session or messaging socket),
  * which makes the new one register as something other than a person's interactive start, and the
- * caller's Mission Control coordinates, which the fake daemon's replace. Auth stays as it is.
+ * caller's Mission Control coordinates, which the fake daemon's replace. How Claude Code signs in
+ * and which provider it uses stay as they are (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`
+ * and the like), so a person who signs in that way still gets a working Claude Code.
  */
 const INHERITED_SESSION = /^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_SDK_|CLAUDE_PID$|CLAUDE_EFFORT$|MISSION_|FLEET_|HARNESS_)/;
-const unsetInherited = (): string[] => Object.keys(process.env).filter((name) => INHERITED_SESSION.test(name)).flatMap((name) => ["-u", name]);
+const KEPT_AUTH = /^CLAUDE_CODE_(OAUTH_|USE_|SKIP_[A-Z_]+_AUTH$|API_KEY_|CLIENT_)/;
+const unsetInherited = (): string[] =>
+  Object.keys(process.env).filter((name) => INHERITED_SESSION.test(name) && !KEPT_AUTH.test(name)).flatMap((name) => ["-u", name]);
 
 const tmux = (...args: string[]) => spawnSync("tmux", ["-S", SOCKET, "-f", "/dev/null", ...args], { encoding: "utf8" });
 

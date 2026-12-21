@@ -1840,6 +1840,7 @@ export class Registry extends EventEmitter {
    * Reads what automatic worktree cleanup flagged for the operator, live from its sweep. The
    * sweep holds the one copy; the registry never keeps a second one.
    */
+  private worktreeCleanupSequence = 0;
   private worktreeCleanupAttentionReader: (() => WorktreeCleanupAttentionState) | null = null;
   /** Last Line fold emitted, for the same reason as the two above. */
   private lastLineSummary: LineSummary | null = null;
@@ -2142,6 +2143,7 @@ export class Registry extends EventEmitter {
     keepAwake: KeepAwakeStatus;
     pause: PauseState;
     storageHealth: StorageHealth | null;
+    worktreeCleanupSequence: number;
     worktreeCleanupAttention: WorktreeCleanupAttentionState;
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
@@ -2210,6 +2212,7 @@ export class Registry extends EventEmitter {
       // The held state, pushed by `PauseManager` on every change - two nullable singletons.
       pause: this.pauseState,
       storageHealth: this.storageHealth,
+      worktreeCleanupSequence: this.worktreeCleanupSequence,
       worktreeCleanupAttention: this.worktreeCleanupAttention(),
       latestSettingsRestore: this.latestSettingsRestore,
     };
@@ -2237,6 +2240,7 @@ export class Registry extends EventEmitter {
   emitWorktreeCleanupChanged(state: WorktreeCleanupAttentionState): void {
     this.emitEvent({
       type: "worktree_cleanup_changed",
+      sequence: ++this.worktreeCleanupSequence,
       state: featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID) ? state : EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE,
     });
   }

@@ -99,6 +99,7 @@ export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-
  * `docs/worktrees-and-checks.md#automatic-worktree-cleanup`.
  */
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 
 /**
  * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
@@ -419,6 +420,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
+  },
+  {
+    id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
+    label: "Worktree cleanup recovery",
+    description: "Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.",
+    stage: "preview",
+    sessionSetting: "Requires automatic worktree cleanup. The Inbox supports inspection only.",
+    keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

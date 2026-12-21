@@ -537,3 +537,88 @@ test("automatic Local Inspector distinguishes internal quota, query_budget, unsp
     assert.match(result.reason, /Gap deadbeef1234\./);
   }
 });
+
+test("automatic Local Inspector replaces opaque capability errors with actionable Gemini diagnostics", async () => {
+  const input = preflight();
+  const base = "1".repeat(40), head = "2".repeat(40), tree = "3".repeat(40);
+  const repair = "Local Inspector does not yet support Gemini (Antigravity CLI headless transport) in this build. Choose Claude Code or Codex for the Inspector in Settings > Models.";
+  const result = await runCheck({
+    ...input,
+    headSha: head,
+    publicationTreeOid: tree,
+    policy: { checksEnabled: true, repoAllowlist: ["/fixture"] },
+    reserveRun: () => ({ granted: true, spent: 0, release: () => {} }),
+    localInspector: {
+      ...input.localInspector!,
+      automatic: true,
+      captured: true,
+      hasArtifact: () => true,
+      compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+      serial: async () => ({
+        kind: "incomplete" as const,
+        reason: "capability",
+        gapIds: ["deadbeef12345678"],
+        repair,
+      }),
+    },
+  });
+  assert.equal(result.kind, "action_required");
+  assert.match(result.reason, /Gemini.*Settings > Models/);
+  assert.match(result.reason, /Merge remains on hold\. Gap deadbeef1234\./);
+  assert.doesNotMatch(result.reason, /Check the missing evidence and submit a fresh snapshot/);
+});
+
+test("automatic Local Inspector uses structured provider identity for authentication diagnostics instead of text sniffing", async () => {
+  const input = preflight();
+  const base = "1".repeat(40), head = "2".repeat(40), tree = "3".repeat(40);
+  // Deliberately omits "Gemini", "Antigravity", and "agy" to prove selection uses structured `provider`.
+  const customGeminiRepair = "Account credentials were rejected. Re-authenticate in your terminal and retry.";
+  const geminiResult = await runCheck({
+    ...input,
+    headSha: head,
+    publicationTreeOid: tree,
+    policy: { checksEnabled: true, repoAllowlist: ["/fixture"] },
+    reserveRun: () => ({ granted: true, spent: 0, release: () => {} }),
+    localInspector: {
+      ...input.localInspector!,
+      automatic: true,
+      captured: true,
+      hasArtifact: () => true,
+      compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+      serial: async () => ({
+        kind: "incomplete" as const,
+        reason: "authentication",
+        provider: "gemini",
+        gapIds: ["deadbeef12345678"],
+        repair: customGeminiRepair,
+      }),
+    },
+  });
+  assert.equal(geminiResult.kind, "action_required");
+  assert.ok(geminiResult.reason.includes(customGeminiRepair));
+  assert.doesNotMatch(geminiResult.reason, /Refresh the configured provider login and submit again/);
+
+  const codexResult = await runCheck({
+    ...input,
+    headSha: head,
+    publicationTreeOid: tree,
+    policy: { checksEnabled: true, repoAllowlist: ["/fixture"] },
+    reserveRun: () => ({ granted: true, spent: 0, release: () => {} }),
+    localInspector: {
+      ...input.localInspector!,
+      automatic: true,
+      captured: true,
+      hasArtifact: () => true,
+      compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+      serial: async () => ({
+        kind: "incomplete" as const,
+        reason: "authentication",
+        provider: "codex",
+        gapIds: ["deadbeef12345678"],
+        repair: "Sign in to Codex, then retry.",
+      }),
+    },
+  });
+  assert.equal(codexResult.kind, "action_required");
+  assert.match(codexResult.reason, /Refresh the configured provider login and submit again/);
+});

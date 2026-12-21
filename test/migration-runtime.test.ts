@@ -46,6 +46,9 @@ test('migration launch opens the exact target and nonce through LaunchServices a
     if (command === '/usr/bin/open') atomicMigrationJson(join(f.stateDirectory, MIGRATION_LAUNCH), f.ack);
     return run(command, args, timeout);
   };
+  // The checks run first, as their own step, before the transaction records the launch.
+  await f.ports.prepareTargetLaunch!(f.journal.plan);
+  assert.ok(!f.calls.some((call) => call.command === '/usr/bin/open'), 'the checks open nothing');
   assert.deepEqual(await f.ports.launchTarget(f.journal.plan), {pid: f.ack.pid, identity: f.ack.identity});
   assert.deepEqual(f.calls.filter((call) => call.command === '/usr/bin/open'), [
     {command: '/usr/bin/open', args: [f.journal.plan.target, '--env', `MISSION_HOME=${f.stateDirectory}`, '--args', '--mission-migration', f.journal.plan.nonce]},
@@ -90,6 +93,7 @@ test('the migration launchd sweep gets the migration budget, not the former 15s 
     if (command === '/usr/bin/open') atomicMigrationJson(join(f.stateDirectory, MIGRATION_LAUNCH), f.ack);
     return run(command, args, timeout);
   };
+  await f.ports.prepareTargetLaunch!(f.journal.plan);
   await f.ports.launchTarget(f.journal.plan);
   // `inspectAppLaunch` turns its timeout into a deadline and hands each probe what REMAINS, and
   // this fixture runs on the real clock, so a probe is offered 120000ms or a millisecond or two

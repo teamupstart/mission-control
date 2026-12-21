@@ -125,6 +125,7 @@ export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
  */
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
+export const INBOX_SCOUT_REPORTS_FLAG_ID = "inbox-scout-reports" as const;
 /**
  * The one owner of the Focused Inbox preview's id. Gates Inbox volume controls, the Inbox
  * settings link, written detail previews for individual Replies and Reports, and matching Report
@@ -278,6 +279,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: INBOX_SCOUT_REPORTS_FLAG_ID,
+    label: "Scout reports in Inbox",
+    description: "Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.",
+    stage: "preview",
+    sessionSetting: "Only the operator can allow sessions to send scout archives to the Inbox.",
+    keywords: ["inbox", "reports", "scouts", "archive", "evidence", "preview"],
   },
   {
     id: FOCUSED_INBOX_FLAG_ID,

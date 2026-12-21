@@ -348,6 +348,7 @@ function DisplayGroupsSection({
         kindStyle={config.taskKindHeader}
         showPath={isDisplayItemShown(hidden, "detailPath")}
         showBranch={isDisplayItemShown(hidden, "detailBranch")}
+        showMode={isDisplayItemShown(hidden, "detailMode")}
       />
     ),
     working: (

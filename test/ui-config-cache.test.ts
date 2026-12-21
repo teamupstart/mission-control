@@ -93,11 +93,13 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   assert.equal(config.sessionRailFolded, false);
   assert.equal(config.blockedPlacement, "needs-you");
   assert.equal(config.blockedFrameCollapsed, false);
-  // NOT empty. `worktree` is the one registry item no card drew before, so it ships hidden
-  // and an upgrade moves nothing on screen; `workflowDetails` is the one that ships hidden
-  // having previously been unconditional. The two working marks ship on. See
-  // `UI_CONFIG_DEFAULTS` for the whole reasoning.
-  assert.deepEqual(config.hiddenDisplayItems, ["worktree", "workflowDetails"]);
+  // NOT empty. `worktree` is a card item no card drew before; `workflowDetails` and
+  // `detailMode` previously showed unconditionally; and `mode` previously defaulted on
+  // behind its card toggle. All four now ship hidden on fresh profiles, with one-time
+  // `DISPLAY_ITEM_SEEDS` migrations hiding `workflowDetails`, `mode`, and `detailMode` on
+  // upgraded profiles too. The two working marks ship on. See `UI_CONFIG_DEFAULTS` for the
+  // whole reasoning.
+  assert.deepEqual(config.hiddenDisplayItems, ["worktree", "workflowDetails", "mode", "detailMode"]);
   // The shipped topbar: every item drawn, every control expanded.
   assert.deepEqual(config.hiddenTopbarItems, []);
   assert.deepEqual(config.compactTopbarItems, []);
@@ -514,7 +516,7 @@ test("an upgraded cache that stored its own list is given the ships-hidden ids o
   const upgraded = readCache();
   assert.deepEqual(
     upgraded.hiddenDisplayItems,
-    ["cost", "workflowDetails"],
+    ["cost", "workflowDetails", "mode", "detailMode"],
     "an operator who had ever hidden another item would have got a ships-off item switched ON",
   );
   // Their own choice is preserved rather than replaced by the default list.
@@ -541,8 +543,24 @@ test("a cache the previous build seeded has the working marks switched back on, 
     hiddenDisplayItemsSeed: 2,
   }));
   const upgraded = readCache();
-  assert.deepEqual(upgraded.hiddenDisplayItems, ["cost", "workflowDetails"]);
+  assert.deepEqual(upgraded.hiddenDisplayItems, ["cost", "workflowDetails", "mode", "detailMode"]);
   assert.equal(upgraded.hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
+});
+
+test("a seed-3 cache hides both mode indicators on first paint, and re-enabling sticks", () => {
+  store.set("mission-control.ui", JSON.stringify({
+    hiddenDisplayItems: ["worktree", "workflowDetails"],
+    hiddenDisplayItemsSeed: 3,
+  }));
+  const upgraded = readCache();
+  assert.deepEqual(upgraded.hiddenDisplayItems, ["worktree", "workflowDetails", "mode", "detailMode"]);
+  assert.equal(upgraded.hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
+
+  store.set("mission-control.ui", JSON.stringify({
+    hiddenDisplayItems: ["worktree", "workflowDetails"],
+    hiddenDisplayItemsSeed: DISPLAY_ITEM_SEEDS.length,
+  }));
+  assert.deepEqual(readCache().hiddenDisplayItems, ["worktree", "workflowDetails"]);
 });
 
 test("switching a ships-hidden item on survives the next cold paint", () => {

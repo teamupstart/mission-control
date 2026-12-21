@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44648 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44770 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1435,6 +1435,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`inbox-direct-answers\`|Direct decision answers|default-on|Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.|
 |\`inbox-file-previews\`|Inbox file previews|default-on|Open linked checkout files over the inbox so you can return to your unfinished answer.|
 |\`inbox-launch-failures\`|Did not start in the inbox|default-on|List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.|
+|\`inbox-scout-reports\`|Scout reports in Inbox|preview|Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.|
 |\`inbox-title-bar\`|Inbox in the title bar|default-on|Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.|
 |\`inspector-review-recovery\`|Inspector review recovery|default-on|Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.|
 |\`leftover-checkouts\`|Leftover checkouts|default-on|Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.|
@@ -1813,6 +1814,7 @@ Source: docs/worktrees-and-checks.md#settings--worktrees
 - A session says exited but its task or workflow has not settled yet: \`docs/troubleshooting.md#a-session-says-exited-but-its-task-or-workflow-has-not-settled-yet\`
 - Resource protected by organization SAML enforcement: \`docs/troubleshooting.md#resource-protected-by-organization-saml-enforcement\`
 - A desktop binary update is unavailable or fails verification: \`docs/troubleshooting.md#a-desktop-binary-update-is-unavailable-or-fails-verification\`
+- Mission Control quits right after an update, or an update keeps rolling back: \`docs/troubleshooting.md#mission-control-quits-right-after-an-update-or-an-update-keeps-rolling-back\`
 - Mission Control is not open anymore, or an update relaunch fails: \`docs/troubleshooting.md#mission-control-is-not-open-anymore-or-an-update-relaunch-fails\`
 - A repository-enabled Persona is blocked: \`docs/troubleshooting.md#a-repository-enabled-persona-is-blocked\`
 - Background agent, check, or Git subprocesses run slowly on macOS: \`docs/troubleshooting.md#background-agent-check-or-git-subprocesses-run-slowly-on-macos\`
@@ -1889,4 +1891,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "d412d2978f5fa2d300895bed492d00e92cbd37f6be26aa58f5644bbb63ba5372";
+export const COPILOT_DIGEST_HASH = "fe9ed16a9a273e9dc85e4da12c247b1fea17c091ecc6a15e71844b98ee03ae68";

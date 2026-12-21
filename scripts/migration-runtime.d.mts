@@ -10,4 +10,7 @@ export function serviceDaemonOwnsPort(options: {journal: {service?: {state: stri
 export function daemonPortBlocked(options: {journal: {service?: {state: string; jobs: readonly string[]}; plan: {target: string}} | null; port: number; mac?: import("./mac-app-lifecycle.mjs").MacAppOps; ld?: import("./launchd-service.mjs").Launchd; probe?: typeof fetch}): Promise<boolean>;
 export function verifyMigrationAssets(bundle: string): void;
 export const MIGRATION_IN_PROGRESS_NOTICE: string;
-export function migrationStartupGate(options: {stateDirectory: string; runningBundle: string; nonce?: string; port: number; policy?: MigrationPolicy; timeout?: number; verifyAssets?: (bundle: string) => void; portCheck?: {mac?: import("./mac-app-lifecycle.mjs").MacAppOps; ld?: import("./launchd-service.mjs").Launchd; probe?: typeof fetch}}): Promise<{proceed: boolean; committed: boolean; fresh: boolean; notice?: string}>;
+export const MIGRATION_RECOVERY_NOTICE: string;
+/** Recovery advice for an interrupted attempt, worded for its kind: only protocol-1 relocation has a retained system app. */
+export function migrationRecoveryAdvice(plan: {kind?: "in-place" | "rename"}): string;
+export function migrationStartupGate(options: {stateDirectory: string; runningBundle: string; nonce?: string; port: number; policy?: MigrationPolicy; timeout?: number; verifyAssets?: (bundle: string) => void; portCheck?: {mac?: import("./mac-app-lifecycle.mjs").MacAppOps; ld?: import("./launchd-service.mjs").Launchd; probe?: typeof fetch}; spawnRecovery?: typeof import("./update-helper-runtime.mjs").spawnBundledUpdateHelper; beforeLaunchRecord?: () => Promise<void>}): Promise<{proceed: boolean; committed: boolean; fresh: boolean; notice?: string}>;

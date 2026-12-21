@@ -278,6 +278,8 @@ interface MarkdownProps {
   breaks?: boolean;
   /** Render instructions locally without raw HTML or image requests. */
   textOnly?: boolean;
+  /** In a self-contained archive only captured links are actionable. Never expose the raw href. */
+  artifactLink?: (href: string) => (() => void) | undefined;
   /** Return true when a session-aware caller claimed the href as a workspace file. */
   onLinkClick?: WorkspaceLinkHandler;
   /** This session's checkout listing, once it is known. Null renders no path links. */
@@ -330,6 +332,7 @@ function MarkdownBody({
   children,
   breaks = false,
   textOnly = false,
+  artifactLink,
   onLinkClick,
   filePaths = null,
   diagramRenderers,
@@ -375,8 +378,17 @@ function MarkdownBody({
   const components = useMemo(() => {
     const anchor = ({ node: _node, href, onClick: _onClick, children, ...props }: React.ComponentPropsWithoutRef<"a"> & {
       node?: unknown;
-    }) =>
-      linkable ? (
+    }) => {
+      if (artifactLink) {
+        const open = href && artifactLink(href);
+        if (!open) return <>{children}</>;
+        return (
+          <Tooltip label="Open this captured file in the report reader">
+            <button type="button" className="link-btn" onClick={open}>{children}</button>
+          </Tooltip>
+        );
+      }
+      return linkable ? (
         <WorkspaceAnchor
           {...props}
           href={href}
@@ -399,6 +411,7 @@ function MarkdownBody({
           </a>
         </Tooltip>
       );
+    };
     // What a fence that is not a diagram renders as: the bare `pre`, or the one with the button.
     const Plain: React.ElementType = copyable ? CodeBlock : "pre";
     const fenced = diagramRenderers
@@ -465,7 +478,7 @@ function MarkdownBody({
       };
     }
     return map;
-  }, [blockAnchored, copyable, diagramDocumentKey, diagramRenderers, linkable]);
+  }, [artifactLink, blockAnchored, copyable, diagramDocumentKey, diagramRenderers, linkable]);
   /*
    * The plugin list, built rather than nested.
    *
@@ -561,6 +574,7 @@ export function markdownPropsEqual(before: MarkdownProps, after: MarkdownProps):
     before.children === after.children &&
     before.breaks === after.breaks &&
     before.textOnly === after.textOnly &&
+    before.artifactLink === after.artifactLink &&
     before.filePaths === after.filePaths &&
     before.onLinkClick === after.onLinkClick &&
     before.diagramRenderers === after.diagramRenderers &&

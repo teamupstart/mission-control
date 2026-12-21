@@ -6,6 +6,7 @@ import { test, expect } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { displayItemsShowing } from "../fixtures/display-items.ts";
 import { recordsIn } from "../fixtures/records.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 
@@ -105,7 +106,13 @@ async function enableAndDispatch(page: Page, daemon: DaemonHandle, intent: strin
 }
 
 async function dispatchGemini(page: Page, daemon: DaemonHandle, intent: string, model?: string, effort?: string): Promise<{ task: Task; session: Session }> {
+  // Opt into the conversation header mode picker so Gemini mode-switching tests can inspect and drive it.
+  const uiRes = await page.request.put(`${daemon.baseURL}/api/ui/config`, {
+    data: { hiddenDisplayItems: displayItemsShowing("detailMode") },
+  });
+  expect(uiRes.ok(), await uiRes.text()).toBe(true);
   await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.reload();
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);

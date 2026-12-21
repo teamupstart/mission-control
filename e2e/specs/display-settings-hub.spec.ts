@@ -117,8 +117,8 @@ test("Display opens on a six-card overview hub, updates previews, and saves summ
   await expect(placementCard).toContainText("Residents: Drawer");
   await expect(placementCard).toContainText("Blocked: In Needs you");
   await expect(placementCard).toHaveAccessibleDescription(/Residents: Drawer.*Blocked: In Needs you/);
-  await expect(boardCardsCard).toContainText("19 of 21 items");
-  await expect(boardCardsCard).toHaveAccessibleDescription(/19 of 21 items.*Task type: Edge tab/);
+  await expect(boardCardsCard).toContainText("18 of 21 items");
+  await expect(boardCardsCard).toHaveAccessibleDescription(/18 of 21 items.*Task type: Edge tab/);
   await expect(conversationCard).toContainText("Terminal");
   await expect(conversationCard).toContainText("Markdown on");
   await expect(conversationCard).toHaveAccessibleDescription(/Terminal.*Markdown on/);
@@ -185,13 +185,13 @@ test("Display opens on a six-card overview hub, updates previews, and saves summ
   await page.locator("main.settings-page").evaluate((el) => el.scrollTo({ top: 0 }));
   await shoot(page, "02-board-cards-subpanel");
 
-  // Return to hub: live summary and accessible description reflect both 18 of 21 items and Top band, focus returns.
+  // Return to hub: live summary and accessible description reflect both 17 of 21 items and Top band, focus returns.
   await page.getByRole("button", { name: "All Display", exact: true }).click();
   await expect(hub).toBeVisible();
   await expect(boardCardsCard).toBeFocused();
-  await expect(boardCardsCard).toContainText("18 of 21 items");
+  await expect(boardCardsCard).toContainText("17 of 21 items");
   await expect(boardCardsCard).toContainText("Task type: Top band");
-  await expect(boardCardsCard).toHaveAccessibleDescription(/18 of 21 items.*Task type: Top band/);
+  await expect(boardCardsCard).toHaveAccessibleDescription(/17 of 21 items.*Task type: Top band/);
 
   // Drill into Conversation: rendering, Format messages, Conversation header & Working indicator previews.
   await conversationCard.click();
@@ -363,9 +363,9 @@ test("Display opens on a six-card overview hub, updates previews, and saves summ
   await expect(placementCard).toContainText("Residents: Board and Console");
   await expect(placementCard).toContainText("Blocked: Own column");
   await expect(placementCard).toHaveAccessibleDescription(/Residents: Board and Console.*Blocked: Own column/);
-  await expect(boardCardsCard).toContainText("18 of 21 items");
+  await expect(boardCardsCard).toContainText("17 of 21 items");
   await expect(boardCardsCard).toContainText("Task type: Top band");
-  await expect(boardCardsCard).toHaveAccessibleDescription(/18 of 21 items.*Task type: Top band/);
+  await expect(boardCardsCard).toHaveAccessibleDescription(/17 of 21 items.*Task type: Top band/);
   await expect(pauseCard).toContainText("Card: 2 active");
   await expect(pauseCard).toContainText("Console: State badge and band");
   await expect(pauseCard).toHaveAccessibleDescription(/Card: 2 active.*Console: State badge and band/);

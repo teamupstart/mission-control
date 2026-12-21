@@ -9173,7 +9173,71 @@ a.btn {
   margin: 4px 0 0;
   padding-left: 18px;
 }
+.report-scout-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 10px;
+}
+/* Share one wrapping toolbar with the file picker. The artifact takes the next line. */
+.report-scout-inline .agent-report-actions { margin: 0; }
+.report-scout-inline .report-inline,
+.report-scout-inline .report-scout { display: contents; }
+.report-scout-inline .report-scout-files { flex: 1 1 260px; min-width: 0; }
+.report-scout-inline .report-scout > :not(.report-scout-files) {
+  flex: 0 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.report-scout-inline .scouts-image { object-fit: contain; max-height: 36dvh; }
+.report-inline {
+  margin-top: 10px;
+  max-height: 44dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.report-scout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.report-scout-files {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.report-scout-files select {
+  flex: 1;
+  min-width: 0;
+}
+.report-scout .scouts-preview {
+  flex: none;
+  min-height: 0;
+  height: 66dvh;
+}
+.report-inline .scouts-preview,
+.report-inline .report-document-frame {
+  height: clamp(160px, 100dvh - 560px, 36dvh);
+}
+@media (max-height: 850px) {
+  .agent-report-body:has(.report-inline) .agent-report-reply:placeholder-shown:not(:focus) {
+    min-height: 34px;
+    height: 34px;
+  }
+}
+.report-inline .scouts-markdown,
+.report-inline .scouts-text {
+  max-height: 36dvh;
+}
 /* The reader for that document. Its inset is the shell's; the body is the scrolling band. */
+.report-document-reader.is-expanded .report-document-from::before { content: "·"; margin-right: 6px; }
+.report-document-reader.is-expanded {
+  width: min(1440px, 100%);
+}
 .report-document-reader {
   display: flex;
   flex-direction: column;

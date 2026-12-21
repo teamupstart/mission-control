@@ -93,7 +93,7 @@ import { reportProductIssueWithConfirmation } from "./product-issues.ts";
 import {
   PIPELINE_CALLER_CREDENTIAL_HEADER,
 } from "@shared/pipeline.ts";
-import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX } from "@shared/protocol.ts";
+import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX, WorkflowTextWithdrawalIdsSchema } from "@shared/protocol.ts";
 import { MAX_TASK_EXTRA_REPOS, inputQuestionProblem, McpTaskConfigurationSchema, McpWorkUnitChoiceSchema, McpUpdateTaskSchema, McpDeleteTaskSchema, McpCancelTaskSchema, McpListTasksSchema, McpGetTaskSchema, type McpTaskSnapshot, ProductIssueDraftSchema, WorkflowCommandExitCodeSchema } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
@@ -2759,7 +2759,8 @@ server.registerTool(
       "code, and output from a completed focused check for the Persona workflow that will run when " +
       "this task completes. Optionally map acceptance criteria to that evidence with proof classes and " +
       "roles. Mission Control freezes applicable evidence and coverage into the immutable submission. " +
-      "Do not commit evidence artifacts.",
+      "Text files and command outputs share a 384 KiB staged limit, 64 KiB each. " +
+      "Use withdrawClientItemIds to remove obsolete text when registering revisions. Do not commit evidence artifacts.",
     inputSchema: {
       images: z.array(z.object({
         clientItemId: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars)
@@ -2852,6 +2853,8 @@ server.registerTool(
         )
         .optional()
         .describe("Optional exact output from completed focused commands, without creating a temporary file."),
+      withdrawClientItemIds: WorkflowTextWithdrawalIdsSchema.optional()
+        .describe("Free staged text or command bytes by clientItemId. Withdraw or update linked claims in the same call. Frozen submissions stay unchanged."),
       withdrawClientCriterionIds: z.array(z.string().min(1)
         .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.clientCriterionIdChars))
         .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims).optional()
@@ -2917,9 +2920,9 @@ server.registerTool(
         .describe("Optional acceptance criteria mapped to registered evidence and proof roles."),
     },
   },
-  async ({ images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds }) => {
+  async ({ images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds, withdrawClientItemIds }) => {
     const result = await submitWorkflowEvidenceToDaemon(
-      { images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds },
+      { images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds, withdrawClientItemIds },
       { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() },
       http,
     );

@@ -115,7 +115,7 @@ export const SKINS = [
   },
   {
     id: "orca-dark",
-    label: "Orca Dark",
+    label: "Graphite Dark",
     description: "Quiet achromatic dark: neutral surfaces, hairlines and monochrome actions.",
     colorScheme: "dark",
     swatches: {
@@ -129,7 +129,7 @@ export const SKINS = [
   },
   {
     id: "orca-light",
-    label: "Orca Light",
+    label: "Graphite Light",
     description: "Quiet achromatic light: white canvas, crisp hairlines and ink-black actions.",
     colorScheme: "light",
     swatches: {

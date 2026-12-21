@@ -1290,6 +1290,12 @@ export interface SdkLaunchReceipt {
 export interface SdkSessionHandle {
   /** A resumed driver may have adopted an active provider turn before the event pump starts. */
   readonly hasActiveTurn?: boolean;
+  /**
+   * Positive proof that this exact completion still ends all accepted work. Must be
+   * false if a newer turn started (even if it already finished), work is queued, or
+   * the conversation changed. The supervisor protects sends still awaiting acceptance.
+   */
+  isDrainedAfter?(completion: Extract<SdkEvent, { kind: "turn_done" }>): boolean;
   /** Native resident backstop actually configured at launch; persisted for the next resume. */
   readonly residentCompactionTokenLimit?: number;
   /**

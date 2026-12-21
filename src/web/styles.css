@@ -51489,3 +51489,92 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   border: 1px solid var(--border);
   border-radius: 8px;
 }
+
+/* ---- The agent setup note in the new-task form, and its Settings list ---- */
+/* Shares `.dispatch-wait-note`'s box and, like `.si-note`, not its amber: a suggestion about a
+   repository is a note the eye may skip, and the form's caution colour is kept for notes that say
+   this dispatch will not go as expected. Only theme tokens, so light and dark both read. */
+.rs-note {
+  align-items: stretch;
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--fg);
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rs-line {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.rs-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rs-open {
+  font-weight: 600;
+}
+
+/* A receipt with no link hides on a click, so the pointer says it will. */
+.rs-receipt:not(:has(.rs-open)) {
+  cursor: pointer;
+}
+
+.rs-never {
+  border-top: 1px solid var(--border);
+  margin-top: 18px;
+  padding-top: 14px;
+}
+
+.rs-never-heading {
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+
+.rs-never-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.rs-never-row {
+  align-items: center;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: 8px 11px;
+}
+
+.rs-never-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rs-never-path {
+  color: var(--muted);
+  font: 11px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rs-never-when {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}

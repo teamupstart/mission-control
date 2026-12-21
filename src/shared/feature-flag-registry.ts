@@ -65,6 +65,7 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
+export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
  * The one owner of the workflow session recovery flag's id (default-on): the daemon's hidden note,
@@ -310,6 +311,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can change which workflow runs call for attention.",
     keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
+  },
+  {
+    id: WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID,
+    label: "Workflow infrastructure auto-retry",
+    description: "Retry Persona timeouts and connection failures after a cool-off.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable additional automatic Persona calls.",
+    keywords: ["workflow", "persona", "retry", "timeout", "connection"],
   },
   {
     id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,

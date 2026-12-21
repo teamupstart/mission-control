@@ -676,6 +676,12 @@ test("a parked run's facts say whether Resubmit can move it and how many commits
     externalSource: null,
   });
   assert.equal(manual.reason, "idle 20m - No-Mistakes Review repair round 2 never reopened");
+  const pinnedRecovery: WorkflowRunRecovery = {
+    ...resubmitRecovery,
+    resubmit: { ...resubmitRecovery.resubmit!, expectedSubmissionId: "submission-2" },
+  };
+  const pinned = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "manual", recovery: pinnedRecovery })])!;
+  assert.deepEqual(pinned.facts, { ...manual.facts, expectedSubmissionId: "submission-2" });
   const preview = one(s, TH.unfinishedMs, TH, [mkRun({ deliveryMode: "preview", recovery: resubmitRecovery })])!;
   assert.equal(preview.facts?.kind === "workflow-parked" && preview.facts.resubmittable, true);
   const auto = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "auto", deliveryMode: "live", recovery: resubmitRecovery })])!;

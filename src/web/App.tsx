@@ -692,10 +692,13 @@ export function App(): React.JSX.Element {
     away: away === null ? null : away.away || returningFromAway,
     onOpenReport: (reportId) => openReportFromNotification.current(reportId),
     onOpenInput: sessionId => {
-      // The click can arrive after the session has moved on. Only open a live wait.
+      // Only open a live wait. An already open inbox also needs expired
+      // clicks so it can clear another session's approval controls.
       const row = notificationReads.current.attention.items.find(item =>
         (item.kind === "session_dialog" || item.kind === "session_blocked") && item.session.id === sessionId);
-      if (row) setInbox({ focusSessionId: sessionId, dialogTarget: { key: row.id } });
+      setInbox(current => !row && !current ? null : {
+        focusSessionId: sessionId, dialogTarget: { key: row?.id ?? null },
+      });
     },
     muted: mutedReportAuthors,
   });

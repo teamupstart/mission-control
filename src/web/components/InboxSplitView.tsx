@@ -310,10 +310,19 @@ export function InboxSplitView({
     setDetail(true);
   };
   // A notification can be clicked with another tab already open in the inbox.
-  const selectDialog = useEffectEvent((key: string) => {
-    if (!entries.some(entry => entry.key === key)) return;
+  const selectDialog = useEffectEvent((key: string | null) => {
     setTab("all");
-    select(key);
+    if (key !== null && entries.some(entry => entry.key === key)) {
+      select(key);
+      return;
+    }
+    // This click supersedes any earlier choice, including a manual selection.
+    // Keep the missing state until the operator chooses a row or tab again.
+    operatorChose.current = false;
+    submitted.current = null;
+    setSelected(null);
+    setMovedOn(false);
+    setDetail(false);
   });
   useLayoutEffect(() => {
     if (dialogTarget) selectDialog(dialogTarget.key);

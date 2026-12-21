@@ -335,16 +335,25 @@ test("a resolved permission notification cannot open another session's pending a
   await capture(inbox, "expired-permission", page);
   await inbox.getByRole("option").click();
   await expect(inbox.getByRole("button", { name: "1 Yes", exact: true })).toBeVisible();
+  // Even a deliberate selection must not leave another session's controls
+  // visible when an expired notification is clicked in the mounted inbox.
+  const clickInput = (id: string) => page.evaluate(tag => {
+    const click = (window as unknown as ToastWindow).__toastByTag[tag]?.onclick;
+    if (!click) throw new Error("Missing retained permission notification");
+    click();
+  }, `input:${id}`);
+  await clickInput(first.id);
+  await expect(inbox.getByText("This request is no longer in the inbox.")).toBeVisible();
+  await expect(inbox.getByRole("option")).toHaveAttribute("aria-selected", "false");
+  await expect(inbox.getByRole("button", { name: "1 Yes", exact: true })).toHaveCount(0);
+  await clickInput(other.id);
+  await expect(inbox.getByRole("button", { name: "1 Yes", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();
   // A click after the dashboard has already caught up must not reopen the inbox.
   await expect(page.getByRole("button", { name: /^Inbox, 1 to answer/ })).toBeVisible();
-  await page.evaluate(async tag => {
-    const click = (window as unknown as ToastWindow).__toastByTag[tag]?.onclick;
-    if (!click) throw new Error("Missing retained permission notification");
-    click();
-    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-  }, `input:${first.id}`);
+  await clickInput(first.id);
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(inboxOf(page)).toBeHidden();
   await expect(page.getByRole("button", { name: "1 Yes", exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Inbox categories" })).toBeVisible();

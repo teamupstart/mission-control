@@ -527,8 +527,8 @@ export interface InboxOpen {
   sessionTargeted?: boolean;
   /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
   focusEntryKey?: string;
-  /** Each notification click is a new selection, even for another prompt on the same session. */
-  dialogTarget?: { key: string };
+  /** Each notification click is a new selection. A null key means it already expired. */
+  dialogTarget?: { key: string | null };
   /** Restored split-view state when returning from Settings > Inbox. */
   restoreView?: InboxViewBookmark;
 }

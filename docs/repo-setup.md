@@ -6,12 +6,12 @@ whether you said **Not now** (quiet for 7 days) or **Never for this repository**
 setup task it files. It folds all of that into one answer, the view, that every surface is to
 draw as it is.
 
-**What exists today.** This is the backend and the contract: the check, the stored choices, the
+**What exists today.** The backend and the contract: the check, the stored choices, the
 routes, the `repo_setup_changed` event, the Claude Code registration block and
-[the setup task](#the-setup-task) that Start files. Nothing draws the nudge yet. The dashboard's
-note in the new-task form with its Settings list, and the Claude Code row above the prompt are
-later phases of [the plan](plans/repo-setup-detection-and-nudge/plan.md), each built on the
-contract below.
+[the setup task](#the-setup-task) that Start files. On top of them, the dashboard draws the note
+in the new-task form and the Settings list ([In the dashboard](#in-the-dashboard)). The Claude
+Code row above the prompt is a later phase of
+[the plan](plans/repo-setup-detection-and-nudge/plan.md), built on the contract below.
 
 **What the flag gates.** The `repo-setup` preview flag ("Agent setup prompts" in
 [Feature flags](feature-flags.md)), off by default, gates the routes and the registration block.
@@ -148,8 +148,8 @@ passes that gate does it answer 404 `{ "feature": "repo-setup" }` while `repo-se
 Every recorded choice emits `repo_setup_changed { repoRoot }`, content-free, naming the
 repository's main checkout. In the browser the event stream turns it into a per-repository
 revision (`src/web/lib/repo-setup-signal.ts`: `useRepoSetupRevision`,
-`subscribeRepoSetupChanged`). Nothing reads that revision yet; the dashboard's note will re-read
-its view when it moves.
+`subscribeRepoSetupChanged`). The dashboard's note re-reads its view when it moves (see
+[In the dashboard](#in-the-dashboard)).
 
 A Claude Code session's registration (`POST /dispatch/sessions`) carries an optional
 `repoSetup` block `{ repoName, reasons, line }` only while the flag is on, only on the
@@ -297,3 +297,38 @@ removal, emits `repo_setup_changed` for its repository (`src/server/repo-setup/t
 - `repoSetupReceipt(...)`, the one receipt sentence for every outcome and refusal, which both
   surfaces show as it is. A filed task held in the backlog names the hold, and Ask again's
   receipt confirms the cleared choices without promising the note.
+
+## In the dashboard
+
+With `repo-setup` on, the new-task form (**Dispatch**) draws the view's answer as a note, directly
+under the standing instructions note (`src/web/components/RepoSetupNote.tsx`). With it off,
+nothing renders and nothing is fetched.
+
+- **One row per attached repository** whose view says `prompt.show`, naming the repository and
+  what is missing, in the words of `repoSetupCopy`: `demo-repo is not set up for agents: no
+  AGENTS.md · no memory index`. Three buttons follow: **Start agent setup** (the primary), **Not
+  now** (hover: "Hide for 7 days") and **Never for this repository**. The row reads the view
+  after the repository field settles (250 ms), and again on every `repo_setup_changed` for that
+  repository, dropping any read that a newer one overtook. It keeps no "already shown in this
+  window" memory, so a later visit shows it again for as long as the daemon's view calls for it:
+  the check says setup is needed and no Not now, Never or open setup task hides it. Setup files
+  committed in the meantime, without any choice, end it.
+- **A note, never a gate.** Start files a separate setup task. Nothing here reads or writes the
+  form's own fields or its Submit, and the buttons are disabled only while a request is in flight.
+- **Not now and Never** post their choice and the row leaves.
+- **Start** replaces the row with the answer's shared receipt, with an **Open** link to the task
+  whenever the answer names one (started, held in the backlog with its reason, or the one already
+  open). A refusal (409, 503) shows its receipt the same way, with a link to the pull request for
+  `open-pr`. A receipt with a link stays until the form closes, so the link can be followed; one
+  with no link is a status notice and hides on a click (not a drag that selects its words) or
+  through its **Dismiss** button, and the choices return if the daemon's view (read again after a refusal) still calls for them, so a failed request can be tried again. Following **Open** closes the form, which keeps its draft, unless a dispatch or an Ensemble launch is in flight: the form then stays open so it can report its outcome.
+- **Settings > Dispatch** lists the repositories marked Never, newest first, each with when it
+  was marked and **Ask again**, which clears the stored Not now and Never for it. Whether the note then shows is the daemon's view to say: it returns in the next form only when nothing else hides it, such as an open setup task. It is
+  operational state read from `GET /api/repos/setup/never`, not a setting.
+
+**Follow-up.** The `repo-setup` flag's description in `src/shared/feature-flag-registry.ts` still
+says "Nothing is shown yet; the prompts that use it are still being built", which is no longer
+true now that the dashboard draws the note. Changing it touches the shared flag registry and the
+text `e2e/specs/repo-setup-flag.spec.ts` asserts, so it belongs to one follow-up change that
+updates the description, that assertion and the generated copilot knowledge together, once the
+Claude Code row has also landed, so the wording is written once for both surfaces.

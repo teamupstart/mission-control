@@ -204,6 +204,7 @@ import {
   type DispatchOpening,
   type SeeWorkTourDispatchPreview,
 } from "../lib/dispatch-mode.ts";
+import { RepoSetupNote } from "./RepoSetupNote.tsx";
 import { StandingInstructionsNote } from "./StandingInstructionsNote.tsx";
 import type { EnsembleStrategyId } from "@shared/ensemble.ts";
 import { supportsManagedPipelineHost, type PipelineLaunchRuntime } from "@shared/pipeline.ts";
@@ -4569,6 +4570,18 @@ function DispatchModal({
           personaId={draftPersonaId(draft)}
           kind={draft.kind}
           pipelineRuntime={draft.kind === "pipeline" ? pipelineLaunchRuntime : null}
+        />
+
+        {/* Agent setup for a repository that has not run it (`docs/repo-setup.md`): a note, never a
+            gate. Start files a SEPARATE task, so nothing here reads or writes this form's fields
+            or its Submit. Following a receipt's Open link closes the form, which keeps its draft,
+            unless a dispatch is mid-flight and would lose its outcome. */}
+        <RepoSetupNote
+          repoRoots={[draft.repoRoot.trim(), ...attachedRepoRoots(draft)].filter(Boolean)}
+          onNavigate={() => {
+            if (busy || ensembleLaunch.launching) return;
+            onClose();
+          }}
         />
 
         {/* The refusal, and - when the daemon named one - the screen that clears it. The door

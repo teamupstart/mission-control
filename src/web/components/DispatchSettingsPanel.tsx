@@ -1,6 +1,10 @@
-import { useId } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { REPO_SETUP_FLAG_ID, repoSetupReceipt, type RepoSetupNeverList } from "@shared/repo-setup.ts";
+import { chooseRepoSetup, fetchRepoSetupNever } from "../lib/api.ts";
 import { useGuidedDispatch } from "../lib/guided-dispatch.ts";
 import { useIdleBandHidden } from "../lib/idle-band.ts";
+import { subscribeRepoSetupChanged } from "../lib/repo-setup-signal.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -27,6 +31,7 @@ export function DispatchSettingsPanel(): React.JSX.Element {
   const [idleHidden, setIdleHidden] = useIdleBandHidden();
   const descId = useId();
   const idleDescId = useId();
+  const repoSetup = useFeatureFlag(REPO_SETUP_FLAG_ID);
   return (
     <section className="settings-section">
       <p className="settings-hint settings-blurb">
@@ -89,6 +94,79 @@ export function DispatchSettingsPanel(): React.JSX.Element {
           </span>
         </span>
       </label>
+
+      {repoSetup && <RepoSetupNeverSection />}
     </section>
+  );
+}
+
+/**
+ * The repositories marked "Never for this repository" in the new-task form's agent setup note
+ * (`docs/repo-setup.md`), each with **Ask again**, which clears the stored choice. Whether the note then shows is the
+ * daemon's view to say (an open setup task, for one, still hides it).
+ * Operational state the daemon keeps, read from `GET /api/repos/setup/never`: not a setting, so
+ * it is not one of this page's anchored controls.
+ */
+function RepoSetupNeverSection(): React.JSX.Element {
+  const [list, setList] = useState<RepoSetupNeverList | null | undefined>(undefined);
+  const [reads, setReads] = useState(0);
+  const [asking, setAsking] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const headingId = useId();
+
+  useEffect(() => subscribeRepoSetupChanged(() => setReads((n) => n + 1)), []);
+  useEffect(() => {
+    const abort = new AbortController();
+    void fetchRepoSetupNever(abort.signal).then((next) => {
+      if (!abort.signal.aborted) setList(next);
+    });
+    return () => abort.abort();
+  }, [reads]);
+
+  const askAgain = useCallback(async (repoRoot: string, repoName: string) => {
+    setAsking(repoRoot);
+    setFailed(null);
+    const result = await chooseRepoSetup(repoRoot, "reset");
+    setAsking(null);
+    if (result.ok) setReads((n) => n + 1);
+    else setFailed(result.refusal?.receipt ?? repoSetupReceipt({ kind: "unavailable", repoName, reason: "the request did not go through" }));
+  }, []);
+
+  return (
+    <div className="rs-never" role="group" aria-labelledby={headingId}>
+      <h3 className="rs-never-heading" id={headingId}>Repositories that never show the agent setup note</h3>
+      <p className="settings-hint">
+        Choosing <strong>Never for this repository</strong> on the new-task form's agent setup note
+        lands a repository here. <strong>Ask again</strong> clears that choice, so the note can appear again.
+      </p>
+      {list === undefined && <p className="settings-hint">Loading…</p>}
+      {list === null && <p className="settings-hint">The list could not be read.</p>}
+      {list && list.repos.length === 0 && <p className="settings-hint rs-never-empty">No repository is marked Never.</p>}
+      {list && list.repos.length > 0 && (
+        <ul className="rs-never-list">
+          {list.repos.map((repo) => (
+            <li className="rs-never-row" key={repo.repoRoot}>
+              <span className="rs-never-name">
+                <strong>{repo.repoName}</strong>
+                <span className="rs-never-path" title={repo.repoRoot}>{repo.repoRoot}</span>
+              </span>
+              <time className="rs-never-when" dateTime={new Date(repo.neverAt).toISOString()}>
+                Marked {new Date(repo.neverAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
+              </time>
+              <button
+                type="button"
+                className="btn"
+                aria-label={`Ask again for ${repo.repoName}`}
+                disabled={asking !== null}
+                onClick={() => void askAgain(repo.repoRoot, repo.repoName)}
+              >
+                Ask again
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {failed && <p className="settings-hint rs-never-failed" role="alert">{failed}</p>}
+    </div>
   );
 }

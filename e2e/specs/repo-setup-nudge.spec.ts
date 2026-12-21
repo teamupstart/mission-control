@@ -128,6 +128,25 @@ test("Never hides the note, lists the repository in Settings > Dispatch, and Ask
   await expect(note(back, "demo-repo")).toBeVisible();
 });
 
+test("the Settings list follows a choice made elsewhere without a reload", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "repo-setup", true);
+  await page.goto(`${daemon.baseURL}/#/settings/dispatch`);
+  const list = page.getByRole("group", { name: "Repositories that never show the agent setup note" });
+  await expect(list.getByText("No repository is marked Never.")).toBeVisible();
+
+  // Another surface (here, the daemon's own route) marks the repository Never: the open page
+  // hears `repo_setup_changed` and lists it, with no reload.
+  await post(daemon.baseURL, daemon.repo, "never");
+  await expect(list).toContainText("demo-repo");
+  await expect(list.getByRole("button", { name: "Ask again for demo-repo" })).toBeEnabled();
+  await expect(list.getByText("No repository is marked Never.")).toHaveCount(0);
+
+  // And Ask again from elsewhere takes it off the open list the same way.
+  await post(daemon.baseURL, daemon.repo, "reset");
+  await expect(list.getByText("No repository is marked Never.")).toBeVisible();
+  await expect(list).not.toContainText("demo-repo");
+});
+
 test("the Settings list says so when no repository is marked Never", async ({ dashboard: page, daemon }) => {
   await setFeatureFlag(daemon.baseURL, "repo-setup", true);
   await page.goto(`${daemon.baseURL}/#/settings/dispatch`);
@@ -464,6 +483,43 @@ test("following a setup task's Open link while the person's own dispatch is in f
   await expect.poll(async () => (await tasksOf(daemon.baseURL)).length).toBe(2);
   const own = (await tasksOf(daemon.baseURL)).filter((task) => task.id !== setupTaskId);
   expect(JSON.stringify(own[0])).toContain("dispatch me while I look at the setup task");
+});
+
+test("a dispatch that fails after Open was followed leaves the form open with the draft and the failure", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "repo-setup", true);
+  await readyToStart(daemon.baseURL, daemon.home, daemon.repo);
+  await page.reload();
+  const dialog = await openForm(page, daemon.repo, "this dispatch will be refused");
+  await note(dialog, "demo-repo").getByRole("button", { name: "Start agent setup" }).click();
+  const open = dialog.getByRole("link", { name: /^Open the setup task: / });
+  await expect(open).toBeVisible();
+  const setupTaskId = decodeURIComponent((await open.getAttribute("href"))!.split("task=")[1]!);
+
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let held = false;
+  await page.route("**/api/tasks", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    held = true;
+    await released;
+    await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Launches are held for this test" }) });
+  });
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  await expect.poll(() => held).toBe(true);
+  await open.click();
+  await expect(page).toHaveURL(new RegExp(`#/fleet\\?task=${setupTaskId}`));
+  await page.waitForTimeout(500);
+  await expect(dialog).toBeVisible();
+
+  // The refusal arrives after Open was followed: the form is still here to show it, and the
+  // person's draft is still theirs to fix or send again.
+  release();
+  await expect(dialog.getByText("Launches are held for this test")).toBeVisible();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("this dispatch will be refused");
+  await expect(dialog.getByRole("button", { name: "Dispatch now" })).toBeEnabled();
+  // The refused dispatch filed nothing of the person's own; the setup task is the only task.
+  expect((await tasksOf(daemon.baseURL)).map((task) => task.id)).toEqual([setupTaskId]);
 });
 
 test("following a setup task's Open link while an Ensemble launch is in flight leaves the form open to report it", async ({ dashboard: page, daemon }) => {

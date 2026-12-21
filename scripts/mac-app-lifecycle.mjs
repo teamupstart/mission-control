@@ -835,28 +835,6 @@ export async function prepareAppLaunch(bundle, ops, timeout = LAUNCH_TIMEOUT_MS,
 }
 
 /**
- * One look for processes that carry this migration attempt's launch argument,
- * `--mission-migration <nonce>`: the new build `open` started (`kind: "target"`), or an `open` still
- * delivering it (`kind: "open"`). They are what recovery must stop, or wait out, before it may treat
- * a launch that recorded no process as one that never happened. Argv comes from the kernel's
- * record (`readProcessModes`); an argument passed further along under another name does not count.
- *
- * Every read of a pid is tied to the process the snapshot saw. The snapshot records when each
- * process started, and the start identity read before its argv must name that same start; the one
- * read after must match it; an owner read must come with that identity too. So a pid that changed
- * owners at any point - an `open` that delivered the target and exited, its pid reused - never
- * vouches for anything, and a nonce is never paired with another process's identity: a signal
- * authorized by that identity reaches only the process the nonce came from. `unsettled` says this
- * look cannot be the last, because a process changed, exited or could not be verified since the
- * snapshot, which may therefore predate a target. The caller looks again.
- *
- * A process running the bundle's main executable whose arguments cannot be read could be exactly
- * that launch, so it refuses the proof rather than being skipped. An `open` whose arguments cannot
- * be read is skipped only once `ps` shows it belongs to another account, whose `open` cannot
- * launch into this session. One of this account, or of an owner `ps` cannot show, could be
- * delivering the launch, so this look is `unsettled`: recovery waits for it to exit.
- */
-/**
  * True only when `ps` names an owner of `pid` other than this account, in the same read that shows
  * the pid still names the process `identity` describes. A pid handed to another process since says
  * nothing about the one that held it, and an owner that cannot be read is not another account.
@@ -888,6 +866,29 @@ async function processStarts(ops, timeout) {
 /** Whether a start identity (`processIdentity`: `lstart` then the command) names a process that started at `start`. */
 const startedAt = (identity, start) => identity !== null && identity !== undefined && (identity === start || identity.startsWith(`${start} `));
 
+/**
+ * One look for processes that carry this migration attempt's launch argument,
+ * `--mission-migration <nonce>`: the new build `open` started (`kind: "target"`), or an `open` still
+ * delivering it (`kind: "open"`). They are what recovery must stop, or wait out, before it may treat
+ * a launch that recorded no process as one that never happened. Argv comes from the kernel's
+ * record (`readProcessModes`); an argument passed further along under another name does not count.
+ *
+ * Every read of a pid is tied to the process the snapshot saw. The snapshot records when each
+ * process started, and the start identity read before its argv must name that same start; the one
+ * read after must match it; an owner read must come with that identity too. So a pid that changed
+ * owners at any point - an `open` that delivered the target and exited, its pid reused - never
+ * vouches for anything, and a nonce is never paired with another process's identity: a signal
+ * authorized by that identity reaches only the process the nonce came from. `unsettled` says this
+ * look cannot be the last, because a process changed, exited or could not be verified since the
+ * snapshot, which may therefore predate a target. The caller looks again. A launch is reported only
+ * with that verified identity, so the caller always has one to authorize its signal with.
+ *
+ * A process running the bundle's main executable whose arguments cannot be read could be exactly
+ * that launch, so it refuses the proof rather than being skipped. An `open` whose arguments cannot
+ * be read is skipped only once `ps` shows it belongs to another account, whose `open` cannot
+ * launch into this session. One of this account, or of an owner `ps` cannot show, could be
+ * delivering the launch, so this look is `unsettled`: recovery waits for it to exit.
+ */
 export async function findMigrationLaunches(bundle, nonce, ops, timeout = COMMAND_TIMEOUT_MS) {
   if (!/^[a-f0-9]{64}$/.test(nonce)) throw new Error("Invalid migration launch identity.");
   const rows = (await processStarts(ops, timeout)).filter((row) => !row.state.startsWith("Z")

@@ -37,7 +37,7 @@ export function prepareAppLaunch(bundle: string, ops: MacAppOps, timeout?: numbe
 /** LaunchServices rows for `bundle` whose pid still runs from it; a row left by an exited process is stale. */
 export function runningRegistrations(bundle: string, ops: MacAppOps, timeout?: number): Promise<Array<AppRegistration & {state: string; main: boolean}>>;
 /** One look for processes carrying `--mission-migration <nonce>`, each bound to a start identity stable across its argv read; `unsettled` asks for another look. Rejects when a bundle process's arguments cannot be read. */
-export function findMigrationLaunches(bundle: string, nonce: string, ops: MacAppOps, timeout?: number): Promise<{launches: Array<{pid: number; identity: string | null; kind: "target" | "open"}>; unsettled: boolean}>;
+export function findMigrationLaunches(bundle: string, nonce: string, ops: MacAppOps, timeout?: number): Promise<{launches: Array<{pid: number; identity: string; kind: "target" | "open"}>; unsettled: boolean}>;
 export function verifyAppLaunch(bundle: string, nonce: string, ops: MacAppOps, timeout?: number): Promise<void>;
 export function stopAttemptLaunch(bundle: string, nonce: string, ops: MacAppOps): Promise<void>;
 

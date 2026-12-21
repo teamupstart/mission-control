@@ -306,10 +306,6 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
         const {launches, unsettled} = await findMigrationLaunches(plan.target, plan.nonce, mac);
         for (const launch of launches) {
           if (launch.kind !== "target") continue;
-          if (!launch.identity) {
-            if (!migrationProcessIsAlive(launch.pid)) continue;
-            throw new Error(`The identity of Mission Control process ${launch.pid}, started by this update, could not be verified. No process was signalled. ${migrationRecoveryAdvice(plan)}`);
-          }
           await stopMigrationProcess(launch, plan);
         }
         clean = !launches.length && !unsettled ? clean + 1 : 0;

@@ -447,7 +447,9 @@ export function defaultWindowForModel(id: string | null | undefined): number {
 
   // The boundary after 2.5 admits patch versions such as 2.5.1 but excludes 2.50.
   const geminiMajor = /^gemini-(\d+)\b/.exec(core)?.[1];
-  if (/^gemini-2\.5\b/.test(core) || Number(geminiMajor) >= 3) return 1_048_576;
+  if (/^gemini-2\.5\b/.test(core) || Number(geminiMajor) >= 3 || /^gemini-pro-orchestrator(?:-|$)/.test(core)) {
+    return 1_048_576;
+  }
   return DEFAULT_CONTEXT_WINDOW;
 }
 

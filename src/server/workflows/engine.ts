@@ -3,14 +3,24 @@ import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { usageFallbackRunner, isUsageExhaustion, ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
-import { getInspectorConfig, liveInspectorExecution } from "../inspector/config.ts";
+import {
+  formatLocalReviewCapabilityDiagnostic,
+  getInspectorConfig,
+  liveInspectorExecution,
+  localInspectorCapabilityDiagnostic,
+  localInspectorGeminiAuthDiagnostic,
+  localInspectorQuotaDiagnostic,
+  personaRepositoryProviderRefusal,
+  resolveLocalInspectorCapability,
+} from "../inspector/config.ts";
+import { geminiTransportChoice } from "../llm/config.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
 import { workingTreeStatusDigest } from "./repository-probe-evidence.ts";
 import { capturedHead, matchesCapturedHead } from "./commit-id.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { liveInspectorGrants, localInspectorDenial } from "./local-inspector.ts";
 import { runSerialInspector, type SerialInspectorOptions } from "./local-inspector-serial.ts";
-import { RepositoryReview } from "./repository-review.ts";
+import { RepositoryReview, RepositoryWorkloadFailure } from "./repository-review.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
@@ -1420,12 +1430,11 @@ export class WorkflowEngine {
       return;
     }
     const readRepository = node.persona.repositoryAccess === "read";
-    const repositoryProvider = isRepositoryReviewProvider(execution.runner.id) ? execution.runner.id : null;
+    const repositoryProvider = isRepositoryReviewProvider(execution.runner.id, "persona_review") ? execution.runner.id : null;
     if (readRepository && !repositoryProvider) {
       // Exhausted: a retry resolves the same provider, so it cannot succeed until the
       // operator picks a repository-capable one for this Persona.
-      this.handleInfrastructureFailure(claimed, run.id,
-        "This Persona reads the repository, which only Claude Code and Codex can do. Choose one of them for this Persona in Settings > Models or on the Persona.", true);
+      this.handleInfrastructureFailure(claimed, run.id, personaRepositoryProviderRefusal(), true);
       return;
     }
     if (readRepository) {
@@ -2451,10 +2460,14 @@ export class WorkflowEngine {
   ) {
     signal.throwIfAborted();
     await this.repositoryReview.confirmCancellations(run.id, attempt.nodeId);
-    if (execution.runner.unknown) throw new Error("The configured Inspector provider is unavailable. Check Settings > Models.");
     const provider = execution.runner.id;
-    if (!isRepositoryReviewProvider(provider)) {
-      throw new Error("Local Inspector reviews read the repository, which only Claude Code and Codex can do. Choose one of them for the Inspector in Settings > Models.");
+    const transport = provider === "gemini" ? geminiTransportChoice() : undefined;
+    const capability = await resolveLocalInspectorCapability({
+      execution,
+      ...(transport ? { transport } : {}),
+    });
+    if (capability.blocksExecution || !isRepositoryReviewProvider(provider, "inspector_review")) {
+      throw new Error(formatLocalReviewCapabilityDiagnostic(capability));
     }
     const purpose = "inspector_review";
     const deadline = Date.now() + timeoutMs;
@@ -2473,7 +2486,12 @@ export class WorkflowEngine {
         const raw = await this.repositoryReview.run({
           attemptId: attempt.id, submissionId: submission.id, prompt, offDiffFindings,
           accounting: { runId: run.id, purpose, attempt: call, callId },
-          execution: { provider, model: execution.model.id, effort: execution.effort },
+          execution: {
+            provider,
+            model: execution.model.id,
+            effort: execution.effort,
+            ...(transport ? { transport } : {}),
+          },
           images: [], deadline,
         }, signal, credentials);
         this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
@@ -2486,7 +2504,18 @@ export class WorkflowEngine {
         }
         const authentication = error instanceof ProviderFailure && error.kind === "authentication";
         this.store.finishLlmCall(callId, "failed", 0, authentication ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
-        if (!authentication || signal.aborted || Date.now() >= deadline || !credentials.takeRetry()) throw error;
+        if (!authentication || signal.aborted || Date.now() >= deadline || !credentials.takeRetry()) {
+          if (error instanceof RepositoryWorkloadFailure && error.code === "capability_mismatch") {
+            throw new Error(localInspectorCapabilityDiagnostic(error.capabilityReason, provider, transport));
+          }
+          if (error instanceof ProviderFailure && error.kind === "token_exhausted" && provider === "gemini") {
+            throw new Error(localInspectorQuotaDiagnostic(provider, transport, error.resetAt));
+          }
+          if (authentication && provider === "gemini") {
+            throw new Error(localInspectorGeminiAuthDiagnostic(transport, error));
+          }
+          throw error;
+        }
         workflowLog("info", { run: run.id, event: "local_inspector_login_reread", call: callId, runner: provider, attempt: call });
       }
     }

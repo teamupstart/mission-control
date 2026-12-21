@@ -57,7 +57,7 @@ export function recordSpendReport(report: LlmSpendReport): SpendRecordOutcome {
   }
   const runner = LLM_RUNNERS[report.runner];
   const models: AutomationUsageRow[] = report.models.map((m) => {
-    const price = runner.price(m);
+    const price = m.quotaOnly ? null : runner.price(m);
     return {
       modelId: m.modelId,
       input: m.input,

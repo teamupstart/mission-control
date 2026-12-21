@@ -10,7 +10,7 @@ import { harness, runToAction, SETTLED, waitFor, waitingAttempt } from "./helper
 // the base. A task that is not a setup task is unaffected. Every git read is the harness's fake.
 
 const { openDb } = await import("../src/server/db.ts");
-const { REPO_SETUP_DRAFT_READ_WINDOW_MS, REPO_SETUP_STAGE_BRANCH_MOVED, REPO_SETUP_STAGE_DEFAULT_BRANCH, REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED, REPO_SETUP_STAGE_NO_GITHUB } = await import("../src/server/repo-setup/guards.ts");
+const { REPO_SETUP_DRAFT_READ_WINDOW_MS, REPO_SETUP_STAGE_PUSH_UNRECORDED, REPO_SETUP_STAGE_BRANCH_MOVED, REPO_SETUP_STAGE_DEFAULT_BRANCH, REPO_SETUP_STAGE_DEFAULT_UNCONFIRMED, REPO_SETUP_STAGE_NO_GITHUB } = await import("../src/server/repo-setup/guards.ts");
 
 const HEAD = "1".repeat(40);
 
@@ -314,6 +314,9 @@ for (const change of ["the checkout moved to another branch", "the branch it nam
       await waitFor(() => h.store.listDeliveries(runId).some((d) => d.kind === "session_action" && d.state === "prepared"), "the packet was not prepared");
       const packet = h.store.listDeliveries(runId).find((d) => d.kind === "session_action")!;
       assert.ok(h.store.getDelivery(packet.id)!.payload.includes(`Push only this task's branch \`${named}\``));
+      // The push is recorded as data on the prepared action, beside the words rendered from it.
+      const attemptId = packet.nodeAttemptId!;
+      assert.deepEqual(h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.setupPush, { branch: named });
       assert.deepEqual(checked, [named], "checked at preparation against the branch it names");
       if (change === "the checkout moved to another branch") h.repository.branch = "harness/set-up-agent-context-in-repo-bbbbbb";
       else defaultBranch = named;
@@ -330,3 +333,32 @@ for (const change of ["the checkout moved to another branch", "the branch it nam
     } finally { await h.stop(); }
   });
 }
+
+test("a held setup packet prepared by an earlier build, with no recorded push, is refused at send time rather than sent unchecked", async () => {
+  const h = await harness("repo-setup-legacy-packet", { pullRequest: true, deliveryMode: "preview" });
+  try {
+    const options = (h.manager as unknown as { options: Record<string, unknown> }).options;
+    const checked: Array<string | null> = [];
+    options.repoSetupPrePush = async (input: { branch: string | null }) => { checked.push(input.branch); return null; };
+    h.repository.branch = "harness/set-up-agent-context-in-repo-legacy";
+    const taskId = "repo-setup-legacy-packet-task";
+    openDb().prepare("INSERT INTO repo_setup_tasks (task_id, repo_root, filed_at) VALUES (?, ?, ?)").run(taskId, "/repo", 1);
+    h.registry.upsertTask(mkTask({ id: taskId, kind: "ship", status: "running", sessionId: h.sessionId, repoRoot: "/repo" }));
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((d) => d.kind === "session_action" && d.state === "prepared"), "the packet was not prepared");
+    const packet = h.store.listDeliveries(runId).find((d) => d.kind === "session_action")!;
+    assert.ok(h.store.getDelivery(packet.id)!.payload.includes("## Agent setup pull request"));
+    // The row as the earlier build wrote it: the setup instruction in the packet, no recorded push.
+    const attemptId = packet.nodeAttemptId!;
+    const state = h.store.sessionActionState(h.store.getAttempt(attemptId)!)!;
+    const { setupPush: _recorded, ...legacy } = state;
+    assert.ok(h.store.updateSessionActionState(attemptId, legacy));
+    assert.equal(h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.setupPush, undefined);
+    const before = checked.length;
+    await (h.manager as unknown as { deliverPrepared(id: string, retry: boolean): Promise<void> }).deliverPrepared(packet.id, false);
+    assert.notEqual(h.store.getDelivery(packet.id)?.state, "delivered", "the unchecked packet is not sent");
+    assert.equal(h.injected.filter((payload) => payload.includes("## Agent setup pull request")).length, 0, "no push was asked for");
+    assert.equal(checked.length, before, "no branch is guessed for it");
+    assert.ok(h.store.listEvents(runId).some((e) => JSON.stringify(e).includes(REPO_SETUP_STAGE_PUSH_UNRECORDED)));
+  } finally { await h.stop(); }
+});

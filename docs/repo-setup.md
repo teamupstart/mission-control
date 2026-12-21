@@ -238,8 +238,9 @@ and the task's first step runs it and stops with `report_blocker` if it prints a
   local default branch, and fails closed when origin cannot be asked. The check runs when the
   packet is prepared and again when a held packet is sent later (after a pause, a restart or a
   retry), so a stored push instruction is never typed after origin changed. The later check
-  validates the branch the stored packet names, read back from the packet, and refuses the
-  packet when the checkout is no longer on that branch;
+  validates the branch recorded with the prepared action, the one its instruction names, and
+  refuses the packet when the checkout is no longer on that branch. A held setup packet prepared
+  by an earlier build, with no push recorded, is refused rather than sent unchecked;
 - asks for a draft and names only the task's branch, whatever the workflow and `alwaysDraftPr`
   (the pull request policy reader answers `alwaysDraftPr: true` for a setup task's session);
 - when it publishes a pull request, completes only on a draft ("Agent setup pull request must be
@@ -259,7 +260,11 @@ and the task's first step runs it and stops with `report_blocker` if it prints a
   push, a cherry-picked copy, a checkout reset after a push, a change GitHub lists only in a later
   pull request, or one excused only by a merge into another branch fails the stage. Upstream
   commits the task merged or rebased onto do not count unless they changed a setup file. When
-  GitHub, git or a recorded merge commit cannot answer, the stage waits, then fails;
+  GitHub, git or a recorded merge commit cannot answer, the stage waits, then fails. A known
+  limit, accepted: GitHub records only the last commit of a "rebase and merge" as its merge
+  commit, so when another person's pull request with several setup-file commits is
+  rebase-merged while a setup task runs, its earlier commits read as outside a pull request and
+  the stage fails with that reason, for the operator to clear. It never passes quietly;
 - completes an unchanged checkout with no pull request, once that content check finds no setup
   work on the default branch. It does not ask whether the head moved: a head fast-forwarded or
   rebased onto newer upstream commits with nothing written is unchanged too. An unchanged

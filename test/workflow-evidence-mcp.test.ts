@@ -197,9 +197,17 @@ test("text withdrawal reaches a capable daemon and cannot silently disappear on 
   });
   assert.equal(result.isError, false);
   assert.deepEqual(SubmitWorkflowEvidenceSchema.parse(posted).withdrawClientItemIds, ["old"]);
-  assert.equal(SubmitWorkflowEvidenceSchema.safeParse({
-    withdrawClientItemIds: [artifact.clientItemId], artifacts: [{ kind: "text", ...artifact }],
-  }).success, false);
+});
+
+test("text registration and withdrawal require distinct client item IDs", () => {
+  const parseWithdrawal = (id: string) => SubmitWorkflowEvidenceSchema.safeParse({
+    ...identity, artifacts: [{ kind: "text", ...artifact }], withdrawClientItemIds: [id],
+  });
+  assert.equal(parseWithdrawal("old").success, true);
+  const collision = parseWithdrawal(artifact.clientItemId);
+  assert.ok(!collision.success);
+  assert.deepEqual(collision.error.issues.map(issue => issue.path), [["withdrawClientItemIds"]]);
+  assert.match(collision.error.issues[0]!.message, /cannot be registered and withdrawn in the same call/);
 });
 
 test("coverage mutations reach a capable daemon intact", async () => {

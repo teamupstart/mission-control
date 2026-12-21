@@ -3,8 +3,8 @@
 ## 1. Outcome and Engineering Value
 
 1. Immediately eliminate the misleading `"Local Inspector could not verify the review (capability)... Check the missing evidence and submit a fresh snapshot"` blocker by replacing opaque capability failures with structured, actionable operator diagnostics across both ordinary and serial Local Inspector.
-2. Establish the shared, backward-compatible contracts for Gemini repository workloads (`isRepositoryReviewProvider(value, purpose = "persona_review")`, `execution.transport`, `actualModel`, `billing`, `ProviderFailure.telemetry` propagation for failed multi-turn usage accounting, append-only `RepositoryCapabilityReason`, fail-closed `quotaOnly` spend ledger attribution for any non-`"api"` Gemini billing, `gemini-pro-orchestrator-*` 1M context window, and the shared read-only `LocalReviewCapability` model with `blocksExecution` separating hard preflight checks from the advisory `headless` auth-failure latch).
-3. Install the clean `REPOSITORY_PROVIDERS.gemini` dispatch seam and internal merge-train activation gate (`GEMINI_LOCAL_INSPECTOR_READY = false`) so Phases 3 (`sdk`) and 4 (`headless`) plug in as complete, tested vertical slices without creating an unwarned intermediate release window before Phase 5 ships D3/D5 Settings UI readiness.
+2. Establish the shared, backward-compatible contracts for Gemini repository workloads (`isRepositoryReviewProvider(value, purpose = "persona_review")`, `execution.transport`, `actualModel`, `billing`, canonical 5-field `GeminiWorkloadUsage`, `ProviderFailure.telemetry` propagation for failed multi-turn usage accounting, append-only `RepositoryCapabilityReason`, fail-closed `quotaOnly` spend ledger attribution for any non-`"api"` Gemini billing, `gemini-pro-orchestrator-*` 1M context window, and the shared read-only `LocalReviewCapability` model with `blocksExecution` separating hard preflight checks from the advisory `headless` auth-failure latch).
+3. Install the clean `REPOSITORY_PROVIDERS.gemini` dispatch seam, staged-accurate Persona diagnostics, and internal merge-train activation gate (`GEMINI_LOCAL_INSPECTOR_READY = false`) so Phases 3 (`sdk`) and 4 (`headless`) plug in as complete, tested vertical slices without creating an unwarned intermediate release window before Phase 5 ships D3/D5 Settings UI readiness.
 
 ---
 
@@ -29,17 +29,18 @@
      - `provider === "gemini"` requires `transport` and requires `accounting.purpose === "inspector_review"`.
      - `provider !== "gemini"` forbids `transport`.
    - Append to `RepositoryCapabilityReason`: `"unsupported_provider"`, `"unsupported_transport"`, `"missing_binary"`, `"unsupported_purpose"`.
+   - Define the canonical 5-field snake_case `GeminiWorkloadUsage` type (`{ input_tokens: number; output_tokens: number; reasoning_output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }`) emitted by both Gemini adapters on completed results and failure telemetry.
    - Add optional `actualModel: id.optional()` and `billing: z.enum(["quota-only", "api", "unknown"]).optional()` to both `completed` and `failed` arms of `PersonaWorkloadResultSchema`.
 2. **Failed-execution usage telemetry contract (`src/server/llm/provider-failure.ts`, `src/repository-mcp/provider.ts`, `local-ownership.ts`, `executor.ts`, `repository-review.ts`):**
    - Add optional `telemetry?: { usage?: Record<string, unknown>; actualModel?: string; billing?: "quota-only" | "api" | "unknown" }` to `ProviderFailure`.
    - Update `repositoryWorkerResult` (`src/repository-mcp/provider.ts`), `LocalRepositoryWorkloadOwnership.runProvider`, and `LocalPersonaWorkloadExecutor` to forward `telemetry.usage`, `telemetry.actualModel`, and `telemetry.billing` onto the `failed` `PersonaWorkloadResult` arm when a provider throws `ProviderFailure`.
-   - Update `repository-review.ts` so `reportInspectorSpend` is invoked for **both `completed` and `failed` workload results** whenever `result.usage` is present (using the exact same D8 fail-closed billing rule below).
+   - Update `repository-review.ts` so `reportInspectorSpend` is invoked for **both `completed` and `failed` workload results** whenever `result.usage` is present (using the exact same canonical mapping and D8 fail-closed billing rule below).
 3. **Model context window fix (`src/shared/model.ts`):**
    - Update `defaultWindowForModel` to recognize `gemini-pro-orchestrator-*` as `1_048_576` (matching `agyContextWindowSize` in `src/server/harness/gemini/meta.ts`).
 4. **Fail-closed quota-only spend support (`src/shared/llm-spend.ts`, `src/server/spend-ledger.ts`, `src/server/workflows/repository-review.ts`):**
    - Add optional `quotaOnly?: true` to `LlmSpendModelUsage` (`src/shared/llm-spend.ts`).
    - Update `recordSpendReport` (`src/server/spend-ledger.ts`) so `m.quotaOnly === true` records normalized tokens with `costUsd: null`, `basis: "unpriced"`, `pricingVersion: ""` instead of calling `runner.price(m)` (D8).
-   - Update `reportInspectorSpend` (`src/server/workflows/repository-review.ts`) with a `"gemini"` branch that reads normalized non-overlapping Gemini tokens (`input_tokens`, `output_tokens`, `reasoning_output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`), uses `result.actualModel ?? execution.model` as `modelId` (D5), and **sets `quotaOnly: true` whenever `result.billing !== "api"`** (so `"quota-only"`, `"unknown"`, and omitted Gemini billing all fail closed to unpriced USD; only confirmed metered `"api"` runs are priced via `geminiRunner.price` at Standard API rates).
+   - Update `reportInspectorSpend` (`src/server/workflows/repository-review.ts`) with a `"gemini"` branch that reads the canonical 5-field `GeminiWorkloadUsage` (`input_tokens`, `output_tokens`, `reasoning_output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`) and maps them deterministically onto `LlmSpendModelUsage` (`input`, `output`, `reasoningOutput`, `cacheRead`, `cacheWrite`), uses `result.actualModel ?? execution.model` as `modelId` (D5), and **sets `quotaOnly: true` whenever `result.billing !== "api"`** (so `"quota-only"`, `"unknown"`, and omitted Gemini billing all fail closed to unpriced USD; only confirmed metered `"api"` runs are priced via `geminiRunner.price` at Standard API rates).
 5. **Shared read-only readiness model with non-blocking advisory auth latch (`src/shared/types.ts`, `src/server/inspector/config.ts`):**
    - Add `LocalReviewCapability`:
      ```ts
@@ -61,7 +62,7 @@
    - Workflow preflight refuses execution **only when `blocksExecution === true`** (never on the advisory `headless` auth latch).
 6. **Orchestration seam, internal activation gate, and provider stubs (`providers.ts`, `executor.ts`, `credentials.ts`, `contracts.ts`, `local-ownership.ts`, `repository-review.ts`):**
    - Widen provider types in `contracts.ts`, `executor.ts`, `providers.ts`, `credentials.ts`, `local-ownership.ts`, and `repository-review.ts` from `"claude" | "codex"` to `WorkloadProvider`.
-   - Export `GEMINI_LOCAL_INSPECTOR_READY = false` and `isGeminiLocalInspectorActive(env = process.env)` (`GEMINI_LOCAL_INSPECTOR_READY || env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST === "1"`) in `providers.ts`, shared by both `resolveLocalInspectorCapability()` and workflow dispatch.
+   - Export `GEMINI_LOCAL_INSPECTOR_READY = false` and `isGeminiLocalInspectorActive(env = process.env)` (`GEMINI_LOCAL_INSPECTOR_READY || env.MISSION_GEMINI_LOCAL_INSPECTOR_TEST === "1"`) in `providers.ts`, shared by `resolveLocalInspectorCapability()`, workflow dispatch, and staged Persona diagnostics.
    - Add thin stub modules `src/server/workflows/persona-workload/gemini-sdk-provider.ts` and `src/server/workflows/persona-workload/gemini-agy-provider.ts` exporting `runGeminiSdkRepositoryWorkload` and `runGeminiAgyRepositoryWorkload` that throw `new RepositoryCapabilityError("unsupported_transport")` until Phases 3 and 4 replace them.
    - Route `REPOSITORY_PROVIDERS.gemini` by `launch.request.execution.transport` (failing closed with `RepositoryCapabilityError("unsupported_transport")` when `!isGeminiLocalInspectorActive()`).
    - Propagate `actualModel` and `billing` through `RepositoryProviderResult`, `LocalRepositoryWorkloadOwnership.runProvider`, `repositoryWorkerResult`, and `LocalPersonaWorkloadExecutor` terminal results (both completed and failed).
@@ -74,7 +75,9 @@
      - `unsupported_transport` / `capability_mismatch` (naming the provider and active Gemini transport + `Settings > Models`, never blaming "missing evidence" or "submit a fresh snapshot").
      - `authentication` (provider-specific repair copy: Gemini SDK vs. Antigravity login/unsupported account, never Claude/Codex login advice).
      - `token_exhausted` (reset time when present + `agy usage` / switch-model guidance for Gemini).
-   - Update Persona `repositoryAccess: "read"` refusal in `engine.ts:1384-1389` to state clearly that Local Inspector supports Gemini while repository-reading Personas currently require Claude Code or Codex.
+   - Update Persona `repositoryAccess: "read"` refusal in `engine.ts:1384-1389` using `isGeminiLocalInspectorActive()`:
+     - When `!isGeminiLocalInspectorActive()` (Phases 2-4): `"This Persona reads the repository, which currently requires Claude Code or Codex. Choose Claude Code or Codex in Settings > Models."` (never falsely claiming Gemini Local Inspector is already active while adapters remain gated).
+     - When `isGeminiLocalInspectorActive()` (Phase 5+ and test opt-in): `"Repository-reading Personas currently require Claude Code or Codex (Gemini is supported for Local Inspector reviews only). Choose Claude Code or Codex for this Persona in Settings > Models."`
 
 ### Explicit non-goals
 - Do **not** implement the `@google/genai` MCP tool loop (Phase 3) or the `agy acp` provider adapter (Phase 4).
@@ -94,13 +97,13 @@
 
 ## 5. Implementation Steps (Execution Order)
 
-1. Update `src/shared/repository-access.ts` with `isRepositoryReviewProvider(value, purpose = "persona_review")`, `WORKLOAD_PROVIDERS`, `execution.transport`, append-only `RepositoryCapabilityReason`, and optional `actualModel` / `billing` on both arms of `PersonaWorkloadResultSchema`.
+1. Update `src/shared/repository-access.ts` with `isRepositoryReviewProvider(value, purpose = "persona_review")`, `WORKLOAD_PROVIDERS`, `GeminiWorkloadUsage`, `execution.transport`, append-only `RepositoryCapabilityReason`, and optional `actualModel` / `billing` on both arms of `PersonaWorkloadResultSchema`.
 2. Update `src/shared/model.ts` (`defaultWindowForModel` for `gemini-pro-orchestrator-*`), `src/shared/types.ts` (`LocalReviewCapability` with `blocksExecution`), `src/shared/llm-spend.ts` + `src/server/spend-ledger.ts` (`quotaOnly`), and `src/server/llm/provider-failure.ts` (`telemetry` attachment).
 3. Update `src/repository-mcp/provider.ts` and `src/server/workflows/persona-workload/` (`contracts.ts`, `credentials.ts`, `providers.ts`, `executor.ts`, `local-ownership.ts`) to propagate `telemetry` onto failed results, add `GEMINI_LOCAL_INSPECTOR_READY = false` / `isGeminiLocalInspectorActive()`, and add the two stub files (`gemini-sdk-provider.ts`, `gemini-agy-provider.ts`).
 4. Implement `resolveLocalInspectorCapability()` and the advisory `headless` auth-failure latch (`blocksExecution: false`) in `src/server/inspector/config.ts`.
-5. Update `src/server/workflows/repository-review.ts` (`binary` lookup helper accepting `"agy"`, `reportInspectorSpend` Gemini branch invoked on both completed and failed results with `usage` and setting `quotaOnly: true` whenever `result.billing !== "api"`, structured error propagation).
-6. Update `src/server/workflows/local-inspector-serial.ts`, `src/server/workflows/local-inspector.ts`, and `src/server/workflows/engine.ts` (`reviewLocally` and Persona `repositoryAccess: "read"`) to pass explicit purpose, pass `transport` for Gemini, gate preflight only on `blocksExecution === true`, and emit actionable diagnostics.
-7. Update and add focused unit tests covering `isRepositoryReviewProvider` omitted/explicit purposes, `ProviderFailure.telemetry` -> failed `PersonaWorkloadResult` -> `reportInspectorSpend`, `resolveLocalInspectorCapability()` (including latched auth failure having `blocksExecution: false`), all four Gemini billing states (`"api"`, `"quota-only"`, `"unknown"`, omitted), diagnostics, and Claude/Codex compatibility.
+5. Update `src/server/workflows/repository-review.ts` (`binary` lookup helper accepting `"agy"`, `reportInspectorSpend` mapping canonical 5-field `GeminiWorkloadUsage` to `LlmSpendModelUsage` on both completed and failed results with `usage` and setting `quotaOnly: true` whenever `result.billing !== "api"`, structured error propagation).
+6. Update `src/server/workflows/local-inspector-serial.ts`, `src/server/workflows/local-inspector.ts`, and `src/server/workflows/engine.ts` (`reviewLocally` and staged-accurate Persona `repositoryAccess: "read"` refusal) to pass explicit purpose, pass `transport` for Gemini, gate preflight only on `blocksExecution === true`, and emit actionable diagnostics.
+7. Update and add focused unit tests covering `isRepositoryReviewProvider` omitted/explicit purposes, canonical 5-field `GeminiWorkloadUsage` + `ProviderFailure.telemetry` -> `reportInspectorSpend`, `resolveLocalInspectorCapability()` (including latched auth failure having `blocksExecution: false`), both states of the Persona refusal message (`isGeminiLocalInspectorActive()` `false` vs. `true`), all four Gemini billing states (`"api"`, `"quota-only"`, `"unknown"`, omitted), diagnostics, and Claude/Codex compatibility.
 
 ---
 
@@ -137,7 +140,8 @@ npm run konsistent
 
 - `isRepositoryReviewProvider("gemini")` and `isRepositoryReviewProvider("gemini", "persona_review")` both return `false`; `isRepositoryReviewProvider("gemini", "inspector_review")` returns `true`; `PersonaWorkloadRequestSchema` enforces the same.
 - Serial and ordinary Local Inspector configured on Gemini (or with `gemini-integration` disabled) fail closed with exact, actionable diagnostics naming the cause and `Settings > Models` / `Settings > Feature flags` (never `"Check the missing evidence and submit a fresh snapshot"`).
-- `ProviderFailure.telemetry` propagates accumulated `usage`, `actualModel`, and `billing` onto `failed` `PersonaWorkloadResult`, and `reportInspectorSpend` records spend on both completed and failed runs (`"api"` priced; `"quota-only"`, `"unknown"`, and omitted unpriced).
+- Persona `repositoryAccess: "read"` refusal copy is unit-tested in both states: while `isGeminiLocalInspectorActive()` is `false`, it does not claim Gemini Local Inspector is active; when `true`, it states Gemini is supported for Local Inspector reviews only while repository-reading Personas require Claude Code or Codex.
+- Canonical 5-field `GeminiWorkloadUsage` and `ProviderFailure.telemetry` propagate onto `completed` and `failed` `PersonaWorkloadResult`, and `reportInspectorSpend` maps all 5 fields into `LlmSpendModelUsage` (`"api"` priced; `"quota-only"`, `"unknown"`, and omitted unpriced).
 - `resolveLocalInspectorCapability()` accurately computes `status`, `authState`, and `blocksExecution` across every case, explicitly verifying that a latched `headless` auth failure reports `status: "unavailable"`, `authState: "missing"`, `blocksExecution: false` so workflow retries are never deadlocked.
 - `defaultWindowForModel("gemini-pro-orchestrator-neon")` returns `1_048_576` (`longContext: true`).
 - All Claude and Codex Local Inspector tests pass unchanged; `typecheck`, `lint`, and `konsistent` pass.
@@ -146,10 +150,10 @@ npm run konsistent
 
 ## 9. Downstream Handoff
 
-- **Phase 3 owns:** Replacing `gemini-sdk-provider.ts`, attaching accumulated `telemetry` on thrown `ProviderFailure`s after billable turns, adding Gemini SDK credential keys to `credentials.ts`, making `providerBinary` optional for `sdk`, and adding `scripts/probe-repository-providers.mjs --gemini-sdk`, tested via `MISSION_GEMINI_LOCAL_INSPECTOR_TEST=1` while `GEMINI_LOCAL_INSPECTOR_READY` remains `false`.
-- **Phase 4 owns:** Replacing `gemini-agy-provider.ts`, attaching accumulated `telemetry` on thrown `ProviderFailure`s, calling `recordHeadlessAuthFailure` / `clearHeadlessAuthFailure` (plus re-auth recovery test), applying Phase 1 `agy` env/isolation findings, registering `spawn` in `test/executable-contracts.test.ts`, and adding `scripts/probe-repository-providers.mjs --gemini-headless`.
-- **Phase 5 owns:** Exposing `resolveLocalInspectorCapability()` as `InspectorStatus.localReviewCapability`, rendering inline Settings/Workflow UI notices, running Playwright E2E, and flipping `GEMINI_LOCAL_INSPECTOR_READY = true` once both transports have recorded live verification.
-- **Must not change in later phases:** `isRepositoryReviewProvider` fail-closed default, `execution.transport` contract, `ProviderFailure.telemetry` contract, fail-closed `billing !== "api"` -> `quotaOnly: true` semantics, `LocalReviewCapability.blocksExecution` non-blocking latch semantics, or `persona_review` Gemini refusal.
+- **Phase 3 owns:** Replacing `gemini-sdk-provider.ts`, emitting canonical 5-field `GeminiWorkloadUsage` on completed results and `ProviderFailure.telemetry`, adding Gemini SDK credential keys to `credentials.ts`, making `providerBinary` optional for `sdk`, and adding `scripts/probe-repository-providers.mjs --gemini-sdk`, tested via `MISSION_GEMINI_LOCAL_INSPECTOR_TEST=1` while `GEMINI_LOCAL_INSPECTOR_READY` remains `false`.
+- **Phase 4 owns:** Replacing `gemini-agy-provider.ts`, emitting canonical 5-field `GeminiWorkloadUsage` on completed results and `ProviderFailure.telemetry`, calling `recordHeadlessAuthFailure` / `clearHeadlessAuthFailure` (plus re-auth recovery test), applying Phase 1 `agy` env/isolation findings, registering `spawn` in `test/executable-contracts.test.ts`, and adding `scripts/probe-repository-providers.mjs --gemini-headless`.
+- **Phase 5 owns:** Exposing `resolveLocalInspectorCapability()` as `InspectorStatus.localReviewCapability`, rendering inline Settings/Workflow UI notices, running Playwright E2E, verifying activated Persona refusal copy, and flipping `GEMINI_LOCAL_INSPECTOR_READY = true` once both transports have recorded live verification.
+- **Must not change in later phases:** `isRepositoryReviewProvider` fail-closed default, canonical 5-field `GeminiWorkloadUsage`, `execution.transport` contract, `ProviderFailure.telemetry` contract, fail-closed `billing !== "api"` -> `quotaOnly: true` semantics, `LocalReviewCapability.blocksExecution` non-blocking latch semantics, or `persona_review` Gemini refusal.
 
 ---
 
@@ -157,4 +161,5 @@ npm run konsistent
 
 - **Initial audit (plan revision 2):** Verified zero file overlap with Phase 1 (Wave 1 concurrent).
 - **Revision 3 audit (Plan Validation Repair Round 2):** Added fail-closed D8 accounting for `billing: "unknown"`, shared `LocalReviewCapability`, and internal `GEMINI_LOCAL_INSPECTOR_READY` gate.
-- **Revision 4 audit (Plan Validation Repair Round 4):** Standardized `isRepositoryReviewProvider(value, purpose = "persona_review")` fail-closed signature across all documents, added `LocalReviewCapability.blocksExecution` so the advisory `headless` auth latch never deadlocks post-login workflow retries, and added `ProviderFailure.telemetry` propagation onto failed `PersonaWorkloadResult`s so `reportInspectorSpend` accounts for billable turns even on multi-turn failures.
+- **Revision 4 audit (Plan Validation Repair Round 4):** Standardized `isRepositoryReviewProvider(value, purpose = "persona_review")`, added `blocksExecution` to prevent auth-latch recovery deadlocks, and added `ProviderFailure.telemetry` propagation.
+- **Revision 5 audit (Plan Validation Repair Round 5):** Standardized the canonical 5-field snake_case `GeminiWorkloadUsage` representation mapped deterministically to `LlmSpendModelUsage` by `reportInspectorSpend`, and gated Persona `repositoryAccess: "read"` refusal copy on `isGeminiLocalInspectorActive()` (with unit tests for both states) so Phases 2-4 never claim Gemini Local Inspector is active ahead of Phase 5 cutover.

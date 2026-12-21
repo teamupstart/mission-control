@@ -11,7 +11,7 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
 - **Direct prerequisites:** **Phase 4** ([phase-4-gemini-agy-headless-local-inspector-provider.md](phase-4-gemini-agy-headless-local-inspector-provider.md)) merged.
 - **Mandatory pre-activation live verification gate:** Before flipping `GEMINI_LOCAL_INSPECTOR_READY = true`, confirm `docs/plans/gemini-local-inspector-runner/spike-findings.md` records live verification for **both** transports:
   - `sdk`: `PASS` in Phase 1, OR a passing live `scripts/probe-repository-providers.mjs --gemini-sdk` run (testing the selected two-stage or single-stage finalization strategy against live Gemini 2.5 / 3.x models) recorded in `spike-findings.md`.
-  - `headless`: `PASS` in Phase 1, OR a passing live `scripts/probe-repository-providers.mjs --gemini-headless` run recorded in `spike-findings.md`.
+  - `headless`: `PASS` in Phase 1, OR a passing live `scripts/probe-repository-providers.mjs --gemini-headless` run (verifying live `call_mcp_tool` permission exchange, built-ins, and `audit.jsonl.seal`) recorded in `spike-findings.md`.
   - If either transport lacks recorded live verification, do **not** activate that unverified transport (keep it gated until verified).
 - **Target repository:** `mission-control` (default).
 - **Recommended model (standing instruction):** **Claude Opus 5.5 (`claude-opus-5-5`)** because this phase modifies UI components and adds Playwright E2E specs.
@@ -42,9 +42,9 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
      - Update the outdated provider hint copy (which currently says only Claude and Codex) so it accurately describes Claude, Codex, and Gemini (diff-only for GitHub Inspector on Codex/Gemini; read-only repository MCP tools for Local Inspector on Claude, Codex, and Gemini).
      - On the **Local review** card (shown when `localInspectorPreview` is enabled), display an inline status/warning notice whenever `localReview` is enabled and `localReviewCapability.status !== "ready"` or `authState === "unverified"`, with a direct `"Open it in Models ->"` button navigating to `("models", "models/inspector")`.
 3. **Coordinated production activation cutover (`src/server/workflows/persona-workload/providers.ts`):**
-   - After confirming both `sdk` and `headless` have recorded live verification in `spike-findings.md`, flip `GEMINI_LOCAL_INSPECTOR_READY = true` and remove the temporary `MISSION_GEMINI_LOCAL_INSPECTOR_TEST` override so both verified transports activate atomically alongside full D3/D5 Settings readiness UI (reusing existing `gemini-integration` + `local-inspector-review` preview flags per D4).
+   - After confirming both `sdk` and `headless` have recorded live verification in `spike-findings.md`, flip `GEMINI_LOCAL_INSPECTOR_READY = true` and remove the temporary `MISSION_GEMINI_LOCAL_INSPECTOR_TEST` override so both verified transports activate atomically alongside full D3/D5 Settings readiness UI (reusing existing `gemini-integration` + `local-inspector-review` preview flags per D4) and the activated Persona `repositoryAccess: "read"` refusal wording (`"Repository-reading Personas currently require Claude Code or Codex (Gemini is supported for Local Inspector reviews only)..."`).
 4. **Workflow Runs diagnostics check (`src/web/workflows/WorkflowRuns.tsx`):**
-   - Verify blocked Local Inspector runs display the full actionable Gemini capability/auth/quota diagnostic text without truncation or misleading copy, adjusting layout/wording if needed.
+   - Verify blocked Local Inspector runs (and blocked repository-reading Persona runs on Gemini) display the full actionable diagnostic text without truncation or misleading copy, adjusting layout/wording if needed.
 5. **Documentation updates:**
    - Update `docs/repository-review-workloads.md` (document Gemini `headless` and `sdk` Local Inspector support, D6 `agy acp` best-effort ACP permission-denial posture vs. Claude/Codex sandboxes, `persona_review` still Claude/Codex, D8 fail-closed unpriced accounting for `"quota-only"` and `"unknown"` across completed and failed multi-turn runs, and shared `LocalReviewCapability` + non-blocking re-auth recovery semantics).
    - Update `docs/configuration.md` and `docs/inspector-and-shipping.md` (document Gemini Local Inspector runner setup, `headless` vs. `sdk` prerequisites, `authState: "unverified"` vs. advisory latched auth failures and automatic recovery after `agy login`, D5 model fallback disclosure, and troubleshooting).
@@ -55,7 +55,7 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
      - **End-to-end re-auth recovery flow:** fixture-backed `headless` auth failure latches `unavailable` notice in Settings -> subsequent workflow run is still permitted and succeeds -> Settings readiness clears back to `ready` / `warning` automatically.
      - Running a mocked/fixture-backed Local Inspector workflow with Gemini (passing review AND blocked capability/auth/quota review displaying the exact actionable diagnostic in `WorkflowRuns`).
    - Follow `AGENTS.md` E2E rules strictly: **never spend model tokens**, **never add `data-testid` or `getByTestId`** (select by role/label/text), and call `expectContentClearsBorder` if any modal is opened.
-   - Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts` (`renderToStaticMarkup`) covering every `LocalReviewCapability` state (`sdk` ready/unavailable, `headless` missing/outdated/advisory-latched-auth-failure with `blocksExecution: false`/D5-warning/`ready`+`unverified`, Claude/Codex ready).
+   - Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts` (`renderToStaticMarkup`) covering every `LocalReviewCapability` state (`sdk` ready/unavailable, `headless` missing/outdated/advisory-latched-auth-failure with `blocksExecution: false`/D5-warning/`ready`+`unverified`, Claude/Codex ready) and verify the activated Persona refusal copy once `GEMINI_LOCAL_INSPECTOR_READY = true`.
 
 ### Explicit non-goals
 - Do **not** add a new user-facing preview feature flag (D4 reuses existing flags).
@@ -82,7 +82,7 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
 5. Update `src/web/components/InspectorSettingsPanel.tsx` (updated copy + inline notice on `Local review` card) and verify `src/web/workflows/WorkflowRuns.tsx` blocked-run diagnostic rendering.
 6. Flip `GEMINI_LOCAL_INSPECTOR_READY = true` (and remove `MISSION_GEMINI_LOCAL_INSPECTOR_TEST` override) in `src/server/workflows/persona-workload/providers.ts`.
 7. Update `docs/repository-review-workloads.md`, `docs/configuration.md`, and `docs/inspector-and-shipping.md`.
-8. Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts`, build (`npm run build`), run `npm run smoke`, and run focused Playwright E2E specs (`npx playwright test ...`).
+8. Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts`, verify activated Persona refusal copy, build (`npm run build`), run `npm run smoke`, and run focused Playwright E2E specs (`npx playwright test ...`).
 
 ---
 
@@ -101,7 +101,8 @@ npm run build
 npm run smoke
 node --test --import ./test/setup-state.mjs --import tsx \
   test/inspector-status.test.ts \
-  test/inspector-panel.test.ts
+  test/inspector-panel.test.ts \
+  test/workflow-local-inspector.test.ts
 npx playwright test \
   e2e/specs/settings-models-gemini.spec.ts \
   e2e/specs/settings-foreman-inspector-models.spec.ts \
@@ -119,7 +120,7 @@ npm run konsistent
 - `spike-findings.md` confirms live verification for both `sdk` and `headless` prior to activation cutover.
 - `GET /api/inspector/status` returns accurate, zero-token `localReviewCapability` (`status`, `authState`, `blocksExecution`) across Claude, Codex, and Gemini (`sdk` verified/missing; `headless` missing/outdated/advisory-latched-auth-failure with `blocksExecution: false`/D5-warning/`ready`+`unverified`).
 - `Settings > Models` and `Settings > GitHub Inspector` keep Gemini selectable, show accurate copy, update inline readiness/auth-state notices live when switching provider or `Gemini transport`, and clear a latched `headless` auth failure automatically after a succeeding review.
-- `GEMINI_LOCAL_INSPECTOR_READY` is flipped to `true` (temporary test override removed), activating both live-verified Gemini Local Inspector transports atomically with the readiness UI.
+- `GEMINI_LOCAL_INSPECTOR_READY` is flipped to `true` (temporary test override removed), activating both live-verified Gemini Local Inspector transports atomically with the readiness UI and activated Persona refusal copy.
 - Blocked and passing Gemini Local Inspector workflow runs render accurately in `WorkflowRuns`.
 - Playwright E2E specs pass against the built daemon/dashboard with zero live tokens and zero `data-testid` attributes.
 - Docs, doc-link check, `npm run build`, `npm run smoke`, `typecheck`, `lint`, and `konsistent` all pass.
@@ -137,4 +138,5 @@ npm run konsistent
 
 - **Initial audit (plan revision 2):** Verified direct dependency on Phase 4 and `claude-opus-5-5` scheduling per UI standing instructions.
 - **Revision 3 audit (Plan Validation Repair Round 2):** Consumed Phase 2's shared `resolveLocalInspectorCapability()` and assigned Phase 5 the atomic `GEMINI_LOCAL_INSPECTOR_READY = true` cutover.
-- **Revision 4 audit (Plan Validation Repair Round 4):** Added explicit pre-activation live verification entry criteria requiring both `sdk` (`PASS` or `--gemini-sdk`) and `headless` (`PASS` or `--gemini-headless`) recorded in `spike-findings.md` before flipping `GEMINI_LOCAL_INSPECTOR_READY = true`, and added end-to-end UI/E2E verification of the non-blocking `headless` auth-latch recovery flow (`blocksExecution: false`).
+- **Revision 4 audit (Plan Validation Repair Round 4):** Added pre-activation live verification entry criteria for both `sdk` and `headless`, and added end-to-end UI/E2E verification of the non-blocking `headless` auth-latch recovery flow.
+- **Revision 5 audit (Plan Validation Repair Round 5):** Verified that flipping `GEMINI_LOCAL_INSPECTOR_READY = true` activates the updated Persona `repositoryAccess: "read"` refusal wording alongside both transports and verified it in `test/workflow-local-inspector.test.ts`.

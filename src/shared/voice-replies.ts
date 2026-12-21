@@ -47,53 +47,197 @@ const BACKTICK_FENCE = /^`{3,}[^`]*$/u;
 const TILDE_FENCE = /^~{3,}/u;
 // A GFM table delimiter row: one or more alignment/hyphen cells separated by pipes, or a
 // single-column pipe-bounded delimiter cell (e.g. `| --- | --- |`, `- | -`, `:-|-:`, `| - |`).
-const TABLE_DELIMITER = /^(?:\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?|\|[ \t]*:?-+:?[ \t]*)$/u;
-const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/u;
-const SETEXT_UNDERLINE = /^(?:=+|-+)[ \t]*$/u;
-const THEMATIC_BREAK = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
-const LIST_ITEM_START = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/u;
+const TABLE_DELIMITER = /^(?:\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?)?[ \t]*|\|[ \t]*:?-+:?[ \t]*)$/u;
 const HTML_IMAGE = /<img\b/iu;
 const ANGLE_AUTOLINK = /<[a-z][a-z0-9+.-]*:[^\s<>]*>/giu;
-const REF_DEF_WITH_DEST = /^\[([^\][\n]+)\]:[ \t]*\S/u;
-const REF_DEF_EMPTY_LINE = /^\[([^\][\n]+)\]:[ \t]*$/u;
 // CommonMark Section 4.7: a link label can have at most 999 characters inside the brackets.
 const MAX_REF_LABEL_LEN = 999;
 const UNICODE_PUNCT = /[\p{P}\p{S}]/u;
 const WHITESPACE = /\s/u;
 
-/** Parse nested Markdown container prefixes (blockquotes and list markers) in O(n). */
-function parseLineContainer(line: string): { quoteDepth: number; rest: string } {
+function isAtxHeadingAt(line: string, i: number): boolean {
+  const len = line.length;
+  let j = i;
+  while (j < len && j - i < 6 && line[j] === "#") j++;
+  return j > i && (j === len || line[j] === " " || line[j] === "\t");
+}
+
+function listMarkerEndAt(line: string, i: number): number {
+  const len = line.length;
+  const ch = line[i]!;
+  if (ch === "-" || ch === "*" || ch === "+") {
+    if (i + 1 === len) return len;
+    if (line[i + 1] === " " || line[i + 1] === "\t") return i + 2;
+    return -1;
+  }
+  if (ch >= "0" && ch <= "9") {
+    let j = i;
+    while (j < len && j - i < 9 && line[j]! >= "0" && line[j]! <= "9") j++;
+    if (j < len && (line[j] === "." || line[j] === ")")) {
+      if (j + 1 === len) return len;
+      if (line[j + 1] === " " || line[j + 1] === "\t") return j + 2;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Parse leading blockquote markers and nested list markers in strict O(n) time without running
+ * regexes inside the loop. Also reports the leading indent after top-level blockquote markers and
+ * the content column after consumed list markers so table detection respects list-item boundaries.
+ */
+function parseLinePrefix(line: string): {
+  quoteDepth: number;
+  afterQuotesIndent: number;
+  afterQuotesPos: number;
+  startsListItem: boolean;
+  listContentIndent: number;
+  hasNestedQuote: boolean;
+  rest: string;
+} {
+  const len = line.length;
   let i = 0;
   let quoteDepth = 0;
-  const len = line.length;
   while (i < len) {
-    while (i < len && (line[i] === " " || line[i] === "\t")) i++;
-    if (i >= len) break;
-    const ch = line[i]!;
+    let ws = i;
+    while (ws < len && (line[ws] === " " || line[ws] === "\t")) ws++;
+    if (ws >= len || line[ws] !== ">") break;
+    quoteDepth++;
+    i = ws + 1;
+    if (i < len && (line[i] === " " || line[i] === "\t")) i++;
+  }
+  let afterQuotesIndent = 0;
+  let p = i;
+  while (p < len && (line[p] === " " || line[p] === "\t")) {
+    afterQuotesIndent += line[p] === "\t" ? 4 - (afterQuotesIndent % 4) : 1;
+    p++;
+  }
+  const afterQuotesPos = p;
+
+  let startsListItem = false;
+  let listContentIndent = 0;
+  let hasNestedQuote = false;
+  let col = afterQuotesIndent;
+  while (p < len) {
+    const ch = line[p]!;
+    if (ch === " " || ch === "\t") {
+      col += ch === "\t" ? 4 - (col % 4) : 1;
+      p++;
+      continue;
+    }
     if (ch === ">") {
+      hasNestedQuote = true;
       quoteDepth++;
-      i++;
-      if (i < len && (line[i] === " " || line[i] === "\t")) i++;
-      continue;
-    }
-    // Stop before interpreting `- ` as a list marker when the remainder is a GFM table delimiter
-    // row (e.g. `- | -` or `> - | -`).
-    if (TABLE_DELIMITER.test(line.slice(i))) break;
-    if ((ch === "-" || ch === "*" || ch === "+") && i + 1 < len && (line[i + 1] === " " || line[i + 1] === "\t")) {
-      i += 2;
-      continue;
-    }
-    if (ch >= "0" && ch <= "9") {
-      let j = i;
-      while (j < len && j - i < 9 && line[j]! >= "0" && line[j]! <= "9") j++;
-      if (j < len && (line[j] === "." || line[j] === ")") && j + 1 < len && (line[j + 1] === " " || line[j + 1] === "\t")) {
-        i = j + 2;
-        continue;
+      col++;
+      p++;
+      if (p < len && (line[p] === " " || line[p] === "\t")) {
+        col += line[p] === "\t" ? 4 - (col % 4) : 1;
+        p++;
       }
+      continue;
+    }
+    const next = listMarkerEndAt(line, p);
+    if (next !== -1) {
+      startsListItem = true;
+      for (let k = p; k < next; k++) col += line[k] === "\t" ? 4 - (col % 4) : 1;
+      p = next;
+      while (p < len && (line[p] === " " || line[p] === "\t")) {
+        col += line[p] === "\t" ? 4 - (col % 4) : 1;
+        p++;
+      }
+      listContentIndent = col;
+      continue;
     }
     break;
   }
-  return { quoteDepth, rest: line.slice(i) };
+  return { quoteDepth, afterQuotesIndent, afterQuotesPos, startsListItem, listContentIndent, hasNestedQuote, rest: line.slice(p) };
+}
+
+/**
+ * Match a CommonMark link destination starting at `start` (skipping spaces/tabs), returning the
+ * index immediately after the destination or -1 if invalid.
+ */
+function matchRefDestination(line: string, start: number): number {
+  const len = line.length;
+  let p = start;
+  while (p < len && (line[p] === " " || line[p] === "\t")) p++;
+  if (p >= len) return -1;
+  if (line[p] === "<") {
+    p++;
+    while (p < len && line[p] !== ">" && line[p] !== "<" && line[p] !== "\n") {
+      p += line[p] === "\\" && p + 1 < len ? 2 : 1;
+    }
+    return p < len && line[p] === ">" ? p + 1 : -1;
+  }
+  let parens = 0;
+  const destStart = p;
+  while (p < len) {
+    const code = line.charCodeAt(p);
+    if (code <= 0x20 || code === 0x7f) break;
+    const ch = line[p]!;
+    if (ch === "\\" && p + 1 < len) {
+      p += 2;
+      continue;
+    }
+    if (ch === "(") parens++;
+    else if (ch === ")") {
+      if (parens === 0) return -1;
+      parens--;
+    }
+    p++;
+  }
+  return p > destStart && parens === 0 ? p : -1;
+}
+
+/** Whether `line.slice(start)` is a single-line CommonMark link title followed only by spaces/tabs. */
+function isRefTitleToEol(line: string, start: number): boolean {
+  const len = line.length;
+  let p = start;
+  while (p < len && (line[p] === " " || line[p] === "\t")) p++;
+  if (p >= len) return false;
+  const opener = line[p]!;
+  const closer = opener === '"' ? '"' : opener === "'" ? "'" : opener === "(" ? ")" : "";
+  if (!closer) return false;
+  p++;
+  while (p < len && line[p] !== closer) {
+    if (opener === "(" && line[p] === "(") return false;
+    p += line[p] === "\\" && p + 1 < len ? 2 : 1;
+  }
+  if (p >= len || line[p] !== closer) return false;
+  p++;
+  while (p < len && (line[p] === " " || line[p] === "\t")) p++;
+  return p === len;
+}
+
+/** Validate a reference-definition destination line (`dest` + optional same-line title + trailing ws). */
+function matchRefDestLine(line: string, start: number): "dest-only" | "with-title" | null {
+  const destEnd = matchRefDestination(line, start);
+  if (destEnd === -1) return null;
+  let p = destEnd;
+  while (p < line.length && (line[p] === " " || line[p] === "\t")) p++;
+  if (p === line.length) return "dest-only";
+  if (p === destEnd) return null;
+  return isRefTitleToEol(line, p) ? "with-title" : null;
+}
+
+/** Parse a leading `[label]:` reference-definition opener in O(n), returning label and colon+1. */
+function matchRefLabelOpener(rest: string): { label: string; afterColon: number } | null {
+  if (rest[0] !== "[") return null;
+  let i = 1;
+  while (i < rest.length) {
+    if (rest[i] === "\\" && i + 1 < rest.length) {
+      i += 2;
+      continue;
+    }
+    if (rest[i] === "[") return null;
+    if (rest[i] === "]") break;
+    if (i - 1 >= MAX_REF_LABEL_LEN) return null;
+    i++;
+  }
+  if (i >= rest.length || rest[i] !== "]" || rest[i + 1] !== ":") return null;
+  const label = rest.slice(1, i);
+  if (!label.trim()) return null;
+  return { label, afterColon: i + 2 };
 }
 
 /** Count GFM table cells in a row (ignoring escaped `\|`), returning 0 for empty/pipe-only rows. */
@@ -125,9 +269,10 @@ function normalizeRefLabel(label: string): string {
 }
 
 /**
- * Inspect leading blockquote markers, nested list markers, and block-boundary tokens on a line.
- * Strips nested list markers before testing ATX/Setext headings and thematic breaks so a heading
- * nested inside a list item (e.g. `- # Heading with \``) still closes its own block cleanly.
+ * Inspect leading blockquote markers, nested list markers, and block-boundary tokens on a line in
+ * strict O(n) time. Precomputes thematic-break and Setext-underline suffix bounds in one reverse
+ * pass so repeated leading list markers never rescan the line suffix, and returns `inner` with
+ * container prefixes stripped so multiline constructs inside blockquotes/lists stay intact.
  */
 function inspectBlockBoundary(line: string): {
   quoteDepth: number;
@@ -135,48 +280,71 @@ function inspectBlockBoundary(line: string): {
   isAtxHeading: boolean;
   isThematicBreak: boolean;
   isSetextUnderline: boolean;
+  inner: string;
 } {
+  const len = line.length;
+  let lastNonWs = len - 1;
+  while (lastNonWs >= 0 && (line[lastNonWs] === " " || line[lastNonWs] === "\t")) lastNonWs--;
+  const tailChar = lastNonWs >= 0 ? line[lastNonWs]! : "";
+
+  let breakStart = len + 1;
+  let breakMaxStart = -1;
+  if (tailChar === "-" || tailChar === "*" || tailChar === "_") {
+    let seen = 0;
+    let k = lastNonWs;
+    while (k >= 0 && (line[k] === tailChar || line[k] === " " || line[k] === "\t")) {
+      if (line[k] === tailChar) {
+        seen++;
+        if (seen === 3) breakMaxStart = k;
+      }
+      k--;
+    }
+    if (seen >= 3) breakStart = k + 1;
+  }
+
+  let setextStart = len + 1;
+  if (tailChar === "=" || tailChar === "-") {
+    let k = lastNonWs;
+    while (k >= 0 && line[k] === tailChar) k--;
+    setextStart = k + 1;
+  }
+
+  const isBreakAt = (pos: number): boolean => pos >= breakStart && pos <= breakMaxStart;
+  const isSetextAt = (pos: number): boolean => pos >= setextStart && pos <= lastNonWs;
+
   let i = 0;
   let quoteDepth = 0;
   let startsListItem = false;
-  const len = line.length;
   while (i < len) {
     while (i < len && (line[i] === " " || line[i] === "\t")) i++;
     if (i >= len) break;
-    const ch = line[i]!;
-    if (ch === ">") {
+    if (line[i] === ">") {
       quoteDepth++;
       i++;
       if (i < len && (line[i] === " " || line[i] === "\t")) i++;
       continue;
     }
-    const rest = line.slice(i);
-    if (ATX_HEADING.test(rest) || THEMATIC_BREAK.test(rest) || SETEXT_UNDERLINE.test(rest)) break;
-    if (LIST_ITEM_START.test(rest)) {
+    if (isAtxHeadingAt(line, i) || isBreakAt(i) || isSetextAt(i)) break;
+    const next = listMarkerEndAt(line, i);
+    if (next !== -1) {
       startsListItem = true;
-      if (ch === "-" || ch === "*" || ch === "+") {
-        i += i + 1 < len ? 2 : 1;
-      } else {
-        let j = i;
-        while (j < len && j - i < 9 && line[j]! >= "0" && line[j]! <= "9") j++;
-        i = j + 1 < len ? j + 2 : len;
-      }
+      i = next;
       continue;
     }
     break;
   }
-  const inner = line.slice(i);
-  const isAtxHeading = ATX_HEADING.test(inner);
-  const isSetextUnderline = SETEXT_UNDERLINE.test(inner);
-  const isThematicBreak = THEMATIC_BREAK.test(inner);
-  return { quoteDepth, startsListItem, isAtxHeading, isThematicBreak, isSetextUnderline };
+  const isAtxHeading = i < len && isAtxHeadingAt(line, i);
+  const isSetextUnderline = i < len && isSetextAt(i);
+  const isThematicBreak = i < len && isBreakAt(i);
+  return { quoteDepth, startsListItem, isAtxHeading, isThematicBreak, isSetextUnderline, inner: line.slice(i) };
 }
 
 /**
  * Partition lines into inline-eligible Markdown blocks (separated by blank lines, ATX headings
  * including inside lists/blockquotes, Setext heading underlines, thematic breaks, new/deeper
  * blockquotes, list-item starts, and link reference definition lines) in strict O(n) time.
- * Preserves CommonMark lazy blockquote continuations (`> ~~old\nsetting~~`) within the same block.
+ * Emits stripped `inner` content so multiline quoted constructs (e.g. `> ![img](a.png\n> "t")`)
+ * and lazy blockquote continuations (`> ~~old\nsetting~~`) stay intact without container markers.
  */
 function splitInlineBlocks(lines: string[], refDefLines: Set<number>): string[] {
   const blocks: string[] = [];
@@ -194,7 +362,11 @@ function splitInlineBlocks(lines: string[], refDefLines: Set<number>): string[] 
       flush();
       continue;
     }
-    const { quoteDepth, startsListItem, isAtxHeading, isThematicBreak, isSetextUnderline } = inspectBlockBoundary(line);
+    const { quoteDepth, startsListItem, isAtxHeading, isThematicBreak, isSetextUnderline, inner } = inspectBlockBoundary(line);
+    if (inner === "") {
+      flush();
+      continue;
+    }
     if (isSetextUnderline && chunkLines.length > 0 && quoteDepth === chunkQuoteDepth && !startsListItem) {
       // Setext underline closes the preceding heading block; following lines start a fresh block.
       flush();
@@ -202,7 +374,7 @@ function splitInlineBlocks(lines: string[], refDefLines: Set<number>): string[] 
     }
     if (isAtxHeading) {
       flush();
-      blocks.push(line);
+      blocks.push(inner);
       continue;
     }
     if (isThematicBreak) {
@@ -212,7 +384,7 @@ function splitInlineBlocks(lines: string[], refDefLines: Set<number>): string[] 
     if (startsListItem || (chunkQuoteDepth !== -1 && quoteDepth > chunkQuoteDepth)) {
       flush();
     }
-    chunkLines.push(line);
+    chunkLines.push(inner);
     if (chunkQuoteDepth === -1) chunkQuoteDepth = quoteDepth;
   }
   flush();
@@ -504,31 +676,86 @@ export function replyHoldsUnspokenContent(text: string): boolean {
   const lines = normalized.split("\n");
   let prevCells = 0;
   let prevQuoteDepth = -1;
+  let prevListIndent = 0;
   for (let idx = 0; idx < lines.length; idx++) {
-    const { quoteDepth, rest } = parseLineContainer(lines[idx]!);
-    if (BACKTICK_FENCE.test(rest) || TILDE_FENCE.test(rest)) return true;
-    if (prevCells > 0 && prevQuoteDepth === quoteDepth && TABLE_DELIMITER.test(rest)) {
-      if (countTableCells(rest) === prevCells) return true;
-    }
-    prevCells = rest.trim().length > 0 ? countTableCells(rest) : 0;
-    prevQuoteDepth = quoteDepth;
-    const withDest = REF_DEF_WITH_DEST.exec(rest);
-    if (withDest) {
-      if (withDest[1]!.length <= MAX_REF_LABEL_LEN) {
-        refDefs.add(normalizeRefLabel(withDest[1]!));
-        refDefLines.add(idx);
+    const line = lines[idx]!;
+    const parsed = parseLinePrefix(line);
+    if (BACKTICK_FENCE.test(parsed.rest) || TILDE_FENCE.test(parsed.rest)) return true;
+
+    // Check GFM table delimiter row against the preceding candidate header before consuming any
+    // list markers on this line, keeping headers within the same blockquote and list item.
+    if (prevCells > 0 && !parsed.hasNestedQuote && prevQuoteDepth === parsed.quoteDepth) {
+      const startsSiblingListItem =
+        prevListIndent > 0 &&
+        parsed.afterQuotesIndent < prevListIndent &&
+        parsed.afterQuotesPos < line.length &&
+        listMarkerEndAt(line, parsed.afterQuotesPos) !== -1;
+      if (!startsSiblingListItem) {
+        const candidateDelim = line.slice(parsed.afterQuotesPos);
+        if (TABLE_DELIMITER.test(candidateDelim) && countTableCells(candidateDelim) === prevCells) {
+          return true;
+        }
       }
+    }
+
+    if (refDefLines.has(idx)) {
+      prevCells = 0;
+      prevQuoteDepth = parsed.quoteDepth;
+      prevListIndent = parsed.startsListItem
+        ? parsed.listContentIndent
+        : parsed.afterQuotesIndent >= prevListIndent
+          ? prevListIndent
+          : 0;
       continue;
     }
-    const emptyDest = REF_DEF_EMPTY_LINE.exec(rest);
-    if (emptyDest && emptyDest[1]!.length <= MAX_REF_LABEL_LEN && idx + 1 < lines.length) {
-      const next = parseLineContainer(lines[idx + 1]!);
-      if (/\S/u.test(next.rest)) {
-        refDefs.add(normalizeRefLabel(emptyDest[1]!));
-        refDefLines.add(idx);
-        refDefLines.add(idx + 1);
+
+    let isRefDef = false;
+    const opener = matchRefLabelOpener(parsed.rest);
+    if (opener) {
+      let afterWs = opener.afterColon;
+      while (afterWs < parsed.rest.length && (parsed.rest[afterWs] === " " || parsed.rest[afterWs] === "\t")) afterWs++;
+      if (afterWs < parsed.rest.length) {
+        const destKind = matchRefDestLine(parsed.rest, afterWs);
+        if (destKind) {
+          isRefDef = true;
+          refDefs.add(normalizeRefLabel(opener.label));
+          refDefLines.add(idx);
+          if (destKind === "dest-only" && idx + 1 < lines.length) {
+            const next = parseLinePrefix(lines[idx + 1]!);
+            if (!next.hasNestedQuote && next.quoteDepth === parsed.quoteDepth && !next.startsListItem && isRefTitleToEol(next.rest, 0)) {
+              refDefLines.add(idx + 1);
+            }
+          }
+        }
+      } else if (idx + 1 < lines.length) {
+        const next = parseLinePrefix(lines[idx + 1]!);
+        if (!next.hasNestedQuote && next.quoteDepth === parsed.quoteDepth && !next.startsListItem) {
+          const destKind = matchRefDestLine(next.rest, 0);
+          if (destKind) {
+            isRefDef = true;
+            refDefs.add(normalizeRefLabel(opener.label));
+            refDefLines.add(idx);
+            refDefLines.add(idx + 1);
+            if (destKind === "dest-only" && idx + 2 < lines.length) {
+              const titleLine = parseLinePrefix(lines[idx + 2]!);
+              if (!titleLine.hasNestedQuote && titleLine.quoteDepth === parsed.quoteDepth && !titleLine.startsListItem && isRefTitleToEol(titleLine.rest, 0)) {
+                refDefLines.add(idx + 2);
+              }
+            }
+          }
+        }
       }
     }
+
+    prevCells = !isRefDef && parsed.rest.trim().length > 0 ? countTableCells(parsed.rest) : 0;
+    prevQuoteDepth = parsed.quoteDepth;
+    prevListIndent = parsed.hasNestedQuote
+      ? 0
+      : parsed.startsListItem
+        ? parsed.listContentIndent
+        : parsed.afterQuotesIndent >= prevListIndent
+          ? prevListIndent
+          : 0;
   }
   for (const rawBlock of splitInlineBlocks(lines, refDefLines)) {
     if (!rawBlock.includes("![") && !rawBlock.includes("~~") && !HTML_IMAGE.test(rawBlock)) continue;

@@ -5593,11 +5593,14 @@ process.exit(1);
   await h.manager.sweepSessionActions(SETTLED());
   assert.equal(h.manager.retry(runId, { requestId: "adopt-base-a", nodeAttemptId: attemptId }, SETTLED()).ok, true);
   await waitFor(() => getInspectorPr(key) !== null, "repaired PR was not adopted");
-  await waitFor(() => h.store.getRun(runId)?.gateState != null, "PR action did not enter Inspector gate");
+  await waitFor(() => h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"), "PR action did not enter Inspector gate");
 
   // Step 2: Before the final gate's first verification, main advances to BASE_B and Inspector
   // reviews repairedHead against BASE_B. The final gate must hold because publication verified BASE_A.
   currentRemoteBaseSha = BASE_B;
+  const advanced = JSON.parse(readFileSync(prFile, "utf8"));
+  advanced.data.repository.pullRequest.baseRefOid = BASE_B;
+  writeFileSync(prFile, JSON.stringify(advanced));
   const tFinal = deliveryTime + 60_000;
   await observeCleanInspectorReview(h, number, repairedHead, tFinal);
   updateInspectorPr(key, { baseRefName: "main", reviewedBaseSha: BASE_B, observedAt: tFinal }, tFinal);
@@ -6257,6 +6260,14 @@ process.exit(1);
   h.head.sha = repairedHead;
   h.contentTree.oid = repairedTree;
 
+  // The publication read and the Inspector observation must see the same repaired head.
+  const updated = JSON.parse(readFileSync(prFile, "utf8"));
+  const pull = updated.data.repository.pullRequest;
+  pull.headRefOid = repairedHead;
+  pull.baseRefOid = BASE_B;
+  pull.commits.nodes[0].commit.oid = repairedHead;
+  pull.commits.nodes[0].commit.tree.oid = repairedTree;
+  writeFileSync(prFile, JSON.stringify(updated));
   const tRepaired = deliveryTime + 50_000;
   await observeCleanInspectorReview(h, number, repairedHead, tRepaired);
   updateInspectorPr(key, { baseRefName: "main", reviewedBaseSha: BASE_B }, tRepaired);

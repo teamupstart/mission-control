@@ -118,7 +118,8 @@ const {
 const { Registry } = await import("../src/server/registry.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
-const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+const { WorkflowManager: RuntimeWorkflowManager } = await import("../src/server/workflows/manager.ts");
+const { parsePrUrl } = await import("../src/server/inspector/github.ts");
 const { reobserveInspectorPr } = await import("../src/server/inspector/worker.ts");
 const { renderInspectorFeedback } = await import("../src/server/workflows/feedback.ts");
 const {
@@ -133,6 +134,21 @@ const { localReviewBaseBranch } = await import("../src/shared/workflow.ts");
 
 const db = openDb();
 let serial = 0;
+
+// The gate fixtures use /repo and synthetic heads. Simulate the provider confirming
+// an adopted PR on that head, including after a manager restart. Checkout-backed
+// tests in workflow-pull-request-writing exercise the Git and GitHub read-back.
+class WorkflowManager extends RuntimeWorkflowManager {
+  constructor(...args: ConstructorParameters<typeof RuntimeWorkflowManager>) {
+    super(...args);
+    this.pullRequestWriting.readback = async (_binding, _submission, _scope, url, head) => {
+      const identity = parsePrUrl(url);
+      const pr = identity && getInspectorPr(identity.key);
+      if (!head || !pr || pr.url !== url) return { kind: "unavailable", detail: "Missing fixture publication" };
+      return { kind: "verified", headOid: head, state: "OPEN", observedAt: Date.now() };
+    };
+  }
+}
 
 function context(
   headSha: string,
@@ -315,15 +331,16 @@ async function seed(over: SeedOptions = {}) {
     repoAllowlist: ["/repo"],
   });
   const registry = new Registry();
+  const checkout = over.scopedRepoRoot ?? "/repo";
   registry.applyDiscovery([{
     syntheticId: ids.session,
     agent,
     name: "work",
     nameSource: "process",
-    cwd: "/repo",
+    cwd: checkout,
     gitBranch: "feature",
-    gitRoot: "/repo",
-    repoRoot: "/repo",
+    gitRoot: checkout,
+    repoRoot: checkout,
     pid: 10 + serial,
     tty: `ttys${serial}`,
     terminals: [mkMuxHandle({ paneId: `%${serial}` })],
@@ -334,7 +351,7 @@ async function seed(over: SeedOptions = {}) {
       agent: "claude",
       event: "PostToolUse",
       sessionId: `agent-${suffix}`,
-      cwd: "/repo",
+      cwd: checkout,
       transcriptPath: null,
       env: { tmuxPane: `%${serial}` },
       prUrl: url,
@@ -415,6 +432,13 @@ async function seed(over: SeedOptions = {}) {
       .run("original-session", now - 5_000, key);
   }
   const captured = context(head, over.dirty ?? false, agent);
+  captured.session.cwd = checkout;
+  if (completionPolicy.kind === "inspector" && completionPolicy.missingPrAction !== "wait") {
+    captured.pullRequestScope = {
+      checkout, repoRoot: checkout, repoSlot: "repo-01",
+      episode: registry.workEpisodeForSession(ids.session)?.episodeId ?? ids.session,
+    };
+  }
   Object.assign(captured.evidence, over.evidence);
   store.updateSubmissionCapture(ids.submission, {
     context: workflowJson(captured),

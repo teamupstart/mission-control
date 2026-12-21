@@ -40,8 +40,9 @@ for (const scenario of ["moved", "at-base", "not-setup"] as const) {
       await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "action not sent");
       const attempt = waitingAttempt(h, runId)!;
       const payload = h.store.listDeliveries(runId).map((d) => h.store.getDelivery(d.id)?.payload ?? "").join("\n");
-      assert.equal(payload.includes("## Agent setup pull request"), scenario !== "not-setup", "only a setup task's packet asks for a draft");
-      assert.equal(prePush.length, scenario === "not-setup" ? 0 : 1, "only a setup task's action is checked before any push");
+      assert.match(payload, /Return a no-change result and leave GitHub untouched/);
+      assert.doesNotMatch(payload, /## Agent setup pull request|get_pull_request_policy/);
+      assert.deepEqual(prePush, [], "an unchanged action has no push to authorize");
       h.runActionTurn();
       await h.manager.sweepSessionActions(SETTLED());
       await h.settle();

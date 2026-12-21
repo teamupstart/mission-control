@@ -844,7 +844,8 @@ export function renderSessionAction(input: SessionActionPacketInput): RenderedSe
 export function hasObsoletePublicationInstructions(payload: string, promptMarkdown?: string): boolean {
   const prompt = promptMarkdown && sanitizeWorkflowFeedback(promptMarkdown);
   const envelope = prompt && payload.endsWith(prompt) ? payload.slice(0, -prompt.length) : payload;
-  const [instructions = ""] = envelope.split("\nOriginal user goal:\n", 1);
+  // Repair packets append policy after the goal and the workflow metadata.
+  const instructions = envelope.replace(/\nOriginal user goal:\n[\s\S]*?(?=\n\nWorkflow: |$)/g, "");
   return instructions.includes("## Prepare the pull request draft for review\nFor each issued repository")
     || instructions.includes("## Reviewed pull request draft for ")
     || instructions.includes("Use the result when its writing digest matches the reviewed digest ")

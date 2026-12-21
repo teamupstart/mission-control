@@ -201,6 +201,13 @@ test("manual resubmission after a legacy draft wait resumes review in the same r
   h.setVerdict(() => "pass");
   await h.restartWorkflowManager();
   assert.equal(h.store.getRun(run.id)?.currentPhase, "pull_request_draft_preflight");
+  assert.throws(() => h.store.claimForemanCompletion({
+    binding, completionKind: "drain", marker: "legacy-draft-completion", expectedWorkCycle: null,
+    summary: "Work complete", evidenceFingerprint: submission.evidenceFingerprint, expectedIntent: null,
+    runId: randomUUID(), submissionId: randomUUID(), retireGuard: false, intent: run.intent!, now: Date.now(),
+  }), /resubmitting the same round/);
+  assert.equal(h.store.latestSubmission(run.id)?.id, submission.id);
+  assert.equal(h.store.getRun(run.id)?.currentPhase, "pull_request_draft_preflight");
   const resumed = await h.manager.resubmit(run.id, { requestId: "resume-old-wait", resubmitUnchanged: true });
   assert.ok(resumed.ok, JSON.stringify(resumed));
   assert.equal(resumed.value.submission.round, submission.round);
@@ -1603,6 +1610,33 @@ test("workflow publication policy sections survive renamed skill headings", () =
   assert.doesNotMatch(sections, /mission:pr-publication|## Opening the pull request/);
   assert.throws(() => workflowPullRequestPolicySections(renamed.replace("<!-- mission:pr-publication:verification:end -->", "")),
     /Missing pull request publication section verification/);
+});
+
+test("Inspector can verify the pinned publication while the session is offline without granting writer access", async t => {
+  const checkout = tempDir("offline-publication-");
+  execFileSync("git", ["-C", checkout, "init", "--quiet", "--initial-branch=feature"]);
+  execFileSync("git", ["-C", checkout, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
+  allowFixtureCheckout(t, checkout);
+  const h = await harness("offline-publication", { checkout, pullRequest: true });
+  t.after(() => h.stop());
+  const { write, calls } = fakeGithubReadback(t);
+  const { session, binding, scope } = bindReview(h);
+  const runId = await runToAction(h);
+  const reviewed = h.store.latestSubmission(runId)!;
+  const pin = WorkflowContextSnapshotSchema.parse(reviewed.context).pullRequestScope;
+  assert.ok(pin);
+  const head = "a".repeat(40);
+  write({ state: "OPEN", headRefOid: head, headRefName: "feature", headRepository: { nameWithOwner: "owner/repo" },
+    baseRefName: "main", repository: { defaultBranchRef: { name: "main" } } });
+  session.state = "exited";
+  const writing = h.manager.pullRequestWriting;
+  const verify = () => writing.readback(binding, reviewed, pin, "https://github.com/owner/repo/pull/9", head);
+  await assert.rejects(writing.read(session, { ...scope, operation: "publish" }), /active registered session/);
+  assert.equal((await verify()).kind, "verified");
+  const reads = calls().length;
+  session.gitRoot = tempDir("unrelated-checkout-");
+  await assert.rejects(verify(), /checkout could not be recovered/);
+  assert.equal(calls().length, reads);
 });
 
 test("an adoption without a polled head still requires the reviewed tree and the correct branch", async t => {

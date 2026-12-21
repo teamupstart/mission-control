@@ -195,5 +195,9 @@ test("cached draft policies are retired without blocking a frozen action or goal
   assert.match(frozen.payload, /Override frozen draft and formatting instructions/);
   assert.equal(hasObsoletePublicationInstructions(frozen.payload, old), false);
   assert.equal(hasObsoletePublicationInstructions("Publish\nOriginal user goal:\n" + old), false);
+  const appendix = "## Prepare the pull request draft for review\nFor each issued repository with changes, stage it.";
+  const repair = "Inspector repair\nOriginal user goal:\n" + appendix + "\n\nWorkflow: Review v1\nRun: example\nFindings";
+  assert.equal(hasObsoletePublicationInstructions(repair), false);
+  assert.equal(hasObsoletePublicationInstructions(repair + "\n\n" + appendix), true);
   assert.equal(hasObsoletePublicationInstructions(old + "\n" + legacyPrompt, legacyPrompt), true);
 });

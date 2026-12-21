@@ -2600,7 +2600,9 @@ test("implementation evidence reaches review before PR writing and survives a Pe
     }),
     runner: { ...passingRunner, async run(prompt) {
       reviews++;
-      assert.match(prompt, /Do not require a PR candidate/);
+      assert.match(prompt, /Do not require a PR candidate by default/);
+      assert.match(prompt, /Review proposed PR wording when explicitly required at this stage/);
+      assert.match(prompt, /Defer only criteria marked deferredToAction=pull_request by the daemon/);
       assert.match(prompt, /Do not require its PR URL/);
       if (reviews === 1) return JSON.stringify({ verdict: "fail", summary: "A save path is missing",
         requestedChanges: [{ basis: "substantive", title: "Cover the save path",

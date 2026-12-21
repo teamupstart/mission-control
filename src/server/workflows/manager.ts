@@ -7616,11 +7616,14 @@ export class WorkflowManager {
       gate: state, signalledAdoption: observation?.ledger,
     });
     let recoveredAdoption: InspectorPr | null = null;
-    if (!candidate && !state.prKey && state.waitReason === "missing_pr" && binding.state === "active") {
+    // A poll may already name the PR retained by the completed action. Its receipt can
+    // recover that same adoption, even if the original session is gone.
+    if (!state.prKey && (state.waitReason === "missing_pr" || state.waitReason === "unadopted_pr") && binding.state === "active") {
       const submission = this.store.latestSubmission(run.id);
       const publication = submission ? this.completedPullRequestAction(submission) : null;
       const original = publication?.kind === "pull_request" ? getInspectorPr(publication.pullRequestKey) : null;
-      if (submission && publication?.kind === "pull_request" && original?.repoRoot && inspectorPrSeenOpen(original, null)) {
+      if (submission && publication?.kind === "pull_request" && original?.repoRoot
+        && (!candidate || candidate.key === original.key) && inspectorPrSeenOpen(original, null)) {
         const head = await this.completedPublicationHead(binding, submission, publication, original.repoRoot, original.observedHeadSha);
         const currentRun = this.store.getRunMetadata(runId);
         const currentBinding = this.store.getBinding(run.bindingId);
@@ -9923,7 +9926,11 @@ export class WorkflowManager {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
-    if (!settledIdle(session, now, this.options.resumptionSettleMs ?? WORKFLOW_RESUMPTION_SETTLE_MS)) {
+    // A publisher may be idle after reporting a failed evidence upload. A remote
+    // head cannot settle that turn until the session verifies the repair.
+    const publicationHeld = (live: Session) => snapshot.completion.kind === "pull_request"
+      && (hasBlocker(live) || isAwaiting(live, now));
+    if (publicationHeld(session) || !settledIdle(session, now, this.options.resumptionSettleMs ?? WORKFLOW_RESUMPTION_SETTLE_MS)) {
       this.setSessionActionWait(attempt.id, "working", { pickedUpAt }, now);
       return;
     }
@@ -9972,7 +9979,7 @@ export class WorkflowManager {
       return current && current.binding.state === "active" && current.binding.sessionId === session.id
         && JSON.stringify(current.state) === JSON.stringify(state)
         && live && live.lastActivity === session.lastActivity
-        && live.state === session.state && noteKeyFor(live) === anchor.noteKey
+        && !publicationHeld(live) && live.state === session.state && noteKeyFor(live) === anchor.noteKey
         ? { binding: current.binding, session: live } : null;
     };
     const current = currentObservation();
@@ -10640,27 +10647,22 @@ export class WorkflowManager {
       }, Date.now());
       return false;
     }
-    const sessionHeldByOperator = (): boolean => {
-      const liveSession = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
-      return Boolean(
-        liveSession
-        && (reportBucket(liveSession, this.registry.sessionList()) === "needs-you"
-          || this.registry.completionHeldByQuestion(liveSession)),
-      );
-    };
-    const holdForOperator = (): void => {
+    const holdCompletion = (): boolean => {
+      const live = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
+      if (!live) return false;
+      const needsOperator = reportBucket(live, this.registry.sessionList()) === "needs-you"
+        || this.registry.completionHeldByQuestion(live);
+      if (!needsOperator && !(snapshot.completion.kind === "pull_request" && (hasBlocker(live) || isAwaiting(live)))) return false;
       const heldAt = Date.now();
-      this.setSessionActionWait(attempt.id, "needs_operator", {}, heldAt);
+      this.setSessionActionWait(attempt.id, needsOperator ? "needs_operator" : "working", {}, heldAt);
       this.store.setRunState(child.runId, "waiting_for_action", "session_action", {
         nodeId: attempt.nodeId,
         attemptId: attempt.id,
         deliveryId: state.deliveryId,
       }, heldAt);
+      return true;
     };
-    if (sessionHeldByOperator()) {
-      holdForOperator();
-      return false;
-    }
+    if (holdCompletion()) return false;
     const warnings = validation?.kind === "warning" ? [validation.warning] : [];
     const receipts = sessionActionCompleteEdges(version.graph, node.id).map((edge) => ({
       edgeId: edge.id,
@@ -10672,10 +10674,7 @@ export class WorkflowManager {
       }),
     }));
     return () => {
-      if (sessionHeldByOperator()) {
-        holdForOperator();
-        return false;
-      }
+      if (holdCompletion()) return false;
       return Boolean(this.store.completeSessionActionContinuation({
         attemptId: attempt.id,
         submissionId: child.id,

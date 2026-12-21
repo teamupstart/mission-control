@@ -9027,6 +9027,9 @@ export class WorkflowStore {
         throw new Error("Foreman completion intent is no longer current");
       }
       let run = this.activeRunForBinding(binding.id);
+      if (run?.status === "waiting_for_session" && run.currentPhase === "pull_request_draft_preflight") {
+        throw new Error("Resume the retired PR draft wait by resubmitting the same round from Runs.");
+      }
       let submission: WorkflowSubmission | null = null;
       let state: Exclude<
         import("@shared/workflow.ts").WorkflowCompletionClaimResult,

@@ -195,9 +195,9 @@ for (const scenario of [
   : scenario === "no_change_inspector" ? "an unchanged repository completes an Inspector-policy run without a PR"
   : scenario === "changed_missing_tree" ? "known changed work without accepted-tree proof waits for PR adoption"
   : scenario === "returned_to_base" ? "a clean checkout returned to base waits for late PR adoption"
-  : scenario === "tree_retry_adoption" ? "missing accepted-tree proof allows a late PR adoption before recovery"
+  : scenario === "tree_retry_adoption" ? "a late URL cannot publish an unchanged checkout during a tree proof retry"
   : scenario === "detached_ahead" ? "a detached checkout with commits ahead waits for late PR adoption"
-  : scenario === "retry_adoption" ? "a late URL without a verifiable branch cannot settle a proof retry"
+  : scenario === "retry_adoption" ? "a late URL cannot publish an unchanged checkout during a base proof retry"
   : scenario.startsWith("missing_") ? `${scenario} proof blocks with a recovery action and releases sibling feedback`
   : scenario === "no_change" ? "an unchanged detached repository completes without a PR and explains why in Runs"
   : scenario === "merged"
@@ -494,7 +494,11 @@ for (const scenario of [
       { timeout: 30_000 }).toBe("blocked");
       await expect.poll(async () => (await api<{ deliveries: Array<{ state: string }> }>(daemon,
         `/api/workflow-runs/${siblingId}`)).deliveries[0]?.state).toBe("delivered");
-      await expect(dashboard.locator("article.wf-run-action")).toContainText("reviewed repository, source branch, or pushed head");
+      await expect(dashboard.locator("article.wf-run-action")).toContainText(
+        scenario === "retry_adoption" || scenario === "tree_retry_adoption"
+          ? "reviewed checkout had no changes to publish"
+          : "reviewed repository, source branch, or pushed head",
+      );
       await shoot(dashboard, scenario === "changed_missing_tree" ? "25-changed-missing-tree-adopted" : scenario === "returned_to_base" ? "24-returned-to-base-adopted" : scenario === "tree_retry_adoption" ? "23-missing-tree-adopted" : scenario === "detached_ahead" ? "21-detached-ahead-adopted" : "19-proof-retry-adopted");
       return;
     }

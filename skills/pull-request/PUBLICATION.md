@@ -80,6 +80,7 @@ After creating or updating the PR, read back its URL, published title and body f
 Confirm the intended base and pushed head.
 Check against the selected writing instructions and mandatory requirements, including required deviation notes. Verify required notes posted in a comment by reading back that comment.
 Check required evidence in the body or comments and verify that each published attachment renders with alt text.
+If required evidence cannot be published or verified during a workflow, call `report_blocker` before ending the turn. Identify the PR and missing proof. Keep the blocker open until you verify the repair on that PR, then call `clear_blocker`.
 If read-back is unavailable, report the blocker instead of claiming verification. A local draft or a successful create/edit command alone is not publication proof. Return the verified PR URL for each changed repository.
 <!-- mission:pr-publication:verification:end -->
 

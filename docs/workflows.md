@@ -2143,6 +2143,10 @@ Implementation, tests, and verification still need pre-review evidence. Mixed re
 be split during compaction; an explicit requirement to open the PR before review is not deferred.
 A workflow without that action, or a review after it, still requires publication proof. The
 classification is frozen with the run's criteria and reused across repair rounds.
+Personas still review proposed wording when the operator explicitly requests it at review time.
+If required proof cannot be published or verified, the publishing session uses `report_blocker`
+to hold the action. Verify the repaired evidence on the same PR before using `clear_blocker`.
+The session owns this evidence check. The daemon independently verifies the PR identity and content tree.
 
 Existing runs whose criteria predate the classification receive a bounded timing-only
 classification on their next capture when their pinned graph still has a pending Pull Request

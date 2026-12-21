@@ -13,7 +13,7 @@ import {
 import { workflowHasUnpublishedChanges, workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { workflowHasPendingPullRequestAction } from "@shared/workflow.ts";
 import { PULL_REQUEST_SKILL } from "@shared/skills.ts";
-import { planAuthority } from "../plans/authority.ts";
+import { planAuthority, sessionRepositoryIdentity } from "../plans/authority.ts";
 import { PlanStoreError } from "../plans/store.ts";
 import type { Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
@@ -144,7 +144,7 @@ export class WorkflowPullRequestWriting {
     private readonly readUnchanged = readUnchangedRepository,
     private readonly verifyPostReviewRepair?: PostReviewRepairAdoptionVerifier) {}
 
-  private scope(authority: ReturnType<typeof planAuthority>) {
+  private scope(authority: Pick<ReturnType<typeof planAuthority>, "episodeId" | "sessionId" | "repoSlot" | "repoRoot" | "checkout">) {
     return {
       episode: authority.episodeId ?? authority.sessionId,
       repoSlot: authority.repoSlot,
@@ -188,11 +188,13 @@ export class WorkflowPullRequestWriting {
     return checkout ? this.repositorySlotForCheckout(session, checkout) : null;
   }
 
-  private scopeForBinding(session: Session, binding: WorkflowBinding): PullRequestPublicationScope | null {
+  private scopeForBinding(session: Session, binding: WorkflowBinding, pin?: PullRequestPublicationScope): PullRequestPublicationScope | null {
     const checkout = workflowCheckoutPath(binding, session);
     const slot = this.repositorySlotForBinding(session, binding);
     if (!checkout || !slot) return null;
-    const scope = this.scope(planAuthority(this.registry, session, slot));
+    // Inspector can verify a pinned publication and prepare feedback while the session is offline.
+    const scope = this.scope(pin ? sessionRepositoryIdentity(this.registry, session, slot) : planAuthority(this.registry, session, slot));
+    if (pin) this.requireScope(pin, scope);
     return containsCheckout(scope.checkout, checkout) ? scope : null;
   }
 
@@ -258,8 +260,7 @@ export class WorkflowPullRequestWriting {
     const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
     let scope;
     try {
-      scope = session ? this.scopeForBinding(session, binding) : pinnedScope;
-      if (scope && pinnedScope) this.requireScope(pinnedScope, scope);
+      scope = session ? this.scopeForBinding(session, binding, pinnedScope) : pinnedScope;
     } catch (error) {
       if (!(error instanceof PlanStoreError) && !(error instanceof PullRequestPublicationError)) throw error;
       scope = null;
@@ -270,7 +271,7 @@ export class WorkflowPullRequestWriting {
 
   reviewedPublicationCheckout(binding: WorkflowBinding, submission: WorkflowSubmission) {
     const base = snapshotBase(submission);
-    return base ? this.publicationCheckout(binding, base) : null;
+    return base ? this.publicationCheckout(binding, base, this.reviewScope(binding, submission) ?? undefined) : null;
   }
 
   needsFreshBaseReview(binding: WorkflowBinding, submission: WorkflowSubmission): boolean {

@@ -1026,7 +1026,10 @@ if (argv[0] === "--version") {
     } }] } } : {}),
     isDraft: false, title: "CodeRabbit fixture PR", body: "", createdAt: pr.createdAt,
     ...(pr.mergeGate ? { mergeable: pr.mergeGate.mergeable ?? "MERGEABLE", reviewDecision: null,
-      commits: { nodes: [{ commit: { statusCheckRollup: { state: pr.mergeGate.checks } } }] } } : {}),
+      commits: { nodes: [{ commit: {
+        ...(pr.headTreeOid ? { oid: pr.headRefOid, tree: { oid: pr.headTreeOid } } : {}),
+        statusCheckRollup: { state: pr.mergeGate.checks },
+      } }] } } : {}),
     reviewThreads: pr.reviewThreads ?? { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     comments: pr.issueComments ?? { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     reviews: { nodes: [], pageInfo: { hasPreviousPage: false, startCursor: null } },

@@ -429,7 +429,7 @@ test("a launcher over a running or open task is not replaced, and the session en
   assert.deepEqual(run(running, { type: "ended" }).state, HIDDEN);
 });
 
-test("/mission-dispatch {kind} opens at After work with the kind chosen, and its words are the prompt", () => {
+test("/mission-control-dispatch {kind} opens at After work with the kind chosen, and its words are the prompt", () => {
   const summoned = run(HIDDEN, { type: "summon", kind: "bugfix", words: "  the retry test flakes " });
   assert.equal(summoned.state.phase === "steps" && summoned.state.flow.kind, "bugfix");
   assert.deepEqual(summoned.effects, [{ type: "fillPrompt", text: "the retry test flakes" }]);

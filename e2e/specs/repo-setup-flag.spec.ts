@@ -31,12 +31,13 @@ test("turning on Agent setup prompts opens the setup view for a fixture reposito
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const row = page.getByRole("button", { name: /^Agent setup prompts:/ });
   await expect(row).toHaveAttribute("aria-pressed", "false");
-  // A backend preview: the row says nothing is shown yet, so no one looks for a nudge.
-  await expect(page.getByText("Turn on the backend for agent setup prompts")).toBeVisible();
-  await expect(page.getByText("Nothing is shown yet; the prompts that use it are still being built.")).toBeVisible();
+  // The row says what the preview offers: the check, both surfaces, and the three choices.
+  await expect(page.getByText("Turn on agent setup prompts")).toBeVisible();
+  await expect(page.getByText("offered in the new-task form and above the Claude Code prompt")).toBeVisible();
+  await expect(page.getByText("with Start (which files the setup task), Not now and Never.")).toBeVisible();
   // The row with its label, description and switch, as Settings > Feature flags draws it.
   const card = page.locator("li, [role='listitem'], div").filter({ has: row }).filter({
-    hasText: "Turn on the backend for agent setup prompts",
+    hasText: "Turn on agent setup prompts",
   }).last();
   await shoot(card, "feature-flag-off", page);
 

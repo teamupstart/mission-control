@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Search, X } from "lucide-react";
 import type { Session, SessionFileEntry } from "@shared/types.ts";
 import type { SessionFilesController } from "../lib/sessionFiles.ts";
+import { Icon } from "./Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -87,7 +89,11 @@ export function FilePicker({
           <h2>Find a file</h2>
           <span className="file-picker-session mono">{session.name}</span>
         </div>
-        <Tooltip label="Close the file picker (Escape)"><button className="icon-btn" onClick={onClose} aria-label="Close file picker">✕</button></Tooltip>
+        <Tooltip label="Close the file picker (Escape)">
+          <button className="icon-btn" onClick={onClose} aria-label="Close file picker">
+            <Icon icon={X} size="sm" />
+          </button>
+        </Tooltip>
       </header>
 
       <form
@@ -97,7 +103,7 @@ export function FilePicker({
           chooseActive();
         }}
       >
-        <span aria-hidden>⌕</span>
+        <Icon icon={Search} size="sm" />
         <input
           ref={inputRef}
           value={query}

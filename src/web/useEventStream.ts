@@ -1,6 +1,7 @@
 import { invalidateSettingsConfig } from "./lib/settings-config-refresh.ts";
 import { dispatchCopilotSession } from "./copilot/store.ts";
 import type { ReportItem, ReportMute } from "@shared/reports.ts";
+import type { InboxReplyGroupSummary, InboxSummaryFallbackReason } from "@shared/inbox/automatic-summaries.ts";
 import type { ReplyMute, VoiceReplyDeliveryFailure, VoiceReplyItem } from "@shared/voice-replies.ts";
 import {
   preserveReplyDraftIfActive,
@@ -15,7 +16,7 @@ import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { receiveAchievementsEvent, syncAchievements } from "./achievements/store.ts";
 import { syncTourSignal } from "./achievements/tour-signal.ts";
 import type { ShapingConfigView, ShapingSignInView } from "@shared/shaping.ts";
-import { receiveVoiceCard, receiveVoiceCountdown, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention, type VoiceClockSample } from "./lib/voice-card-clock.ts";
+import { receiveVoiceCard, receiveVoiceCountdown, streamClockSample, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention, type VoiceClockSample } from "./lib/voice-card-clock.ts";
 import { voiceCardCanExpire, type VoiceCard } from "@shared/voice-routing.ts";
 import type { VoiceState } from "@shared/voice.ts";
 import type { SessionTransferPage, SessionTransferSummary } from "@shared/session-transfer.ts";
@@ -36,6 +37,7 @@ import type {
 import type { LineSummary } from "@shared/line.ts";
 import type { StorageHealth } from "@shared/storage-health.ts";
 import { EMPTY_PAUSE_STATE, type PauseState } from "@shared/pause.ts";
+import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import type {
   PersonaView,
   SessionAction,
@@ -62,6 +64,7 @@ import { dropInterrupting, reconcileInterrupting } from "./lib/interrupting.ts";
 import { dropHistory } from "./lib/transcript-history.ts";
 import { dropRunActions } from "./workflows/run-action-store.ts";
 import { fetchVoiceCardTime, forgetCachedRepos, noteRepoIndexIdentity } from "./lib/api.ts";
+import { noteRepoSetupChanged } from "./lib/repo-setup-signal.ts";
 import { applyVoiceIndicatorSelection, refreshUiPreferences, refreshUiSkin } from "./lib/uiConfig.ts";
 
 /** Parse an incoming SSE `data` frame and apply module-level store updates (`review-drafts`, `uiConfig`). */
@@ -154,6 +157,10 @@ export interface MissionState {
   replyMutes: ReplyMute[];
   /** Content-free Reply storage failure notices (bounded to 32). Never holds reply text. */
   voiceReplyDeliveryFailures: VoiceReplyDeliveryFailure[];
+  /** Validated automatic Inbox Reply summaries keyed by opaque groupKey (`focused-inbox` Phase 5). */
+  inboxReplySummaries: ReadonlyMap<string, InboxReplyGroupSummary>;
+  /** Safe content-free fallback reason codes keyed by opaque groupKey (`focused-inbox` Phase 5). */
+  inboxReplySummaryReasons: ReadonlyMap<string, InboxSummaryFallbackReason>;
   tasks: Task[];
   personas: PersonaView[];
   /** The SessionAction catalog, archived rows included so a node can always name its source. */
@@ -318,6 +325,13 @@ export interface MissionState {
    */
   storageHealth: StorageHealth | null;
   /**
+   * Worktrees automatic cleanup left for the operator, with any question being investigated and
+   * the answers so far. Seeded by the snapshot and replaced whole by every
+   * `worktree_cleanup_changed` frame; empty before the first snapshot, from an older daemon,
+   * and while `automatic-worktree-cleanup` is off.
+   */
+  worktreeCleanupAttention: WorktreeCleanupAttentionState;
+  /**
    * How many times the per-harness dispatch defaults have changed since this stream opened,
    * plus one per (re)connect. A COUNTER, not the config: `harnesses_config_changed` carries
    * no body, so surfaces that name those defaults - the Harnesses panel and the dispatch
@@ -394,6 +408,9 @@ export function useEventStream(): MissionState {
   const [voiceReplies, setVoiceReplies] = useState<ReadonlyMap<string, VoiceReplyItem>>(new Map());
   const [replyMutes, setReplyMutes] = useState<ReplyMute[]>([]);
   const [voiceReplyDeliveryFailures, setVoiceReplyDeliveryFailures] = useState<ReadonlyMap<string, VoiceReplyDeliveryFailure>>(new Map());
+  const [inboxReplySummaries, setInboxReplySummaries] = useState<ReadonlyMap<string, InboxReplyGroupSummary>>(new Map());
+  const [inboxReplySummaryReasons, setInboxReplySummaryReasons] = useState<ReadonlyMap<string, InboxSummaryFallbackReason>>(new Map());
+  const inboxSummaryGenerationRef = useRef(0);
   const [tasks, setTasks] = useState<Map<string, Task>>(new Map());
   const [personas, setPersonas] = useState<Map<string, PersonaView>>(new Map());
   const [sessionActions, setSessionActions] = useState<Map<string, SessionAction>>(new Map());
@@ -531,6 +548,8 @@ export function useEventStream(): MissionState {
   const [keepAwakeStatus, setKeepAwakeStatus] = useState<KeepAwakeStatus | null>(null);
   const [pauseState, setPauseState] = useState<PauseState>(EMPTY_PAUSE_STATE);
   const [storageHealth, setStorageHealth] = useState<StorageHealth | null>(null);
+  const cleanupSequence = useRef(0);
+  const [worktreeCleanupAttention, setWorktreeCleanupAttention] = useState<WorktreeCleanupAttentionState>(EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE);
   const [harnessesRevision, setHarnessesRevision] = useState(0);
   const [worktreesRevision, setWorktreesRevision] = useState(0);
   const [storageConfigRevision, setStorageConfigRevision] = useState(0);
@@ -661,9 +680,7 @@ export function useEventStream(): MissionState {
           if (msg.changed) setLatestSessionTransfer(msg.changed);
           break;
         case "snapshot":
-          setDaemonClockSample(msg.daemonMonotonicTime === undefined ? undefined : {
-            sent: connectionStartedAt, received: performance.now(), stamp: msg.daemonMonotonicTime,
-          });
+          setDaemonClockSample(streamClockSample(connectionStartedAt, performance.now(), msg.daemonMonotonicTime));
           const reconnecting = windowId !== undefined;
           windowId = msg.windowId;
           setVoiceWindowId(windowId);
@@ -691,6 +708,19 @@ export function useEventStream(): MissionState {
           setVoiceReplyDeliveryFailures(
             new Map((msg.voiceReplyDeliveryFailures ?? []).map((failure) => [failure.id, failure])),
           );
+          if (msg.inboxReplySummaries) {
+            inboxSummaryGenerationRef.current = msg.inboxReplySummaries.generation;
+            setInboxReplySummaries(
+              new Map(msg.inboxReplySummaries.summaries.map((summary) => [summary.groupKey, summary])),
+            );
+            setInboxReplySummaryReasons(
+              new Map(Object.entries(msg.inboxReplySummaries.reasons) as Array<[string, InboxSummaryFallbackReason]>),
+            );
+          } else {
+            inboxSummaryGenerationRef.current = 0;
+            setInboxReplySummaries(new Map());
+            setInboxReplySummaryReasons(new Map());
+          }
           setTasks(new Map(msg.tasks.map((t) => [t.id, t])));
           setPersonas(new Map(msg.personas.map((persona) => [persona.id, persona])));
           setSessionActions(new Map(msg.sessionActions.map((action) => [action.id, action])));
@@ -785,6 +815,9 @@ export function useEventStream(): MissionState {
           setPauseState(msg.pause ?? EMPTY_PAUSE_STATE);
           // The `?? null` is the version-skew guard: an older daemon's snapshot has no field.
           setStorageHealth(msg.storageHealth ?? null);
+          // Version-skew guard: an older daemon's snapshot carries no cleanup attention.
+          cleanupSequence.current = msg.worktreeCleanupSequence ?? 0;
+          setWorktreeCleanupAttention(msg.worktreeCleanupAttention ?? EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE);
           // A fresh window loaded current settings before this first snapshot, so the marker
           // is only its baseline. On reconnect, a changed marker means the one-shot event
           // landed during the gap. Reuse the same ownership check as the live event so an
@@ -881,6 +914,43 @@ export function useEventStream(): MissionState {
           break;
         case "reply_mutes":
           setReplyMutes(msg.mutes);
+          break;
+        case "inbox_reply_summary_upsert":
+          if (msg.summary.generation < inboxSummaryGenerationRef.current) break;
+          inboxSummaryGenerationRef.current = msg.summary.generation;
+          setInboxReplySummaries((prev) => new Map(prev).set(msg.summary.groupKey, msg.summary));
+          setInboxReplySummaryReasons((prev) => {
+            if (!prev.has(msg.summary.groupKey)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.summary.groupKey);
+            return next;
+          });
+          break;
+        case "inbox_reply_summary_remove":
+          if (msg.generation < inboxSummaryGenerationRef.current) break;
+          inboxSummaryGenerationRef.current = msg.generation;
+          setInboxReplySummaries((prev) => {
+            if (!prev.has(msg.groupKey)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.groupKey);
+            return next;
+          });
+          setInboxReplySummaryReasons((prev) => {
+            if (msg.reason) {
+              if (prev.get(msg.groupKey) === msg.reason) return prev;
+              return new Map(prev).set(msg.groupKey, msg.reason);
+            }
+            if (!prev.has(msg.groupKey)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.groupKey);
+            return next;
+          });
+          break;
+        case "inbox_reply_summaries_clear":
+          if (msg.generation < inboxSummaryGenerationRef.current) break;
+          inboxSummaryGenerationRef.current = msg.generation;
+          setInboxReplySummaries(new Map());
+          setInboxReplySummaryReasons(new Map());
           break;
         case "task_upsert":
           setTasks((prev) => new Map(prev).set(msg.task.id, msg.task));
@@ -1165,6 +1235,15 @@ export function useEventStream(): MissionState {
         case "storage_health":
           setStorageHealth(msg.health);
           break;
+        // Replaced whole: the frame carries the entire bounded state, never a patch.
+        case "worktree_cleanup_changed":
+          if (msg.sequence !== undefined) {
+            if (msg.sequence <= cleanupSequence.current) break;
+            cleanupSequence.current = msg.sequence;
+          }
+          setWorktreeCleanupAttention(current => current.revision !== undefined && msg.state.revision !== undefined &&
+            current.revision >= msg.state.revision ? current : msg.state);
+          break;
         // Counted, not stored: the event carries no config (see its declaration), so the
         // number is the whole signal - it tells the harness pickers to re-read the route.
         case "harnesses_config_changed":
@@ -1186,6 +1265,11 @@ export function useEventStream(): MissionState {
         // Counted: the frame names only the job, and the hook holding the list re-reads the route.
         case "repo_clone_changed":
           setRepoCloneRevision((n) => n + 1);
+          break;
+        // Counted per repository: the frame names only the repository, and a reader of its
+        // agent setup view re-reads on the bump (`repo-setup-signal.ts`).
+        case "repo_setup_changed":
+          noteRepoSetupChanged(msg.repoRoot);
           break;
         // Counted: the frame carries no rows, and the hook holding them re-reads the route.
         case "attention_dismissals_changed":
@@ -1321,6 +1405,8 @@ export function useEventStream(): MissionState {
     voiceReplies: voiceRepliesList,
     replyMutes,
     voiceReplyDeliveryFailures: voiceReplyDeliveryFailuresList,
+    inboxReplySummaries,
+    inboxReplySummaryReasons,
     tasks: tasksList,
     personas: personasList,
     sessionActions: sessionActionsList,
@@ -1356,6 +1442,7 @@ export function useEventStream(): MissionState {
     keepAwakeStatus,
     pauseState,
     storageHealth,
+    worktreeCleanupAttention,
     harnessesRevision,
     worktreesRevision,
     storageConfigRevision,

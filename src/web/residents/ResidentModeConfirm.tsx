@@ -1,3 +1,5 @@
+import { X } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "../components/Overlay.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { RESIDENT_MODES } from "./ResidentModeChip.tsx";
@@ -27,7 +29,7 @@ export function ResidentModeConfirm({ name, loops, cadence, liveRuns, onSave, on
       <header className="modal-head">
         <h2 tabIndex={-1} autoFocus>{title}</h2>
         <Tooltip label="Keep editing; nothing is saved (Escape)">
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>✕</button>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon icon={X} size="md" /></button>
         </Tooltip>
       </header>
       <div className="modal-body">

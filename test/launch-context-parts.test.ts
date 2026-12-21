@@ -99,7 +99,7 @@ test("each part can be asked for alone, and only that part comes back", async ()
   const summary = context.launch.sections[0]!;
   assert.equal(summary.text, null, "the summary never carries the delivered text: that is the text part");
   assert.equal(summary.state, "degraded", "the record's state");
-  assert.match(summary.detail, /^degraded · Tickets: No ticket source is configured\. · 2 entries, 2 skills \(lint-fix, wrap-up\)$/, "state, entries, routed skill counts and names");
+  assert.match(summary.detail, /^degraded · Tickets: No ticket source is configured\. · Guidance 1 and Git history added 2 entries, 2 skills \(lint-fix, wrap-up\)$/, "state, who added the entries, routed skill counts and names, each said once");
   assert.equal(summary.bytes, RECORD.bytes);
   assert.equal(context.text, undefined);
 

@@ -41,8 +41,11 @@ export type IntentProposalSource = (typeof INTENT_PROPOSAL_SOURCES)[number];
 /** Who made a change: the operator, `mctl`, the classifier, a session, or the daemon itself. */
 export type IntentActor = "human" | "mctl" | "classifier" | "daemon" | `session:${string}`;
 
-/** Where a clicked change was made. Null on an unclicked change. Append-only. */
-export const INTENT_SURFACES = ["desktop", "browser", "mctl"] as const;
+/**
+ * Where a clicked change was made. Null on an unclicked change. Append-only. `remote`: an intent
+ * card answered from a turn the operator typed through Remote Control (`remote_inbox_answer`).
+ */
+export const INTENT_SURFACES = ["desktop", "browser", "mctl", "remote"] as const;
 export type IntentSurface = (typeof INTENT_SURFACES)[number];
 
 /** The outcome of an intent notice, recorded once after the attempt. Append-only. */

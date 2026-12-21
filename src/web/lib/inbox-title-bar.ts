@@ -1,12 +1,7 @@
-import type { Session } from "@shared/types.ts";
 import {
-  blockedDrawingOf,
-  boardColumnCount,
   INBOX_CATEGORY_OF_KIND,
-  orderBoard,
   type AttentionFold,
   type AttentionItem,
-  type BoardOrderInputs,
   type InboxCategory,
   type InboxFigures,
   type SessionAsks,
@@ -140,35 +135,7 @@ export function asksHeldBy(sessionIds: Iterable<string>, bySession: ReadonlyMap<
   return sum;
 }
 
-/** The title bar's session bubbles under the preview, exact to the Board's columns. */
-export interface TitleBarBubbles {
-  /** The Needs you column's own session cards: its header pill, never its Blocked lane. */
-  needYou: number;
-  /** The Working column's session cards, frozen sessions included. */
-  working: number;
-  /** The sessions `needYou` counts, for the tooltip's causes. */
-  needYouIds: readonly string[];
-}
-
-/**
- * The `need you` and `working` bubbles, from the Board's own column assignment over `sessions`.
- * The caller passes the whole fleet, unfiltered and with drawer residents in it, so the bubbles
- * are whole-fleet counts whatever the Board is filtered to. Equal to `boardColumnCounts`' Needs
- * you and Working session counts for the same input, by the same `boardColumnCount` rule.
- */
-export function titleBarBubbles(sessions: readonly Session[], inputs: BoardOrderInputs = {}): TitleBarBubbles {
-  const order = orderBoard(sessions, inputs);
-  const needs = order.columns.find((column) => column.id === "attention");
-  const working = order.columns.find((column) => column.id === "working");
-  const needYouIds = !needs
-    ? []
-    : (blockedDrawingOf(needs, order.blockedPlacement) === "lane" ? needs.group!.sessions : needs.sessions).map((s) => s.id);
-  return {
-    needYou: needs ? boardColumnCount(needs, order.blockedPlacement).sessions : 0,
-    working: working ? boardColumnCount(working, order.blockedPlacement).sessions : 0,
-    needYouIds,
-  };
-}
+export { titleBarBubbles, type TitleBarBubbles } from "@shared/inbox/figures.ts";
 
 /**
  * Why Needs you sessions hold no counted ask, by cause. Each such session adds 1 to `need you`
@@ -189,6 +156,7 @@ export const NO_NEED_YOU_GAPS: NeedYouGaps = { categories: new Map(), snoozed: 0
 /** The sessions a row claims, for the rows a category can leave out. */
 function claimedSessions(item: AttentionItem): readonly string[] {
   switch (item.kind) {
+    case "workflow_run":
     case "session_control_request":
     case "session_dialog":
     case "session_blocked":
@@ -198,9 +166,11 @@ function claimedSessions(item: AttentionItem): readonly string[] {
     case "pipeline_commission":
       return item.sessionIds;
     case "session_reviews":
+    case "authoring_card":
     case "ensemble_decision":
     case "pipeline_halt":
     case "parked_finalization":
+    case "worktree_cleanup":
     case "launch_failure":
     case "voice_replies":
     case "agent_reports":
@@ -238,6 +208,7 @@ export function needYouGaps(
     for (const id of claimedSessions(item)) if (!rowCategory.has(id)) rowCategory.set(id, category);
   }
   const snoozed = new Set(snoozedSessionIds);
+  for (const row of fold.snoozedWorkflowRuns ?? []) snoozed.add(row.session.id);
   for (const row of fold.snoozedStuck ?? []) snoozed.add(row.session.id);
   const categories = new Map<InboxCategory, number>();
   let snoozedOnly = 0;
@@ -257,8 +228,10 @@ const CATEGORY_GAP_PHRASE: Record<Exclude<InboxCategory, "reports" | "replies">,
   parkedMenus: "parked on a menu",
   ensembleGates: "waiting on an ensemble gate",
   pipelines: "waiting on a pipeline",
+  workflowRuns: "waiting on a workflow",
   stuck: "stuck",
   waitingOnYou: "waiting on you",
+  worktreeCleanup: "waiting on worktree cleanup",
 };
 
 /** What the `need you` tooltip says about a held Inbox, in place of the per-session causes. */
@@ -271,17 +244,19 @@ export const NEED_YOU_HELD_SENTENCE = "Your Inbox is held until your dismissals 
  */
 export function needYouTooltip({
   needYou,
+  workflow,
   filtered,
   held,
   gaps,
 }: {
   needYou: number;
+  workflow?: boolean;
   filtered: boolean;
   held: boolean;
   gaps: NeedYouGaps;
 }): string {
   const sentences = [
-    `${plural(needYou, "session")} in Needs you across the whole fleet${filtered ? " (the Board is filtered)" : ""}`,
+    `${plural(needYou, workflow ? "session or workflow run" : "session", workflow ? "sessions or workflow runs" : "sessions")} in Needs you across the whole fleet${filtered ? " (the Board is filtered)" : ""}`,
   ];
   if (held) {
     sentences.push(NEED_YOU_HELD_SENTENCE);

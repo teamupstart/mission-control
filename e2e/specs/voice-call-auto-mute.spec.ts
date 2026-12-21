@@ -29,7 +29,7 @@ test("call auto-mute saves in either listening mode and takes effect in Always-o
   expect(response.ok()).toBe(true);
   const original = await savedConfig(daemon);
   expect(original.autoMuteDuringCalls).toBe(true);
-  expect(original.spokenReplies.holdDuringCalls).toBe(true);
+  expect([original.spokenReplies.muteDuringCalls, original.spokenReplies.holdDuringCalls]).toEqual([true, true]);
   expect(await sendHello(daemon)).toBe(200);
   await reportCall(daemon, false);
   await openVoiceTab(page, "Listening", daemon.baseURL);
@@ -142,7 +142,7 @@ test("a detected call and its end are written to the daemon log once each, namin
   await reportCall(daemon, true, available, ["us.zoom.xos"]);
   await reportCall(daemon, true, available, ["us.zoom.xos"]);
   await expect.poll(() => daemon.readLog().split("\n").filter(line => line.includes("[voice] call detected")).length).toBe(1);
-  expect(daemon.readLog()).toMatch(/\[voice\] call detected holding=yes autoMute=on detection=ok apps=us\.zoom\.xos/u);
+  expect(daemon.readLog()).toMatch(/\[voice\] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=on detection=ok apps=us\.zoom\.xos/u);
   await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold started reason=call-started unread=\d+ apps=us\.zoom\.xos/u);
 
   await reportCall(daemon, false);
@@ -151,7 +151,7 @@ test("a detected call and its end are written to the daemon log once each, namin
 
   const retrying = { available: false, reason: VOICE_CALL_POLL_RETRY + "CoreAudio busy." };
   await reportCall(daemon, true, retrying);
-  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call detected holding=yes autoMute=on detection=failing apps=unknown/u);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=on detection=failing apps=unknown/u);
 });
 
 test("a hold switched off right after the microphone changed hands names the new holder, marked unattached, in the daemon log", async ({ daemon }) => {
@@ -173,7 +173,7 @@ test("a hold switched off right after the microphone changed hands names the new
     method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ spokenReplies: { holdDuringCalls: false } }),
   });
   expect(saved.ok, await saved.text()).toBe(true);
-  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold ended reason=setting-off durationMs=\d+ unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation/u);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold ended reason=hold-off durationMs=\d+ unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation/u);
 });
 
 test("a holders message that arrives before the call-start report is marked unattached beside the report's own holder in the daemon log", async ({ daemon }) => {
@@ -191,7 +191,7 @@ test("a holders message that arrives before the call-start report is marked unat
   const report = await post("/voice/shell-report", { callActive: true, callApps: ["us.zoom.xos"], reportedAtHostUs: sampled + 1_000,
     capabilities: { "call-detection": { available: true, reason: null } } });
   expect(report.ok, await report.text()).toBe(true);
-  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call detected holding=yes autoMute=on detection=ok confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation/u);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=on detection=ok confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation/u);
   await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold started reason=call-started unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation/u);
 });
 

@@ -840,16 +840,15 @@ function toSnapshot(pr: Record<string, unknown>, state: PrSnapshot["state"]): Pr
 /** The base, default branch and merge commit of one GraphQL pull request node. */
 function refFields(
   pr: Record<string, unknown>,
-): { baseRefName: string; baseSha: string; defaultBranch: string; mergeCommitSha: string | null; mergedAt: number | null } {
+): { baseRefName: string; baseSha: string; defaultBranch: string; defaultBranchSha?: string; mergeCommitSha: string | null; mergedAt: number | null } {
   const mergeCommit = (pr.mergeCommit as { oid?: unknown } | null | undefined)?.oid;
-  const defaultBranch = (
-    (pr.repository as { defaultBranchRef?: { name?: unknown } | null } | null | undefined)?.defaultBranchRef
-  )?.name;
+  const ref = (pr.repository as { defaultBranchRef?: { name?: unknown; target?: { oid?: unknown } } } | null)?.defaultBranchRef;
   const mergedAt = typeof pr.mergedAt === "string" ? Date.parse(pr.mergedAt) : Number.NaN;
   return {
     baseRefName: typeof pr.baseRefName === "string" ? pr.baseRefName : "",
     baseSha: typeof pr.baseRefOid === "string" ? pr.baseRefOid : "",
-    defaultBranch: typeof defaultBranch === "string" ? defaultBranch : "",
+    defaultBranch: typeof ref?.name === "string" ? ref.name : "",
+    ...(typeof ref?.target?.oid === "string" ? { defaultBranchSha: ref.target.oid } : {}),
     mergeCommitSha: typeof mergeCommit === "string" && mergeCommit ? mergeCommit : null,
     mergedAt: Number.isFinite(mergedAt) ? mergedAt : null,
   };
@@ -867,10 +866,13 @@ export interface PrRefs {
   isDraft: boolean;
   headSha: string;
   headRefName: string;
+  headRepository?: string | null;
   baseRefName: string;
   /** The base branch's tip. Optional only so hand-built fixtures stay valid. */
   baseSha?: string;
   defaultBranch: string;
+  /** Current repository default tip, distinct from a merged PR's historical baseSha. */
+  defaultBranchSha?: string;
   mergeCommitSha: string | null;
   /** When it merged (epoch ms). Optional only so hand-built fixtures stay valid. */
   mergedAt?: number | null;
@@ -879,8 +881,8 @@ export interface PrRefs {
 const PR_REFS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      state isDraft headRefOid headRefName baseRefName baseRefOid mergeCommit{ oid } mergedAt
-      repository{ defaultBranchRef{ name } }
+      state isDraft headRefOid headRefName headRepository{ nameWithOwner } baseRefName baseRefOid mergeCommit{ oid } mergedAt
+      repository{ defaultBranchRef{ name target{ oid } } }
     }
   }
 }`;
@@ -912,11 +914,13 @@ export async function fetchPrRefs(
     if (typeof pr.headRefOid !== "string" || !pr.headRefOid || typeof pr.isDraft !== "boolean") {
       return { ok: false, error: "the pull request head was not reported" };
     }
+    const headRepository = (pr.headRepository as { nameWithOwner?: unknown } | null)?.nameWithOwner;
     return {
       ok: true,
       value: {
         state,
         isDraft: pr.isDraft,
+        headRepository: typeof headRepository === "string" ? headRepository : null,
         headSha: pr.headRefOid,
         headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
         ...refFields(pr),

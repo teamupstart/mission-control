@@ -148,7 +148,7 @@ function ArtifactRow({
           <div className="ensemble-action-row">
             <Tooltip label="Confirm: discard later edits and reset the existing checkout">
               <button
-                className="btn btn-primary danger"
+                className="btn btn-danger"
                 disabled={restoreDisabled}
                 onClick={() => {
                   setConfirmRestore(false);

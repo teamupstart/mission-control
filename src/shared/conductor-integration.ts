@@ -2,6 +2,7 @@ import {
   ACTIVE_SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
+  SETUP_FAMILY_INFO,
   setupFamilyFlagOn,
   type ActiveSetupDependencyId,
   type SetupFamilyId,
@@ -68,6 +69,9 @@ export function availableSetupDependencyIds(
  * of them is hidden. Families with no catalog dependencies at all (Repositories, whose rows
  * are derived) are unaffected. Callers holding rows should also keep any family a row names,
  * so a family is never withheld while it has something to show.
+ *
+ * A family that opts in with `hideWhenEmpty` (Sign-ins) is the one exception: it has nothing to
+ * say before the daemon names a connection, so it is available only through a row.
  */
 export function setupFamilyAvailable(
   family: SetupFamilyId,
@@ -76,6 +80,7 @@ export function setupFamilyAvailable(
   flagOn?: (flag: FeatureFlagId) => boolean,
 ): boolean {
   if (!setupFamilyFlagOn(family, flagOn)) return false;
+  if (SETUP_FAMILY_INFO[family].hideWhenEmpty) return false;
   const members = ACTIVE_SETUP_DEPENDENCY_IDS.filter((id) => SETUP_DEPENDENCY_INFO[id].family === family);
   return members.length === 0 || members.some((id) => setupDependencyAvailable(id, enabled));
 }

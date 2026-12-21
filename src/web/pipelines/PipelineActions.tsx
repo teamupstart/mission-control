@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import {
   PIPELINE_ACTION_INFO,
   PIPELINE_CONSOLE_INFO,
@@ -12,6 +13,7 @@ import {
   type PipelineRun,
 } from "@shared/pipeline.ts";
 import type { TerminalBackendId } from "@shared/terminal.ts";
+import { Icon } from "../components/Icon.tsx";
 import { LaunchList } from "../components/LaunchMenu.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { openPipelineConsole, runPipelineAction } from "../lib/api.ts";
@@ -116,7 +118,7 @@ function ConsoleButton({
         >
           {info.label}
           <span className="launch-caret" aria-hidden>
-            ▾
+            <Icon icon={ChevronDown} size="xs" />
           </span>
         </button>
       </Tooltip>
@@ -272,7 +274,7 @@ export function PipelineActions({
                 {info.label}
                 {opens && (
                   <span className="launch-caret" aria-hidden>
-                    ▾
+                    <Icon icon={ChevronDown} size="xs" />
                   </span>
                 )}
               </button>
@@ -295,7 +297,7 @@ export function PipelineActions({
                     different promises under one word. */}
                 Reseal an artifact
                 <span className="launch-caret" aria-hidden>
-                  ▾
+                  <Icon icon={ChevronDown} size="xs" />
                 </span>
               </button>
             </Tooltip>

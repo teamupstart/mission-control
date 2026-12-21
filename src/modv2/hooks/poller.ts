@@ -3,7 +3,7 @@ import type { DaemonResult } from "../../mod/client.ts";
 import { askKeys, freshAsks, noticesBetween, snapshotOf, type InboxSnapshot, type Notice } from "./notices.ts";
 import { nextPollDelay, type PollContext } from "./poll-policy.ts";
 import { isModApiRefusal } from "./version.ts";
-import { countsFromInbox, foremanStateOf, initialStatus, kindsFromInbox, sameStatus, type DegradedBy, type MissionStatus } from "./status.ts";
+import { countsFromInbox, foremanStateOf, initialStatus, kindsFromInbox, sameStatus, sessionsFromInbox, type DegradedBy, type MissionStatus } from "./status.ts";
 
 /**
  * Everything the poller does to the outside world, injected, so a test drives it with fakes and a
@@ -110,6 +110,7 @@ export function createPoller(deps: PollerDeps): Poller {
       health: "healthy",
       counts: countsFromInbox(inbox.counts),
       kinds: kindsFromInbox(inbox.kindCounts),
+      sessions: sessionsFromInbox(inbox.sessions),
       foreman: foremanStateOf(inbox.foreman),
       daemonUrl: deps.daemonUrl,
     };

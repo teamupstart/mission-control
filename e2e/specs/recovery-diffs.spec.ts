@@ -166,6 +166,9 @@ test("open Session history moves an ended session's diff from pending to saved w
   });
   await page.reload();
   await expect(checkout).toContainText(`Restoring to /tmp/open-restore… ${reason}`);
+  // The open restore keeps the history polling every 5 s. Stop answering through the route
+  // before teardown stops the daemon, or a poll caught in flight fails the test.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("a recoverable session keeps its held checkout visible before any end request", async ({ dashboard: page, daemon }) => {

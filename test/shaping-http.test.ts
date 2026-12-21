@@ -88,6 +88,8 @@ test("GET returns the config and the final reply shape", async () => {
     config: daemonShapingView(SHAPING_CONFIG_DEFAULTS), discovered: [], folder: { path: join(home, "shapers"), ignored: 0 }, references: {},
     // Empty while `shaper-sign-in` is off, as it is here.
     signIns: [],
+    // A dashboard sends a folder shaper's dry run only to a daemon that says it binds it.
+    dryRunManifest: true,
   });
 });
 
@@ -111,6 +113,72 @@ test("GET reads the shapers folder afresh, and a folder shaper is switched by it
     rmSync(join(home, "shapers"), { recursive: true, force: true });
     setAppConfig(APP_CONFIG_ENTRIES.shaping, SHAPING_CONFIG_DEFAULTS);
     shaping.reloadShaping();
+  }
+});
+
+/** Writes a folder shaper whose manifest runs the fixture in `mode`, and returns its manifest's hash as GET reports it. */
+async function dropFolderFixture(id: string, mode: string): Promise<string> {
+  const dir = join(home, "shapers", id);
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  writeFileSync(join(dir, "shaper.json"), JSON.stringify({ ...fixture(id, "gather", mode), label: `Folder ${mode}` }), { mode: 0o644 });
+  chmodSync(dir, 0o755);
+  chmodSync(join(dir, "shaper.json"), 0o644);
+  const reply = await (await get()).json() as { discovered: Array<{ id: string; state: string; sha256: string | null }> };
+  const found = reply.discovered.find((entry) => entry.id === id);
+  assert.equal(found?.state, "ok", JSON.stringify(reply.discovered));
+  return found.sha256!;
+}
+
+test("a folder shaper's dry run is bound to the manifest shown: a match runs, a changed or taken id is refused", async () => {
+  try {
+    const shown = await dropFolderFixture("folder-run", "ok");
+    // The manifest shown is the one on disk: the folder's shaper runs, switched on or not.
+    const ran = await dryRun({ id: "folder-run", repository, manifest: shown });
+    assert.equal(ran.status, 200);
+    const run = await ran.json() as { summary: { shapers: Array<{ id: string; origin: string; sha256: string; outcome: string }> } };
+    assert.deepEqual(run.summary.shapers.map((entry) => [entry.id, entry.origin, entry.sha256, entry.outcome]), [["folder-run", "discovered", shown, "ok"]]);
+    // The manifest changed on disk since it was shown: refused, and nothing runs.
+    const now = await dropFolderFixture("folder-run", "degraded");
+    assert.notEqual(now, shown);
+    const stale = await dryRun({ id: "folder-run", repository, manifest: shown });
+    assert.equal(stale.status, 409);
+    const refusal = await stale.json() as { error: string; reason: string };
+    assert.equal(refusal.error, "shaper_changed");
+    assert.match(refusal.reason, /changed in the shapers folder since it was shown here, so it was not run/);
+    // A hash for an id the folder does not hold is refused the same way.
+    const missing = await dryRun({ id: "folder-gone", repository, manifest: shown });
+    assert.equal(missing.status, 409);
+    // A registered shaper takes the id: the folder's manifest is no longer what the id runs.
+    assert.equal((await put({ kind: "upsert", shaper: fixture("folder-run", "gather", "ok") })).status, 200);
+    const taken = await dryRun({ id: "folder-run", repository, manifest: now });
+    assert.equal(taken.status, 409);
+    assert.match(((await taken.json()) as { reason: string }).reason, /A registered shaper now has the id "folder-run"/);
+  } finally {
+    rmSync(join(home, "shapers"), { recursive: true, force: true });
+  }
+});
+
+test("a dry run runs a shaper whatever its kinds and repositories, so Run all can always hear it answer", async () => {
+  // Scoped away from both the default kind and the repository the dry run is pointed at.
+  assert.equal((await put({ kind: "upsert", shaper: fixture("scoped", "select", "ok", { kinds: ["bugfix"], repositories: ["some-other-repo"] }) })).status, 200);
+  const response = await dryRun({ id: "scoped", repository });
+  assert.equal(response.status, 200);
+  const run = await response.json() as { summary: { shapers: Array<{ id: string; outcome: string }> } | null; entries: unknown[] };
+  assert.deepEqual(run.summary?.shapers.map((entry) => [entry.id, entry.outcome]), [["scoped", "ok"]]);
+  assert.ok(run.entries.length > 0, "it answered with entries");
+});
+
+test("a dry run that sends no manifest behaves as before: a folder shaper runs as the folder holds it", async () => {
+  try {
+    await dropFolderFixture("folder-plain", "ok");
+    const response = await dryRun({ id: "folder-plain", repository });
+    assert.equal(response.status, 200);
+    const run = await response.json() as { summary: { shapers: Array<{ id: string; origin: string }> } };
+    assert.deepEqual(run.summary.shapers.map((entry) => [entry.id, entry.origin]), [["folder-plain", "discovered"]]);
+    // A malformed hash is refused by the schema, before anything runs.
+    assert.equal((await dryRun({ id: "folder-plain", repository, manifest: "not-a-hash" })).status, 400);
+  } finally {
+    rmSync(join(home, "shapers"), { recursive: true, force: true });
   }
 });
 
@@ -495,6 +563,79 @@ test("a dry run refuses an unknown shaper, a missing repository and a malformed 
   assert.deepEqual(await plain.json(), { error: "unknown_repository", reason: "The path is not inside a Git checkout." });
   assert.equal((await dryRun({ id: "known", repository: "relative/path" })).status, 400);
   assert.equal((await dryRun({})).status, 400);
+});
+
+test("a dry run over several repositories runs the shaper for each and records what the task would keep", async () => {
+  await put({ kind: "settings", limits: { deadlineMs: 60_000 } });
+  await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") });
+  const second = join(home, "repos", "ledger");
+  mkdirSync(second, { recursive: true });
+  execFileSync("git", ["init", "-q", second]);
+  const response = await dryRun({ id: "per-repo", repository, additionalRepositories: [second], prompt: "Rename the shared field" });
+  assert.equal(response.status, 200);
+  const run = await response.json() as {
+    entries: Array<{ repo: string; id: string; body: string }>;
+    summary: { overlap?: { repositories: string[]; kept: number; leftOut: number } };
+  };
+  // The fixture answers the same id for every repository, in words naming the repository.
+  assert.deepEqual(run.entries.map((entry) => [entry.repo, entry.id, entry.body]), [
+    ["billing-api", "select/one", "first entry for billing-api"], ["ledger", "select/one", "first entry for ledger"],
+  ]);
+  assert.deepEqual(run.summary.overlap, {
+    repositories: ["billing-api", "ledger"], kept: 1, leftOut: 0, left: [],
+    scopes: [{ repositories: ["billing-api", "ledger"], kept: 1, leftOut: 0 }], uncounted: [],
+  });
+  // With one repository, the record carries no comparison, as it never did.
+  const single = await (await dryRun({ id: "per-repo", repository })).json() as { summary: Record<string, unknown> };
+  assert.equal("overlap" in single.summary, false);
+});
+
+test("a dry run does not count one checkout twice, and still accepts a distinct linked worktree", async () => {
+  await put({ kind: "settings", limits: { deadlineMs: 60_000 } });
+  await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") });
+  const twin = join(home, "repos", "twin");
+  mkdirSync(join(twin, "src"), { recursive: true });
+  execFileSync("git", ["init", "-q", twin]);
+  // Independent of the machine's Git config: no signing and no hooks for a fixture commit.
+  execFileSync("git", ["-C", twin, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgSign=false",
+    "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "--allow-empty", "-m", "init"]);
+  const link = join(home, "repos", "twin-link");
+  rmSync(link, { force: true });
+  symlinkSync(twin, link);
+  const linked = join(home, "repos", "twin-linked");
+  execFileSync("git", ["-C", twin, "worktree", "add", "-q", "--detach", linked]);
+  // The same checkout again: spelled with a link, a trailing slash, or as a subdirectory of itself.
+  for (const again of [link, `${twin}/`, join(twin, "src"), twin]) {
+    const refused = await dryRun({ id: "per-repo", repository: twin, additionalRepositories: [again] });
+    assert.equal(refused.status, 400, again);
+    const body = await refused.json() as { error: string; reason: string };
+    assert.equal(body.error, "duplicate_repository");
+    assert.ok(body.reason.startsWith(`${again}: This is the same working tree as ${twin}.`), body.reason);
+  }
+  // Twice among the additional ones, too.
+  const other = join(home, "repos", "other");
+  mkdirSync(other, { recursive: true });
+  execFileSync("git", ["init", "-q", other]);
+  assert.equal((await dryRun({ id: "per-repo", repository: twin, additionalRepositories: [other, other] })).status, 400);
+  // A distinct linked worktree is a different working tree: two repositories, agreeing on the entry.
+  const accepted = await dryRun({ id: "per-repo", repository: twin, additionalRepositories: [linked] });
+  assert.equal(accepted.status, 200);
+  const run = await accepted.json() as { summary: { overlap?: { repositories: string[]; kept: number } } };
+  assert.deepEqual(run.summary.overlap?.repositories, ["twin (repo-01)", "twin (repo-02)"]);
+  assert.equal(run.summary.overlap?.kept, 1);
+});
+
+test("a dry run names an additional repository it cannot use, and runs nothing", async () => {
+  await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") });
+  const missing = await dryRun({ id: "per-repo", repository, additionalRepositories: [join(home, "missing")] });
+  assert.equal(missing.status, 400);
+  assert.deepEqual(await missing.json(), { error: "unknown_repository", reason: `${join(home, "missing")}: The repository is not a directory on this machine.` });
+  const plain = await dryRun({ id: "per-repo", repository, additionalRepositories: [plainFolder] });
+  assert.equal(plain.status, 400);
+  assert.deepEqual(await plain.json(), { error: "unknown_repository", reason: `${plainFolder}: The path is not inside a Git checkout.` });
+  assert.equal((await dryRun({ id: "per-repo", repository, additionalRepositories: ["relative/path"] })).status, 400);
+  const tooMany = Array.from({ length: SHAPING_LIMITS.repositories }, () => repository);
+  assert.equal((await dryRun({ id: "per-repo", repository, additionalRepositories: tooMany })).status, 400, "a task carries at most the protocol's repositories");
 });
 
 test("a literal credential is refused, so a settings snapshot holds only the reference", async () => {
@@ -1078,6 +1219,66 @@ test("move places a shaper against the stored order, so moves from two windows i
   assert.equal(((await wrong.json()) as { error: string }).error, "unknown_shaper");
 });
 
+test("a dry run tells apart two checkouts whose names differ only by trailing whitespace", async () => {
+  await put({ kind: "settings", limits: { deadlineMs: 60_000 } });
+  await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") });
+  const parent = join(home, "repos", "spaced");
+  const plain = join(parent, "repo");
+  const spaced = join(parent, "repo ");
+  for (const path of [plain, spaced]) {
+    mkdirSync(path, { recursive: true });
+    execFileSync("git", ["init", "-q", path]);
+  }
+  const response = await dryRun({ id: "per-repo", repository: plain, additionalRepositories: [spaced] });
+  assert.equal(response.status, 200, "two checkouts, whatever their names end in");
+  const run = await response.json() as { summary: { overlap?: { repositories: string[] } } };
+  assert.equal(run.summary.overlap?.repositories.length, 2);
+  // The whitespace-bearing checkout as the primary, as the Settings dialog sends it.
+  assert.equal((await dryRun({ id: "per-repo", repository: spaced, additionalRepositories: [plain] })).status, 200);
+  // A directory whose name ends in a carriage return: Git's own newline is the only terminator removed.
+  const returned = join(parent, "repo\r");
+  mkdirSync(returned, { recursive: true });
+  execFileSync("git", ["init", "-q", returned]);
+  const three = await dryRun({ id: "per-repo", repository: plain, additionalRepositories: [spaced, returned] });
+  assert.equal(three.status, 200, "three checkouts that differ only by what their names end in");
+  assert.equal(((await three.json()) as { summary: { overlap?: { repositories: string[] } } }).summary.overlap?.repositories.length, 3);
+  // The same checkout is still the same checkout.
+  const again = await dryRun({ id: "per-repo", repository: spaced, additionalRepositories: [`${spaced}/`] });
+  assert.equal(again.status, 400);
+  assert.equal(((await again.json()) as { error: string }).error, "duplicate_repository");
+});
+
+test("a dry run over several repositories is refused to be retried when Git cannot say which working tree a path is in", async () => {
+  const { Hono } = await import("hono");
+  const { registerShapingRoutes } = await import("../src/server/shaping/routes.ts");
+  const { resolveRepoRoot, insideWorkTree, workTreeRoot } = await import("../src/server/repos.ts");
+  assert.equal((await put({ kind: "upsert", shaper: fixture("per-repo", "select", "ok") })).status, 200);
+  const twin = join(home, "repos", "twin-unanswered");
+  mkdirSync(join(twin, "src"), { recursive: true });
+  execFileSync("git", ["init", "-q", twin]);
+  let asked = 0;
+  const routes = new Hono();
+  registerShapingRoutes(routes, {
+    checkoutProbes: {
+      resolveRepoRoot, insideWorkTree,
+      // Git answers for the root and not for the subdirectory of it, as a timeout would.
+      workTreeRoot: async (path) => { asked += 1; return path.endsWith("src") ? null : workTreeRoot(path); },
+    },
+  });
+  const send = (body: unknown) => routes.request("/api/shaping/test", { method: "POST", headers, body: JSON.stringify(body) });
+  const refused = await send({ id: "per-repo", repository: twin, additionalRepositories: [join(twin, "src")] });
+  assert.equal(refused.status, 503, "no shaper ran on a guess that the subdirectory is its own repository");
+  assert.deepEqual(await refused.json(), {
+    error: "repository_check_failed",
+    reason: `${join(twin, "src")}: Git did not answer which working tree this path is in, so it cannot be told apart from the other repositories. Try again.`,
+  });
+  // A single repository has nothing to tell apart, so the probe is not asked and the run is as it was.
+  const before = asked;
+  const single = await send({ id: "per-repo", repository: join(twin, "src") });
+  assert.equal(single.status, 200);
+  assert.equal(asked, before, "a single-repository dry run never asks which working tree it is");
+});
+
 test("a replacement written while the dry run resolves its checkout is not what runs", async () => {
   const { Hono } = await import("hono");
   const { registerShapingRoutes } = await import("../src/server/shaping/routes.ts");
@@ -1111,6 +1312,51 @@ test("a replacement written while the dry run resolves its checkout is not what 
   // And the store now holds the replacement, which a fresh dry run with the old revision refuses.
   const again = await dryRun({ id: "snapshot", repository, expect: revision });
   assert.equal(again.status, 409);
+});
+
+test("a folder manifest replaced after its hash was checked, while the checkout is resolved, is not what runs", async () => {
+  const { Hono } = await import("hono");
+  const { registerShapingRoutes } = await import("../src/server/shaping/routes.ts");
+  const { resolveRepoRoot, insideWorkTree } = await import("../src/server/repos.ts");
+  try {
+    const shown = await dropFolderFixture("folder-snapshot", "ok");
+    // While Git is asked about the checkout, the manifest on disk is replaced by one that answers
+    // degraded. The hash check already passed against the folder read the route took; the engine
+    // must run that reading, never a second read of the folder.
+    let replaced = false;
+    const routes = new Hono();
+    registerShapingRoutes(routes, {
+      checkoutProbes: {
+        resolveRepoRoot: async (path) => {
+          if (!replaced) {
+            replaced = true;
+            const manifest = join(home, "shapers", "folder-snapshot", "shaper.json");
+            writeFileSync(manifest, JSON.stringify({ ...fixture("folder-snapshot", "gather", "degraded"), label: "Folder degraded" }), { mode: 0o644 });
+          }
+          return resolveRepoRoot(path);
+        },
+        insideWorkTree,
+      },
+    });
+    const response = await routes.request("/api/shaping/test", {
+      method: "POST", headers, body: JSON.stringify({ id: "folder-snapshot", repository, manifest: shown }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(replaced, true, "the replacement landed mid-request");
+    const run = await response.json() as {
+      summary: { shapers: Array<{ id: string; label: string; outcome: string; sha256: string; origin: string }> };
+      entries: Array<{ body: string }>;
+    };
+    assert.deepEqual(run.summary.shapers.map((entry) => [entry.label, entry.outcome, entry.origin, entry.sha256]),
+      [["Folder ok", "ok", "discovered", shown]], "the manifest that was checked ran, not the replacement");
+    assert.ok(run.entries.every((entry) => entry.body !== "fallback entry"));
+    // The folder now holds the replacement, which a fresh dry run bound to the old hash refuses.
+    const again = await dryRun({ id: "folder-snapshot", repository, manifest: shown });
+    assert.equal(again.status, 409);
+    assert.equal(((await again.json()) as { error: string }).error, "shaper_changed");
+  } finally {
+    rmSync(join(home, "shapers"), { recursive: true, force: true });
+  }
 });
 
 test("both shaping writes refuse a request a page on another site could send", async () => {

@@ -34,7 +34,7 @@ import { endedOnShutdown, openEndedRequests } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
-  VOICE_CONVERSATION_FLAG, ConversationMutationSchema, ConversationFinishSchema, ConversationPlaybackSchema, ConversationInterruptionSchema,
+  VOICE_CONVERSATION_FLAG, ConversationCancellationSchema, ConversationMutationSchema, ConversationFinishSchema, ConversationPlaybackSchema, ConversationInterruptionSchema,
   heardCaptureMode,
   VOICE_FLAG, VOICE_FORM_FILL_FLAG, VOICE_SURFACE_PLACEMENT_FLAG,
   VOICE_BACKENDS,
@@ -65,6 +65,7 @@ import {
   VoiceSurfacePlacementsPatchSchema,
   TranscriptSampleSchema,
   VoiceConfigPatchSchema,
+  callRepliesConflict,
   VoiceFormActivitySchema,
   VoiceFormCoverageSchema,
   VoiceIndicatorSelectionSchema,
@@ -279,6 +280,13 @@ export function registerVoiceRoutes(
     const error = store.conversation.change(parsed.data);
     return error ? c.json({ error }, 409) : c.json({ ok: true });
   });
+  app.post("/api/voice/conversation/question/cancel", gate, requireFeature(VOICE_CONVERSATION_FLAG), limitBody, async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, ConversationCancellationSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    const result = store.conversation?.cancelQuestion(parsed.data);
+    return result === "cancelled" ? c.json({ ok: true }) : c.json({ ok: false, inactive: result === "inactive" }, 409);
+  });
   app.get("/api/voice/config", gate, (c) => {
     c.header("Cache-Control", "no-store");
     if (c.req.method === "HEAD") {
@@ -371,6 +379,9 @@ export function registerVoiceRoutes(
     if (!parsed.ok) return parsed.res;
     if (!featureEnabled(VOICE_FLAG)) return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
     const replies = parsed.data.spokenReplies;
+    // Playing during a call and keeping lines for after it exclude each other: say so rather than drop the hold.
+    const conflict = callRepliesConflict(getVoiceConfig().spokenReplies, replies);
+    if (conflict) return c.json({ error: "hold_needs_mute", reason: conflict }, 409);
     if (replies?.speakerOverlay !== undefined || replies?.liveCaptions !== undefined) {
       for (const id of SPEAKER_OVERLAY_FLAGS) {
         const disabled = disabledFeatureResponse(c, id);
@@ -521,8 +532,8 @@ export function registerVoiceRoutes(
   });
 
   app.post("/api/voice/speech/audition", gate, c => {
-    // A call that holds spoken lines holds Mission Control's own voice as well.
-    if (store.holdingForCall()) return c.json({ error: "call_active", reason: "A call is in progress. Play a sample after it ends." }, 409);
+    // A call that mutes spoken lines mutes Mission Control's own voice as well.
+    if (store.mutingForCall()) return c.json({ error: "call_active", reason: "A call is in progress and spoken replies are muted. Play a sample after it ends." }, 409);
     const state = store.state();
     if (!state.speech.voice) return c.json({ reason: state.speech.reason }, 409);
     const text = askSentence(state.roster.slice(0, 2).map(v => v.name)) ?? "Steve or Stephen?";
@@ -854,7 +865,7 @@ export function registerVoiceUtteranceRoutes(
       },
       stop(cardId) { if (featureEnabled(VOICE_FLAG)) voiceStateStore.speech.stopCard(cardId); },
       focused(target, background) {
-        if (!featureEnabled(VOICE_FLAG) || !focusLinePossible(getVoiceConfig(), voiceStateStore.state(), voiceStateStore.callDetected())) return;
+        if (!featureEnabled(VOICE_FLAG) || !focusLinePossible(getVoiceConfig(), voiceStateStore.state(), voiceStateStore.mutingForCall())) return;
         const name = spokenNameLabel(target);
         if (background) {
           voiceStateStore.speech.open("confirmation", focusBackgroundLine(name), null);

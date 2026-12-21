@@ -3,7 +3,13 @@ import { PRIORITY_LABELS, TASK_KIND_INFO } from "@shared/task.ts";
 import type { Task } from "@shared/types.ts";
 import { BLOCKER_KIND_LABELS } from "./blocker.ts";
 import { relativeTime } from "./format.ts";
-import { matchesEveryWord, pathLeaf } from "./search-text.ts";
+import {
+  findSearchMatches,
+  findUncoveredSearchMatch,
+  matchesEveryWord,
+  parseSearchTerms,
+  pathLeaf,
+} from "./search-text.ts";
 
 /**
  * Search and filtering for the backlog, shared by the Board's Backlog column and the Line's
@@ -54,7 +60,7 @@ export const AUTOPILOT_FACET_LABELS: Record<BacklogAutopilotFacet, string> = {
 };
 
 export function backlogFilterActive(filter: BacklogFilter): boolean {
-  return filter.query.trim() !== "" || filter.deps.length > 0 || filter.autopilot.length > 0;
+  return parseSearchTerms(filter.query).length > 0 || filter.deps.length > 0 || filter.autopilot.length > 0;
 }
 
 /** How many facet values are checked, for the Filter button's badge. Search is not counted. */
@@ -94,20 +100,22 @@ export function backlogSearchFields(task: Task): (string | null | undefined)[] {
     blocker?.reason,
     blocker?.waitingOn,
     hibernation?.failure?.reason,
-    // The switch prints a bare ON/OFF. Indexed as ONE hyphenated word, because query words
+    // The switch prints a bare ON/OFF. Indexed as separate fields so "on" and "autopilot-on"
+    // never form a quoted phrase across a synthetic seam, and because unquoted query words
     // match independently: a two-word "autopilot on" would let "on" land in any other field
     // ("mission-control", "production"), so a parked card would answer "autopilot on" too.
-    // Neither token is a substring of the other, and neither occurs in ordinary card text.
-    // Hibernated tasks carry no autopilot switch and are never scheduled by autopilot.
-    hibernated ? null : task.enabled ? "on\nautopilot-on" : "off\nautopilot-off",
+    // Neither hyphenated token is a substring of the other, and neither occurs in ordinary
+    // card text. Hibernated tasks carry no autopilot switch and are never scheduled by autopilot.
+    ...(hibernated ? [] : task.enabled ? ["on", "autopilot-on"] : ["off", "autopilot-off"]),
     hibernated || task.enabled ? null : "autopilot will skip this",
     relativeTime(hibernated ? (hibernation?.hibernatedAt ?? task.updatedAt) : task.createdAt),
   ];
 }
 
 /**
- * Whether a task matches the search text: every whitespace-separated word must appear
- * somewhere on its card (see `backlogSearchFields`).
+ * Whether a task matches the search text: every parsed search term (each unquoted word and
+ * each double-quoted exact phrase) must appear within a searchable field on its card
+ * (see `backlogSearchFields`).
  */
 export function matchesBacklogSearch(task: Task, query: string): boolean {
   return matchesEveryWord(backlogSearchFields(task), query);
@@ -194,65 +202,50 @@ const EXCERPT_AFTER = 72;
 
 /**
  * The piece of a task's text (its intent) that explains why the search kept a card whose
- * title does not show the match, or null when the title already shows every word or the
- * task text does not hold one.
+ * title does not show the match, or null when the title already shows every search term or
+ * the task text does not hold one.
  *
  * The search reaches the task text, which the card only puts in a tooltip, so without this
  * a search for "content" kept ten cards and marked a word on one of them. The excerpt is
- * taken around the earliest query word the title is missing, collapsed to one line and cut
- * at word boundaries, with an ellipsis on each side that was cut.
+ * taken around the earliest query term (word or quoted phrase) the title is missing,
+ * collapsed to one line and cut at word boundaries, with an ellipsis on each side that was cut.
  */
 export function taskTextExcerpt(
   task: Pick<Task, "title" | "intent">,
   query: string,
   lead: number = EXCERPT_LEAD,
 ): string | null {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return null;
-  const title = task.title.toLowerCase();
-  const missing = words.filter((word) => !title.includes(word));
-  if (missing.length === 0) return null;
   const text = (task.intent ?? "").replace(/\s+/g, " ").trim();
-  const lower = text.toLowerCase();
-  let at = -1;
-  let word = "";
-  for (const candidate of missing) {
-    const found = lower.indexOf(candidate);
-    if (found !== -1 && (at === -1 || found < at)) {
-      at = found;
-      word = candidate;
-    }
-  }
-  if (at === -1) return null;
-  let start = Math.max(0, at - lead);
-  let end = Math.min(text.length, at + word.length + EXCERPT_AFTER);
+  const match = findUncoveredSearchMatch(text, task.title, query);
+  if (!match) return null;
+  let start = Math.max(0, match.start - lead);
+  let end = Math.min(text.length, match.end + EXCERPT_AFTER);
   // Where a cut falls inside a word, move it to the nearest space inside the window, so the
   // excerpt never opens or closes on half a word. A cut already on a word boundary stays, and
-  // the matched word itself is never cut.
+  // the matched term itself is never cut.
   if (start > 0 && text[start - 1] !== " ") {
     const space = text.indexOf(" ", start);
-    if (space !== -1 && space < at) start = space + 1;
+    if (space !== -1 && space < match.start) start = space + 1;
   }
   if (end < text.length && text[end] !== " ") {
     const space = text.lastIndexOf(" ", end);
-    if (space > at + word.length) end = space;
+    if (space > match.end) end = space;
   }
   return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
 }
 
 /**
- * Split text into runs that do and do not match a search word, for drawing the match.
- * Case-insensitive, and every word in the query is marked wherever it occurs.
+ * Split text into runs that do and do not match a search term (a word or quoted phrase),
+ * for drawing the match. Case-insensitive, and every term in the query is marked wherever
+ * it occurs using the same normalization as search matching.
  */
 export function searchHighlights(text: string, query: string): Array<{ text: string; hit: boolean }> {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0 || text === "") return [{ text, hit: false }];
-  const lower = text.toLowerCase();
+  if (text === "") return [{ text, hit: false }];
+  const matches = findSearchMatches(text, query);
+  if (matches.length === 0) return [{ text, hit: false }];
   const marked: boolean[] = Array.from({ length: text.length }, () => false);
-  for (const word of words) {
-    for (let at = lower.indexOf(word); at !== -1; at = lower.indexOf(word, at + 1)) {
-      marked.fill(true, at, at + word.length);
-    }
+  for (const match of matches) {
+    marked.fill(true, match.start, match.end);
   }
   const runs: Array<{ text: string; hit: boolean }> = [];
   for (let i = 0; i < text.length; i++) {

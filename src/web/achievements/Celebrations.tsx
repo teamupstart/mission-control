@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { LEVELS, MAX_LEVEL, yeggeLabel, type AchievementsView } from "@shared/achievements.ts";
 import {
   backOnHeadline,
@@ -16,6 +17,7 @@ import {
 } from "@shared/achievement-celebrations.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { VOICE_FLAG, type VoiceState } from "@shared/voice.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "../components/Overlay.tsx";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
@@ -124,7 +126,7 @@ export function UnlockRibbon({
       </Tooltip>
       <Tooltip label="Dismiss">
         <button type="button" className="icon-btn" aria-label="Dismiss achievement" onClick={onClose}>
-          ✕
+          <Icon icon={X} size="md" />
         </button>
       </Tooltip>
       <span className="unlock-ribbon-drain" aria-hidden style={{ animationDuration: `${RIBBON_MS}ms` }} />
@@ -191,7 +193,9 @@ function DialogHead({ title, onClose }: { title: string; onClose: () => void }):
     <header className="modal-head">
       <h2>{title}</h2>
       <Tooltip label="Close (Escape)">
-        <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>✕</button>
+        <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+          <Icon icon={X} size="md" />
+        </button>
       </Tooltip>
     </header>
   );

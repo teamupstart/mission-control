@@ -91,7 +91,7 @@ const state = async (id: string): Promise<IntentMismatchRead> => {
 };
 const answer = (reviewId: string, action: "answer" | "dismiss", choice?: "accept" | "keep", extra: Record<string, unknown> = {}) =>
   app.request(`/api/reviews/${reviewId}/resolve`, {
-    method: "POST", headers: operator,
+    method: "POST", headers: { ...operator, "sec-fetch-site": "same-origin" },
     body: JSON.stringify({
       action, by: "human",
       ...(choice ? { selections: [{ decisionId: INTENT_PROPOSAL_DECISION, selected: [choice], other: null }] } : {}),

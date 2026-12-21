@@ -169,19 +169,25 @@ test("the manifest is an explicit list, never a prefix catch-all", () => {
 });
 
 test("every mutating HTTP/MCP operation has exactly one phase owner or explicit exclusion", async () => {
-  const { WORKFLOW_ACTION_ROUTES } = await import("../src/shared/workflow-actions.ts");
+  const { WORKFLOW_ACTION_ROUTES, recoveryRoutes } = await import("../src/shared/workflow-actions.ts");
   const { ACTION_EXCLUSIONS } = await import("../src/shared/telemetry-sources/action-exclusions.ts");
   const canonical = (method: string, path: string) => `${method.toUpperCase()} ${path.replace(/:[A-Za-z]+/g, ":id")}`;
   const accounted = [...PRIMARY_ACTION_ROUTES, ...WORKFLOW_ACTION_ROUTES, ...ACTION_EXCLUSIONS].map(([method, path]) => canonical(method, path));
   assert.equal(new Set(accounted).size, accounted.length, "no route may count in two phases");
   // Route groups registered from their own module are part of the same surface.
-  const source = ["routes.ts", "shaping/routes.ts", "shaping/sign-in/routes.ts", "report-routes.ts", "copilot/routes.ts"]
+  const source = ["routes.ts", "shaping/routes.ts", "shaping/sign-in/routes.ts", "report-routes.ts", "copilot/routes.ts",
+    "workflows/library-mcp.ts"]
     .map((file) => readFileSync(new URL(`../src/server/${file}`, import.meta.url), "utf8")).join("\n");
   const routes = [...source.matchAll(/app\.(post|put|patch|delete)\(\s*"([^"]+)"/g)].map((m) => canonical(m[1]!, m[2]!));
+  const recovery = [...source.matchAll(/postRecovery\(app, "([^"]+)"/g)].map(match => match[1]!);
+  assert.deepEqual(recovery.sort(), Object.keys(recoveryRoutes).sort(), "register each recovery action exactly once");
+  const recoveryPosts = Object.values(recoveryRoutes).map(route => canonical("POST", route.path));
+  routes.push(...recoveryPosts);
   assert.deepEqual(routes.filter((r) => !accounted.includes(r)), [], "new operations must declare ownership or an exclusion");
   // An exclusion may also name a read a feature keeps out of telemetry (every achievements route is
   // listed, reads included), so a claim is checked against every registered route, GETs too.
   const registered = [...source.matchAll(/app\.(get|post|put|patch|delete)\(\s*"([^"]+)"/g)].map((m) => canonical(m[1]!, m[2]!));
+  registered.push(...recoveryPosts);
   assert.deepEqual(accounted.filter((r) => !registered.includes(r)), [], "the manifest may not claim hooks that do not exist");
 });
 

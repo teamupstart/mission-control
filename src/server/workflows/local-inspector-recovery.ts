@@ -59,10 +59,12 @@ export function nextStep(error: unknown, code: string, missing: readonly Missing
   const targets: FollowUp["targets"] = [];
   for (const audit of audits) for (const handle of audit.handles) {
     const links = raw?.interactions.filter(i => i.consumer === handle.evidenceHandleId) ?? [];
-    if (audit.operation !== "search" && !links.length) continue;
+    const owed = missing.filter(m => m.handle === handle.evidenceHandleId);
+    const preserveUntruncatedSearch = audit.operation === "search" && !audit.truncated && !audit.hasNextPage
+      && !audit.continued && audit.handles.length < INSPECTOR_UNIT_SATURATION && (kind === "correct" || !raw);
+    if (!links.length && !owed.length && !preserveUntruncatedSearch) continue;
     // A hit may already have a disposition for another edit. Preserve that
     // link as well as every missing disposition on the same audited handle.
-    const owed = missing.filter(m => m.handle === handle.evidenceHandleId);
     if (!links.length && !owed.length) targets.push({ path: handle.path, range: handle.range });
     for (const { source, edit } of [...links, ...owed]) {
       // A rejected reply can invent assignment IDs. Retain the audited

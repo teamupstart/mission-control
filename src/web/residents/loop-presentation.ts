@@ -64,7 +64,7 @@ export function residentLoopSearchFields(loop: ResidentLoopDetails, session: Ses
   return compactionSummary ? [summary, compactionSummary] : [summary];
 }
 
-export function residentLoopActions(mark: ResidentSessionMark): { label: string; action: ResidentControlAction }[] {
+export function residentLoopActions(mark: ResidentSessionMark, restartOnSameProfile = false): { label: string; action: ResidentControlAction }[] {
   if (!mark.loop) return [];
   // On call there is no loop to pause or run: the operator's message is what wakes it.
   const actions: { label: string; action: ResidentControlAction }[] = residentMarkOnCall(mark) ? [] : [
@@ -72,6 +72,7 @@ export function residentLoopActions(mark: ResidentSessionMark): { label: string;
     mark.loop.runRequestedAt === null ? { label: "Run now", action: "run-now" } : { label: "Cancel queued run", action: "cancel-run-now" },
   ];
   if (mark.changedTo !== null) actions.push({ label: "Restart on new profile", action: "restart" });
+  else if (restartOnSameProfile) actions.push({ label: "Restart resident", action: "restart" });
   return actions;
 }
 

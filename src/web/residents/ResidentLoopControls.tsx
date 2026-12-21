@@ -1,6 +1,8 @@
 import { Fragment, useContext, useEffect, useState } from "react";
 import type { Session } from "@shared/types.ts";
 import { residentRestartRequestId } from "@shared/residents.ts";
+import { RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { authorizeResidentLaunch } from "../lib/session-control-authorization.ts";
 import { controlResident, type ResidentControlAction } from "./api.ts";
@@ -85,24 +87,26 @@ export function ResidentLoopControls({ mark, menu = false, feedback, sessionId, 
   const { busy, error } = feedback ? feedback.value ?? idleFeedback : localFeedback;
   const setFeedback = feedback?.onChange ?? setLocalFeedback;
   const promptToComplete = useContext(ResidentRestartPromptContext);
+  const restartOnSameProfile = useFeatureFlag(RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID);
   if (!mark.loop) return null;
   const act = async (action: ResidentControlAction) => {
-    if (action === "restart" && mark.changedTo !== null) {
+    const revision = action === "restart" ? mark.changedTo ?? mark.revision : undefined;
+    if (revision !== undefined) {
       // A replacement is a new launch. Arm its own click before awaiting anything; the
       // manager checks the new pinned revision's authority, never the old run's grant.
       authorizeResidentLaunch({
         requestId: residentRestartRequestId(mark.runId),
         profileId: mark.profileId,
-        revision: mark.changedTo,
+        revision,
       });
     }
     setFeedback({ busy: true, error: null });
     let failure: string | null = null;
     try {
       // A restart launches exactly the revision its click armed, or is refused.
-      await controlResident(mark.runId, action, action === "restart" && mark.changedTo !== null ? mark.changedTo : undefined);
+      await controlResident(mark.runId, action, revision);
       // Restart leaves the original task open; offer to complete it now, from wherever this was.
-      if (action === "restart") promptToComplete?.(mark.taskId);
+      if (action === "restart") promptToComplete?.(mark.taskId, mark.changedTo === null);
     }
     catch (err) { failure = err instanceof Error ? err.message : String(err); }
     finally { setFeedback({ busy: false, error: failure }); }
@@ -113,7 +117,7 @@ export function ResidentLoopControls({ mark, menu = false, feedback, sessionId, 
       <button type="button" role={menu ? "menuitem" : undefined} className="btn btn-ghost"
         onClick={() => { requestComposerFocus(sessionId); onTalk?.(); }}>Talk to it</button>
     </Tooltip>}
-    {residentLoopActions(mark).map(({ label, action }, index) => (
+    {residentLoopActions(mark, restartOnSameProfile).map(({ label, action }, index) => (
       <Tooltip key={index} label={actionDescriptions[action]}>
         <button type="button" role={menu ? "menuitem" : undefined} className="btn btn-ghost" disabled={busy}
           onClick={() => void act(action)}>{label}</button>

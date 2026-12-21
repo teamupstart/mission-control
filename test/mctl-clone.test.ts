@@ -972,7 +972,7 @@ test("with the preview off or a daemon without the routes, it says so and does n
   const off = fakeDaemon({ flag: "off", polls: DONE });
   const r = rig(off);
   assert.equal(await runCli(["clone", "acme/widgets"], r.io), 1);
-  assert.match(r.err(), /cloning is a preview and is turned off\. Turn on "Clone repositories from GitHub" in Mission Control under Settings > Feature flags/);
+  assert.match(r.err(), /cloning is turned off\. Turn on "Clone repositories from GitHub" in Mission Control under Settings > Feature flags > Advanced/);
   assert.equal(off.calls.length, 1, "one read of the config settles it");
 
   const old = fakeDaemon({ flag: "old", polls: DONE });

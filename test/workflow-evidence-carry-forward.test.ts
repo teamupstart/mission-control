@@ -3983,6 +3983,69 @@ test("an image_changed capture failure does not sever previous coverage on resub
   } finally { rmSync(checkout, { recursive: true, force: true }); }
 });
 
+for (const total of [393_215, 393_216, 393_217]) {
+  test(`re-staging reserved text at ${total} bytes respects the aggregate limit without advancing generation`, () => {
+    const checkout = realpathSync(tempDir("mission-restage-boundary-"));
+    const { store, noteKey, binding, runId } = fixture(checkout);
+    const log = (name: string, bytes: number) => logWrite({
+      id: `${runId}-${name}`, clientItemId: name, root: checkout, locator: `${name}.log`,
+      caption: name, body: "x".repeat(bytes),
+    });
+    // Reserve one item, then fill the mutable tray independently. Only the
+    // byte-identical re-registration brings the two sets together.
+    const proof = log("reserved", total - 360 * 1024);
+    store.stageWorkflowEvidence(noteKey, [proof], 2, "intent:1:1");
+    const { submission } = store.createInitialSubmission(
+      { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 3 },
+      { id: `${runId}-original`, triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 3 },
+    );
+    const reserved = store.listReservedWorkflowEvidence(submission.id);
+    assert.deepEqual(reserved.map(item => item.id), [proof.id]);
+    const before = store.stageWorkflowEvidence(noteKey,
+      Array.from({ length: 6 }, (_, i) => log(`fresh-${i}`, 60 * 1024)), 4, "intent:1:2");
+    const restage = () => store.stageWorkflowEvidence(noteKey, [proof], 5, "intent:1:2");
+    if (total <= 393_216) {
+      const after = restage();
+      assert.equal(after.generation, before.generation);
+      assert.equal(after.artifacts.reduce((sum, item) => sum + item.bytes, 0), total);
+      assert.equal(after.artifacts.find(item => item.id === proof.id)?.episodeKey, "intent:1:2");
+    } else {
+      const registered = store.listWorkflowEvidence(noteKey, "registered");
+      assert.throws(restage, (error: unknown) =>
+        error instanceof WorkflowImageEvidenceError && error.code === "artifact_aggregate");
+      assert.deepEqual(store.listWorkflowEvidence(noteKey), before);
+      assert.deepEqual(store.listWorkflowEvidence(noteKey, "registered"), registered);
+    }
+    assert.deepEqual(store.listReservedWorkflowEvidence(submission.id), reserved);
+  });
+}
+
+test("text withdrawal preserves retained sibling links and active reservations", () => {
+  const checkout = realpathSync(tempDir("mission-withdraw-text-"));
+  const { store, noteKey, binding, runId } = fixture(checkout);
+  const proof = logWrite({ id: `${runId}-proof`, clientItemId: "proof", root: checkout,
+    locator: "proof.log", caption: "Shared proof", body: "passed" });
+  const shared = { id: `${runId}-claim`, clientCriterionId: "check", criterion: "Checks pass",
+    proofClass: "focused_execution" as const, repositoryScope: "all" as const,
+    sourceRoot: checkout, links: [{ clientItemId: "proof", role: "execution" as const }] };
+  store.stageWorkflowEvidence(noteKey, [proof], 2, null, [shared]);
+  const narrower = { ...shared, repositoryScope: "repo-01" as const, links: [] };
+  assert.throws(() => store.stageWorkflowEvidence(noteKey, [], 3, null, [narrower], [], undefined, ["proof"]),
+    /Update or withdraw claim check/);
+  assert.equal(store.listWorkflowEvidence(noteKey).coverage?.[0]?.repositoryScope, "all");
+  const { submission } = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 4 },
+    { id: `${runId}-original`, triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 4 },
+  );
+  const reserved = store.listReservedWorkflowEvidence(submission.id);
+  assert.equal(reserved.length, 1);
+  assert.equal(store.stageWorkflowEvidence(noteKey, [proof], 5).artifacts.length, 1);
+  const tray = store.stageWorkflowEvidence(noteKey, [], 6, null, [], [], undefined, ["proof"]);
+  assert.deepEqual(tray.artifacts, []);
+  assert.deepEqual(store.listReservedWorkflowEvidence(submission.id), reserved);
+  assert.equal(store.listSubmissionCoverage(submission.id)[0]?.links[0]?.clientItemId, "proof");
+});
+
 test("registered evidence survives reservation once per item and stays conversation-owned", () => {
   const checkout = realpathSync(tempDir("mission-registered-reserved-"));
   try {

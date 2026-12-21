@@ -156,6 +156,7 @@ export function LlmSettingsPanel({
               anchor: `models/job-${job}`,
               spec: LLM_JOB_SPECS[job],
               fixedModels: LLM_JOB_SPECS[job].fixedModels,
+              originalProviderOnly: LLM_JOB_SPECS[job].originalProviderOnly === true,
               providers: runners,
               runnerValue: config?.runners[job] ?? "",
               runnerResolved: status?.jobRunners[job],

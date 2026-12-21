@@ -35,7 +35,8 @@ import { localWorkflowProblem, localPlanRecoveryPending } from "./plans/publicat
 import type { ManagedPlanPolicy, TaskPlanInput } from "@shared/managed-plans.ts";
 import { transferForSource, transferForTask, unresolvedSessionTransfers } from "./session-transfers/store.ts";
 import {
-  canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers, type SourceBlocker, type SourceContent,
+  canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers,
+  type SourceBlocker, type SourceContent, type SourceKindDefaults,
 } from "@shared/task-source-sync.ts";
 import { saveSourceSync } from "./task-sources/sync-store.ts";
 import { isTaskSourceCloseInFlight } from "./task-sources/delete-close.ts";
@@ -227,6 +228,7 @@ import {
 import { isPlanTask } from "./plans/prompt.ts";
 import { planDispatchBlock, planSkillsForSession } from "./plans/skills.ts";
 import { grillAction, grillFirstDispatchBlock, grillFirstForSession } from "./grill-first.ts";
+import { repoSetupDispatchBlock, withRepoSetupTaskLock } from "./repo-setup/guards.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { discardTerminalReceipt, pruneTerminalReceipts, restoredTerminalInactive } from "./terminal/dispatch-observation.ts";
 import { cleanupAgentSubprocessEnv } from "./agent-subprocess-env.ts";
@@ -2738,7 +2740,7 @@ export class TaskManager {
     // requestStop and stopSession join the supervisor's same deduplicated stop promise.
     // A retired card can already be exited or absent while its driver still owes cleanup.
     // Presentation refusal must not prevent stopSession from retrying that live handle.
-    if (session.runtime === "sdk") this.supervisor?.requestStop(session.id);
+    if (session.runtime === "sdk") this.supervisor?.requestStop(session.id, { endRemoteControl: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const budget = new Promise<ActionResult>((resolve) => {
       timer = unref(setTimeout(
@@ -4516,7 +4518,9 @@ export class TaskManager {
       // that is not redundancy: this is the answer the operator's click and the autopilot's
       // pass both read, and that one is the backstop for every door that does not come
       // through here. Null for every other kind, so nothing else changes.
-      const planBlock = planDispatchBlock(t) ?? grillFirstDispatchBlock(t);
+      // An agent setup task's skill gate asks the same question at the same door: a setup skill
+      // turned off since filing, or a harness its invocation no longer matches, leaves it here.
+      const planBlock = planDispatchBlock(t) ?? grillFirstDispatchBlock(t) ?? repoSetupDispatchBlock(t);
       if (planBlock) return { ok: false, error: planBlock, task: t };
       // The same backstop shape for a Persona archived or deleted while the task waited: the
       // click reads the refusal here, and the Dispatcher refuses it again for every other door.
@@ -5599,7 +5603,7 @@ export class TaskManager {
     source: TaskSourceRef,
     expected: SourceContent,
     content: SourceContent,
-    persist: () => void,
+    persist: (kindDefaults: SourceKindDefaults | undefined) => void,
     stillCurrent: () => boolean,
     relates = false,
     /**
@@ -5608,21 +5612,59 @@ export class TaskManager {
      * leaves the stored parent as it is.
      */
     parent?: TaskSourceRef | null,
-  ): Promise<Ok & { refused?: boolean; cycle?: boolean }> {
+    /** A different kind requires the source defaults that describe its current provenance. */
+    kindDefaults?: SourceKindDefaults,
+  ): Promise<Ok & { refused?: boolean; cycle?: boolean; kindRefusal?: boolean }> {
     await this.titling.get(id);
     const task = this.registry.getTask(id);
     if (!task || !canRefreshSourceTask(task) || this.assigningTasks.has(id)
       || taskWorkEpisodeForTask(id) || historicalTaskWorkEpisodeBindingsForTask(id).length > 0) {
       return { ok: false, error: "the task has started, is being assigned, or is no longer in the backlog" };
     }
-    const local = localSourceContent(task, relates ? { sourceId: source.sourceId, tasks: this.sourceRelationTasks(task) } : null);
-    if (task.source?.sourceId !== source.sourceId || task.source.externalId !== source.externalId
+    const readLocal = () => localSourceContent(task,
+      relates ? { sourceId: source.sourceId, tasks: this.sourceRelationTasks(task) } : null,
+      expected.kind !== undefined);
+    const local = readLocal();
+    if (!sameSourceRef(task.source, source)
       || !sameSourceContent(local, expected) || !stillCurrent()) {
       return { ok: false, error: "the task or source changed; sweep again before applying this update" };
     }
     const sourceParent = parent === undefined ? task.sourceParent : parent;
     const changed = !sameSourceContent(local, content)
       || !sameSourceRef(sourceParent, task.sourceParent);
+    const { blockedBy: _blockedBy, kind, ...fields } = content;
+    let kindEdit = task;
+    if (kind !== undefined && kind !== task.kind) {
+      if (!kindDefaults) {
+        return { ok: false, kindRefusal: true, error: "the source did not supply kind provenance" };
+      }
+      const inheritsAgent = kindDefaults.agent === task.agent
+        && task.model === null && task.effort === null && task.advisorModel === null;
+      const inheritsWorkflow = kindDefaults.workflowId === task.workflowId;
+      const agent = inheritsAgent ? resolveTaskAgent(kind) : task.agent;
+      let workflowId = task.workflowId;
+      if (inheritsWorkflow) {
+        try {
+          workflowId = this.prepareCreationPolicy({ kind }).workflowId;
+        } catch (error) {
+          if (error instanceof PlanStoreError) return { ok: false, kindRefusal: true, error: error.message };
+          throw error;
+        }
+      }
+      const prepared = await this.prepareUpdate(id, { kind, agent, workflowId });
+      if (this.registry.getTask(id) !== task || this.assigningTasks.has(id)
+        || taskWorkEpisodeForTask(id) || historicalTaskWorkEpisodeBindingsForTask(id).length > 0
+        || !sameSourceContent(readLocal(), expected) || !stillCurrent()) {
+        return { ok: false, error: "the task or source changed; sweep again before applying this update" };
+      }
+      if (!prepared.ok) return { ...prepared, kindRefusal: true };
+      kindEdit = prepared.task;
+      kindDefaults = {
+        fallback: kindDefaults.fallback,
+        ...(inheritsAgent && { agent }),
+        ...(inheritsWorkflow && { workflowId }),
+      };
+    }
     let dependencies = task.dependencies;
     if (relates && content.blockedBy && !sameSourceContent({ ...local, blockedBy: content.blockedBy }, local)) {
       try {
@@ -5635,10 +5677,9 @@ export class TaskManager {
         throw error;
       }
     }
-    const { blockedBy: _blockedBy, ...fields } = content;
-    const next: Task = { ...task, ...fields, dependencies, sourceParent, updatedAt: Date.now() };
+    const next: Task = { ...kindEdit, ...fields, dependencies, sourceParent, updatedAt: Date.now() };
     const displaced = inTransaction(() => {
-      persist();
+      persist(kindDefaults);
       return changed ? dbUpsertTask(next) : [];
     });
     if (changed) this.registry.publishPersistedTask(next, displaced);
@@ -6682,7 +6723,8 @@ export class TaskManager {
     const session = id ? this.registry.getSession(id) : undefined;
     if ((!taskHasRepository(t) || taskHasWorktrees(t) || providerOwnsTaskCompletion(t.kind)) && session?.runtime === "sdk") {
       if (!this.supervisor) throw new Error("this build has no session supervisor");
-      if (this.supervisor.handleFor(session.id)) await this.supervisor.stop(session.id);
+      // Cancel, reschedule, reclaim and remove end the task's session, and with it Remote Control (D17).
+      if (this.supervisor.handleFor(session.id)) await this.supervisor.stop(session.id, { endRemoteControl: true });
     }
     if (!t.homeName) return;
     if (session) {
@@ -7761,6 +7803,12 @@ export class TaskManager {
    * whose resources are still tracked must not become a backlog row on top of them.
    */
   async requeue(id: string): Promise<Ok> {
+    // An agent setup task is requeued under its repository's setup lock, so a requeue lands
+    // before or after a Start's or a launch's decision, never between its check and its filing.
+    return withRepoSetupTaskLock(id, () => this.requeueUnlocked(id));
+  }
+
+  private async requeueUnlocked(id: string): Promise<Ok> {
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
     const refusal = taskRequeueRefusal(t);
@@ -8713,7 +8761,9 @@ export class TaskManager {
    * aborts an active task.
    */
   async reclaim(id: string): Promise<Ok> {
-    const t = this.registry.getTask(id);
+    // The Registry bounds its finished-task history. A retention-blocked terminal task
+    // that aged out of the in-memory list can still be reclaimed through SQLite.
+    const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
     // Reserved for the same reason the automatic path is, and against the same set of
     // callers - including that automatic path. Two teardowns of one tree is a double
@@ -8723,6 +8773,7 @@ export class TaskManager {
       id,
       { ok: false, error: "this task's resources are already being cleaned up" },
       () => this.reclaimReserved(id, t),
+      t,
     );
   }
 
@@ -8743,13 +8794,13 @@ export class TaskManager {
     if (!archived.ok) return archived;
     this.autoCompleted.delete(id);
     try {
-      const current = this.registry.getTask(id) ?? t;
+      const current = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
       await this.teardownWorktree(current);
     } catch (error) {
       // A partial reclaim still releases what came back. The refusal stands - the operator
       // is told the reclaim failed, and the trees still standing keep their record so a
       // retry can reach them - but a tree already back in its pool stops being pinned.
-      const partial = this.registry.getTask(id) ?? t;
+      const partial = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
       this.registry.upsertTask({
         ...partial,
         ...releasedTaskResources(partial, reclaimedFrom(error)),
@@ -8760,7 +8811,7 @@ export class TaskManager {
         error: `could not reclaim task resources: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
-    const cur = this.registry.getTask(id) ?? t;
+    const cur = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
     this.registry.upsertTask({
       ...cur,
       ...releasedTaskResources(cur, null),

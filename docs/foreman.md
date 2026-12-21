@@ -261,13 +261,25 @@ Mission Control states the registered count,
 kind, generation, timestamp and size as trusted structure; session-chosen names, file locators,
 and captions remain inside the untrusted evidence fence. Evidence from an older work
 generation remains usable within the same intent episode. Unstamped evidence is excluded.
-Stamped evidence from an earlier episode requires the continuation revalidation described below. For an eligible binding, a zero count explicitly leaves
-the evidence-registration clause unsatisfied; a nonzero count is not automatic approval, and the verifier still judges whether
-the items cover what the task requested. If the implementation is complete and every blocking gap
-only says verification proof is unavailable, registered same-episode evidence lets Foreman claim a
-`foreman_complete` Workflow anyway. This fallback requires an eligible binding, registered
-same-episode evidence, and a successful Workflow claim so the Workflow can run the authoritative
-checks. A Manual binding cannot start those checks automatically. If the fallback cannot claim a
+Stamped evidence from an earlier episode requires the continuation revalidation described below.
+For an eligible binding, a zero count normally leaves registration unsatisfied. The verifier
+still judges whether registered items cover what the task requested.
+
+If the daemon records an `artifact_aggregate` refusal because staged text left too little space,
+Foreman treats that text upload as externally blocked for this binding, workflow version and
+intent episode. A transcript assertion or a request too large for an empty tray cannot trigger
+the exception. The agent can [withdraw obsolete text](workflows.md#evidence-preflight) and retry.
+The daemon clears each refusal when the refused items are registered or the remaining batch
+would fit, accounting for replacements and withdrawals in the original request. A smaller
+retry uses the same item ID, repository scope and source (file or command). Replaying unchanged
+evidence, uploading unrelated text or freeing too few bytes leaves the blocker in place.
+Foreman rechecks the refusal after verification and continues to require the work, any plan
+approval and focused checks.
+
+If the work is complete and every blocking gap only says verification proof is unavailable,
+same-episode evidence or that recorded refusal lets Foreman claim a `foreman_complete`
+Workflow. This fallback requires an eligible binding and a successful Workflow claim so the
+Workflow can run the authoritative checks. A Manual binding cannot start those checks automatically. If the fallback cannot claim a
 Workflow, the unresolved verification gaps still hold completion. An unbound session with a complete
 verdict and no blocking gaps follows normal completion, including direct handoff when configured;
 workflow evidence registration is not a prerequisite.
@@ -312,7 +324,7 @@ budget still applies. Manual bindings continue to require manual submission.
 
 **Each consumed completion records why it stopped.** The queue row carries the current
 generation's outcome - `held`, `workflow_claimed`, `asked`, `direct_handoff`, `retired`,
-`empty`, `verification_failed`, or `operator_submitted` - with a bounded summary and, for a hold,
+`empty`, `verification_failed`, `operator_submitted`, or `auto_submitted` - with a bounded summary and, for a hold,
 its blocking gaps. A `retired` decision for a review-artifact diff also says whether an active
 Foreman Complete binding was left waiting (`bindingPending`), which the
 [unstarted-workflow row](workflows.md#when-a-bound-workflow-has-not-started) reads. If the
@@ -452,7 +464,10 @@ worker and daemon before switching bundles. See [desktop updates](desktop-and-pa
 
 With the `foreman-workflow-auto-submit` preview on, a retired review-artifact completion whose
 Foreman Complete binding is still waiting is listed in the inbox with **Submit now**, which starts
-the bound workflow on the session's current objective. See
+the bound workflow on the session's current objective. With **Auto-submit idle bound workflows**
+on (Settings > Foreman > Safety, on by default), Foreman also sends the session one continuation,
+shows a countdown on the row and the chip, and starts the workflow itself when the session is
+still idle after `shipRecoveryMinutes`. **Hold** on the row stops that for the instruction. See
 [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started).
 Otherwise, to recover a prompted completion that Foreman already retired as a review artifact, first check the
 session's completion entry in `foreman.log` for the retired generation and artifact reason. Verify

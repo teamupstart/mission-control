@@ -1,4 +1,6 @@
+import { MoreHorizontal } from "lucide-react";
 import { useRef, useState } from "react";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { useLibraryPopover } from "./useLibraryPopover.ts";
 
@@ -128,7 +130,7 @@ export function LibraryOverflowMenu({
           aria-label={label}
           onClick={() => setOpen((value) => !value)}
         >
-          <span aria-hidden>⋯</span>
+          <Icon icon={MoreHorizontal} size="md" />
         </button>
       </Tooltip>
       {open && (
@@ -201,7 +203,7 @@ export function LibraryWorkspaceHeader({
         {primary && (
           <Tooltip label={primary.hint}>
             <button
-              className="btn"
+              className="btn btn-primary"
               ref={primaryRef}
               disabled={primary.disabled}
               onClick={primary.onClick}

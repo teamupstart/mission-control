@@ -1037,3 +1037,52 @@ test("unauthorized and malformed transcript samples leave the current words inta
   assert.match((await malformed.json()).error, /text/);
   assert.deepEqual(voiceStateStore.state().transcript, before);
 });
+
+// ---- Mute spoken replies during calls (`muteDuringCalls`) and Hold muted replies (`holdDuringCalls`) ----
+
+test("a new install mutes calls and holds what it mutes, which is how calls behaved before the setting was split", async () => {
+  const replies = (await (await json("/api/voice/config")).json()).config.spokenReplies;
+  assert.deepEqual([replies.muteDuringCalls, replies.holdDuringCalls], [true, true]);
+});
+
+test("migration: a stored single switch on keeps muting and holding; off becomes play during calls", () => {
+  const read = (spokenReplies: unknown) => {
+    setAppConfig(APP_CONFIG_ENTRIES.voice, { spokenReplies });
+    const config = reloadVoiceConfig().spokenReplies;
+    return [config.muteDuringCalls, config.holdDuringCalls];
+  };
+  // The old label was "Hold spoken replies during calls": on kept lines, off dropped them silently.
+  assert.deepEqual(read({ holdDuringCalls: true }), [true, true], "on is mute and hold");
+  assert.deepEqual(read({ holdDuringCalls: false }), [false, false], "off is play, the reading the old label implied");
+  assert.deepEqual(read({}), [true, true], "a row that never stored it takes the new defaults");
+  // Once the new key exists the old one means only what it says now, so nothing is migrated twice.
+  assert.deepEqual(read({ muteDuringCalls: true, holdDuringCalls: false }), [true, false], "mute without queueing survives a reload");
+  assert.deepEqual(read({ muteDuringCalls: false, holdDuringCalls: false }), [false, false], "play survives a reload");
+  assert.deepEqual(read({ muteDuringCalls: false, holdDuringCalls: true }), [false, false], "a stored play plus queue reads as play");
+});
+
+test("migration: any voice write stores the pair, so the old key is never reread as a fresh switch", async () => {
+  setAppConfig(APP_CONFIG_ENTRIES.voice, { spokenReplies: { holdDuringCalls: false } });
+  reloadVoiceConfig();
+  assert.equal((await json("/api/voice/config", "PUT", { heardLog: false })).status, 200);
+  const stored = getAppConfig(APP_CONFIG_ENTRIES.voice) as { spokenReplies: Record<string, unknown> };
+  assert.deepEqual([stored.spokenReplies.muteDuringCalls, stored.spokenReplies.holdDuringCalls], [false, false]);
+  // Muting back on without saying anything about holding does not resurrect the old value.
+  assert.equal((await json("/api/voice/config", "PUT", { spokenReplies: { muteDuringCalls: true } })).status, 200);
+  const after = (await (await json("/api/voice/config")).json()).config.spokenReplies;
+  assert.deepEqual([after.muteDuringCalls, after.holdDuringCalls], [true, false]);
+});
+
+test("the config route refuses play plus queue with 409 and changes nothing", async () => {
+  assert.equal((await json("/api/voice/config", "PUT", { spokenReplies: { muteDuringCalls: false } })).status, 200);
+  const get = async () => (await (await json("/api/voice/config")).json()).config.spokenReplies;
+  assert.deepEqual([(await get()).muteDuringCalls, (await get()).holdDuringCalls], [false, false], "muting off takes the hold with it");
+  const lone = await json("/api/voice/config", "PUT", { spokenReplies: { holdDuringCalls: true } });
+  assert.equal(lone.status, 409);
+  assert.equal((await lone.json()).error, "hold_needs_mute");
+  const both = await json("/api/voice/config", "PUT", { spokenReplies: { muteDuringCalls: false, holdDuringCalls: true } });
+  assert.equal(both.status, 409);
+  assert.deepEqual([(await get()).muteDuringCalls, (await get()).holdDuringCalls], [false, false]);
+  assert.equal((await json("/api/voice/config", "PUT", { spokenReplies: { muteDuringCalls: true, holdDuringCalls: true } })).status, 200);
+  assert.deepEqual([(await get()).muteDuringCalls, (await get()).holdDuringCalls], [true, true]);
+});

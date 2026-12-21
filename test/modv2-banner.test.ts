@@ -44,6 +44,7 @@ const healthy = (
   health: "healthy",
   counts: { running, needsYou, backlog },
   kinds: { ...NO_KINDS, ...kinds },
+  sessions: null,
   foreman,
   daemonUrl: DAEMON,
 });
@@ -169,7 +170,7 @@ test("each kind is a square in its dashboard accent, the backlog a gray one, and
   const model = bannerModel(healthy(1, 0, 0, "running", { pipeline: 1 }), WIDE, TALL)!;
   assert.ok(model.work.show === "kinds");
   for (const k of model.work.kinds) {
-    const expected = k.kind === "resident" ? ["◆", BRAND.purple] : k.kind === "backlog" ? ["■", BRAND.gray] : ["■", TASK_KIND_INFO[k.kind].accent];
+    const expected = k.kind === "resident" ? ["◆", BRAND.purple] : k.kind === "backlog" ? ["■", BRAND.gray] : ["■", TASK_KIND_INFO[k.kind as keyof typeof TASK_KIND_INFO].accent];
     assert.deepEqual([k.mark, k.color], expected, k.kind);
   }
 });
@@ -387,4 +388,81 @@ test("a narrowing band drops Retros, then Workflows, shortens the launcher, then
   // The order the commands give way is each one's own width, whatever order they are drawn in.
   assert.ok(RETROS_HIDE_BELOW > WORKFLOWS_HIDE_BELOW && WORKFLOWS_HIDE_BELOW > LAUNCHER_SHORT_BELOW && LAUNCHER_SHORT_BELOW > LAUNCHER_HIDE_BELOW && LAUNCHER_HIDE_BELOW > ANSWER_HIDE_BELOW);
   assert.deepEqual(fittedCommands(LAUNCHER_HIDE_BELOW - 1, [...commands].reverse()).map((c) => c.key), ["answer"]);
+});
+
+// ---- the daemon's session figures ---------------------------------------------------------------
+
+const NO_SESSIONS = { ship: 0, scout: 0, plan: 0, pipeline: 0, chat: 0, bugfix: 0, document: 0, resident: 0, copilot: 0, other: 0 };
+const withSessions = (kinds: Partial<typeof NO_SESSIONS>, backlog = 0, needsYou = 0): HealthyStatus => ({
+  ...healthy(0, needsYou, backlog),
+  sessions: { total: Object.values({ ...NO_SESSIONS, ...kinds }).reduce((a, b) => a + b, 0), kinds: { ...NO_SESSIONS, ...kinds } },
+});
+const rowOf = (m: BannerModel) => (m.work.show === "kinds" ? m.work.kinds : []);
+
+test("the first number is the daemon's session total, worded sessions, and it is singular for one", () => {
+  const many = bannerModel(withSessions({ ship: 1, other: 4 }), WIDE, TALL)!;
+  assert.deepEqual(many.totals?.stats.map((s) => [s.label, s.count]), [["sessions", 5], ["needs you", 0]]);
+  const one = bannerModel(withSessions({ other: 1 }), WIDE, TALL)!;
+  assert.deepEqual(one.totals?.stats.map((s) => [s.label, s.count]), [["session", 1], ["needs you", 0]]);
+});
+
+test("the kinds row sums to the total, shows copilot, chat and other only while non-zero, and sets the backlog apart", () => {
+  const quiet = rowOf(bannerModel(withSessions({ ship: 1 }, 3), WIDE, TALL)!);
+  assert.deepEqual(quiet.map((k) => k.label), ["ship", "scout", "plan", "bugfix", "residents", "backlog"]);
+  const busy = rowOf(bannerModel(withSessions({ ship: 2, resident: 1, copilot: 1, chat: 1, other: 2, document: 1 }, 4), WIDE, TALL)!);
+  assert.deepEqual(busy.map((k) => k.label), ["ship", "scout", "plan", "bugfix", "document", "residents", "copilot", "chat", "other", "backlog"]);
+  const sum = busy.filter((k) => !k.apart).reduce((n, k) => n + k.count, 0);
+  assert.equal(sum, 8);
+  assert.deepEqual(busy.filter((k) => k.apart).map((k) => [k.kind, k.count]), [["backlog", 4]]);
+});
+
+test("the backlog is not part of the sum even when it is the larger number", () => {
+  const model = bannerModel(withSessions({ other: 1 }, 9), WIDE, TALL)!;
+  assert.equal(model.totals?.stats[0]?.count, 1);
+  assert.equal(rowOf(model).filter((k) => !k.apart).reduce((n, k) => n + k.count, 0), 1);
+});
+
+test("against an older daemon the first number stays running and the row stays the open tasks with the backlog among them", () => {
+  const model = bannerModel(healthy(3, 1, 2, "running", { ship: 2 }), WIDE, TALL)!;
+  assert.deepEqual(model.totals?.stats.map((s) => [s.label, s.count]), [["running", 3], ["needs you", 1]]);
+  assert.deepEqual(rowOf(model).map((k) => k.label), ["ship", "scout", "plan", "bugfix", "backlog", "residents"]);
+  assert.equal(rowOf(model).some((k) => k.apart), false);
+});
+
+test("a daemon that sends sessions but no kinds still draws the sessions", () => {
+  const model = bannerModel({ ...withSessions({ other: 2 }), kinds: null }, WIDE, TALL)!;
+  assert.equal(model.work.show, "kinds");
+});
+
+test("narrow widths: the row turns compact, then wraps, and the backlog keeps its rule and its place last", () => {
+  const status = withSessions({ ship: 12, scout: 3, bugfix: 1, resident: 2, copilot: 1, chat: 4, other: 3 }, 21);
+  const full = bannerModel(status, WIDE, TALL)!;
+  assert.ok(full.work.show === "kinds");
+  assert.equal(full.work.compact, false);
+  const narrow = bannerModel(status, 50, TALL)!;
+  assert.ok(narrow.work.show === "kinds");
+  assert.equal(narrow.work.compact, true);
+  assert.equal(narrow.work.wrap, true);
+  assert.equal(narrow.work.lines > 1, true);
+  assert.equal(narrow.work.kinds.at(-1)?.kind, "backlog");
+  assert.equal(narrow.work.kinds.at(-1)?.apart, true);
+});
+
+test("the singular total still fits beside the title at the width the plural did", () => {
+  assert.equal(bannerModel(withSessions({ other: 1 }, 0, 1), 60, TALL)!.totals?.compact, false);
+});
+
+test("sameStatus sees a change in the sessions block alone, so the banner redraws", () => {
+  const base = withSessions({ ship: 1, other: 2 }, 1);
+  const copy = (): HealthyStatus => ({ ...base, sessions: { total: base.sessions!.total, kinds: { ...base.sessions!.kinds } } });
+  assert.equal(sameStatus(base, copy()), true, "identical blocks are the same");
+  const moreTotal = copy();
+  moreTotal.sessions!.total += 1;
+  assert.equal(sameStatus(base, moreTotal), false, "only the total differs");
+  const moved = copy();
+  moved.sessions!.kinds.copilot = (moved.sessions!.kinds.copilot ?? 0) + 1;
+  assert.equal(sameStatus(base, moved), false, "only one kind differs");
+  assert.equal(sameStatus(base, { ...base, sessions: null }), false, "present against absent");
+  assert.equal(sameStatus({ ...base, sessions: null }, base), false, "absent against present");
+  assert.equal(sameStatus({ ...base, sessions: null }, { ...base, sessions: null }), true);
 });

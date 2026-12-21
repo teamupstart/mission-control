@@ -17,3 +17,10 @@ export function saveSourceSync(taskId: string, sourceId: string, record: SourceS
 export function clearSourceSync(sourceId: string): void {
   openDb().prepare("DELETE FROM task_source_sync WHERE source_id = ?").run(sourceId);
 }
+
+/** Retire the old kind proposals while keeping accepted baselines and other conflict groups. */
+export function invalidateSourceKindReviews(sourceId: string): void {
+  openDb().prepare(`UPDATE task_source_sync
+    SET payload_json = json_remove(payload_json, '$.kindMappingRevision')
+    WHERE source_id = ? AND json_valid(payload_json)`).run(sourceId);
+}

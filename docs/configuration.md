@@ -459,7 +459,7 @@ npm run test:e2e       # Playwright: drive the real dashboard against a real dae
 npx playwright install chromium # one-time setup for test:e2e (npm install does not fetch it)
 npm run smoke          # boot the built bundles, and check the MCP one publishes every declared tool (after build)
 npm run demo           # token-free demo daemon + dashboard on ~/.mission-control-demo (after build)
-npm run typecheck      # tsc --noEmit
+npm run typecheck      # tsrs --noEmit --fast (also: make check)
 npm run lint           # oxlint over src, hooks, test, scripts, e2e (also: make lint)
 npm run install-hooks  # wire Claude hooks
 npm run install-statusline # + wrap the status line (terminal model / thinking / context %, plan meters)
@@ -489,6 +489,8 @@ The `make` wrappers for the build and verification commands - `make build`, `mak
 (`node_modules/.install-stamp`) that carries `package.json` and `package-lock.json` as its
 prerequisites. So they install in a tree that has never been installed, re-install after a
 pull or a branch switch moves either manifest, and do nothing at all the rest of the time.
+`make test` runs the tsrs typecheck first, then the Node test suite. The compiler
+probes within the test suite use tsrs as well.
 
 After that link check, the pretest probes the installed Electron binary in Node mode. This
 loads the platform framework rather than trusting only the installer marker files. If the
@@ -885,16 +887,35 @@ link works as before.
 This is not **Trust repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds
 one repository at a time to the Workflows allowlist when a Claude Code session first starts in it.
 
-## Clone repositories from GitHub (preview)
+## Clone repositories from GitHub
 
-**Clone repositories from GitHub** (`repository-clone`, a preview) gives the daemon one safe way
+**Clone repositories from GitHub** (`repository-clone`) gives the daemon one safe way
 for a repository to arrive: clone a GitHub repository by `owner/name` through your own `gh`
-into your clone folder, index it, and apply only the trust you chose. Every later surface (the
+into your clone folder, index it, and apply only the trust you chose. Every surface (the
 first-run card, the Repo field, the GitHub group in the picker, `mctl clone`) is a client of the
-routes below; none clones or trusts on its own. With the flag off every route answers 404 and no
-clone can start. The one thing that still runs is the cleanup at daemon start, which removes the
-partial folders an interrupted clone left behind (see **Jobs** below). Turning the flag on needs the
-operator: sessions cannot, because a clone writes into folders that may be trusted.
+routes below; none clones or trusts on its own.
+
+The flag is on by default. An installation that never touched it gets every surface below:
+the first-run card while no repository is indexed, the Repo field's clone row, the **On GitHub**
+group in the Repo picker, Setup's **Sign in with gh** and the **Clone folder** row, and `mctl clone`.
+An installation that switched it off keeps it off, and so does an upgrade of one: a stored choice
+wins over the default. Switch it under **Settings > Feature flags > Advanced**. With the flag off
+every route answers 404 and no clone can start, and each surface draws what it drew before
+(see [the first-run steps in Setup](setup.md#your-first-repository)). The one thing that still
+runs is the cleanup at daemon start, which removes the partial folders an interrupted clone left
+behind (see **Jobs** below). Turning the flag back on needs the operator: sessions cannot,
+because a clone writes into folders that may be trusted.
+
+**What an upgrade changes.** The first-run card draws only while the index holds no repository,
+so an install whose index holds a checkout never sees it. (Checkouts in folders that are not indexed do
+not count; **My checkouts are elsewhere** on the card indexes one.) It does get the clone row under the Repo field when
+a GitHub name is typed there, the **On GitHub** group in the picker, **Sign in with gh** in place
+of the guide link on a signed-out **GitHub authentication** row, the **Clone folder** row in
+Setup, and `mctl clone`. Nothing is cloned, saved or trusted until someone presses a button: the
+clone folder stays unsaved until you confirm one (**Use this folder** or **change** and save, on the
+card, in the Repo field's clone row or in Setup, or by starting a clone from the dashboard with the
+suggestion; `mctl clone` never saves it), and trust is a box ticked or not in the same click as
+the clone.
 
 **The clone folder** (`repoClone.directory`) is where clones land. One clone folder serves
 every owner, and each checkout gets its own folder inside it: `<folder>/<name>`, or
@@ -931,8 +952,9 @@ the agent configuration it carries (see step 5 above), and in Dispatch the check
 Repo field while the row and its notice stay under it until the form is submitted or closed;
 Guided resumes at Kind. **My checkouts are elsewhere** indexes a folder through the same route as
 the directory editor, and the card leaves once the index holds a repository, except while it holds
-a clone, so the clone's own success does not remove its notice. With the flag off none of this
-draws.
+a clone, so the clone's own success does not remove its notice. With cloning switched off none of
+this draws, and the Repo field shows the empty-index note and its **Set up repositories** door
+instead.
 
 **Clone from the Repo field.** On any install, not only a first run (where the first-run card
 stays beside the field), a GitHub name or address typed or pasted into Dispatch's Repo field, in a Single or an Ensemble dispatch, is
@@ -965,10 +987,28 @@ holding something else offers the `<owner>-<name>` folder. Closing the form leav
 reopening it with the same name shows the clone's progress. A clone that finished meanwhile is
 taken back, its checkout made the Repo value with its done row, only if the repository is still
 where it landed; if that checkout was removed or replaced, the name resolves afresh instead. Either
-way the form waits for a press. Attached secondary repositories keep today's behaviour. With the
-flag off the field shows the GitHub-name note ("That is a GitHub repository...").
+way the form waits for a press. Attached secondary repositories keep today's behaviour. With
+cloning switched off the field shows the GitHub-name note ("That is a GitHub repository...").
 
-**Sign in with gh.** While the flag is on, Setup's **GitHub authentication** row offers **Sign in
+**The GitHub group in the picker.** In Dispatch's Repo field only (Trust's **Add repositories** and
+every other picker stay flat and never ask GitHub), the list opens with **On this machine** first,
+drawn at once from the index, and **On GitHub** under it, headed "signed in as `<login>`". With
+nothing typed it shows the 30 repositories you most recently pushed to, across your account, the
+repositories you collaborate on and your organizations, from one GitHub call when the list opens,
+kept ten minutes and refreshed behind the answer. Typed text shaped like a name or `owner/name`
+searches GitHub, scoped to your account and organizations, once it has two characters, 300 ms after
+typing stops; the search shows at most 20 rows and is kept five minutes per query. Each row
+shows a badge when the repository is not public, a fork or archived, and either "already on disk" or
+where it would be cloned. Taking a row writes `owner/name` into the field, and the field's clone row
+takes it from there; a row already on disk writes its checkout's path instead. Mission Control never indexes or mirrors your GitHub list: it asks `gh` for one small
+answer on demand. The group tells you in a line when it cannot answer, rather than failing on every
+keystroke: GitHub's rate budget low (**GitHub search paused until** a time), an organization that
+enforces SAML SSO (with **Authorize**, which opens GitHub's own page), more organizations than one
+search covers ("Type owner/name to search one"), or `gh` missing or signed out (with **Sign in with
+gh**). The local rows are never held up by GitHub. Off, the picker is the flat local list and
+`GET /api/github/repositories` answers 404.
+
+**Sign in with gh.** Unless cloning is switched off, Setup's **GitHub authentication** row offers **Sign in
 with gh** in place of its guide link: the daemon opens `gh auth login --web --hostname github.com`
 in the visible terminal you pick, with the daemon's own `HOME` so the sign-in lands where Setup's
 `gh auth status` check reads it. A failed clone row whose reason is `gh-auth` offers the same action.
@@ -1030,8 +1070,8 @@ written to a small journal in the state directory (`repo-clone-journal.json`, fo
 before anything is cloned into it (a clone whose entry cannot be saved is not started and fails
 with the reason), and struck off once it is renamed into place or removed. When
 the daemon starts it removes stale `.*.mission-clone-*` folders in the saved clone folder, in the
-suggestion while the preview is on, and in every folder the journal names, wherever the caller chose
-to clone and whether or not the preview is still on. An entry whose folder could not be removed
+suggestion while cloning is on, and in every folder the journal names, wherever the caller chose
+to clone and whether or not cloning is still on. An entry whose folder could not be removed
 stays on the journal for the next start. A window that asks sees each swept folder as `interrupted`.
 
 **Routes** (all behind the flag; writes need `application/json` and a loopback origin):
@@ -1227,8 +1267,13 @@ traversing directories.
 ## Focused Inbox preference
 
 With the `focused-inbox` preview enabled, `ui.inbox.writtenDetail` (`concise` by default, or
-`detailed`) is stored per machine inside the `ui` app-config record and backed up with the `ui`
-settings backup domain. Partial updates to `inbox.categories` and `inbox.writtenDetail` preserve
-sibling values. See the [session settings inventory](session-settings-inventory.md) for session
+`detailed`) and `ui.inbox.automaticSummaries` (`true` by default, with operator opt-out) are
+stored per machine inside the `ui` app-config record and backed up with the `ui` settings backup
+domain. Partial updates to `inbox.categories`, `inbox.writtenDetail`, and
+`inbox.automaticSummaries` preserve sibling values, and restoring an older or partial backup that
+omits `inbox.automaticSummaries` preserves an explicit local `false` opt-out. The
+`MISSION_INBOX_SUMMARY_MODEL` environment variable overrides the model used by the
+`inbox-summary` job within each conversation's verified original provider (provider overrides are
+refused). See the [session settings inventory](session-settings-inventory.md) for session
 read/write access policy and [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) for
 dashboard behavior.

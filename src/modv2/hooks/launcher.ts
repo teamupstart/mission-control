@@ -524,6 +524,14 @@ export async function toggleLauncher($: EngineInterface, options: { requireLaunc
   return summonLauncher($, {}, options);
 }
 
+/**
+ * Whether the start dialog is open or about to open: a fresh start awaiting the daemon, the menu, the
+ * steps or a filing under way. The agent setup row waits for it to close (`repo-setup.ts`).
+ */
+export function launcherOpen(): boolean {
+  return state.phase !== "hidden";
+}
+
 /** Whether the launcher's menu is up, untouched: what the banner's launcher toggle would close. */
 export function launcherMenuUp(): boolean {
   return state.phase === "menu";

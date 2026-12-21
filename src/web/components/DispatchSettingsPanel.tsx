@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useState } from "react";
-import { REPO_SETUP_FLAG_ID, repoSetupReceipt, type RepoSetupNeverList } from "@shared/repo-setup.ts";
+import { REPO_SETUP_FLAG_ID, type RepoSetupNeverList } from "@shared/repo-setup.ts";
 import { chooseRepoSetup, fetchRepoSetupNever } from "../lib/api.ts";
 import { useGuidedDispatch } from "../lib/guided-dispatch.ts";
 import { useIdleBandHidden } from "../lib/idle-band.ts";
@@ -126,10 +126,10 @@ function RepoSetupNeverSection(): React.JSX.Element {
   const askAgain = useCallback(async (repoRoot: string, repoName: string) => {
     setAsking(repoRoot);
     setFailed(null);
-    const result = await chooseRepoSetup(repoRoot, "reset");
+    const result = await chooseRepoSetup(repoRoot, repoName, "reset");
     setAsking(null);
     if (result.ok) setReads((n) => n + 1);
-    else setFailed(result.refusal?.receipt ?? repoSetupReceipt({ kind: "unavailable", repoName, reason: "the request did not go through" }));
+    else setFailed(result.receipt);
   }, []);
 
   return (

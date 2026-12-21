@@ -4,6 +4,7 @@ import {
   RepoSetupNeverListSchema,
   RepoSetupRefusalSchema,
   RepoSetupViewSchema,
+  repoSetupReceipt,
   type RepoSetupChoice,
   type RepoSetupChoiceAnswer,
   type RepoSetupNeverList,
@@ -870,13 +871,20 @@ export const fetchRepoSetup = async (repoRoot: string, signal?: AbortSignal): Pr
 /**
  * `POST /api/repos/setup`: one answer to the nudge. A 200 is the answer, a 409 or 503 the shared
  * refusal, and anything else (a closed daemon, the flag turned off, a body that is not the
- * contract's) a failure with no refusal, which the caller words with the shared `unavailable` receipt.
+ * contract's) a failure with no refusal. Every failure carries its `receipt` sentence: the
+ * refusal's own, or the shared `unavailable` receipt for the repository, so each surface (the
+ * dashboard note, Settings, and the next ones) words the same failure the same way.
  */
 export type RepoSetupChoiceResult =
   | { ok: true; answer: RepoSetupChoiceAnswer }
-  | { ok: false; refusal: RepoSetupRefusal | null };
+  | { ok: false; refusal: RepoSetupRefusal | null; receipt: string };
 
-export async function chooseRepoSetup(repoRoot: string, choice: RepoSetupChoice): Promise<RepoSetupChoiceResult> {
+export async function chooseRepoSetup(repoRoot: string, repoName: string, choice: RepoSetupChoice): Promise<RepoSetupChoiceResult> {
+  const unavailable = (): RepoSetupChoiceResult => ({
+    ok: false,
+    refusal: null,
+    receipt: repoSetupReceipt({ kind: "unavailable", repoName, reason: "the request did not go through" }),
+  });
   try {
     const res = await actionFetch("/api/repos/setup", {
       method: "POST",
@@ -886,12 +894,12 @@ export async function chooseRepoSetup(repoRoot: string, choice: RepoSetupChoice)
     const body: unknown = await res.json().catch(() => null);
     if (res.ok) {
       const answer = RepoSetupChoiceAnswerSchema.safeParse(body);
-      return answer.success ? { ok: true, answer: answer.data } : { ok: false, refusal: null };
+      return answer.success ? { ok: true, answer: answer.data } : unavailable();
     }
     const refusal = RepoSetupRefusalSchema.safeParse(body);
-    return { ok: false, refusal: refusal.success ? refusal.data : null };
+    return refusal.success ? { ok: false, refusal: refusal.data, receipt: refusal.data.receipt } : unavailable();
   } catch {
-    return { ok: false, refusal: null };
+    return unavailable();
   }
 }
 

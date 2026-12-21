@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   REPO_SETUP_FLAG_ID,
   repoSetupCopy,
-  repoSetupReceipt,
   type RepoSetupChoice,
   type RepoSetupReason,
   type RepoSetupView,
@@ -135,7 +134,7 @@ function RepoSetupRow({ repoRoot, onNavigate }: { repoRoot: string; onNavigate?:
   const choose = async (choice: RepoSetupChoice) => {
     if (busy || !view) return;
     setBusy(choice);
-    const result = await chooseRepoSetup(view.repoRoot, choice);
+    const result = await chooseRepoSetup(view.repoRoot, view.repoName, choice);
     setBusy(null);
     if (result.ok) {
       const { answer } = result;
@@ -153,7 +152,7 @@ function RepoSetupRow({ repoRoot, onNavigate }: { repoRoot: string; onNavigate?:
     const refusal = result.refusal;
     const url = refusal?.kind === "open-pr" ? webUrl(refusal.url) : null;
     setReceipt({
-      text: refusal?.receipt ?? repoSetupReceipt({ kind: "unavailable", repoName: view.repoName, reason: "the request did not go through" }),
+      text: result.receipt,
       link: url ? { kind: "pull-request", url } : null,
     });
     // A refusal may mean the view moved on (the files were committed, a pull request opened).

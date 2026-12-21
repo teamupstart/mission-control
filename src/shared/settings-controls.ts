@@ -1236,6 +1236,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   INBOX_AUTOMATIC_SUMMARIES_CONTROL,
   ...INBOX_CATEGORY_CONTROLS,
   {
+    id: "inbox-workflow-alerts",
+    label: "Workflow desktop alerts",
+    description: "Choose desktop alerts for hard blocks or for hard blocks and stalls.",
+    category: "inbox",
+    anchor: "inbox/workflow-alerts",
+    requiredFlags: [WORKFLOW_INBOX_CARDS_FLAG_ID],
+    keywords: ["workflow", "stall", "desktop", "notifications"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
+  {
     id: "inbox-workflow-stall",
     label: "Workflow stall threshold",
     description: "How many minutes a workflow can wait without progress before appearing in the Inbox.",

@@ -322,6 +322,13 @@ export function typedSettings(
       read: () => getUiConfig(false).inbox.categories.workflowRuns,
     },
     {
+      key: "inbox.workflowRuns.alerts", control: "inbox-workflow-alerts", label: "Workflow desktop alerts",
+      keywords: ["workflow", "attention", "inbox", "desktop", "notifications"],
+      access: "read-only" as const,
+      available: () => featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID),
+      read: () => getUiConfig(false).inbox.workflowRuns.alerts,
+    },
+    {
       key: "inbox.workflowRuns.stallMinutes", control: "inbox-workflow-stall", label: "Workflow stall threshold in minutes",
       keywords: ["workflow", "attention", "inbox", "stalled", "minutes"],
       access: "read-only" as const,

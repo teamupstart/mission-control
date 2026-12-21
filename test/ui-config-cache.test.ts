@@ -156,7 +156,7 @@ test("a written cache round-trips", () => {
         sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: false,
         stuck: true, waitingOnYou: true, worktreeCleanup: true, replies: true, reports: false, workflowRuns: true,
       },
-      workflowRuns: { stallMinutes: 42 },
+      workflowRuns: { stallMinutes: 42, alerts: "hard" },
       writtenDetail: "detailed",
       automaticSummaries: false,
     },
@@ -235,6 +235,7 @@ test("a written cache round-trips", () => {
   assert.equal(config.inbox.categories.stuck, true);
   assert.equal(config.inbox.writtenDetail, "detailed");
   assert.equal(config.inbox.workflowRuns.stallMinutes, 42);
+  assert.equal(config.inbox.workflowRuns.alerts, "hard");
   assert.equal(config.inboxCategoriesSeeded, true);
   assert.equal(config.richText, false);
   assert.equal(config.keybindingHints, false);

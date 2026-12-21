@@ -27,6 +27,7 @@ import {
 import { newWrapupAsk, wrapupAskCopy } from "./queue.ts";
 import { workflowOwnsNextMove, type Stall } from "./stall.ts";
 import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "./workflow.ts";
+import type { WorkflowAlerts } from "./protocol.ts";
 import { blockedPhaseClause } from "./workflow-lifecycle.ts";
 import { ensembleIsTerminal, type EnsembleSummary } from "./ensemble.ts";
 import {
@@ -44,6 +45,7 @@ export type AlertKind =
   | "stuck"
   | "foreman"
   | "workflow"
+  | "workflow-attention"
   /**
    * A workflow member has failed the same work several rounds running.
    *
@@ -102,6 +104,7 @@ export interface Alert {
   body: string;
   sessionId: string | null;
   workflowRunId?: string | null;
+  workflowNeed?: "owed" | "stall";
   /** The ensemble a `kind === "ensemble"` alert points at, for deep-linking its toast. */
   ensembleId?: string | null;
   /** The switch that may silence this alert; absent for every kind that has none. */
@@ -194,6 +197,12 @@ export interface AlertScope {
  */
 export function deliverable(a: Alert): boolean {
   return a.severity === "attention";
+}
+
+/** Apply only at desktop delivery. Away records every transition regardless of this preference. */
+export function workflowAlertDelivered(alert: Alert, setting: WorkflowAlerts, flagOn: boolean): boolean {
+  if (!flagOn || (alert.kind !== "workflow" && alert.kind !== "workflow-repeat" && alert.kind !== "workflow-attention")) return true;
+  return setting === "all" || (setting === "hard" && alert.workflowNeed !== "stall");
 }
 
 /** The complement: what accumulates into the return digest rather than notifying. */
@@ -665,6 +674,20 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
   const previousRuns = new Map((prev.workflowRuns ?? []).map((run) => [run.id, run]));
   for (const run of next.workflowRuns ?? []) {
     const beforeRun = previousRuns.get(run.id);
+    const attention = run.attention;
+    if (attention && (attention.need === "owed" || attention.need === "stall")
+        && (beforeRun?.attention?.stopKey !== attention.stopKey || beforeRun.attention.need !== attention.need)) {
+      alerts.push({
+        id: `workflow-attention:${attention.stopKey}`,
+        kind: "workflow-attention",
+        workflowNeed: attention.need,
+        title: `${run.workflowName} ${attention.need === "stall" ? "stalled" : "needs your action"}`,
+        body: attention.cause,
+        sessionId: run.sessionId,
+        workflowRunId: run.id,
+        severity: "attention",
+      });
+    }
     const beforeUncertain = beforeRun?.uncertainDeliveryCount ?? 0;
     const uncertain = run.uncertainDeliveryCount ?? 0;
     let transition: {
@@ -729,7 +752,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
     // runs that will never resume themselves do not wait for that clock either; they are on
     // the Line strip and in the Review drawer from the instant they park, via
     // `workflowRunWaitsOnOperator`.
-    } else if (run.gate === "waiting_pr" && beforeRun?.gate !== "waiting_pr") {
+    } else if (run.gate === "waiting_pr" && beforeRun?.gate !== "waiting_pr" && attention?.need !== "owed") {
       transition = {
         className: "missing-pr",
         title: `${run.workflowName} needs a pull request`,

@@ -1344,6 +1344,12 @@ test("get_workflow_run returns recovery choices only with the preview flag on, f
   assert.equal(choices.choices[0].mode, "session");
   assert.match(choices.choices[0].label, /Grant \d+ more rounds?/);
   assert.equal(choices.ask.options.at(-1).label, "Leave blocked");
+  const cards = overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
+  const preview = await f.call("get_workflow_run", { runId: own.run.id });
+  assert.equal(preview.recoveryChoices.ask, null);
+  assert.match(preview.recoveryChoices.instructions, /Do not file a recovery question/);
+  cards(false);
+  assert.deepEqual((await f.call("get_workflow_run", { runId: own.run.id })).recoveryChoices.ask, choices.ask);
   assert.ok(JSON.stringify(detail).length < STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024);
 
   // The exact request the choice carries runs through the existing action route, exactly once.

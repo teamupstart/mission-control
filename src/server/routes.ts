@@ -181,6 +181,7 @@ import {
   markLaunchFailureReport,
   recordLaunchFailureReport,
 } from "./launch-failures.ts";
+import { workflowInboxRows } from "@shared/inbox/fold.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { registerRepoSetupRoutes, repoSetupFilerDeps } from "./repo-setup/routes.ts";
 import type { RepoSetupStartContext } from "./repo-setup/choice.ts";
@@ -5868,7 +5869,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // agent read it (the operator acted in the dashboard, or a push changed the Inspector
     // verdict), no card opens: an obsolete decision must never reach the inbox.
     // Only a `request_input` question can be one: a diff or plan review that quotes the marker is not.
-    const stale = featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID) && kind === "input"
+    const stale = kind === "input"
+      && (featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID))
       ? staleRecoveryMarker(body, workflowManager())
       : null;
     if (stale) {
@@ -9173,7 +9175,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     if (!buf && !achievements) return c.body(null, 204);
     const now = Date.now();
-    const digest = await buildDigest(buf ?? emptyBuffer(now), now, { achievements });
+    const workflowCards = buf && featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && getUiConfig(false).inbox.categories.workflowRuns
+      ? workflowInboxRows({
+        workflowRuns: registry.workflowRunSummaries(),
+        dismissed: new Map(listAttentionDismissals().map(row => [row.itemId, row.occurrence])),
+        snoozes: new Map(listAttentionSnoozes().map(row => [row.itemId, row])),
+        now,
+      }, new Map(registry.sessionList().map(session => [session.id, session]))).workflowRows
+      : [];
+    const digest = await buildDigest(buf ?? emptyBuffer(now), now, { achievements, workflowCards });
     if (digest.empty) return c.body(null, 204);
     // Away and back: the dashboard claiming the return digest once the operator is back.
     if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "away-and-back" });
@@ -10392,7 +10402,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (disabled) return disabled;
     }
     if (parsed.data.inbox?.workflowRuns !== undefined) {
-      if (operatorRefusal(c)) return c.json({ error: "Only the operator can change the workflow stall threshold." }, 403);
+      if (operatorRefusal(c)) return c.json({ error: "Only the operator can change workflow Inbox settings." }, 403);
       const disabled = disabledFeatureResponse(c, WORKFLOW_INBOX_CARDS_FLAG_ID);
       if (disabled) return disabled;
     }

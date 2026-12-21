@@ -293,7 +293,7 @@ export function foldRepoSetupView(
 export async function repoSetupView(ref: RepoSetupRef, options: RepoSetupViewOptions = {}): Promise<RepoSetupView> {
   const { now: fixedNow, ...checkOptions } = options;
   // Resolved once for the whole view, asynchronously and under the view's signal, so a deadline
-  // (`repoSetupViewWithin`) can end it; every read below takes this key.
+  // (`repoSetupViewOrPending`) can end it; every read below takes this key.
   const repo = await resolveRepoSetupRepoAsync(ref, {
     ...(checkOptions.signal ? { signal: checkOptions.signal } : {}),
     ...(checkOptions.run ? { run: checkOptions.run } : {}),
@@ -314,33 +314,8 @@ export function repoSetupRegistrationBlock(view: RepoSetupView): RepoSetupRegist
   return { repoName: view.repoName, reasons: [...reasons], line: repoSetupCopy({ repoName: view.repoName, reasons }).line };
 }
 
-/** How long registration waits for the view before it answers without the block. */
-export const REPO_SETUP_REGISTRATION_BUDGET_MS = 500;
-
 /**
- * The view within `budgetMs`, or null when it took longer or failed. The check's git calls are
- * stopped at the deadline, so nothing it started outlives the answer.
+ * How long registration waits for the view before it answers `repoSetupPending` instead of the
+ * block (`pending-view.ts`).
  */
-export async function repoSetupViewWithin(
-  repoRoot: string,
-  budgetMs: number,
-  options: Omit<RepoSetupViewOptions, "signal"> = {},
-): Promise<RepoSetupView | null> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<null>((resolveDeadline) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      resolveDeadline(null);
-    }, budgetMs);
-  });
-  try {
-    return await Promise.race([
-      repoSetupView(repoRoot, { ...options, signal: controller.signal }).catch(() => null),
-      deadline,
-    ]);
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
-}
+export const REPO_SETUP_REGISTRATION_BUDGET_MS = 500;

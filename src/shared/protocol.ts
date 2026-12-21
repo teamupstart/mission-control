@@ -10450,6 +10450,7 @@ const ScoutSupportingLocatorSchema = z.object({
  */
 // Patched Zod 4 rejects oversized arrays before parsing their elements (GHSA-mrhx-c7xc-m3w5).
 export const SubmitScoutArtifactsSchema = z.object({
+  sendToInbox: z.boolean().optional(),
   files: z.array(ScoutSupportingLocatorSchema).min(1).max(SCOUT_SUBMISSION_LIMITS.selectedFiles).optional(),
   title: z.string().trim().min(1).max(SCOUT_SUBMISSION_LIMITS.title).optional(),
   reportPath: z

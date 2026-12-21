@@ -162,7 +162,7 @@ export interface ReportItem {
    * then on: a restart before the claim loses the digest, so it loses the mark too.
    */
   countedInDigestAt: number | null;
-  /** The scout archive key it was published under (a later phase writes it). */
+  /** The linked scout, from direct submission or Publish as scout. Cleared on archive deletion. */
   publishedArchiveKey: string | null;
   /**
    * Verified originating operator request id (`focused-inbox` Phase 4). Present only when

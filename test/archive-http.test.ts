@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test, { after, beforeEach } from "node:test";
 import type { Hono } from "hono";
 import type { ServerEvent } from "../src/shared/types.ts";
-import { writeScoutBundle } from "./helpers/archive-fixture.ts";
+import { validReportHtml, writeScoutBundle } from "./helpers/archive-fixture.ts";
 
 /** The loopback Host every data endpoint requires. See `hostIsLoopback` in routes.ts. */
 const LOOPBACK = { host: "127.0.0.1:7317" };
@@ -80,6 +80,7 @@ function harness(
      * knowledge at all - which is the Phase 1 contract this file was written against.
      */
     tasks?: ArchiveTaskGateway;
+    reports?: import("../src/server/reports.ts").ReportManager;
   } = {},
 ): Harness {
   const root = options.root ?? newLibrary();
@@ -110,6 +111,7 @@ function harness(
     tasks: {} as TaskManager,
     queues: {} as QueueManager,
     archives: manager,
+    reports: options.reports,
   });
   return { app, root, manager, events, opened };
 }
@@ -1006,6 +1008,73 @@ test("the shared harness token cannot select another scout session", async () =>
   });
   assert.equal(res.status, 403);
   assert.equal(attributed, false, "caller-selected identity never reaches the task gateway");
+});
+
+test("Inbox delivery is opt-in and disabled before capture on an untouched installation", async (t) => {
+  const { ReportManager } = await import("../src/server/reports.ts");
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const reports = new ReportManager(new Registry());
+  t.after(() => reports.stop());
+  const checkout = realpathSync(mkdtempSync(join(home, "inbox-http-")));
+  execFileSync("git", ["init", "-q", checkout]);
+  const subject: ArchiveSubject = {
+    taskId: "opt-in-task", sessionId: "opt-in-session", episodeId: "episode",
+    title: "Opt in", question: null, prompts: null,
+    origin: { agent: "codex", model: null, source: "manual" },
+    repos: [{ slot: "repo-01", root: checkout, head: null, primary: true, label: "fixture" }],
+  };
+  const { app, manager } = harness({ reports, tasks: {
+    subjectForSubmission: () => ({ ok: true, subject }),
+    subjectForTask: () => subject, subjectForExitingSession: () => null,
+    scoutPromptTrailFor: () => null, captureKind: () => "scout", awaitsAgent: () => true,
+  } });
+  const submit = t.mock.method(manager, "submit");
+  const headers = submissionHeaders(subject.taskId!, checkout);
+  const off = await app.request(SUBMIT, { method: "POST", headers, body: submitBody({ sendToInbox: true }) });
+  assert.equal(off.status, 404);
+  assert.equal((await off.json()).feature, "inbox-scout-reports");
+  const invalid = await app.request(SUBMIT, { method: "POST", headers, body: submitBody({ sendToInbox: "false" }) });
+  assert.equal(invalid.status, 400);
+  assert.equal(submit.mock.callCount(), 0, "neither request enters archive capture");
+
+  // Even with the feature available, both forms must publish only to the archive.
+  const flag = { kind: "flag", id: "inbox-scout-reports" } as const;
+  assert(applyFeatureFlagIntent({ ...flag, enabled: true }).ok);
+  t.after(() => { applyFeatureFlagIntent({ ...flag, enabled: false }); });
+  for (const slug of ["omitted", "disabled"]) {
+    const reportPath = `docs/reports/${slug}/report.html`;
+    mkdirSync(join(checkout, "docs/reports", slug), { recursive: true });
+    writeFileSync(join(checkout, reportPath), validReportHtml());
+    const body = submitBody(slug === "omitted" ? { reportPath } : { reportPath, sendToInbox: false });
+    const response = await app.request(SUBMIT, { method: "POST", headers, body });
+    assert.equal(response.status, 200, await response.clone().text());
+    const result = await response.json();
+    assert.equal(result.archive.captureStatus, "complete");
+    assert.equal(result.replayed, false);
+    assert.equal(result.reportId, undefined);
+  }
+  await settle(manager);
+  assert.equal(submit.mock.callCount(), 2);
+  for (const call of submit.mock.calls) assert.equal(call.arguments[0].sendToInbox, undefined);
+  assert.deepEqual(reports.listForSession(subject.sessionId!), []);
+});
+
+test("Inbox delivery returns 503 before capture when Reports are unavailable", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const flag = { kind: "flag", id: "inbox-scout-reports" } as const;
+  assert(applyFeatureFlagIntent({ ...flag, enabled: true }).ok);
+  t.after(() => { applyFeatureFlagIntent({ ...flag, enabled: false }); });
+
+  const { app, manager } = harness();
+  const submit = t.mock.method(manager, "submit");
+  const response = await app.request(SUBMIT, {
+    method: "POST",
+    headers: submissionHeaders(),
+    body: submitBody({ sendToInbox: true }),
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "Reports are unavailable in this build" });
+  assert.equal(submit.mock.callCount(), 0);
 });
 
 test("a report path that is not the convention is refused with the required shape", async () => {

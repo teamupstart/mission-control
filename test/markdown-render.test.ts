@@ -23,6 +23,15 @@ function renderFilesPreview(md: string): string {
   }, md));
 }
 
+test("archive Markdown keeps captured links local and drops image requests, raw HTML and external destinations", () => {
+  const html = renderToStaticMarkup(withChildren(Markdown, {
+    textOnly: true,
+    artifactLink: (href) => href === "data.csv" ? () => {} : undefined,
+  }, "[Records](data.csv) [Web](https://example.org) ![Pixel](https://example.org/pixel) <script>bad()</script>"));
+  assert.match(html, /<button [^>]*>Records<\/button>/);
+  assert.doesNotMatch(html, /data\.csv|example\.org|<img|<script/);
+});
+
 test("a fenced block becomes a highlighted <pre><code>, tagged with its language", () => {
   const html = render("```ts\nconst x: number = 1;\n```");
   assert.match(html, /<pre><code class="[^"]*language-ts/);

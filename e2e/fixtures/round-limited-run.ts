@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import type { LlmRunnerId } from "../../src/shared/llm.ts";
 import type { DaemonHandle } from "./daemon.ts";
 
 /**
@@ -45,7 +46,7 @@ export interface RoundLimitedRun {
 }
 
 /** A preview review waiting for the operator to resubmit after the first round. */
-export async function seedOwedRun(page: Page, daemon: DaemonHandle): Promise<RoundLimitedRun> {
+export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId): Promise<RoundLimitedRun> {
   await dispatch(page, daemon);
   let sessionId = "";
   await expect
@@ -57,7 +58,9 @@ export async function seedOwedRun(page: Page, daemon: DaemonHandle): Promise<Rou
     }, { message: "the dispatched session should settle to idle" })
     .toBe("idle");
 
-  const reviewer = await api<{ id: string }>(daemon, "/api/personas", { name: "Never satisfied", guidanceMarkdown: "# Never satisfied\n\nE2E_FAIL_VERDICT" });
+  const reviewer = await api<{ id: string }>(daemon, "/api/personas", {
+    name: "Never satisfied", guidanceMarkdown: "# Never satisfied\n\nE2E_FAIL_VERDICT", runner: reviewerRunner,
+  });
   const workflow = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", {
     name: "E2E workflow fixes",
     draft: {
@@ -87,8 +90,8 @@ export async function seedOwedRun(page: Page, daemon: DaemonHandle): Promise<Rou
 }
 
 /** Seeds a run blocked at its repair limit (`maxRepairRounds` 1, both rounds spent). */
-export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Promise<RoundLimitedRun> {
-  const seeded = await seedOwedRun(page, daemon);
+export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId): Promise<RoundLimitedRun> {
+  const seeded = await seedOwedRun(page, daemon, reviewerRunner);
   const { runId } = seeded;
   await api(daemon, `/api/workflow-runs/${runId}/resubmit`, { requestId: "e2e-fixes-2", resubmitUnchanged: true });
   await expect.poll(() => statusOf(daemon, runId), { timeout: 40_000 }).toBe("waiting_for_session");

@@ -58,6 +58,7 @@ import { copilotCaller, missionMcpCredential, systemResidentCredential } from ".
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
+import type { SpokenChoice } from "./voice/conversation-questions.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
@@ -1121,6 +1122,7 @@ export const WORKFLOW_EVIDENCE_BODY_MAX_BYTES =
   + (WORKFLOW_IMAGE_LIMITS.locatorJsonBytes + WORKFLOW_TEXT_EVIDENCE_LIMITS.locatorJsonBytes)
     * JSON_UTF8_MAX_BYTES_PER_CHAR
   + WORKFLOW_EVIDENCE_COVERAGE_LIMITS.aggregateJsonBytes * JSON_UTF8_MAX_BYTES_PER_CHAR
+  + WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount * (WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars * JSON_UTF8_MAX_BYTES_PER_CHAR + 3)
   + WORKFLOW_COMMAND_EVIDENCE_METADATA_MAX_BYTES
   + 32 * 1024;
 export const WORKFLOW_EVIDENCE_COVERAGE_BODY_MAX_BYTES =
@@ -6734,6 +6736,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         commandOutputs: parsed.data.commandOutputs,
         coverage: parsed.data.coverage,
         withdrawClientCriterionIds: parsed.data.withdrawClientCriterionIds,
+        withdrawClientItemIds: parsed.data.withdrawClientItemIds,
       }));
     } catch (error) {
       const known = error instanceof WorkflowImageEvidenceError ? error : null;
@@ -10812,6 +10815,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Voice addressing, behind its preview flag. See docs/voice.md.
   // An intent card is answered in a dashboard text box by the operator, never by voice.
   const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1 && !isStoredIntentCard(q);
+  const questionsForSession = (sessionId: string) => registry.reviewsFor(sessionId).filter(voiceQuestion);
+  const commitVoiceAnswer = (answer: SpokenChoice) => {
+    const review = registry.getReview(answer.reviewId);
+    if (!featureEnabled(VOICE_FLAG) || review?.kind !== "input" || review.status !== "pending") return false;
+    const response = answer.selections ? formatResponse(review.decisions!, answer.selections, decisionLead("input")) : answer.text;
+    const resolution = ResolveReviewSchema.safeParse({ action: "answer", by: "human", response, selections: answer.selections });
+    return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
+  };
   registerVoiceRoutes(app);
   registerSpeakerRoutes(app, registry);
   registerCallHoldRoutes(app);
@@ -10928,7 +10939,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         : (await markReportRead(read.id, path => app.request(path, { method: "POST", headers: { host: "localhost" } }))).ok,
     },
     pending: () => registry.pendingReviews().filter(voiceQuestion),
-    forSession: sessionId => registry.reviewsFor(sessionId).filter(voiceQuestion),
+    forSession: questionsForSession,
     publish: (reviewId, answer) => registry.emitQuestionEvent({ type: "voice_answer", reviewId, answer }),
     removeCompanion: id => registry.emitQuestionEvent({ type: "voice_card_remove", id }),
     open: (windowId, review) => registry.emitQuestionEvent({ type: "voice_open_question", windowId, sessionId: review.sessionId, reviewId: review.id }),
@@ -10939,14 +10950,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     focusSession: event => registry.emitQuestionEvent(event),
     openInbox: event => registry.emitQuestionEvent(event),
     async resolve(answer) {
-      const review = registry.getReview(answer.reviewId);
-      if (!featureEnabled(VOICE_FLAG) || review?.kind !== "input" || review.status !== "pending") return false;
-      const response = answer.selections ? formatResponse(review.decisions!, answer.selections, decisionLead("input")) : answer.text;
-      const resolution = ResolveReviewSchema.safeParse({ action: "answer", by: "human", response, selections: answer.selections });
-      return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
+      return commitVoiceAnswer(answer);
     },
   }, (taskId) => isVoicePracticeTask(registry.getTask(taskId)));
   voiceStateStore.connectConversation({
+    questions: {
+      forSession: questionsForSession,
+      commit: commitVoiceAnswer,
+      privateAnnouncements: () => getVoiceConfig().spokenReplies.privateAnnouncements,
+    },
     registry,
     operatorName: () => getUiConfig(false).operatorName,
     retract: () => registry.voiceRouter?.enterConversation(),

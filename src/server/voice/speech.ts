@@ -106,6 +106,8 @@ export interface AnnouncementJob {
    */
   speaker: string;
   conversation?: string;
+  /** Question exchanges never project review or proposal text into global captions. */
+  privateExchange?: boolean;
   playbackStarted?(id: string, atUs?: number): void;
   /** The speaker's display name, for the held list when the roster knows no call sign for it. */
   speakerName?: string;
@@ -391,13 +393,14 @@ export class VoiceSpeechManager {
       return { playbackRevision: this.playbackRevision, captions, current: null, ...stop };
     }
     const name = item.callSign ?? nameOf(item.announcement);
+    const showText = captions && !item.announcement.privateExchange;
     const id = speechPartId(item);
     // Analyse once, only for a captioned part with missing listener timings.
-    if (captions && item.wav && !item.pcmStartsMs) {
+    if (showText && item.wav && !item.pcmStartsMs) {
       const count = captionWordOffsets(partText(item)).length;
       item.pcmStartsMs = count > (item.wordStartsMs?.length ?? 0) ? pcmCaptionStarts(item.wav, count) : [];
     }
-    const caption = captions && job.durationMs !== null ? {
+    const caption = showText && job.durationMs !== null ? {
       ...id,
       text: partText(item),
       ...(item.pcmStartsMs && item.pcmStartsMs.length > (item.wordStartsMs?.length ?? 0) && { pcmStartsMs: item.pcmStartsMs }),

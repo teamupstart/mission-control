@@ -232,7 +232,7 @@ export function StuckCard({
             className="btn btn-primary"
             tooltip="Open the run's next repair round from the session's current work"
             disabled={disabled}
-            onClick={run("resubmit", () => api.resubmitWorkflowRun(facts.runId))}
+            onClick={run("resubmit", () => api.resubmitWorkflowRun(facts.runId, facts.expectedSubmissionId))}
           />
         )}
         {facts?.kind === "workflow-parked" && parkedStep(facts) === "push" && messageable && (

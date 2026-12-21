@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { Play } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { VoiceMode } from "@shared/voice.ts";
 import { residentSpokenNameKey, type SpokenName } from "@shared/voice-names.ts";
 import { RESIDENT_MARKER_COLOR_IDS, type ResidentMarkerColorId } from "@shared/residents.ts";
@@ -47,7 +49,9 @@ function HeldRow({ line, roster, holding, playing, busy, play }: {
       <p>{line.text}</p>
     </div>
     <Tooltip label={holding ? "Play is paused during the call" : playing ? "Playing now" : `Play this ${kind.toLowerCase()} in ${line.name}'s voice`}>
-      <button type="button" className="held-play" aria-label={label} disabled={holding || busy || playing} onClick={play}>&#9654;</button>
+      <button type="button" className="held-play" aria-label={label} disabled={holding || busy || playing} onClick={play}>
+        <Icon icon={Play} size="xs" />
+      </button>
     </Tooltip>
   </li>;
 }

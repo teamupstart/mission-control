@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { seedGitHistory } from "./helpers/git-fixture.ts";
+import { mkOriginAndClone, seedGitHistory } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: two agents that were supposed to start from the same place, and did not.
@@ -33,11 +33,13 @@ const { provisionWorktree, resolveDispatchBase, resolveTaskBases, verifyPinnedBa
 const {
   currentRemoteDefaultSha,
   fetchOrigin,
+  freshRemoteDefaultSha,
   originConfigured,
   parseLsRemoteHeadSha,
   parseSymrefHeadBranch,
 } = await import("../src/server/git/remote-default.ts");
 const { verifyHeadIs } = await import("../src/server/git/ensemble-snapshot.ts");
+const { run } = await import("../src/server/util/exec.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -198,6 +200,23 @@ test("an ordinary task starts from the freshly fetched remote default, not the s
   assert.equal(await resolveDispatchBase(clone), moved);
 });
 
+test("dispatch re-fetches and verifies a commit that landed between fetch and observation", async () => {
+  const { origin, clone } = mkOriginAndClone("dispatch-moving-default-");
+  const steps: string[] = [];
+  const frozen = await resolveDispatchBase(clone, async (bin, args, opts) => {
+    const result = await run(bin, args, opts);
+    const step = args[2]!;
+    if (step === "fetch" && !steps.includes("fetch")) {
+      git(origin, "commit", "--allow-empty", "-qm", "merge");
+    }
+    if (["fetch", "ls-remote", "rev-parse"].includes(step)) steps.push(step);
+    return result;
+  });
+  assert.deepEqual(steps, ["fetch", "ls-remote", "rev-parse", "fetch", "ls-remote", "rev-parse"]);
+  assert.equal(frozen, git(origin, "rev-parse", "HEAD"));
+  assert.equal(frozen, git(clone, "rev-parse", "origin/main"));
+});
+
 test("a server-side default rename is followed even while the clone's origin/HEAD is stale", async () => {
   const { origin, clone, seed } = mkRemote("renamed-default");
   const trunk = advance(seed, "trunk", "life after main");
@@ -268,6 +287,23 @@ for (const layout of ["bare", "non-bare"] as const) {
     assert.equal(await resolveDispatchBase(cloning), git(origin, "rev-parse", "main"));
   });
 }
+
+test("a freeze stops retrying when the next observation cannot verify the fetched ref", async () => {
+  let fetches = 0;
+  const result = await freshRemoteDefaultSha("/anywhere", withLocalRefs(async (_bin, args) => {
+    const ok = { stdout: "", stderr: "", code: 0, outcomeUnknown: false, overflowed: false };
+    if (args.includes("fetch")) {
+      fetches++;
+      return ok;
+    }
+    if (args.includes("ls-remote")) return { ...ok, stdout: `ref: refs/heads/main\tHEAD\n${"a".repeat(40)}\tHEAD\n` };
+    assert.ok(args.includes("rev-parse"));
+    return fetches === 1 ? { ...ok, stdout: "b".repeat(40) } : { ...ok, code: 1 };
+  }));
+  assert.equal(fetches, 2);
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /not in this repository's remote-tracking refs/);
+});
 
 test("the empty-repository probe asks git once and never reaches the fetch", async () => {
   const asked: string[][] = [];

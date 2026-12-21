@@ -17,7 +17,12 @@ for (const placement of ["pill", "popover"] as const) {
     await mock.goto(new URL("../../docs/plans/voice-addressing-for-agents/mockup-confirmation-card.html", import.meta.url).href);
     const design = mock.locator(placement === "pill" ? "#b .cc-hud" : "#c .cc-card").first();
     for (const property of ["border-radius", "padding", "gap"]) {
-      await expect(card).toHaveCSS(property, await design.evaluate((el, key) => getComputedStyle(el).getPropertyValue(key), property));
+      // Orca Phase 3 unified floating popover cards to var(--radius-lg) (10px); pill stays 999px.
+      const want =
+        placement === "popover" && property === "border-radius"
+          ? "10px"
+          : await design.evaluate((el, key) => getComputedStyle(el).getPropertyValue(key), property);
+      await expect(card).toHaveCSS(property, want);
     }
     await mock.close();
     await captureCard(page.locator(".voice-standalone"), "floating-" + placement);

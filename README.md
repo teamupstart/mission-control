@@ -385,6 +385,8 @@ Evidence readiness allows six total evidence attempts in workflow round 1 and th
 round, with applicable evidence carried forward between submissions. Canonical criterion IDs bind
 claims directly; authors can replace or withdraw claims without losing prior proof. Duplicate
 valid coverage produces a warning while missing or invalid proof still blocks readiness.
+To free space in the 384 KiB text tray, pass obsolete staged text IDs in
+`withdrawClientItemIds` alongside new evidence and any claim updates.
 You can retry failed criterion mapping from the dashboard. See
 [workflow evidence recovery](docs/workflows.md) for retry and recovery behavior.
 

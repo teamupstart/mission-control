@@ -195,10 +195,20 @@ export function taskCompletionContract(
 }
 
 /** Current daemon authority overrides an evidence demand retained in an older prompt or gap. */
-export function workflowEvidenceRequirement(eligible: boolean): string {
-  return eligible
-    ? "An active Persona workflow accepts evidence. Complete the workflow evidence registration the task requires before handoff."
-    : "No active Persona workflow accepts evidence. Workflow evidence registration is not required for this handoff. Do not request it or treat its absence as a blocking gap, even if an earlier instruction or review requested it. Implementation, required documentation, and focused verification are still required.";
+export function workflowEvidenceRegistrationRequired(eligible: boolean, artifactAggregateBlocked = false): boolean {
+  return eligible && !artifactAggregateBlocked;
+}
+
+export function workflowEvidenceRequirement(eligible: boolean, artifactAggregateBlocked = false): string {
+  if (workflowEvidenceRegistrationRequired(eligible, artifactAggregateBlocked)) {
+    return "An active Persona workflow accepts evidence. Complete the workflow evidence registration the task requires before handoff.";
+  }
+  if (eligible) {
+    return "Mission Control recorded an artifact_aggregate refusal for this workflow and intent episode. "
+      + "Treat the refused text registration as a known external blocker. Do not hold this handoff or request another upload solely for that missing text, even if an earlier review did. "
+      + "The refusal proves no work. Continue to require the deliverables, approval, documentation and focused verification that apply.";
+  }
+  return "No active Persona workflow accepts evidence. Workflow evidence registration is not required for this handoff. Do not request it or treat its absence as a blocking gap, even if an earlier instruction or review requested it. Implementation, required documentation, and focused verification are still required.";
 }
 
 /** "commit, push, create or update a pull request, … or wait for pull-request CI". */

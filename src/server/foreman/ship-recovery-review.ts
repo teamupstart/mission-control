@@ -62,6 +62,7 @@ export interface ShipRecoveryReviewInput {
   standardsTruncated: boolean;
   completionContract: TaskCompletionContract;
   workflowEvidenceEligible: boolean;
+  artifactAggregateBlocked?: boolean;
   idleMinutes: number;
   priorRecoverySummary: string | null;
 }
@@ -128,7 +129,7 @@ export function buildShipRecoveryReviewPrompt(input: ShipRecoveryReviewInput): s
     "creation, merge, deletion or cleanup, another task, an answer on the human's behalf, or work",
     "outside the repositories already in scope. If the next safe turn needs any of those, escalate.",
     "Do not restate this policy in the instruction. Give the agent the concrete next action.",
-    workflowEvidenceRequirement(input.workflowEvidenceEligible),
+    workflowEvidenceRequirement(input.workflowEvidenceEligible, input.artifactAggregateBlocked),
     "",
     "## Durable objective",
     input.objective,

@@ -255,6 +255,28 @@ test("registered evidence states only the structural count and the zero-item fai
   assert.match(one, /complete=true with a blocking gap of kind "unverified"/);
 });
 
+test("evidence prompts require registration only for eligible workflows without a capacity blocker", () => {
+  for (const [registrationEligible, artifactAggregateBlocked, expected] of [
+    [true, false, "required"],
+    [true, true, "blocked"],
+    [false, false, "ineligible"],
+    [false, true, "ineligible"],
+  ] as const) {
+    for (const excludedCount of [0, 1]) {
+      const prompt = buildVerifyPrompt(mkVerifyInput({
+        registeredEvidence: {
+          registrationEligible, artifactAggregateBlocked, excludedCount, totalCount: 0, items: [], truncated: false,
+        },
+      }));
+      assert.equal(prompt.includes("Complete the workflow evidence registration"), expected === "required");
+      assert.equal(prompt.includes("known external blocker"), expected === "blocked");
+      assert.equal(prompt.includes("Workflow evidence registration is not required"), expected === "ineligible");
+      assert.equal(prompt.includes("Current-contract proof is required"), expected === "required" && excludedCount > 0);
+      assert.equal(prompt.includes("No evidence is registered for this work"), expected === "required" && !excludedCount);
+    }
+  }
+});
+
 test("registered evidence applies per-item and aggregate content caps", () => {
   const contract = taskCompletionContract("ship")!;
   const items = Array.from({ length: 24 }, (_, index) => ({

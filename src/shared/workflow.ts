@@ -843,6 +843,8 @@ export interface WorkflowStagedEvidenceList {
 export interface WorkflowSessionEvidenceList extends WorkflowStagedEvidenceList {
   /** Resolved from the current active binding's pinned Persona graph, never task selection. */
   registrationEligible: boolean;
+  /** Daemon-observed refusal for this binding and resolved intent episode only. */
+  artifactAggregateBlocked?: boolean;
   /** Read-only Foreman assessment of the entire staged packet, bound to both intent revisions. */
   continuation?: {
     episodeKey: string;

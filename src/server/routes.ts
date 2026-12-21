@@ -1122,6 +1122,7 @@ export const WORKFLOW_EVIDENCE_BODY_MAX_BYTES =
   + (WORKFLOW_IMAGE_LIMITS.locatorJsonBytes + WORKFLOW_TEXT_EVIDENCE_LIMITS.locatorJsonBytes)
     * JSON_UTF8_MAX_BYTES_PER_CHAR
   + WORKFLOW_EVIDENCE_COVERAGE_LIMITS.aggregateJsonBytes * JSON_UTF8_MAX_BYTES_PER_CHAR
+  + WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount * (WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars * JSON_UTF8_MAX_BYTES_PER_CHAR + 3)
   + WORKFLOW_COMMAND_EVIDENCE_METADATA_MAX_BYTES
   + 32 * 1024;
 export const WORKFLOW_EVIDENCE_COVERAGE_BODY_MAX_BYTES =
@@ -6735,6 +6736,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         commandOutputs: parsed.data.commandOutputs,
         coverage: parsed.data.coverage,
         withdrawClientCriterionIds: parsed.data.withdrawClientCriterionIds,
+        withdrawClientItemIds: parsed.data.withdrawClientItemIds,
       }));
     } catch (error) {
       const known = error instanceof WorkflowImageEvidenceError ? error : null;

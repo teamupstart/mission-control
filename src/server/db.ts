@@ -584,7 +584,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 176: durable, per-request PR handoffs survive the cancellation of their workflow.
 // 177: Remote Control phone inbox: nullable `reviews.via`, the JSON record of an answer typed in a
 //      Remote Control turn. No backfill: every older answer reads as answered from the dashboard.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 177;
+// 178: pending text staging refusals for the current workflow binding and intent episode.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 178;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2223,6 +2224,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       note_key              TEXT PRIMARY KEY,
       generation            INTEGER NOT NULL DEFAULT 0,
       all_generation        INTEGER NOT NULL DEFAULT 0,
+      artifact_aggregate_refusal TEXT,
       updated_at            INTEGER NOT NULL
     );
 
@@ -5676,6 +5678,7 @@ function migrate(d: DatabaseSync): void {
   // before, so an upgraded database keeps its historical behaviour on historical rows.
   addColumn(d, "workflow_submissions", "repository_fingerprint", "TEXT");
   addColumn(d, "workflow_submissions", "repository_snapshot_summary_json", "TEXT");
+  addColumn(d, "workflow_evidence_owners", "artifact_aggregate_refusal", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_packet", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_checkout", "TEXT");
   addColumn(d, "workflow_evidence_owners", "all_generation", "INTEGER NOT NULL DEFAULT 0");

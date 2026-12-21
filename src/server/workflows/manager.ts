@@ -2645,6 +2645,7 @@ export class WorkflowManager {
       commandOutputs?: readonly WorkflowAgentCommandEvidenceLocator[];
       coverage?: readonly WorkflowEvidenceCoverageClaim[];
       withdrawClientCriterionIds?: readonly string[];
+      withdrawClientItemIds?: readonly string[];
     },
     now = Date.now(),
   ): Promise<WorkflowStagedEvidenceList> {
@@ -2668,8 +2669,18 @@ export class WorkflowManager {
       extraRepos: [],
     };
     const goal = this.registry.getGoal(session.id);
+    const episodeKey = resolvedSessionIntent(goal)?.episodeKey;
     const root = activeTask?.worktreePath ?? session.cwd;
     return stageAgentWorkflowEvidence({
+      episodeKey,
+      // File inspection can outlast the binding or episode. Check both before
+      // applying withdrawals, recording a refusal or crediting a retry.
+      liveOriginBinding: () => {
+        const current = this.agentEvidenceBinding(sessionId);
+        if (!current || current.noteKey !== binding.noteKey || current.id !== binding.id ||
+            current.workflowVersionId !== binding.workflowVersionId) return null;
+        return resolvedSessionIntent(this.registry.getGoal(sessionId))?.episodeKey === episodeKey ? current : null;
+      },
       continuationContract: this.store.bindingHasRun(binding.id) ? null
         : evidenceContract(activeTask, binding, goal, root && canonicalWorktreePath(root)),
       store: this.store,
@@ -2681,8 +2692,8 @@ export class WorkflowManager {
       commandOutputs: evidence.commandOutputs,
       coverage: evidence.coverage,
       withdrawClientCriterionIds: evidence.withdrawClientCriterionIds,
+      withdrawClientItemIds: evidence.withdrawClientItemIds,
       now,
-      episodeKey: resolvedSessionIntent(this.registry.getGoal(session.id))?.episodeKey ?? null,
     });
   }
 
@@ -2751,12 +2762,14 @@ export class WorkflowManager {
     view: "staged" | "registered" = "staged",
   ): WorkflowSessionEvidenceList | null {
     const session = this.registry.getSession(sessionId);
-    return session && session.state !== "exited"
-      ? {
-        ...this.store.listWorkflowEvidence(noteKeyFor(session), view),
-        registrationEligible: this.agentEvidenceBinding(sessionId) !== null,
-      }
-      : null;
+    if (!session || session.state === "exited") return null;
+    const binding = this.agentEvidenceBinding(sessionId);
+    const episode = view === "registered" && binding && resolvedSessionIntent(this.registry.getGoal(sessionId))?.episodeKey;
+    return {
+      ...this.store.listWorkflowEvidence(noteKeyFor(session), view),
+      registrationEligible: binding !== null,
+      ...(episode && this.store.textRegistrationBlocked(binding, episode) ? { artifactAggregateBlocked: true } : {}),
+    };
   }
 
   /** Synchronous identity checks also run at the claim's transaction boundary. */

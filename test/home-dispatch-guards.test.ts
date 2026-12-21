@@ -332,8 +332,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The Remote Control phone inbox adds POST /mcp/remote-inbox/list and /answer (401 without the token).
   // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
   // GET /api/ui/config includes the off default for inbox.workflowRuns.alerts.
+  // GET /api/health advertises workflow-text-withdrawals-v1.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0f54611072a657acd07faccc8f06d6bc55bce66945019c11de1e7d422c02db1a");
+    "4d6417cdf9f642fd59ac6b21288b3d1f512ca6f142520b6d27c9777a50aa34e3");
 });
 
 function sourceFiles(dir: string): string[] {

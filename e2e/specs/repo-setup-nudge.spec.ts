@@ -466,6 +466,52 @@ test("following a setup task's Open link while the person's own dispatch is in f
   expect(JSON.stringify(own[0])).toContain("dispatch me while I look at the setup task");
 });
 
+test("following a setup task's Open link while an Ensemble launch is in flight leaves the form open to report it", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "repo-setup", true);
+  await readyToStart(daemon.baseURL, daemon.home, daemon.repo);
+  await page.reload();
+  const dialog = await openForm(page, daemon.repo, "compare two approaches to the retry loop");
+  await dialog.getByRole("radio", { name: "Ensemble" }).click();
+  await dialog.getByRole("button", { name: "Remove candidate 3" }).click();
+  // The note belongs to the repository, whatever the form is about to launch.
+  await note(dialog, "demo-repo").getByRole("button", { name: "Start agent setup" }).click();
+  const open = dialog.getByRole("link", { name: /^Open the setup task: / });
+  await expect(open).toBeVisible();
+  const setupTaskId = decodeURIComponent((await open.getAttribute("href"))!.split("task=")[1]!);
+
+  await dialog.getByRole("button", { name: "Review launch" }).click();
+  const launch = dialog.getByRole("button", { name: "Launch 2 agents" });
+  await expect(launch).toBeEnabled();
+
+  // Hold the Ensemble's own creation request in flight.
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let held = false;
+  await page.route("**/api/ensembles", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    held = true;
+    await released;
+    await route.fallback();
+  });
+  await launch.click();
+  await expect.poll(() => held).toBe(true);
+
+  // Following Open moves the address to the setup task, but the form stays: it is still waiting
+  // on the launch's outcome and must be there to report it.
+  await open.click();
+  await expect(page).toHaveURL(new RegExp(`#/fleet\\?task=${setupTaskId}`));
+  await page.waitForTimeout(500);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("compare two approaches to the retry loop");
+
+  // The launch completes and the form reports it by leaving; the Ensemble exists beside the
+  // setup task, which is still the only setup task.
+  release();
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => ((await (await fetch(`${daemon.baseURL}/api/ensembles`)).json()) as { total: number }).total).toBe(1);
+  expect((await tasksOf(daemon.baseURL)).filter((task) => task.id === setupTaskId)).toHaveLength(1);
+});
+
 test("a second form's Start finds the first form's open setup task and shows the existing receipt", async ({ dashboard: page, daemon }) => {
   await setFeatureFlag(daemon.baseURL, "repo-setup", true);
   await readyToStart(daemon.baseURL, daemon.home, daemon.repo);

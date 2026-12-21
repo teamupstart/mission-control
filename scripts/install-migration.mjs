@@ -672,7 +672,9 @@ export async function restoreMigration(journal, ports, policy, cause = journal.f
   atomicMigrationJson(join(plan.stateDirectory, "update-outcome.json"), outcome);
   requireUnchangedSource(plan);
   await startService(journal, ports, plan.source, "restarted-from-source", plan.target);
-  await relaunchRestored(journal, ports, outcome);
+  // A protocol-1 relocation reopens the retained system app as it always has: a failed reopen
+  // fails the recovery, which then records it.
+  await ports.launchSource(plan.source);
 }
 
 async function restoreInPlace(journal, ports, cause) {
@@ -709,7 +711,8 @@ async function restoreInPlace(journal, ports, cause) {
 }
 
 /**
- * Reopen the app a rollback just restored and verified, after its outcome is durable.
+ * Reopen the app an in-place or app-name rollback just restored and verified, after its outcome
+ * is durable.
  *
  * The restore is the recovery; this reopen is a courtesy to the person waiting. A reopen that
  * fails therefore leaves the restore's outcome standing, adds why the app did not reopen and asks
@@ -717,7 +720,7 @@ async function restoreInPlace(journal, ports, cause) {
  * on an installation that was already restored and healthy sent the operator to repair nothing.
  */
 async function relaunchRestored(journal, ports, outcome) {
-  try { await ports.launchSource(journal.plan.source); }
+  try { await ports.launchSource(journal.plan.source, {inPlace: true}); }
   catch (error) {
     const reason = sanitizeDiagnostic(String(error?.message ?? error)).trim().replace(/[.!?]$/, "");
     ports.log?.(`restored the previous app but could not reopen it: ${reason}`);

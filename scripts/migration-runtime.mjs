@@ -197,10 +197,8 @@ function publishLaunchRecord(plan, value) {
  * target wrote first, when it won that race.
  */
 function claimLaunchRecord(plan) {
-  const record = publishOverObsolete(plan, {nonce: plan.nonce, abandoned: true, pid: process.pid});
-  // Only another launch's own record is something to stop by its identity; for anything else the
-  // argv scan decides.
-  return record && !record.abandoned && !record.obsolete && !record.contended ? record : null;
+  // `{claimed: true}` when this recovery's claim is on the path; otherwise whatever holds it.
+  return publishOverObsolete(plan, {nonce: plan.nonce, abandoned: true, pid: process.pid}) ?? {claimed: true};
 }
 
 /**
@@ -227,6 +225,10 @@ function publishOverObsolete(plan, value) {
       // null here must never read as "published".
       if (current === null) continue;
       if (!current.obsolete || cleared) return current;
+      // An attempt's startup can pass its journal check and resume only after a rollback retired
+      // that attempt and the next one recorded itself; to it, the next attempt's record reads as
+      // obsolete. Ownership is therefore checked at the removal itself, not only before publishing.
+      if (!launchStillPending(plan)) return current;
       removeIfUnchanged(plan, current.text);
       cleared = true;
     }
@@ -352,8 +354,15 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
       // process that carries this attempt's launch argument is that launch, and is stopped by
       // its own identity. Only when none exists is there nothing to stop.
       const found = readLaunchRecord(plan);
-      const recorded = found && !found.obsolete ? found : claimLaunchRecord(plan);
-      if (recorded && !recorded.abandoned) return stopMigrationProcess(recorded, plan);
+      const holder = found && !found.obsolete ? found : claimLaunchRecord(plan);
+      // The scan may stand in for a launch record only behind a claim that refuses a late startup:
+      // this recovery's own, or one an earlier recovery of this attempt left. A target's own record
+      // names the launch to stop. A path still held by another attempt's record, or that kept
+      // changing hands, confirms no claim, and without one nothing is restored.
+      if (!holder.claimed && !holder.abandoned) {
+        if (!holder.obsolete && !holder.contended) return stopMigrationProcess(holder, plan);
+        throw new Error(`Recovery could not claim this update's launch record, so it cannot prove that the new build never started. Nothing was restored. ${migrationRecoveryAdvice(plan)}`);
+      }
       // One look is not enough: an `open` it sees may deliver the target and exit before its
       // arguments are read, and a pid may change owners mid-read. So look again until one look
       // finds nothing of this attempt and nothing in flight, stopping each target it finds by its
@@ -377,8 +386,18 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
         return clean >= 2;
       }, `Recovery could not confirm that this update's launch of the new build ended. Nothing was restored. ${migrationRecoveryAdvice(plan)}`, {timeout});
     },
-    launchSource: async (source) => {
-      // The restored app may already be open, or open while the checks below run: startup
+    launchSource: async (source, {inPlace = false} = {}) => {
+      if (!inPlace) {
+        // A protocol-1 relocation's relaunch of the retained system app, unchanged: startup
+        // recovery inside that unchanged app continues rather than opening a second instance;
+        // otherwise the app is checked and opened.
+        const registrations = await mac.run("/usr/bin/lsappinfo", ["list"]);
+        if (registrations.code !== 0) throw new Error("Could not inspect LaunchServices during migration recovery.");
+        if (parseLaunchServices(registrations.stdout).some((row) => row.pid === process.pid && row.id === APP_ID && row.bundle === source && row.type === "Foreground")) return;
+        await checkMigrationLaunch(source, mac);
+        return openMigrationApp(source, [], mac);
+      }
+      // After an in-place or app-name restore. The restored app may already be open, or open while the checks below run: startup
       // recovery inside the unchanged source itself, or an instance someone opened while the
       // helper restored it. Either is the relaunch this step exists for, at whichever look it
       // appears; waiting for that registration to disappear would refuse a healthy app. Only the
@@ -422,6 +441,15 @@ export function recordMigrationLaunch(plan) {
   const refused = () => new Error(`This launch arrived after the update was already being rolled back, so it will not start. ${migrationRecoveryAdvice(plan)}`);
   const record = {nonce: plan.nonce, pid: process.pid, identity, bundle: plan.target,
     commit: plan.targetIdentity.commit, stateDirectory: plan.stateDirectory};
+  // A protocol-1 relocation's target records itself exclusively, exactly as before.
+  if (!plan.kind) {
+    try { publishLaunchRecord(plan, record); }
+    catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      throw refused();
+    }
+    return;
+  }
   // A launch of an attempt that is no longer the pending one touches nothing: to it, the current
   // attempt's own record reads as obsolete, and clearing it would remove that attempt's claim.
   if (!launchStillPending(plan)) throw refused();

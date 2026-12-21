@@ -306,7 +306,7 @@ test('the restored app that is already open counts as relaunched, whoever opened
   const {mac, calls} = scriptedMac({apps: () => registration(f.plan.source, app.pid!),
     processes: () => `${app.pid} 1 S ${f.plan.source}/Contents/MacOS/Mission Control\n`});
   const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
-  await ports.launchSource(f.plan.source);
+  await ports.launchSource(f.plan.source, {inPlace: true});
   assert.ok(!calls.some((call) => call.startsWith('open ') || call.startsWith('lsregister ')), calls.join('\n'));
 });
 
@@ -580,7 +580,7 @@ test('a restored app that registers while the relaunch checks run counts as reop
   const {mac, calls} = scriptedMac({apps: () => (++probes === 1 ? '' : registration(f.plan.source, app.pid!)),
     processes: () => `${app.pid} 1 S ${f.plan.source}/Contents/MacOS/Mission Control\n`});
   const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
-  await ports.launchSource(f.plan.source);
+  await ports.launchSource(f.plan.source, {inPlace: true});
   assert.ok(probes >= 2, 'the app was open before the checks ran');
   assert.ok(!calls.some((call) => call.startsWith('open ')), calls.join('\n'));
 });
@@ -593,7 +593,7 @@ test('a registration whose process is another executable inside the bundle does 
   const {mac, calls} = scriptedMac({apps: () => registration(f.plan.source, helper.pid!),
     processes: () => `${helper.pid} 1 S ${f.plan.source}/Contents/Frameworks/Mission Control Helper.app/Contents/MacOS/Mission Control Helper\n`});
   const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
-  await assert.rejects(ports.launchSource(f.plan.source), /still running/);
+  await assert.rejects(ports.launchSource(f.plan.source, {inPlace: true}), /still running/);
   assert.ok(!calls.some((call) => call.startsWith('open ')), 'a helper registration was taken for the reopened app');
 });
 
@@ -660,7 +660,7 @@ test('a restored app the launch-conflict sweep saw before it registered counts a
   const {mac, calls} = scriptedMac({apps: () => (++probes <= 3 ? '' : registration(f.plan.source, app.pid!)),
     processes: () => `${app.pid} 1 S ${binary}\n`, argv: new Map([[app.pid!, [binary]]])});
   const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
-  await ports.launchSource(f.plan.source);
+  await ports.launchSource(f.plan.source, {inPlace: true});
   assert.ok(probes >= 4, 'the app was registered before the sweep ran');
   assert.ok(!calls.some((call) => call.startsWith('open ')), calls.join('\n'));
 });
@@ -673,7 +673,7 @@ test('the launch-conflict sweep still refuses the reopen when no restored app ev
   const binary = `${f.plan.source}/Contents/MacOS/Mission Control`;
   const {mac, calls} = scriptedMac({apps: () => '', processes: () => `${stray.pid} 1 S ${binary}\n`, argv: new Map([[stray.pid!, [binary]]])});
   const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
-  await assert.rejects(ports.launchSource(f.plan.source), new RegExp(`Mission Control process ${stray.pid} is not registered as a Foreground app`));
+  await assert.rejects(ports.launchSource(f.plan.source, {inPlace: true}), new RegExp(`Mission Control process ${stray.pid} is not registered as a Foreground app`));
   assert.ok(!calls.some((call) => call.startsWith('open ')));
 });
 
@@ -688,7 +688,7 @@ test('a restored app that registers while launch preparation fails counts as reo
   const {mac, calls} = scriptedMac({apps: () => (++probes === 1 ? '' : registration(f.plan.source, app.pid!)), lsregisterCode: 1,
     processes: () => `${app.pid} 1 S ${f.plan.source}/Contents/MacOS/Mission Control\n`});
   const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
-  await ports.launchSource(f.plan.source);
+  await ports.launchSource(f.plan.source, {inPlace: true});
   assert.ok(probes >= 2);
   assert.ok(!calls.some((call) => call.startsWith('open ')), calls.join('\n'));
 });
@@ -697,7 +697,7 @@ test('a failed launch preparation still fails the reopen when no restored app re
   const f = inPlaceFixture(t);
   const {mac, calls} = scriptedMac({apps: () => '', lsregisterCode: 1});
   const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
-  await assert.rejects(ports.launchSource(f.plan.source), {message: 'Could not inspect macOS launch state. Check launchctl and lsappinfo before retrying.'});
+  await assert.rejects(ports.launchSource(f.plan.source, {inPlace: true}), {message: 'Could not inspect macOS launch state. Check launchctl and lsappinfo before retrying.'});
   assert.ok(!calls.some((call) => call.startsWith('open ')));
 });
 
@@ -829,7 +829,7 @@ test('a restored app that registers while the first relaunch lookup fails counts
   const {mac, calls} = scriptedMac({apps: () => registration(f.plan.source, app.pid!), lsappinfoCode: () => (++lookups === 1 ? 1 : 0),
     processes: () => `${app.pid} 1 S ${f.plan.source}/Contents/MacOS/Mission Control\n`});
   const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
-  await ports.launchSource(f.plan.source);
+  await ports.launchSource(f.plan.source, {inPlace: true});
   assert.ok(lookups >= 2);
   assert.ok(!calls.some((call) => call.startsWith('open ')), calls.join('\n'));
 });
@@ -843,9 +843,58 @@ test('a restored app that registers while open fails counts as reopened, and an 
   let opened = false;
   const {mac} = scriptedMac({apps: () => (opened ? registration(f.plan.source, app.pid!) : ''), open: () => { opened = true; }, openCode: () => 1,
     processes: () => (opened ? `${app.pid} 1 S ${f.plan.source}/Contents/MacOS/Mission Control\n` : '')});
-  await migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root}).launchSource(f.plan.source);
+  await migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root}).launchSource(f.plan.source, {inPlace: true});
   assert.ok(opened);
   const alone = scriptedMac({apps: () => '', openCode: () => 1});
-  await assert.rejects(migrationRuntimePorts({port: 1, timeout: 2_000, mac: alone.mac, ld: refusingLaunchd, home: f.root}).launchSource(f.plan.source),
+  await assert.rejects(migrationRuntimePorts({port: 1, timeout: 2_000, mac: alone.mac, ld: refusingLaunchd, home: f.root}).launchSource(f.plan.source, {inPlace: true}),
     {message: 'LaunchServices could not open the migration app.'});
+});
+
+
+test('recovery that cannot confirm its claim on the launch record leaves the new build in place', async (t) => {
+  const f = inPlaceFixture(t);
+  await interruptedAtLaunch(f);
+  const record = join(f.stateDirectory, MIGRATION_LAUNCH);
+  // Every publish of the claim meets a holder that has gone again by the time it is read, so the
+  // claim that would refuse a late startup is never confirmed.
+  const link = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (...args: Parameters<typeof fs.linkSync>) => {
+    if (String(args[1]) === record) throw Object.assign(new Error('EEXIST: file already exists'), {code: 'EEXIST'});
+    return link(...args);
+  });
+  syncBuiltinESMExports();
+  const {mac} = scriptedMac({apps: () => ''});
+  try { await assert.rejects(recoverMigration(f.stateDirectory, launchPorts(f, mac)), /could not claim this update's launch record/); }
+  finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.equal(readMigrationJournal(f.stateDirectory)?.stage, 'target-launching');
+  assert.equal(inspectBundle(f.plan.target).digest, f.plan.descriptor!.digest, 'recovery restored without a confirmed claim');
+  assert.deepEqual(f.events, []);
+});
+
+test('a startup whose attempt is retired before it publishes never removes the next attempt\'s record', async (t) => {
+  const f = inPlaceFixture(t);
+  await interruptedAtLaunch(f);
+  const record = join(f.stateDirectory, MIGRATION_LAUNCH);
+  const journalPath = join(f.stateDirectory, MIGRATION_JOURNAL);
+  const journal = readMigrationJson(journalPath);
+  const nextNonce = 'b'.repeat(64);
+  const nextRecord = JSON.stringify({nonce: nextNonce, pid: DEAD_PID, identity: 'Mon Dec 21 10:30:00 2026 the next launch', bundle: f.plan.target,
+    commit: f.plan.targetIdentity.commit, stateDirectory: f.plan.stateDirectory});
+  // This attempt's startup passes its journal check. Before it publishes, a rollback retires this
+  // attempt, the next update begins, and the next target records itself.
+  const link = fs.linkSync;
+  let advanced = false;
+  t.mock.method(fs, 'linkSync', (...args: Parameters<typeof fs.linkSync>) => {
+    if (!advanced && String(args[1]) === record) {
+      advanced = true;
+      atomicMigrationJson(journalPath, {...journal, plan: {...journal.plan, nonce: nextNonce}});
+      writeFileSync(record, nextRecord, {mode: 0o600});
+    }
+    return link(...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => recordMigrationLaunch(f.plan), /rolled back/); }
+  finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.ok(advanced, 'the startup never published');
+  assert.equal(existsSync(record) ? readFileSync(record, 'utf8') : null, nextRecord, 'this startup removed the next attempt\'s record');
 });

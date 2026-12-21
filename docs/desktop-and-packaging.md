@@ -649,25 +649,29 @@ attempt and nothing in flight, within the transaction's wait deadline, and only 
 rollback go ahead. A
 bundle process whose arguments cannot be read refuses recovery without signalling anything.
 
-Both writers of the launch record, the target recording itself and recovery claiming it, publish
-it whole and exclusively. The record is written to a private sibling and hard-linked into place,
+In an in-place or app-name transaction, both writers of the launch record, the target recording
+itself and recovery claiming it, publish it whole and exclusively. The record is written to a private sibling and hard-linked into place,
 which fails when another owner published first, so an interrupted writer never leaves a partial
 record. The restore removes any sibling a killed writer left. A record that names another attempt,
 or cannot be parsed, is obsolete: a late startup of an earlier attempt that published after the
 next update cleared the path and died before its journal check, or an older build killed while it
 wrote. It cannot vouch for this attempt, so either writer of this attempt clears it once before
 publishing its own, and the scan still finds whatever process wrote it. Only the attempt the
-journal names clears anything: to a late startup of an earlier attempt, the current attempt's own
-record reads as obsolete, so that startup refuses before it touches the path. And a clearing
+journal names clears anything, and that is checked at the removal itself: to a startup of an
+attempt that a rollback retired, even one that passed its journal check before the retirement,
+the next attempt's record reads as obsolete, so that startup refuses instead of removing it. And a clearing
 removes only the exact record it read. It renames the record aside and links back whatever else it
 took, so a record another writer of this attempt published a moment earlier is never removed. A
 record that is withdrawn while it is being read, or between a failed publish and that read, counts
-as absent, and the writer publishes again; a path that keeps changing hands is not published. A target that published its
+as absent, and the writer publishes again; a path that keeps changing hands is not published.
+Recovery scans only behind a confirmed claim, its own or one an earlier recovery of this attempt
+left, because the claim is what refuses a late startup. When its claim cannot be published, the
+path held by another attempt's record or changing hands, recovery restores nothing. A target that published its
 record reads the journal again: if a rollback archived it meanwhile, or finished it, the target
 withdraws its record and refuses to start. The rollback archives the journal before it removes
 its claim, so a launch that resumes after that cannot register.
 
-After a verified restore the helper reopens the previous app. The bundle's own app executable,
+After a verified in-place or app-name restore the helper reopens the previous app. The bundle's own app executable,
 registered as a Foreground app and running, counts as reopened whoever opened it and whenever it
 appears, including while the relaunch checks run: recovery runs in the helper, never inside the
 app it relaunches. A helper or tool inside the bundle does not count. Any relaunch step can fail
@@ -676,7 +680,8 @@ because the restored app is starting at that moment: the first LaunchServices lo
 listed and refuses it as unregistered, or `open` reports a failure as the person's own open wins.
 A failed step is forgiven when the app has registered by then, and otherwise its own error stands. A reopen that fails leaves the rollback's outcome
 in place, adds why the app did not reopen and asks the operator to open Mission Control. It is not
-reported as a failed recovery. Recovery advice for in-place and app-name transactions names only
+reported as a failed recovery. A protocol-1 relocation reopens the retained system app as it
+always has: a reopen that fails fails the recovery. Recovery advice for in-place and app-name transactions names only
 the one app: quit Mission Control and open it again. Only a protocol-1 relocation sends the
 operator back to the retained system app.
 

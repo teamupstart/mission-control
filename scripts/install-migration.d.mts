@@ -57,7 +57,9 @@ export interface MigrationPorts {
   /** Every check that can refuse the launch, run before `target-launching` is recorded. Optional: `launchTarget` may do its own. */
   prepareTargetLaunch?(plan: MigrationPlan): Promise<void>;
   launchTarget(plan: MigrationPlan): Promise<ProcessRecord>; waitForReady(journal: MigrationJournal): Promise<void>;
-  stopTarget(journal: MigrationJournal): Promise<void>; launchSource(source: string): Promise<void>;
+  stopTarget(journal: MigrationJournal): Promise<void>;
+  /** `inPlace`: the relaunch after an in-place or app-name restore, which counts the restored app as reopened whoever opened it. */
+  launchSource(source: string, options?: {inPlace?: boolean}): Promise<void>;
 }
 export function runMigration(plan: MigrationPlan, ports: MigrationPorts, options?: {policy?: MigrationPolicy; lock?: LockOperations}): Promise<{ committed: boolean; journal: MigrationJournal; error?: string; diagnostic?: string }>;
 export function recoverMigration(stateDirectory: string, ports: Pick<MigrationPorts, 'stopTarget' | 'launchSource'> & Partial<MigrationPorts>, options?: {policy?: MigrationPolicy; lock?: LockOperations}): Promise<MigrationJournal | null>;

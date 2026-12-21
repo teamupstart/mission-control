@@ -211,12 +211,11 @@ test('recovery inside the registered retained source does not wait for or spawn 
     uid: 501, now: Date.now, sleep: async () => {}, identity: processIdentity, kill: () => { throw new Error('no signal'); }, readAck: () => null,
     run: async (command) => {
       commands.push(command);
-      return {code: 0, stdout: command === '/bin/ps' ? `1 0 S /sbin/launchd\n${process.pid} 1 S ${source}/Contents/MacOS/Mission Control\n`
-        : `1) "Mission Control" ASN:0x0-0x123:\n bundleID="com.mission-control.app"\n bundle path="${source}"\n pid = ${process.pid} type="Foreground"\n`};
+      return {code: 0, stdout: `1) "Mission Control" ASN:0x0-0x123:\n bundleID="com.mission-control.app"\n bundle path="${source}"\n pid = ${process.pid} type="Foreground"\n`};
     },
   }});
   await ports.launchSource(source);
-  assert.deepEqual(commands, ['/usr/bin/lsappinfo', '/bin/ps']);
+  assert.deepEqual(commands, ['/usr/bin/lsappinfo']);
 });
 
 test('migration recovery opens the exact source through LaunchServices when it is not registered', async (t) => {

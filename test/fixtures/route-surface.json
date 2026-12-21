@@ -102,7 +102,7 @@
   "GET /api/report/counts": "200 {\"backlog\":0,\"exited\":0,\"idle\":0,\"inbox\":{\"asks\":0,\"blocking\":0,\"held\":false,\"needYou\":0,\"stillWorking\":0,\"unreadReports\":0,\"working\":0},\"needsYou\":0,\"sessions\":0,\"working\":0}",
   "GET /api/reports/:id": "503 {\"error\":\"Reports are unavailable in this build\"}",
   "GET /api/reports/:id/document": "503 {\"error\":\"Reports are unavailable in this build\"}",
-  "GET /api/reports/guidance": "200 {\"defaultGuidance\":\"Post a report when your operator asked you for one, or when you have finished something they must read in order to act: a diagnosis, the result of an investigation, a summary of work to review.\",\"effective\":\"Post a report when your operator asked you for one, or when you have finished something they must read in order to act: a diagnosis, the result of an investigation, a summary of work to review.\",\"guidance\":null,\"limit\":2000}",
+  "GET /api/reports/guidance": "200 {\"defaultGuidance\":\"Post a report when your operator asked you for one, or when they ask for a status update or an update of some sort. If they ask for a scout, the scout should be the report.\",\"effective\":\"Post a report when your operator asked you for one, or when they ask for a status update or an update of some sort. If they ask for a scout, the scout should be the report.\",\"guidance\":null,\"limit\":2000}",
   "GET /api/reports/mutes": "503 {\"error\":\"Reports are unavailable in this build\"}",
   "GET /api/repos": "200 []",
   "GET /api/repos/clone/config": "200 fields{directory,indexManagedBy,source,suggested}",

@@ -336,8 +336,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
   // GET /api/ui/config includes the off default for inbox.workflowRuns.alerts.
   // GET /api/health advertises workflow-text-withdrawals-v1.
+  // GET /api/reports/guidance ships the updated default for requested updates and scouts.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "4d6417cdf9f642fd59ac6b21288b3d1f512ca6f142520b6d27c9777a50aa34e3");
+    "0b0062d3e059f3181c9693a4aa2d87ef84737f12cb9992d48c6cf7f559b8073d");
 });
 
 function sourceFiles(dir: string): string[] {

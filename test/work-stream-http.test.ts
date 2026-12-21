@@ -634,9 +634,10 @@ test("Mark complete blocks active/hibernated, rejects stale same-count swaps, ha
     const sDisabling = ws.create({ name: "Disable Mid Cancel", color: REPO_PALETTE[4] });
     assert.equal(sDisabling.ok, true);
     if (!sDisabling.ok) return;
-    const db1 = seedTask(registry, sDisabling.stream.id, "backlog", { title: "Backlog 1" });
+    seedTask(registry, sDisabling.stream.id, "backlog", { title: "Backlog 1" });
     seedTask(registry, sDisabling.stream.id, "backlog", { title: "Backlog 2" });
     const dDisable = ws.getDetail(sDisabling.stream.id)!;
+    const firstExpectedCancelId = dDisable.completion.backlogTasks[0]!.taskId;
     const postDisableEvents: string[] = [];
     const unsub = registry.subscribe((ev) => {
       if (ev.type === "work_stream_upsert" || ev.type === "work_stream_remove") {
@@ -662,7 +663,7 @@ test("Mark complete blocks active/hibernated, rejects stale same-count swaps, ha
       assert.equal(disabledMidRes.ok, false);
       if (!disabledMidRes.ok) {
         assert.equal(disabledMidRes.reason, "disabled");
-        assert.deepEqual(disabledMidRes.cancelledTasks, [db1.id]);
+        assert.deepEqual(disabledMidRes.cancelledTasks, [firstExpectedCancelId]);
       }
       assert.equal(getWorkStreamRow(sDisabling.stream.id)?.status, "open", "disabling mid-flight must leave stream open");
       assert.equal(registry.snapshot(Date.now(), null).workStreams, undefined, "disabled projection must remain absent");

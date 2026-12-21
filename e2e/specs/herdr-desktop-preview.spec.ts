@@ -1,7 +1,13 @@
+import { rmSync } from "node:fs";
+import { resolve } from "node:path";
+
 import type { Page } from "@playwright/test";
 
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { bundleWhatsNewReleaseDaemon } from "../fixtures/feature-flags-build.ts";
 import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { WHATS_NEW_CARDS } from "../../src/server/whats-new-registry.ts";
 
 const MACOS_ONLY = "Herdr Desktop integration is supported on macOS only";
 
@@ -57,4 +63,32 @@ test("the Herdr Desktop Setup row appears under Terminals only while its preview
   await setPreview(dashboard, daemon.baseURL, false);
   await expect(row).toHaveCount(0);
   await expect(setupRow(dashboard, "dependency-herdr")).toBeVisible();
+});
+
+test.describe("Herdr Desktop announcement", () => {
+  const bundle = resolve("dist/server", `e2e-herdr-desktop-release-${process.pid}-${Date.now()}.mjs`);
+  test.beforeAll(() => bundleWhatsNewReleaseDaemon(bundle, "2.8.0"));
+  test.afterAll(() => rmSync(bundle, { force: true }));
+  test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle } });
+
+  test("the card waits for the preview and opens Setup", async ({ dashboard: page, daemon }) => {
+    await daemon.shutdown();
+    const seen = WHATS_NEW_CARDS.filter((card) => card.id !== "herdr-desktop-backend-preview").map((card) => card.id);
+    withDaemonDb(daemon, (db) => {
+      db.prepare("UPDATE app_config SET value = json_set(value, '$.whatsNewSeen', json(?)) WHERE key = 'ui'")
+        .run(JSON.stringify(seen));
+    });
+    await daemon.restart();
+    await page.reload();
+    const card = page.getByRole("article", { name: "Run sessions in Herdr Desktop" });
+    await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+    await expect(card).toHaveCount(0);
+
+    await setPreview(page, daemon.baseURL, true);
+    await expect(card).toContainText("Settings > Harnesses");
+    await expect(card.getByText("v2.8.0", { exact: true })).toBeVisible();
+    await card.getByRole("button", { name: "Open Setup" }).click();
+    await expect(card).toHaveCount(0);
+    await expect(page).toHaveURL(/#\/settings\/setup/);
+  });
 });

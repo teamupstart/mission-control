@@ -171,7 +171,21 @@ function showsAnotherCore(spaces: readonly AppSpace[], terminals: readonly CoreT
   return local > 0;
 }
 
-const ANOTHER_CORE_ERROR = "Herdr Desktop is open, but its window shows a different herdr-core session than the one Mission Control reads. Check that the app and Mission Control use the same HC_SESSION.";
+// A terminal that opens or closes between the window read and the core read looks like another
+// core, so a mismatch counts only when a second pair of reads repeats it.
+async function windowShowsAnotherCore(client: DesktopClient, shown: readonly AppSpace[]): Promise<DesktopResult<boolean>> {
+  const listed = await client.list();
+  if (!listed.ok) return listed;
+  if (!showsAnotherCore(shown, listed.value)) return ok(false);
+  const [again, relisted] = await Promise.all([client.spaces(), client.list()]);
+  if (!again.ok) return again;
+  if (!relisted.ok) return relisted;
+  return ok(showsAnotherCore(again.value, relisted.value));
+}
+
+const compareFailed = (error: string) => `Mission Control could not compare the Herdr Desktop window with herdr-core: ${error}`;
+
+const ANOTHER_CORE_ERROR ="Herdr Desktop is open, but its window shows a different herdr-core session than the one Mission Control reads. Check that the app and Mission Control use the same HC_SESSION.";
 
 function whereParts(terminal: CoreTerminal): { space: string | null; tab: string | null } {
   const where = terminal.labels.where;
@@ -413,7 +427,10 @@ export function herdrDesktopMultiplexer(
           const ours = await core.get(address);
           if (!ours.ok) return ours;
           if (!ours.value || ours.value.labels[SPACE_LABEL] !== space) return ok({ rollback: WRONG_CORE });
-          if (ours.value.cwd && !sameLocalCwd(spec.cwd, ours.value.cwd)) {
+          if (!ours.value.cwd) {
+            return ok({ unknown: `Herdr Desktop opened space ${space}, but herdr-core did not report its folder` });
+          }
+          if (!sameLocalCwd(spec.cwd, ours.value.cwd)) {
             return ok({ rollback: `Herdr Desktop opened space ${space} in ${ours.value.cwd} instead of ${spec.cwd}` });
           }
           // Herdr Desktop drops to the login shell on exit, so a distinct foreground pid means it started.
@@ -484,10 +501,9 @@ export async function herdrDesktopProbe(
     ? { state: "ready", version: status.value.version }
     : status.code === CORE_STOPPED ? { state: "stopped" } : { state: "failed", error: status.error };
   if (status.ok && shown.ok) {
-    const listed = await client.list();
-    if (listed.ok && showsAnotherCore(shown.value, listed.value)) {
-      return { core, window: { failed: ANOTHER_CORE_ERROR } };
-    }
+    const another = await windowShowsAnotherCore(client, shown.value);
+    if (!another.ok) return { core, window: { failed: compareFailed(another.error) } };
+    if (another.value) return { core, window: { failed: ANOTHER_CORE_ERROR } };
   }
   const window: HerdrDesktopProbe["window"] = shown.ok
     ? "open"
@@ -513,11 +529,12 @@ export async function herdrDesktopOpen(
   for (;;) {
     const status = await client.hello();
     if (status.ok) {
-      const [shown, listed] = await Promise.all([client.spaces(), client.list()]);
-      if (shown.ok && listed.ok && showsAnotherCore(shown.value, listed.value)) {
-        return { ok: false, outcomeUnknown: false, error: ANOTHER_CORE_ERROR };
-      }
-      return { ok: true, outcomeUnknown: false };
+      const shown = await client.spaces();
+      const another = shown.ok ? await windowShowsAnotherCore(client, shown.value) : shown;
+      if (!another.ok) return { ok: false, outcomeUnknown: false, error: compareFailed(another.error) };
+      return another.value
+        ? { ok: false, outcomeUnknown: false, error: ANOTHER_CORE_ERROR }
+        : { ok: true, outcomeUnknown: false };
     }
     if (status.code !== CORE_STOPPED) {
       return { ok: false, outcomeUnknown: false, error: status.error };

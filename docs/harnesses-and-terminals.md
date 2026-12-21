@@ -615,9 +615,9 @@ A dispatch opens a new space with the worktree as its folder and the agent's arg
 Desktop runs under the login shell. On one core connection, the adapter confirms that the new
 terminal is on the core it reads and in the requested folder, then waits up to 15 seconds for the
 program to take the pane's foreground; a window showing a different core (naming `HC_SESSION`), a
-mismatched folder, or a program that never starts closes the space. When the core cannot say, the
-space is kept and the outcome is reported as unknown, because closing a live agent is the worse
-mistake. With the window closed, the dispatch fails with **Herdr Desktop is not open. Open it from
+mismatched folder, or a program that never starts closes the space. When the core cannot say,
+including when it reports no folder for the new terminal, the space is kept and the outcome is
+reported as unknown, because closing a live agent is the worse mistake. With the window closed, the dispatch fails with **Herdr Desktop is not open. Open it from
 Settings > Setup, then try again.** The side pane is best effort.
 
 Paste uses `terminal.send`, which pastes (bracketed when the program enabled bracketed paste) and
@@ -641,9 +641,12 @@ every terminal in it.
 The Herdr Desktop row in **Settings > Setup** is satisfied only when both `herdr-app` and `hc` are
 found, the core Mission Control addresses answers, and the window is open and draws that core.
 Space ids are random, so a window showing local terminals that the core does not place in the same
-spaces is reported as showing another `HC_SESSION`. A window showing no local terminal is accepted. A closed window or a
-stopped core offers **Open Herdr Desktop**, which opens the app and reports success only once that
-core answers, waiting up to 3 seconds for it, and the window does not show another core. Mission Control never starts the core itself.
+spaces is reported as showing another `HC_SESSION`. A mismatch counts only when a second read of
+both sides repeats it, so a terminal opening or closing between the reads is not mistaken for
+another core. A read that fails is reported, not taken as a match. A window showing no local
+terminal is accepted. A closed window or a stopped core offers **Open Herdr Desktop**, which opens
+the app and reports success only once that core answers, waiting up to 3 seconds for it, and the
+window does not show another core. Mission Control never starts the core itself.
 
 Not covered: other machines Herdr Desktop reaches over SSH, Linux and Windows hosts, `hc`
 terminals the window does not show, and raising the window from another macOS Space.

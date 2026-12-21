@@ -65,6 +65,8 @@ interface FakeCoreOptions {
   generation?: number;
   dropAfterWrite?: boolean;
   unanswered?: readonly string[];
+  /** Methods answered with a JSON-RPC error. */
+  failing?: readonly string[];
   /** The `started` field of a `terminal.send` reply; omitted when undefined. */
   sendStarted?: boolean | null;
 }
@@ -79,6 +81,10 @@ async function fakeCore(terminals: FakeTerminal[], options: FakeCoreOptions = {}
     const id = request.id;
     const params = request.params as Record<string, unknown>;
     if (unanswered.includes(request.method)) return;
+    if (options.failing?.includes(request.method)) {
+      send(socket, { jsonrpc: "2.0", id, error: { code: -32000, message: "core busy" } });
+      return;
+    }
     if (dropAfterWrite && (request.method === "terminal.keys" || request.method === "terminal.send")) {
       socket.destroy();
       return;
@@ -431,6 +437,20 @@ test("a launch accepts a symlink-aliased cwd and rolls back a mismatched cwd", a
   });
 });
 
+test("a launch whose folder the core does not report keeps its space and is unknown", () =>
+  withFakeCore([terminal({ cwd: undefined })], async (core) => {
+    const calls: AppCall[] = [];
+    const mux = herdrDesktopMultiplexer(
+      fakeApp({ "do space.new": NEW_SPACE, "do space.close": OK_DO }, calls),
+      deps(core.path),
+    );
+    const result = await asMac(() => mux.sessions!.spawnDetached(LAUNCH_SPEC));
+    assert.equal(result.ok, false);
+    assert.equal(result.outcomeUnknown, true);
+    assert.match(result.error ?? "", /did not report its folder/);
+    assert.equal(calls.some((call) => call.args[1] === "space.close"), false, "the space is kept");
+  }));
+
 test("a window showing another core is rolled back and named", () =>
   withFakeCore([], async (core) => {
     const calls: AppCall[] = [];
@@ -640,6 +660,47 @@ test("Setup and the Open repair refuse a window that shows another core", async 
     }));
     const remote = await asMac(() => herdrDesktopProbe(fakeApp({ ls: remoteOnly }), deps(core.path)));
     assert.equal(remote.window, "open", "terminals on another machine say nothing about this core");
+  });
+});
+
+test("a terminal that closes between the window and core reads is not taken for another core", async () => {
+  const terminals = [terminal()];
+  let reads = 0;
+  // The window still draws t3 on the first read; by the core read it has closed everywhere.
+  const closing = () => {
+    reads += 1;
+    if (reads > 1) return run(JSON.stringify({ spaces: [] }));
+    terminals.length = 0;
+    return LS();
+  };
+  await withFakeCore(terminals, async (core) => {
+    const probe = await asMac(() => herdrDesktopProbe(fakeApp({ ls: closing }), deps(core.path)));
+    assert.equal(probe.window, "open");
+    assert.equal(reads, 2, "the mismatch is read a second time before it counts");
+
+    terminals.push(terminal());
+    reads = 0;
+    const opened = await asMac(() => herdrDesktopOpen(fakeApp({ status: OPEN_STATUS, ls: closing }), deps(core.path)));
+    assert.deepEqual(opened, { ok: true, outcomeUnknown: false });
+  });
+});
+
+test("Setup and the Open repair report a read they could not compare instead of success", async () => {
+  await withFakeCore([terminal()], async (core) => {
+    const probe = await asMac(() => herdrDesktopProbe(fakeApp({ ls: () => LS() }), deps(core.path)));
+    assert.equal(probe.core.state, "ready");
+    assert.match(typeof probe.window === "object" ? probe.window.failed : "", /could not compare .*core busy/);
+
+    const opened = await asMac(() => herdrDesktopOpen(fakeApp({ status: OPEN_STATUS, ls: () => LS() }), deps(core.path)));
+    assert.equal(opened.ok, false);
+    assert.match(opened.error ?? "", /could not compare .*core busy/);
+  }, { failing: ["terminal.list"] });
+
+  await withFakeCore([terminal()], async (core) => {
+    const unreadable = () => run("", 1, "herdr-app: window did not answer");
+    const opened = await asMac(() => herdrDesktopOpen(fakeApp({ status: OPEN_STATUS, ls: unreadable }), deps(core.path)));
+    assert.equal(opened.ok, false);
+    assert.match(opened.error ?? "", /could not compare .*did not answer/);
   });
 });
 
@@ -893,7 +954,7 @@ test("herdrDesktopOpen waits for core startup after window opens and fails fast 
   await withFakeCore([], async (core) => {
     let connects = 0;
     const result = await asMac(() => herdrDesktopOpen(
-      fakeApp({ status: OPEN_STATUS }),
+      fakeApp({ status: OPEN_STATUS, ls: () => run(JSON.stringify({ spaces: [] })) }),
       deps(core.path, {
         connect: (socketPath) => {
           connects += 1;

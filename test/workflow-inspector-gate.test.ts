@@ -357,6 +357,17 @@ async function seed(over: SeedOptions = {}) {
       prUrl: url,
       prCreated: true,
     });
+  } else if (over.deliveryMode === "live") {
+    // Pin the episode that will receive the handoff, even when no PR exists yet.
+    registry.applyHook({
+      agent,
+      event: "Stop",
+      sessionId: ids.session,
+      cwd: checkout,
+      transcriptPath: null,
+      env: { tmuxPane: `%${serial}` },
+      prCreated: false,
+    });
   }
   const now = Date.now() - 1_000;
   if (over.adopted ?? true) adoptInspectorPr({

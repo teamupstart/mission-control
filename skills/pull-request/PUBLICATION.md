@@ -65,6 +65,9 @@ of the change in front of them, not the whole set.
 - Include concrete verification results, significant limitations and required notes. Report
   unavailable checks or proof and why. Never add workflow evidence files or an agent co-author
   to a commit, and never merge or promote a draft under this skill.
+- If a workflow cannot publish or verify required evidence, call `report_blocker` before
+  ending the turn. Identify the PR and missing proof. Keep the blocker open until you verify
+  the repair on that PR, then call `clear_blocker`.
 - For a UI change, capture screenshots in a gitignored location. Evidence files are never
   committed. Inspect each screenshot and redact secrets, credentials and personal data.
   If a screenshot cannot be safely redacted, report it as unavailable and explain why.
@@ -78,9 +81,8 @@ of the change in front of them, not the whole set.
 
 After creating or updating the PR, read back its URL, published title and body from GitHub.
 Confirm the intended base and pushed head.
-Check against the selected writing instructions and mandatory requirements, including required deviation notes. Verify required notes posted in a comment by reading back that comment.
-Check required evidence in the body or comments and verify that each published attachment renders with alt text.
-If required evidence cannot be published or verified during a workflow, call `report_blocker` before ending the turn. Identify the PR and missing proof. Keep the blocker open until you verify the repair on that PR, then call `clear_blocker`.
+Check writing rules and mandatory requirements, including required deviation notes. Verify required notes posted in a comment by reading back that comment.
+Verify required evidence and attachment rendering with alt text in the body or comments. In workflows, call `report_blocker` for missing proof.
 If read-back is unavailable, report the blocker instead of claiming verification. A local draft or a successful create/edit command alone is not publication proof. Return the verified PR URL for each changed repository.
 <!-- mission:pr-publication:verification:end -->
 

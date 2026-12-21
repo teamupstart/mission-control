@@ -179,6 +179,7 @@ test("publication verification reaches frozen PR actions on creation and update"
   assert.match(result.payload, /published title and body/);
   assert.match(result.payload, /required deviation notes/);
   assert.match(result.payload, /Verify required notes posted in a comment by reading back that comment/);
+  assert.match(result.payload, /call `report_blocker` for missing proof/);
   assert.match(result.payload, /If read-back is unavailable, report the blocker instead of claiming verification/);
   assert.match(result.payload, /Return the verified PR URL/);
   assert.match(result.payload, /A local draft or a successful create\/edit command alone is not publication proof/);

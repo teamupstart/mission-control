@@ -46,7 +46,7 @@ type ToastWindow = Window & {
   __toasts: Array<{ title: string; body: string; tag: string }>;
   __toastByTag: Record<string, { onclick: (() => void) | null }>;
   __stream: EventSource;
-  __reconnect: () => Promise<void>;
+  __reconnect: (beforeSnapshot?: () => void) => Promise<void>;
 };
 
 /** Record every desktop notification the app raises, and keep each so it can be clicked. */
@@ -75,7 +75,7 @@ async function captureToasts(page: Page): Promise<void> {
         if (String(url) === "/events") w.__stream = this;
       }
     };
-    w.__reconnect = () => new Promise<void>((resolve, reject) => {
+    w.__reconnect = (beforeSnapshot) => new Promise<void>((resolve, reject) => {
       w.__stream.close();
       w.__stream.dispatchEvent(new Event("error"));
       const replacement = new NativeEventSource("/events");
@@ -83,6 +83,7 @@ async function captureToasts(page: Page): Promise<void> {
       replacement.onmessage = (event) => {
         if (JSON.parse(event.data).type !== "snapshot") return;
         w.__stream.dispatchEvent(new Event("open"));
+        beforeSnapshot?.();
         w.__stream.dispatchEvent(new MessageEvent("message", { data: event.data }));
         replacement.close();
         resolve();
@@ -314,11 +315,29 @@ test("a resolved permission notification cannot open another session's pending a
   const firstId = await ask(first);
   const otherId = await ask(other);
   await expect(page.getByRole("button", { name: /^Inbox, 2 to answer/ })).toBeVisible();
-  // A peer answers before the original desktop notification is clicked.
+  // A peer answers while this dashboard still lists both approvals.
+  await page.evaluate(() => (window as unknown as ToastWindow).__stream.close());
   await api(daemon, `/api/sessions/${encodeURIComponent(first.id)}/select-option`, {
     number: 2, label: "No", requestId: firstId,
   });
   await expect.poll(() => stateOf(daemon, first.id)).toBe("idle");
+  // Batch the click and the fresh snapshot. The click finds the first approval,
+  // but by the time the pane opens only the other session's approval remains.
+  await page.evaluate(tag => {
+    const w = window as unknown as ToastWindow;
+    return w.__reconnect(() => w.__toastByTag[tag]?.onclick?.());
+  }, `input:${first.id}`);
+  const inbox = inboxOf(page);
+  await expect(inbox.getByRole("option")).toHaveCount(1);
+  await expect(inbox.getByRole("option")).toHaveAttribute("aria-selected", "false");
+  await expect(inbox.getByText("This request is no longer in the inbox.")).toBeVisible();
+  await expect(inbox.getByRole("button", { name: "1 Yes", exact: true })).toHaveCount(0);
+  await capture(inbox, "expired-permission", page);
+  await inbox.getByRole("option").click();
+  await expect(inbox.getByRole("button", { name: "1 Yes", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(inbox).toBeHidden();
+  // A click after the dashboard has already caught up must not reopen the inbox.
   await expect(page.getByRole("button", { name: /^Inbox, 1 to answer/ })).toBeVisible();
   await page.evaluate(async tag => {
     const click = (window as unknown as ToastWindow).__toastByTag[tag]?.onclick;

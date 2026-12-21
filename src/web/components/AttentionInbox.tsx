@@ -727,7 +727,8 @@ export function AttentionInbox({
         initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId, {
           focusReviewId: focusItemId ?? null,
           sessionTargeted,
-          focusEntryKey: dialogTarget?.key ?? focusEntryKey ?? null,
+          dialogTarget,
+          focusEntryKey: focusEntryKey ?? null,
         })}
         focusOnOpen={titleBar}
         held={held}

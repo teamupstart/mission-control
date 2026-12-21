@@ -535,6 +535,8 @@ export interface InboxOpen {
 
 /** Which order `initialSplitKey` picks by, and the review an Answer asked for. */
 export interface InitialSplitOptions {
+  /** A permission notification can only open its own row, even if it vanished after the click. */
+  dialogTarget?: InboxOpen["dialogTarget"];
   /** The review id a session-targeted open asked for: the row keyed `review:<id>`. */
   focusReviewId?: string | null;
   /** A session-targeted open: the asked-for review, the session's first pending item, the top. */
@@ -561,7 +563,8 @@ function holdsActionFor(entry: InboxSplitEntry, sessionId: string): boolean {
 }
 
 /**
- * The entry to open first. An entry asked for by key (`focusEntryKey`) wins when it is listed;
+ * A missing notification target leaves the pane empty. For other opens, an entry asked for
+ * by key (`focusEntryKey`) wins when it is listed;
  * otherwise every open uses exactly one of two orders.
  *
  * Session-targeted (`options.sessionTargeted`): the row keyed `review:<focusReviewId>` when one
@@ -579,6 +582,10 @@ export function initialSplitKey(
   openReportId: string | null,
   options: InitialSplitOptions = {},
 ): string | null {
+  if (options.dialogTarget) {
+    const { key } = options.dialogTarget;
+    return entries.some(entry => entry.key === key) ? key : null;
+  }
   if (options.focusEntryKey) {
     const exact = entries.find((entry) =>
       entry.key === options.focusEntryKey
@@ -776,7 +783,7 @@ export interface SplitSelectionChange {
  * asked for. Then a selected row that has left (settled) hands over to its successor in `drawn`,
  * the list as last drawn (`successorKey`); when it was the last row its tab listed and other rows
  * remain, the top row of All, so the inbox moves on rather than showing an empty tab; and an empty
- * selection takes the first row.
+ * selection takes the first row unless the caller is holding it empty for a missing notification.
  */
 export function nextSplitSelection(
   current: SplitSelection,
@@ -786,6 +793,7 @@ export function nextSplitSelection(
   openReportId: string | null,
   /** The chain of the open report, when known; an earlier version of a listed chain finds its row. */
   openRootId: string | null = null,
+  autoSelectFirst = true,
 ): SplitSelectionChange | null {
   let { selected } = current;
   let changed = false;
@@ -822,7 +830,7 @@ export function nextSplitSelection(
     movedOn = selected !== null;
     emptied = all.length === 0;
     changed = true;
-  } else if (selected === null && keys.length > 0) {
+  } else if (selected === null && autoSelectFirst && keys.length > 0) {
     selected = keys[0]!;
     changed = true;
   }

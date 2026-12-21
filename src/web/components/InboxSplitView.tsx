@@ -183,7 +183,12 @@ export function InboxSplitView({
       );
     }
   }
-  const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
+  // A notification can outlive its row between the click and this render. Never
+  // substitute the first approval while waiting for an explicit row or tab choice.
+  const missedDialog = dialogTarget && selected === null && !operatorChose.current;
+  const change = reopened ? null : nextSplitSelection(
+    selection, visible, entries, drawn.current, openReportId, openRootId, !missedDialog,
+  );
   if (change) {
     const vanishedSingleReplyId = selected?.startsWith("voice-reply:")
       ? selected.slice("voice-reply:".length)
@@ -558,7 +563,7 @@ export function InboxSplitView({
               </InboxFormContext.Provider>
             </div>
           ) : (
-            <p className="inbox-empty">{emptyText}</p>
+            <p className="inbox-empty">{missedDialog ? "This request is no longer in the inbox." : emptyText}</p>
           )}
           {upNext.length > 0 && (
             <div className="inbox-split-upnext">

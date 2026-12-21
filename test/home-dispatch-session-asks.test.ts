@@ -98,6 +98,11 @@ test("inboxStateFor honours sessionNeedsYou in every branch that honours hasPend
   }
   assert.equal(f({ taskStatus: "backlog", sessionNeedsYou: true }), "queued", "a backlog task has no session to ask");
   assert.equal(f({ run: { status: "blocked", actionWait: null }, sessionNeedsYou: true }), "waiting");
+  // A run's workflow stop yields to a question the same way it yields to a review.
+  const stop = { status: "running", actionWait: null, attention: { need: "stall", cause: "stalled" } } as unknown as Parameters<typeof inboxStateFor>[0]["run"];
+  assert.equal(f({ run: stop }), "blocked", "workflow-only attention stays blocked");
+  assert.equal(f({ run: stop, hasPending: true }), "waiting");
+  assert.equal(f({ run: stop, sessionNeedsYou: true }), "waiting", "a session ask has a review's precedence");
 });
 
 // ---- 1. the item ------------------------------------------------------------------------------------

@@ -87,7 +87,7 @@ export function inboxStateFor(facts: InboxStateFacts): InboxState | null {
   const runBlocked = run !== null && workflowRunWaitsOnOperator(run);
   const asked = facts.hasPending || facts.sessionNeedsYou;
   const runOpen = run !== null && !ENDED_RUN_STATUSES.includes(run.status);
-  if (run?.attention && !facts.hasPending) return "blocked";
+  if (run?.attention && !asked) return "blocked";
   switch (taskStatus) {
     case "backlog":
       return facts.enabled ? "queued" : "shelved";

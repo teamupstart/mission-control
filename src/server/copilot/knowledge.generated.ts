@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44632 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44626 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1445,7 +1445,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`pull-request-writing\`|Pull request writing instructions|default-on|Use personal pull request writing instructions and preserve the draft reviewed by a workflow.|
 |\`relayed-goal-amendments\`|Relayed Goal amendments|default-on|Confirm a change to an implementation session's Goal from the attention inbox.|
 |\`remote-control\`|Remote Control|preview|Turn Remote Control on for a running Claude Agent SDK session, so you can open and steer it from claude.ai/code and the Claude phone app. Each switch-on asks you to confirm. Claude terminal sessions get a Send /remote-control button.|
-|\`repo-setup\`|Agent setup prompts|preview|Turn on the backend for agent setup prompts: a check of whether each repository has an AGENTS.md and a memory index, and the stored Not now and Never choices. Nothing is shown yet; the prompts that use it are still being built.|
+|\`repo-setup\`|Agent setup prompts|preview|Turn on agent setup prompts: a check for each repository's AGENTS.md and memory index, offered in the new-task form and above the Claude Code prompt, with Start (which files the setup task), Not now and Never.|
 |\`repository-clone\`|Clone repositories from GitHub|default-on|Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.|
 |\`resident-card-names\`|Resident names on cards|default-on|Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to.|
 |\`resident-loop-settings\`|Resident loop settings|default-on|Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.|
@@ -1889,4 +1889,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "3d3f0d9ff7067fc7658dd3b23580f7af5ede7616be7d09ecb4fe15bcb5194268";
+export const COPILOT_DIGEST_HASH = "e08fe4eed7960626d9ab646f30746e872d0c6cbaf249c0086cd7f8e82b5a2296";

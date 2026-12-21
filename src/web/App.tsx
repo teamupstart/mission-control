@@ -287,6 +287,7 @@ import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesRes
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
 import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
+import { CleanupContext } from "./components/CleanupCases.tsx";
 import { AttentionDismissalsContext, PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds, selectSessionModalReviews } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
 import { detailSessionLookup, residentPlacement as placeResidents, unnumberedResidents } from "./lib/resident-placement.ts";
@@ -6299,6 +6300,7 @@ export function App(): React.JSX.Element {
       <HeldSessionsContext.Provider value={heldIds}>
       <UnstartedWorkflowsContext.Provider value={unstartedWorkflows}>
       <PausedResidentsContext.Provider value={pausedResidents}>
+      <CleanupContext.Provider value={worktreeCleanupAttention}>
       <AttentionDismissalsContext.Provider value={attentionDismissals.dismissed}>
       <ResidentNamesContext.Provider value={residentNames}>
       <LiveSessionsContext.Provider value={sessions}>
@@ -7398,6 +7400,7 @@ export function App(): React.JSX.Element {
       </LiveSessionsContext.Provider>
       </ResidentNamesContext.Provider>
       </AttentionDismissalsContext.Provider>
+      </CleanupContext.Provider>
       </PausedResidentsContext.Provider>
       </UnstartedWorkflowsContext.Provider>
       </HeldSessionsContext.Provider>

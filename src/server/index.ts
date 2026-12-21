@@ -1053,6 +1053,7 @@ const worktreeInboxCleanup = createDaemonWorktreeInboxCleanup({
 // re-validate it between sweeps. Mark any retired static cleanup notices read so they do not
 // duplicate the live Attention Inbox card.
 worktreeSweep.clearStalePendingOnBoot();
+if (worktreeSweep.recoveryEnabled()) await worktreeSweep.revalidateAttention();
 reports.markLegacyWorktreeCleanupNoticesRead();
 registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState());
 const stopCleanupAttention = subscribeCleanupAttention(registry, worktreeSweep);

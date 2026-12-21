@@ -584,7 +584,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 176: durable, per-request PR handoffs survive the cancellation of their workflow.
 // 177: Remote Control phone inbox: nullable `reviews.via`, the JSON record of an answer typed in a
 //      Remote Control turn. No backfill: every older answer reads as answered from the dashboard.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 177;
+// 178: read-only worktree cleanup case observations, empty until preview activation.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 178;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7011,6 +7012,12 @@ function migrate(d: DatabaseSync): void {
   // made without seeing the newer dismissal and is refused rather than allowed to overwrite it.
   // A new table, so it is created here beside its upgrade path.
   d.exec(`
+    -- Last read-only cleanup observations, including cases beyond the SSE page.
+    CREATE TABLE IF NOT EXISTS worktree_cleanup_projection (
+      singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+      observations TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS attention_dismissals (
       revision     INTEGER PRIMARY KEY AUTOINCREMENT,
       item_id      TEXT NOT NULL UNIQUE,

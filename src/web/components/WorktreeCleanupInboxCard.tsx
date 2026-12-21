@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  isInboxCleanableTaskStatus,
+  canSelectCleanupCase, isInboxCleanableTaskStatus,
   type WorktreeCleanupAttentionState,
   type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { askInboxWorktreeQuestion, cleanupInboxWorktrees } from "../lib/api.ts";
 import { formatBytes, relativeTime } from "../lib/format.ts";
+import { CleanupDetails } from "./CleanupCases.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -25,8 +26,12 @@ export function isIssueCleanable(issue: WorktreeCleanupIssue): boolean {
   return true;
 }
 
+function selectable(issue: WorktreeCleanupIssue): boolean {
+  return issue.recovery ? canSelectCleanupCase(issue.recovery) : isIssueCleanable(issue);
+}
+
 export function initialWorktreeSelection(state: WorktreeCleanupAttentionState): Set<string> {
-  const cleanableIds = new Set(state.issues.filter(isIssueCleanable).map((issue) => issue.id));
+  const cleanableIds = new Set(state.issues.filter(selectable).map((issue) => issue.id));
   if (state.savedSelectedIds !== null) {
     return new Set(state.savedSelectedIds.filter((id) => cleanableIds.has(id)));
   }
@@ -50,7 +55,7 @@ export function reconcileWorktreeSelection(
   previousResurfaceRevision: number,
   nextState: WorktreeCleanupAttentionState,
 ): Set<string> {
-  const cleanableIds = new Set(nextState.issues.filter(isIssueCleanable).map((issue) => issue.id));
+  const cleanableIds = new Set(nextState.issues.filter(selectable).map((issue) => issue.id));
   if (nextState.resurfaceRevision !== previousResurfaceRevision && nextState.savedSelectedIds !== null) {
     return new Set(nextState.savedSelectedIds.filter((id) => cleanableIds.has(id)));
   }
@@ -67,7 +72,7 @@ export function reconcileWorktreeSelection(
 }
 
 export function issueRowTone(issue: WorktreeCleanupIssue): WorktreeRowTone {
-  if (!isIssueCleanable(issue)) return "active";
+  if (!selectable(issue)) return "active";
   if (issue.ownership.kind === "task" && issue.ownership.completed) return "completed";
   if (
     issue.targetKind === "unknown-repository"
@@ -153,6 +158,7 @@ interface CleanupFeedback {
 
 export interface WorktreeCleanupInboxCardProps {
   state: WorktreeCleanupAttentionState;
+  onDismissCases?: (ids: string[]) => void;
   dismissButton?: ReactNode;
   onOpenSession?: (sessionId: string) => void;
   onOpenWorktreeSettings?: () => void;
@@ -170,12 +176,14 @@ let persistedSelection: {
 
 export function WorktreeCleanupInboxCard({
   state,
+  onDismissCases,
   dismissButton,
   onOpenSession,
   onOpenWorktreeSettings,
   initialQuestion = "",
   now = Date.now(),
 }: WorktreeCleanupInboxCardProps): React.JSX.Element {
+  const inspect = state.capability === "inspect";
   const baseId = useId();
   const questionInputId = `${baseId}-question`;
   const askButtonId = `${baseId}-ask-submit`;
@@ -218,7 +226,7 @@ export function WorktreeCleanupInboxCard({
   const [cleaningCount, setCleaningCount] = useState(0);
   const [feedback, setFeedback] = useState<CleanupFeedback | null>(null);
 
-  const cleanableIssues = useMemo(() => state.issues.filter(isIssueCleanable), [state.issues]);
+  const cleanableIssues = useMemo(() => state.issues.filter(selectable), [state.issues]);
   const cleanableIds = useMemo(() => cleanableIssues.map((issue) => issue.id), [cleanableIssues]);
   const completedIds = useMemo(
     () => cleanableIssues
@@ -250,7 +258,7 @@ export function WorktreeCleanupInboxCard({
   };
 
   const runCleanup = async (ids: readonly string[], mode: "selected" | "all") => {
-    if (ids.length === 0 || busy !== null) return;
+    if (inspect || ids.length === 0 || busy !== null) return;
     setBusy("cleaning");
     setCleaningMode(mode);
     setCleaningCount(ids.length);
@@ -374,7 +382,12 @@ export function WorktreeCleanupInboxCard({
         </section>
       )}
 
-      <div className="wt-inbox-toolbar">
+      {inspect ? <div className="wt-inbox-toolbar">
+        <button className="btn" type="button" disabled={busy !== null || !selectedCleanableIds.length}
+          onClick={() => onDismissCases?.(selectedCleanableIds)}>Dismiss selected ({selectedCleanableIds.length})</button>
+        <span className="dim">Inspection only · Dismissing keeps files and records.</span>
+        {(state.visibleCases ?? 0) > state.issues.length && <span>Showing {state.issues.length} of {state.visibleCases}. See all cases in Worktrees.</span>}
+      </div> : <div className="wt-inbox-toolbar">
         <div className="wt-inbox-quick-select" role="group" aria-label="Quick select worktrees">
           <span className="dim wt-inbox-quick-label">Select:</span>
           <Tooltip label="Select only completed tasks for cleanup">
@@ -416,9 +429,9 @@ export function WorktreeCleanupInboxCard({
             <span> · {formatBytes(totalCleanableBytes)} reclaimable</span>
           )}
         </div>
-      </div>
+      </div>}
 
-      <div className="wt-inbox-table-wrap">
+      <div className={inspect ? "wt-inbox-table-wrap wt-inspect" : "wt-inbox-table-wrap"}>
         <table className="wt-inbox-table" aria-label="Flagged worktrees">
           <thead>
             <tr>
@@ -431,11 +444,11 @@ export function WorktreeCleanupInboxCard({
           </thead>
           <tbody>
             {state.issues.map((issue) => {
-              const cleanable = isIssueCleanable(issue);
+              const cleanable = selectable(issue);
               const checked = cleanable && selected.has(issue.id);
               const tone = issueRowTone(issue);
               const status = issueStatusBadge(issue);
-              const riskNote = inlineRiskCallout(issue);
+              const riskNote = inspect ? null : inlineRiskCallout(issue);
               const metaParts = [
                 issue.repoName,
                 issue.branch,
@@ -450,7 +463,7 @@ export function WorktreeCleanupInboxCard({
                     <Tooltip
                       label={
                         cleanable
-                          ? `Select ${issue.label} for permanent cleanup`
+                          ? inspect ? `Select ${issue.label} for dismissal` : `Select ${issue.label} for permanent cleanup`
                           : `${status.label} tasks cannot be cleaned up from the inbox`
                       }
                     >
@@ -460,7 +473,7 @@ export function WorktreeCleanupInboxCard({
                         disabled={!cleanable || busy !== null}
                         aria-label={
                           cleanable
-                            ? `Select ${issue.label} for cleanup`
+                            ? inspect ? `Select ${issue.label} for dismissal` : `Select ${issue.label} for cleanup`
                             : `Cannot select ${issue.label} (${status.label})`
                         }
                         onChange={(event) => toggleIssue(issue.id, event.target.checked)}
@@ -472,7 +485,9 @@ export function WorktreeCleanupInboxCard({
                     {metaParts.length > 0 && (
                       <div className="wt-inbox-meta">{metaParts.join(" · ")}</div>
                     )}
-                    {!cleanable && (
+                    {inspect && <button type="button" className="wt-inbox-inline-link" disabled={busy !== null}
+                      aria-label={`Dismiss ${issue.label}`} onClick={() => onDismissCases?.([issue.id])}>Dismiss</button>}
+                    {(!cleanable || (inspect && taskOwnership?.sessionId)) && (
                       <div className="wt-inbox-row-actions">
                         {taskOwnership?.sessionId && onOpenSession ? (
                           <Tooltip label="Open this active task's session">
@@ -525,8 +540,9 @@ export function WorktreeCleanupInboxCard({
                   </td>
                   <td className="wt-inbox-col-reason">
                     <div className="wt-inbox-reason">{issue.reason}</div>
+                    {inspect && <CleanupDetails issue={issue} />}
                     {riskNote && <div className="wt-inbox-risk-callout">{riskNote}</div>}
-                    <details className="wt-inbox-details">
+                    {(!inspect || issue.blockingFilesTotal > 0 || issue.unpushedCommitsTotal > 0) && <details className="wt-inbox-details">
                       <Tooltip label="Show blocking files, unpushed commits, and worktree path">
                         <summary className="wt-inbox-details-summary">{detailsSummaryLabel(issue)}</summary>
                       </Tooltip>
@@ -579,7 +595,7 @@ export function WorktreeCleanupInboxCard({
                           <code className="wt-inbox-path">{issue.path}</code>
                         </div>
                       </div>
-                    </details>
+                    </details>}
                   </td>
                   <td className="wt-inbox-col-size">
                     {issue.diskBytes !== null ? formatBytes(issue.diskBytes) : "-"}
@@ -612,7 +628,7 @@ export function WorktreeCleanupInboxCard({
         />
       </div>
 
-      <p className="wt-inbox-warning" role="note">
+      {!inspect && <p className="wt-inbox-warning" role="note">
         {cleanableIds.length > 0 ? (
           <>
             <strong>Immediate permanent removal:</strong> Clicking Clean up discards uncommitted
@@ -629,7 +645,7 @@ export function WorktreeCleanupInboxCard({
             &gt; Worktrees.
           </>
         )}
-      </p>
+      </p>}
 
       {busy === "cleaning" && (
         <p className="inbox-line wt-inbox-progress" role="status">
@@ -667,6 +683,7 @@ export function WorktreeCleanupInboxCard({
       )}
 
       <div className="wt-inbox-actions">
+        {!inspect && <>
         <Tooltip label="Immediately remove the checked worktrees permanently without a second confirmation">
           <button
             type="button"
@@ -693,6 +710,7 @@ export function WorktreeCleanupInboxCard({
               : `Clean up all flagged (${cleanableIds.length})`}
           </button>
         </Tooltip>
+        </>}
         <Tooltip
           label={
             canAsk

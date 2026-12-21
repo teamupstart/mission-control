@@ -25,7 +25,7 @@ import { reportAuthorLabel, reportToRead, type ReportItem } from "../reports.ts"
 import type { VoiceReplyItem } from "../voice-replies.ts";
 import { legacyStallFingerprint, type ObservedStall, type Stall } from "../stall.ts";
 import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-failure.ts";
-import type { WorktreeCleanupAttentionState } from "../worktree-automatic-cleanup.ts";
+import { caseDismissed, cleanupCaseKey, type WorktreeCleanupAttentionState } from "../worktree-automatic-cleanup.ts";
 import { stateDisplay, type StateDisplay } from "./tone.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./questions.ts";
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
@@ -619,6 +619,9 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
     case "parked_finalization":
       return [{ itemId: item.id, occurrence: occurrenceOf(item.error) }];
     case "worktree_cleanup": {
+      if (item.state.capability === "inspect") {
+        return item.state.issues.flatMap(issue => issue.recovery ? [cleanupCaseKey(issue.recovery)] : []);
+      }
       const sorted = [...item.state.issues]
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
         .flatMap((issue) => [issue.id, issue.reason, issue.cleanable ? "1" : "0"]);
@@ -1179,7 +1182,10 @@ export function foldAttention(input: AttentionInput): AttentionFold {
 
   // (8b) Worktrees automatic cleanup left alone because only the operator can decide. One
   // consolidated row while at least one issue is flagged and no Q&A investigation is in flight.
-  const worktreeCleanup = input.worktreeCleanupAttention;
+  const cleanup = input.worktreeCleanupAttention;
+  const worktreeCleanup = cleanup?.capability === "inspect"
+    ? { ...cleanup, issues: cleanup.issues.filter(issue => issue.recovery && !caseDismissed(issue.recovery, dismissed)) }
+    : cleanup;
   if (worktreeCleanup && worktreeCleanup.issues.length > 0 && worktreeCleanup.pendingQuestion === null) {
     items.push({
       kind: "worktree_cleanup",

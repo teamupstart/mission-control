@@ -297,7 +297,34 @@ export const WorktreeUnpushedCommitSchema = z.object({
 }).strict();
 export type WorktreeUnpushedCommit = z.infer<typeof WorktreeUnpushedCommitSchema>;
 
+export const CleanupCaseSchema = z.object({
+  caseId: IssueKey,
+  generation: IssueKey,
+  /** One uninterrupted period of attention. Earlier projections have no incident id. */
+  incident: IssueKey.optional(),
+  occurrence: z.string().length(64),
+  /** Last material state. Before the first transition, occurrence itself is the fingerprint. */
+  materialFingerprint: z.string().length(64).optional(),
+  sourceId: IssueKey,
+  presence: z.enum(["registered", "unregistered", "missing-registered", "missing", "unknown"]),
+  blocker: z.enum(["archive", "occupancy", "quarantine", "lease", "local-work", "unpushed", "repository", "holding", "inspection"]),
+  /** The interrupted operation may change without the holding entry leaving the inventory. */
+  holdingState: z.enum(["moving", "restoring", "purging"]).optional(),
+  actionability: z.enum(["inspect", "locked", "repair", "recover"]),
+  previewKnown: z.boolean(),
+  // Last verified identities let an inconclusive read retain a dismissal.
+  resource: IssueKey,
+  physical: IssueKey.nullable(),
+  repository: IssueKey.nullable(),
+}).strict();
+export type CleanupCase = z.infer<typeof CleanupCaseSchema>;
+
+export function canSelectCleanupCase(info: CleanupCase): boolean {
+  return info.actionability !== "locked";
+}
+
 export const WorktreeCleanupIssueSchema = z.object({
+  recovery: CleanupCaseSchema.optional(),
   /** Deterministic: `task:`, `slot:`, `leftover:`, `registered:`, `unknown:` or `holding:` and the owner's id. */
   id: IssueKey,
   targetKind: z.enum(WORKTREE_CLEANUP_TARGET_KINDS),
@@ -328,6 +355,9 @@ export const WorktreeCleanupIssueSchema = z.object({
 }).strict();
 export type WorktreeCleanupIssue = z.infer<typeof WorktreeCleanupIssueSchema>;
 
+export const RecoveryIssueSchema = WorktreeCleanupIssueSchema.extend({ recovery: CleanupCaseSchema });
+export type RecoveryIssue = z.infer<typeof RecoveryIssueSchema>;
+
 export const WorktreeCleanupQaExchangeSchema = z.object({
   id: IssueKey,
   question: z.string().max(2000),
@@ -349,6 +379,10 @@ export const WorktreeCleanupPendingQuestionSchema = z.object({
 export type WorktreeCleanupPendingQuestion = z.infer<typeof WorktreeCleanupPendingQuestionSchema>;
 
 export const WorktreeCleanupAttentionStateSchema = z.object({
+  capability: z.literal("inspect").optional(),
+  revision: When.optional(),
+  totalCases: Count.optional(),
+  visibleCases: Count.optional(),
   issues: z.array(WorktreeCleanupIssueSchema).max(WORKTREE_CLEANUP_ISSUE_LIMIT),
   /** Non-null while a question is being investigated in the background. */
   pendingQuestion: WorktreeCleanupPendingQuestionSchema.nullable(),
@@ -369,6 +403,22 @@ export const EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE: WorktreeCleanupAttentionSta
 /** A fresh, mutable copy of the empty state. */
 export function emptyWorktreeCleanupAttention(): WorktreeCleanupAttentionState {
   return { issues: [], pendingQuestion: null, qaHistory: [], savedSelectedIds: null, resurfaceRevision: 0, lastSweepAt: null };
+}
+
+export const CleanupCasePageSchema = z.object({
+  dismissed: z.record(IssueKey, Count),
+  issues: z.array(RecoveryIssueSchema).max(WORKTREE_CLEANUP_ISSUE_LIMIT),
+  total: Count,
+  revision: Count,
+}).strict();
+export type CleanupCasePage = z.infer<typeof CleanupCasePageSchema>;
+
+export const cleanupCaseKey = (c: CleanupCase) => ({
+  itemId: "cleanup-case:" + c.caseId, occurrence: c.occurrence,
+});
+
+export function caseDismissed(c: CleanupCase, dismissed: ReadonlyMap<string, string>): boolean {
+  return dismissed.get(cleanupCaseKey(c).itemId) === c.occurrence;
 }
 
 /** `POST /api/worktrees/inbox-cleanup`: the fixed ids the card showed. No wildcard, ever. */

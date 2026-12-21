@@ -1,4 +1,5 @@
 import type { SkillsConfigPatch } from "@shared/skills-config.ts";
+import { CleanupCasePageSchema } from "@shared/worktree-automatic-cleanup.ts";
 import type { PullRequestWritingSettings } from "@shared/pull-request-writing.ts";
 import type { PullRequestWritingUpdate } from "@shared/pull-request-writing-source.ts";
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
@@ -3161,6 +3162,11 @@ export const api = {
     post<ActionResult & { dismissed?: number }>(`/api/launch-failures/dismiss`, { taskIds }),
   // Attention-inbox rows dismissed without resolving them (`src/server/attention-dismissals.ts`).
   // Null from the read means "not known", never "nothing dismissed".
+  cleanupCases: async (offset: number) => {
+    const page = await fetchJsonWithSignal<unknown>(`/api/worktrees/inbox-cleanup/cases?offset=${offset}`);
+    const parsed = CleanupCasePageSchema.safeParse(page);
+    return parsed.success ? parsed.data : null;
+  },
   listAttentionDismissals: () =>
     fetchJsonWithSignal<{ dismissals: AttentionDismissal[] }>("/api/attention/dismissals"),
   // Refused with 409 and `superseded` when another window dismissed one of these rows since this

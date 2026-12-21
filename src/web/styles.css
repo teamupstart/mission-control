@@ -8628,6 +8628,41 @@ a.btn {
   font-size: 13px;
 }
 
+.wt-case, .wt-case-details {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.wt-case {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-block: 10px;
+  border-top: 1px solid var(--border);
+}
+.wt-case-details {
+  margin-top: 4px;
+  flex-direction: column;
+  font-size: 12px;
+}
+.wt-case-details code { white-space: pre-wrap; }
+.wt-inspect { container-type: inline-size; }
+.wt-inspect .wt-inbox-table { table-layout: fixed; overflow-wrap: anywhere; }
+.wt-inspect .wt-inbox-col-size { width: 72px; }
+.wt-inspect th:nth-child(2) { width: 21%; }
+.wt-inspect th:nth-child(3) { width: 18%; }
+@container (width < 620px) {
+  .wt-inspect .wt-inbox-table thead { display: none; }
+  .wt-inspect .wt-inbox-table tr {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr);
+    border-bottom: 1px solid var(--border);
+  }
+  .wt-inspect .wt-inbox-table tbody td { grid-column: 2; border: none; text-align: left; padding-block: 4px; }
+  .wt-inspect .wt-inbox-table tbody td:first-child { grid-column: 1; grid-row: 1 / 5; }
+}
+
 /* Automatic worktree cleanup card in the Attention Inbox (Variant B: Compact Triage Table). */
 .inbox-worktree-cleanup {
   border-left: 3px solid var(--attention);

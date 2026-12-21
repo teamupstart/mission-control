@@ -1009,6 +1009,63 @@ report history intact.
 
 #### Operator attention
 
+##### Cleanup recovery preview
+
+Enable **Worktree cleanup recovery** in Settings > Feature flags while automatic worktree
+cleanup is enabled. Inbox then offers inspection, read-only questions, path copying and
+dismissal. Checkboxes select cases for dismissal. Cleanup actions remain in Settings >
+Worktrees. Old clients that post cleanup IDs receive HTTP 409 and must refresh.
+
+A missing checkout can still have an outstanding archive capture or a reserved pool slot.
+A capture covering multiple repositories keeps a case for each original source. A scoped
+capture tracks only its selected repository. Each case shows whether Git still lists the
+checkout. If the parent or repository cannot be verified, the case says so. An unreadable
+preview cannot establish a clean checkout. Dismissal
+changes no files, leases, archive jobs or retry schedules. Use **Show in Inbox** under
+**Cleanup cases** in Worktrees to bring a case back. Worktrees pages through all cases,
+including dismissed ones. Inbox shows up to 128 at once and advances as cases leave.
+
+The daemon keeps revisioned observations in `worktree_cleanup_projection` separately from
+the original sweep history. Case identity and generation identify observations only.
+The existing dismissal ledger compares the material occurrence and revision on each write,
+including reopening. A matching earlier group dismissal transfers only when a holding
+manifest ties the original entry to the same registered checkout. Legacy archive failures
+did not record whether the checkout existed or whether Git listed it. Those cases appear
+together for review, as do slots whose earlier lease cannot be verified.
+
+Sweeps and rechecks retain an unlisted leftover while its directory or Git registration
+remains or the inventory is incomplete. Dry run keeps an interrupted purge visible for
+review without removing held files. Turn the preview off to return to the original
+behavior below. Per-case decisions remain available when it is enabled again.
+
+###### When a dismissed cleanup case returns
+
+A dismissal covers one occurrence of one case. A new case can bring back the Inbox
+card without reopening dismissed cases. For an unresolved case, a new occurrence
+starts when Mission Control confirms a change in one of these fields.
+
+- **Resource generation.** Replacing a checkout directory at the same path changes its
+  generation, even when the original archive capture still needs that source.
+- **Blocker category or interrupted holding operation.** A change from occupancy to
+  quarantine counts. So does a change between a move, restore or purge of the same
+  holding entry. Repeated failures of the same purge alone leave it dismissed.
+- **Actionability.** The case moves between `locked` (an active task owns it), `recover`
+  (an archive needs its source), `repair` (a checkout is missing) and `inspect` (other
+  cases). Inbox remains read-only for cleanup.
+- **Checkout presence and Git registration.** The checkout appears or disappears, Git
+  starts or stops listing it, or a previously unknown state is verified for the first time.
+
+An inconclusive checkout inspection alone preserves the last confirmed state for
+dismissal. Risk flags, safety details and available remedies matter only if they change
+one of the fields above. Updated previews, Q&A answers and changes to other cases
+leave the dismissal intact.
+
+If occupancy returns after quarantine, the earlier occupancy dismissal no longer applies.
+Confirmed resolution also ends the occurrence. The same problem returning on the same
+lease then needs fresh review.
+
+##### Default behavior
+
 Each sweep in On or Dry run keeps one structured record per thing only the operator can resolve,
 so the Attention Inbox can name, inspect, and act on it directly. The daemon's `WorktreeSweep`
 holds the one copy, persisted as `attention` in the `worktreeSweep` app config entry, at most

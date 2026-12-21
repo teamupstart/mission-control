@@ -7,7 +7,6 @@ import {
   parseCleanupIssueId,
   type InboxWorktreeCleanupFailureCode,
   type InboxWorktreeCleanupResult,
-  type WorktreeCleanupAttentionState,
   type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { deleteTaskWorktreeRetention, getTask } from "../db.ts";
@@ -41,7 +40,6 @@ export interface WorktreeInboxCleanupDeps {
   getTask: (id: string) => Task | null | undefined;
   deleteTaskRetention: (taskId: string) => void;
   occupancy: (paths: readonly string[]) => Promise<Map<string, WorktreeOccupancy>>;
-  emitWorktreeCleanupChanged: (state: WorktreeCleanupAttentionState) => void;
   emitWorktreesChanged: () => void;
 }
 
@@ -68,7 +66,7 @@ export class WorktreeInboxCleanup {
     const failed: InboxWorktreeCleanupResult["failed"] = [];
 
     for (const id of requestedIds) {
-      const issue = snapshot.get(id);
+      const issue = this.deps.sweep.attentionState().capability ? undefined : snapshot.get(id);
       if (!issue) {
         failed.push({
           id,
@@ -101,7 +99,7 @@ export class WorktreeInboxCleanup {
     }
 
     const nextState = await this.deps.sweep.revalidateAttention();
-    this.deps.emitWorktreeCleanupChanged(nextState);
+    // The sweep announces semantic changes, including post-action revalidation.
     if (cleaned.length > 0) this.deps.emitWorktreesChanged();
     return { cleaned, failed, state: nextState };
   }
@@ -225,7 +223,7 @@ export class WorktreeInboxCleanup {
 }
 
 export function createDaemonWorktreeInboxCleanup(input: {
-  registry: Pick<Registry, "emitWorktreeCleanupChanged" | "emitWorktreesChanged">;
+  registry: Pick<Registry, "emitWorktreesChanged">;
   tasks: Pick<TaskManager, "reclaim">;
   operations: WorktreeOperationsService;
   sweep: WorktreeSweep;
@@ -240,7 +238,6 @@ export function createDaemonWorktreeInboxCleanup(input: {
     getTask,
     deleteTaskRetention: deleteTaskWorktreeRetention,
     occupancy: input.occupancy ?? inspectWorktreeOccupancy,
-    emitWorktreeCleanupChanged: (state) => input.registry.emitWorktreeCleanupChanged(state),
     emitWorktreesChanged: () => input.registry.emitWorktreesChanged(),
   });
 }

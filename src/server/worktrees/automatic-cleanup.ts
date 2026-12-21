@@ -1,25 +1,28 @@
 import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
+import { asDraft, classifyCleanupCases, type CaptureObligation } from "./cleanup-cases.ts";
+import { cleanupFrontPage, type CleanupProjection, type LegacyCleanupSnapshot } from "./cleanup-projection.ts";
+import { taskResourceGeneration } from "../task-resource-generation.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
 import { parseLeftoverCheckoutId, type LeftoverCheckoutView, type WorktreeLeftoversView } from "@shared/worktrees.ts";
 import {
-  emptyClassTally, HELD_PAGE_SIZE, parseCleanupIssueId, recordSweep, RESTORED_BY_OPERATOR, RESTORED_PATH_LIMIT, sweepDay, totalReclaimed,
+  cleanupCaseKey, emptyClassTally, emptyWorktreeCleanupAttention, HELD_PAGE_SIZE, parseCleanupIssueId, recordSweep, RESTORED_BY_OPERATOR, RESTORED_PATH_LIMIT, sweepDay, totalReclaimed,
   WORKTREE_CLEANUP_ISSUE_LIMIT, WORKTREE_CLEANUP_QA_HISTORY_LIMIT,
   type AutomaticCleanupConfig, type AutomaticCleanupView, type HeldCheckoutView, type HeldPage, type SweepClass, type SweepSkip, type SweepState,
   type SweepSummary, type SweepTally, type SweepTrigger, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
-  type WorktreeCleanupQaExchange,
+  type RecoveryIssue, type WorktreeCleanupQaExchange,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { RETENTION_DAY_MS } from "@shared/worktree-retention.ts";
 import type { TaskWorktreeRetentionRow } from "../db.ts";
 import type { AutomaticLeftoverOutcome } from "./operations.ts";
 import type { LeftoverDisposal, LeftoverRequest } from "./leftovers.ts";
-import { HoldingRefusal, type WorktreeHolding } from "./holding.ts";
+import { HoldingRefusal, type StuckHoldingEntry, type WorktreeHolding } from "./holding.ts";
 import type { WorktreePoolRow, WorktreeSlotRow } from "./store.ts";
 import { pathContains } from "./occupancy.ts";
 import {
-  attentionMoved, capIssues, deriveIssueFlags, finishIssues, holdingIssueDraft, leftoverIssueDraft, NO_PULL_REQUEST, sameAttention, slotIssueDraft,
+  attentionMoved, capIssues, deriveIssueFlags, finishIssues, holdingIssueDraft, leftoverIssueDraft, mapLimit, NO_PULL_REQUEST, sameAttention, slotIssueDraft,
   slotNeedsOperator, slotOwnerTaskId, slotOwnership, survivingSelection, taskCheckouts, taskIssueDraft, taskOwnership, taskPullRequest, withIssues,
   type CleanupIssueDraft, type CleanupPreviewReader, type TaskPullRequest,
 } from "./cleanup-attention.ts";
@@ -317,6 +320,13 @@ export function planRegisteredLeftovers(
 }
 
 export interface WorktreeSweepDeps {
+  recovery?: () => boolean;
+  captures?: () => CaptureObligation[];
+  readProjection?: () => CleanupProjection | null;
+  saveProjection?: (projection: CleanupProjection, legacy?: LegacyCleanupSnapshot) =>
+    { projection: CleanupProjection; migrated: boolean };
+  dismissalsChanged?: () => void;
+  dismissals?: () => ReadonlyMap<string, string>;
   enabled: () => boolean;
   config: () => AutomaticCleanupConfig;
   now: () => number;
@@ -364,6 +374,59 @@ export type BeginQuestionResult =
   | { ok: true; state: WorktreeCleanupAttentionState }
   | { ok: false; reason: "question-pending" | "nothing-flagged"; state: WorktreeCleanupAttentionState };
 
+/** The legacy report omits interrupted purges waiting for On. Recovery keeps
+ * the same obligation in every mode, including during read-only rechecks. */
+function holdingDrafts(stuck: StuckHoldingEntry[] | null, mode: AutomaticCleanupConfig["mode"], recovery: boolean) {
+  return (stuck ?? []).flatMap(entry => {
+    if (entry.state !== "purging" || mode === "on") return [holdingIssueDraft(entry)];
+    if (!recovery) return [];
+    return [{ ...holdingIssueDraft(entry), reason: "An interrupted purge is waiting for automatic cleanup to be On. Held files are kept." }];
+  });
+}
+
+interface InventoryEvidence {
+  view: WorktreeLeftoversView | null;
+  stuck: StuckHoldingEntry[] | null;
+  /** Only a sweep can prove that a listed entry's refusal cleared. */
+  tried?: ReadonlySet<string>;
+}
+
+function inventoryIssue(issue: Pick<CleanupIssueDraft, "targetKind">): boolean {
+  return issue.targetKind !== "task-checkout" && issue.targetKind !== "pool-slot";
+}
+
+/** Merge by source ID before assigning case generations. An incomplete listing
+ * cannot discharge a refusal. In recovery even a complete listing must agree
+ * with the filesystem and Git about an unlisted checkout. */
+async function mergeInventory<T extends Pick<CleanupIssueDraft, "id" | "path" | "targetKind">>(
+  prior: T[], fresh: T[], { view, stuck, tried }: InventoryEvidence, recovery: boolean,
+): Promise<T[]> {
+  const seen = new Set(fresh.map(issue => issue.id));
+  const listed = new Map(view?.entries.map(entry => [entry.id, entry.kind]));
+  const registered = new Set(view?.registrations.map(reg => reg.path));
+  const keep = await mapLimit(prior, 4, async issue => {
+    if (seen.has(issue.id) || !inventoryIssue(issue)) return false;
+    if (issue.targetKind === "holding-entry") return stuck === null;
+    if (!view) return true;
+    const key = parseCleanupIssueId(issue.id)?.key;
+    if (!key) return recovery;
+    if (listed.has(key)) {
+      if (issue.targetKind === "unknown-repository") return recovery && listed.get(key) === "unknown-repository";
+      return !tried?.has(key);
+    }
+    const root = parseLeftoverCheckoutId(key)?.root;
+    const status = root && view.roots[root];
+    if (!recovery) return status !== "complete" && status !== "absent";
+    return status !== "complete" || registered.has(issue.path) || anyPresent([issue.path]);
+  });
+  return [...fresh, ...prior.filter((_, index) => keep[index])];
+}
+
+interface SweepInspection extends InventoryEvidence {
+  extras: CleanupIssueDraft[];
+  finishedAt: number;
+}
+
 /** The sweep's daemon half: runs one sweep at a time, records it, and projects live inbox attention. */
 export class WorktreeSweep {
   private running: Promise<SweepSummary | null> | null = null;
@@ -380,7 +443,9 @@ export class WorktreeSweep {
    * the same value, kept so the registry's snapshot does not parse the whole run history.
    */
   private attention: WorktreeCleanupAttentionState | null = null;
-  /** Re-validations run one at a time; one asked for while another runs joins the next. */
+  /** Recovery allows one slow preview to be overtaken. Once overtaken, the
+   * newer inspection gets to publish before a burst can start another. */
+  private leadingRecovery: Promise<WorktreeCleanupAttentionState> | null = null;
   private revalidating: Promise<WorktreeCleanupAttentionState> | null = null;
   private revalidateAgain = false;
 
@@ -393,8 +458,141 @@ export class WorktreeSweep {
 
   // ---- the operator's attention ---------------------------------------------------------------
 
+  private projection: CleanupProjection | null = null;
+  private pendingInventory: { drafts: Promise<CleanupIssueDraft[]>; finishedAt: number } | null = null;
+  private observation = 0;
+  private retryInspection: (() => void) | null = null;
+
+  recoveryEnabled(): boolean {
+    return Boolean(this.deps.recovery?.() && this.deps.enabled());
+  }
+
+  casePage(offset: number) {
+    const cases = this.projection?.cases ?? [];
+    return { issues: cases.slice(offset, offset + WORKTREE_CLEANUP_ISSUE_LIMIT),
+      total: cases.length, revision: this.projection?.state.revision ?? 0 };
+  }
+
+  caseOccurrence(itemId: string): string | undefined {
+    if (!this.recoveryEnabled()) return undefined;
+    return this.projection?.cases.find(issue => cleanupCaseKey(issue.recovery).itemId === itemId)?.recovery.occurrence;
+  }
+
+  private publishCases(
+    state: WorktreeCleanupAttentionState, cases: RecoveryIssue[], legacy?: LegacyCleanupSnapshot,
+  ): WorktreeCleanupAttentionState {
+    const previous = this.projection;
+    const revision = previous?.state.revision ?? state.revision ?? 0;
+    const front = cleanupFrontPage(cases, this.deps.dismissals?.() ?? new Map());
+    const next = { ...state, ...front, capability: "inspect" as const, revision };
+    const changed = !previous || attentionMoved(previous.state, next) ||
+      (cases !== previous.cases && !sameAttention({ ...next, issues: cases }, { ...next, issues: previous.cases }));
+    if (changed) next.revision++;
+    if (!changed && previous?.state.lastSweepAt === next.lastSweepAt) return previous.state;
+    const projection = { state: next, cases };
+    const saved = this.deps.saveProjection?.(projection, legacy);
+    this.projection = saved?.projection ?? projection;
+    if (saved?.migrated) this.deps.dismissalsChanged?.();
+    if (changed) this.deps.attentionChanged?.(this.projection.state);
+    return this.projection.state;
+  }
+
+  refreshDismissals(): void {
+    if (!this.recoveryEnabled() || !this.projection) return;
+    const { state, cases } = this.projection;
+    this.publishCases(state, cases);
+  }
+
+  async refreshCapability(): Promise<void> {
+    this.observation++;
+    this.leadingRecovery = null;
+    this.revalidating = null;
+    this.revalidateAgain = false;
+    this.retryInspection?.();
+    this.retryInspection = null;
+    this.pendingInventory = null;
+    this.projection = null;
+    if (this.recoveryEnabled()) {
+      await this.revalidateAttention();
+    } else {
+      const before = this.attentionState();
+      if (before.pendingQuestion) this.clearPendingQuestion();
+      const current = await this.revalidateAttention();
+      if (!this.recoveryEnabled() && !attentionMoved(before, current)) this.deps.attentionChanged?.(current);
+    }
+  }
+
+  /** Read-only for every trigger. Full sweeps also supply fresh leftover refusal
+   * proofs. Missing owners are never inferred from a failed inventory. */
+  private async inspectCases(sweep?: SweepInspection, retry = true): Promise<WorktreeCleanupAttentionState> {
+    const ticket = ++this.observation;
+    const legacy = this.deps.readState().attention;
+    const stored = this.projection ?? this.deps.readProjection?.();
+    const prior = stored?.cases ?? legacy.issues;
+    const facts: SweepFacts = { ...this.deps.facts(), now: this.deps.now(), sizes: this.sizes, reclaimed: [] };
+    const tasks = new Map(facts.tasks.map(task => [task.id, task]));
+    facts.retention = facts.retention.filter(row => {
+      const task = tasks.get(row.taskId);
+      return task && row.generation === taskResourceGeneration(task);
+    });
+    const sink: CleanupIssueSink = { drafts: [], pr: task => taskPullRequest(task, this.deps.taskPr?.(task) ?? null) };
+    classifyOwnedCheckouts(facts, new SweepTallies(), "dry-run", sink);
+    // A task can resume while its refusal is outstanding. Keep the inspection
+    // locked to the owner while it is running, even without a pool alias.
+    for (const row of facts.retention) {
+      const task = tasks.get(row.taskId);
+      if (task && !isTerminalTask(task.status) && row.lastError && OPERATOR_BLOCKER.test(row.lastError)) {
+        sink.drafts.push(taskIssueDraft(task, "task-checkout", sanitizeReason(row.lastError), sink.pr(task), null));
+      }
+    }
+    // A recheck can supersede a slow preview. Give it the still-unpublished
+    // refusals as well so a new discovery cannot disappear between tickets.
+    const priorDrafts = prior.filter(inventoryIssue).map(asDraft);
+    if (sweep) {
+      this.pendingInventory = {
+        drafts: mergeInventory(priorDrafts, sweep.extras, sweep, true),
+        finishedAt: sweep.finishedAt,
+      };
+    }
+    const pending = this.pendingInventory;
+    let extras = pending ? await pending.drafts : priorDrafts;
+    const stuck = sweep ? sweep.stuck : await this.deps.holding.listStuck().catch(() => null);
+    if (!sweep) {
+      const view = extras.some(issue => issue.targetKind !== "holding-entry")
+        ? await this.deps.leftovers().catch(() => null) : null;
+      const holding = holdingDrafts(stuck, this.deps.config().mode, true);
+      extras = await mergeInventory(extras, holding, { view, stuck }, true);
+    }
+    sink.drafts.push(...extras);
+    const cases = await classifyCleanupCases(sink.drafts, facts, this.deps.captures?.() ?? [], prior, facts.now, this.deps.preview);
+    if (ticket !== this.observation || !this.recoveryEnabled()) return this.attentionState();
+    const current = this.projection?.state ?? { ...(stored?.state ?? legacy), pendingQuestion: null };
+    if (!stored && current.savedSelectedIds) {
+      const selected = new Set(current.savedSelectedIds);
+      current.savedSelectedIds = cases.filter(issue => {
+        const sourceId = issue.recovery.sourceId;
+        return selected.has(sourceId) && legacy.issues.some(old => old.id === sourceId &&
+          old.checkoutCount === 1 && old.path === issue.path && old.repoRoot === issue.repoRoot);
+      }).map(issue => issue.id).slice(0, WORKTREE_CLEANUP_ISSUE_LIMIT);
+    }
+    const state = withIssues(current, cases, pending?.finishedAt ?? current.lastSweepAt);
+    if (retry && !this.retryInspection && cases.some(issue => issue.recovery.presence === "unknown" && issue.repoRoot)) {
+      this.retryInspection = this.deps.schedule(() => {
+        this.retryInspection = null;
+        if (this.recoveryEnabled() && !this.leadingRecovery && !this.revalidating) {
+          this.startRecoveryCheck(false).catch(error => console.error("[worktrees] inspection failed", error));
+        }
+      }, 30_000);
+    }
+    const migration = stored ? undefined : { attention: legacy, stuck };
+    const published = this.publishCases({ ...state, revision: current.revision }, cases, migration);
+    if (this.pendingInventory === pending) this.pendingInventory = null;
+    return published;
+  }
+
   /** What needs the operator now. The one copy: the registry's snapshot reads it from here. */
   attentionState(): WorktreeCleanupAttentionState {
+    if (this.recoveryEnabled()) return this.projection?.state ?? { ...emptyWorktreeCleanupAttention(), capability: "inspect" };
     this.attention ??= this.deps.readState().attention;
     return this.attention;
   }
@@ -405,6 +603,10 @@ export class WorktreeSweep {
    * Synchronous from read to write, so it never overwrites a run summary recorded meanwhile.
    */
   private writeAttention(update: (current: WorktreeCleanupAttentionState) => WorktreeCleanupAttentionState): WorktreeCleanupAttentionState {
+    if (this.recoveryEnabled()) {
+      if (!this.projection) return this.attentionState();
+      return this.publishCases(update(this.projection.state), this.projection.cases);
+    }
     const state = this.deps.readState();
     const next = update(state.attention);
     this.attention = next;
@@ -414,25 +616,38 @@ export class WorktreeSweep {
     return next;
   }
 
-  /**
-   * Drop what was resolved since the last sweep and refresh who owns the rest, without a sweep:
-   * no fetch, no proofs, no previews. A task that was deleted, returned or proved clean, a slot
-   * that left its quarantine, a leftover folder that is gone and a holding entry that is no
-   * longer stuck each leave at once. Cheap when nothing is flagged.
-   */
+  private startRecoveryCheck(retry: boolean): Promise<WorktreeCleanupAttentionState> {
+    const check = this.inspectCases(undefined, retry).finally(() => {
+      if (this.leadingRecovery === check) this.leadingRecovery = null;
+    });
+    this.leadingRecovery = check;
+    return check;
+  }
+
+  /** Revalidate without a sweep. A first overlap may supersede a stale recovery
+   * preview. Further requests share that check and schedule one fresh read. */
   revalidateAttention(): Promise<WorktreeCleanupAttentionState> {
     if (this.revalidating) {
       this.revalidateAgain = true;
       return this.revalidating;
     }
-    this.revalidating = this.revalidateNow().finally(() => {
+    if (this.recoveryEnabled() && !this.leadingRecovery) return this.startRecoveryCheck(true);
+    return this.coalescedCheck();
+  }
+
+  private coalescedCheck(): Promise<WorktreeCleanupAttentionState> {
+    const inspection = this.recoveryEnabled() ? this.inspectCases() : this.revalidateNow();
+    const check = inspection.finally(() => {
+      // A capability change detaches the old checks and starts a new one.
+      if (this.revalidating !== check) return;
       this.revalidating = null;
       if (this.revalidateAgain) {
         this.revalidateAgain = false;
-        this.revalidateAttention().catch((error) => console.error("[worktrees] cleanup attention re-validation failed:", error));
+        this.coalescedCheck().catch(error => console.error("[worktrees] cleanup attention re-validation failed:", error));
       }
     });
-    return this.revalidating;
+    this.revalidating = check;
+    return check;
   }
 
   private async revalidateNow(): Promise<WorktreeCleanupAttentionState> {
@@ -487,6 +702,7 @@ export class WorktreeSweep {
       }
     }
     // A sweep that finished while this ran wrote a newer projection: it wins.
+    if (this.recoveryEnabled()) return this.attentionState();
     return this.writeAttention((current) => (sameAttention(current, before) ? withIssues(current, kept) : current));
   }
 
@@ -880,41 +1096,24 @@ export class WorktreeSweep {
       // Dry run reports what On would purge. An On sweep that stopped acting purged nothing.
       purged = mode === "on" ? { count: 0, bytes: 0 } : await this.deps.holding.due();
     }
-    // Stuck holding entries, one record each. An interrupted purge waits for On in Dry run: not
-    // the operator's to resolve there.
     const stuck = await this.deps.holding.listStuck().catch(() => null);
-    for (const entry of stuck ?? []) {
-      if (entry.state !== "purging" || mode === "on") issues.drafts.push(holdingIssueDraft(entry));
+    const recovering = this.recoveryEnabled();
+    issues.drafts.push(...holdingDrafts(stuck, mode, recovering));
+    const evidence = { view, tried, stuck };
+    let projected: WorktreeCleanupIssue[] = [];
+    if (!recovering) {
+      const prior = this.deps.readState().attention.issues;
+      const finished = await finishIssues(issues.drafts, prior, this.deps.now(), this.deps.preview);
+      projected = capIssues(await mergeInventory(prior, finished, evidence, false));
     }
-    const prior = this.deps.readState().attention.issues;
-    const finished = await finishIssues(issues.drafts, prior, this.deps.now(), this.deps.preview);
-    const fresh = new Set(finished.map((issue) => issue.id));
-    const listedIds = view ? new Set(view.entries.map((entry) => entry.id)) : null;
-    // A root listed only in part, or not at all, says nothing of the entries it did not list.
-    const rootReadWhole = (key: string): boolean => {
-      const root = parseLeftoverCheckoutId(key)?.root;
-      const state = root && view ? view.roots[root] : undefined;
-      return state === "complete" || state === "absent";
-    };
-    const carried = prior.filter((issue) => {
-      if (fresh.has(issue.id)) return false;
-      // The holding area could not be read: its records stay until a read proves them resolved.
-      if (issue.targetKind === "holding-entry") return stuck === null;
-      if (issue.targetKind !== "leftover" && issue.targetKind !== "registered-leftover" && issue.targetKind !== "unknown-repository") return false;
-      const key = parseCleanupIssueId(issue.id)?.key;
-      // Unlisted this sweep: kept until the inventory answers. Listed but not tried: kept.
-      if (!listedIds) return true;
-      if (key === undefined) return false;
-      if (!listedIds.has(key)) return !rootReadWhole(key);
-      return issue.targetKind !== "unknown-repository" && !tried.has(key);
-    });
-    const projected = capIssues([...finished, ...carried]);
     const summary: SweepSummary = {
       startedAt, finishedAt: this.deps.now(), trigger, mode,
       reclaimed: tallies.reclaimed, purged, skipped: tallies.skipped(), quarantined, errors: tallies.errors,
     };
     this.record(summary);
-    this.writeAttention((current) => withIssues(current, projected, summary.finishedAt));
+    if (this.recoveryEnabled()) {
+      await this.inspectCases({ ...evidence, extras: issues.drafts.filter(inventoryIssue), finishedAt: summary.finishedAt });
+    } else if (!recovering) this.writeAttention((current) => withIssues(current, projected, summary.finishedAt));
     this.deps.changed();
     const total = totalReclaimed(summary);
     console.info(`[worktrees] ${JSON.stringify({ event: "automatic_cleanup", trigger, mode,

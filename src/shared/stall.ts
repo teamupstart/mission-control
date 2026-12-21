@@ -323,13 +323,14 @@ function factsFor(
       };
     case "workflow-parked": {
       const observed = unpushed.get(run!.id);
+      const expectedSubmissionId = run!.recovery?.resubmit?.expectedSubmissionId;
       return {
         kind,
         runId: run!.id,
         workflowName: run!.workflowName,
         status: run!.status,
         round: run!.round,
-        expectedSubmissionId: run!.recovery?.resubmit?.expectedSubmissionId,
+        ...(expectedSubmissionId !== undefined ? { expectedSubmissionId } : {}),
         resubmittable: resubmittable(run!),
         externalSource: run!.deliveryMode === "live" ? null : run!.externalSource?.kind ?? null,
         unpushedCommits: observed?.state === "ahead" ? observed.commits : 0,

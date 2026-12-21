@@ -1,5 +1,7 @@
 import { VoiceTranscriptText as Transcript } from "./VoiceTranscriptText.tsx";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { AlertTriangle, Check, Clock, HelpCircle, Mic, Volume2, type LucideIcon } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import { voiceCardDeadline, voiceCardRetryDelay, voiceCountdownSeconds, type DashboardVoiceCard, type VoiceCardRetention } from "../lib/voice-card-clock.ts";
 import {
   classifyVoiceCardPresentation,
@@ -105,16 +107,16 @@ function stoppedPhrase(part: VoiceCard["parts"][number]) {
 /** The "Who is this for?" cards a pick or a resend settles. */
 const RECIPIENT_REASONS: readonly string[] = ["suggested-prefix", "ambiguous-name", "resend-recipient"];
 
-const icons = {
-  warn: "M8 2.2l6.3 11H1.7z M8 6.5v3.2M8 11.7v.1",
-  speaker: "M2.5 6H5l3.5-3v10L5 10H2.5z M11 5.5a3.5 3.5 0 0 1 0 5 M12.8 3.5a6.5 6.5 0 0 1 0 9",
-  mic: "M8 1.5a2 2 0 0 0-2 2v4a2 2 0 0 0 4 0v-4a2 2 0 0 0-2-2z M4 7.5a4 4 0 0 0 8 0M8 11.5v3M5.5 14.5h5",
-  unsure: "M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0z M6.3 6.3a1.8 1.8 0 1 1 2.6 1.6c-.6.3-.9.7-.9 1.3M8 11.5v.1",
-  check: "M3 8.5l3.2 3.2L13 4.8",
-  clock: "M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0z M8 4.5V8l2.3 1.5",
-};
-export function VoiceIcon({ name }: { name: keyof typeof icons }) {
-  return <svg className="vc-icon" viewBox="0 0 16 16" aria-hidden="true"><path d={icons[name]} /></svg>;
+const VOICE_ICONS = {
+  warn: AlertTriangle,
+  speaker: Volume2,
+  mic: Mic,
+  unsure: HelpCircle,
+  check: Check,
+  clock: Clock,
+} satisfies Record<string, LucideIcon>;
+export function VoiceIcon({ name }: { name: keyof typeof VOICE_ICONS }) {
+  return <Icon icon={VOICE_ICONS[name]} size="md" className="vc-icon" />;
 }
 
 function messageWithMentions(text: string, mentions: readonly SpokenName[]) {
@@ -375,7 +377,7 @@ export function VoiceCardView({ card, actions, operation, surface, zone, originZ
         {deadline === null || remaining === 0 ? <span className="vc-meta">{deadline === null ? "Sending…" : "Awaiting delivery confirmation"}</span> : <>
           <div className="vc-count" aria-hidden="true"><i style={{ width: Math.min(100, remaining / (card.windowMs ?? 4000) * 100) + "%" }} /></div>
           <div className="vc-row"><span className="vc-hint vc-grow">Say <q>cancel</q> to stop{split ? card.parts.some(p => p.immediateStop) ? " the remaining message" : " both" : ""}.</span>
-            {cancel()}{(!surface || !simple) && button(sendLabel, sendHint, () => act("send-now"), "btn-send")}</div></>}</>;
+            {cancel()}{(!surface || !simple) && button(sendLabel, sendHint, () => act("send-now"), "btn-primary btn-send")}</div></>}</>;
       break;
     }
     default:

@@ -1,4 +1,6 @@
 import { useId, useState } from "react";
+import { Clock } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import { agentKeepsWorking } from "@shared/async-input.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
 import {
@@ -35,13 +37,7 @@ import { STUCK_RULE_LABELS } from "../lib/stall-actions.ts";
 
 /** An alarm clock: the mark every "Remind me later" surface wears. */
 export function ClockGlyph(): React.JSX.Element {
-  return (
-    <svg className="clock-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <circle cx="8" cy="9" r="5.6" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M8 6.2V9l2 1.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <path d="M3 3.2 4.8 1.8M13 3.2l-1.8-1.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
-  );
+  return <Icon icon={Clock} size="md" className="clock-glyph" />;
 }
 
 /**
@@ -65,7 +61,7 @@ export function RemindLaterButton({
     <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.remindLater : QUESTION_ACTION_COPY[wait].remindLater}>
       <button
         type="button"
-        className="btn btn-later"
+        className="btn btn-ghost btn-later"
         aria-label="Remind me later"
         disabled={disabled}
         onClick={onClick}
@@ -218,7 +214,7 @@ export function SnoozeSheet({
           </button>
         </Tooltip>
         <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.snooze : QUESTION_ACTION_COPY[wait].snooze}>
-          <button type="button" className="btn btn-snooze" data-dialog-default disabled={busy} onClick={() => void submit()}>
+          <button type="button" className="btn btn-primary btn-snooze" data-dialog-default disabled={busy} onClick={() => void submit()}>
             <ClockGlyph />
             {/* "at 3:30 PM" for today; "tomorrow 2:30 PM" or "Mon 12:30 AM" stand on their own. */}
             Remind me {/^\d/.test(back) ? `at ${back}` : back}

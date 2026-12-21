@@ -1,4 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { ArrowUpRight } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { SettingsCategoryId } from "@shared/settings-registry.ts";
 import { availableCardCategory, type WhatsNewCard } from "@shared/whats-new.ts";
 import { api } from "../lib/api.ts";
@@ -198,11 +200,12 @@ export function WhatsNew({
               <Tooltip label={shortcutsReady ? "Open these settings and dismiss this card" : "Available when Fleet reconnects"}>
                 <button
                   type="button"
-                  className="btn btn-send"
+                  className="btn"
                   disabled={cardBusy || !shortcutsReady}
                   onClick={() => void acknowledgeTop(target)}
                 >
-                  {card.action.label}<span aria-hidden="true">↗</span>
+                  {card.action.label}
+                  <Icon icon={ArrowUpRight} size="sm" />
                 </button>
               </Tooltip>
             )}

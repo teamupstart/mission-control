@@ -250,6 +250,16 @@ test('a launch not yet recorded cannot delete its bundle or relaunch the source 
   assert.deepEqual(migrationReceipt(f.stateDirectory), f.receipt);
 });
 
+test('a relocation whose relaunch fails after its restore still reports the failed recovery', async (t) => {
+  const f = fixture(t);
+  f.ports.waitForReady = async () => { throw new Error('target exited'); };
+  f.ports.launchSource = async () => { throw new Error('LaunchServices could not open the migration app.'); };
+  const result = await runMigration(f.plan, f.ports, {policy: f.policy});
+  assert.equal(result.committed, false);
+  assert.match(result.error ?? '', /Recovery failed: LaunchServices could not open the migration app\./);
+  assert.match(readFileSync(join(f.stateDirectory, 'update-outcome.json'), 'utf8'), /Manual recovery is required; inspect both installations/);
+});
+
 test('the target-owned launch record recovers a real child after the helper dies before journal publication', async (t) => {
   const f = fixture(t);
   let pid = 0;

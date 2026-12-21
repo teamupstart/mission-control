@@ -144,6 +144,13 @@ export interface LlmSpendModelUsage {
    * turns sets it (Gemini on agy, at Google's Standard API rates); absent means unpriced.
    */
   apiEquivalent?: { costUsd: number; pricingVersion: string };
+  /**
+   * Set when the run used a quota-only or unclassified billing tier (such as consumer
+   * Antigravity OAuth or an unknown Gemini tier) that must not be valued at metered API rates.
+   * Normalized tokens are still recorded with `costUsd: null`, `basis: "unpriced"`, and
+   * `pricingVersion: ""`.
+   */
+  quotaOnly?: true;
 }
 
 export const REVIEW_CORRECTION_SPEND_SUFFIX = ":correction";

@@ -4088,6 +4088,21 @@ export interface InspectionUpdated {
 }
 
 /**
+ * Read-only Local Inspector readiness projection shared between workflow preflight diagnostics
+ * and Settings status views. Hard prerequisites set `blocksExecution: true`; advisory
+ * per-transport auth failure latches keep `blocksExecution: false` so retries after sign-in or
+ * credential updates can re-verify automatically.
+ */
+export interface LocalReviewCapability {
+  status: "ready" | "warning" | "unavailable";
+  transport: GeminiTransport | null;
+  authState: "verified" | "unverified" | "missing" | "not_applicable";
+  blocksExecution: boolean;
+  message: string | null;
+  detail: string | null;
+}
+
+/**
  * What the Inspector is set up to do, as opposed to what it has been asked to do.
  *
  * Separate from `InspectorConfig` because that is the STORED record and this is the

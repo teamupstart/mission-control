@@ -3,7 +3,15 @@ import { canonicalJson } from "@shared/shaping.ts";
 import { INSPECTOR_UNIT_CONFIRMATIONS, type InspectorUnit, type LocalInspectorFinding } from "@shared/inspector-review.ts";
 import { INSPECTOR_UNIT_CAPABILITY, isRepositoryReviewProvider, type InspectorOldRanges } from "@shared/repository-access.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
-import type { liveInspectorExecution } from "../inspector/config.ts";
+import {
+  formatLocalReviewCapabilityDiagnostic,
+  localInspectorCapabilityDiagnostic,
+  localInspectorGeminiAuthDiagnostic,
+  localInspectorQuotaDiagnostic,
+  resolveLocalInspectorCapability,
+  type liveInspectorExecution,
+} from "../inspector/config.ts";
+import { geminiTransportChoice } from "../llm/config.ts";
 import { buildInspectorUnitPrompt } from "../inspector/prompt.ts";
 import { fingerprint } from "../inspector/marker.ts";
 import { planLocalReview } from "../inspector/verdict.ts";
@@ -153,7 +161,17 @@ async function syntheticCommit(repo: string, head: string) {
   return Buffer.from(result.stdout);
 }
 
-export async function runSerialInspector(runtime: Runtime, input: SerialReviewInput) {
+export type SerialReviewResult =
+  | {
+      kind: "accepted";
+      plan: ReturnType<typeof planLocalReview>;
+      artifacts: import("@shared/workflow.ts").WorkflowCheckOutcome["artifacts"];
+      canPublish: () => boolean;
+    }
+  | { kind: "inspector_wait_persisted" }
+  | { kind: "incomplete"; reason: string; gapIds: string[]; repair?: string; provider?: string };
+
+export async function runSerialInspector(runtime: Runtime, input: SerialReviewInput): Promise<SerialReviewResult> {
   const { store, review, runId, nodeId, attemptId, submissionId, repoRoot, round, segment, context } = runtime;
   const { goal, previous: open, comparison, publicationTree, timeoutMs, threshold } = input;
   const deadline = Date.now() + timeoutMs;
@@ -178,12 +196,34 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
   let ledger: Ledger | undefined;
   let lease: Awaited<ReturnType<RepositoryReview["inspectorLease"]>> | undefined;
   let plan: Inventory | undefined;
+  let resolvedProvider: string | undefined;
   try {
     const resolved = await runtime.resolve();
     const provider = resolved.runner.id;
-    if (!review.supportsInspectorUnits() || !comparison.head || resolved.runner.unknown || !isRepositoryReviewProvider(provider))
-      throw new ReviewGap("capability");
-    const execution = { provider, model: resolved.model.id, effort: resolved.effort };
+    resolvedProvider = provider;
+    if (!review.supportsInspectorUnits()) {
+      throw new ReviewGap("capability", undefined, "The active repository review executor does not support Local Inspector serial units.");
+    }
+    if (!comparison.head) {
+      throw new ReviewGap("capability", undefined, "Local Inspector could not resolve the submitted comparison head. Check local Git refs and retry.");
+    }
+    const transport = provider === "gemini" ? geminiTransportChoice() : undefined;
+    const capability = await resolveLocalInspectorCapability({
+      execution: resolved,
+      ...(transport ? { transport } : {}),
+    });
+    if (capability.blocksExecution) {
+      throw new ReviewGap("capability", undefined, formatLocalReviewCapabilityDiagnostic(capability));
+    }
+    if (!isRepositoryReviewProvider(provider, "inspector_review")) {
+      throw new ReviewGap("capability", undefined, formatLocalReviewCapabilityDiagnostic(capability));
+    }
+    const execution = {
+      provider,
+      model: resolved.model.id,
+      effort: resolved.effort,
+      ...(transport ? { transport } : {}),
+    };
     await review.confirmCancellations(runId, nodeId);
     lease = await review.inspectorLease(submissionId, attemptId, signal, authorize);
     snapshot = lease.identity.digest;
@@ -246,13 +286,27 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     if (error instanceof LiveRunDraining) throw error;
     if (error instanceof InspectorWaitPersisted) return { kind: "inspector_wait_persisted" as const };
     if (runtime.automatic && !(error instanceof SettledFailure) && (!runtime.authorized() || runtime.signal.aborted)) {
-      return { kind: "incomplete" as const, reason: "authorization", gapIds: [digest([attemptId, "authorization"])] };
+      return {
+        kind: "incomplete",
+        reason: "authorization",
+        gapIds: [digest([attemptId, "authorization"])],
+        ...(resolvedProvider ? { provider: resolvedProvider } : {}),
+      };
     }
     const gap = outer.signal.aborted ? new ReviewGap("deadline") : error instanceof ReviewGap ? error : error instanceof InventoryGap ? new ReviewGap(error.reason, error.entryId)
       : new ReviewGap(signal.aborted ? "interrupted" : "unverified");
     const id = ledger?.incomplete(gap) ?? digest([attemptId, gap.code, gap.item]);
-    const repair = gap.code === "authentication" && typeof gap.detail === "string" ? gap.detail : undefined;
-    return { kind: "incomplete" as const, reason: gap.code, gapIds: [id], repair };
+    const repair = (gap.code === "authentication" || gap.code === "capability" || gap.code === "token_exhausted")
+      && typeof gap.detail === "string"
+      ? gap.detail
+      : undefined;
+    return {
+      kind: "incomplete",
+      reason: gap.code,
+      gapIds: [id],
+      ...(repair ? { repair } : {}),
+      ...(resolvedProvider ? { provider: resolvedProvider } : {}),
+    };
   } finally {
     clearTimeout(timer);
     plan?.close();
@@ -377,10 +431,31 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
               return error;
             }
             const auth = error instanceof ProviderFailure && error.kind === "authentication";
+            const capabilityFailure = error instanceof RepositoryWorkloadFailure && error.code === "capability_mismatch";
+            const quotaFailure = error instanceof ProviderFailure && error.kind === "token_exhausted";
             // Only daemon-authored instructions may reach the Command. The provider
             // diagnostic can contain arbitrary text, including the rejected credential.
-            const gap = auth ? new ReviewGap("authentication", unit, credentialRefusalRepair(execution.provider, credentials))
-              : error instanceof ReviewGap ? error : new ReviewGap("workload", unit);
+            const gap = auth
+              ? new ReviewGap(
+                  "authentication",
+                  unit,
+                  execution.provider === "gemini"
+                    ? localInspectorGeminiAuthDiagnostic(execution.transport, error)
+                    : credentialRefusalRepair(execution.provider, credentials),
+                )
+              : capabilityFailure
+                ? new ReviewGap(
+                    "capability",
+                    unit,
+                    localInspectorCapabilityDiagnostic(error.capabilityReason, execution.provider, execution.transport),
+                  )
+                : quotaFailure
+                  ? new ReviewGap(
+                      "token_exhausted",
+                      unit,
+                      localInspectorQuotaDiagnostic(execution.provider, execution.transport, error.resetAt),
+                    )
+                  : error instanceof ReviewGap ? error : new ReviewGap("workload", unit);
             const code = auth ? "provider_authentication_required" : "inspector_review_unavailable";
             if (!runtime.automatic) {
               if (!ledger.failed(id, gap, code, auth && credentials.takeRetry())) return gap;
@@ -406,7 +481,9 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
             const stop = step && refusalFor(step);
             if (step && !stop && ledger.recover(id, gap, step)) return new Redirect(step);
             const refusal = stop ? new ReviewGap(stop, unit)
-              : error instanceof ReviewGap ? error : new ReviewGap(reason, unit);
+              : error instanceof ReviewGap ? error
+              : (auth || capabilityFailure || quotaFailure) ? gap
+              : new ReviewGap(reason, unit);
             ledger.failed(id, refusal, code, false);
             return refusal;
           }

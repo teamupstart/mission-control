@@ -22,7 +22,8 @@ import { downloadSpeakerVoices, openSpokenRepliesSection } from "../fixtures/voi
  */
 
 const EVIDENCE = artifactsDir("orca-overlays");
-const PALETTE_SHORTCUT = process.platform === "darwin" ? "Meta+k" : "Control+k";
+// `chordFromEvent` derives `cmd` from `e.metaKey` on every platform (see `palette.spec.ts`).
+const PALETTE_SHORTCUT = "Meta+k";
 
 interface SkinExpectation {
   skin: "orca-dark" | "orca-light";

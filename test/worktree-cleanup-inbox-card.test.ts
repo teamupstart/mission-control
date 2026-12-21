@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { survivingSelection } from "../src/server/worktrees/cleanup-attention.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type {
@@ -305,4 +306,35 @@ test("row tone and status badge classify all ownership and target kinds honestly
   });
   assert.equal(issueRowTone(holdingErr), "risky");
   assert.equal(issueStatusBadge(holdingErr).label, "Holding error");
+});
+
+test("recovery selections agree across server persistence and browser reconciliation for every actionability", () => {
+  const actions = ["inspect", "repair", "recover", "locked"] as const;
+  const issues = actions.map(actionability => makeIssue({
+    id: actionability, cleanable: false, defaultSelected: false,
+    recovery: { caseId: actionability, generation: "generation", occurrence: "a".repeat(64), sourceId: "task:t",
+      presence: "unknown", blocker: "inspection", actionability, previewKnown: false,
+      physical: null, repository: null, resource: actionability },
+  }));
+  const saved = [...actions, "gone"];
+  const state = makeFixtureState({ capability: "inspect", issues, savedSelectedIds: saved });
+  const expected = ["inspect", "repair", "recover"];
+  assert.deepEqual(survivingSelection(saved, issues), expected);
+  assert.deepEqual([...initialWorktreeSelection(state)], expected);
+  assert.deepEqual([...reconcileWorktreeSelection(new Set(saved), new Set(saved), 0, state)], expected);
+});
+
+test("inspection exposes dismissal and missing evidence without removal or inferred clean status", () => {
+  const issue = makeIssue({ id: "generation", cleanable: false, defaultSelected: false,
+    recovery: { caseId: "case", generation: "generation", occurrence: "a".repeat(64), sourceId: "task:t",
+      presence: "missing-registered", blocker: "archive", actionability: "recover", previewKnown: false,
+      physical: null, repository: null, resource: "r" } });
+  const state = makeFixtureState({ capability: "inspect", issues: [issue], savedSelectedIds: [issue.id] });
+  const html = renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, { state, now: NOW }));
+  assert.match(html, /Dismiss selected \(1\)/);
+  assert.match(html, /Git registration remains/);
+  assert.match(html, /Couldn’t check files/);
+  assert.match(html, /Copy path/);
+  assert.doesNotMatch(html, /Clean up selected|permanent removal|No changes found/);
+  assert.equal(initialWorktreeSelection({ ...state, issues: [{ ...issue, id: "replacement" }] }).size, 0);
 });

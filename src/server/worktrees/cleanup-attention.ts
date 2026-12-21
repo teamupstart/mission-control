@@ -4,7 +4,7 @@ import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
 import type { LeftoverCheckoutView } from "@shared/worktrees.ts";
 import {
-  emptyWorktreeCleanupAttention, holdingCleanupIssueId, isInboxCleanableTaskStatus, leftoverCleanupIssueId,
+  canSelectCleanupCase, emptyWorktreeCleanupAttention, holdingCleanupIssueId, isInboxCleanableTaskStatus, leftoverCleanupIssueId,
   registeredCleanupIssueId, slotCleanupIssueId, taskCleanupIssueId, unknownRepoCleanupIssueId,
   WORKTREE_CLEANUP_COMMIT_PREVIEW_LIMIT, WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT, WORKTREE_CLEANUP_ISSUE_LIMIT,
   WORKTREE_CLEANUP_RISK_FLAGS, WORKTREE_CLEANUP_TARGET_KINDS,
@@ -31,6 +31,7 @@ const PREVIEW_CONCURRENCY = 4;
 export interface CleanupIssueDraft {
   id: string;
   targetKind: WorktreeCleanupTargetKind;
+  holdingState?: StuckHoldingEntry["state"];
   sweepClass: SweepClass;
   ownership: WorktreeCleanupOwnership;
   label: string;
@@ -219,7 +220,7 @@ export function holdingIssueReason(state: StuckHoldingEntry["state"]): string {
 
 export function holdingIssueDraft(entry: StuckHoldingEntry): CleanupIssueDraft {
   return {
-    id: holdingCleanupIssueId(entry.id), targetKind: "holding-entry", sweepClass: entry.class,
+    id: holdingCleanupIssueId(entry.id), targetKind: "holding-entry", holdingState: entry.state, sweepClass: entry.class,
     ownership: { kind: "unowned", origin: "holding" }, label: basename(entry.originalPath) || entry.id,
     repoName: repoName(entry.repoRoot), repoRoot: entry.repoRoot, branch: null, path: entry.originalPath, slotOrdinal: null,
     diskBytes: entry.bytes, reason: holdingIssueReason(entry.state), risks: ["holding-error"],
@@ -268,6 +269,7 @@ export function deriveIssueFlags(issue: Omit<WorktreeCleanupIssue, "cleanable" |
 export async function finishIssues(
   drafts: readonly CleanupIssueDraft[], prior: readonly WorktreeCleanupIssue[], now: number,
   preview: CleanupPreviewReader = DEFAULT_CLEANUP_PREVIEW,
+  recovery?: (draft: CleanupIssueDraft, known: boolean) => WorktreeCleanupIssue["recovery"],
 ): Promise<WorktreeCleanupIssue[]> {
   const before = new Map(prior.map((issue) => [issue.id, issue]));
   const unique: CleanupIssueDraft[] = [];
@@ -277,10 +279,11 @@ export async function finishIssues(
     seen.add(draft.id);
     unique.push(draft);
   }
-  return mapLimit(capIssues(unique), PREVIEW_CONCURRENCY, async (draft) => {
-    const { files, filesTotal, commits, commitsTotal } = await previewDraft(draft, preview);
+  return mapLimit(recovery ? unique : capIssues(unique), PREVIEW_CONCURRENCY, async (draft) => {
+    const { files, filesTotal, commits, commitsTotal, known } = await previewDraft(draft, preview);
     const earlier = before.get(draft.id);
     return deriveIssueFlags({
+      ...(recovery && { recovery: recovery(draft, known) }),
       id: draft.id, targetKind: draft.targetKind, sweepClass: draft.sweepClass, ownership: draft.ownership, label: draft.label,
       repoName: draft.repoName, repoRoot: draft.repoRoot, branch: draft.branch, path: draft.path, slotOrdinal: draft.slotOrdinal,
       checkoutCount: Math.max(draft.previews.length, draft.path ? 1 : 0),
@@ -293,10 +296,11 @@ export async function finishIssues(
 }
 
 async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewReader): Promise<{
-  files: WorktreeBlockingFile[]; filesTotal: number; commits: WorktreeUnpushedCommit[]; commitsTotal: number;
+  known: boolean; files: WorktreeBlockingFile[]; filesTotal: number; commits: WorktreeUnpushedCommit[]; commitsTotal: number;
 }> {
   const files: WorktreeBlockingFile[] = [];
   const commits: WorktreeUnpushedCommit[] = [];
+  let known = draft.previews.length > 0;
   let filesTotal = 0;
   let commitsTotal = 0;
   // A multi-repository task names which checkout each file is in; one checkout needs no prefix.
@@ -306,6 +310,7 @@ async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewRea
       preview.status(target.path).catch(() => null),
       preview.unpushed(target.path).catch(() => null),
     ]);
+    if (!status || status.source !== "git" || !unpushed || unpushed.unavailable) known = false;
     if (status) {
       filesTotal += status.total;
       for (const file of status.files) {
@@ -321,10 +326,10 @@ async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewRea
       }
     }
   }
-  return { files, filesTotal, commits, commitsTotal };
+  return { files, filesTotal, commits, commitsTotal, known };
 }
 
-async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+export async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -336,18 +341,20 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T
   return out;
 }
 
-/** The saved selection, kept to the records that are still flagged and still cleanable. */
+/** The saved selection, kept to the records that are still flagged and selectable. */
 export function survivingSelection(saved: readonly string[] | null, issues: readonly WorktreeCleanupIssue[]): string[] | null {
   if (saved === null) return null;
-  const cleanable = new Set(issues.filter((issue) => issue.cleanable).map((issue) => issue.id));
-  return saved.filter((id) => cleanable.has(id));
+  const selectable = new Set(issues
+    .filter(issue => issue.recovery ? canSelectCleanupCase(issue.recovery) : issue.cleanable)
+    .map(issue => issue.id));
+  return saved.filter(id => selectable.has(id));
 }
 
 /**
  * Put a new set of records into the attention state. When nothing is flagged any more, the
  * stretch is over: its questions, answers and saved selection go with it. While anything is
  * still flagged, a pending question stays pending and the saved selection keeps only what is
- * still there and cleanable.
+ * still there and selectable.
  */
 export function withIssues(
   state: WorktreeCleanupAttentionState, issues: WorktreeCleanupIssue[], lastSweepAt: number | null = state.lastSweepAt,

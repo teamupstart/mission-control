@@ -179,6 +179,14 @@ decision: its bundled catalog is Upstart's, so an installation outside Upstart t
 default would be shown an Upstart-only package. An untouched installation shows no recommendations
 section.
 
+## Worktree cleanup recovery
+
+[Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview)
+(`worktree-cleanup-recovery`) starts off. It requires **Automatic worktree cleanup**.
+Turn it on to inspect outstanding cases, dismiss them individually and reopen them in
+Worktrees. The daemon disables direct Inbox cleanup while this preview is active.
+Turning it off restores the earlier Inbox controls and keeps the case decisions.
+
 ## Automatic worktree cleanup
 
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup)
@@ -677,6 +685,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `inbox-direct-answers` | default-on | Multiline direct free-form answer/context textarea on every `request_input` choice and individual plan decision, plus stacked actions on free-text `request_input` cards. Off, choice questions keep their option-only controls and draft text stays intact | [Feature flags](#feature-flags) |
 | `storage-ledger` | default-on | Persists allocated storage usage and full-check schedules across daemon restarts. Off, measurement runs walk-only without reading or updating the ledger | [Saved usage and walk history](storage.md#saved-usage-and-walk-history) |
 | `relayed-goal-amendments` | default-on | Exposes a running implementation session's resolved Goal to verified controllers and lets them propose Goal amendments confirmed in the attention inbox. Off, `read_sessions` omits `goal` and `propose_goal_amendment` is refused | [Confirming a relayed Goal amendment](sessions.md#confirming-a-relayed-goal-amendment) |
+| `worktree-cleanup-recovery` | preview | Per-case inspection and dismissal in Inbox and reopening in Worktrees. Requires automatic worktree cleanup. | [Cleanup recovery preview](worktrees-and-checks.md#cleanup-recovery-preview) |
 | `automatic-worktree-cleanup` | default-on | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the settings keys `worktrees.automaticCleanup.mode`, `.holdDays` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) |
 | `pull-request-writing` | default-on | Personal pull request writing instructions editor in Settings > Skills, `/api/skills/pull-request-writing`, and scoped workflow draft pinning and readback. Off, new drafts use shipped instructions while keeping any saved personal copy intact | [Edit the Pull Request skill](skills-and-settings.md#edit-the-pull-request-skill) |
 | `resident-loop-settings` | default-on | Exposes `residents.<profile-id>.loopSchedule` in `mission_settings` and applies saved schedule edits to running residents live. Off, schedule keys are hidden and running residents adopt edited hours on restart | [Resident loop settings](residents.md#resident-loop-settings) |

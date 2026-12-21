@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { Task } from "../src/shared/types.ts";
+import { foldAttention, inboxFigures } from "../src/shared/inbox/index.ts";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import {
   automaticCleanupModeRefusal, emptyClassTally, EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, HELD_PAGE_SIZE, holdingCleanupIssueId,
@@ -37,6 +38,7 @@ import { getWorktreesConfig, setWorktreesConfig } from "../src/server/worktrees/
 import type { WorktreePoolRow, WorktreeSlotRow } from "../src/server/worktrees/store.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone, seedGitRepo } from "./helpers/git-fixture.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Automatic worktree cleanup. Every removal it makes must pass its owner's proofs, a removal is a
@@ -1882,7 +1884,10 @@ test("porcelain parsing skips the source of a rename or copy made in the worktre
 });
 
 /** A sweep world whose leftovers are real folders, for projection and re-validation. */
-function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = { now: 1_900_000_000_000 }) {
+function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", recoveryDismissals?: ReadonlyMap<string, string>) {
+  let recovery = Boolean(recoveryDismissals);
+  let stored: import("../src/server/worktrees/cleanup-projection.ts").CleanupProjection | null = null;
+  const clock = { now: 1_900_000_000_000 };
   const dir = root(t, "attention-");
   const paths = { local: join(dir, "worktrees", "local"), reg: join(dir, "worktrees", "reg"), unk: join(dir, "worktrees", "unk") };
   for (const path of Object.values(paths)) mkdirSync(path, { recursive: true });
@@ -1890,16 +1895,19 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = {
   const dirty = task("dirty", { worktreePath: join(dir, "worktrees", "dirty-task"), sessionId: "s-1" });
   mkdirSync(dirty.worktreePath!, { recursive: true });
   let listing: "ok" | "fails" = "ok";
-  let taskRoot: "complete" | "truncated" | "unreadable" = "complete";
+  let taskRoot: "complete" | "truncated" | "unreadable" | "absent" = "complete";
   let proofs: "refuse" | "throw" | "clean" | "inconclusive" = "refuse";
   const unlisted = new Set<string>();
   const changes: WorktreeCleanupAttentionState[] = [];
   const entries = () => [
     { id: "task/local", root: "task" as const, name: "local", path: paths.local, kind: "residue" as const, repository: null, diskBytes: 10, removable: true, note: null },
-    { id: "task/reg", root: "task" as const, name: "reg", path: paths.reg, kind: "registered" as const, repository: "/repos/app", diskBytes: 20, removable: false, note: null },
+    { id: "task/reg", root: "task" as const, name: "reg", path: paths.reg, kind: "registered" as const, repository: join(dir, "app"), diskBytes: 20, removable: false, note: null },
     { id: "task/unk", root: "task" as const, name: "unk", path: paths.unk, kind: "unknown-repository" as const, repository: null, diskBytes: 30, removable: false, note: "its repository is not one Mission Control knows" },
   ].filter((entry) => existsSync(entry.path) && !unlisted.has(entry.id));
   const w = sweepWorld(t, mode, {
+    ...(recoveryDismissals && { recovery: () => recovery, dismissals: () => recoveryDismissals }),
+    readProjection: () => structuredClone(stored),
+    saveProjection: projection => { stored = projection; return { projection, migrated: false }; },
     now: () => clock.now,
     preview: noPreview,
     attentionChanged: (state) => changes.push(state),
@@ -1924,6 +1932,7 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = {
   });
   return {
     ...w, dir, paths, changes, dirty, clock, unlisted,
+    setRecovery: async (enabled: boolean) => { recovery = enabled; await w.sweep.refreshCapability(); },
     setRetention: (next: typeof retention) => { retention = next; },
     setListing: (next: typeof listing) => { listing = next; },
     setTaskRoot: (next: typeof taskRoot) => { taskRoot = next; },
@@ -2362,4 +2371,1101 @@ test("one slot rule decides what the sweep flags and what re-validation keeps", 
   for (const [name, over, expected] of cases) {
     assert.equal(slotNeedsOperator(slot("s", over), known)?.kind ?? null, expected, name);
   }
+});
+
+test("recovery imports new legacy refusals on preview resume without losing or reviving earlier cases", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dismissed = new Map<string, string>();
+  const w = attentionWorld(t, "dry-run", dismissed);
+  w.setRetention([]);
+  w.unlisted.add("task/reg");
+  w.unlisted.add("task/unk");
+  await w.sweep.run("manual");
+  const first = w.sweep.attentionState().issues[0]!;
+  const key = cleanupCaseKey(first.recovery!);
+  dismissed.set(key.itemId, key.occurrence);
+  w.sweep.refreshDismissals();
+  await w.setRecovery(false);
+  w.clock.now++;
+  w.unlisted.delete("task/reg");
+  w.unlisted.add("task/local");
+  await w.sweep.run("manual");
+  assert.deepEqual(w.sweep.attentionState().issues.map(issue => issue.path), [w.paths.reg]);
+  await w.setRecovery(true);
+  const resumed = w.sweep.attentionState();
+  assert.equal(resumed.totalCases, 2);
+  assert.equal(resumed.visibleCases, 1);
+  assert.equal(resumed.issues[0]?.path, w.paths.reg);
+  assert.equal(w.sweep.caseOccurrence(key.itemId), key.occurrence);
+  w.clock.now++;
+  w.setProofs("clean");
+  await w.sweep.run("manual");
+  await w.setRecovery(false);
+  await w.setRecovery(true);
+  assert.deepEqual(w.sweep.attentionState().issues.map(issue => issue.path), [w.paths.local]);
+});
+
+test("recovery retains dismissed leftovers through failed and partial reads until a complete inspection proves absence", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dismissed = new Map<string, string>();
+  const w = attentionWorld(t, "dry-run", dismissed);
+  w.setRetention([]);
+  await w.sweep.run("manual");
+  const initial = w.sweep.attentionState();
+  assert.deepEqual(initial.issues.map(issue => issue.targetKind).sort(), ["leftover", "registered-leftover", "unknown-repository"]);
+  const keys = initial.issues.map(issue => cleanupCaseKey(issue.recovery!));
+  for (const key of keys) dismissed.set(key.itemId, key.occurrence);
+  w.sweep.refreshDismissals();
+  const stillDismissed = (state: WorktreeCleanupAttentionState) => {
+    assert.deepEqual(state.issues.map(issue => cleanupCaseKey(issue.recovery!)), keys);
+    assert.equal(state.visibleCases, 0);
+  };
+  stillDismissed(w.sweep.attentionState());
+
+  // A complete inventory can omit a checkout whose directory still exists.
+  w.unlisted.add("task/local");
+  await w.sweep.run("manual");
+  stillDismissed(w.sweep.attentionState());
+  stillDismissed(await w.sweep.revalidateAttention());
+
+  // Absence on disk alone cannot resolve a case without a complete owner inventory.
+  for (const path of Object.values(w.paths)) rmSync(path, { recursive: true });
+  for (const read of ["fails", "truncated", "unreadable", "absent"] as const) {
+    w.setListing(read === "fails" ? "fails" : "ok");
+    if (read !== "fails") w.setTaskRoot(read);
+    stillDismissed(await w.sweep.revalidateAttention());
+    await w.sweep.run("manual");
+    stillDismissed(w.sweep.attentionState());
+  }
+  w.setTaskRoot("complete");
+  const resolved = await w.sweep.revalidateAttention();
+  assert.deepEqual(resolved.issues, []);
+  assert.equal(resolved.totalCases, 0);
+  await w.sweep.run("manual");
+  assert.equal(w.sweep.attentionState().totalCases, 0);
+});
+
+test("recovery retains a dismissed holding case on manifest read failure until the move is confirmed complete", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dismissed = new Map<string, string>();
+  const { area, sweep } = sweepWorld(t, "dry-run", {
+    recovery: () => true, dismissals: () => dismissed, preview: noPreview, leftovers: async () => null,
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  const id = "1800000000000-abcdef12";
+  const entry = join(area.root, id);
+  const manifest = join(entry, "manifest.json");
+  const source = join(area.root, "..", "original");
+  const record = { version: 1, id, kind: "folder", class: "leftover", source, originalPath: source,
+    repoRoot: null, heldAt: 1, purgeAt: 2, bytes: 777, state: "moving" };
+  mkdirSync(join(entry, "content"), { recursive: true });
+  writeFileSync(manifest, JSON.stringify(record));
+  const initial = await sweep.revalidateAttention();
+  assert.equal(initial.issues.length, 1);
+  assert.equal(initial.issues[0]?.targetKind, "holding-entry");
+  const key = cleanupCaseKey(initial.issues[0]!.recovery!);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+
+  // Reading a directory as a manifest fails even when the test worker can bypass file permissions.
+  rmSync(manifest);
+  mkdirSync(manifest);
+  await assert.rejects(area.listStuck(), { code: "EISDIR" });
+  await sweep.run("manual");
+  for (const state of [sweep.attentionState(), await sweep.revalidateAttention()]) {
+    assert.deepEqual(state.issues.map(issue => cleanupCaseKey(issue.recovery!)), [key]);
+    assert.equal(state.visibleCases, 0);
+  }
+  rmSync(manifest, { recursive: true });
+  writeFileSync(manifest, JSON.stringify({ ...record, state: "held" }));
+  const resolved = await sweep.revalidateAttention();
+  assert.equal(resolved.totalCases, 0);
+  assert.deepEqual(resolved.issues, []);
+  assert.deepEqual((await area.list()).map(item => item.id), [id]);
+});
+
+test("recovery keeps both missing cases across 64 sweeps and rechecks", async (t) => {
+  const dir = root(t, "missing-");
+  const repoRoot = join(dir, "repo");
+  seedGitRepo(repoRoot);
+  const scout = task("scout", { status: "cancelled", repoRoot, worktreePath: join(dir, "absent") });
+  const { taskResourceGeneration } = await import("../src/server/task-resource-generation.ts");
+  const hidden = new Map<string, string>();
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const lease = slot("q", { path: join(dir, "slot"), state: "quarantined", quarantineCategory: "observation", quarantineReason: "unknown occupancy PID 123" });
+  const changes: WorktreeCleanupAttentionState[] = [];
+  const w = sweepWorld(t, "dry-run", {
+    recovery: () => true,
+    dismissals: () => hidden,
+    captures: () => [{ operationKey: "missing-report", status: "failed", taskId: scout.id, title: scout.title, scope: null,
+      repos: [{ slot: "primary", primary: true, root: scout.worktreePath, label: "repo", head: null }] }],
+    preview: noPreview,
+    attentionChanged: state => changes.push(state),
+    facts: () => ({
+      tasks: [scout], slots: [lease], pools: [{ id: "pool", mainCheckoutRoot: repoRoot }],
+      retention: [row("scout", { generation: taskResourceGeneration(scout), lastError: "archive capture failed" })],
+      liveSessions: [], reportOnlyEligible: "x",
+    }),
+  });
+  for (let i = 0; i < 64; i++) {
+    await w.sweep.run("manual");
+    if (i === 0) {
+      for (const issue of w.sweep.attentionState().issues) {
+        const key = cleanupCaseKey(issue.recovery!);
+        hidden.set(key.itemId, key.occurrence);
+        w.sweep.refreshDismissals();
+        assert.equal(w.sweep.attentionState().visibleCases, 2 - hidden.size);
+      }
+    }
+    const before = w.sweep.attentionState();
+    assert.equal(before.issues.length, 2);
+    assert.equal(before.visibleCases, 0);
+    assert.deepEqual((await w.sweep.revalidateAttention()).issues, before.issues);
+  }
+  assert.equal(changes.length, 3, "one projection plus two dismissals");
+  lease.activeLeaseId = "different";
+  const replacement = await w.sweep.revalidateAttention();
+  assert.equal(replacement.visibleCases, 1);
+  assert.equal(replacement.issues[0]?.targetKind, "pool-slot");
+  assert.deepEqual(changes[0]?.issues.map(issue => issue.recovery?.presence), ["missing", "missing"]);
+});
+
+test("recovery keeps an existing archive incident through retries until publication", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dir = root(t, "capture-retry-");
+  const repoRoot = join(dir, "repo");
+  seedGitRepo(repoRoot);
+  const owner = task("retry", { repoRoot, worktreePath: join(dir, "missing") });
+  const dismissed = new Map<string, string>();
+  let status: "reserved" | "submitted" | "failed" | "published" = "reserved";
+  const { sweep } = sweepWorld(t, "dry-run", {
+    recovery: () => true, preview: noPreview, dismissals: () => dismissed,
+    captures: () => status === "published" ? [] : [{ operationKey: "retry", status, taskId: owner.id, title: owner.title,
+      scope: null, repos: [{ slot: "primary", primary: true, root: owner.worktreePath!, label: "repo", head: null }] }],
+    facts: () => ({ tasks: [owner], slots: [], retention: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  assert.equal((await sweep.revalidateAttention()).totalCases, 0);
+  status = "failed";
+  const first = (await sweep.revalidateAttention()).issues[0]!.recovery!;
+  const key = cleanupCaseKey(first);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+  for (status of ["reserved", "submitted", "failed"] as const) {
+    const retry = await sweep.revalidateAttention();
+    assert.equal(retry.totalCases, 1);
+    assert.equal(retry.visibleCases, 0);
+    assert.equal(retry.issues[0]?.recovery?.incident, first.incident);
+    assert.equal(sweep.caseOccurrence(key.itemId), key.occurrence);
+  }
+  status = "published";
+  assert.equal((await sweep.revalidateAttention()).totalCases, 0);
+});
+
+test("recovery reopens only a changed blocker or registration and withdraws a resolved archive ask", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dir = root(t, "case-transitions-");
+  const repoRoot = join(dir, "repo");
+  const path = join(dir, "scout");
+  seedGitRepo(repoRoot);
+  gitIn(repoRoot, "worktree", "add", "--detach", path);
+  rmSync(path, { recursive: true });
+  const scout = task("scout", { repoRoot, worktreePath: path });
+  const lease = slot("q", { path: join(dir, "slot"), state: "quarantined",
+    quarantineCategory: "state", quarantineReason: "unknown occupancy" });
+  const dismissed = new Map<string, string>();
+  let pending = true;
+  const { sweep } = sweepWorld(t, "dry-run", {
+    recovery: () => true, dismissals: () => dismissed, preview: noPreview,
+    captures: () => pending ? [{ operationKey: "report", status: "failed", taskId: scout.id, title: scout.title, scope: null,
+      repos: [{ slot: "primary", primary: true, root: path, label: "repo", head: null }] }] : [],
+    facts: () => ({ tasks: [scout], slots: [lease], pools: [{ id: "pool", mainCheckoutRoot: repoRoot }],
+      retention: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  function dismiss(issue: WorktreeCleanupIssue) {
+    const key = cleanupCaseKey(issue.recovery!);
+    dismissed.set(key.itemId, key.occurrence);
+    sweep.refreshDismissals();
+  }
+  function expectVisible(...ids: string[]) {
+    const state = sweep.attentionState();
+    const fold = foldAttention({ sessions: [], reviews: [], ensembles: [], dismissed, worktreeCleanupAttention: state });
+    assert.equal(state.visibleCases, ids.length);
+    assert.equal(fold.total, ids.length ? 1 : 0);
+    assert.equal(inboxFigures(fold).asks, fold.total);
+    const card = fold.items[0];
+    assert.deepEqual(card?.kind === "worktree_cleanup" ? card.state.issues.map(issue => issue.id) : [], ids);
+  }
+  const initial = await sweep.revalidateAttention();
+  const archive = initial.issues.find(issue => issue.recovery?.blocker === "archive")!;
+  const pool = initial.issues.find(issue => issue.targetKind === "pool-slot")!;
+  assert.equal(archive.recovery?.presence, "missing-registered");
+  assert.equal(pool.recovery?.blocker, "occupancy");
+  dismiss(archive);
+  dismiss(pool);
+  expectVisible();
+
+  lease.quarantineReason = "inconsistent slot state";
+  const changed = await sweep.revalidateAttention();
+  const updated = changed.issues.find(issue => issue.id === pool.id)!;
+  assert.equal(updated.recovery?.blocker, "quarantine");
+  expectVisible(pool.id);
+  dismiss(updated);
+  expectVisible();
+
+  gitIn(repoRoot, "worktree", "prune", "--expire", "now");
+  await sweep.run("manual");
+  const missing = sweep.attentionState().issues.find(issue => issue.id === archive.id);
+  assert.equal(missing?.recovery?.presence, "missing");
+  expectVisible(archive.id);
+  pending = false;
+  const resolved = await sweep.revalidateAttention();
+  assert.deepEqual(resolved.issues.map(issue => issue.id), [pool.id]);
+  expectVisible();
+});
+
+test("recovery resurfaces only the physically replaced checkout under the same owner and lease", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dir = root(t, "physical-replacement-");
+  const repoRoot = join(dir, "repo");
+  seedGitRepo(repoRoot);
+  const tasks = ["target", "peer"].map(id => {
+    const worktreePath = join(dir, id);
+    gitIn(repoRoot, "worktree", "add", "--detach", worktreePath);
+    return task(id, { repoRoot, worktreePath, provider: "mission", worktreeLeaseId: "lease-" + id });
+  });
+  const slots = tasks.map((owner, i) => slot(owner.id, {
+    ordinal: i + 1, path: owner.worktreePath!, activeOwnerKey: owner.id + ":0", activeLeaseId: owner.worktreeLeaseId,
+    state: "quarantined", quarantineCategory: "state", quarantineReason: "inconsistent slot state",
+  }));
+  const dismissed = new Map<string, string>();
+  const { sweep } = sweepWorld(t, "dry-run", {
+    recovery: () => true, dismissals: () => dismissed, preview: noPreview,
+    facts: () => ({ tasks, slots, pools: [{ id: "pool", mainCheckoutRoot: repoRoot }],
+      retention: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  const path = slots[0]!.path;
+  const initial = await sweep.revalidateAttention();
+  assert.equal(initial.issues.length, 2);
+  const original = initial.issues.find(issue => issue.path === path)!.recovery!;
+  const peer = initial.issues.find(issue => issue.path === slots[1]!.path)!;
+  assert.equal(original.presence, "registered");
+  assert.ok(original.physical);
+  for (const issue of initial.issues) {
+    const key = cleanupCaseKey(issue.recovery!);
+    dismissed.set(key.itemId, key.occurrence);
+  }
+  sweep.refreshDismissals();
+  assert.equal(sweep.attentionState().visibleCases, 0);
+
+  // Keep the original inode allocated while restoring identical contents and
+  // the same .git link at the registered path. No owner or lease changes.
+  const parked = join(dir, "original");
+  renameSync(path, parked);
+  cpSync(parked, path, { recursive: true });
+  const next = await sweep.revalidateAttention();
+  const replacement = next.issues.find(issue => issue.path === path)!;
+  const current = replacement.recovery!;
+  assert.equal(current.caseId, original.caseId);
+  assert.equal(current.resource, original.resource);
+  assert.equal(current.repository, original.repository);
+  assert.equal(current.presence, original.presence);
+  assert.equal(current.blocker, original.blocker);
+  assert.ok(current.physical);
+  assert.notEqual(current.physical, original.physical);
+  assert.notEqual(current.generation, original.generation);
+  assert.notEqual(current.occurrence, original.occurrence);
+  assert.deepEqual(next.issues.find(issue => issue.path === peer.path), peer);
+  assert.equal(next.visibleCases, 1);
+  const fold = foldAttention({ sessions: [], reviews: [], ensembles: [], dismissed, worktreeCleanupAttention: next });
+  const card = fold.items[0];
+  assert.ok(card?.kind === "worktree_cleanup");
+  assert.deepEqual(card.state.issues, [replacement]);
+  assert.equal(inboxFigures(fold).asks, 1);
+});
+
+test("recovery pages all observations, promotes undismissed peers and keeps Q&A selection bound to the lease", async t => {
+  const dir = root(t, "pages-");
+  const slots = Array.from({ length: 130 }, (_, i) => slot(String(i), {
+    path: join(dir, String(i)), state: "quarantined", quarantineCategory: "state", quarantineReason: "unknown occupancy PID 5",
+  }));
+  const hidden = new Map<string, string>();
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const w = sweepWorld(t, "dry-run", {
+    recovery: () => true, dismissals: () => hidden, preview: noPreview,
+    facts: () => ({ tasks: [], slots, retention: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  const first = await w.sweep.revalidateAttention();
+  assert.equal(first.issues.length, 128);
+  assert.equal(w.sweep.casePage(128).issues.length, 2);
+  for (const issue of first.issues) {
+    const key = cleanupCaseKey(issue.recovery!);
+    hidden.set(key.itemId, key.occurrence);
+  }
+  w.sweep.refreshDismissals();
+  const next = w.sweep.attentionState();
+  assert.equal(next.visibleCases, 2);
+  assert.deepEqual(next.issues.slice(0, 2), w.sweep.casePage(128).issues);
+  const target = next.issues[0]!;
+  const changed = slots.find(s => "slot:" + s.id === target.recovery!.sourceId)!;
+  w.sweep.beginQuestion({ id: "q", selectedIds: [target.id], question: "What changed?", now: 5 });
+  changed.quarantineReason = "unknown occupancy PID 77";
+  assert.deepEqual((await w.sweep.revalidateAttention()).savedSelectedIds, [target.id]);
+  changed.activeLeaseId = "replacement";
+  const answer = await w.sweep.completeQuestion({ id: "q", question: "What changed?", answerMarkdown: "Fixture",
+    askedAt: 5, answeredAt: 6, inspectedIds: [target.id], fallbackReason: null });
+  assert.deepEqual(answer.savedSelectedIds, []);
+  assert.deepEqual(answer.qaHistory[0]?.inspectedIds, []);
+  assert.equal(answer.totalCases, 130);
+  assert.equal(answer.visibleCases, 2);
+  assert.ok((answer.revision ?? 0) > (first.revision ?? 0));
+});
+
+// Legacy archive failures have no presence evidence. Exercise the positive
+// migration and crash paths with an identifiable, still-registered holding entry.
+async function legacyHoldingFixture(t: TestContext) {
+  const dir = root(t, "legacy-holding-");
+  const repoRoot = join(dir, "repo");
+  const originalPath = join(dir, "checkout");
+  seedGitRepo(repoRoot);
+  gitIn(repoRoot, "worktree", "add", "--detach", originalPath);
+  const clock = { now: 1_900_000_000_000 };
+  const area = gitHolding(dir, new Set(["remove"]), clock);
+  await area.hold({ source: originalPath, originalPath, kind: "checkout", class: "check-residue", repoRoot, holdMs: DAY });
+  clock.now += 2 * DAY;
+  assert.equal((await area.purgeDue()).failed, 1);
+  return {
+    holding: area, leftovers: async () => null, preview: noPreview,
+    facts: () => ({ tasks: [], slots: [], liveSessions: [], reportOnlyEligible: "x", retention: [] }),
+  };
+}
+
+test("recovery migrates only the verified holding member of a mixed legacy dismissal once and rejects an unmatched hash", async t => {
+  const { attentionDismissalKeys } = await import("../src/shared/inbox/fold.ts");
+  const { dismissAttentionItems, listAttentionDismissals } = await import("../src/server/attention-dismissals.ts");
+  const { writeCleanupProjection, readCleanupProjection, cleanupDismissals } =
+    await import("../src/server/worktrees/cleanup-projection.ts");
+  const { taskResourceGeneration } = await import("../src/server/task-resource-generation.ts");
+  const repoRoot = root(t, "mixed-archive-");
+  seedGitRepo(repoRoot);
+  const scout = task("migrate", { repoRoot, worktreePath: join(repoRoot, "missing") });
+  let recovery = false;
+  let migrations = 0;
+  const options: Partial<WorktreeSweepDeps> = {
+    ...await legacyHoldingFixture(t),
+    facts: () => ({ tasks: [scout], slots: [], liveSessions: [], reportOnlyEligible: "x",
+      retention: [row(scout.id, { generation: taskResourceGeneration(scout), lastError: "archive capture failed" })] }),
+    recovery: () => recovery, dismissals: cleanupDismissals,
+    saveProjection: writeCleanupProjection, readProjection: readCleanupProjection,
+    dismissalsChanged: () => { migrations++; },
+  };
+  const w = sweepWorld(t, "on", options);
+  await w.sweep.run("manual");
+  const legacy = w.state().attention;
+  const keys = attentionDismissalKeys({ kind: "worktree_cleanup", id: "worktree-cleanup", state: legacy });
+  assert.equal(dismissAttentionItems(keys.map(key => ({ ...key, basis: 0 })), 100).stored, true);
+  recovery = true;
+  const mismatch = sweepWorld(t, "on", {
+    ...options, readState: () => ({ ...w.state(), attention: { ...legacy, resurfaceRevision: 99 } }),
+  });
+  assert.equal((await mismatch.sweep.revalidateAttention()).visibleCases, 2);
+  assert.equal(migrations, 0);
+  db.exec("DELETE FROM worktree_cleanup_projection");
+  const first = await w.sweep.revalidateAttention();
+  assert.equal(first.visibleCases, 1);
+  assert.equal(first.issues[0]?.recovery?.blocker, "archive");
+  assert.equal(first.issues[1]?.recovery?.blocker, "holding");
+  assert.equal(w.state().runs.length, 1);
+  assert.equal(listAttentionDismissals().filter(item => item.itemId.startsWith("cleanup-case:")).length, 1);
+  const restart = sweepWorld(t, "on", { ...options, readState: w.state });
+  const after = await restart.sweep.revalidateAttention();
+  assert.equal(after.visibleCases, 1);
+  assert.deepEqual(first.issues, after.issues);
+  assert.equal(migrations, 1);
+});
+
+test("recovery requires case metadata on both persisted pages while legacy issues remain readable", async t => {
+  const { readCleanupProjection } = await import("../src/server/worktrees/cleanup-projection.ts");
+  const { WorktreeCleanupIssueSchema, CleanupCasePageSchema } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const w = attentionWorld(t, "dry-run");
+  await w.sweep.run("manual");
+  const state = { ...w.sweep.attentionState(), capability: "inspect" };
+  const issues = state.issues;
+  assert.ok(issues.length);
+  assert.ok(WorktreeCleanupIssueSchema.safeParse(issues[0]).success);
+  assert.equal(CleanupCasePageSchema.safeParse({ issues, total: issues.length, revision: 1, dismissed: {} }).success, false);
+  db.exec("SAVEPOINT invalid_projection");
+  try {
+    for (const projection of [{ state, cases: [] }, { state: { ...state, issues: [] }, cases: issues }]) {
+      db.prepare("INSERT OR REPLACE INTO worktree_cleanup_projection VALUES (1, ?)").run(JSON.stringify(projection));
+      assert.equal(readCleanupProjection(), null);
+    }
+  } finally {
+    db.exec("ROLLBACK TO invalid_projection; RELEASE invalid_projection");
+  }
+});
+
+test("recovery joins a proved slot alias, keeps a distinct frozen capture, and treats unreadable inventory as uncertain", async t => {
+  const dir = root(t, "alias-");
+  const repoRoot = join(dir, "repo");
+  seedGitRepo(repoRoot);
+  const path = join(dir, "checkout");
+  const owner = task("owner", { repoRoot, worktreePath: path, provider: "mission", worktreeLeaseId: "lease-q" });
+  const lease = slot("q", { path, activeOwnerKey: "owner:0", state: "quarantined", quarantineCategory: "state", quarantineReason: "dirty" });
+  const { taskResourceGeneration } = await import("../src/server/task-resource-generation.ts");
+  const w = sweepWorld(t, "dry-run", {
+    recovery: () => true, preview: noPreview,
+    facts: () => ({ tasks: [owner], retention: [row(owner.id, { generation: taskResourceGeneration(owner), lastError: "untracked files" })],
+      slots: [lease], pools: [{ id: "pool", mainCheckoutRoot: repoRoot }], liveSessions: [], reportOnlyEligible: "x" }),
+    captures: () => [{ operationKey: "job", status: "failed", taskId: owner.id, title: owner.title, scope: null,
+      repos: [{ slot: "primary", primary: true, root: path, label: "repo", head: null }] }],
+  });
+  const before = await w.sweep.revalidateAttention();
+  assert.equal(before.issues.length, 2);
+  assert.ok(before.issues.every(issue => issue.recovery?.presence === "missing"));
+  renameSync(repoRoot, join(dir, "unavailable"));
+  const uncertain = await w.sweep.revalidateAttention();
+  assert.ok(uncertain.issues.every(issue => issue.recovery?.presence === "unknown"));
+  assert.deepEqual(uncertain.issues.map(issue => issue.recovery?.occurrence), before.issues.map(issue => issue.recovery?.occurrence));
+  assert.equal(w.scheduled.length, 1);
+  owner.worktreePath = null;
+  const later = await w.sweep.revalidateAttention();
+  assert.equal(later.issues.find(i => i.recovery?.blocker === "archive")?.id, before.issues.find(i => i.recovery?.blocker === "archive")?.id);
+});
+
+test("recovery tracks each frozen capture slot when only a secondary checkout is missing", async t => {
+  const { scoutRepoSlots } = await import("../src/server/scouts/repos.ts");
+  const { taskResourceGeneration } = await import("../src/server/task-resource-generation.ts");
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dir = root(t, "multi-capture-");
+  function checkout(name: string) {
+    const repoRoot = join(dir, name);
+    const worktreePath = join(dir, name + "-checkout");
+    seedGitRepo(repoRoot);
+    gitIn(repoRoot, "worktree", "add", "--detach", worktreePath);
+    return { repoRoot, worktreePath };
+  }
+  const first = checkout("primary");
+  const second = checkout("secondary");
+  const owner = task("multi", { ...first, extraRepos: [{ ...second, branch: null, provider: "git",
+    worktreeLeaseId: null, baseSha: null, prUrl: null, prState: null, mergedAt: null }] });
+  const repos = scoutRepoSlots(owner);
+  gitIn(second.repoRoot, "worktree", "remove", second.worktreePath);
+  const dismissed = new Map<string, string>();
+  const job = { operationKey: "multi-report", status: "failed" as const, taskId: owner.id, title: owner.title, repos };
+  const deps: Partial<WorktreeSweepDeps> = {
+    recovery: () => true, preview: noPreview, dismissals: () => dismissed,
+    captures: () => [{ ...job, scope: null }],
+    facts: () => ({ tasks: [owner], slots: [], liveSessions: [], reportOnlyEligible: "x",
+      retention: [row(owner.id, { generation: taskResourceGeneration(owner), lastError: "archive capture failed" })] }),
+  };
+  const { sweep } = sweepWorld(t, "dry-run", deps);
+  await sweep.run("manual");
+  const initial = sweep.attentionState();
+  assert.equal(initial.totalCases, 2);
+  const present = initial.issues.find(issue => issue.path === first.worktreePath)!;
+  const absent = initial.issues.find(issue => issue.path === second.worktreePath)!;
+  assert.equal(present.recovery?.presence, "registered");
+  assert.equal(absent.recovery?.presence, "missing");
+  assert.equal(absent.repoRoot, second.repoRoot);
+  assert.notEqual(present.recovery?.caseId, absent.recovery?.caseId);
+  const key = cleanupCaseKey(present.recovery!);
+  dismissed.set(key.itemId, key.occurrence);
+  repos.reverse();
+  owner.extraRepos[0]!.worktreePath = null;
+  const again = await sweep.revalidateAttention();
+  assert.equal(again.visibleCases, 1);
+  assert.equal(again.issues[0]?.id, absent.id);
+  assert.equal(again.issues[0]?.recovery?.presence, "missing");
+  owner.extraRepos[0]!.worktreePath = second.worktreePath;
+  const scoped = sweepWorld(t, "dry-run", { ...deps, captures: () => [
+    { ...job, operationKey: "scoped", scope: { slot: "repo-02", directory: "reports" } },
+  ] });
+  assert.deepEqual((await scoped.sweep.revalidateAttention()).issues.map(issue => issue.path), [second.worktreePath]);
+});
+
+test("recovery never transfers a legacy slot dismissal to a replacement lease at the same path", async t => {
+  const { attentionDismissalKeys } = await import("../src/shared/inbox/fold.ts");
+  const { dismissAttentionItems, listAttentionDismissals } = await import("../src/server/attention-dismissals.ts");
+  const { writeCleanupProjection, cleanupDismissals } = await import("../src/server/worktrees/cleanup-projection.ts");
+  const dir = root(t, "legacy-lease-");
+  const repoRoot = join(dir, "repo");
+  seedGitRepo(repoRoot);
+  const path = join(dir, "slot");
+  gitIn(repoRoot, "worktree", "add", "--detach", path);
+  const lease = slot("same", { path, state: "quarantined", quarantineCategory: "state", quarantineReason: "dirty" });
+  let enabled = false;
+  const w = sweepWorld(t, "dry-run", {
+    recovery: () => enabled, preview: noPreview, dismissals: cleanupDismissals, saveProjection: writeCleanupProjection,
+    facts: () => ({ tasks: [], retention: [], slots: [lease], pools: [{ id: "pool", mainCheckoutRoot: repoRoot }],
+      liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  await w.sweep.run("manual");
+  const legacy = w.state().attention;
+  assert.deepEqual(legacy.issues.map(issue => issue.targetKind), ["pool-slot"]);
+  const [key] = attentionDismissalKeys({ kind: "worktree_cleanup", id: "worktree-cleanup", state: legacy });
+  const basis = listAttentionDismissals().find(row => row.itemId === key!.itemId)?.revision ?? 0;
+  assert.equal(dismissAttentionItems([{ ...key!, basis }], Date.now()).stored, true);
+  const prior = listAttentionDismissals();
+  lease.activeLeaseId = "replacement";
+  enabled = true;
+  assert.equal((await w.sweep.revalidateAttention()).visibleCases, 1);
+  assert.deepEqual(listAttentionDismissals(), prior);
+});
+
+test("recovery renews the occurrence only after a confirmed healthy interval on the same lease", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dir = root(t, "recurring-");
+  const repoRoot = join(dir, "repo");
+  seedGitRepo(repoRoot);
+  const path = join(dir, "slot");
+  gitIn(repoRoot, "worktree", "add", "--detach", path);
+  const owner = task("owner", { repoRoot, worktreePath: path, provider: "mission", worktreeLeaseId: "lease-q" });
+  const lease = slot("q", { path, activeOwnerKey: "owner:0", state: "quarantined", quarantineCategory: "state", quarantineReason: "dirty" });
+  const dismissed = new Map<string, string>();
+  let stored: import("../src/server/worktrees/cleanup-projection.ts").CleanupProjection | null = null;
+  const start = () => sweepWorld(t, "dry-run", {
+    recovery: () => true, preview: noPreview, dismissals: () => dismissed,
+    readProjection: () => structuredClone(stored), saveProjection: projection => { stored = projection; return { projection, migrated: false }; },
+    facts: () => ({ tasks: [owner], slots: [lease], retention: [], pools: [{ id: "pool", mainCheckoutRoot: repoRoot }],
+      liveSessions: [], reportOnlyEligible: "x" }),
+  }).sweep;
+  let sweep = start();
+  const original = (await sweep.revalidateAttention()).issues[0]!.recovery!;
+  const key = cleanupCaseKey(original);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+  sweep = start();
+  assert.equal((await sweep.revalidateAttention()).visibleCases, 0);
+  lease.state = "leased";
+  await sweep.run("manual");
+  assert.equal(sweep.attentionState().totalCases, 0);
+  lease.state = "quarantined";
+  sweep = start();
+  const again = await sweep.revalidateAttention();
+  const current = again.issues[0]!.recovery!;
+  assert.equal(again.visibleCases, 1);
+  assert.equal(current.caseId, original.caseId);
+  assert.equal(current.generation, original.generation);
+  assert.notEqual(current.occurrence, original.occurrence);
+  assert.equal(sweep.caseOccurrence(key.itemId), current.occurrence);
+  dismissed.set(key.itemId, current.occurrence);
+  assert.equal((await sweep.revalidateAttention()).visibleCases, 0);
+});
+
+test("recovery preserves a new leftover when a concurrent recheck supersedes the sweep preview", async t => {
+  const started = deferred();
+  const release = deferred();
+  const changes: WorktreeCleanupAttentionState[] = [];
+  let first = true;
+  const { sweep, leftover } = sweepWorld(t, "dry-run", {
+    recovery: () => true, attentionChanged: state => changes.push(state),
+    preview: { ...noPreview, status: async path => {
+      if (first) {
+        first = false;
+        started.resolve();
+        await release.promise;
+      }
+      return noPreview.status(path);
+    } },
+    runLeftover: async () => ({ kind: "skipped", needsOperator: true, reasons: ["untracked files"], targets: [] }),
+  });
+  const running = sweep.run("manual");
+  await started.promise;
+  const newer = await sweep.revalidateAttention();
+  release.resolve();
+  await running;
+  assert.equal(newer.visibleCases, 1);
+  assert.deepEqual(sweep.casePage(0).issues.map(issue => issue.path), [leftover]);
+  assert.deepEqual(changes, [newer]);
+  assert.equal(inboxFigures(foldAttention({ sessions: [], reviews: [], ensembles: [], worktreeCleanupAttention: newer })).asks, 1);
+});
+
+test("startup launches recovery inspection only after binding HTTP and handles rejection", () => {
+  const source = readFileSync(new URL("../src/server/index.ts", import.meta.url), "utf8");
+  const listen = source.indexOf("const server = serve(");
+  const inspect = source.indexOf("void worktreeSweep.revalidateAttention().catch(");
+  assert.ok(listen >= 0 && inspect > listen && inspect < source.indexOf("async function shutdown"));
+  assert.ok(!source.slice(0, listen).includes("worktreeSweep.revalidateAttention()"));
+});
+
+test("a superseded quarantine preview still renews a dismissed occupancy occurrence", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const lease = slot("overlap", { path: root(t, "overlap-"), state: "quarantined",
+    quarantineCategory: "state", quarantineReason: "unknown occupancy" });
+  const dismissed = new Map<string, string>();
+  const changes: WorktreeCleanupAttentionState[] = [];
+  const started = deferred();
+  const release = deferred();
+  let pause = false;
+  const { sweep } = sweepWorld(t, "dry-run", {
+    recovery: () => true, dismissals: () => dismissed, attentionChanged: state => changes.push(state),
+    facts: () => ({ tasks: [], slots: [{ ...lease }], liveSessions: [], retention: [], reportOnlyEligible: "x" }),
+    preview: { ...noPreview, status: async path => {
+      if (pause) {
+        pause = false;
+        started.resolve();
+        await release.promise;
+      }
+      return noPreview.status(path);
+    } },
+  });
+  const first = (await sweep.revalidateAttention()).issues[0]!.recovery!;
+  assert.equal(first.blocker, "occupancy");
+  const key = cleanupCaseKey(first);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+  assert.equal(sweep.attentionState().visibleCases, 0);
+  changes.length = 0;
+  pause = true;
+  lease.quarantineReason = "inconsistent slot state";
+  const slow = sweep.revalidateAttention();
+  await started.promise;
+  lease.quarantineReason = "unknown occupancy";
+  const current = await sweep.revalidateAttention();
+  release.resolve();
+  assert.deepEqual(await slow, current);
+  const renewed = current.issues[0]!.recovery!;
+  assert.equal(renewed.blocker, first.blocker);
+  assert.equal(renewed.incident, first.incident);
+  assert.notEqual(renewed.occurrence, first.occurrence);
+  assert.equal(current.visibleCases, 1);
+  assert.equal(inboxFigures(foldAttention({ sessions: [], reviews: [], ensembles: [], dismissed, worktreeCleanupAttention: current })).asks, 1);
+  assert.deepEqual(await sweep.revalidateAttention(), current);
+  assert.deepEqual(changes, [current]);
+});
+
+test("a superseded preview cannot replace a later lease or announce another cleanup change", async t => {
+  const path = root(t, "superseded-");
+  const lease = slot("slow", { path, state: "quarantined", quarantineCategory: "state" });
+  const started = deferred();
+  const release = deferred();
+  let wait = true;
+  const changes: WorktreeCleanupAttentionState[] = [];
+  const w = sweepWorld(t, "dry-run", {
+    recovery: () => true,
+    facts: () => ({ tasks: [], slots: [lease], liveSessions: [], retention: [], reportOnlyEligible: "x" }),
+    preview: { ...noPreview, status: async target => {
+      if (wait) {
+        wait = false;
+        started.resolve();
+        await release.promise;
+      }
+      return noPreview.status(target);
+    } },
+    attentionChanged: state => changes.push(state),
+  });
+  const slower = w.sweep.revalidateAttention();
+  await started.promise;
+  lease.activeLeaseId = "new";
+  const newer = await w.sweep.revalidateAttention();
+  release.resolve();
+  assert.deepEqual(await slower, newer);
+  assert.deepEqual(changes, [newer]);
+  assert.deepEqual(await w.sweep.revalidateAttention(), newer);
+});
+
+test("recovery rolls back the migrated dismissal if its first projection fails, then retries once on restart", async t => {
+  const { attentionDismissalKeys } = await import("../src/shared/inbox/fold.ts");
+  const { dismissAttentionItems, listAttentionDismissals } = await import("../src/server/attention-dismissals.ts");
+  const { writeCleanupProjection, readCleanupProjection, cleanupDismissals } =
+    await import("../src/server/worktrees/cleanup-projection.ts");
+  const fixture = await legacyHoldingFixture(t);
+  const legacy = sweepWorld(t, "on", fixture);
+  await legacy.sweep.run("manual");
+  const [key] = attentionDismissalKeys({ kind: "worktree_cleanup", id: "worktree-cleanup", state: legacy.state().attention });
+  const basis = listAttentionDismissals().find(item => item.itemId === key!.itemId)?.revision ?? 0;
+  assert.equal(dismissAttentionItems([{ ...key!, basis }], 100).stored, true);
+  const before = listAttentionDismissals();
+  const events: WorktreeCleanupAttentionState[] = [];
+  let notifications = 0;
+  const restart = () => sweepWorld(t, "on", {
+    ...fixture, recovery: () => true, readState: legacy.state, dismissals: cleanupDismissals,
+    readProjection: readCleanupProjection, saveProjection: writeCleanupProjection,
+    dismissalsChanged: () => {
+      assert.equal(db.isTransaction, false);
+      assert.equal(readCleanupProjection()?.state.visibleCases, 0);
+      notifications++;
+    },
+    attentionChanged: state => events.push(state),
+  }).sweep;
+  db.exec("DELETE FROM worktree_cleanup_projection");
+  db.exec(`CREATE TEMP TRIGGER fail_projection BEFORE INSERT ON worktree_cleanup_projection
+    BEGIN SELECT RAISE(ABORT, 'interrupted projection'); END`);
+  try {
+    await assert.rejects(restart().revalidateAttention(), /interrupted projection/);
+  } finally {
+    db.exec("DROP TRIGGER fail_projection");
+  }
+  assert.equal(readCleanupProjection(), null);
+  assert.deepEqual(events, []);
+  assert.equal(notifications, 0);
+  assert.deepEqual(listAttentionDismissals(), before);
+  const committed = await restart().revalidateAttention();
+  assert.equal(committed.visibleCases, 0);
+  assert.equal(committed.totalCases, 1);
+  assert.deepEqual(readCleanupProjection()?.state, committed);
+  const after = listAttentionDismissals();
+  assert.equal(after.length, before.length + 1);
+  assert.equal(after[0]!.occurrence, committed.issues[0]!.recovery!.occurrence);
+  const restarted = await restart().revalidateAttention();
+  assert.equal(restarted.visibleCases, 0);
+  assert.deepEqual(restarted.issues, committed.issues);
+  assert.deepEqual(listAttentionDismissals(), after);
+  assert.equal(notifications, 1);
+});
+
+test("recovery keeps the frozen archive case but invalidates a dismissal when its physical source is replaced", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const { scoutRepoSlots } = await import("../src/server/scouts/repos.ts");
+  const dir = root(t, "archive-replacement-");
+  const repoRoot = join(dir, "repo");
+  const path = join(dir, "capture");
+  seedGitRepo(repoRoot);
+  gitIn(repoRoot, "worktree", "add", "--detach", path);
+  const owner = task("capture", { repoRoot, worktreePath: path });
+  const job = { taskId: owner.id, operationKey: "frozen", status: "failed" as const, scope: null, repos: scoutRepoSlots(owner), title: owner.title };
+  const dismissed = new Map<string, string>();
+  const { sweep } = sweepWorld(t, "dry-run", {
+    recovery: () => true, preview: noPreview, captures: () => [job], dismissals: () => dismissed,
+    facts: () => ({ tasks: [owner], slots: [], retention: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  const initial = (await sweep.revalidateAttention()).issues[0]!.recovery!;
+  assert.equal(initial.presence, "registered");
+  const key = cleanupCaseKey(initial);
+  dismissed.set(key.itemId, key.occurrence);
+  await sweep.run("manual");
+  assert.equal(sweep.attentionState().visibleCases, 0);
+  const parked = join(dir, "original");
+  renameSync(path, parked);
+  cpSync(parked, path, { recursive: true });
+  const state = await sweep.revalidateAttention();
+  const next = state.issues[0]!.recovery!;
+  assert.equal(next.caseId, initial.caseId);
+  assert.equal(next.presence, initial.presence);
+  assert.equal(next.blocker, "archive");
+  assert.notEqual(next.physical, initial.physical);
+  assert.notEqual(next.generation, initial.generation);
+  assert.notEqual(next.occurrence, initial.occurrence);
+  assert.equal(state.visibleCases, 1);
+  assert.deepEqual(await sweep.revalidateAttention(), state);
+});
+
+test("recovery publishes during sustained rechecks and coalesces the burst into a trailing inspection", async t => {
+  const path = root(t, "recheck-burst-");
+  const lease = slot("burst", { path, state: "quarantined", quarantineCategory: "state" });
+  const starts = [deferred(), deferred(), deferred()];
+  const gates = [deferred(), deferred(), deferred()];
+  const settled = deferred();
+  const changes: WorktreeCleanupAttentionState[] = [];
+  let calls = 0;
+  const { sweep } = sweepWorld(t, "dry-run", {
+    recovery: () => true, attentionChanged: state => {
+      changes.push(state);
+      if (changes.length === 3) settled.resolve();
+    },
+    facts: () => ({ tasks: [], slots: [{ ...lease }], retention: [], liveSessions: [], reportOnlyEligible: "x" }),
+    preview: { ...noPreview, status: async target => {
+      const index = calls++;
+      starts[index]?.resolve();
+      await gates[index]?.promise;
+      return noPreview.status(target);
+    } },
+  });
+  const first = sweep.revalidateAttention();
+  await starts[0]!.promise;
+  lease.activeLeaseId = "next";
+  const second = sweep.revalidateAttention();
+  await starts[1]!.promise;
+  gates[0]!.resolve();
+  await first;
+  lease.activeLeaseId = "latest";
+  const burst = Array.from({ length: 12 }, () => sweep.revalidateAttention());
+  gates[1]!.resolve();
+  const published = await second;
+  await starts[2]!.promise;
+  assert.equal(published.visibleCases, 1);
+  assert.deepEqual(changes, [published]);
+  lease.activeLeaseId = "final";
+  const after = Array.from({ length: 12 }, () => sweep.revalidateAttention());
+  gates[2]!.resolve();
+  await Promise.all([...burst, ...after, settled.promise]);
+  assert.equal(changes.length, 3);
+  assert.equal(new Set(changes.map(state => state.issues[0]!.id)).size, 3);
+  assert.deepEqual(sweep.attentionState(), changes[2]);
+  assert.equal(calls, 4);
+});
+
+test("recovery resurfaces a failed purge after repairing a dismissed move in the same sweep", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dir = root(t, "holding-transition-");
+  const repoRoot = join(dir, "repo");
+  const originalPath = join(dir, "checkout");
+  seedGitRepo(repoRoot);
+  gitIn(repoRoot, "worktree", "add", "--detach", originalPath);
+  const clock = { now: 1_900_000_000_000 };
+  const failing = new Set(["repair", "remove"]);
+  const area = gitHolding(dir, failing, clock);
+  const held = await area.hold({ source: originalPath, originalPath, kind: "checkout", class: "check-residue", repoRoot, holdMs: DAY });
+  // Simulate an interruption after Git moved the checkout but before the manifest advanced.
+  const manifest = join(area.root, held.id, "manifest.json");
+  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), state: "moving" }));
+  clock.now += 2 * DAY;
+  const dismissed = new Map<string, string>();
+  const { sweep } = sweepWorld(t, "on", {
+    holding: area, now: () => clock.now, recovery: () => true, dismissals: () => dismissed,
+    preview: noPreview, leftovers: async () => null,
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  function checkAsks(expected: number) {
+    const state = sweep.attentionState();
+    const inbox = foldAttention({ sessions: [], reviews: [], ensembles: [], dismissed, worktreeCleanupAttention: state });
+    assert.equal(state.totalCases, 1);
+    assert.equal(state.visibleCases, expected);
+    assert.equal(inbox.total, expected);
+    assert.equal(inboxFigures(inbox).asks, expected);
+    return state.issues[0]!.recovery!;
+  }
+  await sweep.run("manual");
+  const move = checkAsks(1);
+  assert.equal((await area.listStuck())[0]?.state, "moving");
+  assert.equal(move.presence, "registered");
+  const key = cleanupCaseKey(move);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+  checkAsks(0);
+
+  // Reconcile succeeds and the overdue purge fails before another observation is published.
+  failing.delete("repair");
+  await sweep.run("manual");
+  assert.equal((await area.listStuck())[0]?.state, "purging");
+  const purge = checkAsks(1);
+  assert.equal(move.holdingState, "moving");
+  assert.equal(purge.holdingState, "purging");
+  assert.equal(purge.caseId, move.caseId);
+  assert.equal(purge.generation, move.generation);
+  assert.equal(purge.incident, move.incident);
+  assert.equal(purge.presence, move.presence);
+  assert.equal(purge.actionability, move.actionability);
+  assert.notEqual(purge.occurrence, move.occurrence);
+  assert.equal(sweep.caseOccurrence(key.itemId), purge.occurrence);
+  dismissed.set(key.itemId, purge.occurrence);
+  sweep.refreshDismissals();
+  for (let i = 0; i < 2; i++) {
+    await sweep.run("manual");
+    assert.equal(checkAsks(0).occurrence, purge.occurrence);
+    await sweep.revalidateAttention();
+    assert.equal(checkAsks(0).occurrence, purge.occurrence);
+  }
+  assert.ok(existsSync(join(area.root, held.id, "content", ".git")));
+});
+
+test("recovery distinguishes holding operations even with identical reasons and unknown Git presence", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dismissed = new Map<string, string>();
+  const { sweep, area } = sweepWorld(t, "dry-run", {
+    recovery: () => true, dismissals: () => dismissed, preview: noPreview, leftovers: async () => null,
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  const id = "1900000000000-aabbccdd";
+  const entry = join(area.root, id);
+  const manifest = join(entry, "manifest.json");
+  const source = join(area.root, "..", "original");
+  const record = { version: 1, id, kind: "folder", class: "leftover", originalPath: source, source,
+    repoRoot: null, heldAt: 1, purgeAt: 2, bytes: 4 };
+  mkdirSync(join(entry, "content"), { recursive: true });
+  writeFileSync(manifest, JSON.stringify({ ...record, state: "moving" }));
+  const move = (await sweep.revalidateAttention()).issues[0]!;
+  const key = cleanupCaseKey(move.recovery!);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+  assert.equal(sweep.attentionState().visibleCases, 0);
+  writeFileSync(manifest, JSON.stringify({ ...record, state: "restoring" }));
+  const next = await sweep.revalidateAttention();
+  const restore = next.issues[0]!;
+  assert.equal(restore.id, move.id);
+  assert.equal(restore.reason, move.reason);
+  assert.equal(restore.recovery?.presence, "unknown");
+  assert.equal(restore.recovery?.holdingState, "restoring");
+  assert.notEqual(restore.recovery?.occurrence, key.occurrence);
+  assert.equal(next.visibleCases, 1);
+});
+
+test("recovery keeps a dismissed interrupted purge stable through alternating Dry run sweeps and rechecks", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const dismissed = new Map<string, string>();
+  const { sweep, area } = sweepWorld(t, "dry-run", {
+    recovery: () => true, dismissals: () => dismissed, preview: noPreview, leftovers: async () => null,
+    facts: () => ({ tasks: [], retention: [], slots: [], liveSessions: [], reportOnlyEligible: "x" }),
+  });
+  const id = "1900000000000-abcdef12";
+  const entry = join(area.root, id);
+  const file = join(entry, "content", "kept.txt");
+  mkdirSync(join(entry, "content"), { recursive: true });
+  writeFileSync(file, "kept");
+  writeFileSync(join(entry, "manifest.json"), JSON.stringify({
+    version: 1, id, kind: "folder", class: "leftover", originalPath: join(area.root, "..", "x"),
+    source: join(area.root, "..", ".x"), heldAt: 1, purgeAt: 2, bytes: 4, state: "purging",
+  }));
+  const initial = await sweep.revalidateAttention();
+  assert.equal(initial.visibleCases, 1);
+  const key = cleanupCaseKey(initial.issues[0]!.recovery!);
+  assert.match(initial.issues[0]!.reason, /waiting for automatic cleanup/);
+  const asks = (state: WorktreeCleanupAttentionState) => {
+    const fold = foldAttention({ sessions: [], reviews: [], ensembles: [], dismissed, worktreeCleanupAttention: state });
+    assert.equal(inboxFigures(fold).asks, fold.total);
+    return fold.total;
+  };
+  assert.equal(asks(initial), 1);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+  for (let i = 0; i < 3; i++) {
+    await sweep.run("manual");
+    for (const state of [sweep.attentionState(), await sweep.revalidateAttention()]) {
+      assert.deepEqual(state.issues.map(issue => cleanupCaseKey(issue.recovery!)), [key]);
+      assert.equal(state.visibleCases, 0);
+      assert.equal(asks(state), 0);
+    }
+    assert.equal(readFileSync(file, "utf8"), "kept");
+  }
+});
+
+test("recovery shows missing archive sources as one Inbox and desktop ask after a legacy dismissal before checkout loss", async t => {
+  const { attentionDismissalKeys } = await import("../src/shared/inbox/fold.ts");
+  const { dismissAttentionItems, listAttentionDismissals } = await import("../src/server/attention-dismissals.ts");
+  const { writeCleanupProjection, readCleanupProjection, cleanupDismissals } =
+    await import("../src/server/worktrees/cleanup-projection.ts");
+  const { taskResourceGeneration } = await import("../src/server/task-resource-generation.ts");
+  const dir = root(t, "archive-before-preview-");
+  const repoRoot = join(dir, "repo");
+  seedGitRepo(repoRoot);
+  const removed = join(dir, "removed");
+  const stale = join(dir, "stale");
+  const absent = join(dir, "already-missing");
+  const scouts = [removed, stale, absent].map((worktreePath, i) => task("scout-" + i, { repoRoot, worktreePath }));
+  gitIn(repoRoot, "worktree", "add", "--detach", removed);
+  gitIn(repoRoot, "worktree", "add", "--detach", stale);
+  const facts = () => ({ tasks: scouts, slots: [], liveSessions: [], reportOnlyEligible: "x",
+    retention: scouts.map(scout => row(scout.id, {
+      generation: taskResourceGeneration(scout), lastError: "archive capture failed",
+    })) });
+  const legacy = sweepWorld(t, "dry-run", { facts, preview: noPreview });
+  await legacy.sweep.run("manual");
+  const state = legacy.state().attention;
+  assert.equal(state.issues.length, 3);
+  const [key] = attentionDismissalKeys({ kind: "worktree_cleanup", id: "worktree-cleanup", state });
+  const basis = listAttentionDismissals().find(item => item.itemId === key!.itemId)?.revision ?? 0;
+  assert.equal(dismissAttentionItems([{ ...key!, basis }], 100).stored, true);
+  const before = listAttentionDismissals();
+  const fold = (attention: WorktreeCleanupAttentionState) => foldAttention({
+    sessions: [], reviews: [], ensembles: [], dismissed: cleanupDismissals(), worktreeCleanupAttention: attention,
+  });
+  assert.equal(fold(state).total, 0);
+  gitIn(repoRoot, "worktree", "remove", removed);
+  rmSync(stale, { recursive: true });
+  db.exec("DELETE FROM worktree_cleanup_projection");
+  const start = () => sweepWorld(t, "dry-run", {
+    facts, recovery: () => true, preview: noPreview, readState: legacy.state, dismissals: cleanupDismissals,
+    readProjection: readCleanupProjection, saveProjection: writeCleanupProjection,
+  }).sweep;
+  const sweep = start();
+  const initial = await sweep.revalidateAttention();
+  assert.deepEqual(Object.fromEntries(initial.issues.map(issue => [issue.path, issue.recovery?.presence])), {
+    [removed]: "missing", [stale]: "missing-registered", [absent]: "missing",
+  });
+  for (const current of [initial, await sweep.revalidateAttention(), await start().revalidateAttention()]) {
+    assert.equal(current.visibleCases, 3);
+    assert.deepEqual(current.issues, initial.issues);
+    const inbox = fold(current);
+    assert.equal(inbox.total, 1);
+    assert.equal(inboxFigures(inbox).asks, 1);
+    assert.deepEqual(listAttentionDismissals(), before);
+  }
+});
+
+test("recovery keeps a returning occupancy blocker visible after quarantine without an intermediate dismissal", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const { readCleanupProjection, writeCleanupProjection } = await import("../src/server/worktrees/cleanup-projection.ts");
+  const dir = root(t, "returning-blocker-");
+  const repoRoot = join(dir, "repo");
+  seedGitRepo(repoRoot);
+  const lease = slot("cycle", { path: join(dir, "slot"), state: "quarantined",
+    quarantineCategory: "state", quarantineReason: "unknown occupancy" });
+  gitIn(repoRoot, "worktree", "add", "--detach", lease.path);
+  const dismissed = new Map<string, string>();
+  const start = () => sweepWorld(t, "dry-run", {
+    recovery: () => true, preview: noPreview, dismissals: () => dismissed,
+    readProjection: readCleanupProjection, saveProjection: writeCleanupProjection,
+    facts: () => ({ tasks: [], slots: [lease], retention: [], liveSessions: [],
+      pools: [{ id: "pool", mainCheckoutRoot: repoRoot }], reportOnlyEligible: "x" }),
+  }).sweep;
+  let sweep = start();
+  function checkAsks(expected: number) {
+    const state = sweep.attentionState();
+    const inbox = foldAttention({ sessions: [], reviews: [], ensembles: [], dismissed, worktreeCleanupAttention: state });
+    assert.equal(state.totalCases, 1);
+    assert.equal(state.visibleCases, expected);
+    assert.equal(inbox.total, expected);
+    assert.equal(inboxFigures(inbox).asks, expected);
+    return state.issues[0]!.recovery!;
+  }
+  await sweep.revalidateAttention();
+  const first = checkAsks(1);
+  assert.equal(first.blocker, "occupancy");
+  assert.equal(first.presence, "registered");
+  const key = cleanupCaseKey(first);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+  checkAsks(0);
+
+  lease.quarantineReason = "inconsistent slot state";
+  await sweep.run("manual");
+  const intermediate = checkAsks(1);
+  assert.equal(intermediate.blocker, "quarantine");
+  // Leave the original decision in the ledger across the return to occupancy.
+  lease.quarantineReason = "unknown occupancy";
+  await sweep.revalidateAttention();
+  const returned = checkAsks(1);
+  assert.equal(returned.caseId, first.caseId);
+  assert.equal(returned.generation, first.generation);
+  assert.equal(returned.incident, first.incident);
+  assert.equal(returned.blocker, first.blocker);
+  assert.equal(new Set([first.occurrence, intermediate.occurrence, returned.occurrence]).size, 3);
+  assert.equal(dismissed.get(key.itemId), first.occurrence);
+  assert.equal(sweep.caseOccurrence(key.itemId), returned.occurrence);
+
+  sweep = start();
+  await sweep.revalidateAttention();
+  assert.equal(checkAsks(1).occurrence, returned.occurrence);
+  dismissed.set(key.itemId, returned.occurrence);
+  sweep.refreshDismissals();
+  const unavailable = join(dir, "offline");
+  renameSync(repoRoot, unavailable);
+  await sweep.revalidateAttention();
+  const uncertain = checkAsks(0);
+  assert.equal(uncertain.presence, "unknown");
+  assert.equal(uncertain.occurrence, returned.occurrence);
+  renameSync(unavailable, repoRoot);
+  sweep = start();
+  await sweep.run("manual");
+  const confirmed = checkAsks(0);
+  assert.equal(confirmed.presence, "registered");
+  assert.equal(confirmed.occurrence, returned.occurrence);
+
+  // A different blocker is material even while Git is unavailable. Confirming
+  // the same registration later must not invalidate the new dismissal.
+  renameSync(repoRoot, unavailable);
+  lease.quarantineReason = "inconsistent slot state";
+  await sweep.revalidateAttention();
+  const changed = checkAsks(1);
+  assert.equal(changed.blocker, "quarantine");
+  assert.equal(changed.presence, "unknown");
+  dismissed.set(key.itemId, changed.occurrence);
+  sweep.refreshDismissals();
+  checkAsks(0);
+  renameSync(unavailable, repoRoot);
+  sweep = start();
+  await sweep.revalidateAttention();
+  const restored = checkAsks(0);
+  assert.equal(restored.presence, "registered");
+  assert.equal(restored.occurrence, changed.occurrence);
 });

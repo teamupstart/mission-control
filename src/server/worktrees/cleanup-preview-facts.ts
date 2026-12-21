@@ -56,6 +56,7 @@ export interface WorktreeStatusPreview {
 }
 
 export interface WorktreeUnpushedPreview {
+  unavailable?: boolean;
   commits: Array<WorktreeUnpushedCommit & { stat?: string }>;
   /** Every commit on HEAD that origin does not have, of which `commits` is the first `limit`. */
   total: number;
@@ -101,14 +102,15 @@ export async function inspectUnpushedCommits(
   if (!(await lstat(join(path, ".git")).then(() => true, () => false))) return empty;
   const count = await runReadOnlyWorktreeGit(path, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], { timeoutMs: options.timeoutMs });
   const total = Number.parseInt(count.stdout.trim(), 10);
-  if (!count.ok || !Number.isSafeInteger(total) || total <= 0) return empty;
+  if (!count.ok || !Number.isSafeInteger(total)) return { ...empty, unavailable: true };
+  if (total <= 0) return empty;
   const limit = Math.max(0, Math.floor(options.limit));
   if (limit === 0) return { commits: [], total };
   const log = await runReadOnlyWorktreeGit(path, [
     "log", "--no-decorate", `-n${limit}`, "--format=%x00%h%x09%s", ...(options.includeStat ? ["--stat"] : []),
     "HEAD", "--not", "--remotes=origin",
   ], { timeoutMs: options.timeoutMs });
-  if (!log.ok) return { commits: [], total };
+  if (!log.ok) return { commits: [], total, unavailable: true };
   const commits = log.stdout.split("\0").filter((chunk) => chunk.trim() !== "").map((chunk) => {
     const newline = chunk.indexOf("\n");
     const head = newline === -1 ? chunk : chunk.slice(0, newline);

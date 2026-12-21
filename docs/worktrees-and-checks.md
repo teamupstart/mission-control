@@ -28,11 +28,11 @@ provisioned. Mission Control proves whether the repository has a remote named ex
 fetches it, then asks that remote for both halves of one answer: which branch it advertises as
 HEAD, and the commit that branch is on. The frozen base is the commit the remote stated, and the
 local remote-tracking ref has to agree with it - which is what proves the fetch brought that exact
-object down. A remote that advanced between the fetch and the observation disagrees, and is
-refused for retry rather than quietly frozen at the older commit. Every repository the task
-attaches is frozen the same way
-and before the first worktree is taken, so a failure in the third repository costs an error rather
-than two leases to unwind.
+object down. If the two commit IDs differ, dispatch and native Return fetch again and ask
+origin for both the branch and its tip again. They try up to three times in total and stop
+without using either commit if the IDs still disagree. Dispatch freezes every attached
+repository before taking the first worktree, so a failure in the third repository leaves
+no leases to unwind.
 
 The refusals are deliberate. A configured `origin` that cannot be fetched, a remote HEAD that
 cannot be proved, and a default branch that was advertised but not fetched all fail the dispatch

@@ -1,7 +1,6 @@
+import { PullRequestPublicationScopeSchema } from "@shared/pull-request-writing.ts";
 import type { PublishHandoff } from "./publish-handoff.ts";
 import { scrubRunnerError } from "./context-call-failure.ts";
-import { PullRequestDraftContestationSchema, PullRequestDraftScopeSchema, PullRequestDraftCandidateSchema, PullRequestWritingSchema } from "@shared/pull-request-writing.ts";
-import { writingDigest } from "../pull-request-writing-digest.ts";
 import { externalOwnsReview } from "./external-binding.ts";
 import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { actionPullRequestKey, activeBindingRunOrder, lastRejectionSql, openRunStatuses, openRunStatusPredicate, retainedImageSql } from "./lookup-queries.ts";
@@ -161,7 +160,6 @@ import {
   workflowPreparationRecovery,
   preparationRecoveryDue,
   WORKFLOW_CAPTURE_REPAIR_LIMIT,
-  WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT,
   WORKFLOW_MAPPING_RECOVERY_DELAYS,
   WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS,
   INSPECTOR_GATE_CANDIDATE_SQL,
@@ -3521,29 +3519,6 @@ function newCompactionProgress() {
 }
 
 type FinishedRunCursor = { completedAt: number; id: string };
-
-const PullRequestCandidateCheckoutSchema = z.object({ headOid: z.string().min(1).nullable(), treeOid: z.string().min(1) });
-const StagedPullRequestCandidateSchema = z.object({
-  candidate: PullRequestDraftCandidateSchema,
-  candidateCheckout: PullRequestCandidateCheckoutSchema,
-  contestations: z.array(PullRequestDraftContestationSchema).max(10).optional(),
-  stagedRevision: z.number().int().positive().optional(),
-});
-const StoredPullRequestWritingPinSchema = PullRequestDraftScopeSchema.extend({
-  episode: z.string(),
-  writing: PullRequestWritingSchema,
-});
-const StoredPullRequestDraftSchema = z.union([
-  StoredPullRequestWritingPinSchema.extend({
-    candidate: z.undefined().optional(),
-    candidateCheckout: z.undefined().optional(),
-    contestations: z.undefined().optional(),
-    stagedRevision: z.undefined().optional(),
-  }),
-  StoredPullRequestWritingPinSchema.extend(StagedPullRequestCandidateSchema.shape),
-]);
-type StoredPullRequestDraft = z.infer<typeof StoredPullRequestDraftSchema>;
-export type PullRequestCandidateCheckout = z.infer<typeof PullRequestCandidateCheckoutSchema>;
 
 function inspectorAudit(row: Record<string, unknown>) {
   const audit = RepositoryQueryAuditMetadataSchema.parse(JSON.parse(String(row.audit_json)));
@@ -8575,75 +8550,11 @@ export class WorkflowStore {
     return row ? parseWorkflowSubmissionRow(row) : null;
   }
 
-  private readPullRequestDraft(key: string, bindingId: string, runId: string | null): StoredPullRequestDraft | null {
-    const row = this.db.prepare("SELECT binding_id, run_id, draft_json FROM workflow_pull_request_drafts WHERE owner_key = ?").get(key);
-    if (!row) return null;
-    if (row.binding_id !== bindingId || row.run_id !== runId) {
-      throw new Error("The pull request writing pin does not belong to this workflow binding.");
-    }
-    const draft = StoredPullRequestDraftSchema.parse(JSON.parse(String(row.draft_json)));
-    if (draft.writing.digest !== writingDigest(draft.writing.markdown)) {
-      throw new Error("The pull request writing pin is corrupt. Start a fresh review.");
-    }
-    return draft;
-  }
-
-  readStagedPullRequestDraft(bindingId: string, repoSlot: string): StoredPullRequestDraft | null {
-    const draft = this.readPullRequestDraft(JSON.stringify([bindingId, repoSlot]), bindingId, null);
-    if (draft && draft.repoSlot !== repoSlot) throw new Error("The staged draft belongs to a different repository slot.");
-    return draft;
-  }
-
-  readRunPullRequestDraft(bindingId: string, runId: string): StoredPullRequestDraft | null {
-    return this.readPullRequestDraft(JSON.stringify([runId]), bindingId, runId);
-  }
-
-  writeStagedPullRequestDraft(bindingId: string, draft: StoredPullRequestDraft): void {
-    const key = JSON.stringify([bindingId, draft.repoSlot]);
-    this.db.prepare(`INSERT INTO workflow_pull_request_drafts (owner_key, binding_id, run_id, draft_json)
-      VALUES (?, ?, NULL, ?) ON CONFLICT(owner_key) DO UPDATE SET draft_json = excluded.draft_json`)
-      .run(key, bindingId, JSON.stringify(StoredPullRequestDraftSchema.parse(draft)));
-  }
-
-  claimPullRequestDraft(anchorId: string, bindingId: string, runId: string, repoSlot: string): void {
-    const stagedKey = JSON.stringify([anchorId, repoSlot]);
-    transaction(this.db, () => {
-      if (!this.readStagedPullRequestDraft(anchorId, repoSlot)?.candidate) {
-        throw new Error("The staged pull request draft could not be claimed. Stage a fresh draft.");
-      }
-      const inserted = this.db.prepare(`INSERT INTO workflow_pull_request_drafts (owner_key, binding_id, run_id, draft_json)
-        SELECT ?, ?, ?, draft_json FROM workflow_pull_request_drafts
-        WHERE owner_key = ? AND binding_id = ? AND run_id IS NULL`)
-        .run(JSON.stringify([runId]), bindingId, runId, stagedKey, anchorId);
-      if (Number(inserted.changes) !== 1) throw new Error("The staged pull request draft could not be claimed. Stage a fresh draft.");
-      this.db.prepare("DELETE FROM workflow_pull_request_drafts WHERE owner_key = ?").run(stagedKey);
-    });
-  }
-
-  updateRunPullRequestCandidate(bindingId: string, runId: string, staged: z.infer<typeof StagedPullRequestCandidateSchema>): void {
-    const { candidate, candidateCheckout, contestations, stagedRevision } = StagedPullRequestCandidateSchema.parse(staged);
-    const revSet = stagedRevision !== undefined ? ", '$.stagedRevision', ?" : "";
-    const revArgs = stagedRevision !== undefined ? [stagedRevision] : [];
-    const result = contestations?.length
-      ? this.db.prepare(`UPDATE workflow_pull_request_drafts
-          SET draft_json = json_set(draft_json, '$.candidate', json(?), '$.candidateCheckout', json(?), '$.contestations', json(?)${revSet})
-          WHERE owner_key = ? AND binding_id = ? AND run_id = ?`)
-        .run(JSON.stringify(candidate), JSON.stringify(candidateCheckout), JSON.stringify(contestations), ...revArgs, JSON.stringify([runId]), bindingId, runId)
-      : this.db.prepare(`UPDATE workflow_pull_request_drafts
-          SET draft_json = json_remove(json_set(draft_json, '$.candidate', json(?), '$.candidateCheckout', json(?)${revSet}), '$.contestations')
-          WHERE owner_key = ? AND binding_id = ? AND run_id = ?`)
-        .run(JSON.stringify(candidate), JSON.stringify(candidateCheckout), ...revArgs, JSON.stringify([runId]), bindingId, runId);
-    if (Number(result.changes) !== 1) throw new Error("The reviewed pull request writing pin is missing. Start a fresh review.");
-  }
-
-  /** Used only when no live pin exists. A reviewed legacy submission keeps its original contract. */
-  pullRequestReviewHistory(runId: string): "pinned" | "legacy" | "unchanged" | null {
-    const row = this.db.prepare(`SELECT json_type(context_json, '$.pullRequestDraft') AS pin
-      FROM workflow_submissions WHERE run_id = ?
-      AND (evidence_fingerprint NOT LIKE 'capturing:%' OR json_type(context_json, '$.pullRequestDraft') IS NOT NULL)
-      ORDER BY CASE WHEN json_type(context_json, '$.pullRequestDraft') NOT IN ('null') THEN 0 ELSE 1 END,
-        round, segment LIMIT 1`).get(runId);
-    return row ? (row.pin === "null" ? "unchanged" : row.pin ? "pinned" : "legacy") : null;
+  /** Recover only the identity portion of historical writing pins. */
+  legacyPublicationScope(bindingId: string, runId: string) {
+    const row = this.db.prepare(`SELECT draft_json FROM workflow_pull_request_drafts
+      WHERE owner_key = ? AND binding_id = ? AND run_id = ?`).get(JSON.stringify([runId]), bindingId, runId);
+    return row ? PullRequestPublicationScopeSchema.strip().parse(JSON.parse(String(row.draft_json))) : null;
   }
 
   /** Capture precedes acceptance. Require durable graph entry or a Workflow-owned
@@ -9187,60 +9098,7 @@ export class WorkflowStore {
         created = true;
       } else if (run.status === "waiting_for_session") {
         const latest = this.latestSubmission(run.id);
-        if (latest && run.currentPhase === "pull_request_draft_preflight") {
-          const refinements = this.consecutivePullRequestDraftPreflightRefinements(latest.id);
-          const inFlight = this.db.prepare(
-            `SELECT 1 FROM workflow_deliveries
-              WHERE run_id = ? AND submission_id = ? AND kind = 'pull_request_draft_preflight'
-                AND state IN ('sending', 'uncertain') LIMIT 1`,
-          ).get(run.id, latest.id);
-          if (!inFlight && refinements < WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT) {
-            previousFingerprint = latest.evidenceFingerprint;
-            this.db.prepare(
-              `UPDATE workflow_deliveries
-                  SET state = 'cancelled', error = 'superseded_by_repair', updated_at = ?
-                WHERE run_id = ? AND submission_id = ? AND kind = 'pull_request_draft_preflight'
-                  AND state = 'prepared'`,
-            ).run(input.now, run.id, latest.id);
-            this.insertSubmissionInTransaction({
-              id: input.submissionId,
-              runId: run.id,
-              round: latest.round,
-              origin: {
-                kind: "pull_request_draft_preflight",
-                segment: latest.segment + 1,
-                parentSubmissionId: latest.id,
-              },
-              triggerSource: "foreman",
-              triggerKey,
-              evidenceGroupKey: input.evidenceGroupKey,
-              context: {},
-              evidence: {},
-              mode: latest.mode,
-              now: input.now,
-            });
-            this.setRunState(run.id, "capturing", "capturing", null, input.now);
-            this.appendEvent(run.id, "pull_request_draft_preflight_refinement_reserved", {
-              parentSubmissionId: latest.id,
-              submissionId: input.submissionId,
-              round: latest.round,
-              segment: latest.segment + 1,
-              triggerSource: "foreman",
-            }, input.now, `pr-draft-preflight-refinement:${input.submissionId}`);
-            run = this.mustRun(run.id);
-            submission = this.mustSubmission(input.submissionId);
-            state = "resubmitted";
-            created = true;
-          } else {
-            this.appendEvent(run.id, "workflow_completion_blocked", {
-              triggerKey,
-              completionKind: input.completionKind,
-              marker: input.marker,
-              runStatus: run.status,
-              phase: run.currentPhase,
-            }, input.now);
-          }
-        } else if (latest && latest.round <= run.maxRepairRounds) {
+        if (latest && latest.round <= run.maxRepairRounds) {
           previousFingerprint = latest.evidenceFingerprint;
           const repair = this.createRepairSubmission({
             id: input.submissionId,
@@ -13233,22 +13091,6 @@ export class WorkflowStore {
     throw new WorkflowRowError("workflow_submissions", submissionId, "cyclic evidence refinement ancestry");
   }
 
-  consecutivePullRequestDraftPreflightRefinements(submissionId: string): number {
-    const parent = this.db.prepare(`SELECT parent_submission_id, refinement_reason FROM workflow_submissions
-      WHERE id=? AND parent_submission_id IS NOT NULL
-        AND refinement_reason IN ('evidence_preflight','evidence_recovery','evidence_capture_repair','pull_request_draft_preflight','pull_request_draft_capture')`);
-    let refinements = 0;
-    const seen = new Set<string>();
-    for (let id = submissionId; !seen.has(id);) {
-      seen.add(id);
-      const row = parent.get(id);
-      if (!row) return refinements;
-      if (row.refinement_reason === "pull_request_draft_preflight") refinements++;
-      id = String(row.parent_submission_id);
-    }
-    throw new WorkflowRowError("workflow_submissions", submissionId, "cyclic PR draft preflight refinement ancestry");
-  }
-
   pullRequestDraftPreflightWaitingDetail(runId: string, submissionId: string): { [key: string]: WorkflowJson } | null {
     const row = this.db.prepare(
       `SELECT payload_json FROM workflow_events
@@ -13266,16 +13108,17 @@ export class WorkflowStore {
     }
   }
 
-  reservePullRequestDraftPreflightRefinement(input: {
+  /** A single manual transition out of a historical wait, preserving the repair budget. */
+  resumeLegacyDraftWait(input: {
     id: string;
     runId: string;
     parentSubmissionId: string;
     triggerKey: string;
-    triggerSource: "session" | "manual";
+    triggerSource: "manual";
     now: number;
   }):
     | { ok: true; run: WorkflowRun; submission: WorkflowSubmission; idempotent: boolean }
-    | { ok: false; reason: "not_waiting" | "delivery_in_flight" | "refinement_exhausted" | "request_conflict"; limit?: number } {
+    | { ok: false; reason: "not_waiting" | "delivery_in_flight" | "request_conflict" } {
     return transaction(this.db, () => {
       const existing = this.submissionByTrigger(input.triggerKey);
       if (existing) {
@@ -13299,10 +13142,6 @@ export class WorkflowStore {
         || run.currentPhase !== "pull_request_draft_preflight"
         || parent.status !== "waiting_for_session"
       ) return { ok: false, reason: "not_waiting" };
-      const refinements = this.consecutivePullRequestDraftPreflightRefinements(parent.id);
-      if (refinements >= WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT) {
-        return { ok: false, reason: "refinement_exhausted", limit: WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT };
-      }
       const inFlight = this.db.prepare(
         `SELECT 1 FROM workflow_deliveries
           WHERE run_id = ? AND submission_id = ? AND kind = 'pull_request_draft_preflight'
@@ -13458,15 +13297,13 @@ export class WorkflowStore {
 
   /** Failure, retry disposition and its restart receipt commit together. */
   failEvidencePreparation(input: {
-    submissionId: string; kind: "capture" | "mapping" | "pr_draft"; automatic: boolean;
+    submissionId: string; kind: "capture" | "mapping"; automatic: boolean;
     detail: { [key: string]: WorkflowJson }; now: number;
   }): WorkflowRun {
     return transaction(this.db, () => {
       const submission = this.mustSubmission(input.submissionId);
       const reason = input.kind === "capture"
         ? "evidence_capture_repair"
-        : input.kind === "pr_draft"
-          ? "pull_request_draft_capture"
           : "evidence_recovery";
       const attempts = this.listSubmissions(submission.runId).filter((candidate) =>
         candidate.round === submission.round && candidate.triggerSource === "session"
@@ -13474,8 +13311,6 @@ export class WorkflowStore {
       const limit = input.kind === "mapping" ? WORKFLOW_MAPPING_RECOVERY_DELAYS.length : WORKFLOW_CAPTURE_REPAIR_LIMIT;
       const phase: WorkflowRunPhase = input.kind === "capture"
         ? "image_evidence_capture"
-        : input.kind === "pr_draft"
-          ? "pull_request_draft_capture"
           : "evidence_reconciliation_error";
       const detail = this.evidencePreparationFailure(submission.id) ?? {
         ...input.detail,
@@ -13612,77 +13447,6 @@ export class WorkflowStore {
         submissionId: input.id, parentSubmissionId: parent.id, round: parent.round,
         segment: parent.segment + 1, generation,
       }, input.now);
-      return this.mustSubmission(input.id);
-    });
-  }
-
-  private pullRequestDraftCaptureRepairDelivered(runId: string, submissionId: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM workflow_deliveries WHERE run_id=? AND submission_id=?
-      AND kind='pull_request_draft_capture_repair' AND state='delivered' LIMIT 1`).get(runId, submissionId);
-  }
-
-  /** Persist eligible idle time for a pending PR draft capture repair; stall after the idle limit. */
-  observePullRequestDraftCaptureRepairIdle(input: {
-    runId: string; now: number; settledSince: number | null; ready: boolean;
-  }): boolean {
-    return transaction(this.db, () => {
-      const { now, settledSince, ready } = input;
-      const run = this.getRunMetadata(input.runId);
-      const recovery = run ? workflowPreparationRecovery(runLifecycleRecord(run)) : null;
-      if (!run || recovery?.kind !== "pr_draft" || recovery.state !== "pending") return false;
-      if (settledSince === null && recovery.idleSince === null) return false;
-      const latest = this.latestSubmissionMetadata(run.id);
-      const binding = this.getBinding(run.bindingId);
-      if (!latest || !binding || recovery.submissionId !== latest.id) return false;
-      const delivered = this.pullRequestDraftCaptureRepairDelivered(run.id, latest.id);
-      const idleSince = settledSince === null || !delivered || ready
-        ? null : recovery.idleSince === null || settledSince > recovery.idleSince ? now : recovery.idleSince;
-      const stalled = idleSince !== null && idleSince + WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS <= now;
-      if (!stalled && idleSince === recovery.idleSince) return false;
-      const detail = this.evidencePreparationFailure(latest.id);
-      if (!detail) return false;
-      this.setRunState(run.id, "blocked", "pull_request_draft_capture", {
-        ...detail, preparationRecovery: { ...recovery, idleSince, state: stalled ? "stalled" : "pending" },
-      }, now);
-      if (stalled) this.appendEvent(run.id, "pull_request_draft_capture_repair_stalled", { submissionId: latest.id }, now,
-        `pr-draft-capture-stalled:${latest.id}`);
-      return true;
-    });
-  }
-
-  /** Reserve a same-round capture segment after a PR draft is staged, preserving reserved proof. */
-  reservePullRequestDraftCaptureRepair(input: {
-    id: string; runId: string; parentId: string; draftRevision: number; now: number;
-  }): WorkflowSubmission | null {
-    return transaction(this.db, () => {
-      const run = this.getRunMetadata(input.runId);
-      if (!run) return null;
-      const recovery = workflowPreparationRecovery(runLifecycleRecord(run));
-      if (recovery?.kind !== "pr_draft" || recovery.state !== "pending" || recovery.submissionId !== input.parentId) return null;
-      const parent = this.latestSubmissionMetadata(run.id);
-      const binding = this.getBinding(run.bindingId);
-      if (parent?.id !== input.parentId || !binding?.sessionId || binding.state !== "active"
-          || binding.deliveryMode !== "live" || this.resumptionPolicy(run.workflowVersionId) !== "auto") return null;
-      if (!this.pullRequestDraftCaptureRepairDelivered(run.id, parent.id) || this.db.prepare(`SELECT 1 FROM workflow_deliveries
-        WHERE run_id=? AND state IN ('sending','uncertain','prepared') LIMIT 1`).get(run.id)) return null;
-      const attempts = this.db.prepare(`SELECT COUNT(*) AS n FROM workflow_submissions WHERE run_id=? AND round=?
-        AND refinement_reason='pull_request_draft_capture'`).get(run.id, parent.round)!;
-      if (Number(attempts.n) >= WORKFLOW_CAPTURE_REPAIR_LIMIT) return null;
-      const triggerKey = `pr-draft-capture-repair:${parent.id}:${input.draftRevision}`;
-      if (this.submissionByTrigger(triggerKey)) return null;
-      const fullParent = this.mustSubmission(parent.id);
-      const evidenceGroupKey = fullParent.evidenceGroupKey || fullParent.triggerKey;
-      this.insertSubmissionInTransaction({
-        id: input.id, runId: run.id, round: parent.round,
-        origin: { kind: "pull_request_draft_capture", segment: parent.segment + 1, parentSubmissionId: parent.id },
-        triggerSource: "session", triggerKey, evidenceGroupKey,
-        context: {}, evidence: {}, mode: parent.mode, now: input.now,
-      });
-      this.setRunState(run.id, "capturing", "capturing", null, input.now);
-      this.appendEvent(run.id, "pull_request_draft_capture_repair_reserved", {
-        submissionId: input.id, parentSubmissionId: parent.id, round: parent.round,
-        segment: parent.segment + 1, draftRevision: input.draftRevision,
-      }, input.now, `pr-draft-capture-repair-reserved:${input.id}`);
       return this.mustSubmission(input.id);
     });
   }
@@ -15233,7 +14997,8 @@ export class WorkflowStore {
       const latest = this.latestSubmission(run.id);
       for (const other of this.listDeliveries(run.id)) {
         if (other.state === "sending") return other;
-        if (other.state !== "delivered") continue;
+        if (other.state !== "delivered" || other.kind === "pull_request_draft_capture_repair"
+          || other.kind === "pull_request_draft_preflight") continue;
         if (other.kind === "session_action") {
           const attempt = other.nodeAttemptId ? this.getAttempt(other.nodeAttemptId) : null;
           if (attempt?.state === "waiting") return other;
@@ -15241,7 +15006,7 @@ export class WorkflowStore {
         }
         const preparation = workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
         if ((run.status === "waiting_for_session" || run.status === "waiting_for_evidence_readiness"
-            || ((other.kind === "evidence_capture_repair" || other.kind === "pull_request_draft_capture_repair")
+            || ((other.kind === "evidence_capture_repair")
               && preparation?.state === "pending"))
             && other.submissionId === latest?.id) return other;
       }

@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { pullRequestEdit } from "../../src/shared/pr-command.mjs";
 import type { Registry } from "../../src/server/registry.ts";
 import type { WorkflowManager } from "../../src/server/workflows/manager.ts";
 
@@ -20,7 +21,6 @@ export async function prCreationFixture(registry: Registry, home: string, option
   const { buildApp } = await import("../../src/server/routes.ts");
   const { ensureToken } = await import("../../src/server/auth.ts");
   const { TaskManager } = await import("./task-manager-fixture.ts");
-  const { run } = await import("../../src/server/util/exec.ts");
   const tasks = new TaskManager(registry);
   const app = buildApp({ registry, tasks, reviews: new ReviewManager(registry), queues: new QueueManager(registry), workflows: options.workflows });
   const token = ensureToken();
@@ -87,13 +87,23 @@ export async function prCreationFixture(registry: Registry, home: string, option
       return JSON.parse((result.content as { text: string }[])[0]!.text);
     },
     async checkEdit(sessionId: string, cwd: string, command: string) {
-      const hook = fileURLToPath(new URL("../../hooks/harness-hook.mjs", import.meta.url));
-      const result = await run(process.execPath, [hook, "PreToolUse"], {
-        input: JSON.stringify({ session_id: sessionId, cwd, tool_name: "Bash", tool_input: { command } }),
-        env: { ...process.env, MISSION_PORT: String(address.port), MISSION_API_TOKEN: token },
+      // Assert the daemon decision itself. The terminal bridge deliberately treats a
+      // timeout as permission to proceed, which cannot prove an edit was authorized.
+      const edit = pullRequestEdit(command);
+      assert.ok(edit);
+      const response = await fetch(`http://127.0.0.1:${address.port}/hooks/PreToolUse`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-harness-token": token },
+        body: JSON.stringify({
+          agent: "claude", event: "PreToolUse", sessionId, cwd, env: {}, ts: Date.now(),
+          toolName: "Bash", pullRequestEdit: edit,
+        }),
       });
-      assert.equal(result.code, 0, result.stderr);
-      return result.stdout.trim() ? JSON.parse(result.stdout).hookSpecificOutput : null;
+      if (response.status === 204) return null;
+      assert.equal(response.status, 200, await response.clone().text());
+      const decision = await response.json();
+      assert.equal(decision.decision, "block");
+      return decision;
     },
     async gh(args: string[]): Promise<string> {
       operations.push({ kind: "gh", args });

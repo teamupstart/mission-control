@@ -1064,52 +1064,29 @@ proof in a comment. Mandatory repository fields, task requirements and
 [release title rules](release-verification.md#choosing-the-release-version) still apply to each
 changed repository.
 
-The first scoped read holds the selected writing instructions for that repository's draft. The
-session stages its exact title, body and planned comment before review. The daemon pins the
-instructions and candidate to the workflow run when it captures the draft. Staging records the
-checkout's Git HEAD and content tree. If either
-changes before a fresh review, stage a corrected candidate or reaffirm the same candidate under
-its original writing pin. The candidate and its checkout proof are saved together. Preflight
-validates the writing pin and assesses the exact title,
-body, and planned comment against the pinned instructions, task-scoped operator decisions,
-session transcript, and repository requirements before Persona review. This content check runs
-even when all evidence claims map directly. When Preflight returns `needs_changes`, the run
-parks in `waiting_for_session` (`pull_request_draft_preflight`) rather than `capture_error`,
-delivers the actionable findings directly to the owning session, preserves and reuses eligible
-registered screenshots and evidence across same-round segments without spending a Persona repair
-round, and automatically recaptures and reruns Preflight once the session revises the staged
-draft, registers supporting evidence, or submits structured `contestations` for unsupported
-findings. Automatic Preflight repairs are bounded to 3 attempts; if unresolved after the retry
-limit, the run escalates to `blocked` (`pull_request_draft_preflight_exhausted`) with the latest
-findings and any author contestations. When an auto-resuming live binding fails capture only because
-the required pull request draft was not staged or became stale after a checkout edit, the run parks
-in `blocked` (`pull_request_draft_capture`) with bounded `preparationRecovery` (up to 3 attempts, or
-stalling after 15 idle minutes), suppresses generic dashboard-only recovery notes while pending,
-delivers an actionable `pull_request_draft_capture_repair` packet naming the repository slot and
-staging tools, preserves the failed submission's reserved evidence and coverage, and automatically
-resumes in a same-round `pull_request_draft_capture` segment once the session stages the matching
-draft and settles. Non-repairable capture failures such as pin or scope mismatches, missing
-repository slots, or an unavailable assessment model remain distinct in `capture_error`, and an
-unfinished capture can retry with a candidate restaged under the same pin. Before an unavailable
-assessment model blocks the run, Preflight retries once after 5 seconds when the call failed in a
-way likely to clear: a crash, a timeout, an empty reply, or a provider capacity or rate refusal.
-Exhausted usage, a required sign-in and a turn limit are not retried. The
-`pull_request_draft_preflight_unavailable` capture error names the provider, the model, the
-failing step (the assessment or its attribution audit) and the runner's own bounded error, so the
-dashboard says why Preflight could not run rather than only that it could not. That error is
-scrubbed of credentials, such as a proxy URL's user and password or a Bearer token, before the run stores it. A verified unchanged
-checkout needs no publication even if the author staged a candidate. An action with Pull Request
-completion asks the session to acknowledge the no-change result. Custom actions with a different
-completion type still receive their authored prompt and any required skill invocation. When
-there is a reviewed draft, those actions can read its pinned writing instructions through the
-scoped draft read. The publication contract applies to Pull Request completion and the Inspector
-handoff. Personas receive the same frozen draft and evidence. Custom headings are supported.
-A settings edit, reset, daemon
-restart, or preview rollback leaves a reviewed draft eligible for publication under its pinned
-instructions. Changing the candidate requires a fresh review. Existing reviews keep the shipped
-writing contract. The publication action and Inspector handoff verify the adopted PR's source
-repository, branch and head, intended base, title, body and planned comment. For a non-stacked
-task, a directive such as `PR base: release+hotfix`, a sentence naming the branch, or a literal
+Review the implementation, plan and evidence first. No PR text needs to be staged or
+reaffirmed. After review, the Pull Request action or Inspector handoff invokes the skill in
+the issued checkout. The session calls `get_pull_request_writing` with version 1, operation
+`publish` and the issued repository slot. It uses the current Markdown, even for a frozen
+action that mentions an earlier format. The response includes evidence names, captions,
+digests, availability and inheritance for this submission, plus any publication requirements
+deferred by evidence readiness. Check the actual results and
+publish relevant current proof. Include required attachments, redact sensitive data and
+verify that images render with alt text. Summarize logs unless the task or repository
+requires the full output. The session checks GitHub's final title, body and required comments.
+Reviewers judge the work and its evidence without approving each word of the PR.
+
+**Upgrading an active run.** Old snapshots, findings and deliveries remain in history.
+Ignore old staging instructions. Refresh the session's tools and skill. In Runs, resubmit
+a waiting draft preflight to capture a fresh segment in the same round. For blocked draft
+capture or exhausted preflight, start a repair round, confirming unchanged work if needed.
+Retry an interrupted capture on the same checkout. Resolve any uncertain delivery first.
+If the budget is exhausted or an obsolete packet cannot be retried, cancel the old run and
+start a fresh review. Keep any existing PR on the same branch and verify it before editing.
+No database edits or new PR are needed for recovery.
+
+The daemon retains the issued checkout, work episode and intended base independently of
+writing preferences. For a non-stacked task, a directive such as `PR base: release+hotfix`, a sentence naming the branch, or a literal
 base argument in a GitHub PR creation example selects the primary repository's base. An explicit
 destination that cannot be resolved requires clarification. The repository default applies when
 the task has no named base. Capture records the base selection for each reviewed repository.
@@ -1118,14 +1095,10 @@ reviews keep their parent identity and follow the parent's live state. An explic
 conflicts with the stack requires confirmation before publication. A no-change proof uses the
 tip advertised by `origin` for the named branch or the repository default. If Git cannot verify
 that tip, the workflow has no proof that publication can be skipped. Legacy Inspector workflows
-check the proof again after review. If the checkout or intended base no longer supports it, stage a draft and submit a
-fresh review. The handoff for a pinned draft directs the publisher to supply an existing PR's URL
-on the signed publication read to verify the same source and base before editing. Legacy handoffs
-select the shipped writing instructions.
-Verify that screenshots render with alt text in their reviewed location. If the published text
-differs from the approved draft, a retry may restore the exact approved text or insert the
-verified URL of the same approved screenshot in its reviewed location. Changes beyond these
-publication steps require fresh review. Surface concurrent human edits before publishing again.
+check the proof again after review. If it fails, submit a fresh review. For an existing PR,
+include its URL in the signed publication read before editing. Resolve conflicts with human
+edits before retrying. A verified unchanged checkout gets a no-change acknowledgment.
+Custom actions with other completion contracts retain their own prompt and skill.
 
 PR phases share **Settings → Skills → Always create draft PRs** with the Pull Request skill.
 When enabled, new PRs are drafts and only the human promotes them to ready for review. A draft
@@ -1140,8 +1113,8 @@ The daemon checks these conditions before the action completes.
    it, and the session has since settled without a question outstanding.
 2. Mission Control has **adopted** a pull request into the
    [GitHub Inspector ledger](inspector-and-shipping.md#inspector-automated-pr-review).
-3. If the workflow reviewed a PR draft, GitHub read-back has confirmed that the publication
-   matches the draft.
+3. GitHub confirms the scoped publication's repository, branch, intended base and head.
+   A URL alone cannot complete the action.
 
 When Mission Control verifies there are no changes to publish, the action completes and Runs
 explains **No changes to publish**. If required proof is unavailable and no PR was adopted,
@@ -1172,11 +1145,10 @@ publication before the poller fills in the session's PR details. For an already-
 differences between the pushed and checked-out commits can appear as a **PR opened with warning**
 notice. A packaging commit can have a different ID and still contain the reviewed tree.
 
-When the workflow has a reviewed PR draft, the action also reads back the published title, body,
-and any required comment from GitHub. The adopted attempt keeps waiting if GitHub has yet to return
-the tree of a moved head, a read temporarily fails, or a newer observation contradicts the response.
+The adopted attempt keeps waiting if GitHub has yet to return the tree of a moved head,
+a read temporarily fails, or a newer observation contradicts the response.
 A current mismatch blocks the attempt. If the head changes before read-back, the action can
-continue on the new head once GitHub confirms the reviewed tree and draft, or - under an
+continue on the new head once GitHub confirms the reviewed tree, or - under an
 `inspector_only` completion policy - once fresh GitHub proof verifies an attributable post-review
 repair chain as described in [Completion and status](inspector-and-shipping.md#completion-and-status).
 When the run finishes, **Run this review again** captures the published state for a fresh full
@@ -1206,29 +1178,27 @@ existing delivery authorization still applies. Other completion kinds and on-dem
 actions receive no CI policy. The existing legacy missing-PR handoff is unchanged.
 
 The instruction is not a new CI completion gate. Sessions report absent or unavailable checks
-and concrete external blockers accurately. CI repairs and rebases may produce an advisory ref or
-content warning, but they do not stop the PR action. Inspector comments and merge authority remain
+and concrete external blockers accurately. A rebase can preserve the reviewed tree.
+A different published tree requires authorized repair proof or fresh review. Inspector comments and merge authority remain
 with their existing owners.
 
-The creation hook durably adopts the pull request. Branch discovery and reviewed-draft read-back
+The creation hook durably adopts the pull request. Branch discovery and publication read-back
 query GitHub directly. The PR action can proceed without the optional comparison metadata that
 GitHub Inspector records when it polls adopted PRs.
 
-While it waits, the run says which of four things it is waiting for, because the remedies
-differ:
+Runs can show these current and historical states.
 
 | State | What it means |
 |---|---|
-| **Awaiting PR** | The turn finished and no pull request was durably adopted for it or identified on the checked branch. |
-| **Awaiting push** | Historical state from older daemon versions; a pushed-ref mismatch now completes with a warning. |
-| **PR on another repo** | Historical state from older daemon versions; a repository mismatch now completes with a warning. |
-| **PR on another branch** | Historical state from older daemon versions; a branch mismatch now completes with a warning. |
+| **Awaiting PR** | The action still needs an adoption or a current GitHub observation confirming the publication. |
+| **Awaiting push** | Historical state. A moved head needs a matching tree or authorized repair proof. |
+| **PR on another repo** | Historical state. Verify the origin and the PR source repository. |
+| **PR on another branch** | Historical state. Verify the source branch against the reviewed branch. |
 
 Mission Control attributes an adoption opened during this action to it only when the pull request
 belongs to the bound session and was adopted after the instruction was delivered. A pull request
-adopted earlier is covered by the separate rule below. For actions without a reviewed draft,
-adoption can be enough to complete the action, with discrepancies such as a changed pushed ref
-recorded as warnings. With a reviewed draft, read-back still has to verify the publication.
+adopted earlier is covered by the separate rule below. Earlier reviews use the checkout identity from the historical draft record or the issued
+binding if no draft was saved. The action verifies the publication against GitHub either way.
 The action can remain waiting while GitHub is unavailable or block on a confirmed mismatch.
 
 A pull request the bound session adopted **before** the instruction was delivered can also satisfy
@@ -1785,15 +1755,10 @@ schema is not handed the identical request twice. Each
 attempt; invalid, timed-out, or unavailable stable compaction produces a deterministic visible
 fallback.
 
-Preflight checks locally inspectable work, including requested draft PR title and body content
-and deviation notes. Criterion extraction preserves publication-only outcomes as explicitly
-classified criteria and records publication details in constraints. The daemon defers their proof
-only while the pinned graph still has a pending Pull Request action.
-Personas apply the same boundary on initial and repair rounds, while continuing to check draft
-content, implementation, tests and other deliverables. The Pull Request action reads back the
-created or updated PR from GitHub, verifies its title and required notes, and returns the verified
-URL. This publication instruction also accompanies existing frozen action prompts. It does not
-change the action's durable adoption check, Inspector checks, CI policy, or other evidence gates.
+Evidence preflight checks local implementation, plan and test proof. Criterion extraction
+preserves publication-only requirements, including PR wording and deviation notes. Proof can be
+deferred only while the pinned graph still has a pending Pull Request action. The publishing
+session verifies required notes and evidence on GitHub and returns the verified URL.
 Already-frozen criterion identities and wording remain immutable; existing runs can classify
 missing publication timing without rewriting the rubric or historical submissions.
 
@@ -1974,7 +1939,7 @@ and the session has settled. Restaging does not
 detach anything from the submission that reserved it: that submission's frozen bytes are
 immutable. Registering genuinely different content under a reserved id is still refused.
 
-In a draft PR description, cite a registered command output or text log by its manifest
+In workflow evidence, cite a registered command output or text log by its manifest
 `txt_` ID. Personas resolve the ID against the submission they review. Carrying an output
 forward preserves its citation. Restaging an output preserves a legacy citation only if
 the repair’s designated source submission retains an artifact with the same staging ID and
@@ -3675,8 +3640,8 @@ follows it. An unclear instruction judged while a newer one was already waiting 
 nothing either.
 
 Without an Inspector head, the published head comes from the completed Pull Request action.
-For a reviewed draft, successful read-back can record a later commit with the reviewed tree.
-Without draft read-back, the action records the head available in the adoption ledger, which can
+Successful publication read-back can record a later commit with the reviewed tree.
+For older reviews without scoped read-back, the action records the head available in the adoption ledger, which can
 still be missing or refer to the previous push when Foreman claims the author's next idle. Before
 such a claim, the daemon requires the checkout to still be at the exact commit the publication's
 continuation captured. A commit made after the action, even with the same tree, keeps its fresh

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,6 +104,15 @@ export function codexCatalogControlPath(home: string): string {
 /** Switch the next and later Codex catalog probes without changing daemon environment. */
 export function writeCodexCatalogMode(home: string, mode: FakeCodexCatalogMode): void {
   writeFileSync(codexCatalogControlPath(home), `${mode}\n`);
+}
+
+/** Present a GitHub identity to the daemon while keeping all Git transport local. */
+export function configureFixtureGitHubOrigin(repo: string, cwd: string, repository: string): void {
+  const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args]);
+  const origin = join(repo, "..", "..", "origins", "demo-repo.git");
+  git("config", "core.sshCommand", `sh -c 'exec git upload-pack "$0"' '${origin.replaceAll("'", "'\\''")}'`);
+  git("config", "ssh.variant", "simple");
+  git("remote", "set-url", "origin", `ssh://git@github.com/${repository}.git`);
 }
 
 /**

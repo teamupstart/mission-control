@@ -1,6 +1,6 @@
 import {
   PullRequestDraftContestationSchema,
-  PullRequestDraftSchema,
+  PullRequestDraftSchema, PullRequestPublicationScopeSchema,
   PullRequestReviewBaseSchema,
 } from "./pull-request-writing.ts";
 import { LocalInspectorReviewSchema } from "./inspector-review.ts";
@@ -8199,6 +8199,7 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
   state: z.enum(["enabled", "disabled", "missing", "invalid", "unreadable"]), diagnostic: z.string().max(1000),
 });
 const WorkflowContextSnapshotFields = z.object({
+  pullRequestScope: PullRequestPublicationScopeSchema.nullable().optional(),
   pullRequestDraft: PullRequestDraftSchema.nullable().optional(),
   pullRequestDraftContestations: z.array(PullRequestDraftContestationSchema).max(10).optional(),
   pullRequestBase: PullRequestReviewBaseSchema.optional(),

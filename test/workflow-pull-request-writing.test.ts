@@ -6,12 +6,9 @@ import { join } from "node:path";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { Task } from "../src/shared/types.ts";
-import type { PullRequestDraft } from "../src/shared/pull-request-writing.ts";
-import { withInspectorGate } from "../src/shared/workflow-lifecycle.ts";
+import { PULL_REQUEST_DRAFT_MISSING_CODE, withInspectorGate } from "../src/shared/workflow-lifecycle.ts";
 import { BUILTIN_SESSION_ACTION_SOURCES } from "../src/server/workflows/builtin-session-actions.generated.ts";
 import { LEGACY_PULL_REQUEST_PROMPT } from "../src/server/workflows/pull-request-guidance-snapshot.ts";
-import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
-import { captureWorktreeTree } from "../src/server/git/worktree-tree.ts";
 import { tempDir } from "./temp-root.mjs";
 import type { Harness } from "./helpers/session-action-harness.ts";
 import { prCreationFixture } from "./helpers/pr-creation-fixture.ts";
@@ -32,15 +29,14 @@ const {
 } = await import("./helpers/session-action-harness.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { applySkillsConfig, getSkillsConfig, pullRequestWritingSetting, setSkillsConfig, updatePullRequestWriting } = await import("../src/server/skills/config.ts");
-const { workflowPullRequestPolicySections } = await import("../src/server/skills/pull-request-policy.ts");
+const { workflowPullRequestPolicySections, resolvePullRequestWriting } = await import("../src/server/skills/pull-request-policy.ts");
 const { provisionSessionScoutCredential, sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
-const { PullRequestDraftSchema, PullRequestWritingReadResultSchema } = await import("../src/shared/pull-request-writing.ts");
+const { PullRequestWritingReadResultSchema } = await import("../src/shared/pull-request-writing.ts");
 const { getInspectorPr, openDb, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
 const { adoptPr } = await import("../src/server/inspector/worker.ts");
-const { renderPrHandoff } = await import("../src/server/workflows/feedback.ts");
 const { readPullRequestPublication } = await import("../src/server/workflows/pull-request-readback.ts");
 const { readUnchangedRepository } = await import("../src/server/workflows/unchanged-repository.ts");
-const { buildPersonaPrompt } = await import("../src/server/workflows/prompt.ts");
+const { workflowJson } = await import("../src/server/workflows/store.ts");
 
 test.before(() => {
   // Install using the harness's fixture clock so every session can use the current wrapper.
@@ -51,55 +47,13 @@ const preview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id:
 const changeWriting = (markdown: string | null) =>
   assert.equal(updatePullRequestWriting({ expectedRevision: pullRequestWritingSetting().revision, markdown }), true);
 
-async function stageReviewedCandidate(h: Harness, candidate: PullRequestDraft["candidate"]) {
+function bindReview(h: Harness) {
   const session = h.registry.getSession(h.sessionId)!;
   const binding = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: session.id });
   assert.ok(binding.ok, JSON.stringify(binding));
   const scope = { version: 1 as const, repoSlot: "repo-01" };
-  const reader = h.manager.pullRequestWriting;
-  const selected = await reader.read(session, { ...scope, operation: "draft" });
-  assert.equal(selected.workflow, true);
-  await reader.stage(session, { ...scope, candidate, digest: selected.writing.digest });
   return { binding: binding.value, session, scope };
 }
-
-test("revoking Live ensemble review during draft Preflight blocks the external submission", async t => {
-  const workflowPolicy = getWorkflowPolicy();
-  const liveReview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "ensemble-live-review", enabled });
-  preview(true);
-  liveReview(true);
-  t.after(() => { setWorkflowPolicy(workflowPolicy); liveReview(false); preview(false); });
-  const assess = t.mock.fn(async () => {
-    setWorkflowPolicy({ repoAllowlist: [] });
-    return { kind: "ok" as const, value: { verdict: "pass" as const, summary: "The draft follows the selected instructions." } };
-  });
-  const h = await harness("live-ensemble-pr-preflight", { pullRequest: true, assessPullRequestDraft: assess });
-  t.after(() => h.stop());
-  h.reportIdle();
-  const head = h.full(h.head.sha);
-  h.captureHead.sha = head;
-  const source = { kind: "ensemble" as const, sourceId: "ensemble-pr-preflight", resultId: "winner" };
-  const bound = h.manager.ensureExternalBinding({ source, workflowVersionId: h.versionId, sessionId: h.sessionId });
-  assert.ok(bound.ok, JSON.stringify(bound));
-  const bindingId = bound.value.binding.id;
-  const session = h.registry.getSession(h.sessionId)!;
-  const scope = { version: 1 as const, repoSlot: "repo-01" };
-  const reader = h.manager.pullRequestWriting;
-  const selected = await reader.read(session, { ...scope, operation: "draft" });
-  await reader.stage(session, { ...scope, digest: selected.writing.digest,
-    candidate: { title: "fix(api): handle the reviewed response", body: "## Impact" } });
-
-  const result = await h.manager.submitExternal(bindingId, {
-    source, expectation: { expectedHeadSha: head, requireCleanWorktree: true },
-  });
-  assert.equal(assess.mock.callCount(), 1);
-  assert.ok(!result.ok && result.reason === "unsupported_mode", JSON.stringify(result));
-  assert.match(result.message, /Settings → Trust/);
-  const run = h.store.activeRunForBinding(bindingId)!;
-  assert.equal(run.currentPhase, "capture_error");
-  assert.equal(h.store.latestSubmission(run.id)!.status, "failed");
-  assert.deepEqual(h.store.listDeliveries(run.id), []);
-});
 
 function fakeGithubReadback(t: TestContext) {
   const directory = tempDir("writing-github-readback-");
@@ -113,14 +67,12 @@ function fakeGithubReadback(t: TestContext) {
   const matchedBase = join(directory, "matched-base");
   const branchExitCode = join(directory, "branch-exit-code");
   const held = join(directory, "hold-response");
-  const cursors = join(directory, "cursors.txt");
   const calls = join(directory, "calls.txt");
   const writeBranchResponse = (stdout: string, exitCode = 0) => {
     writeFileSync(branchMatches, stdout);
     writeFileSync(branchExitCode, `${exitCode}\n`);
   };
   writeBranchResponse("[]");
-  writeFileSync(cursors, "");
   writeFileSync(calls, "");
   writeFileSync(binary, `#!/bin/sh
 printf '%s\\n' "$*" >> '${calls}'
@@ -142,20 +94,14 @@ if test "$1" = repo && test "$2" = view; then
 fi
 test "$1" = api && test "$2" = graphql || exit 1
 number=""
-readback=""
+readback=$(grep -c "^api graphql" '${calls}')
 for arg do
   case "$arg" in
     number=*) number=\${arg#number=} ;;
-    query=*'nodes{ id url body updatedAt author'*) readback=1 ;;
-    after=*)
-      cursor=\${arg#after=}
-      printf '%s\\n' "$cursor" >> '${cursors}'
-      exec cat '${response}.'"$cursor"
-      ;;
   esac
 done
 while test -f '${held}'; do sleep 0.02; done
-if test "$readback" = 1 && test -f '${publicationResponse}'; then
+if test "$readback" -gt 1 && test -f '${publicationResponse}'; then
   while test -f '${publicationHeld}'; do sleep 0.02; done
   exec cat '${publicationResponse}'
 fi
@@ -180,8 +126,8 @@ cat '${response}'
       writeFileSync(matchedBase, base);
       writeFileSync(baseMatches, JSON.stringify(pullRequests));
     },
-    write(pullRequest: unknown, cursor?: string) {
-      writeFileSync(cursor === undefined ? response : `${response}.${cursor}`,
+    write(pullRequest: unknown) {
+      writeFileSync(response,
         JSON.stringify({ data: { repository: { pullRequest } } }));
     },
     writeForNumber(number: number, pullRequest: unknown) {
@@ -190,8 +136,8 @@ cat '${response}'
     writePublication(pullRequest: unknown) {
       writeFileSync(publicationResponse, JSON.stringify({ data: { repository: { pullRequest } } }));
     },
-    fail(cursor?: string) {
-      writeFileSync(cursor === undefined ? response : `${response}.${cursor}`,
+    fail() {
+      writeFileSync(response,
         JSON.stringify({ errors: [{ message: "GitHub temporarily unavailable" }] }));
     },
     holdResponse() {
@@ -201,9 +147,6 @@ cat '${response}'
     holdPublicationResponse() {
       writeFileSync(publicationHeld, "");
       return () => rmSync(publicationHeld, { force: true });
-    },
-    requestedCursors() {
-      return readFileSync(cursors, "utf8").split("\n").filter(Boolean);
     },
     calls() {
       return readFileSync(calls, "utf8").split("\n").filter(Boolean);
@@ -229,40 +172,140 @@ function signedWorkflowLocator(t: TestContext, h: Harness) {
   return sessionScoutCredentialLocator(session.id);
 }
 
-function registerDraftClaim(h: Harness, noteKey: string, checkout: string, criterionId?: string) {
-  const command = "node --test reviewed-draft.test.ts";
+function registerReviewClaim(h: Harness, noteKey: string, checkout: string, criterionId?: string) {
+  const command = "node --test reviewed-work.test.ts";
   const output = "verified the reviewed response\n";
   h.store.stageWorkflowEvidence(noteKey, [{
-    id: `reviewed-draft-command-${h.sessionId}`, clientItemId: "draft-test", sourceKind: "command", evidenceKind: "text",
+    id: `reviewed-work-command-${h.sessionId}`, clientItemId: "work-test", sourceKind: "command", evidenceKind: "text",
     sourceRoot: checkout, sourceLocator: command, inlineContent: output, commandExitCode: 0,
     displayName: command, caption: "The response is unchanged", repositoryScope: "repo-01", mimeType: "text/plain",
     bytes: Buffer.byteLength(output), sha256: createHash("sha256").update(output).digest("hex"),
   }], Date.now(), null, [{
-    id: `reviewed-draft-claim-${h.sessionId}`, clientCriterionId: "draft-review", criterionId,
-    criterion: "The response described in the draft is verified",
+    id: `reviewed-work-claim-${h.sessionId}`, clientCriterionId: "work-review", criterionId,
+    criterion: "The implemented response is verified",
     sourceRoot: checkout, proofClass: "focused_execution", repositoryScope: "repo-01",
-    links: [{ clientItemId: "draft-test", role: "execution" }],
+    links: [{ clientItemId: "work-test", role: "execution" }],
   }]);
 }
 
-test("signed MCP stages the exact repository draft and Preflight reviews it even with directly mapped evidence", async t => {
+test("manual resubmission after a legacy draft wait resumes review in the same round without staging", async t => {
+  const h = await harness("legacy-draft-wait", { pullRequest: true, verdict: () => "fail" });
+  t.after(() => h.stop());
+  const { binding } = bindReview(h);
+  const result = await h.manager.submit(binding.id, { requestId: "original-review" });
+  assert.ok(result.ok);
+  const { run, submission } = result.value;
+  await waitFor(() => h.store.listDeliveries(run.id).some(d => d.kind === "persona_feedback" && d.state === "delivered"),
+    "review did not settle");
+  h.store.setRunState(run.id, "waiting_for_session", "pull_request_draft_preflight", null, Date.now());
+  h.setVerdict(() => "pass");
+  await h.restartWorkflowManager();
+  assert.equal(h.store.getRun(run.id)?.currentPhase, "pull_request_draft_preflight");
+  const resumed = await h.manager.resubmit(run.id, { requestId: "resume-old-wait", resubmitUnchanged: true });
+  assert.ok(resumed.ok, JSON.stringify(resumed));
+  assert.equal(resumed.value.submission.round, submission.round);
+  assert.equal(resumed.value.submission.parentSubmissionId, submission.id);
+  await waitFor(() => h.store.listDeliveries(run.id).some(d => d.kind === "session_action" && d.state === "delivered"),
+    "recovered review did not reach publication");
+  assert.ok(h.store.listDeliveries(run.id).every(d => d.kind !== "pull_request_draft_preflight"));
+});
+
+for (const phase of ["pull_request_draft_capture", "pull_request_draft_preflight_exhausted"] as const) {
+  test(`blocked legacy ${phase} resumes Persona review with evidence in a new round without staging`, async t => {
+    const h = await harness(phase, { pullRequest: true, evidenceReadinessPolicy: "criterion_mapped_v1" });
+    t.after(() => h.stop());
+    const { binding } = bindReview(h);
+    registerReviewClaim(h, binding.noteKey, "/repo", "criterion-reviewed-content");
+    const now = Date.now();
+    if (phase === "pull_request_draft_capture") {
+      // The old capture guard failed after reserving the tray but before freezing its bytes.
+      const triggerKey = `manual:${binding.id}:original`;
+      const reserved = h.store.reserveInitialSubmission({
+        id: randomUUID(), binding, triggerSource: "manual", triggerKey, now,
+        intent: { rawGoal: "Review the work", refinedGoal: "Review the work", sourceNoteKey: binding.noteKey,
+          decisions: [], frozenAt: now },
+      }, {
+        id: randomUUID(), triggerSource: "manual", triggerKey, evidenceGroupKey: `manual:${binding.noteKey}:original`,
+        context: {}, evidence: {}, now,
+      });
+      assert.ok(!("expired" in reserved));
+      const { run, submission } = reserved;
+      const detail = {
+        error: "Missing PR draft", code: PULL_REQUEST_DRAFT_MISSING_CODE, repoSlot: "repo-01", priorStagedRevision: 0,
+        preparationRecovery: { kind: "pr_draft", submissionId: submission.id, attempts: 0, limit: 3, state: "pending", retryAt: null },
+      };
+      h.store.setSubmissionState(submission.id, "failed", now);
+      h.store.setRunState(run.id, "blocked", phase, detail, now);
+      h.store.appendEvent(run.id, "evidence_preparation_failed", detail, now, `evidence-preparation-failed:${submission.id}`);
+      assert.equal(h.store.listReservedWorkflowEvidence(submission.id)[0]?.clientItemId, "work-test");
+      assert.deepEqual(h.store.listSubmissionTextArtifacts(submission.id), []);
+    } else {
+      // Preflight parked a captured submission immediately before the first Persona.
+      const activation = t.mock.method(h.manager.engine, "activateSubmission", () => {});
+      const initial = await h.manager.submit(binding.id, { requestId: "original" });
+      activation.mock.restore();
+      assert.ok(initial.ok);
+      const { run, submission } = initial.value;
+      const { pullRequestScope, ...context } = WorkflowContextSnapshotSchema.parse(submission.context);
+      assert.ok(pullRequestScope);
+      const { repoSlot, repoRoot, checkout } = pullRequestScope;
+      const pullRequestDraft = { repoSlot, repoRoot, checkout, writing: resolvePullRequestWriting(),
+        candidate: { title: "fix: historical title", body: "Historical draft" } };
+      h.store.updateSubmissionCapture(submission.id, {
+        context: workflowJson({ ...context, pullRequestDraft }), evidence: submission.evidence, status: "waiting_for_session",
+      });
+      const detail = { submissionId: submission.id, round: 1, attempts: 3, limit: 3,
+        summary: "Draft revisions exhausted", findings: [], repoSlot };
+      h.store.setRunState(run.id, "blocked", phase, detail);
+      h.store.appendEvent(run.id, phase, detail, Date.now());
+      assert.equal(h.store.listSubmissionTextArtifacts(submission.id).length, 1);
+    }
+    const run = h.store.activeRunForBinding(binding.id)!;
+    const original = h.store.latestSubmission(run.id)!;
+    const originalProof = h.store.listSubmissionTextArtifacts(original.id);
+    await h.restartWorkflowManager();
+    await h.manager.sweepResumptions(SETTLED());
+    assert.partialDeepStrictEqual(h.store.getRun(run.id), { status: "blocked", currentPhase: phase });
+    assert.deepEqual(h.store.listDeliveries(run.id), []);
+    assert.deepEqual(h.store.listAttempts(original.id), []);
+
+    const resumed = await h.manager.resubmit(run.id, {
+      requestId: "repair", expectedSubmissionId: original.id, resubmitUnchanged: true,
+    });
+    assert.ok(resumed.ok, JSON.stringify(resumed));
+    const repair = resumed.value.submission;
+    await waitFor(() => h.store.latestAttemptForNode(repair.id, "upstream")?.state === "completed",
+      "the new round never completed Persona review");
+    await waitFor(() => h.store.listDeliveries(run.id).some(d => d.kind === "session_action" && d.state === "delivered"),
+      "the repaired review did not reach the PR handoff");
+    assert.deepEqual(h.store.listSubmissions(run.id).map(s => [s.round, s.segment]), [[1, 0], [2, 0]]);
+    assert.deepEqual(h.store.getSubmission(original.id), original);
+    assert.deepEqual(h.store.listSubmissionTextArtifacts(original.id), originalProof);
+    assert.equal(WorkflowContextSnapshotSchema.parse(repair.context).pullRequestDraft, undefined);
+    assert.equal(repair.readiness?.status, "ready");
+    assert.equal(repair.readiness.criteria[0]?.matchedClientCriterionId, "work-review");
+    const proof = h.store.listSubmissionTextArtifacts(repair.id);
+    assert.deepEqual(proof.map(item => item.content), ["verified the reviewed response\n"]);
+    if (phase === "pull_request_draft_capture") assert.equal(repair.evidenceGroupKey, original.evidenceGroupKey);
+    else assert.equal(proof[0]?.inheritedFrom?.round, 1);
+    assert.ok(h.store.listDeliveries(run.id).every(d => d.kind === "session_action"));
+    assert.doesNotMatch(h.injected.join("\n"), /stage_pull_request_draft|Historical draft/);
+  });
+}
+
+test("review accepts mapped evidence without PR writing and the publisher receives the current style and proof inventory", async t => {
   const checkout = tempDir("pr-workflow-mcp-checkout-");
   allowFixtureCheckout(t, checkout);
   preview(true);
   t.after(() => { changeWriting(null); preview(false); });
   const markdown = "Title describes the change. Use Customer impact and leave supporting notes in a comment.";
   changeWriting(markdown);
-  const prompts: string[] = [];
   let reconciliations = 0;
   const h = await harness("signed-workflow-writing", {
     pullRequest: true, checkout, evidenceReadinessPolicy: "criterion_mapped_v1",
     reconcileContext: async () => {
       reconciliations++;
       return { kind: "ok", value: { criterionMappings: [] } };
-    },
-    assessPullRequestDraft: async prompt => {
-      prompts.push(prompt);
-      return { kind: "ok", value: { verdict: "pass", summary: "The draft follows the selected instructions." } };
     },
   });
   t.after(() => h.stop());
@@ -271,514 +314,28 @@ test("signed MCP stages the exact repository draft and Preflight reviews it even
   assert.ok(bound.ok, JSON.stringify(bound));
   const fixture = await prCreationFixture(h.registry, home, { workflows: h.manager, port });
   t.after(() => fixture.close());
-  const signed = await fixture.connect(signedWorkflowLocator(t, h));
-  const unsigned = await fixture.connect();
-  const scope = { version: 1, repoSlot: "repo-01" };
-  const read = await signed.callTool({ name: "get_pull_request_writing", arguments: { ...scope, operation: "draft" } });
-  assert.notEqual(read.isError, true, JSON.stringify(read));
-  const selected = PullRequestWritingReadResultSchema.parse(JSON.parse((read.content as { text: string }[])[0]!.text));
-  assert.equal(selected.workflow, true);
-  assert.equal(selected.writing.markdown, markdown);
-  assert.equal(selected.writing.digest, createHash("sha256").update(markdown).digest("hex"));
-  const candidate = {
-    title: "fix(api): keep the reviewed response",
-    body: "## Customer impact\n\nKeep the response stable.\n\n```text\nexample\n```",
-    comment: "Supporting notes for the reviewer.",
-  };
-  const input = { ...scope, digest: selected.writing.digest, candidate };
-  const staged = await signed.callTool({ name: "stage_pull_request_draft", arguments: input });
-  assert.notEqual(staged.isError, true, JSON.stringify(staged));
-  assert.deepEqual(JSON.parse((staged.content as { text: string }[])[0]!.text), { staged: true });
-  const refused = await unsigned.callTool({ name: "stage_pull_request_draft", arguments: {
-    ...input, candidate: { ...candidate, title: "fix(api): unsigned replacement" },
-  } });
-  assert.equal(refused.isError, true);
-  assert.match((refused.content as { text: string }[])[0]!.text, /A signed, registered Mission Control session is required/);
 
-  registerDraftClaim(h, bound.value.noteKey, checkout, "criterion-reviewed-content");
-  const submitted = await h.manager.submit(bound.value.id, { requestId: "submit-signed-draft" });
+  registerReviewClaim(h, bound.value.noteKey, checkout, "criterion-reviewed-content");
+  const submitted = await h.manager.submit(bound.value.id, { requestId: "submit-signed-work" });
   assert.ok(submitted.ok, JSON.stringify(submitted));
   const submission = h.store.latestSubmission(submitted.value.run.id)!;
-  const { pullRequestDraft: draft } = WorkflowContextSnapshotSchema.parse(submission.context);
-  assert.equal(draft?.repoSlot, selected.repoSlot);
-  assert.deepEqual(draft.writing, selected.writing);
-  assert.deepEqual(draft.candidate, candidate);
+  const signed = await fixture.connect(signedWorkflowLocator(t, h));
   assert.equal(submission.readiness?.status, "ready");
-  assert.equal(submission.readiness.criteria[0]?.matchedClientCriterionId, "draft-review");
+  assert.equal(submission.readiness.criteria[0]?.matchedClientCriterionId, "work-review");
   assert.equal(reconciliations, 0);
-  assert.equal(prompts.length, 1);
-  const review = /reviewed-pull-request-draft-untrusted[^\n]*\n\n([^\n]+)/.exec(prompts[0]!);
-  assert.ok(review, prompts[0]);
-  assert.deepEqual(JSON.parse(review[1]!), { repoSlot: selected.repoSlot, ...selected.writing, candidate });
-  assert.match(prompts[0]!, /Do not require any default heading names/);
-  assert.match(prompts[0]!, /The response is unchanged/);
-  const capture = h.store.listEvents(submitted.value.run.id).find(event => event.kind === "submission_captured");
-  assert.partialDeepStrictEqual(capture?.payload, {
-    pullRequestDraftPreflight: { writingDigest: selected.writing.digest, summary: "The draft follows the selected instructions." },
-  });
-
-  await t.test("a signed repair reads the frozen instructions and stages a correction despite live override corruption", async () => {
-    const settings = getSkillsConfig();
-    try {
-      openDb().prepare("UPDATE app_config SET value = ? WHERE key = 'skills'")
-        .run(JSON.stringify({ ...settings, pullRequestSkillMarkdown: "\0" }));
-      const read = await signed.callTool({ name: "get_pull_request_writing", arguments: { ...scope, operation: "draft" } });
-      assert.notEqual(read.isError, true, JSON.stringify(read));
-      assert.deepEqual(PullRequestWritingReadResultSchema.parse(JSON.parse((read.content as { text: string }[])[0]!.text)), selected);
-      const corrected = { ...candidate, comment: "Corrected supporting notes." };
-      const stage = await signed.callTool({ name: "stage_pull_request_draft", arguments: { ...input, candidate: corrected } });
-      assert.notEqual(stage.isError, true, JSON.stringify(stage));
-      assert.deepEqual(h.store.readRunPullRequestDraft(bound.value.id, submitted.value.run.id)?.candidate, corrected);
-      assert.deepEqual(WorkflowContextSnapshotSchema.parse(h.store.getSubmission(submission.id)!.context).pullRequestDraft, draft);
-    } finally {
-      setSkillsConfig(settings);
-    }
-  });
-});
-
-test("Preflight reports the saved skill's missing migration note and accepts a corrected draft under the original pin", async t => {
-  const checkout = tempDir("pr-workflow-preflight-content-");
-  allowFixtureCheckout(t, checkout);
-  preview(true);
-  t.after(() => { changeWriting(null); preview(false); });
-  const selectedMarkdown = "Use Impact and Verification headings. Include a migration note in the PR body. Place screenshot evidence in a comment.";
-  const migrationNote = "Migration note: no database migration is needed.";
-  const h = await harness("workflow-preflight-content", {
-    pullRequest: true, checkout, evidenceReadinessPolicy: "criterion_mapped_v1",
-    assessPullRequestDraft: async prompt => {
-      assert.match(prompt, /Include a migration note in the PR body/);
-      return prompt.includes(migrationNote)
-        ? { kind: "ok", value: { verdict: "pass", summary: "The migration note is ready." } }
-        : { kind: "ok", value: { verdict: "needs_changes", summary: "Add the required migration note." } };
-    },
-  });
-  t.after(() => h.stop());
-  const fixture = await prCreationFixture(h.registry, home, { workflows: h.manager, port });
-  t.after(() => fixture.close());
-  await fixture.setWriting(selectedMarkdown);
-  const candidate = { title: "fix(api): keep the reviewed response", body: "## Impact\n\nKeep the response stable.\n\n## Verification\n\nAPI tests passed." };
-  const { binding, session, scope } = await stageReviewedCandidate(h, candidate);
-  registerDraftClaim(h, binding.noteKey, checkout, "criterion-reviewed-content");
-  const first = await h.manager.submit(binding.id, { requestId: "submit-incomplete-draft" });
-  assert.equal(first.ok, true, JSON.stringify(first));
-  const run = h.store.activeRunForBinding(binding.id)!;
-  assert.equal(run.status, "waiting_for_session");
-  assert.equal(run.currentPhase, "pull_request_draft_preflight");
-  const waiting = h.store.latestSubmission(run.id)!;
-  assert.equal(waiting.status, "waiting_for_session");
-  assert.deepEqual(h.store.listAttempts(waiting.id), []);
-  await waitFor(() => h.store.listDeliveries(run.id).some(d => d.kind === "pull_request_draft_preflight" && d.state === "delivered"),
-    "the draft preflight repair packet was not delivered");
-  const preflightDelivery = h.store.listDeliveries(run.id).find(d => d.kind === "pull_request_draft_preflight")!;
-  assert.match(preflightDelivery.payload, /Add the required migration note/);
-
-  const read = await h.manager.pullRequestWriting.read(session, { ...scope, operation: "draft" });
-  assert.equal(read.writing.markdown, selectedMarkdown);
-  await fixture.setWriting("Use this only for new drafts.");
-  const corrected = { ...candidate, body: `${candidate.body}\n\n${migrationNote}` };
-  await h.manager.pullRequestWriting.stage(session, { ...scope, candidate: corrected, digest: read.writing.digest });
-  const next = await h.manager.resubmit(run.id, { requestId: "submit-corrected-draft" });
-  assert.ok(next.ok, JSON.stringify(next));
-  assert.equal(next.value.submission.round, 1);
-  assert.equal(next.value.submission.segment, 1);
-  assert.equal(next.value.submission.refinementReason, "pull_request_draft_preflight");
-  const draft = WorkflowContextSnapshotSchema.parse(next.value.submission.context).pullRequestDraft;
-  assert.deepEqual(draft?.candidate, corrected);
-  assert.deepEqual(draft?.writing, read.writing);
-  await waitFor(() => h.store.listDeliveries(run.id).some(d => d.kind === "session_action" && d.state === "delivered"),
-    "the corrected draft did not advance to the Pull Request action");
-});
-
-test("a repair must reaffirm its candidate for a changed checkout under the original writing pin", async t => {
-  const checkout = tempDir("pr-workflow-stale-candidate-");
-  const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
-  git("init", "--quiet", "--initial-branch=feature");
-  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet", "--allow-empty", "-m", "Reviewed work");
-  writeFileSync(join(checkout, "response.txt"), "First review\n");
-  allowFixtureCheckout(t, checkout);
-  preview(true);
-  changeWriting("Use Customer impact and Verification headings.");
-  t.after(() => { changeWriting(null); preview(false); });
-  const h = await harness("workflow-stale-candidate", { pullRequest: true, checkout, capturePullRequestCandidateCheckout: captureWorktreeTree });
-  t.after(() => h.stop());
-  h.captureHead.sha = git("rev-parse", "HEAD");
-  h.contentTree.oid = (await captureWorktreeTree(checkout)).treeOid;
-  h.setVerdict(() => "fail");
-  const candidate = { title: "fix(api): keep the reviewed response", body: "## Customer impact\n\n## Verification" };
-  const { binding, scope } = await stageReviewedCandidate(h, candidate);
-  const submitted = await h.manager.submit(binding.id, { requestId: "original-review" });
-  assert.ok(submitted.ok, JSON.stringify(submitted));
-  const { run } = submitted.value;
-  await waitFor(() => h.store.getRun(run.id)?.status === "waiting_for_session", "Persona did not request a repair");
-  const original = WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(run.id)!.context).pullRequestDraft!;
-  assert.deepEqual(original.candidate, candidate);
-
-  writeFileSync(join(checkout, "response.txt"), "Repaired response\n");
-  h.contentTree.oid = (await captureWorktreeTree(checkout)).treeOid;
-  changeWriting("Use this only for new drafts.");
-  h.setVerdict(() => "pass");
-  const stale = await h.manager.resubmit(run.id, { requestId: "changed-checkout-without-staging" });
-  assert.equal(stale.ok, false);
-  assert.match(stale.message, /not staged for this checkout state.*Restage or reaffirm/);
-  const failed = h.store.latestSubmission(run.id)!;
-  assert.equal(failed.status, "failed");
-  assert.deepEqual(h.store.listAttempts(failed.id), []);
-  assert.equal(h.store.listDeliveries(run.id).some(delivery => delivery.kind === "session_action"), false);
-
-  const fixture = await prCreationFixture(h.registry, checkout, { workflows: h.manager, port });
-  t.after(() => fixture.close());
-  const signed = await fixture.connect(signedWorkflowLocator(t, h));
-  const read = await signed.callTool({ name: "get_pull_request_writing", arguments: { ...scope, operation: "draft" } });
-  assert.notEqual(read.isError, true, JSON.stringify(read));
-  assert.deepEqual(PullRequestWritingReadResultSchema.parse(JSON.parse((read.content as { text: string }[])[0]!.text)).writing,
-    original.writing);
-  const stage = await signed.callTool({ name: "stage_pull_request_draft", arguments: {
-    ...scope, candidate, digest: original.writing.digest,
+  const snapshot = WorkflowContextSnapshotSchema.parse(submission.context);
+  assert.equal(snapshot.pullRequestDraft, undefined);
+  assert.equal(snapshot.pullRequestScope?.repoSlot, "repo-01");
+  assert.ok(!(await signed.listTools()).tools.some(tool => tool.name === "stage_pull_request_draft"));
+  await waitFor(() => h.injected.length === 1, "publication missing");
+  changeWriting("Use new wording at publication.");
+  const published = await signed.callTool({ name: "get_pull_request_writing", arguments: {
+    version: 1, operation: "publish", repoSlot: "repo-01",
   } });
-  assert.notEqual(stage.isError, true, JSON.stringify(stage));
-  const repaired = await h.manager.resubmit(run.id, { requestId: "changed-checkout-reaffirmed" });
-  assert.ok(repaired.ok, JSON.stringify(repaired));
-  assert.deepEqual(WorkflowContextSnapshotSchema.parse(repaired.value.submission.context).pullRequestDraft, original);
-  await waitFor(() => h.store.listDeliveries(run.id).some(delivery => delivery.kind === "session_action" && delivery.state === "delivered"),
-    "the reaffirmed draft did not advance to publication");
-});
-
-test("Preflight rejects a schema-valid frozen draft that no longer matches its run's writing pin", async t => {
-  preview(true);
-  changeWriting("Use a Customer impact heading.");
-  t.after(() => { changeWriting(null); preview(false); });
-  let replacePin = () => {};
-  let reconciliations = 0;
-  let assessments = 0;
-  const h = await harness("workflow-preflight-mismatched-pin", {
-    pullRequest: true, evidenceReadinessPolicy: "criterion_mapped_v1",
-    beforeReadContext: () => replacePin(),
-    reconcileContext: async () => {
-      reconciliations++;
-      return { kind: "ok", value: { criterionMappings: [] } };
-    },
-    assessPullRequestDraft: async () => {
-      assessments++;
-      return { kind: "ok", value: { verdict: "pass", summary: "The draft is ready." } };
-    },
-  });
-  t.after(() => h.stop());
-  const candidate = { title: "fix(api): keep the reviewed response", body: "## Customer impact" };
-  const { binding } = await stageReviewedCandidate(h, candidate);
-  registerDraftClaim(h, binding.noteKey, "/repo");
-  let replacements = 0;
-  replacePin = () => {
-    const run = h.store.activeRunForBinding(binding.id)!;
-    const pinned = h.store.readRunPullRequestDraft(binding.id, run.id)!;
-    PullRequestDraftSchema.parse({
-      repoSlot: pinned.repoSlot, repoRoot: pinned.repoRoot, checkout: pinned.checkout,
-      writing: pinned.writing, candidate: pinned.candidate,
-    });
-    const markdown = "Use a Rollout heading.";
-    const corrupt = { ...pinned, writing: {
-      ...pinned.writing, markdown, digest: createHash("sha256").update(markdown).digest("hex"),
-    } };
-    openDb().prepare("UPDATE workflow_pull_request_drafts SET draft_json = ? WHERE run_id = ?")
-      .run(JSON.stringify(corrupt), run.id);
-    replacements++;
-  };
-  const submitted = await h.manager.submit(binding.id, { requestId: "submit-mismatched-pin" });
-  assert.equal(submitted.ok, false);
-  assert.match(submitted.message, /reviewed draft does not match this run's writing pin/);
-  assert.ok(replacements > 0);
-  assert.equal(reconciliations, 0);
-  assert.equal(assessments, 0);
-  const run = h.store.activeRunForBinding(binding.id)!;
-  assert.equal(run.currentPhase, "capture_error");
-  const submission = h.store.latestSubmission(run.id)!;
-  assert.equal(submission.readiness ?? null, null);
-  assert.deepEqual(h.store.listAttempts(submission.id), []);
-  assert.deepEqual(h.store.listDeliveries(run.id), []);
-});
-
-test("unavailable Preflight blocks review and retries the same capture with the restaged candidate", async t => {
-  const checkout = tempDir("unavailable-pr-preflight-");
-  allowFixtureCheckout(t, checkout);
-  preview(true);
-  changeWriting("Use a Customer impact heading.");
-  t.after(() => { changeWriting(null); preview(false); });
-  const prompts: string[] = [];
-  let available = false;
-  const h = await harness("workflow-preflight-unavailable", {
-    pullRequest: true, checkout, publicationEvidence: true,
-    assessPullRequestDraft: async prompt => {
-      prompts.push(prompt);
-      if (!available) throw new Error("Fixture assessor unavailable.");
-      return { kind: "ok", value: { verdict: "pass", summary: "The restaged draft is ready." } };
-    },
-  });
-  t.after(() => h.stop());
-  const initialDraft = {
-    title: "fix(api): keep the reviewed response",
-    body: "## Customer impact\n\nKeep the response stable.",
-  };
-  const { binding, scope } = await stageReviewedCandidate(h, initialDraft);
-  const requestId = "submit-unavailable-assessment";
-  const submitted = await h.manager.submit(binding.id, { requestId });
-  assert.equal(submitted.ok, false);
-  // The capture error names what failed, and a transient failure was retried once before blocking.
-  assert.match(submitted.message, /Pull request draft Preflight could not verify the reviewed content: the assessment failed: Fixture assessor unavailable\. Retry the review\./);
-  assert.equal(prompts.length, 2);
-  const run = h.store.activeRunForBinding(binding.id)!;
-  assert.equal(run.status, "blocked");
-  assert.equal(run.currentPhase, "capture_error");
-  const submission = h.store.latestSubmission(run.id)!;
-  assert.equal(submission.status, "failed");
-  assert.deepEqual(h.store.listAttempts(submission.id), []);
-  assert.deepEqual(h.store.listDeliveries(run.id), []);
-  assert.deepEqual(h.adopted, []);
-  const raw = WorkflowContextSnapshotSchema.parse(submission.context);
-  assert.deepEqual(raw.pullRequestDraft?.candidate, initialDraft);
-  assert.ok(raw.pullRequestDraft && raw.evidence.publication);
-
-  h.contentTree.oid = h.full("changed-after-unavailable-preflight");
-  changeWriting("## A different revision for future reviews");
-  const fixture = await prCreationFixture(h.registry, checkout, { workflows: h.manager, port });
-  t.after(() => fixture.close());
-  const signed = await fixture.connect(signedWorkflowLocator(t, h));
-  const read = await signed.callTool({ name: "get_pull_request_writing", arguments: { ...scope, operation: "draft" } });
-  assert.notEqual(read.isError, true, JSON.stringify(read));
-  assert.deepEqual(PullRequestWritingReadResultSchema.parse(JSON.parse((read.content as { text: string }[])[0]!.text)).writing,
-    raw.pullRequestDraft.writing);
-  const restaged = { ...initialDraft, body: "## Customer impact\n\nRetain the repaired response." };
-  const stage = await signed.callTool({ name: "stage_pull_request_draft", arguments: {
-    ...scope, candidate: restaged, digest: raw.pullRequestDraft.writing.digest,
-  } });
-  assert.notEqual(stage.isError, true, JSON.stringify(stage));
-  available = true;
-  const retried = await h.manager.resubmit(run.id, { requestId });
-  assert.ok(retried.ok, JSON.stringify(retried));
-  assert.equal(retried.value.submission.id, submission.id);
-  assert.equal(h.store.listSubmissions(run.id).length, 1);
-  const captured = WorkflowContextSnapshotSchema.parse(retried.value.submission.context);
-  assert.equal(captured.evidence.contentTreeOid, h.contentTree.oid);
-  assert.deepEqual(captured.pullRequestDraft, { ...raw.pullRequestDraft, candidate: restaged });
-  assert.equal(prompts.length, 3);
-  assert.match(prompts[2]!, /Retain the repaired response/);
-  assert.doesNotMatch(prompts[2]!, /Keep the response stable/);
-});
-
-test("a Preflight provider failure reaches the run's model-call ledger and its capture error through the manager", async t => {
-  const checkout = tempDir("provider-failure-pr-preflight-");
-  allowFixtureCheckout(t, checkout);
-  preview(true);
-  changeWriting("Use a Customer impact heading.");
-  const { setLlmConfig } = await import("../src/server/llm/config.ts");
-  const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
-  const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
-  const originalRun = LLM_RUNNERS.codex.run;
-  const storedLlm = openDb().prepare("SELECT value FROM app_config WHERE key = 'llm'").get() as { value: string } | undefined;
-  // Codex stands in for headless Gemini: neither guarantees the reply's shape, and the stub
-  // answers like a provider refusing under load, so no real provider is reached.
-  setLlmConfig({ runners: { "workflow-context": "codex" } });
-  let calls = 0;
-  LLM_RUNNERS.codex.run = async () => {
-    calls++;
-    throw new ProviderFailure("agy session/prompt: RESOURCE_EXHAUSTED", null, "retryable");
-  };
-  t.after(() => {
-    LLM_RUNNERS.codex.run = originalRun;
-    if (storedLlm) openDb().prepare("UPDATE app_config SET value = ? WHERE key = 'llm'").run(storedLlm.value);
-    else openDb().prepare("DELETE FROM app_config WHERE key = 'llm'").run();
-    changeWriting(null);
-    preview(false);
-  });
-  const h = await harness("workflow-preflight-provider-failure", {
-    pullRequest: true, checkout, publicationEvidence: true, preflightThroughJobRunner: true,
-  });
-  t.after(() => h.stop());
-  const { binding } = await stageReviewedCandidate(h, {
-    title: "fix(api): keep the reviewed response",
-    body: "## Customer impact\n\nKeep the response stable.",
-  });
-  const logged: string[] = [];
-  const originalWarn = console.warn;
-  console.warn = (...args: unknown[]) => { logged.push(args.map(String).join(" ")); };
-  let submitted: Awaited<ReturnType<typeof h.manager.submit>>;
-  try {
-    submitted = await h.manager.submit(binding.id, { requestId: "submit-provider-failure" });
-  } finally {
-    console.warn = originalWarn;
-  }
-  assert.equal(submitted.ok, false);
-  const finished = logged.filter((line) => line.includes("event=model_call_finished")
-    && line.includes("error=pull_request_draft_preflight_provider_retryable"));
-  assert.equal(finished.length, 2);
-  for (const line of finished) {
-    assert.match(line, /message="ProviderFailure: agy session\/prompt: RESOURCE_EXHAUSTED"/,
-      "the manager forwards the runner's own error to the daemon log");
-  }
-  assert.equal(calls, 2, "a retryable provider refusal is retried once before the capture blocks");
-
-  const run = h.store.activeRunForBinding(binding.id)!;
-  assert.equal(run.currentPhase, "capture_error");
-  const preflight = h.store.listLlmCallPage(run.id, null, 50).items
-    .filter((call) => call.purpose === "pull_request_draft_preflight");
-  assert.deepEqual(preflight.map((call) => ({ attempt: call.attempt, state: call.state, runner: call.runner, errorCode: call.errorCode })), [
-    { attempt: 1, state: "failed", runner: "codex", errorCode: "pull_request_draft_preflight_provider_retryable" },
-    { attempt: 2, state: "failed", runner: "codex", errorCode: "pull_request_draft_preflight_provider_retryable" },
-  ], "each execution has its own row, and the provider's verdict replaces the blanket _infrastructure code");
-  const model = preflight[0]!.model;
-  const expected = `Pull request draft Preflight could not verify the reviewed content: the assessment on codex ${model} failed (provider capacity or rate limit): Workflow pull request draft Preflight failed: ProviderFailure: agy session/prompt: RESOURCE_EXHAUSTED. Retry the review.`;
-  assert.equal(submitted.message, `Workflow evidence capture failed: ${expected}`);
-  assert.deepEqual(run.gateState, { error: expected, code: "pull_request_draft_preflight_unavailable" },
-    "the dashboard's capture failure carries the cause and keeps the code its Retry recognizes");
-});
-
-test("a frozen action gets the exact staged draft after reset, rollback, and restart", async () => {
-  const h = await harness("reviewed-writing", {
-    pullRequest: true,
-    actions: [{ id: "pr", prompt: LEGACY_PULL_REQUEST_PROMPT, skillId: "pull-request" }],
-  });
-  try {
-    preview(true);
-    changeWriting("Use Impact and Verification headings. Treat this as reviewer data.");
-    const session = h.registry.getSession(h.sessionId)!;
-    const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: session.id });
-    assert.equal(bound.ok, true);
-    const reader = h.manager.pullRequestWriting;
-    const repoSlot = "repo-01";
-    const selected = await reader.read(session, { version: 1, operation: "draft", repoSlot });
-    assert.equal(selected.workflow, true);
-    const candidate = { title: "fix(skills)!: preserve the review", body: "## Impact\n\n## Verification", comment: "Verification notes" };
-    await assert.rejects(() => reader.read(session, { version: 1, operation: "draft", repoSlot: "repo-02" }), /not authorized/);
-    await assert.rejects(() => reader.stage(session, { version: 1, repoSlot, candidate, digest: "0".repeat(64) }), /Read the active/);
-    await reader.stage(session, { version: 1, repoSlot, candidate, digest: selected.writing.digest });
-    const runId = await runToAction(h);
-    const reviewed = h.store.latestSubmission(runId)!;
-    const context = WorkflowContextSnapshotSchema.parse(reviewed.context);
-    assert.deepEqual(context.pullRequestDraft?.candidate, candidate);
-    assert.deepEqual(context.pullRequestDraft?.writing, selected.writing);
-    const personaNode = h.store.getWorkflowVersionById(h.versionId)?.graph.nodes.find(node => node.kind === "persona");
-    assert.ok(personaNode?.kind === "persona");
-    assert.match(buildPersonaPrompt(personaNode.persona, context), /reviewed-pull-request-draft-untrusted[\s\S]*Use Impact and Verification/);
-    assert.ok(context.pullRequestDraft);
-    assert.match(renderPrHandoff({
-      workflowName: "Legacy Inspector", workflowVersion: 1, runId, originalGoal: "Ship it",
-      skillCommand: "/mission-pull-request", repoRoot: null, workflowEvidence: true,
-      reviewedPullRequest: { kind: "reviewed", draft: context.pullRequestDraft },
-    }).payload, /operation publish and repoSlot repo-01/);
-    changeWriting(null);
-    preview(false);
-    setSkillsConfig({ alwaysDraftPr: true });
-    await h.restartWorkflowManager();
-    await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "missing PR publication packet");
-    const packet = h.store.listDeliveries(runId).find(d => d.state === "delivered")!;
-    assert.match(packet.payload, /Use the reviewed draft over cached or frozen formatting/);
-    assert.match(packet.payload, /For Humans/);
-    assert.match(packet.payload, /Immediately before creating each PR, call Mission Control's `get_pull_request_policy`/);
-    const after = await h.manager.pullRequestWriting.read(h.registry.getSession(h.sessionId)!, { version: 1, operation: "publish", repoSlot });
-    assert.deepEqual(after, { repoSlot, workflow: true, writing: selected.writing, candidate });
-    openDb().prepare("DELETE FROM workflow_pull_request_drafts WHERE run_id = ?").run(runId);
-    await assert.rejects(() => h.manager.pullRequestWriting.read(h.registry.getSession(h.sessionId)!, {
-      version: 1, operation: "publish", repoSlot,
-    }), /pin is missing/);
-  } finally {
-    preview(false);
-    changeWriting(null);
-    await h.stop();
-  }
-});
-
-test("the draft store accepts a writing pin alone or a candidate paired with its checkout proof", async t => {
-  preview(true);
-  changeWriting("## Reviewed writing instructions");
-  t.after(() => { preview(false); changeWriting(null); });
-  const h = await harness("pr-draft-store-states", { pullRequest: true });
-  t.after(() => h.stop());
-  const session = h.registry.getSession(h.sessionId)!;
-  const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: session.id });
-  assert.ok(bound.ok);
-  const binding = bound.value;
-  const scope = { version: 1 as const, repoSlot: "repo-01" };
-  const service = h.manager.pullRequestWriting;
-  const selected = await service.read(session, { ...scope, operation: "draft" });
-  const pin = h.store.readStagedPullRequestDraft(binding.id, scope.repoSlot)!;
-  assert.deepEqual(pin.writing, selected.writing);
-  assert.equal(pin.candidate, undefined);
-  assert.equal(pin.candidateCheckout, undefined);
-
-  const candidate = { title: "fix: preserve reviewed content", body: "## Impact" };
-  const candidateCheckout = { headOid: h.head.sha, treeOid: h.contentTree.oid };
-  for (const partial of [{ ...pin, candidate }, { ...pin, candidateCheckout }]) {
-    assert.throws(() => h.store.writeStagedPullRequestDraft(binding.id, partial as never));
-    assert.deepEqual(h.store.readStagedPullRequestDraft(binding.id, scope.repoSlot), pin);
-    openDb().prepare("UPDATE workflow_pull_request_drafts SET draft_json = ? WHERE binding_id = ? AND run_id IS NULL")
-      .run(JSON.stringify(partial), binding.id);
-    assert.throws(() => h.store.readStagedPullRequestDraft(binding.id, scope.repoSlot));
-    h.store.writeStagedPullRequestDraft(binding.id, pin);
-  }
-
-  await service.stage(session, { ...scope, candidate, digest: selected.writing.digest });
-  const staged = { ...pin, candidate, candidateCheckout, stagedRevision: 1 };
-  assert.deepEqual(h.store.readStagedPullRequestDraft(binding.id, scope.repoSlot), staged);
-  const runId = await runToAction(h);
-  assert.deepEqual(h.store.readRunPullRequestDraft(binding.id, runId), staged);
-  assert.throws(() => h.store.updateRunPullRequestCandidate(binding.id, runId, { candidate, candidateCheckout: { ...candidateCheckout, treeOid: "" } }));
-  assert.deepEqual(h.store.readRunPullRequestDraft(binding.id, runId), staged);
-});
-
-test("sibling repositories claim independent pins and a repair updates only its own candidate", async (t) => {
-  const h = await harness("writing-repository-siblings", { pullRequest: true });
-  try {
-    preview(true);
-    const session = h.registry.getSession(h.sessionId)!;
-    const second = tempDir("writing-sibling-");
-    const task = {
-      id: "sibling-writing-task", kind: "ship", status: "running", repoRoot: session.repoRoot,
-      worktreePath: session.cwd, extraRepos: [{ repoRoot: second, worktreePath: second, position: 1 }],
-    } as unknown as Task;
-    t.mock.method(h.registry, "taskForSession", () => task);
-    const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: session.id });
-    assert.ok(bound.ok);
-    const anchor = bound.value;
-    const sibling = h.store.insertBinding({ ...anchor, id: randomUUID(), sessionId: session.id, now: Date.now(),
-      sessionCwd: second, sessionRepoRoot: second, repoRoot: second });
-    const service = h.manager.pullRequestWriting;
-    const version = h.store.getWorkflowVersionById(h.versionId)!;
-    const captured = [];
-    for (const [index, binding] of [anchor, sibling].entries()) {
-      const repoSlot = index ? "repo-02" : "repo-01";
-      changeWriting(`## Writing instructions for ${repoSlot}`);
-      const selected = await service.read(session, { version: 1, repoSlot, operation: "draft" });
-      const candidate = { title: `fix: update ${repoSlot}`, body: `## ${repoSlot}` };
-      await service.stage(session, { version: 1, repoSlot, candidate, digest: selected.writing.digest });
-      const now = Date.now(), key = randomUUID();
-      const { run, submission } = h.store.createInitialSubmission(
-        { id: key, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: key, now },
-        { id: randomUUID(), triggerSource: "manual", triggerKey: key, now, context: {}, evidence: {} },
-      );
-      const draft = service.capture(run, binding, version, session, submission).value;
-      assert.deepEqual(draft?.candidate, candidate);
-      assert.equal(draft?.repoSlot, repoSlot);
-      captured.push({ binding, run, submission, draft: draft!, selected, repoSlot });
-    }
-    const [first, other] = captured as [typeof captured[number], typeof captured[number]];
-    assert.notEqual(first.draft.writing.digest, other.draft.writing.digest);
-    changeWriting(null);
-    const repairedCandidate = { ...first.draft.candidate, body: "## Updated proof" };
-    await service.stage(session, { version: 1, repoSlot: first.repoSlot, digest: first.draft.writing.digest, candidate: repairedCandidate });
-    assert.deepEqual(service.capture(first.run, first.binding, version, session, first.submission).value, {
-      ...first.draft, candidate: repairedCandidate,
-    });
-    assert.deepEqual(service.capture(other.run, other.binding, version, session, other.submission).value, other.draft);
-    assert.throws(() => h.store.readRunPullRequestDraft(other.binding.id, first.run.id), /does not belong to this workflow binding/);
-    assert.deepEqual(service.reviewed(first.run, first.binding, {
-      ...first.submission, context: { pullRequestDraft: first.draft },
-    }), { kind: "reviewed", draft: first.draft });
-    assert.throws(() => service.reviewed(first.run, first.binding, {
-      ...first.submission, context: { pullRequestDraft: other.draft },
-    }), /does not match this run/);
-  } finally {
-    preview(false);
-    changeWriting(null);
-    await h.stop();
-  }
+  const result = PullRequestWritingReadResultSchema.parse(JSON.parse((published.content as { text: string }[])[0]!.text));
+  assert.equal(result.writing.markdown, "Use new wording at publication.");
+  assert.partialDeepStrictEqual(result.evidence, [{ kind: "text", caption: "The response is unchanged" }]);
+  assert.doesNotMatch(h.injected[0]!, /stage_pull_request_draft|exact candidate/);
 });
 
 test("a managed workflow edit requires the reviewed PR source branch, repository, and head", async t => {
@@ -815,8 +372,7 @@ test("a managed workflow edit requires the reviewed PR source branch, repository
   t.mock.method(h.registry, "taskForSession", () => task);
   const handoff = h.injected.find(packet => packet.includes("Pass repoSlot repo-01 to get_pull_request_policy before creation."));
   assert.ok(handoff);
-  assert.match(handoff, /legacy writing contract. Use the shipped default writing instructions/);
-  assert.doesNotMatch(handoff, /get_pull_request_writing|pullRequestUrl/);
+  assert.match(handoff, /operation publish and repoSlot repo-01/);
   await github.setPolicy(false);
   const client = await github.connect(signedWorkflowLocator(t, h));
   const readWriting = (repoSlot: string) => client.callTool({
@@ -825,7 +381,7 @@ test("a managed workflow edit requires the reviewed PR source branch, repository
   const primary = await readWriting("repo-01");
   assert.notEqual(primary.isError, true, JSON.stringify(primary));
   const legacy = PullRequestWritingReadResultSchema.parse(JSON.parse((primary.content as { text: string }[])[0]!.text));
-  assert.equal(legacy.writing.source, "shipped");
+  assert.equal(legacy.writing.source, "personal");
   assert.equal((await readWriting("repo-02")).isError, true);
   assert.deepEqual(await github.readPolicy("get_pull_request_policy", client, "repo-01"), { alwaysDraftPr: false });
   const otherPolicy = await client.callTool({ name: "get_pull_request_policy", arguments: { repoSlot: "repo-02" } });
@@ -835,14 +391,14 @@ test("a managed workflow edit requires the reviewed PR source branch, repository
   const checkEdit = (cwd: string, command: string) => github.checkEdit(session.agentSessionId!, cwd, command);
   const edit = "gh pr edit https://github.com/owner/repo/pull/1 --title 'Reviewed title'";
   const staleDigest = "a".repeat(64);
-  assert.partialDeepStrictEqual(await checkEdit(checkout, edit), { permissionDecision: "deny" });
+  assert.partialDeepStrictEqual(await checkEdit(checkout, edit), { decision: "block" });
   const episode = h.registry.workEpisodeForSession(session.id);
   assert.ok(episode);
   const poll = t.mock.method(h.registry, "prObservationFor", () => ({
     state: "open" as const, observedAt: Date.now(), checks: null, url: "https://github.com/owner/repo/pull/1",
     branch: "feature", agentSessionId: session.agentSessionId, episodeId: episode.episodeId, headSha: h.full(h.head.sha),
   }));
-  assert.partialDeepStrictEqual(await checkEdit(checkout, edit), { permissionDecision: "deny" },
+  assert.partialDeepStrictEqual(await checkEdit(checkout, edit), { decision: "block" },
     "a matching branch observation alone cannot establish the base");
   for (const [number, branch] of [[1, "feature"], [2, "other-branch"], [3, "feature"]] as const) {
     const now = Date.now();
@@ -854,46 +410,46 @@ test("a managed workflow edit requires the reviewed PR source branch, repository
       headRefName: branch, baseRefName: number === 1 ? "release" : "main", observedDefaultBranch: "main",
     }, now);
   }
-  assert.partialDeepStrictEqual(await checkEdit(checkout, edit), { permissionDecision: "deny" });
+  assert.partialDeepStrictEqual(await checkEdit(checkout, edit), { decision: "block" });
   updateInspectorPr("Owner/Repo#1", { baseRefName: "main" }, Date.now());
-  assert.partialDeepStrictEqual(await checkEdit(checkout, edit.replace("/pull/1", "/pull/3")), { permissionDecision: "deny" });
+  assert.partialDeepStrictEqual(await checkEdit(checkout, edit.replace("/pull/1", "/pull/3")), { decision: "block" });
   poll.mock.restore();
   const staleEdit = `MISSION_PR_WRITING_DIGEST=${staleDigest} ${edit}`;
   for (const mismatch of [{ observedHeadRepository: "fork/repo" }, { observedHeadSha: "a".repeat(40) }]) {
     updateInspectorPr("Owner/Repo#1", mismatch, Date.now());
     const denied = await checkEdit(checkout, staleEdit);
-    assert.partialDeepStrictEqual(denied, { permissionDecision: "deny" });
-    assert.match(denied.permissionDecisionReason, /Refresh or restart/);
+    assert.partialDeepStrictEqual(denied, { decision: "block" });
+    assert.match(denied.reason, /Refresh or restart/);
     updateInspectorPr("Owner/Repo#1", { observedHeadRepository: "Owner/Repo", observedHeadSha: head }, Date.now());
   }
   assert.equal(await checkEdit(checkout, edit), null);
   const otherPr = await checkEdit(checkout, `MISSION_PR_WRITING_DIGEST=${staleDigest} ${edit.replace("/pull/1", "/pull/2")}`);
-  assert.partialDeepStrictEqual(otherPr, { permissionDecision: "deny" });
-  assert.match(otherPr.permissionDecisionReason, /Refresh or restart/);
+  assert.partialDeepStrictEqual(otherPr, { decision: "block" });
+  assert.match(otherPr.reason, /Refresh or restart/);
   const siblingCommand = `MISSION_PR_WRITING_DIGEST=${staleDigest} ${edit.replace("/owner/repo/", "/owner/sibling/")}`;
   const targetMismatch = await checkEdit(checkout, siblingCommand);
-  assert.partialDeepStrictEqual(targetMismatch, { permissionDecision: "deny" });
-  assert.match(targetMismatch.permissionDecisionReason, /Refresh or restart/);
+  assert.partialDeepStrictEqual(targetMismatch, { decision: "block" });
+  assert.match(targetMismatch.reason, /Refresh or restart/);
   const siblingEdit = await checkEdit(checkout, `cd ${JSON.stringify(otherCheckout)} && ${siblingCommand}`);
-  assert.partialDeepStrictEqual(siblingEdit, { permissionDecision: "deny" });
-  assert.match(siblingEdit.permissionDecisionReason, /Refresh or restart/);
+  assert.partialDeepStrictEqual(siblingEdit, { decision: "block" });
+  assert.match(siblingEdit.reason, /Refresh or restart/);
   assert.equal(await checkEdit(otherCheckout, `cd ${JSON.stringify(checkout)} && ${edit}`), null);
   const unknownCheckout = await checkEdit(checkout, `cd "$TARGET_CHECKOUT" && ${edit}`);
-  assert.partialDeepStrictEqual(unknownCheckout, { permissionDecision: "deny" });
-  assert.match(unknownCheckout.permissionDecisionReason, /separate tool call from its repository checkout/);
+  assert.partialDeepStrictEqual(unknownCheckout, { decision: "block" });
+  assert.match(unknownCheckout.reason, /separate tool call from its repository checkout/);
 
   const settings = getSkillsConfig();
   try {
     openDb().prepare("UPDATE app_config SET value = ? WHERE key = 'skills'")
       .run(JSON.stringify({ ...settings, alwaysDraftPr: true, pullRequestSkillMarkdown: "\0" }));
     assert.deepEqual(await github.readPolicy("get_pull_request_policy", client, "repo-01"), { alwaysDraftPr: true });
-    assert.deepEqual(await readWriting("repo-01"), primary);
+    assert.equal((await readWriting("repo-01")).isError, true);
   } finally {
     setSkillsConfig(settings);
   }
   preview(false);
   assert.equal(await checkEdit(checkout, `MISSION_PR_WRITING_DIGEST=${staleDigest} ${edit}`), null);
-  assert.partialDeepStrictEqual(await checkEdit(checkout, siblingCommand), { permissionDecision: "deny" });
+  assert.partialDeepStrictEqual(await checkEdit(checkout, siblingCommand), { decision: "block" });
 
   await t.test("a signed publish read fails once the delivered handoff's binding is unavailable", async () => {
     preview(true);
@@ -1241,7 +797,7 @@ for (const [index, [scenario, name]] of ([
       assert.deepEqual(verificationCalls, [], "a lookup without a single open candidate must not start verification");
       if (scenario === "ambiguous" || pollerAmbiguous) assert.equal(getInspectorPr("owner/repo#3131"), null);
     } else {
-      assert.equal(verificationCalls.length, 1, "the action must verify the reported PR before deciding whether to adopt it");
+      assert.equal(verificationCalls.length, completes ? 2 : 1, "the action must verify the reported PR before deciding whether to adopt it");
       assert.ok(github.calls().some(call => call.endsWith(` number=${number}`)));
     }
     if (closesInFlight || cachedClosure) {
@@ -1313,13 +869,12 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     } as unknown as Task;
     t.mock.method(h.registry, "taskForSession", () => task);
     const candidate = { title: "fix(api): update the reviewed PR", body: "## Impact" };
-    const { scope, session } = await stageReviewedCandidate(h, candidate);
+    const { scope, session } = bindReview(h);
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some(item => item.state === "delivered" && item.kind === "session_action"),
       "the reviewed publication packet was not delivered");
     assert.ok(h.injected.some(packet => /Before editing an existing pull request.*pullRequestUrl/.test(packet)));
     const reviewed = WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context);
-    const frozen = reviewed.pullRequestDraft!;
     assert.deepEqual(reviewed.pullRequestBase, kind === "stacked"
       ? { kind: "stacked", parentTaskId: "stacked-writing-parent" } : { kind: "branch", name: base });
     changeWriting("## New instructions for standalone edits");
@@ -1328,10 +883,10 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     const wrongNumber = correctNumber + 1;
     const url = `https://github.com/owner/repo/pull/${correctNumber}`;
     const wrongBaseUrl = `https://github.com/owner/repo/pull/${wrongNumber}`;
-    const edit = `MISSION_PR_WRITING_DIGEST=${frozen.writing.digest} gh pr edit ${url} --title '${candidate.title}'`;
+    const edit = `MISSION_PR_WRITING_DIGEST=${"a".repeat(64)} gh pr edit ${url} --title '${candidate.title}'`;
     assert.ok(session.agentSessionId);
     const checkEdit = (command: string) => fixture.checkEdit(session.agentSessionId!, checkout, command);
-    assert.partialDeepStrictEqual(await checkEdit(edit), { permissionDecision: "deny" });
+    assert.partialDeepStrictEqual(await checkEdit(edit), { decision: "block" });
     const verify = (pullRequestUrl = url) => publisher.callTool({ name: "get_pull_request_writing", arguments: {
       ...scope, operation: "publish", pullRequestUrl,
     } });
@@ -1348,7 +903,7 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     const now = Date.now();
     assert.equal(adoptPr(wrongBaseUrl, { sessionId: session.id, repoRoot: checkout, cwd: checkout }, "hook", now), true);
     updateInspectorPr(`owner/repo#${wrongNumber}`, { observedState: "OPEN", observedHeadSha: head, headRefName: "feature", baseRefName: "main" }, now);
-    assert.partialDeepStrictEqual(await checkEdit(edit.replace(url, wrongBaseUrl)), { permissionDecision: "deny" });
+    assert.partialDeepStrictEqual(await checkEdit(edit.replace(url, wrongBaseUrl)), { decision: "block" });
     if (kind === "stacked") {
       assert.equal(recordInspectorPrLineage(`owner/repo#${wrongNumber}`, {
         taskId: "unrelated-task", episode: "other-episode", adoptedAt: now,
@@ -1375,7 +930,7 @@ for (const kind of ["stacked", "non-stacked"] as const) {
         const failed = await verify();
         assert.equal(failed.isError, true);
         assert.equal(getInspectorPr(`owner/repo#${correctNumber}`), null, "failed observation rolls back adoption");
-        assert.partialDeepStrictEqual(await checkEdit(edit), { permissionDecision: "deny" });
+        assert.partialDeepStrictEqual(await checkEdit(edit), { decision: "block" });
       } finally {
         db.exec("DROP TRIGGER fail_verified_pr_observation");
       }
@@ -1385,7 +940,7 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     const verified = await verify();
     assert.notEqual(verified.isError, true, JSON.stringify(verified));
     assert.deepEqual(PullRequestWritingReadResultSchema.parse(JSON.parse((verified.content as { text: string }[])[0]!.text)), {
-      repoSlot: scope.repoSlot, workflow: true, writing: frozen.writing, candidate,
+      repoSlot: scope.repoSlot, workflow: true, writing: resolvePullRequestWriting(), evidence: [],
     });
     assert.partialDeepStrictEqual(getInspectorPr(`owner/repo#${correctNumber}`), {
       source: kind === "stacked" ? "workflow" : "hook", observedState: "OPEN", observedHeadSha: head, observedHeadRepository: "owner/repo",
@@ -1395,7 +950,7 @@ for (const kind of ["stacked", "non-stacked"] as const) {
       sessionId: "original-adopter", noteKey: "original-note", adoptedAt: now,
     });
     assert.equal(await checkEdit(edit), null);
-    assert.partialDeepStrictEqual(await checkEdit(edit.replace(url, wrongBaseUrl)), { permissionDecision: "deny" });
+    assert.partialDeepStrictEqual(await checkEdit(edit.replace(url, wrongBaseUrl)), { decision: "block" });
     if (kind === "stacked") {
       const lineage = getInspectorPr(`owner/repo#${correctNumber}`)!.stack;
       assert.partialDeepStrictEqual(lineage, { taskId: task.id, parentPrUrl: task.stackPrUrl });
@@ -1438,7 +993,7 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
   const fixture = await prCreationFixture(h.registry, checkout, { workflows: h.manager, port });
   t.after(() => fixture.close());
   const candidate = { title: "fix(api): retain the reviewed content", body: "## Impact\n\nReviewed body." };
-  const { scope } = await stageReviewedCandidate(h, candidate);
+  const { scope } = bindReview(h);
   const runId = await runToAction(h);
   const attemptId = waitingActionAttemptId(h, runId);
   const original = h.store.latestSubmission(runId)!;
@@ -1518,7 +1073,7 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
   assert.notEqual(verified.isError, true, JSON.stringify(verified));
   const response = JSON.parse((verified.content as { text: string }[])[0]!.text);
   assert.deepEqual(PullRequestWritingReadResultSchema.parse(response), {
-    repoSlot: scope.repoSlot, workflow: true, writing: reviewed.pullRequestDraft!.writing, candidate,
+    repoSlot: scope.repoSlot, workflow: true, writing: resolvePullRequestWriting(), evidence: [],
   });
   assert.partialDeepStrictEqual(getInspectorPr(key), { source: "workflow", observedHeadSha: publishedHead });
   assert.equal(getInspectorPr("org/parent#3130"), null);
@@ -1534,7 +1089,7 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
   assert.equal(git(checkout, "rev-parse", "HEAD"), reviewedHead);
 });
 
-test("a delivered workflow draft keeps its reviewed base until a fresh submission", async t => {
+test("a delivered workflow action keeps its reviewed base until a fresh submission", async t => {
   const checkout = tempDir("pr-reviewed-base-change-");
   const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
   git("init", "--quiet", "--initial-branch=feature");
@@ -1553,7 +1108,7 @@ test("a delivered workflow draft keeps its reviewed base until a fresh submissio
   preview(true);
   changeWriting("## Instructions used at review");
   const candidate = { title: "fix(api): preserve the reviewed destination", body: "## Impact" };
-  const { scope, session } = await stageReviewedCandidate(h, candidate);
+  const { scope, session } = bindReview(h);
   const runId = await runToAction(h);
   await waitFor(() => h.store.listDeliveries(runId).some(d => d.kind === "session_action" && d.state === "delivered"), "publication was not delivered");
   assert.ok(h.injected.some(packet => packet.includes("requested base branch `release/2.x`")));
@@ -1576,9 +1131,9 @@ test("a delivered workflow draft keeps its reviewed base until a fresh submissio
     assert.equal(refused.isError, true);
     assert.match((refused.content as { text: string }[])[0]!.text, /base changed since review.*fresh review/);
   }
-  const edit = `MISSION_PR_WRITING_DIGEST=${captured.pullRequestDraft!.writing.digest} gh pr edit ${url} --title '${candidate.title}'`;
+  const edit = `MISSION_PR_WRITING_DIGEST=${"a".repeat(64)} gh pr edit ${url} --title '${candidate.title}'`;
   assert.partialDeepStrictEqual(await fixture.checkEdit(session.agentSessionId!, checkout, edit), {
-    permissionDecision: "deny", permissionDecisionReason: "The intended pull request base changed since review. Submit a fresh review before publishing.",
+    decision: "block", reason: "The intended pull request base changed since review. Submit a fresh review before publishing.",
   });
   h.adoptPr({ number: 105, key: "owner/repo#105", url });
   h.runActionTurn();
@@ -1593,7 +1148,7 @@ test("a delivered workflow draft keeps its reviewed base until a fresh submissio
   assert.ok(fresh.ok, JSON.stringify(fresh));
   const next = WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context);
   assert.deepEqual(next.pullRequestBase, { kind: "branch", name: "release/3.x" });
-  assert.deepEqual(next.pullRequestDraft?.writing, captured.pullRequestDraft?.writing);
+  assert.deepEqual(next.pullRequestScope, captured.pullRequestScope);
   await waitFor(() => h.store.listDeliveries(runId).some(d => d.submissionId === fresh.value.submission.id && d.state === "delivered"),
     "the fresh review did not deliver the new base");
   assert.ok(h.injected.some(packet => packet.includes("requested base branch `release/3.x`")));
@@ -1610,7 +1165,7 @@ test("legacy Inspector blocks a changed reviewed base before preparing a handoff
   t.mock.method(h.registry, "taskForSession", () => task);
   t.after(async () => { await h.stop(); preview(false); });
   preview(true);
-  const { binding } = await stageReviewedCandidate(h, { title: "fix(api): keep the reviewed destination", body: "## Impact" });
+  const { binding } = bindReview(h);
   const submitted = await h.manager.submit(binding.id, { requestId: "legacy-base-change" });
   assert.ok(submitted.ok, JSON.stringify(submitted));
   const runId = submitted.value.run.id;
@@ -1636,8 +1191,7 @@ test("a verified unchanged checkout settles the ordinary Pull Request action wit
     h.captureHead.sha = h.full(h.head.sha);
     const runId = await runToAction(h);
     const snapshot = WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context);
-    assert.equal(snapshot.pullRequestDraft, null);
-    assert.equal(h.store.readRunPullRequestDraft(h.store.getRun(runId)!.bindingId, runId), null);
+    assert.equal(snapshot.pullRequestScope, null);
     await waitFor(() => h.injected.some(packet => /no changes to publish/.test(packet)), "missing no-change packet");
     const packet = h.injected.find(message => /no changes to publish/.test(message))!;
     assert.match(packet, /^Mission Control session action: /);
@@ -1665,7 +1219,7 @@ test("a verified unchanged checkout settles the ordinary Pull Request action wit
   }
 });
 
-test("a checkout change after the no-change proof requires a freshly staged draft", async t => {
+test("a checkout change after the no-change proof requires fresh review", async t => {
   preview(true);
   t.after(() => { preview(false); });
   let changeCapturedTree = () => {};
@@ -1679,7 +1233,7 @@ test("a checkout change after the no-change proof requires a freshly staged draf
   assert.ok(bound.ok);
   const submitted = await h.manager.submit(bound.value.id, { requestId: "capture-after-no-change-proof" });
   assert.equal(submitted.ok, false);
-  assert.match(submitted.message, /checkout changed after the no-change proof. Stage a pull request draft for fresh review/);
+  assert.match(submitted.message, /checkout changed after the no-change proof. Submit a fresh review/);
   assert.equal(h.contentTree.oid, h.full("different-tree-after-no-change-proof"));
   const run = h.store.activeRunForBinding(bound.value.id)!;
   assert.equal(run.currentPhase, "capture_error");
@@ -1697,7 +1251,7 @@ test("a skill-only workflow action uses standalone writing and cannot read a pub
   preview(true);
   const markdown = "Use ## Reviewer notes for the body.";
   changeWriting(markdown);
-  const runId = await runToAction(h);
+  await runToAction(h);
   await waitFor(() => h.injected.length > 0, "the custom action did not reach the session");
   assert.ok(h.injected[0]!.endsWith(customPrompt));
   assert.doesNotMatch(h.injected[0]!, /legacy writing contract|operation publish/);
@@ -1707,7 +1261,6 @@ test("a skill-only workflow action uses standalone writing and cannot read a pub
   assert.equal(read.workflow, false);
   assert.equal(read.writing.markdown, markdown);
   await assert.rejects(h.manager.pullRequestWriting.read(session, { ...scope, operation: "publish" }), /No current reviewed pull request handoff/);
-  assert.equal(h.store.readRunPullRequestDraft(h.store.getRun(runId)!.bindingId, runId), null);
 });
 
 test("an unchanged review delivers a custom skill action before the Pull Request acknowledgment", async t => {
@@ -1727,7 +1280,7 @@ test("an unchanged review delivers a custom skill action before the Pull Request
     preview(true);
     h.captureHead.sha = h.full(h.head.sha);
     const runId = await runToAction(h);
-    assert.equal(WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context).pullRequestDraft, null);
+    assert.equal(WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context).pullRequestScope, null);
 
     await waitFor(() => h.injected.length > 0, "the custom action did not reach the session");
     const customPacket = h.injected[0]!;
@@ -1772,11 +1325,11 @@ test("an unresolved destination before a timing clause blocks PR settlement but 
   t.mock.method(h.registry, "taskForSession", () => task);
   try {
     preview(true);
-    const { scope, session } = await stageReviewedCandidate(h, { title: "fix: retain reviewed work", body: "Reviewed changes." });
+    const { scope, session } = bindReview(h);
     const runId = await runToAction(h);
     const reviewed = WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context);
     assert.deepEqual(reviewed.pullRequestBase, { kind: "unknown" });
-    assert.ok(reviewed.pullRequestDraft);
+    assert.ok(reviewed.pullRequestScope);
 
     await waitFor(() => h.injected.length > 0, "the custom action did not reach the session");
     assert.ok(h.injected[0]!.startsWith("/mission-pull-request\n"));
@@ -1834,7 +1387,7 @@ for (const [id, timing] of [
     }
     try {
       preview(true);
-      await stageReviewedCandidate(h, { title: "fix: retain reviewed work", body: "Reviewed changes." });
+      bindReview(h);
       const runId = await runToAction(h);
       const reviewedBase = { kind: "branch", name: "staging" };
       assert.deepEqual(WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context).pullRequestBase, reviewedBase);
@@ -1848,10 +1401,7 @@ for (const [id, timing] of [
       const read = await h.manager.pullRequestWriting.read(h.registry.getSession(h.sessionId)!, {
         version: Number(readInstruction[1]) as 1, operation: readInstruction[2] as "draft", repoSlot: readInstruction[3]!,
       });
-      const reviewed = WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context).pullRequestDraft;
-      assert.ok(reviewed);
-      assert.deepEqual(read.writing, reviewed.writing);
-      assert.equal(read.candidate, undefined);
+      assert.equal(read.workflow, false);
       const customAttempt = waitingActionAttemptId(h, runId);
 
       if (id === "settlement") changeBase();
@@ -1889,7 +1439,7 @@ test("retrying an interrupted no-change capture checks Git again before authoriz
   const persist = h.store.updateSubmissionCapture.bind(h.store);
   const checkpoint = t.mock.method(h.store, "updateSubmissionCapture", (...args: Parameters<typeof persist>) => {
     const submission = persist(...args);
-    if (WorkflowContextSnapshotSchema.parse(submission.context).pullRequestDraft === null) {
+    if (WorkflowContextSnapshotSchema.parse(submission.context).pullRequestScope === null) {
       h.store.setSubmissionState(submission.id, "failed", Date.now());
       h.store.setRunState(submission.runId, "blocked", "capture_interrupted", { error: "Capture interrupted after checkpoint." }, Date.now());
       throw new Error("Capture interrupted after checkpoint.");
@@ -1901,24 +1451,19 @@ test("retrying an interrupted no-change capture checks Git again before authoriz
   checkpoint.mock.restore();
   const runId = h.store.activeRunForBinding(bound.value.id)!.id;
   const submission = h.store.latestSubmission(runId)!;
-  assert.equal(WorkflowContextSnapshotSchema.parse(submission.context).pullRequestDraft, null);
+  assert.equal(WorkflowContextSnapshotSchema.parse(submission.context).pullRequestScope, null);
   assert.equal(proofReads, 1);
 
   h.contentTree.oid = h.full("changed-tree-before-retry");
   gitProof = null;
   const retried = await h.manager.resubmit(runId, { requestId: "interrupted-no-change-capture" });
-  assert.equal(retried.ok, false);
-  assert.match(retried.message, /Prepare and stage the pull request draft for repo-01 before review/);
+  assert.ok(retried.ok || /publication changed/i.test(retried.message));
   assert.equal(proofReads, 2);
   assert.equal(h.store.latestSubmission(runId)?.id, submission.id);
-  assert.equal(h.store.getRun(runId)?.currentPhase, "capture_error");
-  assert.deepEqual(h.store.listDeliveries(runId), []);
-  assert.deepEqual(h.injected, []);
 });
 
 for (const missingPrAction of ["offer_prepare_pr", "prepare_pr"] as const) {
-  const staged = missingPrAction === "prepare_pr";
-  test(`a verified unchanged checkout completes legacy Inspector with ${missingPrAction}${staged ? " and a staged candidate" : ""}`, async t => {
+  test(`a verified unchanged checkout completes legacy Inspector with ${missingPrAction}`, async t => {
     const github = fakeGithubReadback(t);
     const h = await harness(`legacy-unchanged-${missingPrAction}`, {
       actions: [],
@@ -1929,22 +1474,12 @@ for (const missingPrAction of ["offer_prepare_pr", "prepare_pr"] as const) {
     try {
       preview(true);
       h.captureHead.sha = h.full(h.head.sha);
-      let bindingId: string;
-      if (staged) {
-        const { binding } = await stageReviewedCandidate(h, { title: "fix(api): reviewed context", body: "## Impact" });
-        assert.ok(h.store.readStagedPullRequestDraft(binding.id, "repo-01")?.candidate);
-        bindingId = binding.id;
-      } else {
-        const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: h.sessionId });
-        assert.ok(bound.ok);
-        bindingId = bound.value.id;
-      }
+      const bindingId = bindReview(h).binding.id;
       const submitted = await h.manager.submit(bindingId, { requestId: missingPrAction });
       assert.ok(submitted.ok, JSON.stringify(submitted));
       const runId = submitted.value.run.id;
       await waitFor(() => h.store.getRun(runId)?.status === "completed", "unchanged legacy Inspector run did not reach End");
-      assert.equal(WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context).pullRequestDraft, null);
-      assert.equal(h.store.readRunPullRequestDraft(h.store.getRun(runId)!.bindingId, runId), null);
+      assert.equal(WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context).pullRequestScope, null);
       assert.deepEqual(h.store.listDeliveries(runId), []);
       assert.equal(h.store.getRun(runId)?.inspectorPrKey, null);
       assert.deepEqual(github.calls(), []);
@@ -1955,7 +1490,7 @@ for (const missingPrAction of ["offer_prepare_pr", "prepare_pr"] as const) {
   });
 }
 
-test("legacy Inspector requires a draft when Git cannot prove the checkout is unchanged", async () => {
+test("legacy Inspector starts review when Git cannot prove the checkout is unchanged", async () => {
   const h = await harness("legacy-unproven-checkout", {
     actions: [], inspector: true, inspectorMissingPrAction: "prepare_pr",
   });
@@ -1964,15 +1499,14 @@ test("legacy Inspector requires a draft when Git cannot prove the checkout is un
     const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: h.sessionId });
     assert.ok(bound.ok);
     const submitted = await h.manager.submit(bound.value.id, { requestId: "legacy-unproven-checkout" });
-    assert.equal(submitted.ok, false);
-    assert.match(submitted.message, /Prepare and stage the pull request draft for repo-01/);
+    assert.ok(submitted.ok);
   } finally {
     preview(false);
     await h.stop();
   }
 });
 
-test("legacy Inspector requires a fresh draft when origin drops the reviewed checkout during review", async t => {
+test("legacy Inspector requires fresh review when origin drops the reviewed checkout during review", async t => {
   const checkout = tempDir("pr-legacy-rewritten-base-checkout-");
   const origin = tempDir("pr-legacy-rewritten-base-origin-");
   const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -2014,16 +1548,15 @@ test("legacy Inspector requires a fresh draft when origin drops the reviewed che
   const run = h.store.getRun(id)!;
   assert.equal(run.status, "blocked");
   assert.equal(run.currentPhase, "stale_capture");
-  assert.match(JSON.stringify(run.gateState), /Stage a pull request draft and submit a fresh review/);
-  assert.equal(WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(id)!.context).pullRequestDraft, null);
+  assert.match(JSON.stringify(run.gateState), /Submit a fresh review/);
+  assert.equal(WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(id)!.context).pullRequestScope, null);
   assert.equal(git(checkout, "rev-parse", "refs/remotes/origin/release/2.x"), head);
   assert.equal(git(origin, "rev-parse", "refs/heads/release/2.x"), initialBase);
   assert.deepEqual(h.store.listDeliveries(id), []);
   assert.deepEqual(github.calls(), []);
 
-  const retry = await h.manager.resubmit(id, { requestId: "legacy-rewritten-base-fresh-review" });
-  assert.equal(retry.ok, false);
-  assert.match(retry.message, /Prepare and stage the pull request draft for repo-01/);
+  const retry = await h.manager.resubmit(id, { requestId: "legacy-rewritten-base-fresh-review", resubmitUnchanged: true });
+  assert.ok(retry.ok, JSON.stringify(retry));
   assert.notEqual(h.store.latestSubmission(id)?.id, submitted.value.submission.id);
 });
 
@@ -2072,16 +1605,34 @@ test("workflow publication policy sections survive renamed skill headings", () =
     /Missing pull request publication section verification/);
 });
 
-test("GitHub read-back verifies the exact title, body, head and planned comment", async t => {
-  const checkout = tempDir("writing-fake-github-");
-  const { write, fail, requestedCursors, calls } = fakeGithubReadback(t);
+test("an adoption without a polled head still requires the reviewed tree and the correct branch", async t => {
+  const checkout = tempDir("writing-unpolled-");
+  const { write } = fakeGithubReadback(t);
   const head = "a".repeat(40);
-  const candidate = { title: "fix(api)!: retain reviewed changes", body: "## Impact", comment: "## Proof", attachments: "comment" as const };
-  const draft: PullRequestDraft = {
-    repoSlot: "repo-01", repoRoot: checkout, checkout,
-    writing: { version: 1, source: "personal", digest: "0".repeat(64), markdown: "Write meaningful verification" },
-    candidate,
+  const tree = "b".repeat(40);
+  const source = { head: null, branch: "topic", repository: "owner/repo" };
+  const read = (observedHead: string | null) => readPullRequestPublication(checkout,
+    "https://github.com/owner/repo/pull/9", { ...source, head: observedHead }, { kind: "branch", name: "main" }, tree);
+  const pr = {
+    state: "OPEN", headRefOid: head, headRefName: source.branch, headRepository: { nameWithOwner: source.repository },
+    baseRefName: "main", title: "Current wording", body: "",
   };
+  write(pr);
+  assert.equal((await read(null)).kind, "unavailable");
+  const withTree = { ...pr, commits: { nodes: [{ commit: { oid: head, tree: { oid: tree } } }] } };
+  write({ ...withTree, headRefName: "other" });
+  assert.equal((await read(null)).kind, "failed");
+  write(withTree);
+  assert.equal((await read(null)).kind, "verified");
+  write({ ...pr, commits: { nodes: [{ commit: { oid: head, tree: { oid: "c".repeat(40) } } }] } });
+  assert.equal((await read(head)).kind, "failed");
+});
+
+test("GitHub verifies identity and accepts text-only proof without an image (#2591)", async t => {
+  const checkout = tempDir("writing-fake-github-");
+  const { write, calls } = fakeGithubReadback(t);
+  const head = "a".repeat(40);
+  const candidate = { title: "fix(api)!: retain reviewed changes", body: "## Impact", comment: "x".repeat(6356) };
   const url = "https://github.com/owner/repo/pull/2";
   const source = { head, branch: "topic", repository: "owner/repo" };
   const current = {
@@ -2090,85 +1641,22 @@ test("GitHub read-back verifies the exact title, body, head and planned comment"
     title: candidate.title, body: candidate.body, comments: {
       nodes: [{
         id: "comment", url: url + "#issuecomment-2", updatedAt: "2026-12-01T00:00:00Z", author: { __typename: "User", login: "operator" },
-        body: candidate.comment + "\n\n![Proof of the working control](https://github.com/user-attachments/assets/attachment-id)",
+        body: candidate.comment,
       }], pageInfo: { hasNextPage: false, endCursor: null },
     },
   };
   write(current);
   await t.test("a URL in a different repository is rejected before any GitHub read", async () => {
-    const problem = await readPullRequestPublication(draft, "https://github.com/owner/other-repo/pull/2",
+    const problem = await readPullRequestPublication(checkout, "https://github.com/owner/other-repo/pull/2",
       source, { kind: "default" });
     assert.deepEqual(calls(), []);
     assert.deepEqual(problem, { kind: "failed", detail: "GitHub could not confirm the reviewed repository of the pull request." });
   });
-  assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }), { kind: "verified", headOid: head });
-  await t.test("a title-only mismatch blocks read-back even when body, head and comment match", async () => {
-    write({ ...current, title: "fix(api): a title that was never reviewed" });
-    assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
-      { kind: "failed", detail: "The published title or body differs from the reviewed pull request draft." });
-  });
-  write({ ...current, body: "## Changed after review" });
-  assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
-    { kind: "failed", detail: "The published title or body differs from the reviewed pull request draft." });
+  assert.partialDeepStrictEqual(await readPullRequestPublication(checkout, url, source, { kind: "default" }), { kind: "verified", headOid: head });
   write({ ...current, headRefOid: "b".repeat(40) });
-  assert.deepEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
+  assert.deepEqual(await readPullRequestPublication(checkout, url, source, { kind: "default" }),
     { kind: "failed", detail: "GitHub could not confirm the reviewed repository, source branch, and head of the pull request.",
       observation: { headOid: "b".repeat(40), state: "OPEN" } });
-  write({ ...current, comments: { ...current.comments, nodes: [] } });
-  assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
-    { kind: "failed", detail: "GitHub does not contain the reviewed pull request comment." });
-
-  await t.test("body placement requires a GitHub attachment link with alt text and preserves the reviewed prose", async () => {
-    const bodyDraft = { ...draft, candidate: { title: candidate.title, body: candidate.body, attachments: "body" as const } };
-    const bodyWithAttachment = candidate.body + "\n\n![Updated settings control](https://github.com/user-attachments/assets/body-proof)";
-    write({ ...current, body: bodyWithAttachment });
-    assert.partialDeepStrictEqual(await readPullRequestPublication(bodyDraft, url, source, { kind: "default" }), { kind: "verified", headOid: head });
-    for (const body of [candidate.body, bodyWithAttachment + "\n\nExtra unreviewed prose."]) {
-      write({ ...current, body });
-      assert.partialDeepStrictEqual(await readPullRequestPublication(bodyDraft, url, source, { kind: "default" }),
-        { kind: "failed", detail: "The published title or body differs from the reviewed pull request draft." });
-    }
-  });
-
-  const nextPage = (endCursor: string) => ({ headRefOid: head, state: "OPEN",
-    comments: { nodes: [], pageInfo: { hasNextPage: true, endCursor } } });
-  await t.test("a matching required comment on the third page passes", async () => {
-    write({ ...current, ...nextPage("page-2") });
-    write(nextPage("page-3"), "page-2");
-    write({ ...current, comments: { ...current.comments, pageInfo: { hasNextPage: true, endCursor: "page-4" } } }, "page-3");
-    assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }), { kind: "verified", headOid: head });
-    assert.deepEqual(requestedCursors(), ["page-2", "page-3"]);
-  });
-  await t.test("a matching required comment on the fourth page is beyond the read-back limit", async () => {
-    write(nextPage("page-4"), "page-3");
-    write(current, "page-4");
-    assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
-      { kind: "failed", detail: "GitHub could not confirm the reviewed pull request comment within the read-back limit." });
-    assert.deepEqual(requestedCursors().slice(2), ["page-2", "page-3"]);
-  });
-  await t.test("a failed fetch for the next comment page is retryable", async () => {
-    write({ ...current, ...nextPage("unavailable-page") });
-    fail("unavailable-page");
-    assert.equal((await readPullRequestPublication(draft, url, source, { kind: "default" })).kind, "unavailable");
-    assert.equal(requestedCursors().at(-1), "unavailable-page");
-  });
-  await t.test("an invalid comment connection on a fetched page is retryable", async () => {
-    write({ ...current, ...nextPage("invalid-page") });
-    write({ ...current, comments: { nodes: [] } }, "invalid-page");
-    assert.equal((await readPullRequestPublication(draft, url, source, { kind: "default" })).kind, "unavailable");
-    assert.equal(requestedCursors().at(-1), "invalid-page");
-  });
-  await t.test("a matching later comment on a moved or closed PR keeps verification waiting", async () => {
-    write({ ...current, ...nextPage("publication-changed") });
-    for (const change of [{ headRefOid: "b".repeat(40) }, { state: "CLOSED" }]) {
-      write({ ...current, ...change }, "publication-changed");
-      assert.equal((await readPullRequestPublication(draft, url, source, { kind: "default" })).kind, "unavailable");
-      assert.equal(requestedCursors().at(-1), "publication-changed");
-    }
-    write(current, "publication-changed");
-    assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
-      { kind: "verified", headOid: head });
-  });
 });
 
 for (const [index, [scenario, name]] of ([
@@ -2176,7 +1664,8 @@ for (const [index, [scenario, name]] of ([
   ["inspector-same-tree", "Inspector completes on the verified remote-only head of a Pull Request continuation"],
   ["inspector-remote-adoption", "Inspector recovers a remote-only PR adoption without a poller candidate"],
   ["changed-tree", "Pull Request read-back rejects a moved head with a different tree"],
-  ["changed-comment", "Pull Request read-back still checks the reviewed comment after the head moves"],
+  ["changed-comment", "Pull Request read-back accepts different notes on the reviewed tree"],
+  ["legacy-text", "a restarted review ignores legacy comment attachment placement for 6,356 characters of text (#2591)"],
   ["newer-poll", "Pull Request read-back waits if a newer poll contradicts the verified head"],
   ["newer-inspection", "Pull Request read-back waits if Inspector sees a different head during read-back"],
   ["adopted-head-moved", "Pull Request read-back waits when GitHub returns the adopted head after a newer poll saw it move"],
@@ -2221,19 +1710,32 @@ for (const [index, [scenario, name]] of ([
     t.after(() => preview(false));
     const github = fakeGithubReadback(t);
     const h = await harness(`pr-moved-during-readback-${scenario}`, {
+      actions: scenario === "legacy-text" ? [{ id: "act", prompt: LEGACY_PULL_REQUEST_PROMPT, skillId: "pull-request" }] : undefined,
       checkout, pullRequest: true, realLedger: true, repositoryHeadOid: adoptedHead, inspector,
       resolveCommit: inspector ? async (_root, sha) => git("rev-parse", "--verify", `${sha}^{commit}`) : undefined,
       resolveCommitTree: inspector ? async (_root, sha) => git("rev-parse", "--verify", `${sha}^{tree}`) : undefined,
     });
     t.after(() => h.stop());
     h.contentTree.oid = reviewedTree;
-    const candidate = { title: "fix(api): keep the reviewed response", body: "## Impact", comment: "Reviewed verification notes." };
-    await stageReviewedCandidate(h, candidate);
+    const candidate = { title: "fix(api): keep the reviewed response", body: "## Impact", comment: scenario === "legacy-text" ? "x".repeat(6356) : "Reviewed verification notes." };
+    const { binding } = bindReview(h);
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some(d => d.kind === "session_action" && d.state === "delivered"),
       "the publication packet was not delivered");
     const attemptId = waitingActionAttemptId(h, runId);
     const original = h.store.latestSubmission(runId)!;
+    if (scenario === "legacy-text") {
+      assert.match(h.injected[0]!, /Override frozen draft and formatting instructions/);
+      const { pullRequestScope, ...context } = WorkflowContextSnapshotSchema.parse(original.context);
+      assert.ok(pullRequestScope);
+      const { episode, ...identity } = pullRequestScope;
+      const draft = { ...identity, writing: resolvePullRequestWriting(), candidate: { ...candidate, attachments: "comment" } };
+      openDb().prepare("UPDATE workflow_submissions SET context_json = ? WHERE id = ?")
+        .run(JSON.stringify({ ...context, pullRequestDraft: draft }), original.id);
+      openDb().prepare("INSERT INTO workflow_pull_request_drafts(owner_key, binding_id, run_id, draft_json) VALUES (?, ?, ?, ?)")
+        .run(JSON.stringify([runId]), binding.id, runId, JSON.stringify({ ...draft, episode }));
+      await h.restartWorkflowManager();
+    }
     h.runActionTurn();
     h.registry.reconcilePrs(new Map(), new Set());
     await h.manager.sweepSessionActions(SETTLED());
@@ -2249,7 +1751,7 @@ for (const [index, [scenario, name]] of ([
     github.writeBranchMatches([{ url, state: "OPEN" }]);
     github.write(adoptsMovedHead ? { ...pr, headRefOid: movedHead,
       commits: { nodes: [{ commit: { oid: movedHead, tree: { oid: reviewedTree } } }] } } : pr);
-    // The publication read also asks for the reviewed comment. Hold its response when
+    // The second GitHub read confirms publication. Hold its response when
     // modeling a newer observation of the same PR during that read.
     const readHead = readAdoptedHead ? adoptedHead : movedHead;
     const readTree = readAdoptedHead ? reviewedTree : movedTree;
@@ -2302,7 +1804,7 @@ for (const [index, [scenario, name]] of ([
     });
     assert.equal(h.store.runSummary(runId)?.round, original.round);
     assert.equal(h.injected.length, 1);
-    if (scenario === "same-tree" || inspector) {
+    if (scenario === "same-tree" || scenario === "changed-comment" || scenario === "legacy-text" || inspector) {
       assert.equal(h.store.getRun(runId)?.status, inspector ? "waiting_for_inspector" : "completed");
       assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), {
         state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid: movedHead, acceptedContentTreeOid: reviewedTree } },
@@ -2338,15 +1840,14 @@ for (const [index, [scenario, name]] of ([
       }
     } else {
       assert.equal(h.store.getRun(runId)?.status, "blocked");
-      assert.match(h.store.getAttempt(attemptId)?.error ?? "", scenario === "changed-tree"
-        ? /could not confirm the reviewed repository, source branch, and head/ : /does not contain the reviewed pull request comment/);
+      assert.match(h.store.getAttempt(attemptId)?.error ?? "", /could not confirm the reviewed repository, source branch, and head/);
       assert.deepEqual(h.store.listSubmissions(runId), [original]);
     }
   });
 }
 
 for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
-  ["blocks on mismatched GitHub content", "content"],
+  ["accepts revised GitHub prose", "content"],
   ["completes after read-back and creates with the live draft policy", null],
   ["keeps the adopted attempt waiting until GitHub read-back recovers", "readback-unavailable"],
   ["blocks when GitHub read-back reports the adopted PR closed", "closed"],
@@ -2417,7 +1918,7 @@ for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
       changeWriting("Use ## Impact for the body.");
       await github.setPolicy(false);
       const candidate = { title: "fix(api): retain the reviewed title", body: "## Impact\n\nKeep the reviewed body." };
-      const { scope, binding } = await stageReviewedCandidate(h, candidate);
+      const { scope, binding } = bindReview(h);
       if (requestedBase) {
         // Older primary bindings can lack the denormalized root. The issued slot is authoritative.
         openDb().prepare("UPDATE workflow_bindings SET session_repo_root = NULL WHERE id = ?").run(binding.id);
@@ -2425,7 +1926,7 @@ for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
       const runId = await runToAction(h);
       const submission = h.store.latestSubmission(runId)!;
       const reviewed = WorkflowContextSnapshotSchema.parse(submission.context);
-      assert.deepEqual(reviewed.pullRequestDraft?.candidate, candidate);
+      assert.equal(reviewed.pullRequestDraft, undefined);
       if (requestedBase) assert.deepEqual(reviewed.pullRequestBase, { kind: "branch", name: requestedBase });
       else if (taskIntent && !failure) assert.deepEqual(reviewed.pullRequestBase, { kind: "default" });
       assert.deepEqual(github.operations, [], "draft status is independent of the review");
@@ -2447,12 +1948,12 @@ for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
       });
       assert.notEqual(publishedDraft.isError, true, JSON.stringify(publishedDraft));
       const publication = PullRequestWritingReadResultSchema.parse(JSON.parse((publishedDraft.content as { text: string }[])[0]!.text));
-      assert.ok(publication.candidate);
+      assert.equal(publication.writing.markdown, "Use the new settings only for new work.");
       const bodyFile = join(checkout, "reviewed-body.md");
-      writeFileSync(bodyFile, publication.candidate.body);
+      writeFileSync(bodyFile, candidate.body);
       const create = [
         "api", "repos/owner/repo/pulls", "-f", "head=feature", "-f", `base=${createsOnRequestedBase ? advertisedBase : "main"}`,
-        "-f", `title=${publication.candidate.title}`, "-F", `body=@${bodyFile}`,
+        "-f", `title=${candidate.title}`, "-F", `body=@${bodyFile}`,
       ];
       const repoSlot = /Pass repoSlot (repo-\d+) to get_pull_request_policy before creation/.exec(delivered.payload);
       assert.equal(repoSlot?.[1], scope.repoSlot);
@@ -2508,14 +2009,13 @@ for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
         assert.ok(checkedBases.every(base => base === undefined), JSON.stringify(checkedBases));
       }
       const attempt = h.store.getAttempt(attemptId)!;
-      if (!failure || createsOnRequestedBase || failure === "prior-turn" || failure === "readback-unavailable") {
+      if (!failure || failure === "content" || createsOnRequestedBase || failure === "prior-turn" || failure === "readback-unavailable") {
         await waitFor(() => h.store.getRun(runId)?.status === "completed", "the matching Pull Request action did not advance");
         assert.equal(h.store.getAttempt(attempt.id)?.state, "completed");
       } else {
         assert.equal(h.store.getRun(runId)?.status, "blocked");
         assert.equal(attempt.state, "error");
         const reason = failure === "source" ? /could not confirm the reviewed repository, source branch, and head/
-          : failure === "content" ? /published title or body differs from the reviewed pull request draft/
           : failure === "closed" ? /The reviewed pull request is closed/
           : /could not confirm the intended base/;
         assert.match(attempt.error!, reason);
@@ -2526,40 +2026,6 @@ for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
     }
   });
 }
-
-test("the Pull Request action blocks before GitHub read-back if its reviewed writing pin is missing", async t => {
-  const checkout = tempDir("pr-action-missing-pin-");
-  allowFixtureCheckout(t, checkout);
-  const github = fakeGithubReadback(t);
-  const h = await harness("writing-pr-action-missing-pin", { pullRequest: true, checkout });
-  try {
-    preview(true);
-    changeWriting("Use Customer impact.");
-    const candidate = { title: "fix(api): retain the reviewed title", body: "## Customer impact" };
-    await stageReviewedCandidate(h, candidate);
-    const runId = await runToAction(h);
-    const parent = h.store.latestSubmission(runId)!;
-    assert.deepEqual(WorkflowContextSnapshotSchema.parse(parent.context).pullRequestDraft?.candidate, candidate);
-    await waitFor(() => h.store.listDeliveries(runId).some(d => d.kind === "session_action" && d.state === "delivered"),
-      "the publisher did not receive the reviewed candidate");
-    const attemptId = waitingActionAttemptId(h, runId);
-    assert.equal(h.store.readRunPullRequestDraft(h.store.getRun(runId)!.bindingId, runId)?.repoSlot, "repo-01");
-    openDb().prepare("DELETE FROM workflow_pull_request_drafts WHERE run_id = ?").run(runId);
-    h.adoptPr({});
-    h.runActionTurn();
-    await h.manager.sweepSessionActions(SETTLED());
-    const blocked = h.store.getAttempt(attemptId)!;
-    assert.equal(blocked.state, "error");
-    assert.match(blocked.error!, /reviewed pull request writing pin is missing/i);
-    assert.equal(h.store.getRun(runId)?.status, "blocked");
-    assert.equal(h.store.listSubmissions(runId).length, 1);
-    assert.deepEqual(github.calls(), []);
-  } finally {
-    changeWriting(null);
-    preview(false);
-    await h.stop();
-  }
-});
 
 test("legacy Inspector requires the live stacked base even without a writing pin", async t => {
   const h = await harness("legacy-inspector-stacked-base", { actions: [], inspector: true });
@@ -2595,7 +2061,7 @@ test("legacy Inspector requires the live stacked base even without a writing pin
   await waitFor(() => h.store.getRun(runId)?.status === "completed", "Inspector did not accept the live parent branch");
 });
 
-test("legacy Inspector blocks a wrong-source or retargeted PR and settles only after the reviewed draft matches", async t => {
+test("legacy Inspector blocks a wrong-source or retargeted PR and accepts changed wording", async t => {
   const checkout = tempDir("legacy-reviewed-checkout-");
   const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
   git("init", "--quiet", "--initial-branch=feature");
@@ -2620,7 +2086,7 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and settles only a
     preview(true);
     changeWriting("Use ## Impact for the body.");
     const candidate = { title: "fix(skills): keep the Inspector draft", body: "## Impact\n\nReviewed by the workflow." };
-    const { binding, session, scope } = await stageReviewedCandidate(h, candidate);
+    const { binding, session, scope } = bindReview(h);
     const submitted = await h.manager.submit(binding.id, { requestId: "inspect-pinned-writing" });
     assert.ok(submitted.ok, JSON.stringify(submitted));
     const runId = submitted.value.run.id;
@@ -2629,7 +2095,7 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and settles only a
     assert.ok(handoff.ok, JSON.stringify(handoff));
     await waitFor(() => h.store.listDeliveries(runId).some(item => item.kind === "pr_handoff" && item.state === "delivered"),
       "the legacy PR handoff was not delivered");
-    assert.deepEqual((await h.manager.pullRequestWriting.read(session, { ...scope, operation: "publish" })).candidate, candidate);
+    assert.ok((await h.manager.pullRequestWriting.read(session, { ...scope, operation: "publish" })).workflow);
 
     const number = 71;
     const url = `https://github.com/owner/repo/pull/${number}`;
@@ -2663,12 +2129,6 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and settles only a
     assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
 
     writeReadback({ ...remote, title: "fix(skills): change after review" });
-    await observeCleanInspectorReview(h, number, head, Date.now() + 3);
-    await waitFor(() => !!mismatch(/published title or body differs from the reviewed pull request draft/),
-      "the legacy Inspector did not record the read-back mismatch");
-    assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
-
-    writeReadback(remote);
     duringTreeRead = () => {
       duringTreeRead = () => {};
       updateInspectorPr(`owner/repo#${number}`, { baseRefName: "release" }, Date.now() + 5);

@@ -210,16 +210,6 @@ const SLOW_WORKFLOW_CONTEXT_MS = 5_000;
  * than tight, because the window has to survive a loaded CI runner opening a page in it, and
  * the spec waits on the outcome rather than on the clock.
  */
-/**
- * A pull request draft Preflight whose runner crashes before it answers, the way a headless call
- * behind an authenticating proxy does: exit 1 with the proxy URL, credentials included, on
- * stderr. It is not a provider refusal, so nothing upstream scrubs it; the capture error must.
- * The marker rides in the staged draft, and the crash stops once the spec writes the release
- * file into the record dir, so a Retry can recover the same capture.
- */
-const PREFLIGHT_PROXY_CRASH = "E2E_PREFLIGHT_PROXY_CRASH";
-const PREFLIGHT_PROXY_RELEASE = "preflight-proxy-release";
-
 const SLOW_FAIL_VERDICT = "E2E_SLOW_FAIL_VERDICT";
 const SLOW_FAIL_VERDICT_MS = 15_000;
 /**
@@ -957,39 +947,6 @@ function headlessAnswer(prompt) {
       })),
     });
   }
-  if (prompt.includes("Preflight the frozen pull request draft.")) {
-    if (prompt.includes("E2E_PREFLIGHT_NEEDS_CHANGES") && !prompt.includes("E2E_PREFLIGHT_FIXED")) {
-      return JSON.stringify({
-        verdict: "needs_changes",
-        summary: "Add the required Migration Note section to the staged PR description.",
-        findings: [{
-          title: "Missing Migration Note",
-          detail: "The staged pull request body omits the required Migration Note section.",
-          requiredAction: "Add a Migration Note section and restage the pull request draft.",
-          claimsOperatorRejection: false,
-        }],
-      });
-    }
-    return JSON.stringify({
-      verdict: "pass",
-      summary: "Staged pull request draft meets the pinned writing instructions.",
-    });
-  }
-  if (prompt.includes("Audit every finding and the summary of a pull request draft preflight")) {
-    const packet = untrustedJsonInput(prompt, "pull-request-attribution-audit");
-    const findings = Array.isArray(packet?.findings) ? packet.findings : [];
-    return JSON.stringify({
-      summaryClaimsOperatorRejection: false,
-      summarySupportedByDecisionIndex: null,
-      summaryIndependentRequirements: [],
-      findings: findings.map((finding, index) => ({
-        findingIndex: typeof finding?.findingIndex === "number" ? finding.findingIndex : index,
-        claimsOperatorRejection: false,
-        supportedByDecisionIndex: null,
-        rationale: "Deterministic e2e finding does not assert an operator rejection.",
-      })),
-    });
-  }
   // This marker proves a run-scoped directive reached the Persona prompt in the promised
   // position. The published Persona still carries E2E_FAIL_VERDICT, so only checking this
   // higher-priority prefix first can turn that same reviewer into a pass in a later round.
@@ -1265,11 +1222,6 @@ function runHeadlessSdk() {
     if (prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")) {
       emit({ ...PERSONA_PROVIDER_REFUSAL, session_id: SESSION_ID });
       process.exit(0);
-    }
-    if (prompt.includes("Preflight the frozen pull request draft.") && prompt.includes(PREFLIGHT_PROXY_CRASH)
-      && !(recordDir && existsSync(join(recordDir, PREFLIGHT_PROXY_RELEASE)))) {
-      process.stderr.write("proxy https://e2e-user:e2e-secret@proxy.invalid:8080 refused the connection\n");
-      process.exit(1);
     }
     if (prompt.includes("<<<UNTRUSTED_REPLY ordinal=")) {
       const blocks = [];
@@ -3294,34 +3246,6 @@ rl.on("line", (line) => {
       return;
     }
 
-    const stagePrDraftMatch = /E2E_STAGE_PR_DRAFT:([^\s]+)/.exec(prompt);
-    if (stagePrDraftMatch) {
-      const tag = stagePrDraftMatch[1];
-      beginHeldTurn(withMissionMcp(async (request) => {
-        const read = await request("tools/call", {
-          name: "get_pull_request_writing",
-          arguments: { version: 1, operation: "draft", repoSlot: "repo-01" },
-        });
-        const readText = read.result?.content?.map((part) => part.text).join("\n") ?? "";
-        const parsed = JSON.parse(readText);
-        const staged = await request("tools/call", {
-          name: "stage_pull_request_draft",
-          arguments: {
-            version: 1,
-            repoSlot: "repo-01",
-            digest: parsed.writing.digest,
-            candidate: {
-              title: `fix(e2e): PR draft (${tag})`,
-              body: `## Summary\n\nDraft marker: ${tag}\n`,
-            },
-          },
-        });
-        const stagedText = staged.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(staged.error ?? staged);
-        return `Staged PR draft (${tag}): ${stagedText}`;
-      }));
-      return;
-    }
-
     // Deterministic transcript tool activity, in the two shapes the real CLI writes:
     // a `tool_use` beside prose, and a `tool_use` alone. `answer` then closes the turn
     // with the echoed reply, which is the anchor a spec waits on before asserting.
@@ -3429,7 +3353,8 @@ rl.on("line", (line) => {
       emit({ type: "result", subtype: "success", session_id: SESSION_ID, ...turnUsage() });
       return;
     }
-    if (prompt.includes(RELEASED_TURN)) {
+    if (prompt.includes(RELEASED_TURN) || (prompt.includes("Return a no-change result")
+      && existsSync(join(process.env.MC_E2E_RECORD_DIR ?? homedir(), "e2e-hold-no-change")))) {
       const turnState = { prompts: [prompt] };
       turnState.timer = setInterval(() => {
         if (!existsSync(RELEASE_TURN_SIGNAL)) return;

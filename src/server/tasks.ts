@@ -1390,9 +1390,6 @@ export class TaskManager {
   private workflowEvidenceEnabledForTask: (
     task: Pick<Task, "kind" | "workflowId">,
   ) => boolean = () => false;
-  private workflowPullRequestDraftEnabledForTask?: (
-    task: Pick<Task, "kind" | "workflowId">,
-  ) => boolean;
   /** The resident launch composer, installed by the daemon once `ResidentManager` exists. */
   private residentLaunch?: NonNullable<TaskDispatcherDeps["residentLaunch"]>;
   /** The Library's Persona reader, installed by the daemon once `PersonaManager` exists. */
@@ -1463,7 +1460,6 @@ export class TaskManager {
     this.dispatcher = new Dispatcher(registry, undefined, {
       supervisor,
       workflowEvidenceEnabled: (task) => this.workflowEvidenceEnabledForTask(task),
-      workflowPullRequestDraftEnabled: (task) => this.workflowPullRequestDraftEnabledForTask?.(task),
       workflowName: (workflowId) => this.workflowNameFor(workflowId),
       worktrees: this.worktrees,
       legacy: this.legacyWorktrees,
@@ -2032,13 +2028,6 @@ export class TaskManager {
     resolve: (task: Pick<Task, "kind" | "workflowId">) => boolean,
   ): void {
     this.workflowEvidenceEnabledForTask = resolve;
-  }
-
-  /** Install the daemon's immutable workflow PR draft eligibility reader after both owners exist. */
-  registerWorkflowPullRequestDraftEligibility(
-    resolve: (task: Pick<Task, "kind" | "workflowId">) => boolean,
-  ): void {
-    this.workflowPullRequestDraftEnabledForTask = resolve;
   }
 
   /**
@@ -6402,7 +6391,6 @@ export class TaskManager {
       planSkills: planSkills?.ok ? planSkills.commands : null,
       grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
       workflowEvidence,
-      workflowPullRequestDraft: this.workflowPullRequestDraftEnabledForTask?.(ready),
     });
     // Task shaping on the handover, the second call site beside `Dispatcher.dispatch`: the same
     // input builder and section helper, awaited before the turn is typed. The repository is the

@@ -169,7 +169,7 @@ test("forget drops the cached stop and excludes the removed run from later evalu
   assert.equal(state.events.length, 0);
 });
 
-test("pending mapping, capture and draft repair suppress blocks until stalled or exhausted", () => {
+test("only active preparation suppresses blocks, historical draft waits need attention", () => {
   for (const [phase, kind] of [["image_evidence_capture", "capture"], ["evidence_reconciliation_error", "mapping"],
     ["pull_request_draft_capture", "pr_draft"]] as const) {
     const { state, detail, projector } = fixture();
@@ -177,6 +177,10 @@ test("pending mapping, capture and draft repair suppress blocks until stalled or
     detail.run.currentPhase = phase;
     detail.run.gateState = { preparationRecovery: recovery };
     const run = { ...detail.summary, phase, bindingState: "active" as const };
+    if (kind === "pr_draft") {
+      assert.equal(projector.stamp(run).attention?.need, "hard");
+      continue;
+    }
     assert.equal(projector.stamp(run).attention, null);
     assert.equal(state.reads, 0);
     for (const end of ["stalled", "exhausted"]) {

@@ -375,7 +375,6 @@ export class Dispatcher {
       repoSetupRecheck?: typeof repoSetupLaunchRecheck;
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
-      workflowPullRequestDraftEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean | undefined;
       /**
        * Fired once, when a task first acquires the session it will run on.
        *
@@ -688,7 +687,6 @@ export class Dispatcher {
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
-      const workflowPullRequestDraft = this.deps.workflowPullRequestDraftEnabled?.(task);
       // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
       // even if the preview is toggled while this launch provisions.
       const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
@@ -994,7 +992,6 @@ export class Dispatcher {
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           repoSetupFirstStep: repoSetup?.firstStepBlock ?? null,
           workflowEvidence,
-          workflowPullRequestDraft,
           planDiscovery,
           editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the

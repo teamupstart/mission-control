@@ -10,7 +10,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
-import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
+import { configureFixtureGitHubOrigin, writeGhPullRequests } from "../fixtures/fake-agents.ts";
 import { argvValue, recordsIn } from "../fixtures/records.ts";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import { tempDir } from "../../test/temp-root.mjs";
@@ -32,8 +32,7 @@ import { tempDir } from "../../test/temp-root.mjs";
  * signals that prove Mission Control opened a pull request), the adapter's decision, and the
  * dashboard reading it back over SSE.
  *
- * No Inspector poll is fabricated. That absence is the point: durable creation adoption is
- * sufficient, and the later GitHub comparison fields are optional diagnostics.
+ * The fake GitHub read proves the reviewed tree even before Inspector polls the adoption.
  */
 
 const NODE = { session: "session-node", action: "action-node", end: "end-node" };
@@ -41,11 +40,6 @@ const PROMPT = "# Pull Request\n\nOpen the pull request for the reviewed work.\n
 const EVIDENCE = artifactsDir("workflow-session-action-authoring");
 const EXISTING_PR_URL = "https://github.com/owner/repo/pull/1539";
 const EXISTING_PR_KEY = "owner/repo#1539";
-
-// Keep pull-request-writing off so PR-action mismatch runs do not block on PR-draft preflight.
-test.beforeEach(async ({ daemon }) => {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
-});
 
 async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
   const response = await fetch(`${daemon.baseURL}${path}`, {
@@ -203,7 +197,7 @@ for (const scenario of [
   : scenario === "returned_to_base" ? "a clean checkout returned to base waits for late PR adoption"
   : scenario === "tree_retry_adoption" ? "missing accepted-tree proof allows a late PR adoption before recovery"
   : scenario === "detached_ahead" ? "a detached checkout with commits ahead waits for late PR adoption"
-  : scenario === "retry_adoption" ? "a delayed PR adoption completes during a transient proof-read retry"
+  : scenario === "retry_adoption" ? "a late URL without a verifiable branch cannot settle a proof retry"
   : scenario.startsWith("missing_") ? `${scenario} proof blocks with a recovery action and releases sibling feedback`
   : scenario === "no_change" ? "an unchanged detached repository completes without a PR and explains why in Runs"
   : scenario === "merged"
@@ -221,6 +215,17 @@ for (const scenario of [
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
   const detached = noChange || scenario.startsWith("missing_") || scenario === "retry_adoption" || scenario === "detached_ahead" || scenario === "tree_retry_adoption" || scenario === "returned_to_base" || scenario === "changed_missing_tree";
   const sessionId = await dispatch(dashboard, daemon, detached);
+  if (detached) writeFileSync(join(daemon.recordDir, "e2e-hold-no-change"), "");
+  const publish = async (number: number, state: "OPEN" | "MERGED") => {
+    const session = (await api<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions")).find(s => s.id === sessionId)!;
+    const cwd = session.cwd;
+    configureFixtureGitHubOrigin(daemon.repo, cwd, "owner/repo");
+    const rev = (ref: string) => execFileSync("git", ["-C", cwd, "rev-parse", ref], { encoding: "utf8" }).trim();
+    const createdAt = new Date().toISOString();
+    writeGhPullRequests(daemon.home, [{ cwd, number, url: `https://github.com/owner/repo/pull/${number}`,
+      headRefName: "e2e/pr-mismatch", headRefOid: rev("HEAD"), headTreeOid: rev("HEAD^{tree}"),
+      headRepository: "owner/repo", state, createdAt, mergedAt: state === "MERGED" ? createdAt : null }]);
+  };
   if (scenario === "returned_to_base") {
     const session = (await api<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions")).find(s => s.id === sessionId)!;
     writeFileSync(join(session.cwd, "published-plan.md"), "Plan content prepared for publication.\n");
@@ -270,6 +275,7 @@ for (const scenario of [
     deliveryMode: "live",
   });
   if (alreadyMerged) {
+    await publish(77, "MERGED");
     await announcePullRequest(daemon, sessionId, "https://github.com/owner/repo/pull/77");
     const session = (await api<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions"))
       .find(item => item.id === sessionId)!;
@@ -284,6 +290,7 @@ for (const scenario of [
     });
   }
   if (existingPrInspector) {
+    await publish(1539, "OPEN");
     await api(daemon, "/api/inspector/config", { enabled: true, mode: "dry-run", repoAllowlist: [] }, "PUT");
     const session = (await api<Array<{ id: string; cwd: string; prUrl?: string }>>(daemon, "/api/sessions"))
       .find(item => item.id === sessionId)!;
@@ -295,7 +302,7 @@ for (const scenario of [
       (key, url, owner, repo, number, repo_root, cwd, session_id, source, state, observed_head_sha,
        observed_state, observed_at, head_ref_name, base_ref_name, adopted_at, updated_at)
       VALUES (?, ?, 'owner', 'repo', 1539, ?, ?, NULL, 'hook', 'open', ?, 'OPEN', ?,
-              'e2e/pr-mismatch', 'stack-parent', ?, ?)`)
+              'e2e/pr-mismatch', 'main', ?, ?)`)
       .run(EXISTING_PR_KEY, EXISTING_PR_URL, daemon.repo, session.cwd, head, observedAt, observedAt, observedAt));
   }
   const submitted = await api<{ run: { id: string } }>(
@@ -314,12 +321,7 @@ for (const scenario of [
     const git = (...args: string[]) => execFileSync("git", ["-C", session.cwd, ...args], { encoding: "utf8" }).trim();
     await expect.poll(() => actionWait(daemon, runId), { timeout: 45_000 }).toBe("awaiting_pull_request");
     const repository = "mc-e2e-fixture/demo-repo";
-    // Keep origin's effective URL on GitHub for publication verification. Route Git's
-    // SSH transport to the same local bare fixture that serves other specs.
-    const origin = join(daemon.repo, "..", "..", "origins", "demo-repo.git");
-    git("config", "core.sshCommand", `sh -c 'exec git upload-pack "$0"' '${origin.replaceAll("'", "'\\''")}'`);
-    git("config", "ssh.variant", "simple");
-    git("remote", "set-url", "origin", `ssh://git@github.com/${repository}.git`);
+    configureFixtureGitHubOrigin(daemon.repo, session.cwd, repository);
     if (otherCheckout) {
       git("remote", "add", "upstream", "https://github.com/mc-e2e-fixture/pinned-repo.git");
       git("config", "remote.upstream.gh-resolved", "base");
@@ -489,10 +491,10 @@ for (const scenario of [
       await announcePullRequest(daemon, sessionId, "https://github.com/owner/repo/pull/77");
       await expect.poll(async () =>
         (await api<{ run: { status: string } }>(daemon, `/api/workflow-runs/${runId}`)).run.status,
-      { timeout: 30_000 }).toBe("completed");
+      { timeout: 30_000 }).toBe("blocked");
       await expect.poll(async () => (await api<{ deliveries: Array<{ state: string }> }>(daemon,
         `/api/workflow-runs/${siblingId}`)).deliveries[0]?.state).toBe("delivered");
-      await expect(dashboard.locator("article.wf-run-action")).toContainText("PR opened with warning");
+      await expect(dashboard.locator("article.wf-run-action")).toContainText("reviewed repository, source branch, or pushed head");
       await shoot(dashboard, scenario === "changed_missing_tree" ? "25-changed-missing-tree-adopted" : scenario === "returned_to_base" ? "24-returned-to-base-adopted" : scenario === "tree_retry_adoption" ? "23-missing-tree-adopted" : scenario === "detached_ahead" ? "21-detached-ahead-adopted" : "19-proof-retry-adopted");
       return;
     }
@@ -602,7 +604,8 @@ for (const scenario of [
   await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
 
   // The turn opened a pull request through the daemon's own adoption path. Do not fabricate a
-  // provider poll: the newly adopted row deliberately still has null comparison metadata.
+  // provider poll. The direct read verifies the tree while ledger metadata is pending.
+  await publish(77, "OPEN");
   await announcePullRequest(daemon, sessionId, "https://github.com/owner/repo/pull/77");
   await expect.poll(async () =>
     (await api<Array<{ key: string }>>(daemon, "/api/inspector/prs")).length,
@@ -622,7 +625,7 @@ for (const scenario of [
   const link = card.getByRole("link", { name: "#77" });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("href", "https://github.com/owner/repo/pull/77");
-  await expect(card).toContainText("on a branch not yet observed, pushed ref not yet observed");
+  await expect(card).toContainText("on a branch not yet observed");
   await expect(dashboard.getByRole("button", { name: "Run this review again" })).toBeVisible();
   await shoot(dashboard, "11-pr-mismatch-warning");
   if (process.env.MC_E2E_EVIDENCE) {

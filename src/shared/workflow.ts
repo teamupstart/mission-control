@@ -1,5 +1,5 @@
 import type { WorkflowAttention } from "./workflow-attention.ts";
-import type { PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
+import type { PullRequestPublicationScope, PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
@@ -5308,9 +5308,11 @@ export interface WorkflowCheckEvidence {
 export type WorkflowContextSnapshot = WorkflowSteeringContext & {
   /** Operator's publication destination at capture. Stacked parent state is resolved live. */
   pullRequestBase?: PullRequestReviewBase;
-  /** Null records a positively verified no-change review. Absence is the legacy format. */
+  /** Issued checkout identity. Null records a verified unchanged checkout. */
+  pullRequestScope?: PullRequestPublicationScope | null;
+  /** Historical PR text. Null recorded a verified unchanged checkout. */
   pullRequestDraft?: PullRequestDraft | null;
-  /** Author contestations of unsupported PR draft preflight findings, review-only. */
+  /** Historical contestations, retained for audit only. */
   pullRequestDraftContestations?: PullRequestDraftContestation[];
   primaryGoal: {
     rawPrompt: string;

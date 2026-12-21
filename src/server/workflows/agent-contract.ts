@@ -10,7 +10,7 @@ export function workflowPullRequestCiContract(): string {
     "Repair actionable CI failures within the authorized scope. Run tests specific to the failure; when they pass, commit and push the repair. Do not rerun the full local test suite before each repair commit.",
     "After every repair push, verify checks for the newly pushed head. Do not rely on an earlier green result. Continue until CI passes or a concrete external blocker prevents authorized progress; distinguish absent or unavailable checks from passing CI and report the blocker rather than retrying indefinitely.",
     "Report the PR, checked head, final CI outcome, and any blocker. Register useful new verification evidence when this workflow supports it, then end the turn so Mission Control can continue the workflow.",
-    "This policy does not authorize merge, CI infrastructure changes, bypassing checks, or broader repository scope. Inspector review comments remain with the existing review workflow and Foreman review-comment policy. The workflow still validates published content against its reviewed snapshot.",
+    "This policy does not authorize merge, CI infrastructure changes, bypassing checks, or broader repository scope. Inspector review comments remain with the existing review workflow and Foreman review-comment policy. The workflow still verifies the published Git tree and authorized repairs.",
   ].join("\n");
 }
 
@@ -22,14 +22,5 @@ export function workflowEvidenceContractAppendix(): string {
     "Capture evidence after the final relevant run, check that registration succeeded, and keep it proportional. One focused artifact may prove many tests or acceptance criteria; do not submit one output per test or dump an entire large suite when a focused run demonstrates the behavior.",
     workflowEvidenceAuthorizationContract(),
     "Do not commit evidence artifacts. Native registration carries proof to the Persona and does not replace focused tests or verification.",
-  ].join("\n");
-}
-
-export function pullRequestWritingDraftInstructions(): string {
-  return [
-    "## Prepare the pull request draft for review",
-    "For each issued repository with changes, call get_pull_request_writing with version 1, operation draft, and its repoSlot. Draft the title, body, any required comment, and the placement of required screenshot attachments using those instructions and the repository and task requirements.",
-    "If the reader returns workflow=true, call stage_pull_request_draft with version 1, the same repoSlot and writing digest, and that exact candidate before completing this turn. After changing the checkout, stage the corrected candidate or reaffirm the same candidate under its pinned instructions. A draft registration does not authorize publication.",
-    "If the scoped tools or version 1 Pull Request skill are unavailable, refresh the session through the harness's supported skill and MCP reload or restart.",
   ].join("\n");
 }

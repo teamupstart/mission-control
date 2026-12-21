@@ -12,7 +12,7 @@
 
 | View | What Jordan must be able to compare | Build owner |
 |---|---|---|
-| Fleet top-bar switcher | Search, All, Default first among streams, hidden attention counts, active filter and clear | 2 |
+| Fleet top-bar switcher | Search, All, Default first among streams, hidden attention counts including later pages, active filter and clear | 2 |
 | Filtered Board | Cross-repository results, residents, empty results, keyboard selection | 2 |
 | All-streams card marker | Colour, accessible name, Default omission and hidden preference | 2 |
 | Filtered Console rail | Order, selection, resident visibility and compact widths | 2 |
@@ -23,7 +23,7 @@
 | Move picker | Current membership, Default and stale target refusal | 2 |
 | Backlog | Chip, filter, hibernated section and selection | 2 |
 | Bulk edit | Move, mixed values and atomic rejection | 2 |
-| Work streams page | Open counts, repositories, attention and actions | 2 |
+| Work streams page | Paged open list beyond 50, counts, repositories, attention and actions | 2 |
 | Completed history | Paging, history and Reopen including cap refusal | 2 |
 | Create and edit | Picker, rename, colour, validation and open limit | 2 |
 | Delete | Never-used confirmation, history refusal and referenced refusal with reassignment | 2 base, 3 references |

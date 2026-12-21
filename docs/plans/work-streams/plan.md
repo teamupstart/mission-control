@@ -131,8 +131,13 @@ rows (`RECENT_TERMINAL_TASKS`) and emits `task_remove` for older ones.
 
 - At most 50 open streams through creation or a manual reopen. An automatic reopen (D7, D21)
   is never refused, because refusing it would strand live work.
-- The snapshot carries the open streams plus the 20 most recently archived.
-- Older archived streams are fetched page by page from the Work streams page.
+- Each reconnect snapshot carries at most **50 open** named summaries in ascending id order
+  and **20 archived** summaries by descending archive time, then descending id. Default
+  counts sit separately. Include totals, continuation cursors and the needs-you count for
+  open streams outside the window. Keep repository, task and session lists out of summaries.
+- Both collections are paged. Every stream remains reachable through the list and by id,
+  including one automatically reopened beyond the first 50. Absence from the snapshot
+  never proves a stream was archived or deleted.
 
 ### 3. Completion and reopening
 
@@ -153,7 +158,7 @@ it and the dashboard explains with it:
   stream has its history intact.
 - Dispatching or moving a task into an archived stream is refused, and the pickers never list
   archived streams.
-- **Automatic reopen (D7, D21).** On every task write, the daemon checks whether the task's
+- **Automatic reopen (D7, D21).** On every task write while enabled, the daemon checks whether the task's
   stream is archived and the task is non-terminal or newly created. If so it reopens the stream
   in the same transaction and emits a status notice: "Payments v2 reopened: Fix retry backoff
   is working again". The rule lives in one place, so requeue, retry, `reopenIfWorkResumed`,
@@ -249,7 +254,9 @@ stream**.
 **Routes (Phase 1).** All mutations are parsed with `parseBody` and limited to operator callers
 (D12):
 
-- `GET /api/work-streams` (`?status=archived&cursor=` for history)
+- `GET /api/work-streams?status=open&cursor=…` (open by default, at most 50 per page)
+- `GET /api/work-streams?status=archived&cursor=…` (at most 20 per page)
+- `GET /api/work-streams/:id` for a specific stream, including one outside the snapshot
 - `POST /api/work-streams`
 - `POST /api/work-streams/:id/update` (name, colour)
 - `POST /api/work-streams/:id/complete`, with the dialog's choices: `backlog: "move-to-default" | "cancel"` and `closeSessions: boolean`
@@ -320,7 +327,13 @@ Add `work-streams` at stage `preview` in `FEATURE_FLAGS`
   `useFeatureFlag`.
 
 With the flag off, stored stream ids are kept and ignored, and the fleet is one undivided view
-again. The flag follows the usual three pull requests: preview, default-on, retire. When Phase 2
+again. On every enable and on startup with the flag enabled, reconcile durable memberships
+before serving stream reads, counts or snapshots. Reopen each archived stream with any
+non-terminal task (`!isTerminalTask` covers backlog, dispatching, running and hibernated).
+Leave terminal-only and empty archives alone. This uses the same uncapped automatic reopen
+rule as live writes. Repeating the check produces no second transition or notice.
+
+The flag follows the usual three pull requests: preview, default-on, retire. When Phase 2
 ships, ask whether it gets a "what's new" card.
 
 ## Out of scope
@@ -347,7 +360,10 @@ ships, ask whether it gets a "what's new" card.
 - one case per row of the [creation-path table](#4-how-a-new-task-gets-its-stream);
 - the reopen rule: a terminal task becoming active, a requeue, and an inherited new task each
   reopen an archived stream, in the same write;
-- snapshot bounds and count recomputation on a move;
+- enable and restart with separate backlog-only, hibernated-only, dispatching-only and
+  running-only archives, plus terminal-only and empty controls;
+- exceed 50 open streams by automatic reopen, pin reconnect size and counts, find every id
+  through pagination and direct lookup, and check count recomputation on a move;
 - route refusals:
   - completing while running or hibernated work remains;
   - dispatching or moving into an archived stream;

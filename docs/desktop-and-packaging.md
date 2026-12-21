@@ -860,8 +860,9 @@ servers and tools outside the bundle, where the bundle wait does not look. Which
 row when three in-place updates in a row waited it out on 2026-12-21 was not established. `open`
 launches a fresh instance while such a row remains, and LaunchServices then replaces the row with
 the new pid. A timeout names the pid that
-is still running. When a wait's last probe is cut short by the little that remains of its deadline,
-the wait reports what still held rather than that probe's time limit. Only a command handed less
+is still running. When the in-place wait's last probe is cut short by the little that remains of
+its deadline, the wait reports what still held rather than that probe's time limit; every other
+wait reports that probe's error, as it always has. Only a command handed less
 than a second, and killed for running past it, gives way like this. A probe runs `lsappinfo` and
 then `ps` on what `lsappinfo` left, so the budget that counts is the one the command that ran out
 was given. A command that had a fair budget and still ran out hung, which says nothing about what

@@ -643,7 +643,7 @@ export async function assertSafeAppLaunches(
   }
 }
 
-async function poll(ops, timeout, check, message) {
+async function poll(ops, timeout, check, message, {starvedProbeHolds = false} = {}) {
   const deadline = ops.now() + timeout;
   let answered = false;
   do {
@@ -652,6 +652,9 @@ async function poll(ops, timeout, check, message) {
     const budget = Math.max(1, deadline - ops.now());
     try { done = await check(budget); }
     catch (error) {
+      // Only the in-place update's LaunchServices wait asks for this (`starvedProbeHolds`); every
+      // other wait reports a probe's failure as it always did.
+      //
       // The last probe can get only the sliver of the deadline left after the final sleep - often
       // less than a healthy `lsappinfo` takes - and a probe out of time rejects. Once an earlier
       // probe has answered, that one rejection means only that the condition still held at the
@@ -661,7 +664,7 @@ async function poll(ops, timeout, check, message) {
       // last command. A command that had a fair budget and still ran out hung, which says nothing
       // about what an earlier probe saw, and is reported as itself, as is any other failure.
       const starvedOf = Number.isFinite(error?.budget) ? error.budget : budget;
-      if (error?.timedOut === true && answered && starvedOf < STARVED_PROBE_MS) break;
+      if (starvedProbeHolds && error?.timedOut === true && answered && starvedOf < STARVED_PROBE_MS) break;
       throw error;
     }
     if (done) return;
@@ -855,7 +858,7 @@ export async function prepareAppLaunch(bundle, ops, timeout = LAUNCH_TIMEOUT_MS,
     open = await runningRegistrations(bundle, ops, budget);
     accepted = Boolean(accept) && open.some(accept);
     return accepted || open.length === 0;
-  }, () => `LaunchServices still lists an old instance that is still running (pid ${[...new Set(open.map((row) => row.pid))].join(", ")}). The app was not relaunched. Quit that instance, then open Mission Control.`);
+  }, () => `LaunchServices still lists an old instance that is still running (pid ${[...new Set(open.map((row) => row.pid))].join(", ")}). The app was not relaunched. Quit that instance, then open Mission Control.`, {starvedProbeHolds: true});
   return accepted;
 }
 

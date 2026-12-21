@@ -943,3 +943,16 @@ test('an app-name migration still waits out a LaunchServices row whose process e
   assert.equal(opens(), 0, 'the rename opened its target past the stale row');
   assert.match(result.error ?? '', /^LaunchServices still lists an old instance\. The app was not relaunched\. Restart macOS if Finder and other apps also cannot open\./);
 });
+
+test('outside the in-place update, a deadline-starved last probe still reports its own time limit, as before', async (t) => {
+  const bundle = '/Users/test/Applications/Mission Control.app';
+  // A live instance holds the wait, and the last probe is handed less than lsappinfo's 140ms.
+  const starved = () => scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`, lsappinfoMs: 140}).mac;
+  await assert.rejects(prepareAppLaunch(bundle, starved()), {message: 'Could not inspect macOS launch state within the time limit (lsappinfo).'});
+  // So does an app-name migration's launch check, which uses that original wait.
+  const f = inPlaceFixture(t, {rename: true});
+  const {mac} = scriptedMac({apps: () => registration(f.plan.target, DEAD_PID), lsappinfoMs: 140});
+  const result = await runMigration(f.plan, launchPorts(f, mac));
+  assert.equal(result.committed, false);
+  assert.match(result.error ?? '', /^Could not inspect macOS launch state within the time limit \(lsappinfo\)\./);
+});

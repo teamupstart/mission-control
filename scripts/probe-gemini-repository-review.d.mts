@@ -67,6 +67,13 @@ export function resolveHeadlessVerdict(
   agyLive?: { ok: boolean } | null,
 ): "PASS" | "DEGRADED_WITH_FALLBACK" | "BLOCKED";
 
+export function resolveProbeExitCode(input: {
+  live: boolean;
+  sdkVerdict: "PASS" | "DEGRADED_WITH_FALLBACK" | "BLOCKED";
+  headlessVerdict: "PASS" | "DEGRADED_WITH_FALLBACK" | "BLOCKED";
+  agyLive?: { ok: boolean } | null;
+}): 0 | 1;
+
 export function runAgyHandshakeAndTeardown(
   root: string,
   repoFixture: { view: Record<string, unknown>; objectDirectory: string },
@@ -79,6 +86,7 @@ export interface LivePermissionOutcome {
   summary: {
     ok: boolean;
     modelUsed: string | null;
+    modeVerified: boolean;
     workloadValid: boolean;
     workloadRepairUsed: boolean;
     unitValid: boolean;
@@ -86,10 +94,14 @@ export interface LivePermissionOutcome {
     mcpPermissionsApprovedCount: number;
     nonMcpPermissionsRejectedCount: number;
     observedBuiltins: Array<Record<string, unknown>>;
+    confinementDenialExercised: boolean;
     confinementViolations: Array<Record<string, unknown>>;
     canaryLeaked: boolean;
     auditSealVerified: boolean;
     auditLineCount: number;
+    successfulReadRecorded: boolean;
+    closeOk: boolean;
+    cleanExit: boolean;
     exitInfo: Record<string, unknown> | null;
   };
   records: Array<Record<string, unknown>>;

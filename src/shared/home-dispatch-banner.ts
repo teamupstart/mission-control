@@ -61,7 +61,9 @@ export interface DispatchBannerInput {
   pane?: BannerPaneState;
 }
 
-const COMMAND_HINT = "/mission-control-dispatch";
+/** The one launcher command: the mod registers it under this name and every hint that points at it reads it from here. */
+export const LAUNCHER_COMMAND_NAME = "mission-control-dispatch";
+const COMMAND_HINT = `/${LAUNCHER_COMMAND_NAME}`;
 const MISMATCH = "mod and daemon versions differ | run mctl doctor";
 const IDLE = "idle";
 
@@ -102,9 +104,9 @@ export const BANNER_REASONS = ["daemon-down", "headless-off", "launcher-failed"]
 export type BannerReason = (typeof BANNER_REASONS)[number];
 
 const REASON_TEXT: Record<BannerReason, string> = {
-  "daemon-down": "Mission Control isn't running. Open the app, then run /mission-control-dispatch.",
+  "daemon-down": `Mission Control isn't running. Open the app, then run ${COMMAND_HINT}.`,
   "headless-off": "Headless mode is off. Turn it on in Settings › Feature flags.",
-  "launcher-failed": "The Mission Control start menu could not open. Run /mission-control-dispatch.",
+  "launcher-failed": `The Mission Control start menu could not open. Run ${COMMAND_HINT}.`,
 };
 
 /** The one visible line for a reason, marked with the Mission Control mark like the banner's first line. */

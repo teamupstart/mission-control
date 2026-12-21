@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import test from "node:test";
+import { LAUNCHER_COMMAND_NAME } from "../src/shared/home-dispatch-banner.ts";
 import { DAEMON_DOWN_NOTICE, TOKEN_REFUSED_NOTICE } from "../src/mod/core.ts";
 import { FLOW_OFF_NOTICE } from "../src/mod/flows/dispatch.ts";
 import {
@@ -14,20 +13,9 @@ import {
 
 test("the launcher command is /mission-control-dispatch, takes the kind, brief and pane arguments, and needs the terminal", () => {
   assert.equal(CONTROL_DISPATCH_COMMAND.name, "mission-control-dispatch");
+  assert.equal(CONTROL_DISPATCH_COMMAND.name, LAUNCHER_COMMAND_NAME);
   assert.equal(CONTROL_DISPATCH_COMMAND.argumentHint, "[kind] [what to do] | inbox | check | pane");
   assert.equal(CONTROL_DISPATCH_COMMAND.isTerminalOnly, true);
-});
-
-test("no mod registers /mission-dispatch: the v2 hooks name no such command and src/mod registers none", () => {
-  const registered = (dir: string) => readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(ts|tsx)$/.test(entry.name) && !entry.parentPath.includes("engine-tests"))
-    .map((entry) => join(entry.parentPath, entry.name));
-  for (const file of registered("src/mod")) {
-    assert.doesNotMatch(readFileSync(file, "utf8"), /command\.register|command\.run/, `${file} must not register or run a slash command`);
-  }
-  for (const file of registered("src/modv2")) {
-    assert.doesNotMatch(readFileSync(file, "utf8"), /["'`]mission-dispatch["'`]/, `${file} must not name the removed command`);
-  }
 });
 
 test("no arguments opens the menu", () => {

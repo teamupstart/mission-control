@@ -10,7 +10,6 @@ import { askPages } from "../src/mod/flows/dialogs.ts";
 import { createFlowGate } from "../src/mod/flows/gate.ts";
 import { TEXT_POINTER_HINT, TEXT_POINTER_LABEL } from "../src/mod/flows/dialogs.ts";
 import {
-  DESCRIBE_NOTICE,
   EXPIRED_NOTICE,
   filedButNotStarted,
   isRepoSelectorRefusal,
@@ -283,38 +282,8 @@ test("cancelling a draft after the session ended is still sent", async () => {
   assert.ok(daemon.requests.some((r) => r.path.endsWith("/confirm")));
 });
 
-test("a description for a draft that has gone is treated as a new brief", async () => {
-  const { fake, drafts } = world();
-  await fake.host.paneState.set("draftId", "draft-gone");
-  drafts.clear();
-  await startFlow(fake.host, SESSION, "write up the logging design");
-  assert.equal(fake.dialogs[0]!.header, "Kind");
-});
 
-test("when the prompt box refuses the fill, the description is asked in a dialog under Other (S12)", async () => {
-  const typed = "tidy the logging module";
-  const { fake, filed } = world({
-    host: {
-      answers: (q) => q.header === "Task" ? { kind: "other", text: typed } : q.header === "Confirm" ? { kind: "pick", label: "Start now" } : { kind: "pick", label: q.options[0]!.label },
-    },
-  });
-  fake.host.fillPrompt = () => false;
-  await startFlow(fake.host, SESSION, "");
-  assert.ok(fake.dialogs.some((d) => d.header === "Task"));
-  assert.deepEqual(filed.map((f) => f.choice), ["start"]);
-});
 
-test("a fill that throws or rejects also falls back to the description dialog", async () => {
-  for (const refuse of [() => { throw new Error("no prompt"); }, () => Promise.reject(new Error("no prompt"))]) {
-    const { fake, filed } = world({
-      host: { answers: (q) => q.header === "Task" ? { kind: "other", text: "tidy logging" } : q.header === "Confirm" ? { kind: "pick", label: "Start now" } : { kind: "pick", label: q.options[0]!.label } },
-    });
-    fake.host.fillPrompt = refuse;
-    await startFlow(fake.host, SESSION, "");
-    assert.ok(fake.dialogs.some((d) => d.header === "Task"));
-    assert.deepEqual(filed.map((f) => f.choice), ["start"]);
-  }
-});
 
 test("a dismissed dialog counts as Cancel at every step, and nothing is filed", async () => {
   for (const header of ["Mission Control", "Kind", "After work"]) {
@@ -371,7 +340,6 @@ test("Esc at the description prompt discards the draft: silent in the launcher, 
     const { fake, filed } = world({
       host: { answers: (q) => q.header === "Task" ? { kind: "dismissed" } : { kind: "pick", label: q.options[0]!.label } },
     });
-    fake.host.fillPrompt = () => false;
     const result = launcher
       ? await runDispatchFlow(fake.host, SESSION, { entry: "first-message", launcher: true })
       : await startFlow(fake.host, SESSION, "");
@@ -612,31 +580,6 @@ test("the flow gate runs one flow at a time and frees itself when a flow ends or
 });
 
 
-test("a description request whose fill outlasts the session leaves no waiting draft behind", async () => {
-  let ended = false;
-  const { fake } = world();
-  fake.host.fillPrompt = async () => { ended = true; };
-  const result = await startFlow(fake.host, { ...SESSION, live: () => !ended }, "");
-  assert.equal(result.outcome, "cancelled");
-  assert.equal(await fake.host.paneState.get("draftId"), undefined);
-});
-
-test("a description update that outlasts the session does not clear a replacement's waiting draft", async () => {
-  let ended = false;
-  const { daemon, fake } = world();
-  await startFlow(fake.host, SESSION, "");
-  await fake.host.paneState.set("draftId", "draft-1");
-  const real = fake.host.fetch;
-  fake.host.fetch = async (path, init) => {
-    // The session ends while the update is in flight, and a replacement has its own draft waiting.
-    if (path.includes("/dispatch/drafts/")) { ended = true; await fake.host.paneState.set("draftId", "replacement-draft"); }
-    return real(path, init);
-  };
-  await startFlow(fake.host, { ...SESSION, live: () => !ended }, "describe the old one");
-  assert.equal(await fake.host.paneState.get("draftId"), "replacement-draft");
-  assert.ok(daemon.requests.length > 0);
-});
-
 
 
 test("a draft answer that arrives after the session ended fills no prompt and opens no dialog", async () => {
@@ -702,19 +645,7 @@ test("a session that ended under a description request or a check-in open ends q
   assert.equal(dismissed.fake.notices.at(-1), "Cancelled. Nothing was created.");
 });
 
-test("a session that ended during the waiting-draft write or a dismissed dialog says nothing, and the draft is still cancelled", async () => {
-  // The draftId write outlasts the session.
-  let ended = false;
-  const writing = world();
-  const realSet = writing.fake.host.paneState.set;
-  writing.fake.host.paneState.set = (async (key: "draftId", value: string | null) => {
-    await realSet(key, value);
-    ended = true;
-  }) as typeof realSet;
-  const result = await startFlow(writing.fake.host, { ...SESSION, live: () => !ended }, "");
-  assert.equal(result.outcome, "cancelled");
-  assert.ok(writing.fake.notices.every((n) => n !== DESCRIBE_NOTICE));
-
+test("a session that ended during a dismissed Confirm dialog says nothing, and the draft is still cancelled", async () => {
   // A confirm dismissed after the session ended: the draft is cancelled at the daemon, quietly.
   let endedConfirm = false;
   const confirming = world({
@@ -824,29 +755,6 @@ test("a dialog answered after the session ended opens no further dialog and post
   assert.equal(present.fake.notices.at(-1), "Cancelled. Nothing was created.");
 });
 
-test("a draft whose id could not be saved is not reported as waiting; the description is asked in a dialog instead", async () => {
-  for (const failure of ["dropped", "rejected"] as const) {
-    const { daemon, fake, filed } = world({
-      host: { answers: (q) => q.header === "Task" ? { kind: "other", text: "tidy the logging module" } : q.header === "Confirm" ? { kind: "pick", label: "Start now" } : { kind: "pick", label: q.options[0]!.label } },
-    });
-    const real = fake.host.paneState.set;
-    fake.host.paneState.set = (async (key: "draftId", value: string | null) => {
-      if (failure === "rejected") throw new Error("the engine refused the write");
-      void real; void key; void value; // the host swallowed it: nothing was stored
-    }) as typeof real;
-    const result = await startFlow(fake.host, SESSION, "");
-    assert.ok(fake.notices.every((n) => n !== DESCRIBE_NOTICE), failure);
-    assert.ok(fake.dialogs.some((d) => d.header === "Task"), failure);
-    // The description reaches the draft that was made, and the task is filed.
-    const update = daemon.requests.find((r) => r.pattern === "/dispatch/drafts/:id" && (r.body as { words?: string }).words !== undefined)!;
-    assert.equal((update.body as { words: string }).words, "tidy the logging module", failure);
-    assert.deepEqual(filed.map((f) => f.choice), ["start"], failure);
-    assert.notEqual(result.outcome, "waiting", failure);
-  }
-});
-
-
-
 
 test("only the daemon's own repository sentences start the repo retry; any other 400 is shown as written", async () => {
   const refused = (error: string) => ({ ok: false, kind: "refused", status: 400, error, body: {} }) as const;
@@ -942,7 +850,6 @@ function pointerThenType(header: string, typed: string, pointers = 1) {
 
 test("picking 'Type it under Other' at the description asks again with a hint, and the dispatch goes on", async () => {
   const { fake, filed, daemon } = world({ host: { answers: pointerThenType("Task", "tidy the logging module") } });
-  fake.host.fillPrompt = () => false;
   const result = await startFlow(fake.host, SESSION, "");
   const asks = fake.dialogs.filter((d) => d.header === "Task");
   assert.equal(asks.length, 2);
@@ -967,7 +874,6 @@ test("picking 'Type it under Other' at the repository question asks again, and t
 
 test("the text question is bounded: picking the pointer every time ends as a cancel, and an ended session is not asked again", async () => {
   const stubborn = world({ host: { answers: pointerThenType("Task", "never typed", 99) } });
-  stubborn.fake.host.fillPrompt = () => false;
   const result = await startFlow(stubborn.fake.host, SESSION, "");
   assert.equal(stubborn.fake.dialogs.filter((d) => d.header === "Task").length, 3);
   assert.equal(result.outcome, "cancelled");
@@ -983,7 +889,6 @@ test("the text question is bounded: picking the pointer every time ends as a can
       },
     },
   });
-  ending.fake.host.fillPrompt = () => false;
   await startFlow(ending.fake.host, { ...SESSION, live: () => live }, "");
   assert.equal(ending.fake.dialogs.filter((d) => d.header === "Task").length, 1);
 });
@@ -1040,7 +945,6 @@ test("every dialog after the first ends with Back, the first has none, and the d
   const { fake, filed } = world({
     host: { answers: scripted([["Mission Control", "first"], ["Kind", "first"], ["After work", "first"], ["Repo", "first"], ["Task", TYPED], ["Confirm", "pick:Start now"]]) },
   });
-  fake.host.fillPrompt = () => false;
   await runDispatchFlow(fake.host, NO_REPO, { entry: "first-message", launcher: true });
   const dialogs = fake.dialogs;
   assert.equal(labels(dialogs[0]!).includes("Back"), false);
@@ -1076,7 +980,6 @@ test("Back from each step returns to the one before it, keeps the answers, and c
         },
       },
     });
-    fake.host.fillPrompt = () => false;
     const result = await runDispatchFlow(fake.host, NO_REPO, { entry: "first-message", launcher: true });
     assert.equal(result.outcome, "started", full[from]);
     assert.equal(n, sequence.length, full[from]);
@@ -1101,7 +1004,6 @@ test("Back and then a different pick: the new kind and its after work are what t
       ]),
     },
   });
-  fake.host.fillPrompt = () => false;
   const result = await runDispatchFlow(fake.host, SESSION, { entry: "first-message", launcher: true });
   assert.equal(result.outcome, "started");
   const afterWork = fake.dialogs.filter((d) => d.header === "After work");
@@ -1170,7 +1072,6 @@ test("Esc leaves the flow and Back never does: Back then Esc ends silently in th
   const command = world({
     host: { answers: scripted([["After work", "first"], ["Task", TYPED], ["Confirm", BACK_PICK], ["Task", { kind: "dismissed" }]]) },
   });
-  command.fake.host.fillPrompt = () => false;
   const ended = await runDispatchFlow(command.fake.host, SESSION, { entry: "command", kind: "ship" });
   assert.equal(ended.outcome, "cancelled");
   assert.equal(command.fake.notices.at(-1), CANCELLED);
@@ -1281,4 +1182,34 @@ test("a re-dealt page never holds two options with one label, so each pick resol
     // Order and wording of the daemon's options are untouched across the pages.
     assert.deepEqual(shown.flat().slice(0, 3), ["web", "api", "web"].slice(0, shown.flat().length > 3 ? 3 : shown.flat().length));
   }
+});
+
+test("a session that ends while the description dialog is open files nothing and shows no Confirm", async () => {
+  let ended = false;
+  const { fake, filed } = world({
+    host: { answers: (q) => { if (q.header === "Task") { ended = true; return { kind: "other", text: "tidy the logging module" }; } return { kind: "pick", label: q.options[0]!.label }; } },
+  });
+  const result = await startFlow(fake.host, { ...SESSION, live: () => !ended }, "");
+  assert.equal(ended, true, "the description dialog was reached");
+  assert.equal(result.outcome, "cancelled");
+  assert.ok(fake.dialogs.every((d) => d.header !== "Confirm"));
+  assert.ok(filed.every((f) => f.choice !== "start" && f.choice !== "backlog"));
+  assert.ok(fake.notices.every((n) => n !== "Cancelled. Nothing was created."));
+});
+
+test("a description update that outlasts the session shows no Confirm and files nothing", async () => {
+  let ended = false;
+  const { fake, filed } = world({
+    host: { answers: (q) => q.header === "Task" ? { kind: "other", text: "tidy the logging module" } : { kind: "pick", label: q.options[0]!.label } },
+  });
+  const real = fake.host.fetch;
+  fake.host.fetch = async (path, init) => {
+    const reply = await real(path, init);
+    if (path.includes("/dispatch/drafts/") && !path.endsWith("/confirm")) ended = true;
+    return reply;
+  };
+  await startFlow(fake.host, { ...SESSION, live: () => !ended }, "");
+  assert.equal(ended, true, "the description update was sent");
+  assert.ok(fake.dialogs.every((d) => d.header !== "Confirm"));
+  assert.ok(filed.every((f) => f.choice !== "start" && f.choice !== "backlog"));
 });

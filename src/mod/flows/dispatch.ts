@@ -1,4 +1,5 @@
 import type { DispatchIntent, HomeDispatchDraftSummary, HomeDispatchOptionsRequest, HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
+import { LAUNCHER_COMMAND_NAME } from "@shared/home-dispatch-banner.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { DAEMON_DOWN_NOTICE, TOKEN_REFUSED_NOTICE } from "../core.ts";
 import type { ModHost } from "../host.ts";
@@ -27,7 +28,7 @@ export interface FlowResult {
 }
 
 export const FLOW_OFF_NOTICE = "Mission Control headless mode is turned off.";
-export const EXPIRED_NOTICE = "That dispatch has expired or is unknown. Run /mission-control-dispatch again.";
+export const EXPIRED_NOTICE = `That dispatch has expired or is unknown. Run /${LAUNCHER_COMMAND_NAME} again.`;
 export const DESCRIBE_NOTICE = "Type what this task should do, then press Enter.";
 export const CANCELLED_LINE = "cancelled";
 /** The one line shown when the pane cannot be placed (7.11); `command.ts` re-exports it. */

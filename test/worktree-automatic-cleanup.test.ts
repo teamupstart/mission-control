@@ -2980,6 +2980,60 @@ test("recovery preserves a new leftover when a concurrent recheck supersedes the
   assert.equal(inboxFigures(foldAttention({ sessions: [], reviews: [], ensembles: [], worktreeCleanupAttention: newer })).asks, 1);
 });
 
+test("startup launches recovery inspection only after binding HTTP and handles rejection", () => {
+  const source = readFileSync(new URL("../src/server/index.ts", import.meta.url), "utf8");
+  const listen = source.indexOf("const server = serve(");
+  const inspect = source.indexOf("void worktreeSweep.revalidateAttention().catch(");
+  assert.ok(listen >= 0 && inspect > listen && inspect < source.indexOf("async function shutdown"));
+  assert.ok(!source.slice(0, listen).includes("worktreeSweep.revalidateAttention()"));
+});
+
+test("a superseded quarantine preview still renews a dismissed occupancy occurrence", async t => {
+  const { cleanupCaseKey } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const lease = slot("overlap", { path: root(t, "overlap-"), state: "quarantined",
+    quarantineCategory: "state", quarantineReason: "unknown occupancy" });
+  const dismissed = new Map<string, string>();
+  const changes: WorktreeCleanupAttentionState[] = [];
+  const started = deferred();
+  const release = deferred();
+  let pause = false;
+  const { sweep } = sweepWorld(t, "dry-run", {
+    recovery: () => true, dismissals: () => dismissed, attentionChanged: state => changes.push(state),
+    facts: () => ({ tasks: [], slots: [{ ...lease }], liveSessions: [], retention: [], reportOnlyEligible: "x" }),
+    preview: { ...noPreview, status: async path => {
+      if (pause) {
+        pause = false;
+        started.resolve();
+        await release.promise;
+      }
+      return noPreview.status(path);
+    } },
+  });
+  const first = (await sweep.revalidateAttention()).issues[0]!.recovery!;
+  assert.equal(first.blocker, "occupancy");
+  const key = cleanupCaseKey(first);
+  dismissed.set(key.itemId, key.occurrence);
+  sweep.refreshDismissals();
+  assert.equal(sweep.attentionState().visibleCases, 0);
+  changes.length = 0;
+  pause = true;
+  lease.quarantineReason = "inconsistent slot state";
+  const slow = sweep.revalidateAttention();
+  await started.promise;
+  lease.quarantineReason = "unknown occupancy";
+  const current = await sweep.revalidateAttention();
+  release.resolve();
+  assert.deepEqual(await slow, current);
+  const renewed = current.issues[0]!.recovery!;
+  assert.equal(renewed.blocker, first.blocker);
+  assert.equal(renewed.incident, first.incident);
+  assert.notEqual(renewed.occurrence, first.occurrence);
+  assert.equal(current.visibleCases, 1);
+  assert.equal(inboxFigures(foldAttention({ sessions: [], reviews: [], ensembles: [], dismissed, worktreeCleanupAttention: current })).asks, 1);
+  assert.deepEqual(await sweep.revalidateAttention(), current);
+  assert.deepEqual(changes, [current]);
+});
+
 test("a superseded preview cannot replace a later lease or announce another cleanup change", async t => {
   const path = root(t, "superseded-");
   const lease = slot("slow", { path, state: "quarantined", quarantineCategory: "state" });

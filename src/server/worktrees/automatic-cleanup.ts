@@ -1,6 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { asDraft, classifyCleanupCases, type CaptureObligation } from "./cleanup-cases.ts";
+import { asDraft, classifyCleanupCases, previewCleanupCases, type CaptureObligation } from "./cleanup-cases.ts";
 import { cleanupFrontPage, type CleanupProjection, type LegacyCleanupSnapshot } from "./cleanup-projection.ts";
 import { taskResourceGeneration } from "../task-resource-generation.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
@@ -12,7 +12,7 @@ import {
   WORKTREE_CLEANUP_ISSUE_LIMIT, WORKTREE_CLEANUP_QA_HISTORY_LIMIT,
   type AutomaticCleanupConfig, type AutomaticCleanupView, type HeldCheckoutView, type HeldPage, type SweepClass, type SweepSkip, type SweepState,
   type SweepSummary, type SweepTally, type SweepTrigger, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
-  type RecoveryIssue, type WorktreeCleanupQaExchange,
+  type CleanupCase, type RecoveryIssue, type WorktreeCleanupQaExchange,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { RETENTION_DAY_MS } from "@shared/worktree-retention.ts";
 import type { TaskWorktreeRetentionRow } from "../db.ts";
@@ -459,6 +459,7 @@ export class WorktreeSweep {
   // ---- the operator's attention ---------------------------------------------------------------
 
   private projection: CleanupProjection | null = null;
+  private pendingObservations?: ReadonlyMap<string, CleanupCase>;
   private pendingInventory: { drafts: Promise<CleanupIssueDraft[]>; finishedAt: number } | null = null;
   private observation = 0;
   private retryInspection: (() => void) | null = null;
@@ -511,6 +512,7 @@ export class WorktreeSweep {
     this.retryInspection?.();
     this.retryInspection = null;
     this.pendingInventory = null;
+    this.pendingObservations = undefined;
     this.projection = null;
     if (this.recoveryEnabled()) {
       await this.revalidateAttention();
@@ -575,7 +577,12 @@ export class WorktreeSweep {
       extras = await mergeInventory(extras, holding, { view, stuck }, true);
     }
     sink.drafts.push(...extras);
-    const cases = await classifyCleanupCases(sink.drafts, facts, this.deps.captures?.() ?? [], prior, facts.now, this.deps.preview);
+    const classified = await classifyCleanupCases(sink.drafts, facts, this.deps.captures?.() ?? [], prior, this.pendingObservations);
+    if (ticket !== this.observation || !this.recoveryEnabled()) return this.attentionState();
+    // A newer inspection may overtake slow file previews. Chain its occurrences
+    // from confirmed blockers without publishing any of the stale preview data.
+    this.pendingObservations = classified.observations;
+    const cases = await previewCleanupCases(classified, prior, facts.now, this.deps.preview);
     if (ticket !== this.observation || !this.recoveryEnabled()) return this.attentionState();
     const current = this.projection?.state ?? { ...(stored?.state ?? legacy), pendingQuestion: null };
     if (!stored && current.savedSelectedIds) {
@@ -597,6 +604,7 @@ export class WorktreeSweep {
     }
     const migration = stored ? undefined : { attention: legacy, stuck };
     const published = this.publishCases({ ...state, revision: current.revision }, cases, migration);
+    if (this.pendingObservations === classified.observations) this.pendingObservations = undefined;
     if (this.pendingInventory === pending) this.pendingInventory = null;
     return published;
   }

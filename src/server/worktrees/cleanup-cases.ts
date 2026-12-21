@@ -88,8 +88,8 @@ export function asDraft(issue: WorktreeCleanupIssue): CleanupIssueDraft {
  * independent of any subsequent lease or task that happens to use its path. */
 export async function classifyCleanupCases(
   drafts: CleanupIssueDraft[], facts: SweepFacts, captures: readonly CaptureObligation[],
-  prior: readonly WorktreeCleanupIssue[], now: number, preview?: CleanupPreviewReader,
-): Promise<RecoveryIssue[]> {
+  prior: readonly WorktreeCleanupIssue[], pending?: ReadonlyMap<string, CleanupCase>,
+) {
   const tasks = new Map(facts.tasks.map(task => [task.id, task]));
   const slots = new Map(facts.slots.map(slot => [slot.id, slot]));
   const sources = new Map<string, CleanupIssueDraft>();
@@ -118,10 +118,11 @@ export async function classifyCleanupCases(
       const identity = ["archive", job.operationKey];
       if (source && !source.primary && !job.scope) identity.push(source.slot);
       const path = source?.root ?? "";
-      const recorded = previous.get(digest(...identity));
+      const resource = digest(...identity);
+      const recorded = previous.get(resource);
       // A first attempt is not a failure. Retain a failed source through
       // retries until the store confirms publication or deletion.
-      if (job.status !== "failed" && !recorded) continue;
+      if (job.status !== "failed" && !recorded && !pending?.has(resource)) continue;
       archiveOwners.add(job.taskId);
       const ref = refs.find(repo => repo.worktreePath === path);
       const repoRoot = ref?.repoRoot ?? (recorded?.path === path ? recorded.repoRoot : null);
@@ -166,7 +167,7 @@ export async function classifyCleanupCases(
   const inventories = new Map<string, ReturnType<typeof inventory>>();
   const cases = new Map<string, CleanupCase>();
   const prepared = await mapLimit([...sources], 4, async ([resource, draft]) => {
-    const old = previous.get(resource)?.recovery;
+    const old = pending?.get(resource) ?? previous.get(resource)?.recovery;
     const root = draft.repoRoot;
     if (root && !inventories.has(root)) inventories.set(root, inventory(root).catch(() => null));
     const path = draft.previews[0]?.path ?? draft.path;
@@ -245,7 +246,19 @@ export async function classifyCleanupCases(
     return owner(draft) || !identity || !owned.has(identity);
   });
   distinct.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  const issues = await finishIssues(distinct, prior, now, preview, (draft, known) => ({
+  const observations = new Map<string, CleanupCase>();
+  for (const draft of distinct) {
+    const info = cases.get(draft.id)!;
+    observations.set(info.resource, info);
+  }
+  return { drafts: distinct, observations, cases };
+}
+
+export async function previewCleanupCases(
+  { drafts, cases }: Awaited<ReturnType<typeof classifyCleanupCases>>,
+  prior: readonly WorktreeCleanupIssue[], now: number, preview?: CleanupPreviewReader,
+): Promise<RecoveryIssue[]> {
+  const issues = await finishIssues(drafts, prior, now, preview, (draft, known) => ({
     ...cases.get(draft.id)!, previewKnown: known,
   }));
   return issues.map(issue => {

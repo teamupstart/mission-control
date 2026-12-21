@@ -241,7 +241,7 @@ test("GitHub close works with and without a reason across Backlog editor and Sit
   await expectContentClearsBorder(confirm);
   await shoot(dashboard, "02-github-checked-with-reason", confirm);
 
-  await confirm.getByRole("button", { name: "Close upstream & delete task" }).click();
+  await confirm.getByLabel(/Close reason/).press("Meta+Enter");
   await expect(confirm).toBeHidden();
   await expect(dashboard.locator(".bl-card", { hasText: "Close with reason" })).toHaveCount(0);
 

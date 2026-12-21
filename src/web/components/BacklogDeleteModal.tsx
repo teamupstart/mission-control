@@ -775,6 +775,7 @@ export function BacklogDeleteModalView({
               <button
                 type="button"
                 className="btn btn-danger"
+                data-dialog-default
                 onClick={() => onSubmitClose(recovery.status === "unknown" ? "retry-unknown" : "default")}
                 disabled={!canConfirmClose}
               >
@@ -800,6 +801,7 @@ export function BacklogDeleteModalView({
                 <button
                   type="button"
                   className="btn btn-danger"
+                  data-dialog-default
                   onClick={() => onSubmitClose("default")}
                   disabled={!canConfirmClose}
                 >
@@ -811,6 +813,7 @@ export function BacklogDeleteModalView({
                 <button
                   type="button"
                   className="btn btn-danger"
+                  data-dialog-default
                   onClick={onDeleteLocalOnly}
                   disabled={busy !== null}
                 >

@@ -21,8 +21,8 @@ Every load-bearing product, security, rollout, and follow-up choice was settled 
 | **D5** | Model catalog & ID alignment | Keep the shared `MODEL_CATALOG.gemini` catalog and allow `agy` (`headless`) to fall back to the account's default model when the configured ID is not offered by `agy` (recording actual model identity in execution/spend metadata and disclosing fallback). |
 | **D6** | `agy acp` isolation bar | Best-effort ACP permission denial: empty `cwd`, private `--gemini-dir`, client `fs`/`terminal` capabilities disabled, `default` ACP mode, and `session/request_permission` approving only `repository` MCP operations while rejecting all other asks. |
 | **D7** | `agy acp` structured output | Schema in prompt + strict JSON extraction + at most one bounded in-session repair turn within the same deadline (and serial units continue using existing automatic recovery). |
-| **D8** | Quota, capacity & spend attribution | Strict quota-vs-capacity split (no retry loops on quota exhaustion; bounded backoff on transient capacity/503/rate-limit) + honest billing (consumer `g1-*` / Google OAuth runs recorded as quota-only / unpriced in USD; metered API/Vertex runs priced at Standard API rates). |
-| **D9** | Implementation follow-up | **Create phased implementation plan** (approved on revision 1 review): decompose into merge-aware phase documents beside `plan.md` and schedule dependency-linked backlog tasks. |
+| **D8** | Quota, capacity & spend attribution | Strict quota-vs-capacity split (no retry loops on quota exhaustion; bounded backoff on transient capacity/503/rate-limit) + honest billing (only confirmed metered API/Vertex `billing: "api"` runs are priced at Standard API rates; consumer `g1-*`/OAuth `"quota-only"`, unclassified `"unknown"`, and omitted Gemini billing all fail closed to unpriced USD). |
+| **D9** | Implementation follow-up | **Create phased implementation plan** (approved on revision 1 review and confirmed in Intent Version 2): decompose into 5 merge-aware phase documents beside `plan.md` and schedule dependency-linked backlog tasks. |
 
 ---
 
@@ -52,23 +52,23 @@ Tracing the exact failure path in the current codebase explains both why workflo
    - `InspectorSettingsPanel.tsx` copy still describes only Claude and Codex.
 7. **Spend and context-window gaps:**
    - `reportInspectorSpend` (`src/server/workflows/repository-review.ts:587-607`) only handles Codex (`codexTokenSplit`) and Claude (`input_tokens` / `cache_read_input_tokens` / `cache_creation_input_tokens`).
-   - `recordSpendReport` (`src/server/spend-ledger.ts:59-72`) always calls `LLM_RUNNERS[runner].price(m)`, which would price consumer `g1-*` Antigravity runs at API rates unless quota-only runs are explicitly marked unpriced.
+   - `recordSpendReport` (`src/server/spend-ledger.ts:59-72`) always calls `LLM_RUNNERS[runner].price(m)`, which would price consumer `g1-*` or unclassified Antigravity runs at API rates unless non-`"api"` runs are explicitly marked unpriced.
    - `defaultWindowForModel` (`src/shared/model.ts:440-458`) recognizes `gemini-2.5*`, `gemini-3+`, and `gemini-4*` as `1_048_576` (`longContext: true`), but omits `gemini-pro-orchestrator-*` (which `agyContextWindowSize` in `src/server/harness/gemini/meta.ts:41` treats as `1_048_576`).
 
 ---
 
 ## 4. Proven Behavior vs. Assumptions
 
-Every architectural assumption that is not already proven in the repository is explicitly isolated for verification in Phase 1 before production adapter code lands.
+Every architectural assumption not already proven in the repository is assigned an explicit verification owner and release rule before production activation:
 
-| Surface | Proven Behavior (Codebase / Prior Measurements) | Unproven Assumptions (Must Verify in Phase 1 Spike) |
-| --- | --- | --- |
-| **Runner & config resolution** | `inspectorRunner()`, `inspectorModel()`, `liveInspectorExecution()`, `geminiTransportChoice()`, and `liveLlmRunnerAvailable` resolve per call; `gemini-integration` gates Gemini visibility and execution. | None - fully proven in `src/server/inspector/config.ts` and `src/server/llm/config.ts`. |
-| **Workload & audit transport** | `LocalPersonaWorkloadExecutor` launches `dist/repository-mcp/provider.mjs` via `spawnCheckProcess` on Mission Control's own Node/Electron runtime (`repositoryNodeRuntime`), pairs it with `dist/repository-mcp/server.mjs` via `env -i`, verifies `audit.jsonl` + `.seal`, and enforces `LocalRepositoryWorkloadOwnership` process-group teardown. | Confirm `esbuild` bundle `build:repository-mcp` cleanly bundles `@google/genai` (v3.6.1) and `@modelcontextprotocol/sdk/client` (v1.31.0) into `dist/repository-mcp/provider.mjs` without native/CJS bundling issues or excessive startup latency. |
-| **`agy acp` binary & protocol** | Installed `agy` is `1.6.1` (`AGY_MINIMUM_VERSION = "1.5.28"`). Measured on `1.5.28`: `agy acp --disable-telemetry` supports stdio `mcpServers` at `session/new`, calls MCP tools through `call_mcp_tool { ServerName, ToolName, Arguments }`, asks `session/request_permission` in `default` mode for MCP calls and out-of-workspace reads, isolates `~/.gemini/config/mcp_config.json` via `--gemini-dir`, returns non-overlapping `PromptResponse.usage`, streams `"⚠ Individual quota reached..."` on `end_turn` with no usage, and supports `session/cancel` and `session/close`. | (1) Whether `agy acp` 1.6.1 authenticates via macOS Keychain when `HOME` is rewritten to the workload temp dir (`cwd`), or requires real `HOME` (or specific env vars) while `--gemini-dir` stays private. (2) Which built-in tools (e.g., `search_web`, `read_file` of `<gemini-dir>/antigravity-cli/mcp/repository/*.json`, `invoke_subagent`) execute without `session/request_permission` in `default` mode under an empty `cwd` and private `--gemini-dir`. (3) Whether `agy acp` 1.6.1 cleanly closes its spawned stdio `repository` MCP child on `session/close` / stdin EOF so `audit.jsonl.seal` is written before the provider worker exits. (4) Exact `Resets in ...` text format on quota refusal and whether `agy acp` 1.6.1 added any native JSON Schema field. |
-| **Gen AI SDK (`@google/genai`)** | `@google/genai` 3.6.1 is already installed and used in `src/server/llm/gemini-sdk.ts` for stateless `generateContent` with `responseMimeType: "application/json"`, `responseJsonSchema`, `abortSignal`, `thinkingConfig`, API-key / Vertex AI auth (`geminiGenAiAuth`), and `normalizeGeminiTokenUsage`. | (1) Whether Gemini 2.5 / 3.x models accept `tools: [{ functionDeclarations }]` simultaneously with `responseMimeType: "application/json"` + `responseJsonSchema`, or require a two-stage finalization call (tool turns without `responseJsonSchema`, then final JSON turn with `responseJsonSchema` if needed). (2) Whether `providerJsonSchema(InspectorWorkloadProviderResultSchema)` and `providerJsonSchema(InspectorUnitProviderResultSchema)` (generated by `strictify`, including `type: ["integer", "null"]`, `additionalProperties: false`, `const`) are accepted verbatim by `@google/genai`'s `responseJsonSchema` and `functionDeclarations`, or require a Gemini-safe schema projection. (3) Exact mapping of `effort` (`low`/`medium`/`high`/`xhigh`) to `@google/genai` `thinkingConfig` across Gemini 2.5 vs. Gemini 3 models. |
-| **Serial unit verification & recovery** | `local-inspector-serial.ts`, `local-inspector-plan.ts`, `local-inspector-evidence.ts`, and `local-inspector-recovery.ts` are provider-agnostic once a provider executes `repository` MCP queries and returns `InspectorUnitSchema`-valid JSON. `isContextExhaustion` triggers unit splitting (`split`); `invalid_verdict` triggers 1-shot `correct`; `retryable` triggers `transportWake` (up to 2 replacements); `token_exhausted` holds without retrying. | Confirm `agy` and `@google/genai` reliably satisfy serial unit anchor reads (`read` byte `[offset, offset+1)` / `glob` / `verifyAbsence`), base-layer `oldRanges` reads, and untruncated `search` obligations in practice without exceeding `attemptCalls` or `INSPECTOR_UNIT_REPLY_BYTES` (16,000 bytes). |
-| **Quota & billing** | `agyBilling` (`src/server/harness/gemini/pricing.ts`) distinguishes `quota-only` (`g1-*` / `oauth-personal` / `oauth-business`) vs `api` (`GEMINI_API_KEY` / ADC). `agyQuotaWindows` reads `agy usage --json`. | Confirm `_meta.antigravity.tier` is still returned by `agy acp` 1.6.1 in a fresh private `--gemini-dir` for both Google OAuth and API-key/ADC launches. |
+| Surface | Proven Behavior (Codebase / Prior Measurements) | Unproven Assumptions | Verification Owner & Release Rule |
+| --- | --- | --- | --- |
+| **Runner & config resolution** | `inspectorRunner()`, `inspectorModel()`, `liveInspectorExecution()`, `geminiTransportChoice()`, and `liveLlmRunnerAvailable` resolve per call; `gemini-integration` gates Gemini visibility and execution. | None - fully proven in `src/server/inspector/config.ts` and `src/server/llm/config.ts`. | Already proven. |
+| **Workload & audit transport** | `LocalPersonaWorkloadExecutor` launches `dist/repository-mcp/provider.mjs` via `spawnCheckProcess` on Mission Control's own Node/Electron runtime (`repositoryNodeRuntime`), pairs it with `dist/repository-mcp/server.mjs` via `env -i`, verifies `audit.jsonl` + `.seal`, and enforces `LocalRepositoryWorkloadOwnership` process-group teardown. | Confirm `esbuild` bundle `build:repository-mcp` cleanly bundles `@google/genai` (v3.6.1) and `@modelcontextprotocol/sdk/client` (v1.31.0) into `dist/repository-mcp/provider.mjs` without native/CJS bundling issues or excessive startup latency. | **Phase 1** (mandatory offline `--no-prompts` gate; blocks Phase 3 if failing) + **Phase 3** (`npm run build && npm run smoke`). |
+| **`agy acp` binary & protocol** | Installed `agy` is `1.6.1` (`AGY_MINIMUM_VERSION = "1.5.28"`). Measured on `1.5.28`: `agy acp --disable-telemetry` supports stdio `mcpServers` at `session/new`, calls MCP tools through `call_mcp_tool { ServerName, ToolName, Arguments }`, asks `session/request_permission` in `default` mode for MCP calls and out-of-workspace reads, isolates `~/.gemini/config/mcp_config.json` via `--gemini-dir`, returns non-overlapping `PromptResponse.usage`, streams `"⚠ Individual quota reached..."` on `end_turn` with no usage, and supports `session/cancel` and `session/close`. | (1) Whether `agy acp` 1.6.1 authenticates via macOS Keychain when `HOME` is rewritten to the workload temp dir (`cwd`), or requires real `HOME` while `--gemini-dir` stays private. (2) Which built-in tools execute without `session/request_permission` in `default` mode under empty `cwd` + private `--gemini-dir`. (3) Whether `agy acp` 1.6.1 cleanly closes its spawned stdio `repository` MCP child on `session/close` / stdin EOF so `audit.jsonl.seal` lands before worker exit. (4) Exact `Resets in ...` text format on quota refusal and whether `agy acp` 1.6.1 added any native JSON Schema field. | **Phase 1** (`--no-prompts` handshake/teardown + `--live` when signed in). Records `headless` verdict (`PASS` / `DEGRADED_WITH_FALLBACK` / `BLOCKED`): failure on (1), (3), or `repository` MCP `call_mcp_tool` blocks Phase 4; unavailable live prompt checks (2)/(4) use conservative defaults and require **Phase 4** opt-in live probe (`scripts/probe-repository-providers.mjs --gemini-only`) before Phase 5 activation. |
+| **Gen AI SDK (`@google/genai`)** | `@google/genai` 3.6.1 is already installed and used in `src/server/llm/gemini-sdk.ts` for stateless `generateContent` with `responseMimeType: "application/json"`, `responseJsonSchema`, `abortSignal`, `thinkingConfig`, API-key / Vertex AI auth (`geminiGenAiAuth`), and `normalizeGeminiTokenUsage`. | (1) Whether Gemini 2.5 / 3.x models accept `tools: [{ functionDeclarations }]` simultaneously with `responseMimeType: "application/json"` + `responseJsonSchema`, or require a two-stage finalization call (tool turns without `responseJsonSchema`, then final JSON turn with `responseJsonSchema` and no tools). (2) Whether `providerJsonSchema(InspectorWorkloadProviderResultSchema)` and `providerJsonSchema(InspectorUnitProviderResultSchema)` (`strictify` output) serialize cleanly through `@google/genai`'s `responseJsonSchema` and `functionDeclarations`, or need a Gemini-safe schema projection. (3) Exact mapping of `effort` (`low`/`medium`/`high`/`xhigh`) to `@google/genai` `thinkingConfig` across Gemini 2.5 vs. Gemini 3 models. | **Phase 1** (mandatory localhost mock HTTP check for (2)/(3); opt-in `--live` API check for (1)). Records `sdk` verdict (`PASS` / `DEGRADED_WITH_FALLBACK` / `BLOCKED`): schema/bundling failure blocks Phase 3; unavailable or rejected combined-mode check defaults **Phase 3** to the guaranteed-safe two-stage finalization path. |
+| **Serial unit verification & recovery** | `local-inspector-serial.ts`, `local-inspector-plan.ts`, `local-inspector-evidence.ts`, and `local-inspector-recovery.ts` are provider-agnostic once a provider executes `repository` MCP queries and returns `InspectorUnitSchema`-valid JSON. `isContextExhaustion` triggers unit splitting (`split`); `invalid_verdict` triggers 1-shot `correct`; `retryable` triggers `transportWake` (up to 2 replacements); `token_exhausted` holds without retrying. | Confirm `agy` and `@google/genai` reliably satisfy serial unit anchor reads (`read` byte `[offset, offset+1)` / `glob` / `verifyAbsence`), base-layer `oldRanges` reads, and untruncated `search` obligations in practice without exceeding `attemptCalls` or `INSPECTOR_UNIT_REPLY_BYTES` (16,000 bytes). | **Phases 3 (`sdk`) & 4 (`headless`)** own full verification via automated real-`dist/repository-mcp/server.mjs` integration suites and **Phase 4**'s opt-in `scripts/probe-repository-providers.mjs --gemini-only` live probe (Phase 1 `--live` runs an optional single-unit sanity prompt when credentials are present). |
+| **Quota & billing** | `agyBilling` (`src/server/harness/gemini/pricing.ts`) distinguishes `quota-only` (`g1-*` / `oauth-personal` / `oauth-business`) vs `api` (`GEMINI_API_KEY` / ADC) vs `unknown`. `agyQuotaWindows` reads `agy usage --json`. | Confirm `_meta.antigravity.tier` is still returned by `agy acp` 1.6.1 in a fresh private `--gemini-dir` for both Google OAuth and API-key/ADC launches. | **Phase 1** (`--no-prompts` `session/new` metadata check) + **Phases 2 & 4** (accounting tests confirming `"api"` is priced while `"quota-only"`, `"unknown"`, and omitted billing all fail closed to unpriced USD). |
 
 ---
 
@@ -84,7 +84,7 @@ flowchart LR
   end
 
   subgraph After["After (Planned)"]
-    A_Cfg["liveInspectorExecution() +\ngeminiTransportChoice()"] --> A_Cap["Purpose-aware capability gate\ninspector_review: claude, codex, gemini\npersona_review: claude, codex"]
+    A_Cfg["liveInspectorExecution() +\ngeminiTransportChoice()"] --> A_Cap["Purpose-aware gate +\nresolveLocalInspectorCapability()"]
     A_Cap --> A_Exec["LocalPersonaWorkloadExecutor\n(spawnCheckProcess + audit.jsonl + .seal)"]
     A_Exec --> A_Worker["dist/repository-mcp/provider.mjs"]
     A_Worker --> A_Claude["Claude Agent SDK\n(unchanged)"]
@@ -94,7 +94,7 @@ flowchart LR
     A_Agy <--> A_Mcp["dist/repository-mcp/server.mjs\n(env -i, 8 read-only ops)"]
     A_Sdk <--> A_Mcp
     A_Mcp --> A_Seal["Audit journal + atomic seal"]
-    A_Exec --> A_Spend["Spend ledger\n(quotaOnly vs api-equivalent)"]
+    A_Exec --> A_Spend["Spend ledger\n(api priced; quota-only/unknown unpriced)"]
   end
 ```
 
@@ -102,17 +102,17 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  Run["Gemini Local Inspector Call"] --> Pre{"Preflight & Capability\nflag / binary / version /\ncredentials / purpose"}
+  Run["Gemini Local Inspector Call"] --> Pre{"Preflight & Capability\nflag / activation gate / binary /\nversion / credentials / purpose"}
   Pre -- "Fail" --> CapBlock["Fail closed immediately\nActionable diagnostic naming\nprovider, transport, and exact fix\n(0 retries, 0 runs spent)"]
   Pre -- "Pass" --> Exec["Provider Execution\n(agy acp or @google/genai)"]
   Exec --> Outcome{"Provider Outcome"}
-  Outcome -- "Valid JSON + Verified Audits" --> Accept["Accept verdict / serial unit\nRecord spend (quota-only or API)"]
+  Outcome -- "Valid JSON + Verified Audits" --> Accept["Accept verdict / serial unit\nRecord spend (api priced;\nquota-only/unknown unpriced)"]
   Outcome -- "Invalid JSON (agy)" --> Repair{"1 bounded in-session\nschema repair turn\n(within deadline)?"}
   Repair -- "Still invalid" --> InvVerdict["persona_returned (spent) +\ninvalid_verdict\nSerial: 1-shot correct recovery"]
   Outcome -- "Quota reached /\nAPI quota exhausted" --> Quota["ProviderFailure(token_exhausted, resetAt)\nHold immediately, 0 transport retries\nShow reset time + agy usage / model hint"]
   Outcome -- "Context overflow /\nMAX_TOKENS" --> Overflow["ProviderFailure(token_exhausted,\ncontext exhaustion wording)\nSerial: binary unit split"]
   Outcome -- "503 / Overloaded /\nTransient 429" --> Retry["ProviderFailure(retryable, resetAt)\nSerial: transportWake backoff\n(up to 2 replacements)"]
-  Outcome -- "401 / 403 / -32000 /\nSigned out / Unsupported acct" --> Auth["ProviderFailure(authentication)\nUp to 1 fresh credential reread;\nGemini-specific sign-in remedy"]
+  Outcome -- "401 / 403 / -32000 /\nSigned out / Unsupported acct" --> Auth["ProviderFailure(authentication)\nUp to 1 fresh credential reread;\nlatch headless auth state + Gemini remedy"]
   Outcome -- "Abort / Deadline /\nShutdown drain" --> Cancel["session/cancel + abortSignal +\nkillTree + confirmClosed\nClean lease & temp home"]
 ```
 
@@ -136,7 +136,7 @@ flowchart TD
    - Extend `RepositoryCapabilityReason` (append-only): `"unverified_build" | "tool_inventory" | "unsupported_effort" | "unsupported_provider" | "unsupported_transport" | "missing_binary" | "unsupported_purpose"`.
    - Extend `PersonaWorkloadResultSchema` (both `completed` and `failed` arms, optional fields for backward compatibility):
      - `actualModel: id.optional()` - populated when `agy` ran a different model than `request.execution.model` (D5).
-     - `billing: z.enum(["quota-only", "api", "unknown"]).optional()` - populated by Gemini adapters for honest spend attribution (D8).
+     - `billing: z.enum(["quota-only", "api", "unknown"]).optional()` - populated by Gemini adapters for honest spend attribution (D8: only `"api"` is priced in USD; `"quota-only"`, `"unknown"`, and omitted fail closed to unpriced).
    - Keep `REPOSITORY_EVIDENCE_CAPABILITY = "repository_evidence_v1"` and `INSPECTOR_UNIT_CAPABILITY = "local_inspector_unit_v1"` unchanged so Claude, Codex, and existing tests/replays stay 100% compatible.
 
 ### 6.2 Model Selection, Context Windows, and Effort (D5)
@@ -183,12 +183,13 @@ Lives in `src/server/workflows/persona-workload/gemini-agy-provider.ts` invoked 
      - Send **at most one** in-session repair `session/prompt` stating the schema validation error path(s) (never echoing secrets or repository bodies) and asking for ONLY the corrected JSON object.
      - During this repair turn, reject all tool permission requests and sum its `PromptResponse.usage` into the run's total usage.
    - If still invalid after the single repair turn, return `{ verdict: undefined, usage, providerRunId, actualModel, billing }` so `LocalPersonaWorkloadExecutor` records `persona_returned` (spent execution) and rejects as `invalid_verdict`.
-5. **Quota, context exhaustion, auth, and teardown (D8):**
+5. **Quota, context exhaustion, auth, billing, and teardown (D8):**
+   - Classify billing via `agyBilling(session._meta?.antigravity?.tier)`: `"api"` (API-key/ADC) -> priced USD; `"quota-only"` (consumer `g1-*`/OAuth) and `"unknown"` (unclassified tier) both fail closed to unpriced USD in `reportInspectorSpend`.
    - Detect `isAgyQuotaRefusal(text)` when `usage` is absent on `end_turn`, parse optional `Resets in <Xh><Ym><Zs>` into epoch ms `resetAt`, and throw `new ProviderFailure(safeDiagnostic, "usage_limit_reached", "token_exhausted", resetAt)`.
    - Map `stopReason === "max_tokens"` and prompt-overflow RPC errors to `ProviderFailure(..., "max_output_tokens", "token_exhausted")` (matching `isContextExhaustion`, enabling serial binary unit splitting).
    - Map `stopReason === "max_turn_requests"` to `ProviderFailure(..., null, "turn_limit")`.
    - Map transient 429 / 503 / `RESOURCE_EXHAUSTED` capacity errors to `ProviderFailure(..., null, "retryable")`.
-   - Map `-32000`, `Authentication required`, `GeminiInteractivePromptError`, and `isGeminiUnsupportedAccountText` to `ProviderFailure(..., "unauthenticated", "authentication")` with Gemini-specific remedies (`AGY_SIGNED_OUT_REMEDY` / `GEMINI_UNSUPPORTED_ACCOUNT_REMEDY`).
+   - Map `-32000`, `Authentication required`, `GeminiInteractivePromptError`, and `isGeminiUnsupportedAccountText` to `ProviderFailure(..., "unauthenticated", "authentication")` with Gemini-specific remedies (`AGY_SIGNED_OUT_REMEDY` / `GEMINI_INTERACTIVE_PROMPT_REMEDY` / `GEMINI_UNSUPPORTED_ACCOUNT_REMEDY`), and update the daemon's in-memory `headless` auth-failure latch (cleared on successful `headless` completion or transport/provider change).
    - On completion or abort: send `session/cancel` (if aborted mid-turn), bounded `session/close` (`SESSION_CLOSE_WAIT_MS`), close stdin, wait for `agy` to exit (so `repository-mcp` sees stdin EOF and writes `audit.jsonl.seal`), and escalate to `processLifetime.killTree` if grace expires.
 
 ### 6.4 Adapter B: Gen AI SDK (`sdk` / `@google/genai`) (D1, D8)
@@ -206,7 +207,7 @@ Lives in `src/server/workflows/persona-workload/gemini-sdk-provider.ts` invoked 
 3. **Bounded agentic tool loop + strict JSON Schema output:**
    - Bound loop iterations to `request.budgets.attemptCalls + 3` turns (matching Claude's `maxTurns`) and enforce `launch.signal` + `request.deadline` via `untilAborted` (so Vertex ADC stalls cannot outlive the deadline).
    - Call `client.models.generateContent` with `model: request.execution.model`, `contents`, `tools: [{ functionDeclarations }]`, and `config.abortSignal`.
-   - Apply the Phase 1 verified structured-output strategy: direct `responseMimeType: "application/json"` + `responseJsonSchema` if supported alongside tools, else two-stage tool turns followed by one schema-enforced finalization turn with `responseJsonSchema` and no tools.
+   - Apply the Phase 1 verified structured-output strategy: direct `responseMimeType: "application/json"` + `responseJsonSchema` only if Phase 1 recorded `PASS` on live Gemini 2.5 + 3.x models; otherwise default to the guaranteed-safe two-stage finalization path (tool turns without `responseJsonSchema`, followed by one schema-enforced finalization turn with `responseJsonSchema` and no tools).
    - Execute each model `functionCall` strictly through `mcpClient.callTool` after validating `REPOSITORY_OPERATION_IDS.includes(call.name)`, and append `functionResponse` parts to `contents`.
    - Sum `usageMetadata` across all turns via `normalizeGeminiTokenUsage`; return `{ verdict, usage, providerRunId, actualModel: request.execution.model, billing: "api" }`.
 4. **Error classification & guaranteed cleanup:**
@@ -220,39 +221,59 @@ Lives in `src/server/workflows/persona-workload/gemini-sdk-provider.ts` invoked 
 3. Update `reportInspectorSpend` (`src/server/workflows/repository-review.ts`) to support `"gemini"`:
    - Read normalized non-overlapping Gemini tokens (`input`, `output`, `reasoningOutput`, `cacheRead`, `cacheWrite`).
    - Use `result.actualModel ?? execution.model` as `modelId`.
-   - Set `quotaOnly: true` when `result.billing === "quota-only"` (D8); omit it for `result.billing === "api"` so `geminiRunner.price` values the tokens at `GEMINI_PRICE_VERSION` Standard API rates.
+   - **Explicit D8 billing invariant:** Only confirmed metered API/Vertex runs (`result.billing === "api"`) are priced via `geminiRunner.price` at `GEMINI_PRICE_VERSION` Standard API rates. Whenever `result.billing !== "api"` - covering `"quota-only"`, `"unknown"`, and omitted `billing` on Gemini - set `quotaOnly: true` so unclassified or consumer Antigravity accounts fail closed to unpriced USD (`costUsd: null`, `basis: "unpriced"`, `pricingVersion: ""`) while still recording exact normalized token usage.
    - Leave Claude and Codex spend reporting byte-for-byte unchanged.
 
-### 6.6 Actionable Diagnostics and Configuration UI (D3)
+### 6.6 Actionable Diagnostics, Shared Readiness Model, and Configuration UI (D3)
 
-1. **Workflow runtime diagnostics (`local-inspector.ts`, `local-inspector-serial.ts`, `engine.ts`):**
+1. **Single shared readiness model (`LocalReviewCapability`, owned by Phase 2, surfaced in Phase 5):**
+   - Define `LocalReviewCapability` in `src/shared/types.ts`:
+     ```ts
+     export interface LocalReviewCapability {
+       status: "ready" | "warning" | "unavailable";
+       transport: GeminiTransport | null;
+       authState: "verified" | "unverified" | "missing" | "not_applicable";
+       message: string | null;
+       detail: string | null;
+     }
+     ```
+   - Compute `resolveLocalInspectorCapability()` in `src/server/inspector/config.ts` (strictly read-only, zero model calls, zero token spend) and share it between workflow preflight diagnostics and `GET /api/inspector/status`:
+     - **Claude / Codex:** `status: "ready"`, `transport: null`, `authState: "not_applicable"`.
+     - **`runner.unknown` (e.g., `gemini` saved while `gemini-integration` is off):** `status: "unavailable"`, `authState: "not_applicable"`, pointing to `Settings > Feature flags` or `Settings > Models`.
+     - **Gemini while internal activation gate is off (Phases 2-4 before Phase 5 cutover) or transport unimplemented:** `status: "unavailable"`, `authState: "not_applicable"`, naming the active transport and `Settings > Models`.
+     - **Gemini `sdk`:** `geminiGenAiAuth(executableChildEnv(process.env))` present -> `status: "ready"`, `authState: "verified"`; absent -> `status: "unavailable"`, `authState: "missing"` (`GEMINI_SDK_NO_CREDENTIAL`).
+     - **Gemini `headless` (`agy acp`):**
+       - Missing `agy` binary -> `status: "unavailable"`, `authState: "missing"` (`AGY_NOT_INSTALLED_REMEDY`).
+       - Outdated `agy` binary -> `status: "unavailable"`, `authState: "not_applicable"` (`AGY_TOO_OLD_REMEDY`).
+       - Recent latched `headless` auth failure (`signed-out`, `interactive-prompt`, or `unsupported-account` recorded in memory by the daemon on the last `headless` run; cleared on successful `headless` run or transport/provider change) -> `status: "unavailable"`, `authState: "missing"` with the exact Gemini remedy (`AGY_SIGNED_OUT_REMEDY`, `GEMINI_INTERACTIVE_PROMPT_REMEDY`, or `GEMINI_UNSUPPORTED_ACCOUNT_REMEDY`).
+       - Verified `agy` binary + version with no latched auth failure: because `GET /api/inspector/status` must remain zero-token and never run an interactive login/ACP probe per poll, `authState` is `"unverified"`. If the configured `model.id` triggers D5 account-default fallback, return `status: "warning"`, `authState: "unverified"` disclosing both D5 fallback and that Antigravity sign-in/account eligibility is verified when a review runs; otherwise return `status: "ready"`, `authState: "unverified"` with `detail` noting binary/version verified and Antigravity sign-in/account eligibility checked at run.
+2. **Workflow runtime diagnostics (`local-inspector.ts`, `local-inspector-serial.ts`, `engine.ts`):**
    - Preserve specific structured failure reasons from `ReviewGap` and `RepositoryWorkloadFailure` through `runLocalInspector` instead of collapsing them into `"Check the missing evidence and submit a fresh snapshot"`:
      - Disabled `gemini-integration` flag while configured as Gemini
+     - Inactive internal activation gate / unimplemented transport (`unsupported_transport`)
      - Missing `agy` binary (`missing_binary`) or outdated `agy` binary (`unverified_build`)
-     - Missing `sdk` credentials / signed-out `agy` / unsupported account (`authentication`)
+     - Missing `sdk` credentials / signed-out `agy` / interactive prompt / unsupported account (`authentication`)
      - Quota exhausted (`token_exhausted`) with reset time + `agy usage` / model-switch guidance
      - Repository-reading Persona on Gemini (`unsupported_purpose`)
-2. **Daemon readiness endpoint (`GET /api/inspector/status`, `src/shared/types.ts`):**
-   - Add read-only `localReviewCapability: { status: "ready" | "warning" | "unavailable"; transport: GeminiTransport | null; message: string | null; detail: string | null }` (zero model calls, zero token spend).
-   - Call `inspector.refresh()` when `geminiTransport` changes in `LlmSettingsPanel.tsx`.
-3. **Settings & Workflow UI (`LlmSettingsPanel.tsx`, `InspectorSettingsPanel.tsx`, `WorkflowRuns.tsx`):**
+3. **Settings & Workflow UI (`LlmSettingsPanel.tsx`, `InspectorSettingsPanel.tsx`, `WorkflowRuns.tsx`, Phase 5):**
+   - Expose `localReviewCapability` on `GET /api/inspector/status` and propagate it through `useInspector.ts`; call `inspector.refresh()` when `geminiTransport` changes in `LlmSettingsPanel.tsx`.
    - Keep Gemini selectable in `ProviderSelect` (D3).
-   - Render inline readiness/fallback notes in `InspectorModelGroup` (`Settings > Models`) and on the `Local review` card in `InspectorSettingsPanel.tsx`.
+   - Render inline readiness/fallback/auth-state notes in `InspectorModelGroup` (`Settings > Models`) and on the `Local review` card in `InspectorSettingsPanel.tsx`.
    - Update outdated Claude/Codex-only copy in `InspectorSettingsPanel.tsx`, and verify blocked Local Inspector runs display exact remediation in `WorkflowRuns.tsx`.
 
 ---
 
 ## 7. Phased Implementation Plan
 
-Following operator approval and selection of **Create phased implementation plan (D9)**, the implementation is decomposed into **5 merge-aware phases** detailed in [phased-plan.md](phased-plan.md):
+Following operator approval and selection of **Create phased implementation plan (D9)** (confirmed in Intent Version 2), the implementation is decomposed into **5 merge-aware phases** detailed in [phased-plan.md](phased-plan.md), with an internal merge-train activation gate (`GEMINI_LOCAL_INSPECTOR_READY`, false in Phases 2-4, flipped to `true` in Phase 5) and a structured Phase 1 per-transport release gate (`PASS` / `DEGRADED_WITH_FALLBACK` / `BLOCKED`):
 
 | Phase | Document | Direct Dependencies | Scope Summary |
 | --- | --- | --- | --- |
-| **Phase 1** | [phase-1-gemini-repository-feasibility-spike.md](phase-1-gemini-repository-feasibility-spike.md) | Planning session | Opt-in executable feasibility spike (`agy acp 1.6.1` + `@google/genai 3.6.1`), redacted fixtures, contract tests, and recorded spike findings. |
-| **Phase 2** | [phase-2-capability-contracts-diagnostics-and-spend.md](phase-2-capability-contracts-diagnostics-and-spend.md) | Planning session (parallel with Phase 1) | Purpose-aware capability contracts, `execution.transport` / `actualModel` / `billing`, `gemini-pro-orchestrator-*` window, `quotaOnly` spend ledger support, orchestration seam, and actionable workflow diagnostics. |
-| **Phase 3** | [phase-3-gemini-sdk-local-inspector-provider.md](phase-3-gemini-sdk-local-inspector-provider.md) | Phase 1, Phase 2 | Complete `sdk` (`@google/genai` + MCP client) Gemini Local Inspector provider, strict credential isolation, `build:repository-mcp` verification, ordinary + large serial + recovery tests. |
-| **Phase 4** | [phase-4-gemini-agy-headless-local-inspector-provider.md](phase-4-gemini-agy-headless-local-inspector-provider.md) | Phase 3 | Complete `headless` (`agy acp`) Gemini Local Inspector provider, private `--gemini-dir`, permission allowlist, D5 fallback, D7 repair turn, D8 quota/billing, `scripts/probe-repository-providers.mjs` Gemini probe, and Claude/Codex regression suite. |
-| **Phase 5** | [phase-5-configuration-ui-diagnostics-docs-and-e2e.md](phase-5-configuration-ui-diagnostics-docs-and-e2e.md) | Phase 4 | `InspectorStatus.localReviewCapability`, `Settings > Models` and `Settings > GitHub Inspector` inline readiness/fallback notices, `WorkflowRuns.tsx` diagnostics, docs updates, and Playwright E2E specs. |
+| **Phase 1** | [phase-1-gemini-repository-feasibility-spike.md](phase-1-gemini-repository-feasibility-spike.md) | Planning session | Opt-in executable feasibility spike (`agy acp 1.6.1` + `@google/genai 3.6.1`), redacted fixtures, contract tests, and `spike-findings.md` with explicit per-transport release verdicts (`PASS` / `DEGRADED_WITH_FALLBACK` / `BLOCKED`). |
+| **Phase 2** | [phase-2-capability-contracts-diagnostics-and-spend.md](phase-2-capability-contracts-diagnostics-and-spend.md) | Planning session (parallel with Phase 1) | Purpose-aware capability contracts, `execution.transport` / `actualModel` / `billing`, shared `LocalReviewCapability` + `resolveLocalInspectorCapability()`, internal `GEMINI_LOCAL_INSPECTOR_READY` gate, `gemini-pro-orchestrator-*` window, fail-closed `quotaOnly` spend ledger support (`billing !== "api"`), orchestration seam, and actionable workflow diagnostics. |
+| **Phase 3** | [phase-3-gemini-sdk-local-inspector-provider.md](phase-3-gemini-sdk-local-inspector-provider.md) | Phase 1, Phase 2 | Complete `sdk` (`@google/genai` + MCP client) Gemini Local Inspector provider honoring Phase 1's `sdk` verdict, strict credential isolation, `build:repository-mcp` verification, ordinary + large serial obligation + recovery tests (exercised via test opt-in while `GEMINI_LOCAL_INSPECTOR_READY` stays `false`). |
+| **Phase 4** | [phase-4-gemini-agy-headless-local-inspector-provider.md](phase-4-gemini-agy-headless-local-inspector-provider.md) | Phase 3 | Complete `headless` (`agy acp`) Gemini Local Inspector provider honoring Phase 1's `headless` verdict, private `--gemini-dir`, permission allowlist, D5 fallback, D7 repair turn, D8 quota/billing (including `"unknown"` -> unpriced), in-memory auth-failure latch, serial obligation tests, `scripts/probe-repository-providers.mjs` Gemini probe, and Claude/Codex regression suite. |
+| **Phase 5** | [phase-5-configuration-ui-diagnostics-docs-and-e2e.md](phase-5-configuration-ui-diagnostics-docs-and-e2e.md) | Phase 4 | `InspectorStatus.localReviewCapability` (including `authState`), `Settings > Models` and `Settings > GitHub Inspector` inline readiness/fallback notices, `WorkflowRuns.tsx` diagnostics, docs updates, Playwright E2E specs, and atomic cutover setting `GEMINI_LOCAL_INSPECTOR_READY = true`. |
 
 ---
 
@@ -269,7 +290,11 @@ Following operator approval and selection of **Create phased implementation plan
 - Existing `workflow_repository_workloads`, `workflow_inspector_operations`, `workflow_inspector_units`, and `usage_ledger` tables require **no schema migration**.
 - Existing `InspectorConfig` and `LlmConfig` blobs remain backward-compatible; no stored preferences are overwritten or cleared.
 
-### 8.3 Rollout and Rollback
-- **Rollout (D4):** Ships behind the existing `gemini-integration` and `local-inspector-review` (plus `inspector-recovery` for automatic serial reviews) preview flags, gated additionally by the verified binary/version floor (`headless`) or credential check (`sdk`).
-- **Phased soak:** Because `sdk` (Phase 3) and `headless` (Phase 4) land as distinct merge units, operators can validate `sdk` end-to-end while `headless` lands immediately after.
+### 8.3 Rollout, Coordinated Activation, and Rollback
+- **Feature-flag rollout (D4):** Ships behind the existing `gemini-integration` and `local-inspector-review` (plus `inspector-recovery` for automatic serial reviews) preview flags, gated additionally by the verified binary/version floor (`headless`) or credential check (`sdk`). No new user-facing preview flag is introduced.
+- **Coordinated merge-train activation (eliminating intermediate UI-readiness gaps):**
+  - Phases 2, 3, and 4 keep default production Gemini Local Inspector activation behind an internal compile-time/runtime constant (`GEMINI_LOCAL_INSPECTOR_READY = false` in `src/server/workflows/persona-workload/providers.ts`), overridable only in automated tests and opt-in probes via `MISSION_GEMINI_LOCAL_INSPECTOR_TEST=1`.
+  - Phase 2 immediately replaces the broken `"Check the missing evidence and submit a fresh snapshot"` error with actionable diagnostics naming Gemini and `Settings > Models`.
+  - Phases 3 (`sdk`) and 4 (`headless`) merge complete, fully tested adapters into `main` without exposing an intermediate release window where operators run Gemini Local Inspector without D3 Settings warnings or D5 model-fallback disclosures.
+  - Phase 5 flips `GEMINI_LOCAL_INSPECTOR_READY = true` (and removes the temporary test override) in the exact same merge that delivers `InspectorStatus.localReviewCapability`, inline Settings readiness/fallback warnings, updated `InspectorSettingsPanel` copy, operator docs, and Playwright E2E coverage.
 - **Rollback:** Instant and lossless - operators can switch Inspector's provider back to Claude or Codex in `Settings > Models`, toggle `geminiTransport`, or disable `gemini-integration` / `local-inspector-review` without losing saved settings or migrating database rows.

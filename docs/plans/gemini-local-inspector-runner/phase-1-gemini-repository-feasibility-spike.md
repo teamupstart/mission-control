@@ -2,7 +2,7 @@
 
 ## 1. Outcome and Engineering Value
 
-Replace the four unverified runtime assumptions in [plan.md](plan.md#4-proven-behavior-vs-assumptions) with measured evidence, redacted fixtures, and automated contract tests before production Gemini Local Inspector adapters are written in Phases 3 and 4. This guarantees that both `sdk` (`@google/genai`) and `headless` (`agy acp`) adapters are engineered against actual wire behavior rather than guesses.
+Replace the Phase-1-owned wire, protocol, auth, and bundling assumptions in [plan.md](plan.md#4-proven-behavior-vs-assumptions) with measured evidence, redacted fixtures, automated contract tests, and explicit per-transport release verdicts (`PASS`, `DEGRADED_WITH_FALLBACK`, or `BLOCKED`) before production Gemini Local Inspector adapters are written in Phases 3 and 4. Full serial repository-evidence obligation testing (`read` byte `[offset, offset+1)`, `glob`, `verifyAbsence`, base-layer `oldRanges`, untruncated `search` within `attemptCalls` and `INSPECTOR_UNIT_REPLY_BYTES`) is explicitly owned by Phases 3 and 4, with an optional `--live` single-unit sanity check included here when live credentials are available.
 
 ---
 
@@ -17,23 +17,21 @@ Replace the four unverified runtime assumptions in [plan.md](plan.md#4-proven-be
 ## 3. Scope and Explicit Non-Goals
 
 ### In scope
-1. Create an opt-in standalone probe script `scripts/probe-gemini-repository-review.mjs` that exercises:
-   - **Antigravity CLI (`agy acp --disable-telemetry`):**
-     - Auth under a private `--gemini-dir` when `HOME` is rewritten to an isolated temp dir vs. when `HOME` stays the real user home (macOS Keychain check).
-     - `session/new` with stdio `repository` MCP (`dist/repository-mcp/server.mjs` via `env -i`), confirming tool discovery and exact `session/request_permission` payload for `call_mcp_tool { ServerName: "repository", ToolName, Arguments }`.
-     - Which built-in tools (if any) execute in `default` mode without `session/request_permission` under empty `cwd` + private `--gemini-dir`, and confirming that out-of-workspace file reads and shell commands ask permission and fail when answered `reject_once`.
-     - `session/close` + stdin EOF teardown timing to confirm `dist/repository-mcp/server.mjs` drains and atomically writes `audit.jsonl.seal` before the provider exits.
-     - Whether `agy acp` (installed `1.6.1`) exposes any native JSON Schema output parameter, and recording `_meta.antigravity.tier` and quota-refusal `Resets in ...` text shape if observed.
-   - **Gen AI SDK (`@google/genai` `3.6.1` + `@modelcontextprotocol/sdk/client`):**
-     - Localhost mock HTTP endpoint verifying `@google/genai`'s exact serialized request wire shape when passing `tools: [{ functionDeclarations }]` alongside `responseMimeType: "application/json"` + `responseJsonSchema` (using `providerJsonSchema(InspectorWorkloadProviderResultSchema)` and `providerJsonSchema(InspectorUnitProviderResultSchema)`).
-     - Verifying whether `strictify`'s JSON Schema features (`type: ["integer", "null"]`, `additionalProperties: false`, `const`, `minLength`, `maxItems`) serialize cleanly through `@google/genai` or need a Gemini-safe projection helper, plus verifying `thinkingConfig` serialization.
-     - Verifying `esbuild` bundling (`npm run build:repository-mcp`) can bundle `@google/genai` and `@modelcontextprotocol/sdk/client` cleanly without runtime/CJS errors (measured via a scratch dry-run or standalone probe bundle check without modifying production `src/repository-mcp/provider.ts`).
+1. Create an opt-in standalone probe script `scripts/probe-gemini-repository-review.mjs` supporting `--no-prompts` (mandatory zero-token offline gate) and `--live` (opt-in live verification when signed-in `agy` and/or `GEMINI_API_KEY` are available):
+   - **Mandatory offline checks (`--no-prompts`, zero model tokens):**
+     - `esbuild` bundling dry-run confirming `build:repository-mcp` bundles `@google/genai` `3.6.1` and `@modelcontextprotocol/sdk/client` `1.31.0` cleanly without runtime/CJS issues (without modifying production `src/repository-mcp/provider.ts`).
+     - Localhost mock HTTP endpoint verifying `@google/genai` `3.6.1`'s exact serialized request wire shape for `tools: [{ functionDeclarations }]`, `responseMimeType: "application/json"` + `responseJsonSchema` (using `providerJsonSchema(InspectorWorkloadProviderResultSchema)` and `providerJsonSchema(InspectorUnitProviderResultSchema)`), `strictify` keyword compatibility, and `thinkingConfig` serialization.
+     - When `agy` (`1.6.1`+) is installed locally: `agy acp --disable-telemetry` `initialize` + `session/new` with stdio `dist/repository-mcp/server.mjs` (`env -i`) + `session/close` + stdin EOF (zero prompts sent), checking `HOME` vs. private `--gemini-dir` Keychain posture, `_meta.antigravity.tier`, and atomic `audit.jsonl.seal` flush before exit.
+   - **Opt-in live checks (`--live`, when credentials/login are present):**
+     - `agy acp`: `call_mcp_tool { ServerName: "repository", ToolName, Arguments }` permission payload in `default` mode, which built-ins execute without `session/request_permission` under empty `cwd` + private `--gemini-dir`, out-of-workspace read / shell denial via `reject_once`, exact `Resets in ...` text shape if observed, native JSON Schema field check, and a single-unit serial sanity check.
+     - `@google/genai`: whether live Gemini 2.5 / 3.x models accept `tools: [{ functionDeclarations }]` simultaneously with `responseMimeType: "application/json"` + `responseJsonSchema` or require two-stage finalization, plus a single-unit serial sanity check.
 2. Save redacted JSONL/JSON recordings in `test/fixtures/gemini-repository-review/` (zero secrets, tokens, emails, or real user paths).
-3. Record exact measurements and engineering prescriptions in `docs/plans/gemini-local-inspector-runner/spike-findings.md` (mirroring the proven pattern of `docs/plans/gemini-antigravity-migration/spike-findings.md`).
+3. Record exact measurements, explicit per-transport release verdicts (`PASS`, `DEGRADED_WITH_FALLBACK`, or `BLOCKED`), and concrete engineering prescriptions in `docs/plans/gemini-local-inspector-runner/spike-findings.md` (mirroring `docs/plans/gemini-antigravity-migration/spike-findings.md`).
 4. Add contract tests in `test/gemini-repository-review-contract.test.ts` pinning the recorded fixture shapes so Phases 3 and 4 build against verified contracts.
 
 ### Explicit non-goals
 - Do **not** modify production runtime files under `src/shared/` or `src/server/` (those belong to Phases 2, 3, and 4).
+- Do **not** claim Phase 1 completes full serial repository-evidence obligation coverage across all unit types (that is explicitly verified by Phases 3 and 4 against real `dist/repository-mcp/server.mjs`).
 - Do **not** commit live credentials, operator data, or unredacted transcripts.
 - Do **not** spend real model tokens in automated tests (`test/` must run offline against the committed redacted fixtures and localhost HTTP doubles).
 
@@ -54,23 +52,19 @@ Replace the four unverified runtime assumptions in [plan.md](plan.md#4-proven-be
 ## 5. Implementation Steps (Execution Order)
 
 1. **Create `scripts/probe-gemini-repository-review.mjs`:**
-   - Support flags `--no-prompts` (zero token spend: tests `agy` auth/HOME isolation, `session/new` MCP startup, `session/close` + `.seal` teardown, `@google/genai` localhost HTTP request inspection, and `esbuild` bundling probe) and `--live` (opt-in live verification against signed-in `agy` and/or `GEMINI_API_KEY` if explicitly invoked by an operator).
+   - Implement `--no-prompts` (default mandatory offline checks) and `--live` (opt-in live checks).
    - Ensure every temp directory is created via `mkdtemp(join(tmpdir(), ...))` and cleaned up in `finally`.
    - Scrub all outputs through `scrubSecrets` before writing any fixture file.
-2. **Run the probe locally (`--no-prompts`, and targeted live check only if authorized/needed):**
-   - Measure all 4 assumption groups from `plan.md` Section 4:
-     1. `agy acp` Keychain auth with confined `HOME` vs. real `HOME` + private `--gemini-dir`.
-     2. `agy acp` `default`-mode built-in behavior and `call_mcp_tool` permission payload for `repository`.
-     3. `agy acp` stdio MCP teardown timing and `audit.jsonl.seal` verification.
-     4. `@google/genai` `tools` + `responseJsonSchema` + `strictify` schema compatibility + `thinkingConfig` + `esbuild` bundling check.
+2. **Run the probe locally (`--no-prompts` mandatory; `--live` when local login/API key is available):**
+   - Measure all Phase-1-owned assumptions from `plan.md` Section 4 and classify each transport (`sdk` and `headless`) with an explicit verdict (`PASS`, `DEGRADED_WITH_FALLBACK`, or `BLOCKED`).
 3. **Commit redacted fixtures in `test/fixtures/gemini-repository-review/`:**
    - Redacted ACP session handshake / `call_mcp_tool` permission / `session/close` recording.
    - Redacted `@google/genai` request/response fixture verifying `functionDeclarations` + `responseJsonSchema` envelope.
 4. **Write `docs/plans/gemini-local-inspector-runner/spike-findings.md`:**
-   - Document each measured question with `M` (measured), `E` (exploration), or `D` (documented) tags.
-   - State concrete prescriptions for Phase 3 (`sdk`: single-stage vs. two-stage `responseJsonSchema`, any schema projection needed, `thinkingConfig` effort mapping) and Phase 4 (`headless`: exact `HOME` / Keychain env rule, confirmed minimum `agy` version floor, exact `call_mcp_tool` permission matching, any built-in tools observed in `default` mode).
+   - Tag every finding `M` (measured), `E` (exploration), `D` (documented), or `UNVERIFIED_LIVE` (live check unavailable in this environment).
+   - Record the mandatory **Per-Transport Release Gate Table** (`sdk` verdict + `headless` verdict) and concrete prescriptions for Phases 3 and 4.
 5. **Add `test/gemini-repository-review-contract.test.ts`:**
-   - Offline `node:test` + `node:assert/strict` tests pinning the committed fixture schemas and verifying that `providerJsonSchema(InspectorWorkloadProviderResultSchema)` and `providerJsonSchema(InspectorUnitProviderResultSchema)` pass whatever schema-compatibility predicate Phase 1 verified for `@google/genai`.
+   - Offline `node:test` + `node:assert/strict` tests pinning the committed fixture schemas and verifying that `providerJsonSchema(InspectorWorkloadProviderResultSchema)` and `providerJsonSchema(InspectorUnitProviderResultSchema)` pass the verified Gemini schema-compatibility predicate.
 
 ---
 
@@ -96,23 +90,35 @@ npm run konsistent
 
 ---
 
-## 8. Merge and Exit Criteria
+## 8. Merge, Exit Criteria, and Downstream Release Gate
 
-- `scripts/probe-gemini-repository-review.mjs` runs cleanly offline (`--no-prompts`) without spending model tokens.
-- `docs/plans/gemini-local-inspector-runner/spike-findings.md` explicitly resolves every unproven item listed in `plan.md` Section 4 with concrete prescriptions for Phases 3 and 4.
+### Mandatory Phase 1 merge criteria
+- `scripts/probe-gemini-repository-review.mjs --no-prompts` passes offline with zero model tokens spent (bundling dry-run, `@google/genai` localhost HTTP serialization, and `agy` handshake/teardown check when `agy` is installed).
+- `docs/plans/gemini-local-inspector-runner/spike-findings.md` explicitly records every Phase-1-owned assumption from `plan.md` Section 4 with a clear per-transport verdict (`PASS`, `DEGRADED_WITH_FALLBACK`, or `BLOCKED`).
 - Redacted fixtures in `test/fixtures/gemini-repository-review/` contain zero secrets or operator data.
 - `test/gemini-repository-review-contract.test.ts`, doc-link check, `typecheck`, `lint`, and `konsistent` all pass.
+
+### Per-transport release gate governing Phases 3 and 4
+- **Gen AI SDK (`sdk`, gates Phase 3):**
+  - `BLOCKED` (stops Phase 3): `build:repository-mcp` bundling fails or `@google/genai` cannot serialize `RepositoryOperationSchemas` / verdict schemas even after sanitization -> revise SDK design before Phase 3 proceeds.
+  - `DEGRADED_WITH_FALLBACK` (releases Phase 3 with explicit fallback): live `GEMINI_API_KEY` check was unavailable or live models reject combined `tools` + `responseJsonSchema` -> Phase 3 **must** implement the guaranteed-safe two-stage finalization path (tool turns without `responseJsonSchema`, then one schema-enforced finalization turn with no tools).
+  - `PASS`: live check confirmed combined `tools` + `responseJsonSchema` on Gemini 2.5 + 3.x models -> Phase 3 may use direct single-stage mode.
+- **Antigravity CLI (`headless`, gates Phase 4):**
+  - `BLOCKED` (stops Phase 4 from activating `headless`): `agy acp` cannot authenticate under any non-leaking `HOME` + private `--gemini-dir` posture, fails to flush `audit.jsonl.seal` on `session/close`/EOF, or refuses `repository` MCP `call_mcp_tool` in `default` mode -> Phase 4 cannot proceed until resolved (e.g., `agy` version floor update or design revision).
+  - `DEGRADED_WITH_FALLBACK` (when live prompt checks for `default`-mode built-ins or `Resets in ...` wording were `UNVERIFIED_LIVE` due to unavailable login/quota): Phase 4 may implement using conservative defaults (deny every non-`repository` permission ask, log unexpected built-in `tool_call` notifications, tolerant `Resets in` regex) **and Phase 4 must pass an opt-in live `scripts/probe-repository-providers.mjs --gemini-only` check before Phase 5 flips `GEMINI_LOCAL_INSPECTOR_READY = true`**.
+  - `PASS`: all `agy acp` wire, auth, confinement, and teardown checks verified.
 
 ---
 
 ## 9. Downstream Handoff
 
-- **Phase 3 consumes:** `@google/genai` `tools` + `responseJsonSchema` mode (single-stage vs. two-stage), schema projection rules for `strictify` + `RepositoryOperationSchemas`, `thinkingConfig` effort mapping, and `esbuild` bundling confirmation.
-- **Phase 4 consumes:** Exact `agy acp` `HOME` / Keychain / `--gemini-dir` env requirements, confirmed minimum `agy` version floor, exact `call_mcp_tool` permission payload for `repository`, built-in tool observations in `default` mode, and `session/close` -> `audit.jsonl.seal` teardown behavior.
+- **Phase 3 consumes:** `sdk` release verdict (`PASS` vs. `DEGRADED_WITH_FALLBACK`), schema sanitizer rules, `thinkingConfig` effort mapping, and bundling confirmation. Phase 3 owns full `sdk` serial repository-evidence obligation verification (`read` byte `[offset, offset+1)`, `glob`, `verifyAbsence`, base-layer `oldRanges`, untruncated `search`, within `attemptCalls` and `INSPECTOR_UNIT_REPLY_BYTES`).
+- **Phase 4 consumes:** `headless` release verdict (`PASS` vs. `DEGRADED_WITH_FALLBACK`), `agy acp` `HOME`/Keychain/`--gemini-dir` env rules, confirmed minimum `agy` version floor, `call_mcp_tool` permission payload, built-in observations, and `session/close` -> `audit.jsonl.seal` teardown behavior. Phase 4 owns full `headless` serial repository-evidence obligation verification and live probe confirmation.
 - **Must not change without updating fixtures:** Redacted fixture files pinned by `test/gemini-repository-review-contract.test.ts` (record new versioned fixtures rather than silently mutating historical ones).
 
 ---
 
 ## 10. Cross-Phase Audit Record
 
-- **Initial audit (plan revision 2):** Verified complete file-set disjointness with Phase 2 (Wave 1 concurrency valid). Confirmed all four assumption groups from `plan.md` Section 4 map to concrete measurements and handoffs to Phases 3 and 4.
+- **Initial audit (plan revision 2):** Verified complete file-set disjointness with Phase 2 (Wave 1 concurrency valid). Confirmed assumption groups from `plan.md` Section 4 map to concrete measurements and handoffs.
+- **Revision 3 audit (Plan Validation Repair Round 2):** Explicitly assigned serial repository-evidence obligation testing to Phases 3 and 4 (with optional `--live` sanity check in Phase 1) and added the deterministic per-transport release gate (`PASS` / `DEGRADED_WITH_FALLBACK` / `BLOCKED`) governing Phases 3 and 4 when live measurements are unavailable or inconclusive.

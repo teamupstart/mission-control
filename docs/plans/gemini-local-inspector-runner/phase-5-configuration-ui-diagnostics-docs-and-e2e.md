@@ -1,14 +1,14 @@
-# Phase 5: Configuration UI, Readiness Status, Documentation, and Playwright E2E
+# Phase 5: Configuration UI, Readiness Status, Documentation, Playwright E2E, and Activation Cutover
 
 ## 1. Outcome and Engineering Value
 
-Make Gemini Local Inspector configuration transparent and self-diagnosing in the dashboard: keep Gemini selectable (D3), surface read-only inline readiness warnings and D5 model-fallback disclosures in `Settings > Models` and `Settings > GitHub Inspector`, verify actionable blocked-run diagnostics in `WorkflowRuns`, update operator documentation to match the shipped behavior, and cover the UI end-to-end with fixture-backed Playwright specs.
+Make Gemini Local Inspector configuration transparent and self-diagnosing in the dashboard and complete the coordinated rollout cutover: expose Phase 2's shared read-only `resolveLocalInspectorCapability()` (including `authState` and Phase 4's `headless` auth-failure latch) on `GET /api/inspector/status`, keep Gemini selectable (D3), surface inline readiness warnings, unknown-auth disclosures, and D5 model-fallback notices in `Settings > Models` and `Settings > GitHub Inspector`, verify actionable blocked-run diagnostics in `WorkflowRuns`, update operator documentation, cover the UI end-to-end with fixture-backed Playwright specs, and atomically flip `GEMINI_LOCAL_INSPECTOR_READY = true` so both transports go live only once full D3/D5 readiness UI is present.
 
 ---
 
 ## 2. Entry Criteria and Direct Dependencies
 
-- **Direct prerequisites:** **Phase 4** ([phase-4-gemini-agy-headless-local-inspector-provider.md](phase-4-gemini-agy-headless-local-inspector-provider.md)) merged (both `sdk` and `headless` Gemini Local Inspector transports are live and verified).
+- **Direct prerequisites:** **Phase 4** ([phase-4-gemini-agy-headless-local-inspector-provider.md](phase-4-gemini-agy-headless-local-inspector-provider.md)) merged (both `sdk` and `headless` Gemini Local Inspector transports are implemented and verified, including the opt-in live probe if Phase 1 recorded `DEGRADED_WITH_FALLBACK` for `headless`).
 - **Target repository:** `mission-control` (default).
 - **Recommended model (standing instruction):** **Claude Opus 5.5 (`claude-opus-5-5`)** because this phase modifies UI components and adds Playwright E2E specs.
 
@@ -17,46 +17,44 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
 ## 3. Scope and Explicit Non-Goals
 
 ### In scope
-1. **Daemon readiness projection (`src/shared/types.ts`, `src/server/inspector/config.ts`, `src/server/routes.ts`):**
-   - Extend `InspectorStatus` with optional `localReviewCapability`:
-     ```ts
-     localReviewCapability?: {
-       status: "ready" | "warning" | "unavailable";
-       transport: GeminiTransport | null;
-       message: string | null;
-       detail: string | null;
-     };
-     ```
-   - Compute `localReviewCapability` in `src/server/inspector/config.ts` (called by `GET /api/inspector/status`) strictly read-only with **zero model calls and zero token spend**:
-     - When `runner.unknown` (e.g., `gemini` saved while `gemini-integration` flag is off): `unavailable` with exact flag/provider message.
-     - When `runner.id === "gemini"` and `transport === "sdk"`: check `geminiGenAiAuth(executableChildEnv(process.env))` -> `ready` if present, else `unavailable` with `GEMINI_SDK_NO_CREDENTIAL`.
-     - When `runner.id === "gemini"` and `transport === "headless"`: check `locateExecutable("agy")` + `requireAgyVersion` -> `unavailable` if missing (`AGY_NOT_INSTALLED_REMEDY`) or outdated (`AGY_TOO_OLD_REMEDY`); if installed and configured `model.id` is not in the cached/shipped `agy` catalog (e.g., `gemini-2.5-pro`), return `warning` disclosing that `agy` will use its account default model per D5; otherwise `ready`.
-     - When `runner.id` is `"claude"` or `"codex"`: `ready` (`transport: null`, `message: null`, `detail: null`).
+1. **Expose shared daemon readiness projection (`src/shared/types.ts`, `src/server/routes.ts`):**
+   - Attach Phase 2's `LocalReviewCapability` (defined in `src/shared/types.ts` with `status: "ready" | "warning" | "unavailable"`, `transport: GeminiTransport | null`, `authState: "verified" | "unverified" | "missing" | "not_applicable"`, `message: string | null`, `detail: string | null`) to `InspectorStatus` as `localReviewCapability?: LocalReviewCapability`.
+   - Wire `GET /api/inspector/status` (`src/server/routes.ts`) directly to Phase 2's shared `resolveLocalInspectorCapability()` (zero model calls, zero token spend), guaranteeing Settings UI and workflow preflight share identical readiness semantics:
+     - `runner.unknown` (e.g., `gemini` saved while `gemini-integration` is off) -> `unavailable` (`authState: "not_applicable"`).
+     - Gemini `sdk`: credentials present -> `ready` (`authState: "verified"`); absent -> `unavailable` (`authState: "missing"`, `GEMINI_SDK_NO_CREDENTIAL`).
+     - Gemini `headless` (`agy`):
+       - Missing `agy` -> `unavailable` (`authState: "missing"`, `AGY_NOT_INSTALLED_REMEDY`).
+       - Outdated `agy` -> `unavailable` (`authState: "not_applicable"`, `AGY_TOO_OLD_REMEDY`).
+       - Latched `signed-out` / `interactive-prompt` / `unsupported-account` failure from the last `headless` run -> `unavailable` (`authState: "missing"`, exact Gemini remedy).
+       - Binary + version verified with no latched auth failure -> `authState: "unverified"` (zero-token poll never executes a live login/ACP check): returns `warning` when D5 account-default model fallback applies (disclosing both model fallback and that Antigravity sign-in/account eligibility is verified at run), or `ready` with `detail` noting binary/version verified and Antigravity sign-in/account eligibility checked at run.
+     - Claude / Codex -> `ready` (`transport: null`, `authState: "not_applicable"`).
 2. **Browser state & Settings UI (`src/web/useInspector.ts`, `src/web/components/LlmSettingsPanel.tsx`, `src/web/components/InspectorSettingsPanel.tsx`):**
    - Propagate `localReviewCapability` from `/api/inspector/status` in `useInspector.ts`.
    - In `LlmSettingsPanel.tsx`:
      - Keep Gemini selectable in `ProviderSelect` (D3).
-     - Call `void inspector.refresh()` when `GeminiTransportGroup` commits a `geminiTransport` change so `InspectorModelGroup` updates its readiness note immediately without waiting for a poll tick.
-     - Render the `localReviewCapability` inline note beneath the Inspector row in `InspectorModelGroup` whenever `inspector.config?.localReview` is enabled (and `status !== "ready"`).
+     - Call `void inspector.refresh()` when `GeminiTransportGroup` commits a `geminiTransport` change (and clear Phase 2's in-memory `headless` auth-failure latch on transport/provider change via the config route) so `InspectorModelGroup` updates its readiness note immediately without waiting for a poll tick.
+     - Render the `localReviewCapability` inline note beneath the Inspector row in `InspectorModelGroup` whenever `inspector.config?.localReview` is enabled and either `status !== "ready"` OR `authState === "unverified"` (showing `unavailable` error, `warning` D5 fallback + runtime-auth note, or concise `authState: "unverified"` binary-verified / sign-in-checked-at-run note).
    - In `InspectorSettingsPanel.tsx`:
      - Update the outdated provider hint copy (which currently says only Claude and Codex) so it accurately describes Claude, Codex, and Gemini (diff-only for GitHub Inspector on Codex/Gemini; read-only repository MCP tools for Local Inspector on Claude, Codex, and Gemini).
-     - On the **Local review** card (shown when `localInspectorPreview` is enabled), display an inline warning/notice whenever `localReview` is enabled and `localReviewCapability.status !== "ready"`, with a direct `"Open it in Models ->"` button navigating to `("models", "models/inspector")`.
-3. **Workflow Runs diagnostics check (`src/web/workflows/WorkflowRuns.tsx`):**
+     - On the **Local review** card (shown when `localInspectorPreview` is enabled), display an inline status/warning notice whenever `localReview` is enabled and `localReviewCapability.status !== "ready"` or `authState === "unverified"`, with a direct `"Open it in Models ->"` button navigating to `("models", "models/inspector")`.
+3. **Coordinated production activation cutover (`src/server/workflows/persona-workload/providers.ts`):**
+   - Flip `GEMINI_LOCAL_INSPECTOR_READY = true` and remove the temporary `MISSION_GEMINI_LOCAL_INSPECTOR_TEST` override so both verified Gemini Local Inspector transports (`sdk` and `headless`) activate atomically alongside full D3/D5 Settings readiness UI (reusing existing `gemini-integration` + `local-inspector-review` preview flags per D4).
+4. **Workflow Runs diagnostics check (`src/web/workflows/WorkflowRuns.tsx`):**
    - Verify blocked Local Inspector runs display the full actionable Gemini capability/auth/quota diagnostic text without truncation or misleading copy, adjusting layout/wording if needed.
-4. **Documentation updates:**
-   - Update `docs/repository-review-workloads.md` (document Gemini `headless` and `sdk` Local Inspector support, D6 `agy acp` best-effort ACP permission-denial posture vs. Claude/Codex sandboxes, `persona_review` still Claude/Codex, and quota/billing behavior).
-   - Update `docs/configuration.md` and `docs/inspector-and-shipping.md` (document Gemini Local Inspector runner setup, `headless` vs. `sdk` prerequisites, D5 model fallback disclosure, and troubleshooting).
-5. **Playwright E2E specs (`e2e/specs/`) & static render tests (`test/`):**
+5. **Documentation updates:**
+   - Update `docs/repository-review-workloads.md` (document Gemini `headless` and `sdk` Local Inspector support, D6 `agy acp` best-effort ACP permission-denial posture vs. Claude/Codex sandboxes, `persona_review` still Claude/Codex, D8 fail-closed unpriced accounting for `"quota-only"` and `"unknown"`, and shared `LocalReviewCapability` semantics).
+   - Update `docs/configuration.md` and `docs/inspector-and-shipping.md` (document Gemini Local Inspector runner setup, `headless` vs. `sdk` prerequisites, `authState: "unverified"` vs. latched auth failures, D5 model fallback disclosure, and troubleshooting).
+6. **Playwright E2E specs (`e2e/specs/`) & static render / status tests (`test/`):**
    - Add focused Playwright E2E coverage (new spec or additions to `e2e/specs/settings-models-gemini.spec.ts` and `e2e/specs/local-inspector.spec.ts`) exercising:
-     - Selecting Gemini (or inheriting app-wide Gemini) for Inspector in `Settings > Models` with `localReview` on: verifying inline `unavailable` warning when `sdk` lacks `GEMINI_API_KEY` or `headless` lacks `agy`, verifying warning updates live when switching `Gemini transport`, and verifying D5 fallback notice when `headless` is active with an API model ID.
+     - Selecting Gemini (or inheriting app-wide Gemini) for Inspector in `Settings > Models` with `localReview` on: verifying inline `unavailable` warning when `sdk` lacks `GEMINI_API_KEY`, when `headless` lacks `agy`, or when `headless` has a latched auth/unsupported-account failure; verifying warning updates live when switching `Gemini transport`; verifying `warning` + `authState: "unverified"` D5 fallback notice; and verifying `ready` + `authState: "unverified"` note when `agy` binary is verified.
      - Viewing the inline Local review readiness warning and `"Open it in Models ->"` navigation in `Settings > GitHub Inspector`.
-     - Running a mocked/fixture-backed Local Inspector workflow with Gemini (passing review AND blocked capability/quota review displaying the exact actionable diagnostic in `WorkflowRuns`).
+     - Running a mocked/fixture-backed Local Inspector workflow with Gemini (passing review AND blocked capability/auth/quota review displaying the exact actionable diagnostic in `WorkflowRuns`).
    - Follow `AGENTS.md` E2E rules strictly: **never spend model tokens**, **never add `data-testid` or `getByTestId`** (select by role/label/text), and call `expectContentClearsBorder` if any modal is opened.
-   - Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts` (`renderToStaticMarkup`) for the new `localReviewCapability` projection and copy.
+   - Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts` (`renderToStaticMarkup`) covering every `LocalReviewCapability` state (`sdk` ready/unavailable, `headless` missing/outdated/latched-auth-failure/D5-warning/`ready`+`unverified`, Claude/Codex ready).
 
 ### Explicit non-goals
-- Do **not** add a new preview feature flag (D4 reuses existing flags).
-- Do **not** add browser polling channels or new topbar page segments.
+- Do **not** add a new user-facing preview feature flag (D4 reuses existing flags).
+- Do **not** add browser polling channels, live token-spending auth probes on `/api/inspector/status`, or new topbar page segments.
 - Do **not** add a "What's new" card unless the developer explicitly says yes after implementation finishes (per `AGENTS.md` rule).
 
 ---
@@ -72,12 +70,13 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
 
 ## 5. Implementation Steps (Execution Order)
 
-1. Extend `InspectorStatus` in `src/shared/types.ts` and implement read-only `localInspectorCapability` resolution in `src/server/inspector/config.ts`, wired into `GET /api/inspector/status` (`src/server/routes.ts`).
+1. Attach `localReviewCapability?: LocalReviewCapability` to `InspectorStatus` in `src/shared/types.ts` and wire `GET /api/inspector/status` (`src/server/routes.ts`) to Phase 2's `resolveLocalInspectorCapability()`, clearing the in-memory `headless` auth latch when provider/transport config changes.
 2. Update `src/web/useInspector.ts` to store and expose `localReviewCapability`.
-3. Update `src/web/components/LlmSettingsPanel.tsx` (refresh `inspector` on `geminiTransport` change + render inline `localReviewCapability` note in `InspectorModelGroup`).
-4. Update `src/web/components/InspectorSettingsPanel.tsx` (updated copy + inline warning on `Local review` card) and verify `src/web/workflows/WorkflowRuns.tsx` blocked-run diagnostic rendering.
-5. Update `docs/repository-review-workloads.md`, `docs/configuration.md`, and `docs/inspector-and-shipping.md`.
-6. Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts`, build (`npm run build`), run `npm run smoke`, and run focused Playwright E2E specs (`npx playwright test ...`).
+3. Update `src/web/components/LlmSettingsPanel.tsx` (refresh `inspector` on `geminiTransport` change + render inline `localReviewCapability` readiness/fallback/auth-state note in `InspectorModelGroup`).
+4. Update `src/web/components/InspectorSettingsPanel.tsx` (updated copy + inline notice on `Local review` card) and verify `src/web/workflows/WorkflowRuns.tsx` blocked-run diagnostic rendering.
+5. Flip `GEMINI_LOCAL_INSPECTOR_READY = true` (and remove `MISSION_GEMINI_LOCAL_INSPECTOR_TEST` override) in `src/server/workflows/persona-workload/providers.ts`.
+6. Update `docs/repository-review-workloads.md`, `docs/configuration.md`, and `docs/inspector-and-shipping.md`.
+7. Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts`, build (`npm run build`), run `npm run smoke`, and run focused Playwright E2E specs (`npx playwright test ...`).
 
 ---
 
@@ -111,8 +110,9 @@ npm run konsistent
 
 ## 8. Merge and Exit Criteria
 
-- `GET /api/inspector/status` returns accurate, zero-token `localReviewCapability` across Claude, Codex, and Gemini (`headless` and `sdk`, ready / warning / unavailable).
-- `Settings > Models` and `Settings > GitHub Inspector` keep Gemini selectable, show accurate copy, and update inline readiness notices live when switching provider or `Gemini transport`.
+- `GET /api/inspector/status` returns accurate, zero-token `localReviewCapability` (including `authState`) across Claude, Codex, and Gemini (`sdk` verified/missing; `headless` missing/outdated/latched-auth-failure/D5-warning/`ready`+`unverified`).
+- `Settings > Models` and `Settings > GitHub Inspector` keep Gemini selectable, show accurate copy, and update inline readiness/auth-state notices live when switching provider or `Gemini transport`.
+- `GEMINI_LOCAL_INSPECTOR_READY` is flipped to `true` (temporary test override removed), activating both Gemini Local Inspector transports atomically with the readiness UI.
 - Blocked and passing Gemini Local Inspector workflow runs render accurately in `WorkflowRuns`.
 - Playwright E2E specs pass against the built daemon/dashboard with zero live tokens and zero `data-testid` attributes.
 - Docs, doc-link check, `npm run build`, `npm run smoke`, `typecheck`, `lint`, and `konsistent` all pass.
@@ -129,3 +129,4 @@ npm run konsistent
 ## 10. Cross-Phase Audit Record
 
 - **Initial audit (plan revision 2):** Verified direct dependency on Phase 4 guarantees UI copy and readiness indicators ship only after both Gemini transports (`sdk` and `headless`) are live and tested. Verified `create_task` schedules this phase on `claude` / `claude-opus-5-5` per repository UI standing instructions.
+- **Revision 3 audit (Plan Validation Repair Round 2):** Reconciled Settings readiness with runtime capability by consuming Phase 2's shared `resolveLocalInspectorCapability()` (`authState: "verified" | "unverified" | "missing" | "not_applicable"` + Phase 4's `headless` auth-failure latch), and assigned Phase 5 the atomic `GEMINI_LOCAL_INSPECTOR_READY = true` cutover so both transports activate only with full D3/D5 operator readiness UI.

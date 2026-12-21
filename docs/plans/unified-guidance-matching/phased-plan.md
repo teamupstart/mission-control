@@ -33,9 +33,9 @@ Estimate **4,150 to 6,600** added or materially changed production lines, exclud
 | Owner | Establishes | Consumers |
 | --- | --- | --- |
 | 1 | Schema, stable identities, aliases, version negotiation and pinned catalog pages | 2 through 5 |
-| 2 | Verified immutable build, default and retained compatible catalog | 3 and 5 |
+| 2 | Verified build, default, legacy catalog and all live 72-hour pins | 3, 5 and 6 |
 | 3 | Independent thresholds, one probability per repository miss, task scoring, coverage and bounded replies | 5 and 6 |
-| 4 | Reviewed choices, unchanged flat facts and sanitized shared evidence | 6 |
+| 4 | Reviewed choices and description, legacy facts documentation and sanitized evidence | 6 |
 | 5 | Authored criteria, identity history and release fixtures for both trees | 6 |
 | 6 | User-local 72-hour cache, backoff, repository labels, delivery limits and rollback | Operators |
 
@@ -43,7 +43,7 @@ The current server reads one index schema and gates children. The content builde
 
 ## Release and proof
 
-Merge order does not authorize deployment. The content workflow refuses automatic breaking releases. Before a major tag, verify the dual reader, build, selector and retained legacy release in the target environment. Coordinate the release window to avoid holding later content publishes. After the manual major release the next new MCP build picks it up automatically. Keep preview off until capabilities are verified. No phase authorizes release credentials, settings changes on GitHub or production operations.
+Merge order does not authorize deployment. The content workflow refuses automatic breaking releases. Before a major tag, verify the dual reader, build, selector, retained pins and legacy release in the target environment. Coordinate the release window to avoid holding later content publishes. After the manual major release the next new MCP build picks it up automatically. Keep preview off until capabilities are verified. No phase authorizes release credentials, settings changes on GitHub or production operations.
 
 Use the same two-tree fixture throughout. Phase 3 records cold, partial and contention behavior. Phase 6 checks actual client traffic, steady use, rollback and delivery across multiple repositories. Separate stub, CI and live evidence. Measurement timing and the pass criterion for ten cold repositories remain open under root section 4.3. Record observed limits for the operator without inferring an SLA or enabling unproven batching.
 

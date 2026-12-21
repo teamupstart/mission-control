@@ -891,7 +891,7 @@ const startedAt = (identity, start) => identity !== null && identity !== undefin
 export async function findMigrationLaunches(bundle, nonce, ops, timeout = COMMAND_TIMEOUT_MS) {
   if (!/^[a-f0-9]{64}$/.test(nonce)) throw new Error("Invalid migration launch identity.");
   const rows = (await processStarts(ops, timeout)).filter((row) => !row.state.startsWith("Z")
-    && (isMain(row.executable, bundle) || canonical(row.executable) === "/usr/bin/open"));
+    && (isMain(row.executable, bundle) || canonical(row.executable) === canonical("/usr/bin/open")));
   const launches = [];
   let unsettled = false;
   for (const row of rows) {

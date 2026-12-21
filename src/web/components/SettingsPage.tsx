@@ -1,4 +1,40 @@
+import {
+  Activity,
+  ArrowLeft,
+  ArrowRight,
+  AudioWaveform,
+  Bot,
+  CheckCircle2,
+  Compass,
+  Cpu,
+  DollarSign,
+  FilePenLine,
+  Flag,
+  GitBranch,
+  GitPullRequestArrow,
+  HardDrive,
+  Inbox,
+  Keyboard,
+  Layers,
+  LayoutGrid,
+  ListOrdered,
+  Mail,
+  Play,
+  Plus,
+  Rocket,
+  RotateCcw,
+  Search,
+  SearchCode,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Trophy,
+  Wand2,
+  Workflow,
+  type LucideIcon,
+} from "lucide-react";
 import { FeatureFlagsPanel } from "./FeatureFlagsPanel.tsx";
+import { Icon } from "./Icon.tsx";
 import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { TaskShapingPanel } from "./TaskShapingPanel.tsx";
@@ -95,6 +131,37 @@ import { useTourTargetRef } from "../tour/target-context.tsx";
 function tabDomId(id: SettingsCategoryId): string {
   return `settings-tab-${id}`;
 }
+
+/** One uniform Lucide chrome icon per settings category, mapped here so shared/ stays pure data. */
+const SETTINGS_CATEGORY_ICONS: Record<SettingsCategoryId, LucideIcon> = {
+  display: LayoutGrid,
+  keyboard: Keyboard,
+  dispatch: Plus,
+  setup: CheckCircle2,
+  "feature-flags": Flag,
+  harnesses: SlidersHorizontal,
+  tasks: Layers,
+  "task-shaping": Sparkles,
+  worktrees: GitBranch,
+  skills: Wand2,
+  "standing-instructions": FilePenLine,
+  reports: Mail,
+  achievements: Trophy,
+  inbox: Inbox,
+  voice: AudioWaveform,
+  cost: DollarSign,
+  telemetry: Activity,
+  storage: HardDrive,
+  restore: RotateCcw,
+  foreman: Bot,
+  workflows: Workflow,
+  "task-sources": GitPullRequestArrow,
+  conductor: ListOrdered,
+  models: Cpu,
+  inspector: SearchCode,
+  shipping: Rocket,
+  trust: ShieldCheck,
+};
 
 /**
  * How long the `settings-flash` class stays on a deep-linked control - the full length of
@@ -871,8 +938,9 @@ export function SettingsPage({
         <div className="settings-page-title">
           <h2>Settings</h2>
           <Tooltip label="Back to the fleet (Escape)">
-            <button className="settings-leave" onClick={onLeave}>
-              ← Fleet
+            <button type="button" className="settings-leave" aria-label="← Fleet" onClick={onLeave}>
+              <Icon icon={ArrowLeft} size="sm" />
+              <span>Fleet</span>
             </button>
           </Tooltip>
         </div>
@@ -898,8 +966,8 @@ export function SettingsPage({
             onClick={() => onOpenPalette?.()}
             aria-label="Search everything"
           >
-            <span className="settings-rail-search-glyph" aria-hidden>
-              ⌕
+            <span className="settings-rail-search-glyph" aria-hidden="true">
+              <Icon icon={Search} size="sm" />
             </span>
             <span className="settings-rail-search-text">Search everything…</span>
             {/* Answers to "Show keybindings on buttons" like every other on-button
@@ -942,8 +1010,8 @@ export function SettingsPage({
                     // On each tab rather than the tablist: only a tab holds focus here.
                     onKeyDown={onTablistKey}
                   >
-                    <span className="settings-nav-icon" aria-hidden>
-                      {c.icon}
+                    <span className="settings-nav-icon" aria-hidden="true">
+                      <Icon icon={SETTINGS_CATEGORY_ICONS[c.id]} size="md" />
                     </span>
                     {c.label}
                     <RailDot
@@ -974,9 +1042,9 @@ export function SettingsPage({
             </p>
             <Tooltip label="Preview all available tours and choose a walkthrough">
               <button type="button" className="settings-tour-start" onClick={onBrowseTours} aria-label="Browse tours">
-                <span className="settings-tour-start-icon" aria-hidden>☷</span>
+                <span className="settings-tour-start-icon" aria-hidden="true"><Icon icon={Compass} size="sm" /></span>
                 <span className="settings-tour-start-copy"><strong>Browse tours</strong><small>Choose a walkthrough</small></span>
-                <span className="settings-tour-start-arrow" aria-hidden>→</span>
+                <span className="settings-tour-start-arrow" aria-hidden="true"><Icon icon={ArrowRight} size="sm" /></span>
               </button>
             </Tooltip>
             {/* Direct shortcuts retain registry order. */}
@@ -988,15 +1056,15 @@ export function SettingsPage({
                   onClick={() => onStartTour(tour.id)}
                   aria-label={tour.settings.ariaLabel}
                 >
-                  <span className="settings-tour-start-icon" aria-hidden>
-                    ▶
+                  <span className="settings-tour-start-icon" aria-hidden="true">
+                    <Icon icon={Play} size="xs" />
                   </span>
                   <span className="settings-tour-start-copy">
                     <strong>{tour.settings.heading}</strong>
                     <small>{tour.settings.hint}</small>
                   </span>
-                  <span className="settings-tour-start-arrow" aria-hidden>
-                    →
+                  <span className="settings-tour-start-arrow" aria-hidden="true">
+                    <Icon icon={ArrowRight} size="sm" />
                   </span>
                 </button>
               </Tooltip>

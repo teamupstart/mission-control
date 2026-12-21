@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { MoreHorizontal, Sparkles, X } from "lucide-react";
 import {
   COPILOT_GREETING,
   COPILOT_HEIGHT_MAX_PERCENT,
@@ -24,6 +25,7 @@ import { RESIDENT_OPENING_TURN, type ResidentRunSummary } from "@shared/resident
 import { operatorOrigin, type Session, type SessionContextNotice, type TranscriptMessage } from "@shared/types.ts";
 import { api, fetchTranscriptTail } from "../lib/api.ts";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { TranscriptPanel, type TranscriptHandle } from "../components/TranscriptPanel.tsx";
 import { fetchCopilotStatus, restartCopilot, updateCopilotSettings } from "../residents/api.ts";
@@ -461,7 +463,10 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
     >
       <ResizeHandle effective={effective} />
       <header className="copilot-head">
-        <h2 id={titleId} className="copilot-title">Copilot</h2>
+        <h2 id={titleId} className="copilot-title">
+          <Icon icon={Sparkles} size="sm" className="copilot-title-icon" />
+          Copilot
+        </h2>
         {!effective.sheet && chip && (
           <Tooltip label={chip.tooltip}>
             <span className={`copilot-chip${chip.fallback ? " copilot-chip-fallback" : ""}`}>{chip.text}</span>
@@ -534,7 +539,7 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
         />
         <Tooltip label="Close Copilot (Esc). It keeps the conversation.">
           <button type="button" className="copilot-icon-btn copilot-close" aria-label="Close Copilot" onClick={close}>
-            ×
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>
@@ -818,7 +823,7 @@ function CopilotMenu({ sheet, model, spend, learner, onOpenSettings, onOpenMemor
           aria-controls={open ? menuId : undefined}
           onClick={() => setOpen((value) => !value)}
         >
-          ⋯
+          <Icon icon={MoreHorizontal} size="md" />
         </button>
       </Tooltip>
       {open && (
@@ -1014,7 +1019,7 @@ export function CopilotGreeting({ boxRef, disabled, note, onSend }: {
           }}
         />
         <Tooltip label="Send to Copilot (Enter)">
-          <button type="submit" className="btn" disabled={disabled || !draft.trim()}>Send</button>
+          <button type="submit" className="btn btn-primary" disabled={disabled || !draft.trim()}>Send</button>
         </Tooltip>
       </form>
     </div>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ListOrdered } from "lucide-react";
 import {
   PIPELINE_INSTALLER_CHANGE_INFO,
   PIPELINE_LAUNCH_RUNTIMES,
@@ -25,6 +26,7 @@ import {
   ConsoleSwitch,
   consolePage,
 } from "./settings-console.tsx";
+import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 // Conductor's permanent commissioning destination. Registration changes the provider through its
@@ -287,7 +289,7 @@ function ConductorInstallerSetup({ state }: { state: ConductorState }): React.JS
       {selected && (
         <section className="conductor-installer-confirm" aria-label="Confirm Conductor installer">
           <header>
-            <span aria-hidden>⇶</span>
+            <span aria-hidden="true"><Icon icon={ListOrdered} size="md" /></span>
             <span>
               <strong>Confirm machine-wide installation</strong>
               <small>The upstream installer remains interactive in the terminal you choose.</small>

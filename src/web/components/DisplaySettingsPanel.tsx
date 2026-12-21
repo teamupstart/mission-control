@@ -1,5 +1,17 @@
 import { Fragment, useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CreditCard,
+  LayoutPanelLeft,
+  MessageSquare,
+  Palette,
+  PanelTop,
+  PauseCircle,
+  type LucideIcon,
+} from "lucide-react";
 import { DISPLAY_ANCHORS } from "@shared/session-settings-metadata.ts";
+import { Icon } from "./Icon.tsx";
 import { skinById } from "@shared/skins.ts";
 import type { ConversationView, UiConfig } from "@shared/protocol.ts";
 import {
@@ -55,7 +67,7 @@ interface DisplayContentBlock {
 interface DisplaySectionDefinition<Id extends string = string> {
   readonly id: Id;
   readonly label: string;
-  readonly icon: string;
+  readonly icon: LucideIcon;
   readonly description: string;
   readonly blocks: readonly DisplayContentBlock[];
   readonly anchors: readonly [string, ...string[]];
@@ -64,7 +76,7 @@ interface DisplaySectionDefinition<Id extends string = string> {
 function defineDisplaySection<const Id extends string>(spec: {
   readonly id: Id;
   readonly label: string;
-  readonly icon: string;
+  readonly icon: LucideIcon;
   readonly description: string;
   readonly blocks: readonly DisplayContentBlock[];
 }): DisplaySectionDefinition<Id> {
@@ -86,7 +98,7 @@ export const DISPLAY_SETTINGS_SECTIONS = [
   defineDisplaySection({
     id: "theme-layout",
     label: "Theme & layout",
-    icon: "▦",
+    icon: Palette,
     description:
       "Colour skin, Board or Console layout, repository grouping, and the Board drill-in sidebar.",
     blocks: [
@@ -107,7 +119,7 @@ export const DISPLAY_SETTINGS_SECTIONS = [
   defineDisplaySection({
     id: "placement",
     label: "Placement",
-    icon: "⊞",
+    icon: LayoutPanelLeft,
     description:
       "Where live residents live and where idle blocked sessions appear across Board and Console.",
     blocks: [
@@ -126,7 +138,7 @@ export const DISPLAY_SETTINGS_SECTIONS = [
   defineDisplaySection({
     id: "board-cards",
     label: "Board cards",
-    icon: "▤",
+    icon: CreditCard,
     description:
       "Task type, sub-agents, call sign, resident names, and every card fact beside a live card preview.",
     blocks: [
@@ -140,7 +152,7 @@ export const DISPLAY_SETTINGS_SECTIONS = [
   defineDisplaySection({
     id: "conversation",
     label: "Conversation",
-    icon: "☰",
+    icon: MessageSquare,
     description:
       "Chat or terminal rendering, markdown formatting, conversation header, and working indicator with live previews.",
     blocks: [
@@ -164,7 +176,7 @@ export const DISPLAY_SETTINGS_SECTIONS = [
   defineDisplaySection({
     id: "pause-controls",
     label: "Pause controls",
-    icon: "⏸",
+    icon: PauseCircle,
     description:
       "Board card and Console pause and resume controls, each with dual running and paused previews.",
     blocks: [
@@ -178,7 +190,7 @@ export const DISPLAY_SETTINGS_SECTIONS = [
   defineDisplaySection({
     id: "topbar",
     label: "Top bar & Line",
-    icon: "▭",
+    icon: PanelTop,
     description:
       "Show or hide top bar items, keep controls minimized, and set The Line pipeline strip density.",
     blocks: [
@@ -456,7 +468,7 @@ export function DisplaySettingsPanel({
                       <p id={descId}>{section.description}</p>
                     </div>
                     <span className="display-hub-card-icon" aria-hidden="true">
-                      {section.icon}
+                      <Icon icon={section.icon} size="md" />
                     </span>
                   </div>
                   <div className="display-hub-card-foot">
@@ -479,7 +491,7 @@ export function DisplaySettingsPanel({
                       ))}
                     </div>
                     <span className="display-hub-open" aria-hidden="true">
-                      Open →
+                      Open <Icon icon={ArrowRight} size="sm" />
                     </span>
                   </div>
                 </button>
@@ -500,7 +512,7 @@ export function DisplaySettingsPanel({
             className="display-back-btn"
             onClick={returnToHub}
           >
-            <span aria-hidden="true">←</span> All Display
+            <Icon icon={ArrowLeft} size="sm" /> All Display
           </button>
         </Tooltip>
         <div

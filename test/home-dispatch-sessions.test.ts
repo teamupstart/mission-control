@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { after, beforeEach, test } from "node:test";
+import { after, beforeEach, mock, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 import { FIXTURE_GIT_ENV, initRepoNeedingSetup } from "./helpers/fixture-git-env.ts";
 
@@ -21,7 +21,9 @@ const { closeDb, openDb } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const shared = await import("../src/shared/home-dispatch.ts");
+const repoSetupShared = await import("../src/shared/repo-setup.ts");
 const sessions = await import("../src/server/home-dispatch/sessions.ts");
+const pendingView = await import("../src/server/repo-setup/pending-view.ts");
 const { shouldOfferLauncher } = await import("../src/server/home-dispatch/launcher.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
@@ -648,33 +650,320 @@ test("a repository whose view is hidden carries no block", async () => {
   }
 });
 
-test("a setup check slower than 500 ms omits the block, and registration still answers promptly", async () => {
-  const dir = needsSetup("slow-git");
+/**
+ * Run `body` with a `git` first on PATH that forwards every call to the real one except the setup
+ * check's tree listing, which runs `onListing` (a shell fragment) first. Restores the environment.
+ */
+async function withListingShim(onListing: string, body: () => Promise<void>): Promise<void> {
   const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-  const bin = join(home, "bin-slow");
+  const bin = join(home, `bin-${++shimCounter}`);
   mkdirSync(bin);
   const { chmodSync, writeFileSync } = await import("node:fs");
-  // Every call forwards to git, except the setup check's tree listing, which hangs for 5 s.
-  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *" ls-tree "*) exec sleep 5 ;; esac\nexec '${realGit}' "$@"\n`);
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *" ls-tree "*) ${onListing} ;; esac\nexec '${realGit}' "$@"\n`);
   chmodSync(join(bin, "git"), 0o755);
   const path = process.env.PATH;
   const override = process.env.MISSION_GIT_BIN;
   process.env.PATH = `${bin}:${path ?? ""}`;
   process.env.MISSION_GIT_BIN = join(bin, "git");
-  setRepoSetup(true);
   try {
-    const started = Date.now();
-    const res = await register(registration({ sessionId: "setup-slow", cwd: dir }));
-    const elapsed = Date.now() - started;
-    assert.equal(res.status, 200);
-    const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await res.json());
-    assert.equal(answer.repoSetup, undefined, "the block is omitted");
-    assert.equal(answer.created, true, "registration itself succeeded");
-    assert.ok(elapsed < 2_500, `registration answered in ${elapsed} ms`);
+    await body();
   } finally {
-    setRepoSetup(false);
     process.env.PATH = path;
     if (override === undefined) delete process.env.MISSION_GIT_BIN;
     else process.env.MISSION_GIT_BIN = override;
   }
+}
+let shimCounter = 0;
+
+const pendingRead = (body: unknown) =>
+  app.request("/dispatch/repo-setup/pending", { method: "POST", headers, body: JSON.stringify(body) });
+
+test("a setup check slower than 500 ms answers repoSetupPending promptly, and the pending read then returns the block", async () => {
+  const dir = needsSetup("slow-then-block");
+  // Every listing takes 1 s, so the view misses the 500 ms deadline and still finishes.
+  await withListingShim("sleep 1", async () => {
+    setRepoSetup(true);
+    pendingView.setRepoSetupPendingTimingForTesting({ readWaitMs: 30_000 });
+    try {
+      const started = Date.now();
+      const res = await register(registration({ sessionId: "setup-slow", cwd: dir }));
+      const elapsed = Date.now() - started;
+      assert.equal(res.status, 200);
+      const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await res.json());
+      assert.equal(answer.repoSetup, undefined, "the inline block is omitted");
+      assert.equal(answer.repoSetupPending, true);
+      assert.equal(answer.created, true, "registration itself succeeded");
+      assert.ok(elapsed < 2_500, `registration answered in ${elapsed} ms`);
+
+      const read = await pendingRead({ sessionId: "setup-slow" });
+      assert.equal(read.status, 200);
+      assert.deepEqual(repoSetupShared.HomeRepoSetupPendingAnswerSchema.parse(await read.json()), {
+        repoSetup: {
+          repoName: "slow-then-block",
+          reasons: ["no-agents-md", "no-memory-index"],
+          line: "slow-then-block is not set up for agents: no AGENTS.md · no memory index",
+        },
+      });
+    } finally {
+      pendingView.setRepoSetupPendingTimingForTesting(null);
+      setRepoSetup(false);
+    }
+  });
+});
+
+/** A promise a test settles by hand. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+/**
+ * Register a session whose setup view is a promise the test settles, with the daemon's `setTimeout`
+ * (so the registration's real 500 ms budget timer) under the test's control, and return the answer.
+ * `tickMs` of mock time pass first; `finishAtTick` says whether the view finishes before that
+ * deadline fires (it finishes at `tickMs - 1` of 500) or only after it.
+ */
+async function registerOnControlledClock(id: string, dir: string, view: unknown, finishBeforeDeadline: boolean) {
+  const gate = deferred<unknown>();
+  const started = deferred<void>();
+  // The view starts synchronously before the budget timer is set, so the clock is mocked in time for it.
+  sessions.setRepoSetupRegistrationViewForTesting({
+    view: () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      started.resolve();
+      return gate.promise as never;
+    },
+  });
+  const response = register(registration({ sessionId: id, cwd: dir }));
+  await started.promise;
+  try {
+    if (finishBeforeDeadline) {
+      mock.timers.tick(499);
+      gate.resolve(view);
+    } else {
+      mock.timers.tick(500);
+    }
+    return { answer: shared.HomeSessionRegistrationAnswerSchema.parse(await (await response).json()), release: () => gate.resolve(view) };
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+test("registration applies the real 500 ms deadline: a view at 499 ms is inline, one at 500 ms is pending", async () => {
+  assert.equal((await import("../src/server/repo-setup/state.ts")).REPO_SETUP_REGISTRATION_BUDGET_MS, 500);
+  const dir = needsSetup("deadline-edges");
+  const { repoSetupView } = await import("../src/server/repo-setup/state.ts");
+  const real = await repoSetupView(dir);
+  assert.equal(real.prompt.show, true);
+  setRepoSetup(true);
+  pendingView.setRepoSetupPendingTimingForTesting({ readWaitMs: 30_000, lifetimeMs: 60_000 });
+  try {
+    const before = await registerOnControlledClock("edge-before", dir, real, true);
+    assert.equal(before.answer.repoSetup?.repoName, "deadline-edges", "a view that finished at 499 ms is inline");
+    assert.equal(before.answer.repoSetupPending, undefined);
+    assert.equal(pendingView.hasPendingRepoSetupView("edge-before"), false);
+
+    const after = await registerOnControlledClock("edge-after", dir, real, false);
+    assert.equal(after.answer.repoSetup, undefined, "a view still running at 500 ms is not inline");
+    assert.equal(after.answer.repoSetupPending, true);
+    assert.equal(after.answer.created, true, "registration answered at the deadline without waiting for the view");
+    assert.equal(pendingView.hasPendingRepoSetupView("edge-after"), true);
+    // The view was not aborted: the read gets it once it finishes.
+    after.release();
+    const read = repoSetupShared.HomeRepoSetupPendingAnswerSchema.parse(await (await pendingRead({ sessionId: "edge-after" })).json());
+    assert.equal(read.repoSetup?.repoName, "deadline-edges");
+  } finally {
+    mock.timers.reset();
+    sessions.setRepoSetupRegistrationViewForTesting(null);
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("edge-after");
+    setRepoSetup(false);
+  }
+});
+
+test("a pending read answers nothing when the session re-registered from another repository while it waited", async () => {
+  const dirA = needsSetup("moved-from");
+  const dirB = needsSetup("moved-to");
+  const { repoSetupView } = await import("../src/server/repo-setup/state.ts");
+  const real = await repoSetupView(dirA);
+  const open = deferred<unknown>();
+  setRepoSetup(true);
+  pendingView.setRepoSetupPendingTimingForTesting({ readWaitMs: 30_000, lifetimeMs: 60_000 });
+  sessions.setRepoSetupRegistrationViewForTesting({ view: () => open.promise as never });
+  try {
+    const first = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "moves", cwd: dirA }))).json());
+    assert.equal(first.repoSetupPending, true);
+    const read = pendingRead({ sessionId: "moves" });
+    // The session registers again from the other repository (a plain re-registration: no second entry).
+    const again = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "moves", cwd: dirB, source: "resume" }))).json());
+    assert.equal(again.created, false);
+    assert.equal(again.repoRoot?.endsWith("moved-to"), true, "the stored session now belongs to the other repository");
+    open.resolve(real);
+    assert.deepEqual(await (await read).json(), {}, "the first repository's block is not answered for the moved session");
+  } finally {
+    open.resolve(real);
+    sessions.setRepoSetupRegistrationViewForTesting(null);
+    pendingView.setRepoSetupPendingTimingForTesting(null);
+    pendingView.dropPendingRepoSetupView("moves");
+    setRepoSetup(false);
+  }
+});
+
+test("registration returns at the real 500 ms budget while the setup view is still running", async () => {
+  const dir = needsSetup("real-budget");
+  // Each tree listing takes 4 s, so a registration that waited for the view could not answer in 2 s.
+  await withListingShim("sleep 4", async () => {
+    setRepoSetup(true);
+    try {
+      const started = Date.now();
+      const res = await register(registration({ sessionId: "setup-real-budget", cwd: dir }));
+      const elapsed = Date.now() - started;
+      const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await res.json());
+      assert.equal(answer.repoSetupPending, true);
+      assert.equal(answer.repoSetup, undefined);
+      assert.ok(elapsed >= 450 && elapsed < 2_000, `registration answered in ${elapsed} ms`);
+      assert.equal(pendingView.hasPendingRepoSetupView("setup-real-budget"), true);
+    } finally {
+      pendingView.dropPendingRepoSetupView("setup-real-budget");
+      setRepoSetup(false);
+    }
+  });
+});
+
+test("a view within the budget carries the block inline and leaves nothing to read", async () => {
+  const dir = needsSetup("inline-block");
+  setRepoSetup(true);
+  sessions.setRepoSetupRegistrationBudgetForTesting(30_000);
+  try {
+    const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-inline", cwd: dir }))).json());
+    assert.equal(answer.repoSetup?.repoName, "inline-block");
+    assert.equal(answer.repoSetupPending, undefined);
+    assert.deepEqual(await (await pendingRead({ sessionId: "setup-inline" })).json(), {}, "no stored result");
+  } finally {
+    sessions.setRepoSetupRegistrationBudgetForTesting(null);
+    setRepoSetup(false);
+  }
+});
+
+test("the pending read answers no block when the late view says hide, and for sessions that were never eligible", async () => {
+  const hidden = needsSetup("late-never");
+  const { recordRepoSetupChoice } = await import("../src/server/repo-setup/state.ts");
+  recordRepoSetupChoice(hidden, "never");
+  const dir = needsSetup("not-eligible");
+  await withListingShim("sleep 1", async () => {
+    setRepoSetup(true);
+    pendingView.setRepoSetupPendingTimingForTesting({ readWaitMs: 30_000 });
+    try {
+      const late = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "late-hidden", cwd: hidden }))).json());
+      assert.equal(late.repoSetupPending, true, "the daemon cannot know yet that the view will hide");
+      assert.deepEqual(await (await pendingRead({ sessionId: "late-hidden" })).json(), {}, "the view says hide");
+
+      // Registered, but not an eligible first registration: no entry, so `{}`, with no pending flag.
+      for (const [id, over] of [
+        ["pending-resume", { source: "resume" }],
+        ["pending-print", { interactive: false }],
+        ["pending-prompted", { beforeFirstPrompt: false }],
+        ["pending-plain", { cwd: plain }],
+      ] as const) {
+        const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: id, cwd: dir, ...over }))).json());
+        assert.equal(answer.repoSetupPending, undefined, id);
+        const read = await pendingRead({ sessionId: id });
+        assert.equal(read.status, 200, id);
+        assert.deepEqual(await read.json(), {}, id);
+      }
+      // A re-registration of a session that has an entry draws no second one, and the entry is the first's.
+      const again = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "late-hidden", cwd: dir }))).json());
+      assert.equal(again.created, false);
+      assert.equal(again.repoSetupPending, undefined);
+      assert.equal(pendingView.hasPendingRepoSetupView("late-hidden"), true, "a plain re-registration leaves the first's entry alone");
+      pendingView.dropPendingRepoSetupView("late-hidden");
+    } finally {
+      pendingView.setRepoSetupPendingTimingForTesting(null);
+      setRepoSetup(false);
+    }
+  });
+});
+
+test("the pending read answers {} for an unknown session, refuses a bad body, and answers 404 with repo-setup off", async () => {
+  const dir = needsSetup("read-refusals");
+  assert.equal((await register(registration({ sessionId: "read-known", cwd: dir }))).status, 200);
+  setRepoSetup(true);
+  try {
+    const unknown = await pendingRead({ sessionId: "nobody" });
+    assert.equal(unknown.status, 200, "an unregistered session behaves like an ineligible one");
+    assert.deepEqual(await unknown.json(), {});
+    assert.equal((await pendingRead({})).status, 400);
+    assert.equal((await pendingRead({ sessionId: "read-known" })).status, 200);
+  } finally {
+    setRepoSetup(false);
+  }
+  const off = await pendingRead({ sessionId: "read-known" });
+  assert.equal(off.status, 404);
+  assert.deepEqual(await off.json(), { error: "This feature is disabled.", feature: "repo-setup" });
+  const noSuch = await pendingRead({ sessionId: "nobody" });
+  assert.equal(noSuch.status, 404, "an unknown session answers the same 404 with the flag off");
+  setFlag(false);
+  const headless = await pendingRead({ sessionId: "read-known" });
+  assert.equal(headless.status, 404);
+  assert.equal(((await headless.json()) as { feature: string }).feature, "headless-mode");
+});
+
+test("the pending read answers the stored session's result only", async () => {
+  const dir = needsSetup("owner-only");
+  await withListingShim("sleep 1", async () => {
+    setRepoSetup(true);
+    pendingView.setRepoSetupPendingTimingForTesting({ readWaitMs: 30_000, lifetimeMs: 60_000 });
+    try {
+      const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "pending-owner", cwd: dir }))).json());
+      assert.equal(answer.repoSetupPending, true);
+      // Another registered session (same repository) has no entry of its own.
+      assert.equal((await register(registration({ sessionId: "pending-other", cwd: dir, source: "resume" }))).status, 200);
+      assert.deepEqual(await (await pendingRead({ sessionId: "pending-other" })).json(), {});
+      const own = repoSetupShared.HomeRepoSetupPendingAnswerSchema.parse(await (await pendingRead({ sessionId: "pending-owner" })).json());
+      assert.equal(own.repoSetup?.repoName, "owner-only");
+      pendingView.dropPendingRepoSetupView("pending-owner");
+    } finally {
+      pendingView.setRepoSetupPendingTimingForTesting(null);
+      setRepoSetup(false);
+    }
+  });
+});
+
+test("no git call outlives the stored result", async () => {
+  const dir = needsSetup("no-leak");
+  const pidFile = join(home, "listing.pid");
+  const { existsSync, readFileSync } = await import("node:fs");
+  const waitFor = async (check: () => boolean, ms: number): Promise<boolean> => {
+    for (let waited = 0; waited < ms; waited += 50) {
+      if (check()) return true;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return check();
+  };
+  // The tree listing hangs for 30 s, as a real child that records its pid and keeps it.
+  await withListingShim(`echo $$ > '${pidFile}'; exec sleep 30`, async () => {
+    setRepoSetup(true);
+    // A deadline long enough that the check has reached the listing before it passes, so the
+    // lifetime that follows always has a running git call to stop.
+    sessions.setRepoSetupRegistrationBudgetForTesting(5_000);
+    pendingView.setRepoSetupPendingTimingForTesting({ lifetimeMs: 2_000 });
+    try {
+      const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-leak", cwd: dir }))).json());
+      assert.equal(answer.repoSetupPending, true);
+      assert.equal(await waitFor(() => existsSync(pidFile) && Number(readFileSync(pidFile, "utf8").trim()) > 0, 10_000), true, "the listing started");
+      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      const alive = (): boolean => {
+        try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+      };
+      assert.equal(alive(), true, "the git listing runs while its result is stored");
+      assert.equal(await waitFor(() => !pendingView.hasPendingRepoSetupView("setup-leak"), 10_000), true, "the stored result expired");
+      assert.equal(await waitFor(() => !alive(), 10_000), true, `the git listing (pid ${pid}) was stopped with the result`);
+      assert.deepEqual(await (await pendingRead({ sessionId: "setup-leak" })).json(), {}, "an expired result answers nothing");
+    } finally {
+      pendingView.setRepoSetupPendingTimingForTesting(null);
+      sessions.setRepoSetupRegistrationBudgetForTesting(null);
+      setRepoSetup(false);
+    }
+  });
 });

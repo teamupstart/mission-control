@@ -1999,8 +1999,11 @@ export interface AttentionDismissal extends AttentionDismissalKey {
  * dismissal, so it cannot be the operator's latest word on the row. No browser clock is
  * involved; every revision is the daemon's.
  */
+export const CLEANUP_CASE_CLEARED = "reopened";
 export const AttentionDismissalWriteSchema = AttentionDismissalKeySchema.safeExtend({
   basis: z.number().int().nonnegative(),
+  /** The rendered occurrence when explicitly reopening a cleanup case. */
+  reopen: z.string().length(64).optional(),
 }).strict();
 export type AttentionDismissalWrite = z.infer<typeof AttentionDismissalWriteSchema>;
 
@@ -4508,12 +4511,14 @@ const EmulatorBackendSchema = z.enum(EMULATOR_IDS);
 const multiplexerTerminalShape = {
   tmux: StoredEmulatorBackendSchema.default(null),
   herdr: StoredEmulatorBackendSchema.default(null),
+  "herdr-app": StoredEmulatorBackendSchema.default(null),
   cmux: StoredEmulatorBackendSchema.default(null),
 } satisfies Record<MultiplexerId, z.ZodTypeAny>;
 
 const multiplexerTerminalPatchShape = {
   tmux: EmulatorBackendSchema.nullable().optional(),
   herdr: EmulatorBackendSchema.nullable().optional(),
+  "herdr-app": EmulatorBackendSchema.nullable().optional(),
   cmux: EmulatorBackendSchema.nullable().optional(),
 } satisfies Record<MultiplexerId, z.ZodTypeAny>;
 
@@ -4521,6 +4526,7 @@ const multiplexerTerminalPatchShape = {
 export const DEFAULT_MULTIPLEXER_TERMINALS = {
   tmux: null,
   herdr: null,
+  "herdr-app": null,
   cmux: null,
 } as const satisfies Record<MultiplexerId, EmulatorId | null>;
 

@@ -4,7 +4,7 @@ import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect } from "../fixtures/test.ts";
-import { api, capture, enable, openInbox, prepare, repliesGroup, replyState, send, setFlag, test } from "../fixtures/voice-replies.ts";
+import { api, capture, confirmed, enable, heard, openInbox, prepare, repliesGroup, replyState, send, setFlag, test } from "../fixtures/voice-replies.ts";
 import { beSpeaker, voiceToken } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
@@ -376,5 +376,63 @@ test("reconnecting after a drafted Reply disappears preserves the missing Reply'
   } finally {
     call.stop();
     await speaker.exit().catch(() => {});
+  }
+});
+
+test("under focused-inbox and unspoken, a completed paraphrased covers:true reply suppresses from Inbox Replies while a visual-block reply remains present", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  await enable(daemon);
+  await setFlag(daemon, "focused-inbox", true);
+  await api(daemon, "/api/voice/config", { spokenReplies: { replyFiling: "unspoken", replyScope: "voice-and-cued" } }, "PUT");
+  const speaker = await beSpeaker(daemon);
+  try {
+    const { session, identity } = await prepare(page, daemon);
+
+    // 1. Paraphrased & formatted Sidekick confirmation with covers: true suppresses after unmuted playback finishes.
+    const paraphrasedSpoken = "Done. I opened the archived Local Inspector failure investigation scout report in your default browser.";
+    const paraphrasedWritten = "Opened the archived Investigate recent Local Inspector failures scout report (report.html) in your default browser.";
+    const paraphrasedReq = await send(daemon, session, "E2E_SPOKEN_REPLY:" + JSON.stringify({
+      kind: "information",
+      covers: true,
+      takeaway: paraphrasedSpoken,
+      writtenAnswer: paraphrasedWritten,
+    }) + "\nAnswer aloud.");
+    await expect.poll(() => heard(speaker.lastAudio), { timeout: 30_000 }).toEqual({
+      voice: identity.voiceId,
+      text: paraphrasedSpoken,
+    });
+    await expect.poll(() => confirmed(daemon, paraphrasedReq), { timeout: 15_000 }).not.toBeNull();
+    await expect.poll(() => replyState(daemon, paraphrasedReq), { timeout: 5_000 }).toBeNull();
+
+    // 2. Comparable attested reply holding a fenced code block still files into Inbox Replies.
+    const visualSpoken = "CI passed on the branch. Here is the test command.";
+    const visualWritten = "CI passed on the branch.\n\n```sh\nnpm test\n```";
+    const visualReq = await send(daemon, session, "E2E_SPOKEN_REPLY:" + JSON.stringify({
+      kind: "information",
+      covers: true,
+      takeaway: visualSpoken,
+      writtenAnswer: visualWritten,
+    }) + "\nAnswer aloud.");
+    await expect.poll(() => heard(speaker.lastAudio), { timeout: 30_000 }).toEqual({
+      voice: identity.voiceId,
+      text: visualSpoken + " More is in your inbox.",
+    });
+    await expect.poll(() => replyState(daemon, visualReq), { timeout: 15_000 }).toBe("filed");
+    expect(replyState(daemon, paraphrasedReq)).toBeNull();
+
+    // 3. Rendered Inbox shows only the visual-block reply and omits the suppressed paraphrased reply.
+    const inbox = await openInbox(page);
+    const replies = repliesGroup(inbox);
+    await expect(replies.getByRole("option")).toHaveCount(1, { timeout: 15_000 });
+    await expect(replies).toContainText("CI passed on the branch.");
+    await expect(replies).not.toContainText("Opened the archived");
+    await replies.getByRole("option").first().click();
+    const card = inbox.getByRole("article", { name: /Reply: CI passed on the branch\./u });
+    await expect(card).toContainText("Written reply includes details that were not spoken.");
+    await card.getByRole("button", { name: "Show full text" }).click();
+    await expect(card).toContainText("npm test");
+    await capture("focused-inbox-phase2", inbox, "unspoken-paraphrase-suppressed-visual-retained");
+  } finally {
+    await speaker.exit();
   }
 });

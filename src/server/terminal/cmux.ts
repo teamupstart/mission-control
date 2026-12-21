@@ -481,6 +481,8 @@ export function cmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
       return selected;
     },
 
+    raise: null,
+
     sessions: {
       alive: null,
       closeIfOnlyPane: null,

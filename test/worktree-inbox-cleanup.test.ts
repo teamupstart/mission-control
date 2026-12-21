@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { CLEANUP_CASE_CLEARED } from "../src/shared/protocol.ts";
 import type { Task, TaskStatus } from "../src/shared/types.ts";
 import {
   classifyInboxCleanupFailure,
+  cleanupCaseKey,
   holdingCleanupIssueId,
   leftoverCleanupIssueId,
   readSweepState,
@@ -13,6 +15,8 @@ import {
   slotCleanupIssueId,
   taskCleanupIssueId,
   unknownRepoCleanupIssueId,
+  WORKTREE_CLEANUP_ISSUE_LIMIT,
+  CleanupCasePageSchema,
   type InboxWorktreeCleanupResult,
   type SweepState,
   type WorktreeCleanupAttentionState,
@@ -27,6 +31,7 @@ import {
   listTaskWorktreeRetention,
   openDb,
 } from "../src/server/db.ts";
+import { featureEnabled } from "../src/server/feature-flags/index.ts";
 import { QueueManager } from "../src/server/queue.ts";
 import { Registry } from "../src/server/registry.ts";
 import { ReviewManager } from "../src/server/reviews.ts";
@@ -35,6 +40,7 @@ import { TaskManager } from "../src/server/tasks.ts";
 import { REPORT_ONLY_ELIGIBLE } from "../src/server/task-worktree-retention.ts";
 import { CheckLeaseManager, CheckLeaseStore } from "../src/server/workflows/check-lease.ts";
 import { WorktreeSweep } from "../src/server/worktrees/automatic-cleanup.ts";
+import { cleanupDismissals } from "../src/server/worktrees/cleanup-projection.ts";
 import { WorktreeHolding } from "../src/server/worktrees/holding.ts";
 import { WorktreeInboxCleanup } from "../src/server/worktrees/inbox-cleanup.ts";
 import { WorktreeLeftovers } from "../src/server/worktrees/leftovers.ts";
@@ -286,6 +292,8 @@ function createHarness(
 
   let storedState: SweepState = readSweepState({});
   const sweep = new WorktreeSweep({
+    recovery: () => featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID),
+    dismissals: cleanupDismissals,
     enabled: () => true,
     config: () => ({ mode: "on", holdDays: 3, pauseRetention: null }),
     now: () => 1_900_000_000_000,
@@ -334,7 +342,6 @@ function createHarness(
     getTask,
     deleteTaskRetention: deleteTaskWorktreeRetention,
     occupancy,
-    emitWorktreeCleanupChanged: (state) => registry.emitWorktreeCleanupChanged(state),
     emitWorktreesChanged: () => registry.emitWorktreesChanged(),
   });
 
@@ -423,6 +430,70 @@ function createHarness(
 }
 
 // ---- HTTP security & request validation ---------------------------------------------------------
+
+test("GET /api/worktrees/inbox-cleanup/cases pages dismissed cases with their revisions and rejects invalid or disabled requests", async t => {
+  const setRecovery = overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  const endpoint = "/api/worktrees/inbox-cleanup/cases";
+  const get = (query = "") => h.app.request(endpoint + query, { headers: LOOPBACK_HEADERS });
+  const page = async (query = "") => {
+    const response = await get(query);
+    assert.equal(response.status, 200);
+    return CleanupCasePageSchema.parse(await response.json());
+  };
+  const limit = WORKTREE_CLEANUP_ISSUE_LIMIT;
+  const ids = Array.from({ length: limit + 2 }, (_, i) => `${i + 1}-abcdef12`);
+  for (const id of ids) {
+    const source = join(h.taskRoot, id);
+    writeStuckHoldingEntry(h.holdingRoot, id, "moving", { source, originalPath: source });
+  }
+  const initial = await h.sweep.revalidateAttention();
+  const first = await page();
+  const more = "?offset=" + limit;
+  const last = await page(more);
+  assert.equal(first.issues.length, limit);
+  assert.equal(last.issues.length, 2);
+  assert.equal(last.total, ids.length);
+  assert.equal(last.revision, initial.revision);
+  assert.deepEqual(last.dismissed, {});
+  assert.deepEqual([...first.issues, ...last.issues].map(issue => issue.recovery.sourceId).sort(),
+    ids.map(holdingCleanupIssueId).sort());
+
+  // A dismissal on each page must expose only that page's revision, keyed by case ID.
+  const a = first.issues[0]!.recovery;
+  const b = last.issues[1]!.recovery;
+  const items = [a, b].map(info => ({ ...cleanupCaseKey(info), basis: 0 }));
+  const postDecisions = (decisions: unknown[]) => h.app.request("/api/attention/dismissals", {
+    method: "POST", headers: LOOPBACK_HEADERS, body: JSON.stringify({ items: decisions }),
+  });
+  const posted = await postDecisions(items);
+  assert.equal(posted.status, 200);
+  const { accepted } = await posted.json() as { accepted: { itemId: string; revision: number }[] };
+  const revisions = new Map(accepted.map(row => [row.itemId, row.revision]));
+  assert.equal(revisions.size, 2);
+  t.after(() => {
+    for (const item of items) db.prepare("DELETE FROM attention_dismissals WHERE item_id = ?").run(item.itemId);
+  });
+  h.sweep.refreshDismissals();
+  const next = await page(more);
+  assert.deepEqual(next.issues, last.issues);
+  assert.equal(next.revision, h.sweep.attentionState().revision);
+  assert.deepEqual(next.dismissed, { [b.caseId]: revisions.get(cleanupCaseKey(b).itemId) });
+  assert.deepEqual((await page()).dismissed, { [a.caseId]: revisions.get(cleanupCaseKey(a).itemId) });
+  const reopened = await postDecisions([{
+    itemId: cleanupCaseKey(b).itemId, basis: next.dismissed[b.caseId], occurrence: CLEANUP_CASE_CLEARED, reopen: b.occurrence,
+  }]);
+  assert.equal(reopened.status, 200);
+  h.sweep.refreshDismissals();
+  assert.deepEqual((await page(more)).dismissed, {}, "the cleared marker is not a current dismissal");
+  assert.deepEqual((await page()).dismissed, { [a.caseId]: revisions.get(cleanupCaseKey(a).itemId) });
+  assert.deepEqual((await page("?offset=" + ids.length)).issues, []);
+  for (const invalid of ["-1", "1.5", "invalid", "9007199254740992"]) {
+    assert.equal((await get("?offset=" + invalid)).status, 400, invalid);
+  }
+  setRecovery(false);
+  assert.equal((await get(more)).status, 404);
+});
 
 test("POST /api/worktrees/inbox-cleanup enforces loopback, feature flag, and strict Zod schema", async (t) => {
   const h = createHarness(t);
@@ -635,7 +706,7 @@ test("cleans all 6 worktree cleanup classes directly through POST /api/worktrees
   assert.equal(gitIn(clone, "worktree", "list", "--porcelain").includes(regDir), false, "git worktree registration gone");
   assert.equal(existsSync(unknownDir), false, "unknown-repository folder removed");
   assert.equal(existsSync(join(h.holdingRoot, "100-deadbeef")), false, "stuck holding entry purged");
-  assert.equal(h.events.some((e) => e.type === "worktree_cleanup_changed"), true);
+  assert.equal(h.events.filter((e) => e.type === "worktree_cleanup_changed").length, 1);
   assert.equal(h.events.some((e) => e.type === "worktrees_changed"), true);
 });
 

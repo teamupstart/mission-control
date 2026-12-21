@@ -189,10 +189,12 @@ async function openSettingsReports(page: Page, daemon: DaemonHandle): Promise<Lo
 }
 
 test("report guidance saved in Settings is what the next session's tool is given, and Reset puts the default back", async ({ dashboard: page, daemon }) => {
+  const shippedGuidance = "Post a report when your operator asked you for one, or when they ask for a status update or " +
+    "an update of some sort. If they ask for a scout, the scout should be the report.";
   const panel = await openSettingsReports(page, daemon);
   const box = panel.getByRole("textbox", { name: "Report guidance" });
-  await expect(box).toHaveValue(DEFAULT_REPORT_GUIDANCE);
-  await expect(panel.getByText("Do not post progress here; use report_status for that.", { exact: false })).toBeVisible();
+  await expect(box).toHaveValue(shippedGuidance);
+  await expect(panel.getByText("Use report_status for unsolicited progress updates.", { exact: false })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Reset to default" })).toBeDisabled();
 
   const custom = "Only post a report when a pull request is ready for review, and say which one.";
@@ -213,8 +215,9 @@ test("report guidance saved in Settings is what the next session's tool is given
   await expect(reread.getByText("2,001 / 2,000")).toBeVisible();
 
   await reread.getByRole("button", { name: "Reset to default" }).click();
-  await expect(reread.getByRole("textbox", { name: "Report guidance" })).toHaveValue(DEFAULT_REPORT_GUIDANCE);
-  await expect.poll(() => toolGuidance(daemon)).toBe(DEFAULT_REPORT_GUIDANCE);
+  await expect(reread.getByRole("textbox", { name: "Report guidance" })).toHaveValue(shippedGuidance);
+  await expect.poll(() => toolGuidance(daemon)).toBe(shippedGuidance);
+  await capture(reread, "01-guidance-default", page);
 });
 
 test("mute from the card: the row and to read go, a later report stays silent and unlisted, Settings lists it, and Unmute brings both back", async ({ dashboard: page, daemon }) => {

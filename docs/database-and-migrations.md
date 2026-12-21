@@ -551,7 +551,7 @@ for return. [Worktrees and checks](worktrees-and-checks.md) describes the return
 
 ### Work streams
 
-Schema version 179 adds the `work_streams` table (`id`, `name`, `name_key`, `color`, `status`,
+Schema version 180 adds the `work_streams` table (`id`, `name`, `name_key`, `color`, `status`,
 `first_task_at`, `created_at`, `archived_at`, `updated_at`) with unique case-insensitive
 `name_key` across both `open` and `archived` statuses and stable indexes for open (`id ASC`)
 and archived (`archived_at DESC, id DESC`) pagination. It also adds nullable

@@ -102,6 +102,29 @@ test("a healthy daemon: the dashboard's counts, the daemon's address as a link, 
   }
 });
 
+test("a daemon that sends session figures: sessions first, the kinds adding up to it, the backlog after a rule", async ($, on) => {
+  const sessions = { total: 7, kinds: { ship: 1, scout: 1, plan: 1, pipeline: 0, chat: 0, bugfix: 1, document: 0, resident: 1, copilot: 1, other: 1 } };
+  const clock = world(on, (url) =>
+    url.includes("/dispatch/sessions")
+      ? { status: 200, text: JSON.stringify(REGISTRATION) }
+      : { status: 200, text: JSON.stringify({ ...INBOX, sessions }) });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount(banner(surface));
+    expect(await ui.find({ type: "Text", text: /^7$/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: / sessions$/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: / running$/ })).toBeUndefined();
+    expect(await ui.find({ type: "Text", text: /copilot/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /other/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /chat/ })).toBeUndefined();
+    expect(await ui.find({ type: "Text", text: /│ / })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /backlog 2/ })).toBeDefined();
+    await ui.unmount();
+  }
+});
+
 test("a daemon that does not answer is unreachable and shows no counts", async ($, on) => {
   const clock = world(on, () => "unreachable");
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });

@@ -586,9 +586,10 @@ let checkpointer: WalCheckpointer | undefined;
 // 177: Remote Control phone inbox: nullable `reviews.via`, the JSON record of an answer typed in a
 //      Remote Control turn. No backfill: every older answer reads as answered from the dashboard.
 // 178: pending text staging refusals for the current workflow binding and intent episode.
-// 179: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
+// 179: read-only worktree cleanup case observations, empty until preview activation.
+// 180: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
 //      status index, and nullable `ensemble_runs.work_stream_id` launch context).
-export const CURRENT_DATABASE_SCHEMA_VERSION = 179;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 180;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7039,6 +7040,12 @@ function migrate(d: DatabaseSync): void {
   // made without seeing the newer dismissal and is refused rather than allowed to overwrite it.
   // A new table, so it is created here beside its upgrade path.
   d.exec(`
+    -- Last read-only cleanup observations, including cases beyond the SSE page.
+    CREATE TABLE IF NOT EXISTS worktree_cleanup_projection (
+      singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+      observations TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS attention_dismissals (
       revision     INTEGER PRIMARY KEY AUTOINCREMENT,
       item_id      TEXT NOT NULL UNIQUE,
@@ -8177,7 +8184,7 @@ function migrateTaskWorkUnit(d: DatabaseSync): void {
 }
 
 /**
- * Schema 179: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
+ * Schema 180: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
  * status index created after `addColumn`, and nullable `ensemble_runs.work_stream_id`). No
  * backfill: existing tasks read as Default (`NULL`).
  */
@@ -9545,6 +9552,33 @@ export function episodesFor(noteKey: string, limit = 100): ForemanEpisode[] {
   return rows.map(episodeFromRow);
 }
 
+/**
+ * The newest episode that is still waiting on someone (`resolved_at` null) for each of `noteKeys`, in
+ * one query that returns one row per key, so a read that needs it for many sessions (the inbox) runs no query per session.
+ */
+export function openEpisodesByKey(noteKeys: readonly string[]): Map<string, ForemanEpisode> {
+  const out = new Map<string, ForemanEpisode>();
+  if (noteKeys.length === 0) return out;
+  const marks = noteKeys.map(() => "?").join(", ");
+  const rows = openDb()
+    .prepare(
+      `SELECT ${EPISODE_COLUMNS}
+         FROM foreman_episodes
+        WHERE id IN (
+          SELECT id FROM (
+            SELECT id, ROW_NUMBER() OVER (PARTITION BY note_key ORDER BY created_at DESC, id DESC) AS rn
+              FROM foreman_episodes WHERE resolved_at IS NULL AND note_key IN (${marks})
+          ) WHERE rn = 1
+        )`,
+    )
+    .all(...noteKeys) as unknown as Array<Record<string, unknown>>;
+  for (const row of rows) {
+    const episode = episodeFromRow(row);
+    out.set(episode.noteKey, episode);
+  }
+  return out;
+}
+
 /** Whether a synthetic or live note key already owns this episode marker. */
 export function foremanEpisodeExists(noteKey: string, marker: string): boolean {
   return Boolean(
@@ -9784,7 +9818,7 @@ interface TaskRow {
   id: string;
   /** Optional: a row read before `migrate` added the column has none. */
   work_unit_id?: string | null;
-  /** Optional: a row read before schema 179 has none. */
+  /** Optional: a row read before schema 180 has none. */
   work_stream_id?: string | null;
   title: string;
   intent: string;

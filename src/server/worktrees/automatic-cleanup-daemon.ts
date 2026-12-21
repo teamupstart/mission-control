@@ -1,5 +1,7 @@
 import { join } from "node:path";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ArchiveCaptureStore } from "../archives/capture-store.ts";
+import { cleanupDismissals, readCleanupProjection, writeCleanupProjection } from "./cleanup-projection.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { readSweepState, sweepDay } from "@shared/worktree-automatic-cleanup.ts";
 import type { Task } from "@shared/types.ts";
@@ -29,7 +31,7 @@ export const WORKTREE_HOLDING_DIR = join(STATE_DIR, "worktree-holding");
 
 /** The daemon's sweep, built from the owners each class already has. */
 export function createDaemonWorktreeSweep(input: {
-  registry: Pick<Registry, "listTasks" | "sessionList" | "emitWorktreesChanged" | "getSession" | "emitWorktreeCleanupChanged">;
+  registry: Pick<Registry, "listTasks" | "sessionList" | "emitWorktreesChanged" | "getSession" | "emitWorktreeCleanupChanged"> & Partial<Pick<Registry, "emitAttentionDismissalsChanged">>;
   worktrees: Pick<WorktreeManager, "store">;
   operations: Pick<WorktreeOperationsService, "leftoverInventoryForSweep" | "automaticLeftover" | "exclusive">;
   tasks: Pick<TaskManager, "departedSessionBlocker" | "settleDepartedTask">;
@@ -38,6 +40,12 @@ export function createDaemonWorktreeSweep(input: {
 }): WorktreeSweep {
   const now = input.now ?? Date.now;
   return new WorktreeSweep({
+    recovery: () => featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID),
+    readProjection: readCleanupProjection,
+    saveProjection: writeCleanupProjection,
+    dismissals: cleanupDismissals,
+    dismissalsChanged: () => input.registry.emitAttentionDismissalsChanged?.(),
+    captures: () => new ArchiveCaptureStore().unfinished().filter(job => job.kind === "scout"),
     enabled: () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID),
     config: () => getWorktreesConfig().automaticCleanup,
     now,
@@ -129,7 +137,8 @@ export const CLEANUP_ATTENTION_REVALIDATE_DELAY_MS = 2_000;
  */
 export function subscribeCleanupAttention(
   registry: Pick<Registry, "subscribe" | "emitWorktreeCleanupChanged">,
-  sweep: Pick<WorktreeSweep, "revalidateAttention" | "attentionState">,
+  sweep: Pick<WorktreeSweep, "revalidateAttention" | "attentionState"> &
+    Partial<Pick<WorktreeSweep, "refreshCapability" | "recoveryEnabled" | "refreshDismissals">>,
   options: { delayMs?: number; schedule?: (run: () => void, ms: number) => () => void } = {},
 ): () => void {
   const delay = options.delayMs ?? CLEANUP_ATTENTION_REVALIDATE_DELAY_MS;
@@ -138,15 +147,28 @@ export function subscribeCleanupAttention(
     return () => clearTimeout(timer);
   });
   let cancel: (() => void) | null = null;
+  let active = sweep.recoveryEnabled?.();
+  let enabled = featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
   const unsubscribe = registry.subscribe((event) => {
     if (event.type === "feature_flags") {
-      registry.emitWorktreeCleanupChanged(sweep.attentionState());
+      const next = sweep.recoveryEnabled?.();
+      const gate = featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+      if (!sweep.refreshCapability) registry.emitWorktreeCleanupChanged(sweep.attentionState());
+      else if (active !== next || enabled !== gate) {
+        active = next;
+        enabled = gate;
+        sweep.refreshCapability().catch(error => console.error("[worktrees] cleanup refresh failed", error));
+      }
+      return;
+    }
+    if (event.type === "attention_dismissals_changed") {
+      sweep.refreshDismissals?.();
       return;
     }
     const relevant = (event.type === "worktrees_changed" && event.source !== "automatic_cleanup") ||
       event.type === "task_upsert" || event.type === "task_remove";
     // Nothing flagged means nothing to re-validate: the common case costs one array read.
-    if (!relevant || cancel || sweep.attentionState().issues.length === 0) return;
+    if (!relevant || cancel || (!active && sweep.attentionState().issues.length === 0)) return;
     cancel = schedule(() => {
       cancel = null;
       sweep.revalidateAttention().catch((error) => console.error("[worktrees] cleanup attention re-validation failed:", error));

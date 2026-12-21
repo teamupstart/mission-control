@@ -99,6 +99,7 @@ export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-
  * `docs/worktrees-and-checks.md#automatic-worktree-cleanup`.
  */
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 
 /**
  * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
@@ -134,6 +135,9 @@ export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
 export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
+
+/** Opt-in: Herdr Desktop is offered only while this flag is on, and Automatic dispatch never picks it. */
+export const HERDR_DESKTOP_FLAG_ID = "herdr-desktop" as const;
 
 /**
  * The one owner of the Gemini (Antigravity) flag's id (default-on). Persisted schemas and registries
@@ -235,7 +239,7 @@ export const FEATURE_FLAGS = [
   {
     id: REPO_SETUP_FLAG_ID,
     label: "Agent setup prompts",
-    description: "Turn on the backend for agent setup prompts: a check of whether each repository has an AGENTS.md and a memory index, and the stored Not now and Never choices. Nothing is shown yet; the prompts that use it are still being built.",
+    description: "Turn on agent setup prompts: a check for each repository's AGENTS.md and memory index, offered in the new-task form and above the Claude Code prompt, with Start (which files the setup task), Not now and Never.",
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["agent setup", "repository", "AGENTS.md", "memory", "nudge", "not now", "never"],
@@ -385,6 +389,15 @@ export const FEATURE_FLAGS = [
     keywords: ["session", "complete", "resume", "checkout"],
   },
   {
+    id: HERDR_DESKTOP_FLAG_ID,
+    label: "Herdr Desktop",
+    description: "Use Herdr Desktop as a terminal backend: discover its panes, dispatch into a space you choose, and focus them.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can add Herdr Desktop as a terminal backend.",
+    keywords: ["herdr", "desktop", "terminal", "multiplexer", "hc", "herdr-core"],
+  },
+  {
     id: FACTORY_DROID_PREVIEW_FLAG_ID,
     label: "Factory Droid preview",
     description: "Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.",
@@ -427,6 +440,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
+  },
+  {
+    id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
+    label: "Worktree cleanup recovery",
+    description: "Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.",
+    stage: "preview",
+    sessionSetting: "Requires automatic worktree cleanup. The Inbox supports inspection only.",
+    keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

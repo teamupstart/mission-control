@@ -6,10 +6,15 @@ import {
   INBOX_STATES,
   type HomeDispatchGlobal,
   type HomeDispatchInbox,
+  SESSION_FIGURE_KINDS,
   type HomeDispatchInboxItem,
+  type HomeDispatchSessionFigures,
   type InboxState,
+  type SessionFigureKind,
 } from "@shared/home-dispatch.ts";
-import { inboxStateFor, needsYouOrder, runBlockedReason, workflowItemId, workflowSlug } from "@shared/home-dispatch-inbox.ts";
+import { inboxStateFor, needsYouOrder, runBlockedReason, sessionNeedsYou, workflowItemId, workflowSlug } from "@shared/home-dispatch-inbox.ts";
+import { stateDisplay } from "@shared/inbox/tone.ts";
+import { activePaneDialog } from "@shared/session.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
 import { retroOfferReasons, retroReasonWords } from "@shared/retro-offer-rule.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
@@ -18,11 +23,13 @@ import { sessionModelLabel } from "@shared/model.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHasRepository } from "@shared/task.ts";
-import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
-import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
+import { isSystemResident, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
+import { TASK_KINDS, type ForemanEpisode, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
 import { workflowRoundFigures, workflowRunIsOpen, workflowRunWaitsOnOperator, type WorkflowBindingSummary, type WorkflowRunSummary } from "@shared/workflow.ts";
 import { workflowStageProgress } from "@shared/workflow-stage-status.ts";
+import { openEpisodesByKey } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { noteKeyFor } from "../registry.ts";
 import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
 import { getUiConfig } from "../ui-config.ts";
 import { activeAgentCount } from "../foreman/backlog-machine.ts";
@@ -454,10 +461,119 @@ function furtherPendingItem(review: ReviewItem, main: HomeDispatchInboxItem, tas
   };
 }
 
+/**
+ * Every live session by what it is, for the banner's `N sessions` (a session that has exited but is
+ * not removed yet is left out, the one place this differs from the dashboard top bar's `sessions`
+ * segment, which is the registry's whole list). Each session is placed once, by the task that owns it
+ * (`taskOwningSession`, as the inbox's own items are): an operator resident under `resident`, as the
+ * Residents dock lists it (`withoutSystemResidents`), the system resident under `copilot`, any other
+ * task under its kind and a session no task owns under `other`. The kinds always sum to `total`.
+ */
+export function sessionFiguresOf(
+  deps: Pick<HomeDispatchDeps, "registry">,
+  residents: ReadonlyMap<string, VisibleResident>,
+): HomeDispatchSessionFigures {
+  const kinds = Object.fromEntries(SESSION_FIGURE_KINDS.map((k) => [k, 0])) as Record<SessionFigureKind, number>;
+  let total = 0;
+  for (const session of deps.registry.sessionList()) {
+    if (session.state === "exited") continue;
+    const owner = taskOwningSession(deps, session.id);
+    const task = owner && "task" in owner ? owner.task : undefined;
+    const run = task ? residents.get(task.id)?.run : undefined;
+    const kind: SessionFigureKind = !task ? "other" : run && isSystemResident(run) ? "copilot" : task.kind;
+    kinds[kind] += 1;
+    total += 1;
+  }
+  return { total, kinds };
+}
+
 /** Foreman's agent slots: the live agents against the `maxSessions` ceiling. */
 function slotsOf(deps: Pick<HomeDispatchDeps, "registry">): HomeDispatchInbox["slots"] {
   const sessions = deps.registry.sessionList();
   return { used: activeAgentCount(sessions, deps.registry.listTasks()), ceiling: getForemanConfig().maxSessions };
+}
+
+/** The id prefix of a `pending` the inbox derives from a session's own state, with no review behind it. */
+export const SESSION_ASK_PREFIX = "session:";
+
+/**
+ * Whether a Foreman episode is about the request the session shows now, so an old recommendation is
+ * never printed beside a newer prompt: its recorded menu rows equal the rows on screen, or, with no
+ * menu recorded, its question holds the prompt. With nothing on the pane, only an episode that
+ * recorded no menu can be the ask.
+ */
+function episodeIsAboutPrompt(episode: ForemanEpisode, dialog: ReturnType<typeof activePaneDialog>): boolean {
+  if (!dialog) return episode.menu === null;
+  const prompt = dialog.prompt?.trim();
+  const sameQuestion = prompt ? episode.question.includes(prompt) : false;
+  if (episode.menu) {
+    // Rows alone do not identify a prompt ("Delete staging?" and "Delete production?" both offer
+    // Yes and No), so the question must also be the one on screen whenever the screen names it.
+    const shown = dialog.options.map((o) => o.label);
+    const sameRows = episode.menu.options.length === shown.length && episode.menu.options.every((o, i) => o.label === shown[i]);
+    return sameRows && (!prompt || sameQuestion);
+  }
+  return sameQuestion;
+}
+
+/** The latest unresolved Foreman episode of each session that needs the person, in one query. */
+function openEpisodesFor(sessions: readonly Session[]): Map<string, ForemanEpisode> {
+  return openEpisodesByKey(sessions.filter((s) => sessionNeedsYou(s)).map((s) => noteKeyFor(s)));
+}
+
+/**
+ * The words a session that needs the person gives, with its prompt's rows, from the dashboard's own
+ * readings. Foreman's recommendation is the summary only while its latest unresolved episode for the
+ * session is escalated and is about this prompt.
+ */
+export function sessionAskPending(session: Session, openEpisodes: ReadonlyMap<string, ForemanEpisode> = new Map()): InboxPending {
+  const dialog = activePaneDialog(session);
+  const label = stateDisplay(session).label;
+  const rows = dialog?.options.map((option) => option.label).filter((text) => text.trim() !== "") ?? [];
+  const question = dialog ? (dialog.prompt?.trim() || label) : label;
+  const open = openEpisodes.get(noteKeyFor(session));
+  const recommendation = open?.disposition === "escalated" && episodeIsAboutPrompt(open, dialog) ? open.recommendation?.trim() : undefined;
+  return {
+    reviewId: `${SESSION_ASK_PREFIX}${session.id}`,
+    kind: "question",
+    question,
+    ...(rows.length > 0 ? { options: rows } : {}),
+    allowsText: false,
+    ...(recommendation ? { summary: recommendation } : {}),
+    link: `/#/fleet?session=${encodeURIComponent(session.id)}`,
+    dashboardOnly: true,
+  };
+}
+
+/**
+ * A session no task owns that needs the person is still something the dashboard shows in Needs you,
+ * so it is one dashboard-only waiting item of its own, unless a review already stands for it (that
+ * review is listed by `unattributedItems`, or by the task that owns it).
+ */
+export function sessionOnlyItems(
+  deps: Pick<HomeDispatchDeps, "registry">,
+  resolved: ResolvedCaller,
+  openEpisodes: ReadonlyMap<string, ForemanEpisode>,
+): HomeDispatchInboxItem[] {
+  const out: HomeDispatchInboxItem[] = [];
+  for (const session of deps.registry.sessionList()) {
+    if (!sessionNeedsYou(session) || taskOwningSession(deps, session.id) !== undefined) continue;
+    if (deps.registry.actionablePendingReviews(session.id).length > 0) continue;
+    out.push({
+      taskId: `${SESSION_ASK_PREFIX}${session.id}`,
+      title: session.name,
+      kind: "chat",
+      state: "waiting",
+      origin: "dashboard",
+      ...repoIdentityFor(resolved.caller, { roots: session.repoRoot ? [session.repoRoot] : [] }),
+      changedAt: session.lastActivity ?? session.lastSeen,
+      canMessage: false,
+      agent: session.agent,
+      runtime: session.runtime ?? null,
+      pending: sessionAskPending(session, openEpisodes),
+    });
+  }
+  return out;
 }
 
 /**
@@ -479,6 +595,13 @@ function taskFacts(
   const ownsSession = owner && "task" in owner && owner.task.id === task.id;
   const owned = ownsSession ? pendingOf(deps, task.sessionId, task) : [];
   const [pending, ...furtherPending] = owned;
+  // The session the dashboard tones `attention` needs the person with no review behind it, but only
+  // for the one task that owns the session, as a review is. A session that still holds a pending
+  // review is not asking twice: that review is its own item (the task's, or the unattributed one a
+  // taken-over session's is listed as), and it is the ask.
+  const sessionAsks = !pending && session !== undefined && owner !== undefined && "task" in owner && owner.task.id === task.id
+    && deps.registry.actionablePendingReviews(session.id).length === 0
+    && sessionNeedsYou(session);
   // A stop belongs to one task even when a previous task still points to the session.
   const summaries = task.sessionId ? runs.get(task.sessionId) : undefined;
   const { run, waiting, previous } = task.sessionId
@@ -488,6 +611,7 @@ function taskFacts(
     taskStatus: task.status,
     enabled: task.enabled,
     hasPending: pending !== undefined,
+    sessionNeedsYou: sessionAsks,
     run: run ?? null,
     settledAt: task.completedAt ?? task.updatedAt,
     now,
@@ -495,7 +619,7 @@ function taskFacts(
   // The history line leaves with the task: it shows only while the replacement waits or runs.
   const live = (state === "running" || state === "waiting" || state === "blocked") && (task.status === "running" || task.status === "dispatching");
   const history = previous && live && (!run || workflowRunIsOpen(run.status)) ? historyOf(deps, previous) : null;
-  return { session, pending, furtherPending, run, waiting, history, state };
+  return { session, pending, sessionAsk: sessionAsks ? session : undefined, furtherPending, run, waiting, history, state };
 }
 
 /**
@@ -526,6 +650,8 @@ export function buildInbox(
   const tasks = deps.registry.listTasks();
   const origins = taskOrigins();
   const residents = visibleResidents(deps, caller);
+  // Foreman's open episodes for the sessions that need the person, read once for the whole inbox.
+  const openEpisodes = openEpisodesFor(deps.registry.sessionList());
   const runs = runsBySession(deps);
   const bound = boundWorkflowsBySession(deps);
   const positions = queuePositions(tasks);
@@ -545,13 +671,14 @@ export function buildInbox(
   for (const task of tasks) {
     const origin = origins.get(task.id) ?? NO_ORIGIN;
     const resident = residents.get(task.id);
-    const { session, pending, furtherPending, run, waiting, history, state } = taskFacts(deps, task, runs, bound, now);
+    const { session, pending, sessionAsk, furtherPending, run, waiting, history, state } = taskFacts(deps, task, runs, bound, now);
     // One count per task, whatever the task is shown as: a task with several pending requests is one
     // waiting task, and a resident without a request is still a running task. The `global` block
     // reads these same counts.
     if (state !== null) count(task.kind, state);
-    // The Residents tab lists residents that have neither a question nor a workflow stop.
-    if (resident && !pending && !run?.attention) continue;
+    // A resident run is in the inbox only while it has a request; the Residents tab lists the rest.
+    // A request is a question, a session ask or a workflow stop.
+    if (resident && !pending && !sessionAsk && !run?.attention) continue;
     if (state === null) continue;
 
     const started = task.dispatchedAt ?? task.createdAt;
@@ -591,7 +718,8 @@ export function buildInbox(
       ...(run && !(pending && run.attention) ? { run: runBlock(deps, run) } : {}),
       ...(waiting ? { workflow: { workflowId: waiting.workflowId, slug: workflowSlug(waiting.workflowName), version: waiting.workflowVersion, state: "waiting" as const } } : {}),
       ...(history ? { history } : {}),
-      ...(pending ? { pending: pendingItemFor(pending, task, resident !== undefined, retroKnown) } : {}),
+      // A real review always wins over the session-derived ask.
+      ...(pending ? { pending: pendingItemFor(pending, task, resident !== undefined, retroKnown) } : sessionAsk ? { pending: sessionAskPending(sessionAsk, openEpisodes) } : {}),
       ...(resident ? { resident: { runId: resident.run.id, name: resident.name } } : {}),
       ...(shaping ? { shaping } : {}),
       ...retroBlock(session, run),
@@ -628,14 +756,14 @@ export function buildInbox(
 
   // A question no task owns (taken over, ambiguous or taskless) is one waiting item that needs the
   // person, so it is counted too, and `needsYou` and the counts agree.
-  const unattributed = unattributedItems(deps, resolved, origins);
+  const unattributed = [...unattributedItems(deps, resolved, origins), ...sessionOnlyItems(deps, resolved, openEpisodes)];
   for (const item of unattributed) count(item.kind, item.state);
   items.push(...unattributed);
 
   const needsYou = needsYouOrder(items);
   const byId = new Map(items.map((i) => [i.taskId, i]));
   const dashboardOnly = needsYou.filter((id) => byId.get(id)?.pending?.dashboardOnly).length;
-  return { items, needsYou, counts, kindCounts, slots: slotsOf(deps), dashboardOnly };
+  return { items, needsYou, counts, kindCounts, slots: slotsOf(deps), dashboardOnly, sessions: sessionFiguresOf(deps, residents) };
 }
 
 /**

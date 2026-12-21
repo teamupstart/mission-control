@@ -565,6 +565,7 @@ export function useEventStream(): MissionState {
   const [keepAwakeStatus, setKeepAwakeStatus] = useState<KeepAwakeStatus | null>(null);
   const [pauseState, setPauseState] = useState<PauseState>(EMPTY_PAUSE_STATE);
   const [storageHealth, setStorageHealth] = useState<StorageHealth | null>(null);
+  const cleanupSequence = useRef(0);
   const [worktreeCleanupAttention, setWorktreeCleanupAttention] = useState<WorktreeCleanupAttentionState>(EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE);
   const [harnessesRevision, setHarnessesRevision] = useState(0);
   const [worktreesRevision, setWorktreesRevision] = useState(0);
@@ -833,6 +834,7 @@ export function useEventStream(): MissionState {
           // The `?? null` is the version-skew guard: an older daemon's snapshot has no field.
           setStorageHealth(msg.storageHealth ?? null);
           // Version-skew guard: an older daemon's snapshot carries no cleanup attention.
+          cleanupSequence.current = msg.worktreeCleanupSequence ?? 0;
           setWorktreeCleanupAttention(msg.worktreeCleanupAttention ?? EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE);
           // A fresh window loaded current settings before this first snapshot, so the marker
           // is only its baseline. On reconnect, a changed marker means the one-shot event
@@ -1259,7 +1261,12 @@ export function useEventStream(): MissionState {
           break;
         // Replaced whole: the frame carries the entire bounded state, never a patch.
         case "worktree_cleanup_changed":
-          setWorktreeCleanupAttention(msg.state);
+          if (msg.sequence !== undefined) {
+            if (msg.sequence <= cleanupSequence.current) break;
+            cleanupSequence.current = msg.sequence;
+          }
+          setWorktreeCleanupAttention(current => current.revision !== undefined && msg.state.revision !== undefined &&
+            current.revision >= msg.state.revision ? current : msg.state);
           break;
         // Counted, not stored: the event carries no config (see its declaration), so the
         // number is the whole signal - it tells the harness pickers to re-read the route.

@@ -2,7 +2,7 @@
 
 ## 1. Outcome and Engineering Value
 
-Deliver complete, production-ready end-to-end Local Inspector support for Gemini's **`sdk` transport (`@google/genai`)** across both ordinary single-shot reviews and large serial unit reviews (including full verification of serial repository-evidence obligations), with strict API/Vertex credential isolation, zero OS/web built-in tools, exact 8-tool `repository-mcp` inventory verification, bounded turn/deadline enforcement, atomic audit-seal teardown, API-equivalent spend attribution, and automatic recovery - while keeping default production activation behind Phase 2's internal `GEMINI_LOCAL_INSPECTOR_READY` gate until Phase 5 delivers D3/D5 Settings UI readiness.
+Deliver complete, production-ready end-to-end Local Inspector support for Gemini's **`sdk` transport (`@google/genai`)** across both ordinary single-shot reviews and large serial unit reviews (including full verification of serial repository-evidence obligations), with strict API/Vertex credential isolation, zero OS/web built-in tools, exact 8-tool `repository-mcp` inventory verification, bounded turn/deadline enforcement, atomic audit-seal teardown, API-equivalent spend attribution (including failed multi-turn usage telemetry), automatic recovery, and a live `--gemini-sdk` probe option in `scripts/probe-repository-providers.mjs` - while keeping default production activation behind Phase 2's internal `GEMINI_LOCAL_INSPECTOR_READY` gate until Phase 5 delivers D3/D5 Settings UI readiness.
 
 ---
 
@@ -11,9 +11,9 @@ Deliver complete, production-ready end-to-end Local Inspector support for Gemini
 - **Direct prerequisites:**
   - **Phase 1** ([phase-1-gemini-repository-feasibility-spike.md](phase-1-gemini-repository-feasibility-spike.md)) merged - inspect the `sdk` verdict in `docs/plans/gemini-local-inspector-runner/spike-findings.md`:
     - If `BLOCKED`: stop and escalate before implementing Phase 3.
-    - If `DEGRADED_WITH_FALLBACK`: implement the guaranteed-safe **two-stage finalization strategy** (tool turns without `responseJsonSchema`, followed by one schema-enforced finalization turn with `responseJsonSchema` and no tools).
+    - If `DEGRADED_WITH_FALLBACK`: implement the guaranteed-safe **two-stage finalization strategy** (tool turns without `responseJsonSchema`, followed by one schema-enforced finalization turn with `responseJsonSchema` and no tools) **AND** satisfy the mandatory pre-activation live probe requirement (`scripts/probe-repository-providers.mjs --gemini-sdk`) recorded in `spike-findings.md` before Phase 5 flips `GEMINI_LOCAL_INSPECTOR_READY = true`.
     - If `PASS`: direct single-stage `tools` + `responseJsonSchema` mode is permitted.
-  - **Phase 2** ([phase-2-capability-contracts-diagnostics-and-spend.md](phase-2-capability-contracts-diagnostics-and-spend.md)) merged - supplies shared contracts, `GEMINI_LOCAL_INSPECTOR_READY`, `quotaOnly` spend ledger support, and stubbed `gemini-sdk-provider.ts`.
+  - **Phase 2** ([phase-2-capability-contracts-diagnostics-and-spend.md](phase-2-capability-contracts-diagnostics-and-spend.md)) merged - supplies shared contracts, `ProviderFailure.telemetry`, `GEMINI_LOCAL_INSPECTOR_READY`, `quotaOnly` spend ledger support, and stubbed `gemini-sdk-provider.ts`.
 - **Target repository:** `mission-control` (default).
 
 ---
@@ -35,21 +35,24 @@ Deliver complete, production-ready end-to-end Local Inspector support for Gemini
    - Apply the Phase 1 verified structured-output strategy (direct single-stage only when Phase 1 recorded `PASS`, else the guaranteed-safe two-stage finalization turn).
    - Map `request.execution.effort` to `thinkingConfig` per Phase 1 spike findings (omitting cleanly when unsupported by the selected model).
    - Dispatch every model `functionCall` strictly through `mcpClient.callTool` only when `REPOSITORY_OPERATION_IDS.includes(call.name)` (refusing unknown names immediately as tool errors).
-   - Sum `usageMetadata` across all turns via `normalizeGeminiTokenUsage` into the workload result's `usage` record (`input_tokens`, `cache_read_input_tokens`, `output_tokens`, `reasoning_output_tokens`) and return `actualModel: request.execution.model`, `billing: "api"`, and `providerRunId` (last response ID or fresh UUID).
+   - **Multi-turn usage accumulation & failed-turn telemetry:** Accumulate `usageMetadata` after **every** completed `generateContent` turn via `normalizeGeminiTokenUsage` into `accumulatedUsage` (`input_tokens`, `cache_read_input_tokens`, `output_tokens`, `reasoning_output_tokens`). Return `{ verdict, usage: accumulatedUsage, providerRunId, actualModel: request.execution.model, billing: "api" }` on success, and attach `telemetry: { usage: accumulatedUsage, actualModel: request.execution.model, billing: "api" }` on **any** `ProviderFailure` thrown after at least one turn has returned usage (e.g., turn 1 completed a tool call and turn 2 hits `MAX_TOKENS`, quota exhaustion, 503/429, `blockReason`, or abort).
    - Error classification:
-     - `promptFeedback.blockReason` -> non-retryable `ProviderFailure` / failure (not capacity retry).
-     - `finishReason === "MAX_TOKENS"` or HTTP 400 context-overflow wording -> `ProviderFailure(..., "max_output_tokens", "token_exhausted")` (matches `isContextExhaustion` so serial Local Inspector triggers binary unit `split`).
-     - HTTP 401 / 403 -> `ProviderFailure(..., "unauthenticated", "authentication")`.
-     - HTTP 429 quota exhaustion (`isUsageExhaustion`) -> `ProviderFailure(..., "usage_limit_reached", "token_exhausted", resetAt)` (zero transport retries).
-     - HTTP 429 transient rate limit or HTTP 503 -> `ProviderFailure(..., null, "retryable", resetAt)` (honors `transportWake` backoff).
+     - `promptFeedback.blockReason` -> non-retryable `ProviderFailure` (carrying `telemetry`).
+     - `finishReason === "MAX_TOKENS"` or HTTP 400 context-overflow wording -> `ProviderFailure(..., "max_output_tokens", "token_exhausted", null, telemetry)` (matches `isContextExhaustion` so serial Local Inspector triggers binary unit `split`).
+     - HTTP 401 / 403 -> `ProviderFailure(..., "unauthenticated", "authentication", null, telemetry)`.
+     - HTTP 429 quota exhaustion (`isUsageExhaustion`) -> `ProviderFailure(..., "usage_limit_reached", "token_exhausted", resetAt, telemetry)` (zero transport retries).
+     - HTTP 429 transient rate limit or HTTP 503 -> `ProviderFailure(..., null, "retryable", resetAt, telemetry)` (honors `transportWake` backoff).
    - **Guaranteed teardown:** `finally { await mcpClient.close().catch(() => {}); }` so `dist/repository-mcp/server.mjs` receives stdin EOF, drains reads, and writes `audit.jsonl.seal` atomically before `LocalPersonaWorkloadExecutor` verifies `journal.finish()`.
-4. **Coordinated activation preserved:**
-   - Keep `GEMINI_LOCAL_INSPECTOR_READY = false` in `providers.ts`; exercise full live `sdk` execution in automated tests and opt-in probes via `MISSION_GEMINI_LOCAL_INSPECTOR_TEST=1` so `main` has no intermediate release window without D3/D5 Settings UI readiness.
-5. **Bundle and smoke verification (`package.json` / `dist/repository-mcp/provider.mjs`):**
+4. **Live SDK verification probe (`scripts/probe-repository-providers.mjs`):**
+   - Add `--gemini-sdk` support to `scripts/probe-repository-providers.mjs` (running with `MISSION_GEMINI_LOCAL_INSPECTOR_TEST=1`) exercising the real `runGeminiSdkRepositoryWorkload` end-to-end against live `@google/genai` (selected single-stage or two-stage finalization strategy), real `dist/repository-mcp/server.mjs`, and `audit.jsonl.seal`.
+   - Whenever Phase 1 recorded `sdk: DEGRADED_WITH_FALLBACK`, run `--gemini-sdk` against a live Gemini API key / Vertex ADC credential and record the passing result in `docs/plans/gemini-local-inspector-runner/spike-findings.md` before Phase 5 flips `GEMINI_LOCAL_INSPECTOR_READY = true`.
+5. **Coordinated activation preserved:**
+   - Keep `GEMINI_LOCAL_INSPECTOR_READY = false` in `providers.ts`; exercise full live `sdk` execution in automated tests and `--gemini-sdk` probe via `MISSION_GEMINI_LOCAL_INSPECTOR_TEST=1`.
+6. **Bundle and smoke verification (`package.json` / `dist/repository-mcp/provider.mjs`):**
    - Verify `npm run build` and `npm run smoke` succeed with `@google/genai` and `@modelcontextprotocol/sdk/client` bundled into `dist/repository-mcp/provider.mjs` and running on Mission Control's own Node/Electron runtime.
-6. **Comprehensive unit & integration tests (including serial repository-evidence obligations):**
+7. **Comprehensive unit & integration tests (including serial repository-evidence obligations & failed-turn spend):**
    - Test with an injected fake `@google/genai` client driving the **real** `dist/repository-mcp/server.mjs` over stdio!
-   - Cover: ordinary `inspector_verdict` review, full serial `inspector_unit_v1` repository-evidence obligations (`read` byte `[offset, offset+1)` anchor read, `glob` / `verifyAbsence` worktree absence check, base-layer `oldRanges` read, and mandatory untruncated `search` within `attemptCalls` and `INSPECTOR_UNIT_REPLY_BYTES = 16,000`), tool-inventory mismatch refusal, invalid JSON / spent `persona_returned` accounting, missing credentials refusal + credential redaction, quota hold vs. transient 503/429 retry, `MAX_TOKENS` / context overflow triggering serial unit split, mid-turn `AbortSignal` / deadline cancellation + clean `audit.jsonl.seal` / lease release, and API-equivalent (`billing: "api"`) spend recording in `usage_ledger`.
+   - Cover: ordinary `inspector_verdict` review, full serial `inspector_unit_v1` repository-evidence obligations (`read` byte `[offset, offset+1)` anchor read, `glob` / `verifyAbsence` worktree absence check, base-layer `oldRanges` read, and mandatory untruncated `search` within `attemptCalls` and `INSPECTOR_UNIT_REPLY_BYTES = 16,000`), **failed-turn accounting after a completed billable turn** (turn 1 returns tool call + usage -> turn 2 fails with `MAX_TOKENS` / 429 / abort -> failed `PersonaWorkloadResult` preserves turn-1 usage, `actualModel`, `billing: "api"`, and `usage_ledger` records the spent API-equivalent tokens), tool-inventory mismatch refusal, invalid JSON / spent `persona_returned` accounting, missing credentials refusal + credential redaction, quota hold vs. transient 503/429 retry, `MAX_TOKENS` / context overflow triggering serial unit split, mid-turn `AbortSignal` / deadline cancellation + clean `audit.jsonl.seal` / lease release, and API-equivalent (`billing: "api"`) spend recording in `usage_ledger`.
 
 ### Explicit non-goals
 - Do **not** implement the `headless` (`agy acp`) adapter (Phase 4 keeps `gemini-agy-provider.ts` returning `unsupported_transport`).
@@ -71,17 +74,18 @@ Deliver complete, production-ready end-to-end Local Inspector support for Gemini
 1. Read `docs/plans/gemini-local-inspector-runner/spike-findings.md` from Phase 1, verify `sdk` is not `BLOCKED`, and adopt its exact schema, structured-output (`PASS` single-stage vs. `DEGRADED_WITH_FALLBACK` two-stage), and `thinkingConfig` findings.
 2. Update `src/server/workflows/persona-workload/credentials.ts` to add Gemini SDK credential allowlist and `geminiGenAiAuth` validation (preserving `ReviewCredentialMemory` digest tracking and Claude/Codex login paths unchanged).
 3. Update `src/server/workflows/persona-workload/executor.ts` and `src/server/workflows/repository-review.ts` so `providerBinary` is skipped for Gemini `sdk` transport.
-4. Implement `runGeminiSdkRepositoryWorkload` in `src/server/workflows/persona-workload/gemini-sdk-provider.ts` with dependency injection (`createClient`, `createMcpClient` optional overrides) for deterministic offline testing.
-5. Verify `npm run build` and `npm run smoke` build and validate `dist/repository-mcp/provider.mjs`.
-6. Write focused unit and integration tests (`test/gemini-sdk-repository-provider.test.ts`, plus serial obligation/recovery integration cases in `test/local-inspector-serial.test.ts` and `test/repository-review-local-executor.test.ts` under `MISSION_GEMINI_LOCAL_INSPECTOR_TEST=1`).
+4. Implement `runGeminiSdkRepositoryWorkload` in `src/server/workflows/persona-workload/gemini-sdk-provider.ts` with accumulated multi-turn `ProviderFailure.telemetry` propagation and dependency injection (`createClient`, `createMcpClient` optional overrides) for deterministic offline testing.
+5. Extend `scripts/probe-repository-providers.mjs` with `--gemini-sdk` for live end-to-end verification (and run + record in `spike-findings.md` if Phase 1 was `DEGRADED_WITH_FALLBACK`).
+6. Verify `npm run build` and `npm run smoke` build and validate `dist/repository-mcp/provider.mjs`.
+7. Write focused unit and integration tests (`test/gemini-sdk-repository-provider.test.ts`, plus serial obligation, failed-turn spend, and recovery integration cases in `test/local-inspector-serial.test.ts`, `test/local-inspector-accounting.test.ts`, and `test/repository-review-local-executor.test.ts` under `MISSION_GEMINI_LOCAL_INSPECTOR_TEST=1`).
 
 ---
 
 ## 6. Data, API, and Compatibility Details
 
 - **No DB migrations.**
-- **Result contract:** Always returns `actualModel: request.execution.model` and `billing: "api"`.
-- **Spend:** Recorded in `usage_ledger` as `role: "inspector:review"`, `agent: "gemini"`, priced via `geminiRunner.price` at `GEMINI_PRICE_VERSION` (`api-equivalent`).
+- **Result contract:** Always returns `actualModel: request.execution.model` and `billing: "api"` on completed results and on `ProviderFailure.telemetry` when any turn consumed tokens.
+- **Spend:** Recorded in `usage_ledger` as `role: "inspector:review"`, `agent: "gemini"`, priced via `geminiRunner.price` at `GEMINI_PRICE_VERSION` (`api-equivalent`), for both completed and failed multi-turn runs with usage.
 - **Rollout gate:** `GEMINI_LOCAL_INSPECTOR_READY` remains `false` in production until Phase 5 flips it alongside Settings readiness UI.
 - **Claude & Codex:** Untouched; existing credential, executor, and serial tests must pass without modification.
 
@@ -109,7 +113,9 @@ npm run konsistent
 ## 8. Merge and Exit Criteria
 
 - Ordinary and large serial Local Inspector reviews (explicitly exercising `read` byte `[offset, offset+1)`, `glob`, `verifyAbsence`, base-layer `oldRanges`, and untruncated `search` within `attemptCalls` and `INSPECTOR_UNIT_REPLY_BYTES = 16,000`) pass end-to-end on Gemini `sdk` transport using real `dist/repository-mcp/server.mjs` and verified `audit.jsonl.seal`.
+- A multi-turn failure after a completed billable turn propagates accumulated `usage`, `actualModel`, and `billing: "api"` onto the failed `PersonaWorkloadResult` and records API-equivalent spend in `usage_ledger`.
 - Missing credentials, tool-inventory mismatch, quota exhaustion, transient 503/429, `MAX_TOKENS` overflow, and cancellation all classify and recover per `plan.md` Section 5.2 and D8.
+- `scripts/probe-repository-providers.mjs --gemini-sdk` is implemented; if Phase 1 recorded `sdk: DEGRADED_WITH_FALLBACK`, a passing live `--gemini-sdk` run is recorded in `spike-findings.md` prior to Phase 5 activation.
 - `GEMINI_LOCAL_INSPECTOR_READY` remains `false` (no premature production exposure without Phase 5 UI).
 - `npm run build`, `npm run smoke`, `test/executable-contracts.test.ts`, `typecheck`, `lint`, `konsistent`, and all Claude/Codex Local Inspector regression tests pass.
 
@@ -117,12 +123,14 @@ npm run konsistent
 
 ## 9. Downstream Handoff
 
-- **Phase 4 relies on:** `credentials.ts` Gemini allowlist structure (Phase 4 extends `repositoryProviderEnvironment("gemini", ...)` with any `headless`-specific env handling proven in Phase 1 without breaking `sdk` credential validation), `executor.ts` transport-aware binary resolution, and the `build:repository-mcp` bundle verified here.
+- **Phase 4 relies on:** `credentials.ts` Gemini allowlist structure, `executor.ts` transport-aware binary resolution, `scripts/probe-repository-providers.mjs` Gemini probe structure (Phase 4 adds `--gemini-headless`), and the `build:repository-mcp` bundle verified here.
+- **Phase 5 relies on:** Recorded live `sdk` verification (`PASS` in Phase 1 or passing `--gemini-sdk` run in `spike-findings.md`) before flipping `GEMINI_LOCAL_INSPECTOR_READY = true`.
 - **Must not break:** `runGeminiSdkRepositoryWorkload` behavior, `sdk` credential isolation, `GEMINI_LOCAL_INSPECTOR_READY` coordination, or `dist/repository-mcp/provider.mjs` smoke checks.
 
 ---
 
 ## 10. Cross-Phase Audit Record
 
-- **Initial audit (plan revision 2):** Verified exact alignment with Phase 1 spike deliverables (`spike-findings.md`), Phase 2 contracts (`execution.transport`, `actualModel`, `billing`, `quotaOnly`), and Phase 4 handoff (`credentials.ts`, `executor.ts`).
-- **Revision 3 audit (Plan Validation Repair Round 2):** Bound Phase 3 entry to Phase 1's `sdk` release verdict (`PASS` / `DEGRADED_WITH_FALLBACK` / `BLOCKED`), added explicit serial repository-evidence obligation exit criteria against real `dist/repository-mcp/server.mjs`, and preserved `GEMINI_LOCAL_INSPECTOR_READY = false` until Phase 5 UI cutover.
+- **Initial audit (plan revision 2):** Verified exact alignment with Phase 1 spike deliverables, Phase 2 contracts, and Phase 4 handoff.
+- **Revision 3 audit (Plan Validation Repair Round 2):** Bound Phase 3 entry to Phase 1's `sdk` release verdict, added serial repository-evidence obligation exit criteria, and preserved `GEMINI_LOCAL_INSPECTOR_READY = false`.
+- **Revision 4 audit (Plan Validation Repair Round 4):** Implemented `ProviderFailure.telemetry` propagation + failed-turn spend accounting test after a billable turn, and added `scripts/probe-repository-providers.mjs --gemini-sdk` as a mandatory pre-activation live verification gate whenever Phase 1 records `sdk: DEGRADED_WITH_FALLBACK`.

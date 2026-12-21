@@ -568,6 +568,56 @@ test("following a setup task's Open link while an Ensemble launch is in flight l
   expect((await tasksOf(daemon.baseURL)).filter((task) => task.id === setupTaskId)).toHaveLength(1);
 });
 
+test("an Ensemble launch refused after Open was followed leaves the form open, with the draft and the refusal, ready to retry", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "repo-setup", true);
+  await readyToStart(daemon.baseURL, daemon.home, daemon.repo);
+  await page.reload();
+  const dialog = await openForm(page, daemon.repo, "compare two approaches, the first launch is refused");
+  await dialog.getByRole("radio", { name: "Ensemble" }).click();
+  await dialog.getByRole("button", { name: "Remove candidate 3" }).click();
+  await note(dialog, "demo-repo").getByRole("button", { name: "Start agent setup" }).click();
+  const open = dialog.getByRole("link", { name: /^Open the setup task: / });
+  await expect(open).toBeVisible();
+  const setupTaskId = decodeURIComponent((await open.getAttribute("href"))!.split("task=")[1]!);
+  await dialog.getByRole("button", { name: "Review launch" }).click();
+  const launch = dialog.getByRole("button", { name: "Launch 2 agents" });
+  await expect(launch).toBeEnabled();
+
+  // The first creation request is held, then refused; the next one goes through to the daemon.
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let held = false;
+  let refuse = true;
+  await page.route("**/api/ensembles", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    if (!refuse) return route.fallback();
+    held = true;
+    await released;
+    await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Launches are held for this test" }) });
+  });
+  await launch.click();
+  await expect.poll(() => held).toBe(true);
+  await open.click();
+  await expect(page).toHaveURL(new RegExp(`#/fleet\\?task=${setupTaskId}`));
+  await page.waitForTimeout(500);
+  await expect(dialog).toBeVisible();
+
+  // The refusal arrives after Open was followed: the form is still here to show it, keeps the
+  // draft, and the launch can be sent again.
+  release();
+  await expect(dialog.getByRole("alert").filter({ hasText: "Launches are held for this test" })).toBeVisible();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("compare two approaches, the first launch is refused");
+  await expect(launch).toBeEnabled();
+  expect(((await (await fetch(`${daemon.baseURL}/api/ensembles`)).json()) as { total: number }).total).toBe(0);
+
+  refuse = false;
+  await launch.click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => ((await (await fetch(`${daemon.baseURL}/api/ensembles`)).json()) as { total: number }).total).toBe(1);
+  expect((await tasksOf(daemon.baseURL)).filter((task) => task.id === setupTaskId)).toHaveLength(1);
+});
+
 test("a second form's Start finds the first form's open setup task and shows the existing receipt", async ({ dashboard: page, daemon }) => {
   await setFeatureFlag(daemon.baseURL, "repo-setup", true);
   await readyToStart(daemon.baseURL, daemon.home, daemon.repo);

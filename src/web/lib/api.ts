@@ -8,6 +8,7 @@ import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIn
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { WorkflowUnstartedExpected } from "@shared/workflow-unstarted.ts";
+import { freshReviewParameters } from "@shared/workflow-recovery-moves.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
@@ -2636,10 +2637,10 @@ export const api = {
    * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
    * request id.
    */
-  resubmitWorkflowRun: (runId: string) =>
+  resubmitWorkflowRun: (runId: string, expectedSubmissionId: string | undefined) =>
     post(`/api/workflow-runs/${encodeURIComponent(runId)}/resubmit`, {
       requestId: crypto.randomUUID(),
-      resubmitUnchanged: false,
+      ...freshReviewParameters(expectedSubmissionId),
     }),
   deliverPendingTurn: (id: string, turnId: string, revision: number, action: "steer" | "interrupt") =>
     post(`/api/sessions/${encodeURIComponent(id)}/pending-turns/${encodeURIComponent(turnId)}/deliver`, { revision, action }),

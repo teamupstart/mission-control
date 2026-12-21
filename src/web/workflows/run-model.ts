@@ -64,6 +64,7 @@ import type { InheritedPass } from "@shared/workflow-stage-status.ts";
 import type { ElapsedSpan, PipelineStatus } from "./pipeline-bits.tsx";
 import type { WorkflowConfirmDescriptor } from "./run-actions.ts";
 import {
+  freshReviewParameters,
   sessionActionRedeliveryOffered,
   spentInspectorGateCondition,
   type SpentInspectorEvidenceProblem,
@@ -3261,8 +3262,8 @@ export interface RunRemedy {
   tooltip: string;
   /** The POST path, run id already interpolated. */
   path: string;
-  /** Everything the route needs beyond `requestId`. Empty for three of the four. */
-  body: Record<string, string>;
+  /** Everything the route needs beyond `requestId`. */
+  body: Record<string, string | boolean>;
   /** `null` fires immediately; anything destructive confirms first. */
   confirm: WorkflowConfirmDescriptor | null;
 }
@@ -3329,7 +3330,7 @@ export function runRemedy(
       label: "Resubmit",
       tooltip: "Open the next repair round in the session this binding was reattached to",
       path: runPath("resubmit"),
-      body: {},
+      body: freshReviewParameters(recovery.resubmit?.expectedSubmissionId),
       confirm: null,
     };
   }

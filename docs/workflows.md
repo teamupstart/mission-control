@@ -1886,8 +1886,8 @@ If the checkout also changed, the failure names the affected input and keeps the
 disk-space remedy. Automatic capture attempts stop at the first space refusal.
 Free space on the volume holding Mission Control state. For the latest failed
 manual or session-triggered submission, **Retry repository capture** reuses the
-same round and its reserved evidence, even at the repair limit. If the operator
-chose **Review it anyway**, retry honors that decision for the same submission.
+same round and its reserved evidence, even at the repair limit. Retry honors the
+operator's decision to review an unchanged checkout for that submission.
 The dashboard keeps retry as the primary action if a fresh request reaches the round
 limit. To include new evidence, grant more rounds if needed, then start a fresh
 repair round and select its images. Granting rounds alone leaves the reservation intact. Other submissions keep their usual resubmission
@@ -2912,24 +2912,20 @@ graph from the Session node with an empty attempt slate, and every reviewer that
 round runs again. The old copy made the round it spends look like a bug rather than the
 documented cost, so the label now says which round it opens and the tooltip says what it does.
 
-A resubmission the daemon refuses turns that same primary into the recovery for exactly that
-refusal, which is the only state either recovery appears in. There are two, and they refuse
-different things:
+**Start repair round N**, **Preview fresh evidence**, and **Resubmit** open the requested
+review even when the commit and working tree are unchanged. If the action opens an evidence
+composer, submit from that composer once. The same action can review an updated transcript,
+such as a manual verification, without a code change.
 
-Both write a sentence into the header beside the button, which the older no-move sentence
-could not do: that one explains an *empty* action row, and a refusal leaves a button standing.
-A repaint from **Start repair round 2** to **Review it anyway** with nothing else on the page
-is the same unexplained click the grant used to produce.
+The dashboard sends `resubmitUnchanged: true` and the displayed submission as
+`expectedSubmissionId` to the resubmit route. The daemon checks that the offer still applies
+before starting a new capture. Repeating the same `requestId` returns the existing
+submission. A second request against a submission that has already advanced is stale.
 
-- **Review it anyway** answers `unchanged_repository`. Before capturing anything, the
-  resubmit route asks the same two git reads the resumption observer gates on, and a
-  repository byte-identical to the one the last round reviewed is refused there - no
-  submission, no round spent. The recovery names the round, says it spends one, and says who
-  it is for: an operator whose evidence is the transcript itself, such as a manual
-  verification they have just carried out.
-- **Review this snapshot anyway** answers `unchanged_evidence`, the older post-capture
-  refusal, which now stands as a backstop for the cases the pre-capture probe cannot read.
-  It replays the snapshot already taken, so it names the images frozen into it.
+Freshness-dependent callers without the same-head permission can still encounter two
+refusals. **Review it anyway** answers `unchanged_repository`, which spends no round before
+the operator proceeds. **Review this snapshot anyway** answers `unchanged_evidence`, which
+can replay the already captured snapshot and its frozen images.
 
 When there is no move, the header says so **in a sentence** and names where the decision
 actually lives: "Confirm or discard it in the run record's Deliveries tab", "they are listed in
@@ -3127,11 +3123,8 @@ Five things it deliberately does not do:
   gated on repository bytes or the staged-evidence generation: a repair that changed neither
   is not a repair, and resubmitting byte-identical input into the same reviewers would spend
   the whole budget proving nothing.
-  If the transcript itself is the intended repair, such as a newly captured manual
-  verification, the manual round is still the way through - but it now says the same thing
-  first. **Start repair round N** asks the repository before it captures, refuses an unmoved
-  one for free, and offers **Review it anyway** as the deliberate override. The automatic
-  observer will never infer that override; a person has to state it.
+  Use the explicit review action if the transcript itself is the intended repair, such as a
+  newly captured manual verification. That action can spend a round on the same checkout.
 - **It does not touch a run waiting for a new pushed head.** The `inspector_only` findings
   policy already resumes on its own, when the GitHub Inspector observes a head that is not the failed
   one, and that remains its business.

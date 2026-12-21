@@ -3306,7 +3306,8 @@ export class WorkflowManager {
       // This operation addresses a reservation. Even a stale click must never
       // fall through to staging uploads or allocating a fresh repair round.
       existing = this.store.latestSubmission(run.id);
-      if (input.evidence?.length || input.resubmitUnchanged || !existing || existing.id !== input.captureSubmissionId || binding.state !== "active"
+      if (input.evidence?.length || input.resubmitUnchanged || input.expectedSubmissionId
+        || !existing || existing.id !== input.captureSubmissionId || binding.state !== "active"
         || !supportsRepositoryCaptureRetry(binding.id, existing) || existing.status === "cancelled"
         || (existing.status === "failed" && !repositoryCaptureRetryAvailable(run))) {
         return { ok: false, reason: "conflict", message: "This submission is no longer eligible for repository capture retry" };
@@ -3338,7 +3339,7 @@ export class WorkflowManager {
         && run.currentPhase === "unchanged_evidence"
       ) {
         if (
-          input.resubmitUnchanged
+          input.resubmitUnchanged && !input.expectedSubmissionId
           && binding.state === "active"
           && run.status === "waiting_for_session"
         ) {
@@ -3399,6 +3400,8 @@ export class WorkflowManager {
     }
     const latest = this.store.latestSubmission(run.id);
     if (!latest) return { ok: false, reason: "not_found", message: "The run has no submission" };
+    const staleReview = { ok: false, reason: "conflict", message: "The workflow moved since this review was offered. Refresh the run before starting another review." } as const;
+    if (input.expectedSubmissionId && input.expectedSubmissionId !== latest.id) return staleReview;
     if (
       !(run.status === "waiting_for_session" && run.currentPhase === "pull_request_draft_preflight")
       && latest.round > run.maxRepairRounds
@@ -3430,26 +3433,8 @@ export class WorkflowManager {
           : `The check's worktree cleanup needs you first. ${attention}`,
       };
     }
-    /*
-     * The same repository read the resumption observer gates on, asked here for the first
-     * time - and asked as a QUESTION rather than as a refusal.
-     *
-     * The observer has always declined to open a round whose repository is byte-identical
-     * to the failed one, on the grounds that a repair which changed no code is not a
-     * repair. This path never asked, so the button could spend a round proving what two
-     * git reads already knew, and the capture-time fingerprint could not catch it: that
-     * fingerprint includes the transcript anchor, and typing the repair packet into the
-     * pane is itself a transcript write, so it has moved before the operator can click.
-     *
-     * The refusal is not the observer's, though, and must not become it. A human sometimes
-     * has evidence the repository cannot hold - a manual verification recorded in the
-     * transcript is the documented case - so this states what it found, spends nothing, and
-     * leaves the same "review it anyway" move that answers `unchanged_evidence` standing
-     * one click away. `resubmitUnchanged` is that click, which is why it skips this
-     * entirely rather than getting a flag of its own to keep in step.
-     */
-    // The latest snapshot is packaging evidence, not a semantic review of this tree.
-    // An explicit fresh-review request must not demand another code change first.
+    // An explicit fresh review carries resubmitUnchanged on the first request. Preserve the
+    // repository probe for callers that still require fresh work before spending a round.
     this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
     const needsFreshReview = workflowInspectorGateNeedsFreshReview(activeGate);
     const draftChanged = this.pullRequestWriting.draftChangedSince(run, binding, latest);
@@ -3464,6 +3449,15 @@ export class WorkflowManager {
     if (!input.resubmitUnchanged && !reviewUnchanged && !decisionRefresh && !draftChanged && !evidenceChanged) {
       const evidence = repositoryProbeEvidence(latest.context);
       const probe = await this.probeRepository(binding, evidence).catch(() => null);
+      // A click or observer can reserve the next submission while Git is being read.
+      const replay = this.store.submissionByTrigger(key);
+      const current = this.store.getRun(run.id);
+      if (replay?.runId === run.id && current) {
+        return { ok: true, value: { run: current, submission: replay }, idempotent: true };
+      }
+      if (current?.status !== run.status || current.currentPhase !== run.currentPhase
+        || this.store.latestSubmissionIdentity(run.id)?.id !== latest.id
+        || this.store.getBinding(binding.id)?.state !== "active") return staleReview;
       const unchanged = probe && this.repositoryUnchangedSince(probe, binding, evidence);
       // The checkout probe cannot see a recorded decision. The capture's work fingerprint
       // includes it, so defer to capture when the applicable history has changed.
@@ -14849,6 +14843,10 @@ export class WorkflowManager {
       this.recordResumptionWithheld(run, latest, "session_awaiting", now);
       return;
     }
+    // A manual request may win while the observer is reading Git. Both the unchanged-head
+    // gate transition and the new-round reservation must belong to the same parked submission.
+    const stillEligible = this.resumableRun(runId, sessions, now);
+    if (stillEligible.withheld !== undefined || stillEligible.latest.id !== latest.id) return;
     const unchanged = this.repositoryUnchangedSince(probe, binding, latest.probeEvidence);
     if (unchanged === null) return;
     // An evidence-only reply to delivered findings can leave Git unchanged while the
@@ -14918,11 +14916,6 @@ export class WorkflowManager {
       }
       return;
     }
-    // Re-read after the awaits above: a Foreman claim or a human Resubmit may have moved this
-    // run while git was running, and the round we are about to create was computed from what
-    // it looked like before.
-    const stillEligible = this.resumableRun(runId, sessions, now);
-    if (stillEligible.withheld !== undefined || stillEligible.latest.id !== latest.id) return;
     const adoptionOnlyPreflight = isDraftPreflightWait
       && unchanged && !draftChanged && !evidenceChanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions
       && reviewAdoptedIntent;

@@ -200,6 +200,7 @@ export type StallFacts =
     workflowName: string;
     status: WorkflowRunSummary["status"];
     round: number;
+    expectedSubmissionId?: string;
     /** Whether Resubmit can open the next round: a parked review the source no longer owns. */
     resubmittable: boolean;
     /**
@@ -328,6 +329,7 @@ function factsFor(
         workflowName: run!.workflowName,
         status: run!.status,
         round: run!.round,
+        expectedSubmissionId: run!.recovery?.resubmit?.expectedSubmissionId,
         resubmittable: resubmittable(run!),
         externalSource: run!.deliveryMode === "live" ? null : run!.externalSource?.kind ?? null,
         unpushedCommits: observed?.state === "ahead" ? observed.commits : 0,

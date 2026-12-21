@@ -5,6 +5,8 @@ import { inboxDigest, inboxFields, inboxPin, standingControl, STANDING_LABEL } f
 import { VoiceFormSubmission } from "./VoiceFormSubmission.tsx";
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { Sparkles } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import {
   dropsOperatorHandoffHold,
   INTENT_MISMATCH_KEEP_LABEL,
@@ -260,6 +262,8 @@ export function ReviewCard({
   const voicePlan = review.kind === "plan-decisions" && !!voiceAnswers && voiceAnswers.planFormsByVoice !== false;
   const drawnQuestion = question && voiceAnswers !== null && !snoozing;
   const voiceQuestion = drawnQuestion && (decisions?.length ?? 0) <= 1;
+  const call = voiceAnswers?.conversation;
+  const { exchange, cancel: cancelConversationQuestion, cancelFailed } = voiceAnswers?.questionFor?.(review) ?? {};
   const pendingAnswer = voiceQuestion ? voiceAnswers.answers.get(review.id) : undefined;
   const speaker = useContext(VoiceRosterContext).find(row => row.sessionId === review.sessionId);
   // The daemon owns the deadline. Once the operator edits this preview, the draft
@@ -295,6 +299,7 @@ export function ReviewCard({
     if (!result.ok) setVoiceError({ id: pendingAnswer.id, message: result.error ?? "This answer is no longer pending." });
   };
   function cancelForManualEdit() {
+    void cancelConversationQuestion?.();
     if (!preview || !origin) return;
     updateDraft(d => ({ ...d, voiceEditOrigin: origin }));
     void cancelEdited(preview.id, origin);
@@ -682,7 +687,7 @@ export function ReviewCard({
                   label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
                 >
                   <button
-                    className="btn btn-send"
+                    className="btn btn-primary"
                     data-dialog-default
                     disabled={busy || !answer.trim()}
                     onClick={() => void resolve("answer", answer.trim())}
@@ -718,7 +723,7 @@ export function ReviewCard({
                   label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
                 >
                   <button
-                    className="btn btn-send"
+                    className="btn btn-primary"
                     data-dialog-default
                     disabled={busy || !answer.trim()}
                     onClick={() => void resolve("answer", answer.trim())}
@@ -762,7 +767,24 @@ export function ReviewCard({
         </div>
       )}
       {/* Practice always teaches its own phrase, even when unnamed card fill is enabled. */}
-      {voiceQuestion && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={directAnswers ? formDecisions?.[0] : decisions?.[0]}
+      {(exchange || cancelFailed) && <div className="av-foot">
+        <div className="av-foot-row">
+          <span className="av-grow" role="status">{exchange ? {
+            asking: "Voice is reading this question.",
+            listening: "Voice is listening for your answer.",
+            queued: "Wait for Voice to read back your answer.",
+            confirming: "Say yes to send your spoken answer, or say no to cancel.",
+          }[exchange.phase] : "Voice may still ask this question."}</span>
+          <Tooltip label="Stop Voice from answering this question and keep your draft in the inbox">
+            <button type="button" className="btn" onClick={() => void cancelConversationQuestion?.()}>
+              {exchange ? "Cancel voice answer" : "Retry cancellation"}
+            </button>
+          </Tooltip>
+        </div>
+        {cancelFailed &&
+          <span role="alert">Could not cancel. Try again or end the conversation.</span>}
+      </div>}
+      {voiceQuestion && !call?.target && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={directAnswers ? formDecisions?.[0] : decisions?.[0]}
         mode={speaker?.practice ? "practice" : cardFill ? "unnamed" : "named"} directAnswers={directAnswers} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
       {err && (!sessionOnlyConfirmation || sendSessionOnly) && <p className="review-err" role="alert">{err}</p>}
@@ -827,9 +849,7 @@ function IntentChangeSummary({ details: { summary, summaryState }, edited, uncha
   return (
     <div role="group" aria-label="AI summary">
       <div className="intent-summary-label">
-        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-          <path d="M8 4Q9 10 15 11Q9 12 8 18Q7 12 1 11Q7 10 8 4Z M15 1v6 M12 4h6" />
-        </svg>
+        <Icon icon={Sparkles} size="md" />
         AI summary
       </div>
       <p>{summary.split(/\*\*([^*]+)\*\*/g).map((part, i) => i % 2 ? <strong key={i}>{part}</strong> : part)}</p>
@@ -1057,7 +1077,7 @@ function IntentProposalCard({
         <Tooltip label={text.trim() ? "Apply the full proposed intent, including your edits" : "Write the intent first"}>
           <button
             type="button"
-            className="btn btn-send"
+            className="btn btn-primary"
             data-dialog-default
             disabled={busy || !text.trim()}
             onClick={() => void answer(INTENT_PROPOSAL_ACCEPT)}

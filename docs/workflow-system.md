@@ -127,6 +127,27 @@ visible in Sitrep without manufacturing a replacement workflow or agent. Evidenc
 returns a retryable `handoff_awaiting_discovery` refusal until the live successor is verified;
 then the existing active Persona binding and issued checkout-scope checks apply unchanged.
 
+### Persona infrastructure cool-offs
+
+The [infrastructure auto-retry preview](workflows.md#workflow-infrastructure-auto-retry-preview)
+classifies a timeout or connection error at the Persona call boundary. An exhausted submission
+parks with the failed attempt and deadline in the `infrastructure_error` lifecycle detail.
+The workflow maintenance sweep revisits due stops and rechecks the binding, submission, and
+attempt before reviving. The new attempt and its `infrastructure_auto_retry` event commit in
+one transaction. Each dispatch starts one fresh call on the frozen submission. Concurrent
+eligible failures share its two retry slots. Once a retry succeeds, an eligible sibling can
+use the remaining slot after the next cool-off. A sibling that requires manual recovery
+keeps the submission blocked and becomes the target of the recovery offer. Interrupted
+Persona siblings can recover their existing operations during the pause, and the submission
+stays blocked until the scheduled retry.
+Pending deadlines suppress the run's attention projection until it needs manual recovery.
+If a newer attempt supersedes the scheduled failure, the automatic claim is refused. The
+manual recovery offer names and targets a current failed attempt in the latest submission.
+An automatic call that ends in a provider refusal outside the eligible transport classes
+retains its failed attempt and diagnostic, including across a restart. Authentication failures
+keep the existing credential-repair path. Manual Retry opens a fresh operation with the
+ordinary call budget on the same submission.
+
 ## Per-Persona repository access
 
 Publication hashes the normalized frozen graph together with the draft revision for idempotence.

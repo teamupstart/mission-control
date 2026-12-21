@@ -110,6 +110,30 @@ async function dispatch(page: Page, daemon: DaemonHandle): Promise<string> {
 }
 
 /** One single-reviewer run that passes, built through the routes the dashboard itself uses. */
+/**
+ * Wait until no session has shown activity for a while.
+ *
+ * The seeded round settles `completed` while its session is still winding the turn down. That
+ * session's next activity (it went idle about a second after the round ended in CI run
+ * 50717719414, shard 85) is a wakeup that makes the daemon evaluate any waiting gate, and a gate
+ * stranded on a retired row holds as closed on any wakeup. A spec that strands a run straight
+ * after seeding therefore races that last activity. Returning only after a quiet period leaves no
+ * activity to arrive after the stranding write.
+ */
+async function settleSessions(daemon: DaemonHandle, quietMs = 3_000): Promise<void> {
+  let latest = -1;
+  let since = Date.now();
+  await expect.poll(async () => {
+    const sessions = await api<Array<{ lastActivity: number }>>(daemon, "/api/sessions");
+    const newest = Math.max(0, ...sessions.map((session) => session.lastActivity));
+    if (newest !== latest) {
+      latest = newest;
+      since = Date.now();
+    }
+    return Date.now() - since >= quietMs;
+  }, { message: "the seeded session should stop showing activity before the run is stranded", timeout: 30_000, intervals: [250] }).toBe(true);
+}
+
 async function seedRun(page: Page, daemon: DaemonHandle, name = "E2E closed pull request"): Promise<string> {
   const sessionId = await dispatch(page, daemon);
   const persona = await api<{ id: string }>(daemon, "/api/personas", {
@@ -155,6 +179,7 @@ async function seedRun(page: Page, daemon: DaemonHandle, name = "E2E closed pull
     console.log(`DAEMON LOG TAIL:\n${daemon.readLog().split("\n").slice(-60).join("\n")}`);
     throw caught;
   }
+  await settleSessions(daemon);
   return submitted.run.id;
 }
 

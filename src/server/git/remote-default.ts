@@ -23,12 +23,13 @@ import { isGitBranchName } from "./branch-name.ts";
  */
 export type RemoteProbe<T> =
   | { ok: true; value: T }
-  | { ok: false; reason: string; outcomeUnknown: boolean; code?: "branch_missing" };
+  | { ok: false; reason: string; outcomeUnknown: boolean; code?: "branch_missing" | "default_sha_mismatch" };
 
 /** Bounded because these run in front of a dispatch a person is waiting on. */
 const LOCAL_TIMEOUT_MS = 15_000;
 const NETWORK_TIMEOUT_MS = 30_000;
 const MAX_FETCH_ATTEMPTS = 3;
+const MAX_DEFAULT_OBSERVATIONS = 3;
 
 type Run = typeof run;
 
@@ -232,9 +233,8 @@ export async function advertisedRemoteDefault(root: string, execute: Run = run):
  * So both halves of one answer are used together: the advertised branch and the advertised
  * object id. The local remote-tracking ref then has to agree with that object id, which is
  * what proves the fetch actually brought this commit down - a caller is about to check it
- * out, and an id no local object backs would fail later, inside a leased slot. Disagreement
- * is a refusal, not a repair: it means the remote moved mid-observation, and one retry
- * (which costs nothing, since nothing has been provisioned) sees a settled answer.
+ * out, and an id no local object backs would fail later, inside a leased slot. Only two
+ * valid but different ids let the caller retry the whole observation.
  */
 export async function currentRemoteDefaultSha(
   root: string,
@@ -268,6 +268,7 @@ export async function currentRemoteDefaultSha(
       reason:
         `origin advertised ${branch} at ${advertised} but this repository fetched ${local} - ` +
         "the remote moved during the observation",
+      code: "default_sha_mismatch",
       outcomeUnknown: false,
     };
   }
@@ -293,9 +294,17 @@ export async function freshRemoteDefaultSha(
   root: string,
   execute: Run = run,
 ): Promise<RemoteProbe<string>> {
-  const fetched = await fetchOrigin(root, execute);
-  if (!fetched.ok) return fetched;
-  return currentRemoteDefaultSha(root, execute);
+  // A successful fetch can already be stale by the time origin answers ls-remote.
+  // Repeat both reads, including the branch name, before either caller uses the SHA.
+  for (let attempt = 1; ; attempt += 1) {
+    const fetched = await fetchOrigin(root, execute);
+    if (!fetched.ok) return fetched;
+    const observed = await currentRemoteDefaultSha(root, execute);
+    if (observed.ok || observed.code !== "default_sha_mismatch") return observed;
+    if (attempt === MAX_DEFAULT_OBSERVATIONS) {
+      return { ...observed, reason: `${observed.reason} on all ${attempt} attempts` };
+    }
+  }
 }
 
 /** A branch name that is safe to splice into a refspec: no option, no ref syntax. */

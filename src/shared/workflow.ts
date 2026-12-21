@@ -843,6 +843,8 @@ export interface WorkflowStagedEvidenceList {
 export interface WorkflowSessionEvidenceList extends WorkflowStagedEvidenceList {
   /** Resolved from the current active binding's pinned Persona graph, never task selection. */
   registrationEligible: boolean;
+  /** Daemon-observed refusal for this binding and resolved intent episode only. */
+  artifactAggregateBlocked?: boolean;
   /** Read-only Foreman assessment of the entire staged packet, bound to both intent revisions. */
   continuation?: {
     episodeKey: string;
@@ -1738,7 +1740,7 @@ export function sessionActionWaitsOnOperator(
 }
 
 type AttentionRun = Pick<WorkflowRunSummary,
-  "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention">;
+  "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention" | "infrastructureFailure">;
 
 /**
  * Immediate operator waits shared by the daemon and the legacy fallback.
@@ -1752,6 +1754,7 @@ export function workflowRunOwesAction(run: AttentionRun): boolean {
 
 /** An explicit null clears even a blocked run. Older daemons omit the verdict entirely. */
 export function workflowRunWaitsOnOperator(run: AttentionRun): boolean {
+  if (run.infrastructureFailure?.retryAt != null) return false;
   if (run.attention !== undefined) return run.attention !== null;
   return run.status === "blocked" || workflowRunOwesAction(run);
 }
@@ -4846,6 +4849,8 @@ export interface WorkflowRunRecovery {
     refusal: string | null;
     unchanged: "repository" | "snapshot" | null;
     requestId: string | null;
+    /** The submission a fresh review action was offered for. */
+    expectedSubmissionId?: WorkflowSubmissionId;
     /** Explicit retry of this submission's reserved repository capture. */
     captureSubmissionId?: WorkflowSubmissionId;
     /** A fresh round with new evidence is also available beside this reserved capture. */
@@ -5056,6 +5061,7 @@ export function manualWorkflowTriggerRequestId(
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
   fallbackRunner?: "codex";
+  autoInfrastructureRetry?: true;
   version: 1;
   /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
   citationManifest?: { images: string[]; artifacts: string[] };
@@ -5555,6 +5561,8 @@ export interface WorkflowRunSummary {
   bindingState?: WorkflowBindingState;
   /** Latest scheduled retry, in epoch milliseconds. */
   wakeAt?: number | null;
+  /** A classified Persona infrastructure pause and its pending automatic retry, if any. */
+  infrastructureFailure?: { cause: string; retryAt: number | null };
   /** Absent outside the preview. Null is a daemon verdict that no person is needed. */
   attention?: WorkflowAttention | null;
   /** Cached checkout fact for the attention label. A mutation always probes again. */

@@ -149,3 +149,73 @@ test("the agent-level check is the same ladder without the per-conversation wate
   }));
   assert.deepEqual(perAgent, { ok: true, command: "$pull-request - run this skill now." });
 });
+
+test("issue #2361: embedded Claude SDK proceeds without reload wait while launch-only SDK sessions require restart", () => {
+  // Reproduces the post-restart global-cleanup / mid-session toggle state: the session started
+  // before `generationAt` and has `ack: 0 < generation`, while its bundle or global link holds
+  // the skill (`installProblem` is null).
+  const claudeSdk = mkSession({ agent: "claude", runtime: "sdk", terminals: [], startedAt: 1 });
+  assert.deepEqual(requiredSkillCommand(claudeSdk, "pull-request", deps()), {
+    ok: true,
+    command: "/pull-request",
+  });
+
+  // Launch-only runtimes (Pi SDK, Gemini SDK) do not reload live, so a session predating a
+  // skills generation bump refuses with an actionable restart-required message instead of
+  // waiting forever for a reload command or sending an unloaded skill.
+  const stalePiSdk = mkSession({ agent: "pi", runtime: "sdk", terminals: [], startedAt: 1 });
+  const piSdkRefused = requiredSkillCommand(stalePiSdk, "pull-request", deps());
+  assert.equal(piSdkRefused.ok, false);
+  if (!piSdkRefused.ok) {
+    assert.equal(piSdkRefused.reason, "worker-predates");
+    assert.equal(
+      piSdkRefused.message,
+      "Restart this Pi session to load its updated skills before sending this instruction.",
+    );
+  }
+  const freshPiSdk = mkSession({ agent: "pi", runtime: "sdk", terminals: [], startedAt: config.generationAt });
+  assert.deepEqual(requiredSkillCommand(freshPiSdk, "pull-request", deps()), {
+    ok: true,
+    command: "/skill:pull-request",
+  });
+
+  const staleGeminiSdk = mkSession({ agent: "gemini", runtime: "sdk", terminals: [], startedAt: 1 });
+  const geminiSdkRefused = requiredSkillCommand(staleGeminiSdk, "pull-request", deps());
+  assert.equal(geminiSdkRefused.ok, false);
+  if (!geminiSdkRefused.ok) {
+    assert.equal(geminiSdkRefused.reason, "worker-predates");
+    assert.equal(
+      geminiSdkRefused.message,
+      "Restart this Gemini (Antigravity) session to load its updated skills before sending this instruction.",
+    );
+  }
+
+  // Terminal sessions of reload-capable harnesses still enforce the reload watermark.
+  const claudeTerminal = mkSession({ agent: "claude", runtime: "terminal", startedAt: 1 });
+  const terminalRefused = requiredSkillCommand(claudeTerminal, "pull-request", deps());
+  assert.equal(terminalRefused.ok, false);
+  if (!terminalRefused.ok) {
+    assert.equal(terminalRefused.reason, "worker-predates");
+    assert.match(terminalRefused.message, /Wait for Claude Code to reload its skills/);
+  }
+  const piTerminal = mkSession({ agent: "pi", runtime: "terminal", startedAt: 1 });
+  const piTerminalRefused = requiredSkillCommand(piTerminal, "pull-request", deps());
+  assert.equal(piTerminalRefused.ok, false);
+  if (!piTerminalRefused.ok) {
+    assert.equal(piTerminalRefused.reason, "worker-predates");
+    assert.match(piTerminalRefused.message, /Wait for Pi to reload its skills/);
+  }
+
+  // SDK sessions still fail closed when the skill is disabled or missing on disk.
+  const sdkDisabled = requiredSkillCommand(claudeSdk, "pull-request", deps({
+    config: () => ({ ...config, enabled: false }),
+  }));
+  assert.equal(sdkDisabled.ok, false);
+  if (!sdkDisabled.ok) assert.equal(sdkDisabled.reason, "skills-off");
+
+  const sdkMissing = requiredSkillCommand(claudeSdk, "pull-request", deps({
+    sessionInstallProblem: () => "pull-request is switched on but this session has it neither in its own skill folder nor from a global link - start a new session to load it",
+  }));
+  assert.equal(sdkMissing.ok, false);
+  if (!sdkMissing.ok) assert.match(sdkMissing.message, /neither in its own skill folder/);
+});

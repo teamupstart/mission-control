@@ -2,6 +2,8 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
   HARNESS_CAPABILITIES,
   skillCommand,
+  skillLoadsAtLaunchOnly,
+  skillReloadCommand,
 } from "@shared/harness-capabilities.ts";
 import type { SkillsConfig } from "@shared/skills-config.ts";
 import { PULL_REQUEST_SKILL, skillEnabled } from "@shared/skills.ts";
@@ -24,9 +26,10 @@ import { globalLinkDelivers, sessionBundleFor, sessionSkillCopyIsCurrent } from 
  * Why a skill cannot be used, for the two causes a caller words differently. Absent for every other
  * cause, which keeps only its `message`.
  *  - `skills-off`: Skills, or this skill, is switched off.
- *  - `worker-predates`: the skill is on, but this live session started before it was and has not
- *    acknowledged the reload that brought it in. Only that case: an install problem (a missing
- *    link, a bundle without the skill) keeps its own message.
+ *  - `worker-predates`: the skill is on, but this live session started before the current skills
+ *    generation and either has not acknowledged the reload command (reload-capable runtimes) or
+ *    loads skills only at launch and must be restarted (launch-only runtimes). Only that case: an
+ *    install problem (a missing link, a bundle without the skill) keeps its own message.
  */
 export type SkillRefusalReason = "skills-off" | "worker-predates";
 
@@ -173,20 +176,31 @@ export function requiredSkillCommand(
   // and ending the worker would not fix it.
   if (!resolved.ok) return resolved;
 
-  // A null reload command means the harness watches its skills directory itself. For a
-  // reload-capable harness, the generation watermark is proof that THIS conversation
-  // has read the current symlink set. Starting after the change is equivalent proof.
+  // How a live session picks up a skills generation change depends on its runtime:
+  // - Reload-command runtimes (Claude/Pi terminal) carry a generation watermark until they ack
+  //   the reload or started at/after `generationAt`.
+  // - Launch-only runtimes (Pi SDK; Gemini SDK) cannot reload in place and must be restarted if
+  //   skills changed after they started.
+  // - Live-watching runtimes (Codex; Claude Code SDK) pick up folder changes automatically and
+  //   neither wait on a reload command nor require a restart.
   const config = deps.config();
-  const skills = HARNESS_CAPABILITIES[session.agent].skills;
-  if (skills?.reloadCommand && config.generation > 0) {
-    const ack = deps.acks().get(noteKeyFor(session)) ?? 0;
+  if (config.generation > 0) {
     const startedCurrent =
       session.startedAt !== null
       && session.startedAt >= config.generationAt;
-    if (ack < config.generation && !startedCurrent) {
+    if (skillReloadCommand(session.agent, session.runtime)) {
+      const ack = deps.acks().get(noteKeyFor(session)) ?? 0;
+      if (ack < config.generation && !startedCurrent) {
+        return {
+          ok: false,
+          message: `Wait for ${AGENT_IDENTITY[session.agent].label} to reload its skills before sending this instruction.`,
+          reason: "worker-predates",
+        };
+      }
+    } else if (skillLoadsAtLaunchOnly(session.agent, session.runtime) && !startedCurrent) {
       return {
         ok: false,
-        message: `Wait for ${AGENT_IDENTITY[session.agent].label} to reload its skills before sending this instruction.`,
+        message: `Restart this ${AGENT_IDENTITY[session.agent].label} session to load its updated skills before sending this instruction.`,
         reason: "worker-predates",
       };
     }

@@ -586,7 +586,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // Allowed, never required, so a row written before the identity existed keeps decoding.
   image_evidence_capture: ["error", "code", "itemName", "itemClientId", "preparationRecovery"],
   evidence_reconciliation_error: ["submissionId", "error", "preparationRecovery"],
-  infrastructure_error: ["nodeId", "attempts", "error"],
+  infrastructure_error: ["nodeId", "attempts", "error", "transport", "failedAttemptId", "retryAt"],
   provider_token_exhausted: ["nodeId", "error"],
   invalid_version: ["error"],
   missing_workflow_version: ["error"],
@@ -818,6 +818,17 @@ function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: Workfl
  * declared - a legacy row, a reason blob, an end node's output - stays readable under
  * `detail`, and every accessor below refuses to hand it to an executable path.
  */
+export type PersonaTransportFailure = "timeout" | "connection";
+
+export type WorkflowInfrastructureFailure = {
+  nodeId: string;
+  error: string;
+  attempts?: number;
+  transport?: PersonaTransportFailure;
+  failedAttemptId: string;
+  retryAt?: number;
+};
+
 export type WorkflowGateDetail =
   | { kind: "none" }
   | { kind: "round_limit"; budget: WorkflowRoundLimitBudget }
@@ -825,6 +836,7 @@ export type WorkflowGateDetail =
   | { kind: "check_cleanup"; block: WorkflowCheckCleanupBlock }
   | { kind: "command_action_required"; block: WorkflowCheckCleanupBlock }
   | { kind: "capture_failure"; failure: WorkflowCaptureFailure }
+  | { kind: "infrastructure_failure"; failure: WorkflowInfrastructureFailure }
   | { kind: "opaque"; detail: WorkflowJson };
 
 export type WorkflowGateDetailKind = WorkflowGateDetail["kind"];
@@ -1029,6 +1041,18 @@ function decodeDetail(
     const block = checkCleanupBlock(own);
     return block ? { kind: "command_action_required", block } : { kind: "opaque", detail: own };
   }
+  if (record.phase === "infrastructure_error" && record.status === "blocked") {
+    const { nodeId, error, attempts, transport, failedAttemptId, retryAt } = own;
+    if (typeof nodeId === "string" && typeof error === "string" && typeof failedAttemptId === "string") {
+      const classified = transport === "timeout" || transport === "connection";
+      return { kind: "infrastructure_failure", failure: {
+        nodeId, error, failedAttemptId,
+        ...(typeof attempts === "number" && { attempts }),
+        ...(classified && { transport }),
+        ...(classified && typeof retryAt === "number" && Number.isSafeInteger(retryAt) && retryAt > 0 && { retryAt }),
+      } };
+    }
+  }
   // Phase-first, like the branch above: `capture_error` and `image_evidence_capture` persist
   // the same two keys, so only the phase tells them apart.
   if (
@@ -1088,6 +1112,11 @@ export function workflowCheckCleanupBlock(
   return lifecycle.executable && lifecycle.detail.kind === "check_cleanup"
     ? lifecycle.detail.block
     : null;
+}
+
+export function workflowInfrastructureFailure(record: WorkflowRunLifecycleRecord): WorkflowInfrastructureFailure | null {
+  const { detail } = decodeWorkflowRunLifecycle(record);
+  return detail.kind === "infrastructure_failure" ? detail.failure : null;
 }
 
 /**

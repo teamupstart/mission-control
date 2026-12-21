@@ -1,6 +1,8 @@
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { episodeDeliveryLabel, sessionEndActions } from "../lib/session-end-actions.ts";
 import { useState } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import { taskHasWorktrees } from "@shared/task-repos.ts";
 import {
   COMPLETE_NO_TASK_TEXT,
@@ -228,7 +230,7 @@ export function CompleteModal({
               onClick={close}
               disabled={busy}
             >
-              ✕
+              <Icon icon={X} size="md" />
             </button>
           </Tooltip>
         </header>

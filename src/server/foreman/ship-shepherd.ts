@@ -5,7 +5,7 @@ import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { awaitsOperator, hasBlocker, isAwaiting, settledIdle } from "@shared/session.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
-import { workflowEvidenceRequirement } from "@shared/task-completion.ts";
+import { workflowEvidenceRegistrationRequired, workflowEvidenceRequirement } from "@shared/task-completion.ts";
 import {
   UNSTARTED_CHAT_RECOVERY_REASONS,
   UNSTARTED_CONTINUATION_CAUSES,
@@ -34,6 +34,7 @@ export interface ShipShepherdInput {
   humanOwnsSession: boolean;
   workflowOwnsSession: boolean;
   workflowEvidenceEligible: boolean;
+  artifactAggregateBlocked?: boolean;
   /** Advisory context for a held delivery. Never arms recovery or changes its budget. */
   earlierContinuationEvidence?: boolean;
   hasTaskOwnedOpenPr: boolean;
@@ -314,8 +315,8 @@ function decideShipRecovery(
     attempt,
     marker,
     payload: cause.reason === "workflow_unstarted" && unstarted?.result
-      ? unstartedContinuation(unstarted.result, input.workflowEvidenceEligible, task.kind === "plan")
-      : structuralPayload(cause, input.workflowEvidenceEligible, task.kind === "plan",
+      ? unstartedContinuation(unstarted.result, input.workflowEvidenceEligible, task.kind === "plan", input.artifactAggregateBlocked)
+      : structuralPayload(cause, input.workflowEvidenceEligible, task.kind === "plan", input.artifactAggregateBlocked,
         input.earlierContinuationEvidence && cause.decision?.episodeKey === input.episodeKey),
     needsReview: cause.reason === "idle_ambiguous",
     decision: cause.decision,
@@ -369,16 +370,18 @@ function structuralPayload(
   cause: RecoveryCause,
   workflowEvidenceEligible: boolean,
   planning: boolean,
+  artifactAggregateBlocked?: boolean,
   earlierContinuationEvidence?: boolean,
 ): string | null {
   switch (cause.reason) {
     case "held_gaps": {
       const storedGaps = cause.decision?.gaps ?? [];
-      const gaps = workflowEvidenceEligible ? storedGaps : storedGaps.filter((gap) =>
+      const registrationRequired = workflowEvidenceRegistrationRequired(workflowEvidenceEligible, artifactAggregateBlocked);
+      const gaps = registrationRequired ? storedGaps : storedGaps.filter((gap) =>
         (gap.kind !== undefined && gap.kind !== "unverified" && gap.kind !== "incomplete")
           || !workflowRegistrationOnly(gap.detail));
       const summary = cause.decision?.summary ?? "";
-      const obsoleteHold = !workflowEvidenceEligible && gaps.length === 0
+      const obsoleteHold = !registrationRequired && gaps.length === 0
         && (storedGaps.length > 0 || workflowRegistrationOnly(summary));
       const detail = gaps.length > 0
         ? gaps.map((gap, i) => `${i + 1}. ${gap.path ? `${gap.path}: ` : ""}${gap.detail}`).join("\n")
@@ -390,8 +393,8 @@ function structuralPayload(
         : planning
           ? "Foreman's completion review held this plan's handoff, so its bound workflow has not started. It found:"
           : "Foreman's completion review found blocking work that still belongs in this implementation turn:";
-      const registration = workflowEvidenceRequirement(workflowEvidenceEligible);
-      const evidence = workflowEvidenceEligible && earlierContinuationEvidence
+      const registration = workflowEvidenceRequirement(workflowEvidenceEligible, artifactAggregateBlocked);
+      const evidence = registrationRequired && earlierContinuationEvidence
         ? registration + " Evidence was registered before the continuation. Inspect the original packet and current checkout. "
           + "If current-contract proof is still required, register verified items and criterion links under their existing ids. "
           + "Address every outstanding verification and standards finding."
@@ -403,7 +406,7 @@ function structuralPayload(
         : `${heading}\n\n${detail}\n\n${evidence}\n\nAddress only these applicable implementation, documentation, test, or evidence gaps. Do not commit, push, create a pull request, merge, or expand repository scope. When the requested work is verified, report completion and end the turn so Mission Control can re-run the normal handoff.`;
     }
     case "idle_empty":
-      return `This invited task is still open, but its checkout has no changes and the session has been quiet. Re-read the durable task objective and begin or resume the requested implementation. Complete the required documentation and focused verification, then report completion and end the turn. ${workflowEvidenceRequirement(workflowEvidenceEligible)} Do not commit, push, create a pull request, merge, delete work, or expand repository scope.`;
+      return `This invited task is still open, but its checkout has no changes and the session has been quiet. Re-read the durable task objective and begin or resume the requested implementation. Complete the required documentation and focused verification, then report completion and end the turn. ${workflowEvidenceRequirement(workflowEvidenceEligible, artifactAggregateBlocked)} Do not commit, push, create a pull request, merge, delete work, or expand repository scope.`;
     case "direct_handoff_missing_pr":
       return "Continue the task's existing Straight-to-PR handoff on this same branch. First check whether this task already has an open pull request in any attached repository; if one exists, do not create another. If none exists, finish the already-authorized commit, push, and pull-request creation for the task-owned changes only, then follow its CI on the same branch. Do not merge, delete work, create another task, or expand repository scope.";
     case "idle_ambiguous":
@@ -426,8 +429,9 @@ export function unstartedContinuation(
   result: Pick<NonNullable<WorkflowUnstartedView["result"]>, "workflowName" | "workflowVersion">,
   workflowEvidenceEligible: boolean,
   planning: boolean,
+  artifactAggregateBlocked?: boolean,
 ): string {
-  const evidence = workflowEvidenceRequirement(workflowEvidenceEligible);
+  const evidence = workflowEvidenceRequirement(workflowEvidenceEligible, artifactAggregateBlocked);
   const boundary = planning
     ? "Keep the planning handoff's commit-and-push rule for artifacts phase tasks reference. Do not create a pull request or merge; the workflow owns publication."
     : "Do not commit, push, create a pull request or merge; the workflow owns publication.";

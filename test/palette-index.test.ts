@@ -218,8 +218,25 @@ test("every kind has chip metadata, and its group is derived rather than chosen 
     assert.equal(info.id, kind);
     assert.ok(info.label.length > 0, `kind "${kind}" has no chip label`);
     assert.ok(info.glyph.length > 0, `kind "${kind}" has no glyph`);
+    assert.ok(info.icon, `kind "${kind}" has no Lucide icon`);
     assert.equal(paletteKindGroup(kind), info.group);
   }
+});
+
+test("page rows declare explicit row-level icon overrides distinct from the default page icon", () => {
+  const rows = paletteRows(stores({ achievements: true })).filter((row) => row.kind === "page");
+  assert.ok(rows.length >= 4);
+  const seenIcons = new Set<unknown>();
+  for (const row of rows) {
+    assert.ok(row.icon, `page row "${row.id}" should carry an explicit icon override`);
+    assert.notEqual(
+      row.icon,
+      PALETTE_KIND_INFO.page.icon,
+      `page row "${row.id}" should override the generic page icon`,
+    );
+    seenIcons.add(row.icon);
+  }
+  assert.equal(seenIcons.size, rows.length, "each static page row should use its own distinct icon");
 });
 
 test("no two rows share an id, across every provider", () => {

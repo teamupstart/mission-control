@@ -34,7 +34,7 @@ import { endedOnShutdown, openEndedRequests } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
-  VOICE_CONVERSATION_FLAG, ConversationMutationSchema, ConversationFinishSchema, ConversationPlaybackSchema, ConversationInterruptionSchema,
+  VOICE_CONVERSATION_FLAG, ConversationCancellationSchema, ConversationMutationSchema, ConversationFinishSchema, ConversationPlaybackSchema, ConversationInterruptionSchema,
   heardCaptureMode,
   VOICE_FLAG, VOICE_FORM_FILL_FLAG, VOICE_SURFACE_PLACEMENT_FLAG,
   VOICE_BACKENDS,
@@ -279,6 +279,13 @@ export function registerVoiceRoutes(
     }
     const error = store.conversation.change(parsed.data);
     return error ? c.json({ error }, 409) : c.json({ ok: true });
+  });
+  app.post("/api/voice/conversation/question/cancel", gate, requireFeature(VOICE_CONVERSATION_FLAG), limitBody, async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, ConversationCancellationSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    const result = store.conversation?.cancelQuestion(parsed.data);
+    return result === "cancelled" ? c.json({ ok: true }) : c.json({ ok: false, inactive: result === "inactive" }, 409);
   });
   app.get("/api/voice/config", gate, (c) => {
     c.header("Cache-Control", "no-store");

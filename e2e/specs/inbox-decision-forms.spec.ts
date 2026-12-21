@@ -772,6 +772,9 @@ test("live voice transcription remains visible above the Inbox in center capsule
     await expect(submitButton).toBeFocused();
     await tabInsideDialogUntil(".attention-inbox", transcriptText, "Tab");
     await expect(transcriptText).toBeFocused();
+    // Keyboard navigation can outlast a five-second speech sample on CI.
+    // Keep speaking while testing the scroll controls.
+    await sendLiveWords(longWrappedWords);
     await dashboard.keyboard.press("End");
     await expect
       .poll(async () => {
@@ -1195,9 +1198,9 @@ test("live voice transcription remains visible above the Inbox in center capsule
     await expectContentClearsBorder(reviewModal);
 
     await dashboard.setViewportSize({ width: 900, height: 460 });
-    await sendLiveWords(
-      "Standalone review modal clearance keeps Submit clickable while a long wrapped transcript overflows and remains reachable by Tab from the open dialog without escaping behind the backdrop",
-    );
+    const reviewWords =
+      "Standalone review modal clearance keeps Submit clickable while a long wrapped transcript overflows and remains reachable by Tab from the open dialog without escaping behind the backdrop";
+    await sendLiveWords(reviewWords);
 
     await expect(transcript).toBeVisible();
     // Live transcript is hosted inside the standalone Review modal's accessibility boundary.
@@ -1258,6 +1261,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
     await expect(reviewModal).toBeVisible();
 
     // Scrollable live transcript and modal close action remain in the same keyboard cycle.
+    await sendLiveWords(reviewWords);
     await tabInsideDialogUntil(".review-modal", transcriptText, "Tab");
     await expect(transcriptText).toBeFocused();
     await tabInsideDialogUntil(".review-modal", reviewClose, "Tab");
@@ -1266,9 +1270,14 @@ test("live voice transcription remains visible above the Inbox in center capsule
     await expect(transcriptText).toBeFocused();
 
     await dashboard.setViewportSize({ width: 1280, height: 800 });
+    // Check that this sample survives close, without sending anything after it.
+    const closingWords = "Keep the transcript visible across closing Review";
+    await sendLiveWords(closingWords);
+    await expect(reviewModal.getByRole("complementary", { name: "Live voice transcript" })).toContainText(closingWords);
     await reviewClose.click();
     await expect(reviewModal).toBeHidden();
     await expect(transcript).toBeVisible();
+    await expect(transcript).toContainText(closingWords);
     await expect
       .poll(() =>
         dashboard.evaluate(() => {

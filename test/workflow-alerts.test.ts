@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { deliverable, detectAlerts, type AlertScope } from "../src/shared/alerts.ts";
 import { emptyBuffer, foldAlerts, rollupLine } from "../src/shared/away-buffer.ts";
 import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "../src/shared/workflow.ts";
+import { workflowRunAttention } from "../src/shared/workflow-attention.ts";
 
 function run(patch: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary {
   return {
@@ -125,6 +126,23 @@ test("new reconnect summaries retain attention and Inspector transition semantic
   );
   assert.equal(inspectorDisabled[0]?.id, "workflow:run-1:inspector-enablement");
   assert.match(inspectorDisabled[0]?.title ?? "", /Inspector enabled/);
+});
+
+test("infrastructure cool-offs stay quiet until a Persona needs manual retry", () => {
+  const waiting = run({ status: "blocked", phase: "infrastructure_error", bindingState: "active",
+    infrastructureFailure: { cause: "Security Auditor timed out", retryAt: 300_000 } });
+  const exhausted = { ...waiting, infrastructureFailure: { cause: "Security Auditor timed out", retryAt: null } };
+  const context = { now: 300_000, thresholdMs: 10_000,
+    session: { id: "session", noteKey: "note", state: "idle" as const, lastActivity: 1 } };
+  assert.equal(workflowRunAttention(waiting, context), null);
+  assert.equal(workflowRunAttention(exhausted, context)?.cause, "Security Auditor timed out");
+  assert.deepEqual(detectAlerts(scope(run()), scope(waiting)), []);
+  assert.deepEqual(detectAlerts(scope(waiting), scope(run())), []);
+  const alerts = detectAlerts(scope(waiting), scope(exhausted));
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0]?.body, "Security Auditor timed out");
+  assert.equal(alerts[0]?.severity, "attention");
+  assert.deepEqual(detectAlerts(scope(exhausted), scope(exhausted)), []);
 });
 
 test("notifier preserves workflow deep links and reconnect uses the shared detector", () => {

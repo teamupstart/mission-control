@@ -43,64 +43,725 @@ export type ReplySpokenVersion = "takeaway" | "spoken-answer" | "cue";
 
 // Every rule runs in time linear in the text: a written final is up to 64 KiB and the check runs
 // on the daemon thread, so no rule may retry a long run from each position.
-// A scheme is short (RFC 3986 names are well under 32 characters), so its run is bounded.
-const SCHEME_LINK = /\b[a-z][a-z0-9+.-]{0,31}:\/\/\S|\bmailto:\S/iu;
-// A destination may hold balanced parentheses one level deep, as CommonMark allows ("(#a(b))").
-// Each part stops at the next parenthesis, so a failed attempt never rescans the line.
-const DESTINATION = String.raw`\((?:[^()\n]|\([^()\n]*\))*\)`;
-const MARKDOWN_LINK = new RegExp(String.raw`\[[^\][\n]+\]` + DESTINATION, "u");
-// A path: a slash between two names (src/app, foo/bar), a leading /, ./, ../ or ~/ before a name
-// (/etc, ./build), or a drive letter.
-const PATH = /[\p{L}\p{N}_.-]\/[\p{L}\p{N}_.-]|(?:^|[\s("'])(?:\.{1,2}|~)?\/[\p{L}\p{N}_.~-]|\b[A-Za-z]:\\/u;
-// Only the standalone English conjunction "and/or" is exempted under strict coverage. Any slash
-// bordered by path, quote or word characters (src/and/or/file, /and/or, "and/or", foo/bar) stays vetoed.
-const STANDALONE_AND_OR = /(?<![\p{L}\p{N}_./\-"'])and\/or(?![\p{L}\p{N}_./\-"'])/giu;
-const RAW_HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s[^<>\n]*)?\/?>/iu;
-const FOOTNOTE_REF = /\[\^[^[\]\s]+\]/u;
-const INLINE_CODE = /`[^`\n]+`/u;
-const FENCE = /^ {0,3}(?:`{3,}|~{3,})/mu;
-// A Markdown table's delimiter row: dashes between pipes, with optional alignment colons. The
-// indentation is read once; a second whitespace run is allowed only after a leading pipe.
-const TABLE = /^[ \t]*(?:\|[ \t]*)?:?-{3,}:?[ \t]*\|/mu;
-const IMAGE = new RegExp(String.raw`!\[[^\][\n]*\]` + DESTINATION + "|<img\\b", "iu");
-const LABEL = /^[\p{L}\p{N}-]+$/u;
-const TOP_LABEL = /^\p{L}{2,}$/u;
+const BACKTICK_FENCE = /^`{3,}[^`]*$/u;
+const TILDE_FENCE = /^~{3,}/u;
+// A GFM table delimiter row: one or more alignment/hyphen cells separated by pipes, or a
+// single-column pipe-bounded delimiter cell (e.g. `| --- | --- |`, `- | -`, `:-|-:`, `| - |`).
+const TABLE_DELIMITER = /^(?:\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?)?[ \t]*|\|[ \t]*:?-+:?[ \t]*)$/u;
+const HTML_IMAGE = /<img\b/iu;
+const ANGLE_AUTOLINK = /<[a-z][a-z0-9+.-]*:[^\s<>]*>/giu;
+// CommonMark Section 4.7: a link label can have at most 999 characters inside the brackets.
+const MAX_REF_LABEL_LEN = 999;
+const UNICODE_PUNCT = /[\p{P}\p{S}]/u;
+const WHITESPACE = /\s/u;
+
+function isAtxHeadingAt(line: string, i: number): boolean {
+  const len = line.length;
+  let j = i;
+  while (j < len && j - i < 6 && line[j] === "#") j++;
+  return j > i && (j === len || line[j] === " " || line[j] === "\t");
+}
+
+function listMarkerEndAt(line: string, i: number): number {
+  const len = line.length;
+  const ch = line[i]!;
+  if (ch === "-" || ch === "*" || ch === "+") {
+    if (i + 1 === len) return len;
+    if (line[i + 1] === " " || line[i + 1] === "\t") return i + 2;
+    return -1;
+  }
+  if (ch >= "0" && ch <= "9") {
+    let j = i;
+    while (j < len && j - i < 9 && line[j]! >= "0" && line[j]! <= "9") j++;
+    if (j < len && (line[j] === "." || line[j] === ")")) {
+      if (j + 1 === len) return len;
+      if (line[j + 1] === " " || line[j + 1] === "\t") return j + 2;
+    }
+  }
+  return -1;
+}
 
 /**
- * A link without its scheme: dotted labels ending in a name of two or more letters
- * ("docs.example.com", "README.md"). Version numbers such as 2.3, and "e.g.", do not count.
- * Each run of label and dot characters is split once, so a long run costs one pass.
+ * Parse leading blockquote markers and nested list markers in strict O(n) time without running
+ * regexes inside the loop. Also reports the leading indent after top-level blockquote markers and
+ * the content column after consumed list markers so table detection respects list-item boundaries.
  */
-function holdsBareLink(text: string): boolean {
-  for (const run of text.split(/[^\p{L}\p{N}.-]+/u)) {
-    if (!run.includes(".")) continue;
-    const labels = run.split(".");
-    while (labels.length && labels.at(-1) === "") labels.pop();
-    for (let end = labels.length - 1; end >= 1; end--) {
-      if (!TOP_LABEL.test(labels[end]!)) continue;
-      if (LABEL.test(labels[end - 1]!)) return true;
+function parseLinePrefix(line: string): {
+  quoteDepth: number;
+  afterQuotesIndent: number;
+  afterQuotesPos: number;
+  startsListItem: boolean;
+  listContentIndent: number;
+  hasNestedQuote: boolean;
+  rest: string;
+} {
+  const len = line.length;
+  let i = 0;
+  let quoteDepth = 0;
+  while (i < len) {
+    let ws = i;
+    while (ws < len && (line[ws] === " " || line[ws] === "\t")) ws++;
+    if (ws >= len || line[ws] !== ">") break;
+    quoteDepth++;
+    i = ws + 1;
+    if (i < len && (line[i] === " " || line[i] === "\t")) i++;
+  }
+  let afterQuotesIndent = 0;
+  let p = i;
+  while (p < len && (line[p] === " " || line[p] === "\t")) {
+    afterQuotesIndent += line[p] === "\t" ? 4 - (afterQuotesIndent % 4) : 1;
+    p++;
+  }
+  const afterQuotesPos = p;
+
+  let startsListItem = false;
+  let listContentIndent = 0;
+  let hasNestedQuote = false;
+  let col = afterQuotesIndent;
+  while (p < len) {
+    const ch = line[p]!;
+    if (ch === " " || ch === "\t") {
+      col += ch === "\t" ? 4 - (col % 4) : 1;
+      p++;
+      continue;
     }
+    if (ch === ">") {
+      hasNestedQuote = true;
+      quoteDepth++;
+      col++;
+      p++;
+      if (p < len && (line[p] === " " || line[p] === "\t")) {
+        col += line[p] === "\t" ? 4 - (col % 4) : 1;
+        p++;
+      }
+      continue;
+    }
+    const next = listMarkerEndAt(line, p);
+    if (next !== -1) {
+      startsListItem = true;
+      for (let k = p; k < next; k++) col += line[k] === "\t" ? 4 - (col % 4) : 1;
+      p = next;
+      while (p < len && (line[p] === " " || line[p] === "\t")) {
+        col += line[p] === "\t" ? 4 - (col % 4) : 1;
+        p++;
+      }
+      listContentIndent = col;
+      continue;
+    }
+    break;
+  }
+  return { quoteDepth, afterQuotesIndent, afterQuotesPos, startsListItem, listContentIndent, hasNestedQuote, rest: line.slice(p) };
+}
+
+/**
+ * Match a CommonMark link destination starting at `start` (skipping spaces/tabs), returning the
+ * index immediately after the destination or -1 if invalid.
+ */
+function matchRefDestination(line: string, start: number): number {
+  const len = line.length;
+  let p = start;
+  while (p < len && (line[p] === " " || line[p] === "\t")) p++;
+  if (p >= len) return -1;
+  if (line[p] === "<") {
+    p++;
+    while (p < len && line[p] !== ">" && line[p] !== "<" && line[p] !== "\n") {
+      p += line[p] === "\\" && p + 1 < len ? 2 : 1;
+    }
+    return p < len && line[p] === ">" ? p + 1 : -1;
+  }
+  let parens = 0;
+  const destStart = p;
+  while (p < len) {
+    const code = line.charCodeAt(p);
+    if (code <= 0x20 || code === 0x7f) break;
+    const ch = line[p]!;
+    if (ch === "\\" && p + 1 < len) {
+      p += 2;
+      continue;
+    }
+    if (ch === "(") parens++;
+    else if (ch === ")") {
+      if (parens === 0) return -1;
+      parens--;
+    }
+    p++;
+  }
+  return p > destStart && parens === 0 ? p : -1;
+}
+
+/** Whether `line.slice(start)` is a single-line CommonMark link title followed only by spaces/tabs. */
+function isRefTitleToEol(line: string, start: number): boolean {
+  const len = line.length;
+  let p = start;
+  while (p < len && (line[p] === " " || line[p] === "\t")) p++;
+  if (p >= len) return false;
+  const opener = line[p]!;
+  const closer = opener === '"' ? '"' : opener === "'" ? "'" : opener === "(" ? ")" : "";
+  if (!closer) return false;
+  p++;
+  while (p < len && line[p] !== closer) {
+    if (opener === "(" && line[p] === "(") return false;
+    p += line[p] === "\\" && p + 1 < len ? 2 : 1;
+  }
+  if (p >= len || line[p] !== closer) return false;
+  p++;
+  while (p < len && (line[p] === " " || line[p] === "\t")) p++;
+  return p === len;
+}
+
+/** Validate a reference-definition destination line (`dest` + optional same-line title + trailing ws). */
+function matchRefDestLine(line: string, start: number): "dest-only" | "with-title" | null {
+  const destEnd = matchRefDestination(line, start);
+  if (destEnd === -1) return null;
+  let p = destEnd;
+  while (p < line.length && (line[p] === " " || line[p] === "\t")) p++;
+  if (p === line.length) return "dest-only";
+  if (p === destEnd) return null;
+  return isRefTitleToEol(line, p) ? "with-title" : null;
+}
+
+/** Parse a leading `[label]:` reference-definition opener in O(n), returning label and colon+1. */
+function matchRefLabelOpener(rest: string): { label: string; afterColon: number } | null {
+  if (rest[0] !== "[") return null;
+  let i = 1;
+  while (i < rest.length) {
+    if (rest[i] === "\\" && i + 1 < rest.length) {
+      i += 2;
+      continue;
+    }
+    if (rest[i] === "[") return null;
+    if (rest[i] === "]") break;
+    if (i - 1 >= MAX_REF_LABEL_LEN) return null;
+    i++;
+  }
+  if (i >= rest.length || rest[i] !== "]" || rest[i + 1] !== ":") return null;
+  const label = rest.slice(1, i);
+  if (!label.trim()) return null;
+  return { label, afterColon: i + 2 };
+}
+
+/** Count GFM table cells in a row (ignoring escaped `\|`), returning 0 for empty/pipe-only rows. */
+function countTableCells(row: string): number {
+  const trimmed = row.trim();
+  if (!trimmed) return 0;
+  let start = 0;
+  let end = trimmed.length;
+  if (trimmed[start] === "|") start++;
+  if (end > start && trimmed[end - 1] === "|") {
+    let slashes = 0;
+    for (let k = end - 2; k >= start && trimmed[k] === "\\"; k--) slashes++;
+    if (slashes % 2 === 0) end--;
+  }
+  if (start >= end) return 0;
+  let pipes = 0;
+  for (let i = start; i < end; i++) {
+    if (trimmed[i] === "\\" && i + 1 < end) {
+      i++;
+      continue;
+    }
+    if (trimmed[i] === "|") pipes++;
+  }
+  return pipes + 1;
+}
+
+function normalizeRefLabel(label: string): string {
+  return label.trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+/**
+ * Inspect leading blockquote markers, nested list markers, and block-boundary tokens on a line in
+ * strict O(n) time. Precomputes thematic-break and Setext-underline suffix bounds in one reverse
+ * pass so repeated leading list markers never rescan the line suffix, and returns `inner` with
+ * container prefixes stripped so multiline constructs inside blockquotes/lists stay intact.
+ */
+function inspectBlockBoundary(line: string): {
+  quoteDepth: number;
+  startsListItem: boolean;
+  isAtxHeading: boolean;
+  isThematicBreak: boolean;
+  isSetextUnderline: boolean;
+  inner: string;
+} {
+  const len = line.length;
+  let lastNonWs = len - 1;
+  while (lastNonWs >= 0 && (line[lastNonWs] === " " || line[lastNonWs] === "\t")) lastNonWs--;
+  const tailChar = lastNonWs >= 0 ? line[lastNonWs]! : "";
+
+  let breakStart = len + 1;
+  let breakMaxStart = -1;
+  if (tailChar === "-" || tailChar === "*" || tailChar === "_") {
+    let seen = 0;
+    let k = lastNonWs;
+    while (k >= 0 && (line[k] === tailChar || line[k] === " " || line[k] === "\t")) {
+      if (line[k] === tailChar) {
+        seen++;
+        if (seen === 3) breakMaxStart = k;
+      }
+      k--;
+    }
+    if (seen >= 3) breakStart = k + 1;
+  }
+
+  let setextStart = len + 1;
+  if (tailChar === "=" || tailChar === "-") {
+    let k = lastNonWs;
+    while (k >= 0 && line[k] === tailChar) k--;
+    setextStart = k + 1;
+  }
+
+  const isBreakAt = (pos: number): boolean => pos >= breakStart && pos <= breakMaxStart;
+  const isSetextAt = (pos: number): boolean => pos >= setextStart && pos <= lastNonWs;
+
+  let i = 0;
+  let quoteDepth = 0;
+  let startsListItem = false;
+  while (i < len) {
+    while (i < len && (line[i] === " " || line[i] === "\t")) i++;
+    if (i >= len) break;
+    if (line[i] === ">") {
+      quoteDepth++;
+      i++;
+      if (i < len && (line[i] === " " || line[i] === "\t")) i++;
+      continue;
+    }
+    if (isAtxHeadingAt(line, i) || isBreakAt(i) || isSetextAt(i)) break;
+    const next = listMarkerEndAt(line, i);
+    if (next !== -1) {
+      startsListItem = true;
+      i = next;
+      continue;
+    }
+    break;
+  }
+  const isAtxHeading = i < len && isAtxHeadingAt(line, i);
+  const isSetextUnderline = i < len && isSetextAt(i);
+  const isThematicBreak = i < len && isBreakAt(i);
+  return { quoteDepth, startsListItem, isAtxHeading, isThematicBreak, isSetextUnderline, inner: line.slice(i) };
+}
+
+/**
+ * Partition lines into inline-eligible Markdown blocks (separated by blank lines, ATX headings
+ * including inside lists/blockquotes, Setext heading underlines, thematic breaks, new/deeper
+ * blockquotes, list-item starts, and link reference definition lines) in strict O(n) time.
+ * Emits stripped `inner` content so multiline quoted constructs (e.g. `> ![img](a.png\n> "t")`)
+ * and lazy blockquote continuations (`> ~~old\nsetting~~`) stay intact without container markers.
+ */
+function splitInlineBlocks(lines: string[], refDefLines: Set<number>): string[] {
+  const blocks: string[] = [];
+  let chunkLines: string[] = [];
+  let chunkQuoteDepth = -1;
+  const flush = (): void => {
+    if (chunkLines.length === 0) return;
+    blocks.push(chunkLines.join("\n"));
+    chunkLines = [];
+    chunkQuoteDepth = -1;
+  };
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx]!;
+    if (refDefLines.has(idx) || line.trim() === "") {
+      flush();
+      continue;
+    }
+    const { quoteDepth, startsListItem, isAtxHeading, isThematicBreak, isSetextUnderline, inner } = inspectBlockBoundary(line);
+    if (inner === "") {
+      flush();
+      continue;
+    }
+    if (isSetextUnderline && chunkLines.length > 0 && quoteDepth === chunkQuoteDepth && !startsListItem) {
+      // Setext underline closes the preceding heading block; following lines start a fresh block.
+      flush();
+      continue;
+    }
+    if (isAtxHeading) {
+      flush();
+      blocks.push(inner);
+      continue;
+    }
+    if (isThematicBreak) {
+      flush();
+      continue;
+    }
+    if (startsListItem || (chunkQuoteDepth !== -1 && quoteDepth > chunkQuoteDepth)) {
+      flush();
+    }
+    chunkLines.push(inner);
+    if (chunkQuoteDepth === -1) chunkQuoteDepth = quoteDepth;
+  }
+  flush();
+  return blocks;
+}
+
+/**
+ * Match a CommonMark inline link/image destination and optional quoted/parenthesized title
+ * starting at `(` (`openParen`), returning the index of the closing `)` or -1 if invalid.
+ * Runs in amortized O(n) time across a block using precomputed non-whitespace `matchingParen`.
+ */
+function matchInlineDestinationEnd(para: string, openParen: number, matchingParen: Map<number, number>): number {
+  const len = para.length;
+  let p = openParen + 1;
+  const skipWs = (): boolean => {
+    const start = p;
+    while (p < len && (para[p] === " " || para[p] === "\t" || para[p] === "\n")) p++;
+    return p > start;
+  };
+  skipWs();
+  if (p >= len) return -1;
+  if (para[p] === ")") return p;
+  if (para[p] === "<") {
+    p++;
+    while (p < len && para[p] !== ">" && para[p] !== "\n" && para[p] !== "<") {
+      p += para[p] === "\\" && p + 1 < len ? 2 : 1;
+    }
+    if (p >= len || para[p] !== ">") return -1;
+    p++;
+  } else {
+    while (p < len && para[p] !== " " && para[p] !== "\t" && para[p] !== "\n") {
+      if (para[p] === "\\" && p + 1 < len) {
+        p += 2;
+        continue;
+      }
+      if (para[p] === "(") {
+        const close = matchingParen.get(p);
+        if (close === undefined) return -1;
+        p = close + 1;
+        continue;
+      }
+      if (para[p] === ")") return p;
+      p++;
+    }
+  }
+  const hadWs = skipWs();
+  if (p >= len) return -1;
+  if (para[p] === ")") return p;
+  if (!hadWs) return -1;
+  const opener = para[p]!;
+  if (opener === '"' || opener === "'") {
+    p++;
+    while (p < len && para[p] !== opener) {
+      p += para[p] === "\\" && p + 1 < len ? 2 : 1;
+    }
+    if (p >= len || para[p] !== opener) return -1;
+    p++;
+  } else if (opener === "(") {
+    p++;
+    while (p < len && para[p] !== ")" && para[p] !== "(") {
+      p += para[p] === "\\" && p + 1 < len ? 2 : 1;
+    }
+    if (p >= len || para[p] !== ")") return -1;
+    p++;
+  } else {
+    return -1;
+  }
+  skipWs();
+  return p < len && para[p] === ")" ? p : -1;
+}
+
+/**
+ * Scan one inline-eligible block left-to-right in strict O(n) time, respecting CommonMark inline
+ * code span, link destination/title, and image boundaries together:
+ * - Balanced inline code spans are masked and skipped so `![...]`, `<img>`, and `~~` inside code
+ *   do not veto while preserving flanking delimiters around code (e.g. `` ~~`old_setting`~~ ``).
+ * - Matched image destinations/titles (including titles containing backticks or unmatched parens)
+ *   return `hasImage: true` immediately without being corrupted by later backticks.
+ * - Matched ordinary link destinations/titles are masked and skipped so literal `![...]`, `<img>`,
+ *   or `~~` inside a link URL or title never trigger false vetoes.
+ */
+function scanInlineBlock(
+  rawBlock: string,
+  refDefs: Set<string>,
+): { hasImage: boolean; prose: string } {
+  const runsByLen = new Map<number, number[]>();
+  if (rawBlock.includes("`")) {
+    for (let i = 0; i < rawBlock.length;) {
+      if (rawBlock[i] !== "`") {
+        i++;
+        continue;
+      }
+      const start = i;
+      while (i < rawBlock.length && rawBlock[i] === "`") i++;
+      const len = i - start;
+      const list = runsByLen.get(len);
+      if (list) list.push(start);
+      else runsByLen.set(len, [start]);
+    }
+  }
+  const cursorByLen = new Map<number, number>();
+
+  const matchingParen = new Map<number, number>();
+  if (rawBlock.includes("(")) {
+    const parenStack: number[] = [];
+    for (let i = 0; i < rawBlock.length; i++) {
+      const ch = rawBlock[i]!;
+      if (ch === "\\" && i + 1 < rawBlock.length) {
+        i++;
+        continue;
+      }
+      if (ch === " " || ch === "\t" || ch === "\n") {
+        parenStack.length = 0;
+        continue;
+      }
+      if (ch === "(") parenStack.push(i);
+      else if (ch === ")" && parenStack.length > 0) matchingParen.set(parenStack.pop()!, i);
+    }
+  }
+
+  const maskedRanges: { start: number; end: number }[] = [];
+  const bracketStack: { pos: number; isImage: boolean; hasNestedBracket: boolean }[] = [];
+  const pushBracket = (pos: number, isImage: boolean): void => {
+    if (bracketStack.length > 0) bracketStack[bracketStack.length - 1]!.hasNestedBracket = true;
+    bracketStack.push({ pos, isImage, hasNestedBracket: false });
+  };
+  for (let i = 0; i < rawBlock.length; i++) {
+    const ch = rawBlock[i]!;
+    if (ch === "\\" && i + 1 < rawBlock.length) {
+      i++;
+      continue;
+    }
+    if (ch === "`") {
+      let openEnd = i;
+      while (openEnd < rawBlock.length && rawBlock[openEnd] === "`") openEnd++;
+      const tickCount = openEnd - i;
+      const positions = runsByLen.get(tickCount);
+      if (positions) {
+        let idx = cursorByLen.get(tickCount) ?? 0;
+        while (idx < positions.length && positions[idx]! < openEnd) idx++;
+        cursorByLen.set(tickCount, idx);
+        if (idx < positions.length) {
+          const closeStart = positions[idx]!;
+          cursorByLen.set(tickCount, idx + 1);
+          const spanEnd = closeStart + tickCount;
+          maskedRanges.push({ start: i, end: spanEnd });
+          i = spanEnd - 1;
+          continue;
+        }
+      }
+      i = openEnd - 1;
+      continue;
+    }
+    if (ch === "!" && rawBlock[i + 1] === "[") {
+      pushBracket(i, true);
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      pushBracket(i, false);
+      continue;
+    }
+    if (ch !== "]" || bracketStack.length === 0) continue;
+    const open = bracketStack.pop()!;
+    if (!open.isImage) {
+      if (rawBlock[i + 1] === "(") {
+        const end = matchInlineDestinationEnd(rawBlock, i + 1, matchingParen);
+        if (end !== -1) {
+          maskedRanges.push({ start: i + 1, end: end + 1 });
+          i = end;
+        }
+      }
+      continue;
+    }
+    if (rawBlock[i + 1] === "(") {
+      if (matchInlineDestinationEnd(rawBlock, i + 1, matchingParen) !== -1) {
+        return { hasImage: true, prose: "" };
+      }
+    }
+    if (refDefs.size === 0) continue;
+    if (rawBlock[i + 1] === "[") {
+      let j = i + 2;
+      while (j < rawBlock.length) {
+        if (rawBlock[j] === "\\" && j + 1 < rawBlock.length) {
+          j += 2;
+          continue;
+        }
+        if (rawBlock[j] === "[") {
+          j = -1;
+          break;
+        }
+        if (rawBlock[j] === "]") break;
+        j++;
+      }
+      if (j !== -1 && j < rawBlock.length && rawBlock[j] === "]") {
+        const refLen = j - (i + 2);
+        if (refLen === 0) {
+          const altLen = i - (open.pos + 2);
+          if (!open.hasNestedBracket && altLen > 0 && altLen <= MAX_REF_LABEL_LEN) {
+            const alt = rawBlock.slice(open.pos + 2, i);
+            if (alt.trim() && refDefs.has(normalizeRefLabel(alt))) return { hasImage: true, prose: "" };
+          }
+        } else if (refLen <= MAX_REF_LABEL_LEN) {
+          const ref = rawBlock.slice(i + 2, j);
+          if (ref.trim() && refDefs.has(normalizeRefLabel(ref))) return { hasImage: true, prose: "" };
+        }
+      }
+    } else {
+      const altLen = i - (open.pos + 2);
+      if (!open.hasNestedBracket && altLen > 0 && altLen <= MAX_REF_LABEL_LEN) {
+        const alt = rawBlock.slice(open.pos + 2, i);
+        if (alt.trim() && refDefs.has(normalizeRefLabel(alt))) return { hasImage: true, prose: "" };
+      }
+    }
+  }
+
+  let prose = rawBlock;
+  if (maskedRanges.length > 0) {
+    let out = "";
+    let cursor = 0;
+    for (const range of maskedRanges) {
+      if (range.start > cursor) out += rawBlock.slice(cursor, range.start);
+      for (let k = range.start; k < range.end; k++) out += rawBlock[k] === "\n" ? "\n" : "x";
+      cursor = range.end;
+    }
+    if (cursor < rawBlock.length) out += rawBlock.slice(cursor);
+    prose = out;
+  }
+  if (prose.includes("<")) {
+    prose = prose.replace(ANGLE_AUTOLINK, match => "x".repeat(match.length));
+  }
+  return { hasImage: false, prose };
+}
+
+function isWsOrEdge(ch: string | undefined): boolean {
+  return ch === undefined || WHITESPACE.test(ch);
+}
+
+function isPunct(ch: string | undefined): boolean {
+  return ch !== undefined && UNICODE_PUNCT.test(ch);
+}
+
+/**
+ * Whether a single inline-eligible block (with inline code, link destinations, and autolinks
+ * masked) contains paired GFM strikethrough (`~~...~~`), following CommonMark/GFM flanking
+ * delimiter rules so literal double tildes (`~~mask`, `/tmp/~~backup`, `\~~text\~~`) do not veto.
+ */
+function hasStrikethroughInBlock(block: string): boolean {
+  if (!block.includes("~~")) return false;
+  let hasOpen = false;
+  let i = 0;
+  while (i < block.length) {
+    if (block[i] === "\\" && i + 1 < block.length) {
+      i += 2;
+      continue;
+    }
+    if (block[i] !== "~") {
+      i++;
+      continue;
+    }
+    let end = i;
+    while (end < block.length && block[end] === "~") end++;
+    if (end - i === 2) {
+      const prev = i > 0 ? block[i - 1] : undefined;
+      const next = end < block.length ? block[end] : undefined;
+      const leftFlanking = !isWsOrEdge(next) && (!isPunct(next) || isWsOrEdge(prev) || isPunct(prev));
+      const rightFlanking = !isWsOrEdge(prev) && (!isPunct(prev) || isWsOrEdge(next) || isPunct(next));
+      if (hasOpen && rightFlanking) return true;
+      if (leftFlanking) hasOpen = true;
+    }
+    i = end;
   }
   return false;
 }
 
 /**
- * Whether the written reply holds something no spoken version can carry: a link (with or without
- * a scheme), a path, inline code, a fenced block, a Markdown table or an image. Decided from the
- * written text alone, so a restarted daemon decides the same way. Deliberately conservative: a
- * false veto files a reply that did not need filing, never the reverse.
- *
- * When `narrowAndOr` is true (Focused Inbox Phase 2), the standalone conjunction "and/or" is not
- * treated as a path while unfamiliar slash tokens remain vetoed, and raw HTML tags or footnotes
- * are also vetoed.
+ * Whether the written reply holds a non-speakable visual block that speech cannot convey: a
+ * fenced code block (top-level or nested inside blockquotes/lists), a Markdown table, an image
+ * (inline, reference-style, or HTML `<img>`), or paired GFM strikethrough (`~~...~~`). Incidental
+ * written formatting (inline code, filenames, file paths, headings, lists, links, and literal
+ * double tildes such as `~~mask` or `/tmp/~~backup`) does not veto `covers: true`, so natural
+ * spoken replies paired with formatted written replies can suppress under `replyFiling: "unspoken"`.
+ * Decided from the written text alone in linear time so a restarted daemon decides the same way.
  */
-export function replyHoldsUnspokenContent(text: string, options: { narrowAndOr?: boolean } = {}): boolean {
-  if ([SCHEME_LINK, MARKDOWN_LINK, IMAGE, FENCE, INLINE_CODE, TABLE].some(rule => rule.test(text))) return true;
-  if (holdsBareLink(text)) return true;
-  const pathInput = options.narrowAndOr ? text.replace(STANDALONE_AND_OR, "and or") : text;
-  if (PATH.test(pathInput)) return true;
-  // Strikethrough (`~~...~~`) conveys withdrawn text that plain speech cannot represent reliably.
-  if (options.narrowAndOr && (RAW_HTML_TAG.test(text) || FOOTNOTE_REF.test(text) || text.includes("~~"))) return true;
+export function replyHoldsUnspokenContent(text: string): boolean {
+  const normalized = text.replace(/\r\n/gu, "\n");
+  const refDefs = new Set<string>();
+  const refDefLines = new Set<number>();
+  const lines = normalized.split("\n");
+  let prevCells = 0;
+  let prevQuoteDepth = -1;
+  let prevListIndent = 0;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx]!;
+    const parsed = parseLinePrefix(line);
+    if (BACKTICK_FENCE.test(parsed.rest) || TILDE_FENCE.test(parsed.rest)) return true;
+
+    // Check GFM table delimiter row against the preceding candidate header before consuming any
+    // list markers on this line, keeping headers within the same blockquote and list item.
+    if (prevCells > 0 && !parsed.hasNestedQuote && prevQuoteDepth === parsed.quoteDepth) {
+      const startsSiblingListItem =
+        prevListIndent > 0 &&
+        parsed.afterQuotesIndent < prevListIndent &&
+        parsed.afterQuotesPos < line.length &&
+        listMarkerEndAt(line, parsed.afterQuotesPos) !== -1;
+      if (!startsSiblingListItem) {
+        const candidateDelim = line.slice(parsed.afterQuotesPos);
+        if (TABLE_DELIMITER.test(candidateDelim) && countTableCells(candidateDelim) === prevCells) {
+          return true;
+        }
+      }
+    }
+
+    if (refDefLines.has(idx)) {
+      prevCells = 0;
+      prevQuoteDepth = parsed.quoteDepth;
+      prevListIndent = parsed.startsListItem
+        ? parsed.listContentIndent
+        : parsed.afterQuotesIndent >= prevListIndent
+          ? prevListIndent
+          : 0;
+      continue;
+    }
+
+    let isRefDef = false;
+    const opener = matchRefLabelOpener(parsed.rest);
+    if (opener) {
+      let afterWs = opener.afterColon;
+      while (afterWs < parsed.rest.length && (parsed.rest[afterWs] === " " || parsed.rest[afterWs] === "\t")) afterWs++;
+      if (afterWs < parsed.rest.length) {
+        const destKind = matchRefDestLine(parsed.rest, afterWs);
+        if (destKind) {
+          isRefDef = true;
+          refDefs.add(normalizeRefLabel(opener.label));
+          refDefLines.add(idx);
+          if (destKind === "dest-only" && idx + 1 < lines.length) {
+            const next = parseLinePrefix(lines[idx + 1]!);
+            if (!next.hasNestedQuote && next.quoteDepth === parsed.quoteDepth && !next.startsListItem && isRefTitleToEol(next.rest, 0)) {
+              refDefLines.add(idx + 1);
+            }
+          }
+        }
+      } else if (idx + 1 < lines.length) {
+        const next = parseLinePrefix(lines[idx + 1]!);
+        if (!next.hasNestedQuote && next.quoteDepth === parsed.quoteDepth && !next.startsListItem) {
+          const destKind = matchRefDestLine(next.rest, 0);
+          if (destKind) {
+            isRefDef = true;
+            refDefs.add(normalizeRefLabel(opener.label));
+            refDefLines.add(idx);
+            refDefLines.add(idx + 1);
+            if (destKind === "dest-only" && idx + 2 < lines.length) {
+              const titleLine = parseLinePrefix(lines[idx + 2]!);
+              if (!titleLine.hasNestedQuote && titleLine.quoteDepth === parsed.quoteDepth && !titleLine.startsListItem && isRefTitleToEol(titleLine.rest, 0)) {
+                refDefLines.add(idx + 2);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    prevCells = !isRefDef && parsed.rest.trim().length > 0 ? countTableCells(parsed.rest) : 0;
+    prevQuoteDepth = parsed.quoteDepth;
+    prevListIndent = parsed.hasNestedQuote
+      ? 0
+      : parsed.startsListItem
+        ? parsed.listContentIndent
+        : parsed.afterQuotesIndent >= prevListIndent
+          ? prevListIndent
+          : 0;
+  }
+  for (const rawBlock of splitInlineBlocks(lines, refDefLines)) {
+    if (!rawBlock.includes("![") && !rawBlock.includes("~~") && !HTML_IMAGE.test(rawBlock)) continue;
+    const { hasImage, prose } = scanInlineBlock(rawBlock, refDefs);
+    if (hasImage || HTML_IMAGE.test(prose) || hasStrikethroughInBlock(prose)) return true;
+  }
   return false;
 }
 
@@ -117,464 +778,30 @@ export type ReplyCoverageReason =
   | "cue-only"
   | "shortened-version"
   | "missing-spoken-text"
-  | "unspoken-structure"
-  | "unmatched-number"
-  | "polarity-mismatch"
-  | "unspoken-qualification"
-  | "unspoken-action"
-  | "unspoken-verification"
-  | "uncertain-paraphrase";
-
-const CONTRACTIONS: ReadonlyMap<string, readonly string[]> = new Map([
-  ["aren't", ["are", "not"]], ["can't", ["cannot"]], ["cannot", ["cannot"]], ["couldn't", ["could", "not"]],
-  ["didn't", ["did", "not"]], ["doesn't", ["does", "not"]], ["don't", ["do", "not"]], ["hadn't", ["had", "not"]],
-  ["hasn't", ["has", "not"]], ["haven't", ["have", "not"]], ["i'll", ["i", "will"]], ["i'm", ["i", "am"]],
-  ["i've", ["i", "have"]], ["isn't", ["is", "not"]], ["it's", ["it", "is"]], ["let's", ["let", "us"]],
-  ["shouldn't", ["should", "not"]], ["that's", ["that", "is"]], ["there's", ["there", "is"]],
-  ["they're", ["they", "are"]], ["they've", ["they", "have"]], ["wasn't", ["was", "not"]], ["we'll", ["we", "will"]],
-  ["we're", ["we", "are"]], ["we've", ["we", "have"]], ["weren't", ["were", "not"]], ["what's", ["what", "is"]],
-  ["who's", ["who", "is"]], ["won't", ["will", "not"]], ["wouldn't", ["would", "not"]], ["you're", ["you", "are"]],
-  ["you've", ["you", "have"]],
-]);
-
-const ONES_WORDS: ReadonlyMap<string, number> = new Map([
-  ["zero", 0], ["one", 1], ["two", 2], ["three", 3], ["four", 4], ["five", 5], ["six", 6], ["seven", 7], ["eight", 8], ["nine", 9],
-  ["ten", 10], ["eleven", 11], ["twelve", 12], ["thirteen", 13], ["fourteen", 14], ["fifteen", 15], ["sixteen", 16],
-  ["seventeen", 17], ["eighteen", 18], ["nineteen", 19],
-]);
-const TENS_WORDS: ReadonlyMap<string, number> = new Map([
-  ["twenty", 20], ["thirty", 30], ["forty", 40], ["fifty", 50], ["sixty", 60], ["seventy", 70], ["eighty", 80], ["ninety", 90],
-]);
-
-const NEGATION_AND_FAILURE_TOKENS = new Set([
-  "no", "not", "never", "none", "nothing", "neither", "nor", "without", "cannot",
-  "fail", "failed", "failing", "failure", "failures", "broken", "refused", "rejected",
-  "denied", "blocked", "unable", "error", "errors", "crash", "crashed", "timeout",
-  "aborted", "cancelled", "canceled", "untested", "unverified", "skipped", "incomplete",
-  "missing", "wrong", "invalid", "unsafe", "minus", "negative",
-]);
-
-const POSITIVE_OUTCOME_TOKENS = new Set([
-  "passed", "passing", "pass", "succeeded", "success", "green", "clean", "ready",
-  "fixed", "resolved", "merged", "approved", "complete", "completed",
-]);
-
-const QUALIFICATION_TOKENS = new Set([
-  "except", "however", "although", "though", "unless", "caveat", "caveats", "warning",
-  "warnings", "caution", "note", "notes", "but", "yet", "still", "only", "partial",
-  "partially", "flaky", "limited", "limitation", "limitations", "pending", "waiting",
-  "remaining", "left", "workaround", "regression", "risk", "risks", "otherwise", "instead",
-  "unfortunately", "degraded", "fallback", "stale",
-]);
-
-const ACTION_TOKENS = new Set([
-  "todo", "next", "need", "needs", "needed", "must", "should", "please", "review",
-  "approve", "merge", "rerun", "retry", "check", "verify", "confirm", "followup",
-  "action", "manually", "manual", "deploy", "restart", "install", "update", "fix",
-  "rebase", "push", "open", "run", "wait",
-]);
-
-const VERIFICATION_TOKENS = new Set([
-  "commit", "sha", "pr", "pull", "issue", "branch", "tag", "build", "job", "check",
-  "checks", "test", "tests", "spec", "specs", "suite", "lint", "typecheck", "coverage",
-  "log", "logs", "trace", "diff", "exit", "status", "code", "line", "lines", "file",
-  "files", "port", "endpoint", "route", "schema", "migration", "version", "http",
-  "https", "url", "link", "ci", "pipeline", "workflow", "canary", "staging", "prod",
-  "production",
-]);
-
-const CLAUSE_BREAK = "\n";
-
-const OPERATOR_CANONICAL: ReadonlyMap<string, string> = new Map([
-  ["\u2264", "<="],
-  ["\u2265", ">="],
-  ["\u2260", "!="],
-]);
-
-// Closed-list capitalization helper: allows expanding ordinary English contractions ("Don't")
-// and small cardinal words ("Three") at sentence start without folding arbitrary identifiers
-// ("Prod", "Staging", "MODE") to lowercase.
-const PLAIN_TITLE_OR_LOWER = /^(?:\p{Lu}?\p{Ll}+(?:'\p{Ll}+)?)$/u;
-
-// Line-start Markdown list markers ("- ", "+ ") must not be stripped when they can be a numeric
-// sign ("- 5 dollars", "-  5 dollars", "- \u00A05 volts", "- ５ volts", "+ $5", "- .5", "- five dollars").
-// Consume the entire horizontal whitespace run (`(?![ \t\u00A0])`) before checking so the regex cannot backtrack around it.
-const SIGNED_VALUE_LOOKAHEAD = String.raw`(?![ \t\u00A0]*(?:[$€£¥][ \t\u00A0]*)?(?:\.?\p{Nd}|[+-]|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)(?![\p{L}\p{N}\p{M}])))`;
-const LINE_START_PREFIX_WITH_START = new RegExp(
-  String.raw`(?:^|(?<=\n))[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]*|\*[ \t]+|[-+][ \t]+(?![ \t\u00A0])` + SIGNED_VALUE_LOOKAHEAD + `)`,
-  "giu",
-);
-const LINE_START_PREFIX_AFTER_NEWLINE = new RegExp(
-  String.raw`(?<=\n)[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]*|\*[ \t]+|[-+][ \t]+(?![ \t\u00A0])` + SIGNED_VALUE_LOOKAHEAD + `)`,
-  "giu",
-);
-
-const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
-
-interface CoverageSegment {
-  quoted: boolean;
-  text: string;
-  startsAtLineStart: boolean;
-}
-
-/**
- * Split text into alternating prose and exact quoted literal segments BEFORE any prose
- * normalization runs, in strict O(n) time. Preserves exact internal whitespace, punctuation,
- * formatting characters (such as `"use *beta*"` or `"dry  run"`), and casing inside quoted spans.
- */
-function splitQuotedSegments(text: string): CoverageSegment[] {
-  const segments: CoverageSegment[] = [];
-  let cursor = 0;
-  let proseStart = 0;
-  let proseStartsAtLineStart = true;
-  let noMoreDouble = false;
-  let noMoreSingle = false;
-
-  const flushProse = (end: number) => {
-    if (end > proseStart) {
-      segments.push({
-        quoted: false,
-        text: text.slice(proseStart, end),
-        startsAtLineStart: proseStartsAtLineStart,
-      });
-    }
-  };
-
-  while (cursor < text.length) {
-    const ch = text[cursor]!;
-    const isDoubleOpen = ch === "\"" || ch === "\u201C";
-    const isSingleOpen = ch === "'" || ch === "\u2018";
-    if (!isDoubleOpen && !isSingleOpen) {
-      cursor++;
-      continue;
-    }
-    if (isDoubleOpen && noMoreDouble) {
-      cursor++;
-      continue;
-    }
-    if (isSingleOpen) {
-      if (noMoreSingle) {
-        cursor++;
-        continue;
-      }
-      const prev = cursor > 0 ? text[cursor - 1]! : "";
-      // Word-internal or trailing apostrophes ("don't", "tests'", "5'") do not open a quoted literal.
-      if (prev && WORD_CHAR.test(prev)) {
-        cursor++;
-        continue;
-      }
-    }
-    // Scan forward for matching unescaped closing quote. If none exists, memoize so worst-case work stays O(n).
-    let close = -1;
-    let escaped = false;
-    for (let j = cursor + 1; j < text.length; j++) {
-      const c = text[j]!;
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (c === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (isDoubleOpen) {
-        if (c === "\"" || c === "\u201D") {
-          close = j;
-          break;
-        }
-      } else if (c === "'" || c === "\u2019") {
-        const next = j + 1 < text.length ? text[j + 1]! : "";
-        // Do not close a single-quoted span on an internal contraction apostrophe ("'don't'").
-        if (next && WORD_CHAR.test(next)) continue;
-        close = j;
-        break;
-      }
-    }
-    if (close === -1) {
-      if (isDoubleOpen) noMoreDouble = true;
-      else noMoreSingle = true;
-      cursor++;
-      continue;
-    }
-    flushProse(cursor);
-    const quoteChar = isDoubleOpen ? "\"" : "'";
-    const inner = text.slice(cursor + 1, close);
-    segments.push({
-      quoted: true,
-      text: `\0Q${quoteChar}${inner}${quoteChar}`,
-      startsAtLineStart: false,
-    });
-    cursor = close + 1;
-    proseStart = cursor;
-    proseStartsAtLineStart = false;
-  }
-  flushProse(text.length);
-  return segments;
-}
-
-function expandClosedContraction(token: string, atSentenceStart: boolean): readonly string[] | null {
-  if (!PLAIN_TITLE_OR_LOWER.test(token)) return null;
-  const lower = token.toLowerCase();
-  if (lower !== token && !atSentenceStart) return null;
-  const expanded = CONTRACTIONS.get(lower);
-  if (!expanded) return null;
-  if (lower !== token) {
-    const first = expanded[0]!;
-    return [first.charAt(0).toUpperCase() + first.slice(1), ...expanded.slice(1)];
-  }
-  return expanded;
-}
-
-function cardinalWordValue(word: string, atSentenceStart: boolean, table: ReadonlyMap<string, number>): number | undefined {
-  if (!PLAIN_TITLE_OR_LOWER.test(word)) return undefined;
-  const lower = word.toLowerCase();
-  if (lower !== word && !atSentenceStart) return undefined;
-  return table.get(lower);
-}
-
-/**
- * Normalize prose into a linear token sequence for conservative coverage checks. Captures quoted
- * literals verbatim before prose normalization, strips only proven incidental Markdown formatting
- * (headings, quote/list markers that cannot be numeric signs, paired word emphasis, ordinary
- * punctuation) and normalizes standalone "and/or", closed-list contractions and small English
- * cardinals, while preserving exact token casing, commas, quotation contents, clause/sentence
- * boundaries, numeric signs and comparison/math/currency symbols so limits, negation scope,
- * arguments or case-sensitive values cannot silently drop or shift.
- */
-function tokenizeForCoverage(text: string): string[] {
-  const segments = splitQuotedSegments(text);
-  const raw: string[] = [];
-  const rawQuoted: boolean[] = [];
-  // Preserve exponentiation/comparison/equality operators, unary & separated numeric signs
-  // ("- 5", "− 5", "- ５", "- $5", "$ -5", "-.5"), leading-dot decimals (".5"), subtraction &
-  // ranges ("8-3", "x-y", "8000–8005"), factorial ("5!"), grouping brackets, commas, colons
-  // ("Do not: Restart" vs "Do not. Restart"), unmatched quotes, question marks ("Deploy to production?"
-  // vs "Deploy to production."), Unicode combining marks ("cafe\u0301" vs "cafe"),
-  // currency/percentages/per-mille/per-ten-thousand, clause/sentence breaks, and Unicode/math symbols.
-  const tokenPattern = /\*\*|<=|>=|!==|===|!=|==|~=|(?<![\p{L}\p{N}\p{M}])(?:[+-][ \t\u00A0]*(?:[$€£¥][ \t\u00A0]*)?|[$€£¥][ \t\u00A0]*[+-][ \t\u00A0]*)(?:\p{Nd}+(?:[.:,]\p{Nd}+)*|\.\p{Nd}+)[%‰‱]?|(?<![\p{L}\p{N}\p{M}])[$€£¥][ \t\u00A0]*(?:\p{Nd}+(?:[.:,]\p{Nd}+)*|\.\p{Nd}+)[%‰‱]?|(?<![\p{L}\p{N}\p{M}])\.\p{Nd}+[%‰‱]?|\p{Nd}+(?:[.:,]\p{Nd}+)*[%‰‱]?|(?<=\p{Nd})!|[\p{L}\p{N}\p{M}]+(?:'[\p{L}\p{N}\p{M}]+)*|\?+|[.!;\n]+|[,:]|["'\-*_\u2013\u2014()[\]{}]|[\p{S}%‰‱&@#/\\]/gu;
-
-  for (const segment of segments) {
-    if (segment.quoted) {
-      raw.push(segment.text);
-      rawQuoted.push(true);
-      continue;
-    }
-    const prefixPattern = segment.startsAtLineStart ? LINE_START_PREFIX_WITH_START : LINE_START_PREFIX_AFTER_NEWLINE;
-    const plain = segment.text
-      .normalize("NFC")
-      .replace(STANDALONE_AND_OR, "and or")
-      .replace(prefixPattern, "")
-      .replace(/[\u2018\u2019]/gu, "'")
-      .replace(/[\u201C\u201D]/gu, "\"")
-      .replace(/\uFF1F/gu, "?")
-      .replace(/(?<![\p{L}\p{N}])\u2212[ \t]*(?=\p{L})/gu, "minus ")
-      .replace(/\u2212/gu, "-")
-      // Strip only paired bold/italic Markdown emphasis flanking prose words, leaving strikethrough
-      // (`~~`), exponentiation (`2**3`, `x**y`), multiplication (`2 * 3`), ranges (`8000–8005`), and
-      // underscores inside identifiers (`foo_bar`) intact. Because the negated body class excludes
-      // `*`, `_`, and `\n`, candidate emphasis spans cannot overlap and matching stays O(n).
-      .replace(/(^|[\s(])(\*\*|__)(?=\p{L})([^*\n_]+?)\2(?=[\s).,!?;:]|$)/gu, "$1$3")
-      .replace(/(^|[\s(])([*_])(?=\p{L})([^*\n_]+?)\2(?=[\s).,!?;:]|$)/gu, "$1$3");
-
-    for (const match of plain.matchAll(tokenPattern)) {
-      const token = match[0];
-      if (token === ",") {
-        if (raw.length > 0 && raw.at(-1) !== "," && raw.at(-1) !== CLAUSE_BREAK && raw.at(-1) !== "?") {
-          raw.push(",");
-          rawQuoted.push(false);
-        }
-        continue;
-      }
-      if (/^\?+$/u.test(token)) {
-        if (raw.at(-1) !== "?") {
-          raw.push("?");
-          rawQuoted.push(false);
-        }
-        continue;
-      }
-      if (token === ":") {
-        if (raw.length > 0 && raw.at(-1) !== CLAUSE_BREAK && raw.at(-1) !== "?") {
-          raw.push(":");
-          rawQuoted.push(false);
-        }
-        continue;
-      }
-      if (token === "!" && match.index !== undefined && match.index > 0 && /\p{Nd}/u.test(plain[match.index - 1]!)) {
-        raw.push("!");
-        rawQuoted.push(false);
-        continue;
-      }
-      if (/^[.!;\n]+$/u.test(token)) {
-        if (raw.length > 0 && raw.at(-1) !== CLAUSE_BREAK && raw.at(-1) !== "?") {
-          raw.push(CLAUSE_BREAK);
-          rawQuoted.push(false);
-        }
-        continue;
-      }
-      const canonicalOp = OPERATOR_CANONICAL.get(token);
-      if (canonicalOp) {
-        raw.push(canonicalOp);
-        rawQuoted.push(false);
-        continue;
-      }
-      if (/^(?:[+-]|[$€£¥]).*\p{Nd}/u.test(token)) {
-        const compact = token.replace(/[ \t\u00A0]+/gu, "");
-        raw.push(compact.replace(/^([$€£¥])([+-])/u, "$2$1"));
-        rawQuoted.push(false);
-        continue;
-      }
-      const atSentenceStart = raw.length === 0 || raw.at(-1) === CLAUSE_BREAK || raw.at(-1) === "?";
-      const expanded = expandClosedContraction(token, atSentenceStart);
-      if (expanded) {
-        for (const part of expanded) {
-          raw.push(part);
-          rawQuoted.push(false);
-        }
-      } else {
-        raw.push(token);
-        rawQuoted.push(false);
-      }
-    }
-  }
-  while (raw.length > 0 && !rawQuoted.at(-1) && (raw.at(-1) === CLAUSE_BREAK || raw.at(-1) === ",")) {
-    raw.pop();
-    rawQuoted.pop();
-  }
-  const normalized: string[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const word = raw[i]!;
-    if (rawQuoted[i]) {
-      normalized.push(word);
-      continue;
-    }
-    if (word === CLAUSE_BREAK) {
-      if (normalized.length > 0 && normalized.at(-1) !== CLAUSE_BREAK && normalized.at(-1) !== "?") normalized.push(CLAUSE_BREAK);
-      continue;
-    }
-    const atSentenceStart = normalized.length === 0 || normalized.at(-1) === CLAUSE_BREAK || normalized.at(-1) === "?";
-    const tens = cardinalWordValue(word, atSentenceStart, TENS_WORDS);
-    if (tens !== undefined) {
-      const next = !rawQuoted[i + 1] ? raw[i + 1] : undefined;
-      const ones = next !== undefined ? cardinalWordValue(next, false, ONES_WORDS) : undefined;
-      if (ones !== undefined && ones >= 1 && ones <= 9) {
-        normalized.push(String(tens + ones));
-        i++;
-        continue;
-      }
-      normalized.push(String(tens));
-      continue;
-    }
-    const ones = cardinalWordValue(word, atSentenceStart, ONES_WORDS);
-    if (ones !== undefined) {
-      normalized.push(String(ones));
-      continue;
-    }
-    normalized.push(word);
-  }
-  while (normalized.at(-1) === CLAUSE_BREAK) normalized.pop();
-  return normalized;
-}
-
-function isNumericToken(token: string): boolean {
-  return /\p{Nd}/u.test(token);
-}
+  | "unspoken-structure";
 
 /**
  * Pure coverage decision shared by immediate playback, destination cues and held replay.
  *
- * Legacy mode (`strict: false`, default when `focused-inbox` is off): requires `covers: true`,
- * non-cue, longest supplied version and no structural veto (`replyHoldsUnspokenContent`).
- *
- * Strict mode (`strict: true`, active under `focused-inbox`): evaluates the entire written final
- * before truncation, narrows only standalone "and/or" while keeping unfamiliar slash tokens vetoed,
- * and conservatively rejects unmatched numbers, polarity/negation contradictions, unspoken
- * qualifications, remaining steps, verification references and uncertain paraphrases in linear time.
+ * Trusts the agent's `covers: true` attestation once the longest supplied spoken version (not a
+ * generic cue or shorter fallback) is selected and non-empty, vetoing only when the full written
+ * final (before truncation) contains a non-speakable visual block (`replyHoldsUnspokenContent`:
+ * fenced code block, Markdown table, image, or strikethrough). No spoken-vs-written text
+ * comparison or tokenization runs here; playback completion, muting, and interruptions are
+ * enforced by the speech and Reply managers.
  */
 export function evaluateReplyCoverage(
   reply: { covers: boolean; takeaway: string | null; spokenAnswer: string | null },
   spoken: ReplySpokenVersion,
   writtenText: string,
-  options: { strict?: boolean } = {},
 ): { complete: boolean; reason: ReplyCoverageReason | null } {
   if (!reply.covers) return { complete: false, reason: "covers-absent" };
   if (spoken === "cue") return { complete: false, reason: "cue-only" };
   if (spoken !== longestSuppliedVersion(reply)) return { complete: false, reason: "shortened-version" };
-  if (!options.strict) {
-    return replyHoldsUnspokenContent(writtenText)
-      ? { complete: false, reason: "unspoken-structure" }
-      : { complete: true, reason: null };
-  }
   const spokenText = (spoken === "spoken-answer" ? reply.spokenAnswer : reply.takeaway)?.trim() ?? "";
   if (!spokenText) return { complete: false, reason: "missing-spoken-text" };
-  if (replyHoldsUnspokenContent(writtenText, { narrowAndOr: true })) {
+  if (replyHoldsUnspokenContent(writtenText)) {
     return { complete: false, reason: "unspoken-structure" };
-  }
-  const writtenTokens = tokenizeForCoverage(writtenText);
-  const spokenTokens = tokenizeForCoverage(spokenText);
-  const writtenWords = writtenTokens.filter(token => token !== CLAUSE_BREAK);
-  const spokenWords = spokenTokens.filter(token => token !== CLAUSE_BREAK);
-  if (writtenWords.length === 0 || spokenWords.length === 0) {
-    return { complete: false, reason: "uncertain-paraphrase" };
-  }
-  const writtenSet = new Set(writtenWords);
-  const spokenSet = new Set(spokenWords);
-  const writtenLowerSet = new Set(writtenWords.map(token => token.toLowerCase()));
-  const spokenLowerSet = new Set(spokenWords.map(token => token.toLowerCase()));
-
-  for (const token of writtenSet) {
-    if (isNumericToken(token) && !spokenSet.has(token)) {
-      return { complete: false, reason: "unmatched-number" };
-    }
-  }
-  for (const token of spokenSet) {
-    if (isNumericToken(token) && !writtenSet.has(token)) {
-      return { complete: false, reason: "unmatched-number" };
-    }
-  }
-
-  let hasNegation = false;
-  for (const token of writtenLowerSet) {
-    if (NEGATION_AND_FAILURE_TOKENS.has(token)) {
-      hasNegation = true;
-      if (!spokenLowerSet.has(token)) return { complete: false, reason: "polarity-mismatch" };
-    }
-  }
-  for (const token of spokenLowerSet) {
-    if (NEGATION_AND_FAILURE_TOKENS.has(token)) {
-      hasNegation = true;
-      if (!writtenLowerSet.has(token)) return { complete: false, reason: "polarity-mismatch" };
-    }
-    if (POSITIVE_OUTCOME_TOKENS.has(token) && !writtenLowerSet.has(token)) {
-      return { complete: false, reason: "polarity-mismatch" };
-    }
-  }
-
-  for (const token of writtenLowerSet) {
-    if (QUALIFICATION_TOKENS.has(token) && !spokenLowerSet.has(token)) {
-      return { complete: false, reason: "unspoken-qualification" };
-    }
-  }
-  for (const token of writtenLowerSet) {
-    if (ACTION_TOKENS.has(token) && !spokenLowerSet.has(token)) {
-      return { complete: false, reason: "unspoken-action" };
-    }
-  }
-  for (const token of writtenLowerSet) {
-    if (VERIFICATION_TOKENS.has(token) && !spokenLowerSet.has(token)) {
-      return { complete: false, reason: "unspoken-verification" };
-    }
-  }
-
-  // Exact linear comparison of tokens (preserving articles, literal quoted arguments, case-sensitive
-  // values, commas, and clause/sentence breaks) so speech cannot drop words inside arguments,
-  // alter case-sensitive technical identifiers, or shift negation scope.
-  if (writtenTokens.length !== spokenTokens.length) {
-    return { complete: false, reason: hasNegation ? "polarity-mismatch" : "uncertain-paraphrase" };
-  }
-  for (let i = 0; i < writtenTokens.length; i++) {
-    if (writtenTokens[i] !== spokenTokens[i]) {
-      return { complete: false, reason: hasNegation ? "polarity-mismatch" : "uncertain-paraphrase" };
-    }
   }
   return { complete: true, reason: null };
 }
@@ -582,16 +809,15 @@ export function evaluateReplyCoverage(
 /**
  * O1 option A: a reply is fully spoken only when the agent attested `covers: true`, the line that
  * played was the longest version it supplied (not a shorter fallback, and never the generic cue),
- * and the written reply holds nothing a spoken version cannot carry. Whether the line played to
+ * and the written reply holds no non-speakable visual block. Whether the line played unmuted to
  * its end is the caller's half: a line that did not is never complete.
  */
 export function replyComplete(
   reply: { covers: boolean; takeaway: string | null; spokenAnswer: string | null },
   spoken: ReplySpokenVersion,
   writtenText: string,
-  options: { strict?: boolean } = {},
 ): boolean {
-  return evaluateReplyCoverage(reply, spoken, writtenText, options).complete;
+  return evaluateReplyCoverage(reply, spoken, writtenText).complete;
 }
 
 /**

@@ -148,20 +148,24 @@ function RepoSetupNeverSection(): React.JSX.Element {
             <li className="rs-never-row" key={repo.repoRoot}>
               <span className="rs-never-name">
                 <strong>{repo.repoName}</strong>
-                <span className="rs-never-path" title={repo.repoRoot}>{repo.repoRoot}</span>
+                <Tooltip label={repo.repoRoot}>
+                  <span className="rs-never-path">{repo.repoRoot}</span>
+                </Tooltip>
               </span>
               <time className="rs-never-when" dateTime={new Date(repo.neverAt).toISOString()}>
                 Marked {new Date(repo.neverAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
               </time>
-              <button
-                type="button"
-                className="btn"
-                aria-label={`Ask again for ${repo.repoName}`}
-                disabled={asking !== null}
-                onClick={() => void askAgain(repo.repoRoot, repo.repoName)}
-              >
-                Ask again
-              </button>
+              <Tooltip label="Clear Never for this repository, so the agent setup note can appear in the new-task form again">
+                <button
+                  type="button"
+                  className="btn"
+                  aria-label={`Ask again for ${repo.repoName}`}
+                  disabled={asking !== null}
+                  onClick={() => void askAgain(repo.repoRoot, repo.repoName)}
+                >
+                  Ask again
+                </button>
+              </Tooltip>
             </li>
           ))}
         </ul>

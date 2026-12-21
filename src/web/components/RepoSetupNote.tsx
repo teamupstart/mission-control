@@ -194,17 +194,21 @@ export function RepoSetupChoices({
         <span>{copy.line}</span>
       </p>
       <div className="rs-actions">
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onChoose("start")}>
-          {copy.start}
-        </button>
+        <Tooltip label="File a separate setup task for this repository. Your own task is not changed">
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onChoose("start")}>
+            {copy.start}
+          </button>
+        </Tooltip>
         <Tooltip label={copy.laterHint}>
           <button type="button" className="btn" disabled={busy} onClick={() => onChoose("later")}>
             {copy.later}
           </button>
         </Tooltip>
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChoose("never")}>
-          {copy.never}
-        </button>
+        <Tooltip label="Stop suggesting agent setup for this repository. Settings > Dispatch lists it, with Ask again">
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChoose("never")}>
+            {copy.never}
+          </button>
+        </Tooltip>
       </div>
     </div>
   );
@@ -236,18 +240,24 @@ export function RepoSetupReceiptBlock({
       </p>
       <div className="rs-actions">
         {link?.kind === "task" && (
-          <a className="settings-link rs-open" href={missionRouteHash({ page: "fleet", task: link.id })}
-            aria-label={`Open the setup task: ${link.title}`} onClick={() => onNavigate?.()}>
-            Open
-          </a>
+          <Tooltip label="Open the setup task">
+            <a className="settings-link rs-open" href={missionRouteHash({ page: "fleet", task: link.id })}
+              aria-label={`Open the setup task: ${link.title}`} onClick={() => onNavigate?.()}>
+              Open
+            </a>
+          </Tooltip>
         )}
         {link?.kind === "pull-request" && (
-          <a className="settings-link rs-open" href={link.url} target="_blank" rel="noopener noreferrer">
-            Open pull request
-          </a>
+          <Tooltip label="Open the earlier setup pull request on GitHub">
+            <a className="settings-link rs-open" href={link.url} target="_blank" rel="noopener noreferrer">
+              Open pull request
+            </a>
+          </Tooltip>
         )}
         {!link && (
-          <button type="button" className="btn btn-ghost" onClick={onDismiss}>Dismiss</button>
+          <Tooltip label="Hide this message">
+            <button type="button" className="btn btn-ghost" onClick={onDismiss}>Dismiss</button>
+          </Tooltip>
         )}
       </div>
     </div>

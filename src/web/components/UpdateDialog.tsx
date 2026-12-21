@@ -4,7 +4,9 @@ import {
   type UpdateDialogChoice,
   type UpdateDialogRequest,
 } from "@shared/update-dialog.ts";
+import { X } from "lucide-react";
 import type { UpdateSnapshot } from "@shared/update.ts";
+import { Icon } from "./Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -56,7 +58,7 @@ export function UpdateDialog({
             aria-label="Close"
             onClick={() => onAnswer(request.id, dismissal.choice)}
           >
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>

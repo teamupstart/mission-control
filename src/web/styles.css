@@ -8302,8 +8302,8 @@ a.btn {
 }
 .review-content {
   margin-bottom: 14px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   overflow: hidden;
   background: var(--bg-2);
 }
@@ -8376,26 +8376,18 @@ a.btn {
   font: inherit;
   font-size: 13px;
   color: var(--fg);
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  background: var(--control-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
   padding: 8px 11px;
   outline: none;
   resize: vertical;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 .note-input:focus,
 .answer-box:focus {
-  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
-}
-.btn-approve {
-  color: var(--on-accent);
-  background: var(--approve-fill);
-  border-color: var(--approve-fill);
-  font-weight: 600;
-}
-.btn-approve:hover:not(:disabled) {
-  background: var(--approve-fill-hover) !important;
-  border-color: var(--approve-fill-hover) !important;
+  border-color: var(--fg);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus-ring) 20%, transparent);
 }
 .btn-reject {
   color: var(--attention);
@@ -8463,9 +8455,9 @@ a.btn {
   margin-top: 6px;
 }
 .inbox-item {
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
   margin-bottom: 8px;
   background: var(--bg-2);
 }
@@ -9088,7 +9080,7 @@ a.btn {
   text-decoration: underline;
 }
 .agent-report-toggle:focus-visible {
-  outline: 2px solid var(--select);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   border-radius: 3px;
 }
@@ -9190,17 +9182,18 @@ a.btn {
   width: 100%;
   box-sizing: border-box;
   min-height: 60px;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
   color: var(--fg);
   font: inherit;
   font-size: 13px;
   resize: vertical;
+  transition: border-color 0.14s ease;
 }
 .agent-report-reply:focus-visible {
-  outline: 2px solid var(--select);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -9296,36 +9289,44 @@ a.btn {
 .inbox-split-tabs {
   flex: 0 0 auto;
   display: flex;
-  gap: 2px;
-  padding: 6px var(--modal-inset, 18px) 0;
-  border-bottom: 1px solid var(--border-soft);
+  align-items: center;
+  gap: 4px;
+  padding: 6px var(--modal-inset, 18px);
+  border-bottom: 1px solid var(--border);
 }
 .inbox-split-tab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.inbox-split-tab:hover {
+  color: var(--fg);
+  background: var(--surface-hover);
 }
 .inbox-split-tab.is-on {
   color: var(--fg);
   font-weight: 600;
-  border-bottom-color: var(--working);
+  background: var(--panel-2);
+  border-color: var(--border);
 }
 .inbox-split-tab:focus-visible {
-  outline: 2px solid var(--select);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
-  border-radius: 4px;
 }
 .inbox-split-count {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--dim);
 }
 .inbox-split {
@@ -9337,7 +9338,8 @@ a.btn {
 .inbox-split-list {
   overflow-y: auto;
   overscroll-behavior: contain;
-  border-right: 1px solid var(--border-soft);
+  padding: 6px 8px;
+  border-right: 1px solid var(--border);
   background: var(--bg-2);
 }
 .inbox-split-heading {
@@ -9346,7 +9348,7 @@ a.btn {
   align-items: center;
   justify-content: space-between;
   gap: 4px 8px;
-  padding: 12px 14px 4px;
+  padding: 10px 8px 4px;
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -9370,19 +9372,22 @@ a.btn {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 10px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--border-soft);
+  padding: 8px 10px;
+  margin-bottom: 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 .inbox-split-row:hover {
-  background: color-mix(in oklab, var(--working) 6%, var(--bg-2));
+  background: var(--surface-hover);
 }
 .inbox-split-row.is-selected {
-  background: color-mix(in oklab, var(--working) 12%, var(--bg-2));
-  box-shadow: inset 3px 0 0 var(--working);
+  background: var(--surface-active);
+  border-color: var(--surface-active-border);
 }
 .inbox-split-row:focus-visible {
-  outline: 2px solid var(--select);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 /* A list row's first line: who it is about (`InboxSubjectName`). */
@@ -9445,8 +9450,8 @@ a.btn {
   margin-top: 12px;
   padding: 10px;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
 }
 .inbox-split-unread {
   flex: 0 0 auto;
@@ -9463,6 +9468,7 @@ a.btn {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px var(--modal-inset, 18px) 18px;
+  background: var(--dialog-surface);
 }
 .inbox-split-pane:focus {
   outline: none;
@@ -9472,7 +9478,7 @@ a.btn {
   align-items: center;
   gap: 6px;
   padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border);
 }
 .inbox-split-kind {
   font-size: 11px;
@@ -9553,8 +9559,8 @@ a.btn {
   container-name: decisions;
 }
 .decision {
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   padding: 12px 14px;
   margin: 0;
   background: var(--bg-2);
@@ -9565,33 +9571,40 @@ a.btn {
 .decision-q {
   padding: 0;
   font-size: 13.5px;
-  font-weight: 640;
+  font-weight: 600;
   line-height: 1.4;
 }
 .decision-option {
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  padding: 7px 9px;
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
   cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
 }
 .decision-option.is-picked {
-  border-color: color-mix(in oklab, var(--attention) 55%, var(--border));
-  background: color-mix(in oklab, var(--attention) 8%, var(--bg-2));
+  border-color: var(--fg);
+  background: var(--surface-active);
 }
 .decision-option.decision-foreman-pick {
   border-color: color-mix(in oklab, var(--foreman) 45%, var(--border));
-  background: color-mix(in oklab, var(--foreman) 7%, var(--bg-2));
+  background: color-mix(in oklab, var(--foreman) 7%, var(--panel));
   box-shadow: inset 3px 0 0 color-mix(in oklab, var(--foreman) 78%, transparent);
 }
 .decision-option:hover {
-  border-color: color-mix(in oklab, var(--attention) 40%, var(--border));
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+.decision-option.is-picked:hover {
+  border-color: var(--fg);
+  background: var(--surface-active);
 }
 .decision-option input {
   margin-top: 2px;
-  accent-color: var(--attention);
+  accent-color: var(--primary-fill);
 }
 .decision-option-body {
   flex: 1;
@@ -9605,8 +9618,8 @@ a.btn {
   line-height: 1.35;
 }
 .decision-rec {
-  color: var(--attention);
-  font-weight: 620;
+  color: var(--muted);
+  font-weight: 600;
   font-size: 11.5px;
 }
 .decision-option-detail {
@@ -9695,23 +9708,24 @@ a.btn {
   resize: vertical;
   line-height: 1.48;
   color: var(--fg);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  background: var(--control-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
   padding: 8px 11px;
   outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 .decision-other.is-answering {
-  border-color: color-mix(in oklab, var(--attention) 60%, var(--border));
-  background: color-mix(in oklab, var(--attention) 4%, var(--bg));
+  border-color: var(--fg);
+  background: var(--control-surface);
 }
 .decision-other:focus,
 .decision-note:focus {
-  border-color: color-mix(in oklab, var(--attention) 55%, var(--border));
+  border-color: var(--fg);
 }
 .decision-other:focus-visible,
 .decision-note:focus-visible {
-  outline: 2px solid var(--select);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .decisions-actions {
@@ -9767,11 +9781,14 @@ a.btn {
 .chat-glyph {
   flex: none;
   width: 14px;
-  height: 12px;
+  height: 14px;
 }
 .btn-chat {
-  color: var(--working);
-  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
+  color: var(--muted);
+  border-color: var(--border);
+}
+.btn-chat:hover:not(:disabled) {
+  color: var(--fg);
 }
 /* With no standing-approval box to push it right, "Chat about all" sits beside Submit. */
 .decisions-chat-all {
@@ -9843,23 +9860,14 @@ a.btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--on-accent);
-  background: color-mix(in oklab, var(--working) 78%, var(--bg));
-  border-color: transparent;
-  font-weight: 600;
-}
-.btn-snooze:hover:not(:disabled) {
-  color: var(--on-accent);
-  background: var(--working) !important;
-  border-color: transparent !important;
 }
 .snooze-sheet {
   display: grid;
   gap: 12px;
   padding: 12px 14px;
-  border: 1px solid color-mix(in oklab, var(--working) 40%, var(--border));
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--working) 6%, var(--bg-2));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
 }
 .snooze-sheet-title {
   display: flex;
@@ -9909,21 +9917,26 @@ a.btn {
 .snooze-delay span {
   display: block;
   padding: 6px 11px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in oklab, var(--working) 32%, var(--border));
-  background: var(--panel-2);
-  color: var(--fg);
-  font: 600 11.5px/1 var(--sans);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font: 550 11.5px/1 var(--sans);
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 .snooze-delay:hover span {
-  border-color: color-mix(in oklab, var(--working) 60%, var(--border));
+  border-color: var(--border-strong);
+  color: var(--fg);
+  background: var(--surface-hover);
 }
 .snooze-delay.is-picked span {
-  background: color-mix(in oklab, var(--working) 22%, var(--panel-2));
-  border-color: color-mix(in oklab, var(--working) 65%, var(--border));
+  background: var(--surface-active);
+  border-color: var(--fg);
+  color: var(--fg);
+  font-weight: 600;
 }
 .snooze-delay input:focus-visible + span {
-  outline: 2px solid color-mix(in oklab, var(--working) 70%, transparent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .snooze-meanwhile {
@@ -9931,10 +9944,11 @@ a.btn {
   gap: 6px;
 }
 .snooze-meanwhile-option input {
-  accent-color: var(--working);
+  accent-color: var(--primary-fill);
 }
 .snooze-meanwhile-option.is-picked {
-  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  border-color: var(--fg);
+  background: var(--surface-active);
 }
 .snooze-sheet-note {
   margin: 0;
@@ -13871,8 +13885,8 @@ span.task-outcome:hover {
   margin-bottom: 0;
 }
 .modal-head .dispatch-mode-toggle button {
-  padding: 4px 12px;
-  font-size: 12px;
+  padding: 3px 10px;
+  font-size: 11.5px;
 }
 
 /* The crew row: agent, kind, model, effort as one compact line. Model gets the widest
@@ -14005,14 +14019,7 @@ button.info-tip:focus-visible {
   text-transform: none;
 }
 .dispatch-grill-chip svg {
-  width: 13px;
-  height: 13px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-}
-.dispatch-grill-chip svg circle {
-  fill: currentColor;
+  flex: none;
 }
 /* Changed from the kind's default for this task only. */
 .grill-chip-dot {
@@ -14073,10 +14080,10 @@ button.info-tip:focus-visible {
   grid-template-columns: 28px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   padding: 8px 11px 8px 8px;
-  background: color-mix(in srgb, var(--bg-2) 58%, transparent);
+  background: var(--bg-2);
 }
 .dispatch-workflow::before {
   content: "";
@@ -14085,12 +14092,12 @@ button.info-tip:focus-visible {
   right: 12px;
   top: 50%;
   height: 1px;
-  background: var(--border-soft);
+  background: var(--border);
   pointer-events: none;
 }
 .dispatch-workflow.armed {
-  border-color: color-mix(in oklab, var(--working) 38%, var(--border));
-  background: color-mix(in oklab, var(--working) 7%, var(--bg-2));
+  border-color: var(--border-strong);
+  background: var(--bg-2);
 }
 .dispatch-workflow-mark {
   position: relative;
@@ -14100,14 +14107,14 @@ button.info-tip:focus-visible {
   width: 28px;
   height: 28px;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  color: var(--dim);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
   background: var(--panel);
   font: 11px var(--mono);
 }
 .dispatch-workflow.armed .dispatch-workflow-mark {
-  color: var(--working);
-  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
+  color: var(--fg);
+  border-color: var(--border-strong);
 }
 .dispatch-workflow-control {
   position: relative;
@@ -14132,14 +14139,14 @@ button.info-tip:focus-visible {
   z-index: 1;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   color: var(--dim);
   background: var(--bg-2);
-  font: 10px var(--mono);
+  font: 10.5px var(--mono);
   white-space: nowrap;
 }
 .dispatch-workflow.armed .dispatch-workflow-state {
-  color: color-mix(in oklab, var(--working) 76%, var(--fg));
+  color: var(--fg);
 }
 .dispatch-workflow-warning {
   margin-top: -6px;
@@ -14163,17 +14170,19 @@ button.info-tip:focus-visible {
   text-align: left;
   font: inherit;
   color: var(--fg);
-  background: var(--panel-2);
+  background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
-.resident-profile-card:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--working) 7%, var(--panel-2));
+.resident-profile-card:hover:not(:disabled):not(.active) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 .resident-profile-card.active {
-  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
-  background: color-mix(in oklab, var(--working) 12%, var(--panel));
+  border-color: var(--fg);
+  background: var(--surface-active);
 }
 .resident-profile-card-name {
   font-weight: 600;
@@ -14236,10 +14245,10 @@ button.info-tip:focus-visible {
   overflow: visible;
 }
 .dispatch-modal .modal-head {
-  border-radius: 14px 14px 0 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 .dispatch-modal .modal-foot {
-  border-radius: 0 0 14px 14px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 
 /* Beside the launch mode in the header, which the title's `flex: 1` already pushes against
@@ -14251,14 +14260,19 @@ button.info-tip:focus-visible {
   padding: 4px 10px 4px 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: var(--bg);
+  background: var(--control-surface);
   color: var(--muted);
-  font: 11.5px var(--sans);
+  font: 500 11.5px/1 var(--sans);
   cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.dispatch-guided-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--fg);
 }
 .dispatch-guided-toggle.is-on {
-  border-color: color-mix(in oklab, var(--idle) 42%, var(--border));
-  background: color-mix(in oklab, var(--idle) 10%, var(--panel));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
   color: var(--fg);
 }
 .dispatch-guided-switch {
@@ -14266,7 +14280,7 @@ button.info-tip:focus-visible {
   width: 22px;
   height: 12px;
   border-radius: 999px;
-  background: var(--border);
+  background: var(--border-strong);
   transition: background 0.15s ease;
 }
 /* The knob, at the end the state points to. Sized off the track so the two cannot drift. */
@@ -14282,11 +14296,11 @@ button.info-tip:focus-visible {
   transition: transform 0.15s ease, background 0.15s ease;
 }
 .dispatch-guided-toggle.is-on .dispatch-guided-switch {
-  background: color-mix(in oklab, var(--idle) 70%, var(--border));
+  background: var(--primary-fill);
 }
 .dispatch-guided-toggle.is-on .dispatch-guided-switch::after {
   transform: translateX(10px);
-  background: var(--bg);
+  background: var(--primary-ink);
 }
 
 /* The strip: the rail from the chosen mockup, laid on its side. Horizontal is what lets the
@@ -14296,9 +14310,9 @@ button.info-tip:focus-visible {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 14px;
-  border-bottom: 1px solid var(--border-soft);
-  background: color-mix(in srgb, var(--bg-2) 55%, transparent);
+  padding: 7px var(--modal-inset, 18px);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
 }
 .dispatch-guided-rungs {
   display: flex;
@@ -14319,9 +14333,9 @@ button.info-tip:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 9px;
+  padding: 4px 8px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: none;
   font: 11.5px var(--sans);
   color: var(--dim);
@@ -14329,15 +14343,18 @@ button.info-tip:focus-visible {
 }
 .dispatch-guided-rung.is-active {
   color: var(--fg);
-  border-color: color-mix(in oklab, var(--working) 48%, var(--border));
-  background: color-mix(in oklab, var(--working) 12%, var(--panel-2));
+  font-weight: 550;
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 button.dispatch-guided-rung {
   color: var(--muted);
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 button.dispatch-guided-rung:hover {
-  border-color: var(--border);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
   color: var(--fg);
 }
 .dispatch-guided-num {
@@ -14349,13 +14366,13 @@ button.dispatch-guided-rung:hover {
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--panel);
-  font: 9px var(--mono);
+  font: 600 9px var(--mono);
   color: var(--dim);
 }
 .dispatch-guided-rung.is-active .dispatch-guided-num {
-  color: var(--fg);
-  border-color: color-mix(in oklab, var(--working) 70%, var(--border));
-  background: color-mix(in oklab, var(--working) 55%, var(--panel));
+  color: var(--primary-ink);
+  border-color: var(--primary-fill);
+  background: var(--primary-fill);
 }
 button.dispatch-guided-rung .dispatch-guided-num {
   color: var(--idle);
@@ -14388,9 +14405,10 @@ button.dispatch-guided-rung .dispatch-guided-num {
   white-space: nowrap;
 }
 .dispatch-guided-tick {
+  display: inline-flex;
+  align-items: center;
   flex: none;
-  font-size: 10px;
-  color: var(--border);
+  color: var(--dim);
 }
 .dispatch-guided-out {
   display: inline-flex;
@@ -14418,7 +14436,7 @@ button.dispatch-guided-rung .dispatch-guided-num {
 .dispatch-guided-progress i {
   display: block;
   height: 100%;
-  background: var(--working);
+  background: var(--primary-fill);
   transition: width 0.2s ease;
 }
 
@@ -14446,7 +14464,7 @@ button.dispatch-guided-rung .dispatch-guided-num {
 .dispatch-guided-ask {
   font-size: 11.5px;
   font-weight: 400;
-  color: color-mix(in oklab, var(--working) 62%, var(--fg));
+  color: var(--muted);
 }
 .dispatch-guided-ask kbd {
   font-size: 9.5px;
@@ -14474,10 +14492,10 @@ button.dispatch-guided-rung .dispatch-guided-num {
   width: max-content;
   max-width: 340px;
   padding: 4px;
-  border: 1px solid color-mix(in oklab, var(--working) 50%, var(--border));
-  border-radius: 8px;
-  background: var(--bg-2);
-  box-shadow: var(--shadow), 0 12px 32px color-mix(in srgb, var(--shadow-ink) calc(128 / 255 * 100%), transparent);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-md);
+  background: var(--dialog-surface);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
   cursor: default;
   animation: guided-pop 0.16s ease;
 }
@@ -14506,9 +14524,10 @@ button.dispatch-guided-rung .dispatch-guided-num {
   gap: 8px;
   margin-bottom: 2px;
   padding: 5px 7px 6px;
-  border-bottom: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border);
   font-size: 11px;
-  color: color-mix(in oklab, var(--working) 62%, var(--fg));
+  font-weight: 500;
+  color: var(--muted);
 }
 .dispatch-guided-keys {
   display: inline-flex;
@@ -14534,16 +14553,20 @@ button.dispatch-guided-rung .dispatch-guided-num {
   gap: 7px;
   padding: 6px 7px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--fg);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+.dispatch-guided-option:hover {
+  background: var(--surface-hover);
 }
 .dispatch-guided-option.is-on {
-  background: color-mix(in oklab, var(--working) 20%, var(--bg-2));
-  border-color: color-mix(in oklab, var(--working) 34%, transparent);
+  background: var(--surface-active);
+  border-color: var(--surface-active-border);
 }
 /* The letter that takes it, drawn as the key it is. A keycap the operator can read is what
    makes "nothing has to be memorised to be fast" true rather than aspirational. */
@@ -14559,8 +14582,9 @@ button.dispatch-guided-rung .dispatch-guided-num {
   text-align: center;
 }
 .dispatch-guided-option.is-on .dispatch-guided-cap {
-  color: var(--fg);
-  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
+  color: var(--primary-ink);
+  border-color: var(--primary-fill);
+  background: var(--primary-fill);
 }
 .dispatch-guided-label {
   display: flex;
@@ -14619,18 +14643,19 @@ button.dispatch-guided-rung .dispatch-guided-num {
   text-align: left;
   color: var(--muted);
   background: transparent;
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   padding: 8px 12px;
   cursor: pointer;
-  transition: border-color 0.14s ease, color 0.14s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .dispatch-more:hover {
-  border-color: var(--border);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
   color: var(--fg);
 }
 .dispatch-more.open {
-  border-radius: 8px 8px 0 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   border-bottom-color: transparent;
 }
 .dispatch-more-title {
@@ -14647,19 +14672,20 @@ button.dispatch-guided-rung .dispatch-guided-num {
   text-overflow: ellipsis;
 }
 .dispatch-more-chev {
+  display: inline-flex;
+  align-items: center;
   margin-left: auto;
   color: var(--dim);
-  font-size: 10px;
 }
 .dispatch-more-body {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--border);
   border-top: none;
-  border-radius: 0 0 8px 8px;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   padding: 12px 12px 14px;
-  background: color-mix(in srgb, var(--bg-2) 45%, transparent);
+  background: var(--bg-2);
 }
 .dispatch-more-body[hidden] {
   display: none;
@@ -15139,10 +15165,10 @@ select:not([multiple]) option:focus-visible {
   padding: 4px;
   list-style: none;
   overflow-y: auto;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: var(--shadow);
+  background: var(--dialog-surface);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
 }
 /* A row is the repo's DIRECTORY NAME, not its path - the path shares a long prefix with
    every sibling checkout, so drawing it here ellipsizes away the only part that tells two
@@ -15230,11 +15256,11 @@ select:not([multiple]) option:focus-visible {
   margin-top: 6px;
 }
 .combobox-option.is-active {
-  color: var(--fg-strong);
-  background: color-mix(in oklab, var(--working) 20%, var(--panel-2));
+  color: var(--fg);
+  background: var(--surface-active);
 }
 .combobox-option.is-active .combobox-option-hint {
-  color: color-mix(in oklab, var(--fg-strong) 70%, var(--muted));
+  color: var(--muted);
 }
 /* Live preview of the labels the comma-separated field will actually store. Lives
    inside the Labels field so it reads as that input's output; the `.field` above it is
@@ -15410,7 +15436,7 @@ select:not([multiple]) option:focus-visible {
   position: relative;
   width: min(560px, 100%);
   margin-block: auto;
-  border-color: color-mix(in srgb, var(--select) 24%, var(--border));
+  border-color: var(--dialog-border);
   overflow: visible;
 }
 .whats-new-deck-layer {
@@ -15442,10 +15468,8 @@ select:not([multiple]) option:focus-visible {
 }
 .whats-new-head {
   gap: 16px;
-  border-radius: 13px 13px 0 0;
-  background:
-    linear-gradient(135deg, color-mix(in srgb, var(--select) 7%, transparent), transparent 48%),
-    var(--panel-2);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: transparent;
 }
 .whats-new-head-left {
   display: flex;
@@ -15458,7 +15482,7 @@ select:not([multiple]) option:focus-visible {
   font: 700 10.5px/1 var(--mono);
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--select);
+  color: var(--muted);
 }
 .whats-new-version {
   font: 500 10.5px/1 var(--mono);
@@ -15495,11 +15519,10 @@ select:not([multiple]) option:focus-visible {
 }
 .whats-new-progress-rail span.is-current {
   width: 20px;
-  background: var(--select);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--select) 42%, transparent);
+  background: var(--primary-fill);
 }
 .whats-new-progress-rail span.is-past {
-  background: color-mix(in srgb, var(--select) 40%, var(--border));
+  background: var(--border-strong);
 }
 .whats-new-art .card-art {
   padding: 18px 24px;
@@ -15534,7 +15557,7 @@ select:not([multiple]) option:focus-visible {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  border-radius: 0 0 13px 13px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 .whats-new-actions {
   display: flex;
@@ -15687,16 +15710,19 @@ select:not([multiple]) option:focus-visible {
 }
 .complete-outcome {
   width: 100%;
-  padding: 7px 9px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel-2);
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
   color: var(--fg);
   font: inherit;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 .complete-outcome:focus {
   outline: none;
-  border-color: color-mix(in oklab, var(--working) 60%, var(--border));
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus-ring) 22%, transparent);
 }
 .complete-tour-note {
   display: block;
@@ -15826,6 +15852,10 @@ select:not([multiple]) option:focus-visible {
   margin: 0;
   color: var(--idle);
 }
+.reset-clean-icon {
+  vertical-align: -2px;
+  margin-right: 4px;
+}
 .reset-warn-title {
   margin: 0 0 8px;
   color: var(--attention);
@@ -15878,14 +15908,18 @@ select:not([multiple]) option:focus-visible {
   padding: 1px 5px;
 }
 /* The one primary action on a surface. Its fill is a role, not a hue: Default and the other
-   existing skins resolve it to their blue, the Orca skins to an inverted monochrome. */
-.btn-primary {
+   existing skins resolve it to their blue, the Orca skins to an inverted monochrome.
+   `.btn-approve` shares this single definition so approval/submit buttons keep their
+   selector contract without duplicating primary button rules. */
+.btn-primary,
+.btn-approve {
   color: var(--primary-ink);
   background: var(--primary-fill);
   border-color: var(--primary-fill);
   box-shadow: none;
 }
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled),
+.btn-approve:hover:not(:disabled) {
   background: var(--primary-fill-hover) !important;
   border-color: var(--primary-fill-hover);
   color: var(--primary-ink) !important;
@@ -15944,17 +15978,17 @@ select:not([multiple]) option:focus-visible {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border-left: 1px solid var(--border);
-  box-shadow: -24px 0 64px color-mix(in srgb, var(--shadow-ink) calc(128 / 255 * 100%), transparent);
+  background: var(--dialog-surface);
+  border-left: 1px solid var(--dialog-border);
+  box-shadow: var(--elevation-floating);
 }
 .report-head {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 16px 18px;
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  background: transparent;
 }
 .report-head h2 {
   margin: 0;
@@ -16734,7 +16768,9 @@ select:not([multiple]) option:focus-visible {
   max-width: 320px;
 }
 .report-name-btn:hover {
-  color: var(--select);
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .report-sub {
   font-size: 11.5px;
@@ -19586,26 +19622,35 @@ select:not([multiple]) option:focus-visible {
 /* Dispatch: Single/Ensemble toggle + strategy config */
 .dispatch-mode-toggle {
   display: inline-flex;
-  gap: 0;
+  gap: 2px;
+  padding: 2px;
+  background: var(--surface-hover);
   border: 1px solid var(--border);
-  border-radius: 9px;
-  overflow: hidden;
+  border-radius: var(--radius-sm);
   margin-bottom: 4px;
 }
 
 .dispatch-mode-toggle button {
   border: 0;
-  background: var(--bg);
+  border-radius: 4px;
+  background: transparent;
   color: var(--muted);
-  padding: 7px 14px;
+  padding: 5px 12px;
   font: inherit;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.dispatch-mode-toggle button:hover:not(.active) {
+  color: var(--fg);
 }
 
 .dispatch-mode-toggle button.active {
-  background: var(--panel-2);
+  background: var(--panel);
   color: var(--fg);
   font-weight: 600;
+  box-shadow: var(--control-lift);
 }
 
 .ensemble-dispatch {
@@ -19661,9 +19706,9 @@ select:not([multiple]) option:focus-visible {
   grid-template-columns: auto 1.25fr 1fr 0.9fr 1.5fr auto;
   align-items: center;
   gap: 8px;
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--bg-2) 55%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   padding: 8px 10px;
 }
 
@@ -19682,9 +19727,9 @@ select:not([multiple]) option:focus-visible {
   font: inherit;
   font-size: 12px;
   color: var(--fg);
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  background: var(--control-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
   padding: 6px 9px;
 }
 
@@ -26316,12 +26361,10 @@ button.wf-carried.is-link:focus-visible {
   z-index: 61;
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--shadow-ink) calc(102 / 255 * 100%), transparent),
-    0 24px 64px color-mix(in srgb, var(--shadow-ink) calc(140 / 255 * 100%), transparent);
+  background: var(--dialog-surface);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
   overflow: hidden;
 }
 .pal-in {
@@ -26329,11 +26372,13 @@ button.wf-carried.is-link:focus-visible {
   align-items: center;
   gap: 10px;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border);
 }
 .pal-glass {
+  display: inline-flex;
+  align-items: center;
   flex: none;
-  color: var(--dim);
+  color: var(--muted);
 }
 .pal-input {
   flex: 1;
@@ -26370,9 +26415,9 @@ button.wf-carried.is-link:focus-visible {
 .pal-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  padding: 9px 11px;
+  padding: 7px 10px;
   /* It is a <button> now (for the shared Tooltip and real click semantics), so it needs the
      usual button reset before the row styling reads. */
   appearance: none;
@@ -26381,18 +26426,28 @@ button.wf-carried.is-link:focus-visible {
   font: inherit;
   color: inherit;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background 0.1s ease, border-color 0.1s ease;
 }
 .pal-row.is-active {
-  background: color-mix(in oklab, var(--working) 12%, transparent);
-  border-color: color-mix(in oklab, var(--working) 30%, var(--border));
+  background: var(--surface-active);
+  border-color: var(--surface-active-border);
 }
 .pal-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
-  width: 16px;
-  text-align: center;
-  color: var(--dim);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-hover);
+  color: var(--muted);
+}
+.pal-row.is-active .pal-row-icon {
+  background: var(--panel);
+  color: var(--fg);
 }
 .pal-row-text {
   display: flex;
@@ -26468,8 +26523,9 @@ button.wf-carried.is-link:focus-visible {
   letter-spacing: 0.06em;
   padding: 3px 8px;
   border-radius: 999px;
-  background: color-mix(in oklab, var(--working) 16%, transparent);
-  color: var(--working);
+  border: 1px solid var(--surface-active-border);
+  background: var(--surface-active);
+  color: var(--fg);
 }
 /* Presentational pill: it reflects the binding, the row (a button) handles the flip, so a
    click lands once and there is no nested control to steal the row's tooltip. */
@@ -26479,7 +26535,7 @@ button.wf-carried.is-link:focus-visible {
   width: 28px;
   height: 16px;
   border-radius: 9px;
-  background: var(--border);
+  background: var(--border-strong);
   pointer-events: none;
   transition: background 0.14s ease;
 }
@@ -26491,17 +26547,17 @@ button.wf-carried.is-link:focus-visible {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--dim);
+  background: var(--muted);
   transition:
     left 0.14s ease,
     background 0.14s ease;
 }
 .pal-switch[data-on="true"] {
-  background: var(--working);
+  background: var(--primary-fill);
 }
 .pal-switch[data-on="true"]::after {
   left: 14px;
-  background: var(--fg);
+  background: var(--primary-ink);
 }
 .pal-badge {
   flex: none;
@@ -26528,12 +26584,22 @@ button.wf-carried.is-link:focus-visible {
   display: flex;
   gap: 16px;
   padding: 9px 16px;
-  border-top: 1px solid var(--border-soft);
+  background: var(--bg-2);
+  border-top: 1px solid var(--border);
   font-size: 10.5px;
   color: var(--dim);
 }
 .pal-foot b {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 4px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel);
   color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
   font-weight: 600;
 }
 
@@ -36921,12 +36987,15 @@ span.line-run-prov {
   grid-column: 3;
 }
 .bulk-row.is-changed {
-  background: color-mix(in oklab, var(--select) 8%, transparent);
+  background: var(--surface-active);
 }
 .bulk-row-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 11px;
   font-weight: 800;
-  color: var(--select);
+  color: var(--fg);
 }
 .bulk-row-name {
   font-size: 12px;
@@ -36992,30 +37061,35 @@ span.line-run-prov {
 }
 .bulk-seg {
   display: inline-flex;
-  overflow: hidden;
+  gap: 2px;
+  padding: 2px;
+  background: var(--surface-hover);
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
 }
 .bulk-seg button {
   font: inherit;
   font-size: 11.5px;
-  padding: 4px 11px;
+  font-weight: 500;
+  padding: 3px 10px;
   color: var(--muted);
   background: transparent;
   border: 0;
-  border-right: 1px solid var(--border);
+  border-radius: 4px;
   cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
 }
-.bulk-seg button:last-child {
-  border-right: 0;
+.bulk-seg button:hover:not(.is-on) {
+  color: var(--fg);
 }
 .bulk-seg button.is-on {
   color: var(--fg);
   font-weight: 600;
-  background: color-mix(in oklab, var(--select) 22%, var(--panel-2));
+  background: var(--panel);
+  box-shadow: var(--control-lift);
 }
 .bulk-seg button:focus-visible {
-  outline: 2px solid var(--select);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 .bulk-edit-warn,
@@ -40717,10 +40791,10 @@ span.line-run-prov {
 .away-digest {
   width: min(560px, 100%);
   align-self: flex-start;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: 0 24px 64px color-mix(in srgb, var(--shadow-ink) calc(140 / 255 * 100%), transparent);
+  background: var(--dialog-surface);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
   overflow: hidden;
 }
 .away-digest-head {
@@ -40728,8 +40802,8 @@ span.line-run-prov {
   align-items: center;
   gap: 10px;
   padding: 14px 18px;
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  background: transparent;
 }
 .away-digest-head h2 {
   margin: 0;
@@ -40788,8 +40862,8 @@ span.line-run-prov {
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 18px;
-  border-top: 1px solid var(--border-soft);
-  background: var(--panel-2);
+  border-top: 1px solid var(--border);
+  background: var(--bg-2);
 }
 
 /* ---- Pane option dialog (a menu the session is parked on, answerable from here) ---- */
@@ -40801,8 +40875,8 @@ span.line-run-prov {
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-left: 3px solid var(--attention);
-  border-radius: 10px;
-  background: var(--panel-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -40869,15 +40943,15 @@ span.line-run-prov {
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
-  background: var(--bg-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
   color: var(--fg);
   font: inherit;
 }
 .pd-text-answer:focus {
   outline: none;
-  border-color: var(--attention);
+  border-color: var(--fg);
 }
 .pd-text-answer:disabled {
   opacity: 0.6;
@@ -40896,9 +40970,9 @@ span.line-run-prov {
   align-items: baseline;
   gap: 10px;
   padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-soft);
-  background: var(--bg-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--panel);
   color: var(--fg);
   font: inherit;
   text-align: left;
@@ -40906,8 +40980,8 @@ span.line-run-prov {
   transition: border-color 120ms ease, background 120ms ease;
 }
 .pd-option:hover:not(:disabled) {
-  border-color: var(--attention);
-  background: color-mix(in oklab, var(--attention) 8%, var(--bg-2));
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 .pd-option:disabled {
   cursor: default;
@@ -40987,12 +41061,13 @@ span.line-run-prov {
   color: var(--bg);
 }
 .pd-checked {
-  border-color: color-mix(in oklab, var(--attention) 45%, var(--border-soft));
-  background: color-mix(in oklab, var(--attention) 8%, var(--bg-2));
+  border-color: var(--fg);
+  background: var(--surface-active);
 }
 .pd-checked .pd-box {
-  border-color: var(--attention);
-  background: var(--attention);
+  border-color: var(--primary-fill);
+  background: var(--primary-fill);
+  color: var(--primary-ink);
 }
 .pd-option.pd-foreman-pick {
   border-color: color-mix(in oklab, var(--foreman) 45%, var(--border-soft));
@@ -42905,10 +42980,10 @@ body.foreman-sidecar-open .modal-backdrop {
   height: min(90vh, 940px);
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: 0 24px 64px color-mix(in srgb, var(--shadow-ink) calc(140 / 255 * 100%), transparent);
+  background: var(--dialog-surface);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
   overflow: hidden;
 }
 
@@ -42917,8 +42992,8 @@ body.foreman-sidecar-open .modal-backdrop {
   align-items: flex-start;
   gap: 14px;
   padding: 16px 20px;
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  background: transparent;
 }
 .rm-topline-titles {
   flex: 1;
@@ -42943,12 +43018,18 @@ body.foreman-sidecar-open .modal-backdrop {
   align-items: center;
   gap: 8px;
 }
+.rm-topline-actions .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .rm-eyebrow {
   display: block;
-  color: var(--purple);
+  color: var(--muted);
+  font-family: var(--mono);
   font-size: 10px;
-  font-weight: 720;
-  letter-spacing: 1px;
+  font-weight: 640;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
@@ -43124,17 +43205,20 @@ body.foreman-sidecar-open .modal-backdrop {
 .rm-catalog,
 .rm-detail {
   min-width: 0;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius);
-  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   overflow: hidden;
+}
+.rm-detail {
+  background: var(--panel);
 }
 .rm-catalog-toolbar {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
   padding: 10px 12px;
-  border-bottom: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border);
 }
 .rm-search {
   display: flex;
@@ -43144,10 +43228,10 @@ body.foreman-sidecar-open .modal-backdrop {
   min-width: 160px;
   height: 30px;
   padding: 0 9px;
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--dim);
+  background: var(--control-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
 }
 .rm-search input {
   flex: 1;
@@ -43160,35 +43244,42 @@ body.foreman-sidecar-open .modal-backdrop {
 }
 .rm-seg {
   display: flex;
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
-  background: var(--panel);
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-hover);
 }
 .rm-seg button {
-  padding: 5px 10px;
+  padding: 4px 9px;
   color: var(--muted);
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   cursor: pointer;
   font: inherit;
   font-size: 11px;
+  font-weight: 500;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.rm-seg button:hover:not(.is-active) {
+  color: var(--fg);
 }
 .rm-seg button.is-active {
   color: var(--fg);
-  background: color-mix(in oklab, var(--purple) 16%, var(--panel-2));
+  font-weight: 600;
+  background: var(--panel);
+  box-shadow: var(--control-lift);
 }
 .rm-catalog-rows {
   max-height: min(66vh, 660px);
   overflow: auto;
   margin: 0;
-  padding: 8px;
+  padding: 6px;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
 .rm-row {
   display: grid;
@@ -43196,30 +43287,35 @@ body.foreman-sidecar-open .modal-backdrop {
   gap: 9px;
   align-items: center;
   width: 100%;
-  padding: 9px 10px;
+  padding: 8px 10px;
   color: var(--muted);
   text-align: left;
-  background: color-mix(in srgb, var(--bg) calc(71 / 255 * 100%), transparent);
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font: inherit;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 .rm-row:hover {
-  border-color: color-mix(in oklab, var(--purple) 34%, var(--border));
+  background: var(--surface-hover);
 }
 .rm-row.is-selected {
-  border-color: color-mix(in oklab, var(--purple) 62%, var(--border));
-  background: color-mix(in oklab, var(--purple) 8%, var(--panel));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 .rm-row-icon {
   display: grid;
   place-items: center;
   width: 26px;
   height: 26px;
-  border-radius: 8px;
-  color: var(--purple);
-  background: color-mix(in oklab, var(--purple) 12%, var(--panel));
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: var(--surface-hover);
+}
+.rm-row.is-selected .rm-row-icon {
+  color: var(--fg);
+  background: var(--panel);
 }
 .rm-row-main {
   min-width: 0;
@@ -43293,14 +43389,15 @@ body.foreman-sidecar-open .modal-backdrop {
 .rm-row-action:hover,
 .rm-row-action:focus-visible {
   color: var(--fg);
-  border-color: color-mix(in oklab, var(--purple) 45%, var(--border));
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 /* The way into archived missions, at the foot of the rail rather than a fifth filter tab:
    the tabs slice ONE live list by health, and the archived list is a different list. */
 .rm-catalog-foot {
   display: flex;
   padding: 8px 12px 10px;
-  border-top: 1px solid var(--border-soft);
+  border-top: 1px solid var(--border);
 }
 .rm-archived-toggle {
   display: inline-flex;
@@ -43309,18 +43406,20 @@ body.foreman-sidecar-open .modal-backdrop {
   padding: 5px 10px;
   color: var(--muted);
   background: transparent;
-  border: 1px solid var(--border-soft);
-  border-radius: 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font: inherit;
   font-size: 11px;
 }
 .rm-archived-toggle:hover {
   color: var(--fg);
+  background: var(--surface-hover);
 }
 .rm-archived-toggle.is-active {
   color: var(--fg);
-  background: color-mix(in oklab, var(--purple) 16%, var(--panel-2));
+  background: var(--surface-active);
+  border-color: var(--surface-active-border);
 }
 .rm-archived-count {
   min-width: 16px;
@@ -43441,8 +43540,8 @@ body.foreman-sidecar-open .modal-backdrop {
    UTC restatement; it is the mission, so it reads as prose. */
 .rm-brief {
   padding: 11px 12px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--bg-2);
 }
 .rm-brief-title {
@@ -43461,8 +43560,8 @@ body.foreman-sidecar-open .modal-backdrop {
 
 /* The exact stored configuration: an audit view, so it sits behind a disclosure. */
 .rm-config {
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--bg-2);
 }
 .rm-config > summary {
@@ -43898,8 +43997,8 @@ body.foreman-sidecar-open .modal-backdrop {
   line-height: 1.45;
 }
 .rm-radio-card.is-selected {
-  border-color: color-mix(in oklab, var(--purple) 55%, var(--border));
-  background: color-mix(in oklab, var(--purple) 8%, var(--panel));
+  border-color: var(--fg);
+  background: var(--surface-active);
 }
 .rm-radio-card.is-disabled {
   opacity: 0.6;
@@ -44051,10 +44150,10 @@ body.foreman-sidecar-open .modal-backdrop {
 .rm-confirm-box {
   width: min(420px, 90%);
   padding: 18px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
+  background: var(--dialog-surface);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
 }
 .rm-confirm-box p {
   margin: 0 0 14px;
@@ -45199,20 +45298,23 @@ body.foreman-sidecar-open .modal-backdrop {
   grid-template-columns: auto auto 1fr;
   align-items: baseline;
   gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 .feedback-type:hover {
-  background: var(--panel-2);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 .feedback-type:has(input:checked) {
-  border-color: var(--border);
-  background: var(--panel-2);
+  border-color: var(--fg);
+  background: var(--surface-active);
 }
 .feedback-type:has(input:focus-visible) {
-  outline: 2px solid var(--select);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .feedback-type-label {
@@ -45243,10 +45345,18 @@ body.foreman-sidecar-open .modal-backdrop {
   font: inherit;
   font-size: 13px;
   color: var(--fg);
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  background: var(--control-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--control-lift);
   padding: 8px 10px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.feedback-field input[type="text"]:focus,
+.feedback-field textarea:focus {
+  outline: none;
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus-ring) 22%, transparent);
 }
 .feedback-field textarea {
   resize: vertical;

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Plus, X } from "lucide-react";
 import type { MissionSchedule } from "@shared/schedules.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
+import { Icon } from "./Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { ArchivedScheduleDetail } from "./schedules/ArchivedScheduleDetail.tsx";
@@ -340,7 +342,8 @@ export function RecurringMissionsPanel({
                   setScreen({ kind: "editor", scheduleId: null });
                 }}
               >
-                ＋ Create mission
+                <Icon icon={Plus} size="sm" />
+                Create mission
               </button>
             </Tooltip>
           ) : (
@@ -357,7 +360,7 @@ export function RecurringMissionsPanel({
               onClick={handleClose}
               disabled={editorBusy}
             >
-              ✕
+              <Icon icon={X} size="md" />
             </button>
           </Tooltip>
         </div>

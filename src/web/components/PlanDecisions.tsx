@@ -6,6 +6,8 @@ import { PlanVoiceHint } from "./VoiceAnswerFooter.tsx";
 import { VoiceIcon } from "./VoiceCardView.tsx";
 import { ordinal, spokenOrdinal, optionLetter } from "@shared/voice-answers.ts";
 import { useRef, useLayoutEffect, useState } from "react";
+import { MessageSquare } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { PlanDecision, PlanDecisionAnswer } from "@shared/types.ts";
 import { CHAT_ABOUT_IT, formatResponse } from "@shared/review-item.ts";
 import { mergeDecisionText } from "@shared/request-input.ts";
@@ -594,15 +596,5 @@ export function DecisionForm({
 }
 
 export function ChatGlyph(): React.JSX.Element {
-  return (
-    <svg className="chat-glyph" viewBox="0 0 16 14" aria-hidden="true" focusable="false">
-      <path
-        d="M2 1.5h12a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H7l-3.5 2.7V10.5H2a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <Icon icon={MessageSquare} size="md" className="chat-glyph" />;
 }

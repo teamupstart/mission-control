@@ -392,6 +392,80 @@ test("a Start whose answer is lost after the daemon filed the task shows the tas
   await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("my own task stays mine");
 });
 
+test("a Start whose answer is lost with no task filed keeps the unavailable receipt, which can be dismissed and the Start tried again", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "repo-setup", true);
+  await readyToStart(daemon.baseURL, daemon.home, daemon.repo);
+  await page.reload();
+  const dialog = await openForm(page, daemon.repo, "my own task stays mine");
+  // The request never reaches the daemon, so nothing is filed and the next view has no setup task.
+  let blocked = true;
+  await page.route("**/api/repos/setup", async (route) => {
+    if (route.request().method() !== "POST" || !blocked) return route.fallback();
+    await route.abort();
+  });
+  await note(dialog, "demo-repo").getByRole("button", { name: "Start agent setup" }).click();
+  const receipt = dialog.getByRole("status").filter({ hasText: "the request did not go through" });
+  await expect(receipt).toBeVisible();
+  // The view is read again after the failure; with no setup task it leaves the receipt as it is.
+  await page.waitForTimeout(800);
+  await expect(receipt).toBeVisible();
+  await expect(receipt.getByRole("link")).toHaveCount(0);
+  expect(await tasksOf(daemon.baseURL)).toEqual([]);
+
+  await receipt.getByRole("button", { name: "Dismiss" }).click();
+  await expect(receipt).toBeHidden();
+  const choices = note(dialog, "demo-repo");
+  await expect(choices.getByRole("button", { name: "Start agent setup" })).toBeEnabled();
+  await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("my own task stays mine");
+
+  // The daemon is reachable again: the same form's Start now files the task.
+  blocked = false;
+  await choices.getByRole("button", { name: "Start agent setup" }).click();
+  await expect(dialog.getByRole("link", { name: /^Open the setup task: / })).toBeVisible();
+  expect(await tasksOf(daemon.baseURL)).toHaveLength(1);
+});
+
+test("following a setup task's Open link while the person's own dispatch is in flight leaves the form open to report it", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "repo-setup", true);
+  await readyToStart(daemon.baseURL, daemon.home, daemon.repo);
+  await page.reload();
+  const dialog = await openForm(page, daemon.repo, "dispatch me while I look at the setup task");
+  await note(dialog, "demo-repo").getByRole("button", { name: "Start agent setup" }).click();
+  const open = dialog.getByRole("link", { name: /^Open the setup task: / });
+  await expect(open).toBeVisible();
+  const href = (await open.getAttribute("href"))!;
+  const setupTaskId = decodeURIComponent(href.split("task=")[1]!);
+
+  // Hold the person's own dispatch in flight: its request is answered only when released.
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let held = false;
+  await page.route("**/api/tasks", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    held = true;
+    await released;
+    await route.fallback();
+  });
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  await expect.poll(() => held).toBe(true);
+
+  // Following Open now moves the address to the task but does not close the form, which is
+  // still waiting on the dispatch's outcome.
+  await open.click();
+  await expect(page).toHaveURL(new RegExp(`#/fleet\\?task=${setupTaskId}`));
+  await page.waitForTimeout(500);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("dispatch me while I look at the setup task");
+
+  // The dispatch completes and the form reports it by closing; both tasks exist, and the
+  // setup task is not the person's own.
+  release();
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await tasksOf(daemon.baseURL)).length).toBe(2);
+  const own = (await tasksOf(daemon.baseURL)).filter((task) => task.id !== setupTaskId);
+  expect(JSON.stringify(own[0])).toContain("dispatch me while I look at the setup task");
+});
+
 test("a second form's Start finds the first form's open setup task and shows the existing receipt", async ({ dashboard: page, daemon }) => {
   await setFeatureFlag(daemon.baseURL, "repo-setup", true);
   await readyToStart(daemon.baseURL, daemon.home, daemon.repo);

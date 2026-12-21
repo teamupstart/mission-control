@@ -64,11 +64,16 @@
 .voice-card, .vc-outcome { display: flex; flex-direction: column; gap: 7px; }
 .voice-card {
   pointer-events: auto; flex: none; width: min(var(--voice-stack-card-max, 300px), calc(100vw - 24px)); box-sizing: border-box;
-  color: var(--fg); background: var(--panel); border: 1px solid var(--border);
-  border-left: 3px solid var(--resident, var(--working)); border-radius: 12px;
-  box-shadow: var(--shadow); padding: 10px 12px; font: 13px/1.4 var(--sans); overflow-wrap: anywhere;
+  color: var(--fg); background: var(--dialog-surface); border: 1px solid var(--dialog-border);
+  border-left: 3px solid var(--resident, var(--working)); border-radius: var(--radius-lg);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating); padding: 10px 12px; font: 13px/1.4 var(--sans); overflow-wrap: anywhere;
 }
 .voice-card:is(.vc-held,.vc-not-running,.vc-unsure,.vc-multiple) { width: min(var(--voice-stack-card-max, 356px), calc(100vw - 24px)); font-size: 12.5px; }
+.voice-card-stack .vc-queued:where(:not(.vc-multiple, [data-pill])) {
+  width: max-content;
+  min-width: min(var(--voice-stack-card-max, 300px), calc(100vw - 24px));
+  max-width: min(var(--voice-stack-card-max, 356px), calc(100vw - 24px));
+}
 .voice-card-stack[data-compact="true"] .voice-card {
   padding: 6px 8px;
 }
@@ -100,8 +105,8 @@
 .vc-count { height: 3px; border-radius: 2px; background: var(--border-soft); overflow: hidden; }
 .vc-count i { display: block; height: 100%; background: var(--working); transition: width .1s linear; }
 .vc-roster { display: flex; align-items: center; gap: 9px; background: var(--bg-2); color: var(--fg);
-  border: 1px solid var(--border-soft); border-radius: 8px; padding: 6px 9px; text-align: left; font: inherit; }
-button.vc-roster:hover { border-color: var(--working); }
+  border: 1px solid var(--border); border-radius: var(--radius-md); padding: 6px 9px; text-align: left; font: inherit; transition: border-color 0.12s ease, background 0.12s ease; }
+button.vc-roster:hover { border-color: var(--border-strong); background: var(--surface-hover); }
 /* CandidateList caps the rows at about five; the rest scroll. Grid rows never shrink to fit the cap,
    and the inset keeps a focused row's outline inside the scroller. */
 .vc-candidates { display: grid; gap: 7px; position: relative; box-sizing: border-box; padding: 2px; margin: -2px;
@@ -112,7 +117,7 @@ button.vc-roster:hover { border-color: var(--working); }
 .vc-transcript, .vc-pending .vc-role, .vc-heard {
   max-block-size: min(12rem, 22dvh); overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin;
 }
-.voice-card [role="region"]:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
+.voice-card [role="region"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .vc-heard { font: 12px var(--mono); color: var(--muted); }
 .vc-placements { border: 0; min-width: 0; padding: 0; }
 .vc-placements > div { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -147,9 +152,9 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .voice-pill { padding: 12px 4px 8px; margin-inline: auto; }
 .voice-popover { margin-left: auto; padding: 7px 4px 4px; }
 .voice-popover::before { content: ""; position: absolute; right: calc(var(--voice-anchor-right, 48px) - 6px); top: 2px; width: 11px; height: 11px;
-  transform: rotate(45deg); background: var(--panel); border: solid var(--border); border-width: 1px 0 0 1px; }
+  transform: rotate(45deg); background: var(--dialog-surface); border: solid var(--dialog-border); border-width: 1px 0 0 1px; }
 .voice-popover:has(.voice-card-surface):not(:has(.voice-card))::before { display: none; }
-.voice-popover .voice-card { width: min(292px, calc(100vw - 8px)); border-left: 1px solid var(--border); border-radius: 11px; }
+.voice-popover .voice-card { width: min(292px, calc(100vw - 8px)); border-left: 1px solid var(--dialog-border); border-radius: var(--radius-lg); }
 /* The tray window sizes itself to this content, so its current viewport height
    cannot provide a reading budget. Reserve less per transcript in a split. */
 .voice-popover :is(.vc-transcript, .vc-pending .vc-role, .vc-heard) { max-block-size: 16rem; }
@@ -167,8 +172,8 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
   .vc-role { max-block-size: 10rem; min-block-size: 0; }
 }
 .voice-card[data-pill] { position: relative; width: max-content; max-width: min(472px, calc(100vw - 8px)); flex-direction: row; align-items: center;
-  gap: 9px; white-space: nowrap; background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--border);
-  border-radius: 999px; padding: 6px 12px 6px 9px; box-shadow: 0 10px 34px rgba(0,0,0,.5); font-size: 12.5px; }
+  gap: 9px; white-space: nowrap; background: var(--dialog-surface); border: 1px solid var(--dialog-border);
+  border-radius: 999px; padding: 6px 12px 6px 9px; box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating); font-size: 12.5px; }
 .voice-card[data-pill]:has(.vc-pill-hint,.spoken-hint) { margin-bottom: 20px; }
 /* Open countdowns stack oldest first. Spoken "cancel" acts on the newest message, so only the
    bottom pill keeps the hint, and the stack stays as short as its controls allow. */
@@ -177,19 +182,20 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .voice-pill .voice-card[data-pill]:has(~ .voice-card) .vc-pill-hint { display: none; }
 .voice-card[data-pill] .btn { padding: 1px 7px; font-size: 11px; }
 .vc-pill-message { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.vc-success .vc-pill-message { white-space: nowrap; }
 .vc-pill-hint,.voice-card[data-pill] > .spoken-hint { position: absolute; left: 50%; top: calc(100% + 2px); transform: translateX(-50%); color: var(--muted); font: 11.5px var(--sans); }
 /* A status notice dismisses on a click anywhere. Its Dismiss button spans the card for the keyboard
    and lets the pointer through, so the words stay selectable and inner links keep their clicks. */
 .voice-card:has(> .vc-dismiss) { position: relative; cursor: pointer; }
 .vc-dismiss { position: absolute; inset: 0; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; pointer-events: none; }
-.vc-dismiss:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
+.vc-dismiss:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .voice-card[data-pill]:is(.vc-sent,.vc-queued) { border-color: color-mix(in oklab,var(--idle) 45%,var(--border)); }
 .vc-ring { flex: none; border: 0; width: 22px; height: 22px; border-radius: 50%; padding: 2.5px; font: 700 10px var(--mono); color: var(--working); cursor: pointer; }
 .vc-ring[data-fractional] { font-size: 7.5px; letter-spacing: -0.04em; }
 .vc-ring span { display: grid; place-items: center; height: 100%; border-radius: 50%; background: var(--panel); }
 .vc-time-button { background: transparent; border: 0; cursor: pointer; padding: 0; }
 .voice-card .vc-history-link { width: fit-content; border: 0; padding-inline: 0; background: transparent; text-decoration: underline; color: var(--muted); }
-.rh-pop { background: var(--panel); border: 1px solid var(--border); border-radius: 11px; width: min(318px,calc(100vw - 8px)); overflow: hidden; box-shadow: var(--shadow); }
+.rh-pop { background: var(--dialog-surface); border: 1px solid var(--dialog-border); border-radius: var(--radius-lg); width: min(318px,calc(100vw - 8px)); overflow: hidden; box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating); }
 .rh-pop header,.rh-pop footer { display: flex; align-items: center; gap: 8px; padding: 9px 12px; }
 .rh-pop header { border-bottom: 1px solid var(--border-soft); font-size: 12.5px; font-weight: 600; }
 .rh-pop-mode { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 400; color: var(--muted); }
@@ -212,8 +218,8 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 
 /* Spoken replies held during a call: above Recently heard in the tray popover and in Settings >
    Voice > Recently heard. Amber while a call holds them, green once it ended with some to play. */
-.held-pop { --held-tone: var(--dim); background: var(--panel); border: 1px solid var(--border); border-radius: 11px;
-  width: min(318px,calc(100vw - 8px)); overflow: hidden; box-shadow: var(--shadow); font-size: 12.5px; }
+.held-pop { --held-tone: var(--dim); background: var(--dialog-surface); border: 1px solid var(--dialog-border); border-radius: var(--radius-lg);
+  width: min(318px,calc(100vw - 8px)); overflow: hidden; box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating); font-size: 12.5px; }
 .held-pop.is-call { --held-tone: var(--attention); }
 .held-pop.is-ended { --held-tone: var(--idle); }
 .voice-popover .held-pop + .rh-pop { margin-top: 8px; }
@@ -335,8 +341,8 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .speaker-overlay strong, .speaker-overlay p {
   box-sizing: border-box;
   max-width: 100%;
-  box-shadow: var(--shadow);
-  border: 1px solid var(--border-strong);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
+  border: 1px solid var(--dialog-border);
 }
 .speaker-overlay strong {
   display: flex;
@@ -346,14 +352,14 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
   padding: 6px 13px 6px 11px;
   border-radius: 18px;
   font-weight: 650;
-  background: color-mix(in srgb, var(--idle) 10%, var(--panel));
-  border-color: color-mix(in srgb, var(--idle) 40%, var(--border));
+  background: var(--dialog-surface);
+  border-color: var(--dialog-border);
 }
 .speaker-overlay p {
   margin: 0;
   padding: 7px 12px;
   border-radius: 12px 4px 12px 12px;
-  background: var(--panel-2);
+  background: var(--dialog-surface);
 }
 /* Clip inside the padding so the previous line cannot peek out above the last two. */
 .speaker-overlay p span {
@@ -390,10 +396,10 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
   max-height: var(--vt-max-height, calc(100dvh - 64px - var(--vt-lift, 0px)));
   padding: 10px 15px;
   color: var(--fg, #edf2f7);
-  background: var(--panel, #20262c);
-  border: 1px solid var(--border, #59616b);
-  border-radius: 10px;
-  box-shadow: 0 4px 16px #0003;
+  background: var(--dialog-surface, var(--panel, #20262c));
+  border: 1px solid var(--dialog-border, var(--border, #59616b));
+  border-radius: var(--radius-lg, 10px);
+  box-shadow: var(--elevation-floating, 0 4px 16px #0003);
   overflow-wrap: anywhere;
   font-size: 14px;
   line-height: 1.4;

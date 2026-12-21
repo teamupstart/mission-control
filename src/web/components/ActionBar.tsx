@@ -76,6 +76,10 @@ export interface ActionBarHandle {
 const HANDOFF_LABEL =
   "Stop the embedded driver and reopen this exact conversation in a terminal. One way - the terminal session takes over from here.";
 
+/** Said too when Remote Control is on: the handoff turns it off before the driver stops (D17). */
+const HANDOFF_REMOTE_CONTROL =
+  " Remote Control turns off and its link stops working; Send /remote-control in the terminal starts a new one.";
+
 /**
  * Per-session controls: focus its pane, send a message into its prompt, show its
  * work queue, reset its checkout, return its task to the backlog, complete its task, or
@@ -590,7 +594,7 @@ export function ActionBar({
         // toggleQueue and requestInterrupt, so `s`, `q` and ⌃C work.
         <>
           {isEmbedded ? (
-            <Tooltip label={handoffRefusal ?? HANDOFF_LABEL}>
+            <Tooltip label={handoffRefusal ?? (session.remoteControl && session.remoteControl.state !== "off" ? HANDOFF_LABEL + HANDOFF_REMOTE_CONTROL : HANDOFF_LABEL)}>
               <button className="act act-focus" onClick={handoff} disabled={busy === "handoff" || handoffRefusal !== null}>
                 <Keycap action="handoff" /> {busy === "handoff" ? "opening…" : "terminal"}
               </button>

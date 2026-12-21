@@ -676,6 +676,12 @@ test("a parked run's facts say whether Resubmit can move it and how many commits
     externalSource: null,
   });
   assert.equal(manual.reason, "idle 20m - No-Mistakes Review repair round 2 never reopened");
+  const pinnedRecovery: WorkflowRunRecovery = {
+    ...resubmitRecovery,
+    resubmit: { ...resubmitRecovery.resubmit!, expectedSubmissionId: "submission-2" },
+  };
+  const pinned = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "manual", recovery: pinnedRecovery })])!;
+  assert.deepEqual(pinned.facts, { ...manual.facts, expectedSubmissionId: "submission-2" });
   const preview = one(s, TH.unfinishedMs, TH, [mkRun({ deliveryMode: "preview", recovery: resubmitRecovery })])!;
   assert.equal(preview.facts?.kind === "workflow-parked" && preview.facts.resubmittable, true);
   const auto = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "auto", deliveryMode: "live", recovery: resubmitRecovery })])!;
@@ -801,4 +807,11 @@ test("stallStillAppliesToSession shares detectStall's clearing rules across ever
   assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, state: "working" }), false);
   assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, state: "starting" }), false);
   assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, lastActivity: 101 }), false);
+});
+
+test("a parked run hands its own stall to workflow attention without hiding another run", () => {
+  const session = mkSession({ state: "idle", lastActivity: 0 });
+  const run = mkRun({ attention: { need: "owed", cause: "Resubmit", stopKey: "stop", since: 1 } });
+  assert.equal(one(session, TH.unfinishedMs, TH, [run]), null);
+  assert.equal(one(session, TH.unfinishedMs, TH, [run, mkRun({ id: "other" })])?.workflowRunId, "other");
 });

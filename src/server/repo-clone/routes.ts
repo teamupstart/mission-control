@@ -1,4 +1,4 @@
-// The clone routes, all behind the `repository-clone` preview flag (404 while it is off):
+// The clone routes, all behind the `repository-clone` flag (404 while it is off):
 //
 //   GET  /api/repos/clone/config         the clone folder and the suggestion
 //   PUT  /api/repos/clone/config         save the folder (operator only)
@@ -6,6 +6,7 @@
 //   POST /api/repos/clone                start a clone, or join the running one
 //   GET  /api/repos/clones               active jobs, then the last finished ones
 //   POST /api/repos/clones/:id/cancel    stop a job and remove what it wrote
+//   GET  /api/github/repositories        the picker's GitHub group (github-list.ts)
 //
 // The caller rule (D7 and DP1): a request `sessionControlCallerRefusal` marks as an agent or a
 // CLI - it carries the harness token, a scout credential or the agent actor header - may resolve,
@@ -32,6 +33,7 @@ import { parseBody } from "../http-body.ts";
 import { loopbackOriginOnly, trustedLoopbackJsonRequest } from "../loopback.ts";
 import { sessionControlCallerRefusal } from "../session-control.ts";
 import { cloneConfigView, cloneDirectorySuggestion, saveCloneDirectory, savedCloneDirectory, validateCloneDirectory } from "./config.ts";
+import { registerGitHubRepositoriesRoute } from "./github-list.ts";
 import { RepoCloneJobs, type RepoCloneJobDeps } from "./jobs.ts";
 import { chooseCloneDirectory, resolveRepoClone, statusForRepoCloneError } from "./resolve.ts";
 
@@ -57,7 +59,7 @@ function validatedSuggestion(suggestion: { path: string }): string | null {
 }
 
 /**
- * Register the six routes and return the job store, which the daemon also sweeps at start.
+ * Register the six routes (and the picker's GitHub list) and return the job store, which the daemon also sweeps at start.
  * The store lives as long as the app: jobs are in memory by design.
  */
 export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): RepoCloneJobs {
@@ -162,6 +164,9 @@ export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): Re
     if (!result.found) return c.json({ error: "No clone with that id." }, 404);
     return c.json({ job: result.job, cancelled: result.cancelled });
   });
+
+  // The picker's GitHub group reads the same viewer and the same on-disk comparison.
+  registerGitHubRepositoriesRoute(app);
 
   return jobs;
 }

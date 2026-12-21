@@ -360,7 +360,7 @@ test("the byte count is a chip, and it still says when it is over the limit", ()
   assert.equal(chipClass(over, "utf-8 bytes"), "lib-chip is-readonly is-danger is-trailing");
   assert.match(over, /100,001 \/ 100,000/);
   // And Save cannot be pressed while it is, exactly as before.
-  assert.match(over, /<button class="btn" disabled=""[^>]*>Save<\/button>/);
+  assert.match(over, /<button class="btn btn-primary" disabled=""[^>]*>Save<\/button>/);
 });
 
 test("Persona provider labels come from the LLM provider catalog", () => {

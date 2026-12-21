@@ -368,9 +368,10 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const names = small.map(tool => tool.name);
       // Preserve the original stdio surface alongside the settings and spoken reply operations.
       const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
-      // Changes only when a tool is added to or removed from the stdio surface (last: run_task).
+      // Changes only when a tool is added to or removed from the stdio surface (last: remote_inbox_list
+      // and remote_inbox_answer).
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
-        "2c9b7c9f6a30af9141843c2a761cbe74ac051e42d0c6896aadc4faff9afbeeba");
+        "68105dab84c102a28f4614419e68f3ef526e8ceeaa088eeeb599354931b245a9");
       assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
@@ -576,6 +577,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     const keys = ["voice.spokenReplies.workStarted", "voice.spokenReplies.completionAcknowledgment", "voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements", "voice.spokenReplies.sayCallSign", "voice.spokenReplies.holdDuringCalls"];
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
     for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
+    // Muting gates every spoken line, preview or not, so it is always readable, and a session can still only turn it on.
+    await call(claude, { ...get, key: "voice.spokenReplies.muteDuringCalls" });
+    await call(claude, { ...set, key: "voice.spokenReplies.muteDuringCalls", value: false }, "protected", "Manage this setting in Settings > Voice.");
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
     try {
       const before = getVoiceConfig().spokenReplies;
@@ -598,6 +602,17 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
         "Manage this setting in Settings > Voice.");
       assert.equal(getVoiceConfig().spokenReplies.holdDuringCalls, false, "the refused write changed nothing");
       setVoiceConfig({ spokenReplies: { holdDuringCalls: true } });
+      // Playing during a call lets the call hear every reply: a session may mute, never switch muting off.
+      await call(claude, { ...set, key: "voice.spokenReplies.muteDuringCalls", value: false }, "protected",
+        "Manage this setting in Settings > Voice.");
+      assert.equal(getVoiceConfig().spokenReplies.muteDuringCalls, true, "the refused write changed nothing");
+      await call(claude, { ...set, key: "voice.spokenReplies.muteDuringCalls", value: true });
+      // The operator turns muting off. Holding is the operator's alone to turn on, so a session cannot set up play plus queue.
+      setVoiceConfig({ spokenReplies: { muteDuringCalls: false, holdDuringCalls: false } });
+      assert.deepEqual([getVoiceConfig().spokenReplies.muteDuringCalls, getVoiceConfig().spokenReplies.holdDuringCalls], [false, false]);
+      await call(claude, { ...set, key: "voice.spokenReplies.holdDuringCalls", value: true }, "protected",
+        "Manage this setting in Settings > Voice.");
+      setVoiceConfig({ spokenReplies: { muteDuringCalls: true, holdDuringCalls: true } });
       // The operator's own write (the dashboard's config owner) can.
       setVoiceConfig({ spokenReplies: { privateAnnouncements: false } });
       await setPreference("voice.spokenReplies.reports", true);
@@ -1296,10 +1311,12 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       mkdirSync(leftover, { recursive: true });
       writeFileSync(join(leftover, "notes.txt"), "x".repeat(64 * 1024));
       const sweep = createDaemonWorktreeSweep({
-        registry: { listTasks: () => [], sessionList: () => [], emitWorktreesChanged: () => {} },
-        worktrees: { store: { slots: () => [] } } as never,
+        registry: {
+          listTasks: () => [], sessionList: () => [], emitWorktreesChanged: () => {}, getSession: () => undefined,
+          emitWorktreeCleanupChanged: () => {},
+        },
+        worktrees: { store: { slots: () => [], pools: () => [] } } as never,
         tasks: { departedSessionBlocker: () => "none", settleDepartedTask: () => "none" },
-        notice: () => {},
         holdingRoot: join(home, "worktree-holding"),
         operations: {
           exclusive: (work) => work(),

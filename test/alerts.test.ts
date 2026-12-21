@@ -14,6 +14,7 @@ import {
   shouldDeliver,
   summarizeAlerts,
   withKnownStalls,
+  workflowAlertDelivered,
   type Alert,
   type AlertScope,
   type NotifySwitches,
@@ -1160,4 +1161,35 @@ test("shouldDeliver: a muted author's report raises nothing; another author's st
   for (const a of sameSession) assert.equal(shouldDeliver(a, ALL_ON, false, muted), shouldDeliver(a, ALL_ON, false), a.id);
   // With the flag off there are no report alerts to mute, and delivery is exactly `deliverable`.
   for (const a of sameSession) assert.equal(shouldDeliver(a, null, false, muted), deliverable(a));
+});
+
+test("workflow alerts follow stop changes and the desktop setting, including owed action under hard", () => {
+  const baseline = scope([], [], [], [workflowRun()]);
+  for (const need of ["owed", "stall", "hard", "failed"] as const) {
+    const snapshot = (stopKey: string) => scope([], [], [], [workflowRun({
+      status: need === "hard" ? "blocked" : need === "failed" ? "failed" : "running",
+      attention: { need, stopKey, cause: "waiting", since: 1 },
+    })]);
+    const first = snapshot("a");
+    const alerts = detectAlerts(baseline, first);
+    assert.equal(alerts.length, 1);
+    const alert = alerts[0]!;
+    const wait = need === "owed" || need === "stall";
+    assert.equal(alert.kind, wait ? "workflow-attention" : "workflow");
+    assert.deepEqual(detectAlerts(first, first), []);
+    assert.equal(detectAlerts(first, snapshot("b")).length, wait ? 1 : 0);
+    assert.equal(workflowAlertDelivered(alert, "off", true), false);
+    assert.equal(workflowAlertDelivered(alert, "hard", true), need !== "stall");
+    assert.equal(workflowAlertDelivered(alert, "all", true), true);
+    assert.equal(workflowAlertDelivered(alert, "off", false), true);
+  }
+  assert.deepEqual(detectAlerts(scope([]), baseline), []);
+  const owed = workflowRun({ gate: "waiting_pr", attention: {
+    need: "owed", stopKey: "pr", cause: "pull request on the wrong branch", since: 1,
+  } });
+  const [alert, ...extra] = detectAlerts(baseline, scope([], [], [], [owed]));
+  assert.equal(alert?.kind, "workflow-attention");
+  assert.deepEqual(extra, []);
+  assert.equal(workflowAlertDelivered({ ...alert!, kind: "workflow-repeat" }, "off", true), false);
+  assert.equal(workflowAlertDelivered({ ...alert!, kind: "stuck" }, "off", true), true);
 });

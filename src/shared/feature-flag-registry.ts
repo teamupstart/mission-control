@@ -4,6 +4,7 @@ import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VO
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { REPO_SETUP_FLAG_ID } from "./repo-setup.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
@@ -15,6 +16,7 @@ export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as 
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
+export const GITHUB_KIND_MAPPING_EDITOR_FLAG_ID = "github-kind-mapping-editor" as const;
 
 /**
  * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
@@ -26,6 +28,10 @@ export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
 export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
+
+/** The one owner of the task shaping preview's id. Every shaping surface rides it. */
+export const TASK_SHAPING_FLAG_ID = "task-shaping" as const;
+export const RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID = "resident-standing-instructions" as const;
 
 /**
  * The one owner of the shaper sign-in preview's id. A remote shaper whose server carries the
@@ -59,6 +65,8 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
  */
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
+export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
  * The one owner of the workflow session recovery flag's id (default-on): the daemon's hidden note,
@@ -67,6 +75,13 @@ export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
  */
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
+/**
+ * The one owner of the Workflow authoring through MCP preview's id: the `workflow_library` MCP
+ * tool's daemon route (`POST /mcp/workflow-library`). Off, every call from a signed session is
+ * refused with `flag_disabled`; the tool stays listed. See
+ * `docs/workflows.md#workflow-authoring-through-mcp`.
+ */
+export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
 /**
  * The one owner of the Leftover checkouts flag's id, on by default: Settings > Worktrees lists, and
  * previews removing, worktree directories, registrations and pool folders no owner holds.
@@ -84,6 +99,7 @@ export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-
  * `docs/worktrees-and-checks.md#automatic-worktree-cleanup`.
  */
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 
 /**
  * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
@@ -192,7 +208,39 @@ export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source"
  */
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
+/**
+ * The one owner of the Remote Control preview's id. While on, the operator can turn Remote Control
+ * on and off for a running Claude Agent SDK session from its header, and a Claude terminal session
+ * offers Send /remote-control. Off, the routes answer 404 and nothing is drawn. See
+ * `docs/sessions.md#remote-control`.
+ */
+export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+    label: "GitHub task kind mapping editor",
+    description: "Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["github", "issues", "task source", "labels", "mapping", "bugfix", "task kind"],
+  },
+  {
+    id: REPO_SETUP_FLAG_ID,
+    label: "Agent setup prompts",
+    description: "Turn on the backend for agent setup prompts: a check of whether each repository has an AGENTS.md and a memory index, and the stored Not now and Never choices. Nothing is shown yet; the prompts that use it are still being built.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["agent setup", "repository", "AGENTS.md", "memory", "nudge", "not now", "never"],
+  },
+  {
+    id: WORKFLOW_MCP_AUTHORING_FLAG_ID,
+    label: "Workflow authoring through MCP",
+    description: "Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.",
+    stage: "preview",
+    sessionSetting: "Only the operator can let sessions use the workflow library through MCP.",
+    keywords: ["workflow", "mcp", "library", "authoring", "persona", "session action", "validate"],
+  },
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
@@ -264,6 +312,22 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
     keywords: ["workflow", "intent", "decision", "review"],
+  },
+  {
+    id: WORKFLOW_INBOX_CARDS_FLAG_ID,
+    label: "Workflow attention",
+    description: "Count live workflow blocks, failures and overdue waits under Needs you on the Line.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change which workflow runs call for attention.",
+    keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
+  },
+  {
+    id: WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID,
+    label: "Workflow infrastructure auto-retry",
+    description: "Retry Persona timeouts and connection failures after a cool-off.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable additional automatic Persona calls.",
+    keywords: ["workflow", "persona", "retry", "timeout", "connection"],
   },
   {
     id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,
@@ -358,6 +422,14 @@ export const FEATURE_FLAGS = [
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
   },
   {
+    id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
+    label: "Worktree cleanup recovery",
+    description: "Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.",
+    stage: "preview",
+    sessionSetting: "Requires automatic worktree cleanup. The Inbox supports inspection only.",
+    keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
+  },
+  {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
     label: "Inspector review recovery",
     description: "Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.",
@@ -440,6 +512,14 @@ export const FEATURE_FLAGS = [
     keywords: ["resident", "loop", "active hours", "wake interval", "schedule"],
   },
   {
+    id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+    label: "Resident standing instructions",
+    description: "Write shared launch instructions for residents in Settings > Standing instructions.",
+    stage: "preview",
+    sessionSetting: "Controls whether operator-written instructions reach resident launches.",
+    keywords: ["resident", "standing instructions", "prompt"],
+  },
+  {
     id: HEADLESS_MODE_FLAG_ID,
     label: "Headless mode",
     description: "Dispatch work to Mission Control from a Claude Code terminal session.",
@@ -448,7 +528,7 @@ export const FEATURE_FLAGS = [
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
   },
   {
-    id: "task-shaping",
+    id: TASK_SHAPING_FLAG_ID,
     label: "Task shaping",
     description: "Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.",
     stage: "preview",
@@ -651,7 +731,7 @@ export const FEATURE_FLAGS = [
     id: REPOSITORY_CLONE_FLAG_ID,
     label: "Clone repositories from GitHub",
     description: "Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can turn on cloning, which writes into folders that may be trusted.",
     keywords: ["clone", "github", "repository", "first run"],
   },
@@ -671,6 +751,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["display", "settings", "hub", "overview", "sub-panels", "tabs", "layout", "cards"],
+  },
+  {
+    id: REMOTE_CONTROL_FLAG_ID,
+    label: "Remote Control",
+    description: "Turn Remote Control on for a running Claude Agent SDK session, so you can open and steer it from claude.ai/code and the Claude phone app. Each switch-on asks you to confirm. Claude terminal sessions get a Send /remote-control button.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn Remote Control on for a session.",
+    keywords: ["remote control", "claude.ai", "phone", "mobile", "remote", "steer", "link", "/remote-control"],
   },
   {
     id: WORKFLOW_AUTO_SUBMIT_FLAG_ID,

@@ -1,7 +1,9 @@
 import {
   PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema, StagePullRequestDraftSchema,
 } from "@shared/pull-request-writing.ts";
-import { finalReceiptLine, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
+import { LAUNCH_CONTEXT_PARTS } from "@shared/home-dispatch.ts";
+import { launchContextAnswerText } from "@shared/launch-context-view.ts";
+import { finalReceiptLine, RequestIdSchema, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
 import { resolve } from "node:path";
 import {
   SettingsRequestSchema, SettingsToolInputSchema, isBoundedSettingsValue, settingsFailure, type SettingsResult,
@@ -16,7 +18,9 @@ import {
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
 import { COPILOT_SETTINGS_PATCH_FIELDS } from "@shared/resident-overrides.ts";
 import { requestInputReview } from "@shared/request-input.ts";
+import { RUN_TASK_CONFIRM_MARKER } from "@shared/headless-run-gate.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
+import { REMOTE_INBOX_ANSWER_TOOL, REMOTE_INBOX_LIST_TOOL } from "@shared/remote-inbox.ts";
 import {
   ProposeResidentInstructionChangesSchema,
   residentInstructionOutcomeText,
@@ -24,14 +28,13 @@ import {
 } from "@shared/resident-instructions.ts";
 import { scheduleResidentIteration } from "./resident-pacing.ts";
 import {
-  DispatchBacklogTaskSchema, PLAN_DECISION_LIMITS, SESSION_CONTROL_REQUEST_REASON_MAX, SessionControlReadSchema,
+  DispatchBacklogTaskSchema, MAX_PLAN_DECISIONS_WITH_APPROVAL, PLAN_DECISION_LIMITS, SESSION_CONTROL_REQUEST_REASON_MAX, SessionControlReadSchema,
   SessionControlRequestSchema, type SessionControlRequestResult,
 } from "@shared/protocol.ts";
 import { PlanReviewInputSchema, TaskPlanInputsSchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthSupports } from "@shared/daemon-protocol.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
@@ -58,6 +61,7 @@ import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotRe
 import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
+  WORKFLOW_BODY_MAX_BYTES,
   WORKFLOW_IMAGE_LIMITS,
   WORKFLOW_LIMITS,
   WORKFLOW_TEXT_EVIDENCE_LIMITS,
@@ -89,7 +93,7 @@ import { reportProductIssueWithConfirmation } from "./product-issues.ts";
 import {
   PIPELINE_CALLER_CREDENTIAL_HEADER,
 } from "@shared/pipeline.ts";
-import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX } from "@shared/protocol.ts";
+import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX, WorkflowTextWithdrawalIdsSchema } from "@shared/protocol.ts";
 import { MAX_TASK_EXTRA_REPOS, inputQuestionProblem, McpTaskConfigurationSchema, McpWorkUnitChoiceSchema, McpUpdateTaskSchema, McpDeleteTaskSchema, McpCancelTaskSchema, McpListTasksSchema, McpGetTaskSchema, type McpTaskSnapshot, ProductIssueDraftSchema, WorkflowCommandExitCodeSchema } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
@@ -100,9 +104,17 @@ import {
   GetWorkflowRunSchema,
   ListWorkflowRunsSchema,
   ReadWorkflowCommandOutputMcpSchema,
+  WORKFLOW_MCP_RESULT_MAX_BYTES,
   WorkflowMcpActionSchema,
   workflowRunTooLargeResult,
 } from "@shared/workflow-mcp.ts";
+import {
+  WORKFLOW_LIBRARY_ROUTE,
+  WORKFLOW_LIBRARY_TOOL_DESCRIPTION,
+  WorkflowLibraryToolInputSchema,
+  workflowLibraryFailure,
+  workflowLibraryResultTooLarge,
+} from "@shared/workflow-library-mcp.ts";
 import { RUN_TASK_APPROVE_LABEL, RUN_TASK_DECLINE_LABEL, RunTaskAnswerSchema, RunTaskApprovalAskSchema, RunTaskPreviewSchema, RunTaskRequestSchema, renderRunTaskPreview } from "@shared/home-dispatch-run-task.ts";
 
 // This runs as a stdio MCP server in one of two provenance modes. An SDK launch carries
@@ -419,11 +431,8 @@ server.registerTool("list_workflow_runs", {
   }
 });
 
-// Reserve room in the client's stdio buffer for the JSON-RPC envelope and newline.
-const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
-
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. A null ask means give dashboard directions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. attentionMoves (preview) lists the current stop’s ordered moves. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -431,8 +440,8 @@ server.registerTool("get_workflow_run", {
     const text = await res.text();
     const result = textResult(text, !res.ok);
     // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
-    if (text.length <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES
-      && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES) return result;
+    if (text.length <= WORKFLOW_MCP_RESULT_MAX_BYTES
+      && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_MCP_RESULT_MAX_BYTES) return result;
     return textResult(workflowRunTooLargeResult(text), true);
   } catch (error) {
     return textResult(String(error), true);
@@ -485,7 +494,7 @@ server.registerTool("configure_workflow_command", {
 });
 
 server.registerTool("trigger_workflow_action", {
-  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
+  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
   inputSchema: WorkflowMcpActionSchema,
 }, async ({ request }) => {
   try {
@@ -708,7 +717,9 @@ server.registerTool(
     description:
       "Show a unified/git diff in the Mission Control dashboard and BLOCK until the human " +
       "approves, requests changes, or dismisses the review without a verdict. Returns their " +
-      "decision so you can proceed or revise.",
+      "decision so you can proceed or revise. While Remote Control is on for this session the " +
+      "result may instead be a receipt saying the diff is filed and NOT reviewed: then do not " +
+      "commit, push or publish the change until the verdict arrives as a message.",
     inputSchema: {
       title: z.string().describe("What this change does"),
       diff: z.string().describe("A unified or git diff"),
@@ -716,8 +727,13 @@ server.registerTool(
   },
   async ({ title, diff }, extra) => {
     try {
-      const id = await createReview("diff", title, diff);
-      const review = await waitForResolution(id, extra);
+      // `asyncCapable`: with Remote Control on, the daemon files the diff and answers with a
+      // receipt (D14), so a phone turn is never held on it; otherwise it waits as always.
+      const created = await postReview({ kind: "diff", title, body: diff, asyncCapable: true });
+      if (created.wait === "message") return textResult(created.receipt);
+      const id = created.id;
+      const review = await waitForResolution(id, extra, true);
+      if (review.converted) return textResult(review.converted.receipt);
       const result = reviewToolResult(review);
       return textResult(result.text, result.isError);
     } catch (err) {
@@ -925,6 +941,30 @@ server.registerTool("mission_settings", {
   }
 });
 
+// One progressive-discovery tool for the workflow library. Its input and description are fixed
+// (C1 in `docs/plans/mcp-workflow-authoring/phased-plan.md`): operations are listed and described
+// on demand by the daemon, so adding one never grows what every session's tool list costs.
+server.registerTool("workflow_library", {
+  title: "Read the workflow library",
+  description: WORKFLOW_LIBRARY_TOOL_DESCRIPTION,
+  inputSchema: WorkflowLibraryToolInputSchema,
+}, async (input) => {
+  const reply = (body: unknown, isError: boolean) => textResult(JSON.stringify(body), isError);
+  if (Buffer.byteLength(JSON.stringify(input)) > WORKFLOW_BODY_MAX_BYTES) {
+    return reply(workflowLibraryFailure("invalid_input", `The request is larger than ${WORKFLOW_BODY_MAX_BYTES} bytes.`), true);
+  }
+  try {
+    const res = await http(WORKFLOW_LIBRARY_ROUTE, "POST", input, true);
+    const text = await res.text();
+    const result = textResult(text, !res.ok);
+    // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
+    if (Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_MCP_RESULT_MAX_BYTES) return result;
+    return reply(workflowLibraryResultTooLarge(), true);
+  } catch (error) {
+    return reply(workflowLibraryFailure("unavailable", `Could not reach Mission Control: ${String(error)}`), true);
+  }
+});
+
 // Schedules use the existing daemon service, never local timers or direct database writes.
 const scheduleToolGuidance =
   "Use five-field cron and an explicit IANA time zone; runs must be at least an hour apart. " +
@@ -1108,24 +1148,47 @@ server.registerTool(
   {
     title: "Show what Mission Control injected into a task at launch (read-only)",
     description: "Operator tool, read-only: show what Mission Control injected into a task's session at launch, as the daemon stored it. " +
-      "Returns {task, liveSession, notice, launch: {sessionId, bytes, sections}}; each section has label, state (sent, absent, skipped or degraded), " +
-      "detail, bytes, note and text. The sections are standing instructions, the task skill, task context from shaping, and the Mission Control contract. " +
-      "A section whose record is no longer kept says so (state degraded, detail starting \"not kept\"); it never reads as \"none\". " +
+      "Returns {task, liveSession, notice, parts, launch: {sessionId, bytes, sections}} plus one object per shaping part that was asked for. " +
+      "The answer is a set of named parts; ask for one or several with `part`, or leave it out for every part: " +
+      "standing (standing instructions), skill (the repository task skill), contract (Mission Control's contract and manifest), " +
+      "context (a summary of the task context: state, entries, bytes, routed skill names and counts), " +
+      "shapers (every task shaper that ran: label, stage, outcome, reason, entries, bytes, duration, truncated, redacted), " +
+      "skills (every routed skill: name, state, lifecyclePoint, reasonId, routedBy, repositories, verified, reason it was not announced), " +
+      "after-work (the skills that chose the After work, and the After work prompt), and " +
+      "text (the delivered task context text: the injected context from the shapers). " +
+      "Examples: \"the task shapers that ran for Quasar\" is part [\"shapers\"]; \"and the injected context from the shapers\" adds \"text\". " +
+      "The delivered text is one stored section that includes every shaper's entries and is never split by shaper. " +
+      "When asked about one shaper, pass `shaper` (its label or id): its record is returned with the whole text and a note saying the text includes every shaper. Repeat that note to the operator. " +
+      "The shaping parts come from the same stored record as the dashboard's task context card, so they work without a live worker. " +
+      "A part whose record is no longer kept says so (state degraded, detail starting \"not kept\", or available false with a reason); it never reads as \"none\". " +
       "The states describe what Mission Control composed into the launch, not that the agent received it. " +
-      "Name the task by call sign, title or id, such as \"Quasar\". A name that fits several tasks is refused with the candidates: ask which, then call again with the id. " +
+      "Name the task by call sign or by part of its title, such as \"Quasar\". " +
+      "NEVER GUESS THE TASK. If the operator named none, or the name fits several tasks, the answer is {reason, finished, notice, candidates} instead of an error: " +
+      "running tasks only, newest launch first, each with callSign, title, status, repoName and launchedAt; when nothing is running they are the most recently finished tasks, marked finished. " +
+      "Offer the first 4 candidates to the operator: in Claude Code with the AskUserQuestion tool (its Other option covers anything else), on other harnesses as a numbered list. " +
+      "With a single candidate ask a yes/no confirmation instead (AskUserQuestion needs two options), and with none say so. " +
+      "Then call again with the chosen candidate's id, which stays unambiguous when call signs collide. " +
       "Any task in any repository and of any origin is readable, and it needs no live worker session. " +
       "Works from a hand-started Claude, Codex or Pi session without registering it. Refused inside a Mission Control worker. " +
-      "Needs the Headless mode preview. Show the sections to the operator as stored; do not summarize them away or rewrite them.",
+      "Needs the Headless mode preview. Show the parts to the operator as stored; do not summarize them away or rewrite them. " +
+      "In Claude Code the row for this tool is redrawn as one collapsed line per part; the model still receives every part in full.",
     inputSchema: {
-      task: z.string().min(1).describe("The task's call sign, title or id"),
+      task: z.string().optional().describe("The task's call sign, part of its title, or id. Leave out when the operator named none: the answer lists candidates to choose from."),
+      part: z.union([z.enum(LAUNCH_CONTEXT_PARTS), z.array(z.enum(LAUNCH_CONTEXT_PARTS)).max(LAUNCH_CONTEXT_PARTS.length)]).optional()
+        .describe("One part name or several. Omit for every part."),
+      shaper: z.string().optional().describe("Narrow shapers and skills to one shaper by label or id; text then carries the note that it includes every shaper's entries."),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
-  async ({ task }, extra) => {
+  async ({ task, part, shaper }, extra) => {
     try {
       // `session` and `cwd` are how the daemon tells a worker from an operator's own session:
       // a hand-started session is not tracked by the registry, so the daemon is told, not asked.
-      const query = new URLSearchParams({ task, cwd: process.cwd() });
+      const query = new URLSearchParams({ cwd: process.cwd() });
+      if (task !== undefined && task.trim() !== "") query.set("task", task);
+      const parts = part === undefined ? [] : Array.isArray(part) ? part : [part];
+      if (parts.length > 0) query.set("part", parts.join(","));
+      if (shaper !== undefined && shaper.trim() !== "") query.set("shaper", shaper);
       if (SESSION_ID) query.set("session", SESSION_ID);
       const res = await http(`/dispatch/launch-context?${query.toString()}`, "GET", undefined, false, untilCancelledOr(extra.signal, 30_000));
       const text = await res.text();
@@ -1133,7 +1196,8 @@ server.registerTool(
         const feature = /"feature":"headless-mode"/.test(text) ? " Headless mode is off: turn on the Headless mode preview in Mission Control." : "";
         return textResult(`Could not read the launch context (${res.status}): ${text}${feature}`, true);
       }
-      return textResult(JSON.stringify(JSON.parse(text), null, 2));
+      const answer: unknown = JSON.parse(text);
+      return textResult(launchContextAnswerText(answer, server.server.getClientVersion()?.name));
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }
@@ -1274,7 +1338,7 @@ server.registerTool(
         return textResult(
           renderRunTaskPreview(preview.data) +
             (preview.data.ready
-              ? "\n\nTo start it, call run_task again with exactly the values below. That files an approval card in the operator's Mission Control inbox; their answer there is the approval:\n" + JSON.stringify(preview.data.confirm, null, 2)
+              ? "\n\nTo start it, call run_task again with exactly the values below. That files an approval card in the operator's Mission Control inbox; " + RUN_TASK_CONFIRM_MARKER + JSON.stringify(preview.data.confirm, null, 2)
               : "\n\nThe real call will be refused until the blocker above is resolved."),
         );
       }
@@ -1512,6 +1576,75 @@ server.registerTool(
   },
 );
 
+// The phone inbox (Phase 5 of docs/plans/remote-control-sdk-sessions). Registered for every
+// session; the daemon refuses both with one sentence unless the Remote Control preview is on,
+// Remote Control is on for this session, and the call is made in a turn the operator typed
+// through Remote Control. The daemon, never this child, decides who answered.
+server.registerTool(
+  "remote_inbox_list",
+  {
+    title: "List inbox cards for the Remote Control user",
+    description:
+      "Only in a turn the operator typed through Remote Control (the Claude app or claude.ai/code). " +
+      "Lists the Mission Control inbox cards waiting for an answer that this session may answer: " +
+      "its own cards, or every card for a resident. Each has an id, kind, title, question, options " +
+      "and the session that filed it. Show the operator one card at a time, then answer it with " +
+      `${REMOTE_INBOX_ANSWER_TOOL}. Listing records each card as shown to the operator.`,
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/remote-inbox/list", "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() }, false, AbortSignal.timeout(30_000));
+      const body = await res.json().catch(() => null) as { cards?: unknown; error?: unknown } | null;
+      if (!res.ok) return textResult(typeof body?.error === "string" ? body.error : `harness ${res.status}`, true);
+      const cards = Array.isArray(body?.cards) ? body.cards : [];
+      return textResult(cards.length === 0 ? "No inbox cards are waiting for this session's answer." : JSON.stringify({ cards }, null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "remote_inbox_answer",
+  {
+    title: "Answer an inbox card for the Remote Control user",
+    description:
+      "Only in a turn the operator typed through Remote Control, and only for a card already shown " +
+      `in a Remote Control turn of this session (by ${REMOTE_INBOX_LIST_TOOL}, or an approval card ` +
+      "filed when a tool call was declined). Records the operator's answer, exactly as they gave " +
+      "it on the phone: never answer a card the operator did not decide. action: answer (with " +
+      "selections by decision and option id, and/or response text), approve, reject or dismiss. " +
+      "For a declined tool call's approval card, select allow to permit that exact call once " +
+      "within 10 minutes, then make the same call again.",
+    inputSchema: {
+      id: z.string().min(1).describe("The card's id"),
+      action: z.enum(["answer", "approve", "reject", "dismiss"]).describe("answer for a question or form; approve or reject for a plan or diff"),
+      response: z.string().optional().describe("The operator's words, for a free-text answer or a note"),
+      selections: z.array(z.object({
+        decisionId: z.string().min(1),
+        selected: z.array(z.string().min(1)).max(PLAN_DECISION_LIMITS.options).describe("Option ids the operator chose"),
+        other: z.string().optional().describe("The operator's own answer instead of an option"),
+      })).max(MAX_PLAN_DECISIONS_WITH_APPROVAL).optional()
+        .describe("The operator's choices, by decision id and option id, as listed"),
+    },
+  },
+  async ({ id, action, response, selections }) => {
+    try {
+      const res = await http("/mcp/remote-inbox/answer", "POST", {
+        env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), id, action,
+        ...(response !== undefined ? { response } : {}),
+        ...(selections !== undefined ? { selections } : {}),
+      }, false, AbortSignal.timeout(30_000));
+      const body = await res.json().catch(() => null) as { text?: unknown; error?: unknown } | null;
+      if (!res.ok) return textResult(typeof body?.error === "string" ? body.error : `harness ${res.status}`, true);
+      return textResult(typeof body?.text === "string" ? body.text : "Answered.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
 /**
  * The when-to-report paragraph for `post_report`, read once as this child starts: the operator's
  * guidance from Settings > Reports, or the default when the daemon does not answer in time or
@@ -1597,6 +1730,8 @@ server.registerTool(
         .describe("An http(s) link to go with the report, e.g. a pull request"),
       replaces: z.string().trim().regex(REPORT_ID_PATTERN, "must be a report id such as r-12").optional()
         .describe("The id of one of your earlier reports, still unread, that this one replaces"),
+      requestId: RequestIdSchema.optional()
+        .describe("Optional originating request id from a [mission-control:...] request marker when this report answers a specific operator request"),
     },
   },
   async (input) => {
@@ -2624,7 +2759,8 @@ server.registerTool(
       "code, and output from a completed focused check for the Persona workflow that will run when " +
       "this task completes. Optionally map acceptance criteria to that evidence with proof classes and " +
       "roles. Mission Control freezes applicable evidence and coverage into the immutable submission. " +
-      "Do not commit evidence artifacts.",
+      "Text files and command outputs share a 384 KiB staged limit, 64 KiB each. " +
+      "Use withdrawClientItemIds to remove obsolete text when registering revisions. Do not commit evidence artifacts.",
     inputSchema: {
       images: z.array(z.object({
         clientItemId: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars)
@@ -2717,6 +2853,8 @@ server.registerTool(
         )
         .optional()
         .describe("Optional exact output from completed focused commands, without creating a temporary file."),
+      withdrawClientItemIds: WorkflowTextWithdrawalIdsSchema.optional()
+        .describe("Free staged text or command bytes by clientItemId. Withdraw or update linked claims in the same call. Frozen submissions stay unchanged."),
       withdrawClientCriterionIds: z.array(z.string().min(1)
         .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.clientCriterionIdChars))
         .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims).optional()
@@ -2782,9 +2920,9 @@ server.registerTool(
         .describe("Optional acceptance criteria mapped to registered evidence and proof roles."),
     },
   },
-  async ({ images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds }) => {
+  async ({ images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds, withdrawClientItemIds }) => {
     const result = await submitWorkflowEvidenceToDaemon(
-      { images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds },
+      { images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds, withdrawClientItemIds },
       { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() },
       http,
     );

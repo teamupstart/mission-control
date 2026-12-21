@@ -1,0 +1,97 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { LADDER_SUMMARY } from "./helpers/workflow-ladder.ts";
+import { workflowRunAttention } from "../src/shared/workflow-attention.ts";
+import { WORKFLOW_RUN_PHASE_STATUSES, blockedPhaseClause } from "../src/shared/workflow-lifecycle.ts";
+import { workflowRunAttentionSplit, workflowRunWaitsOnOperator, type WorkflowRunSummary } from "../src/shared/workflow.ts";
+import { UiConfigPatchSchema, UiConfigSchema } from "../src/shared/protocol.ts";
+
+const base = { ...LADDER_SUMMARY, bindingState: "active" as const };
+const session = { id: "session", state: "idle" as const, lastActivity: 15, noteKey: "note" };
+const ctx = { session, now: 120, thresholdMs: 100 };
+const blocked = { ...base, status: "blocked" as const, phase: "round_limit" };
+
+test("every blocked and failed phase has a stable stop unless the conversation is gone or recovery is pending", () => {
+  for (const [phase, statuses] of Object.entries(WORKFLOW_RUN_PHASE_STATUSES)) {
+    if (statuses.includes("blocked")) {
+      const run = { ...blocked, phase };
+      const gone = ["session_disappeared", "conversation_changed"].includes(phase);
+      assert.deepEqual(workflowRunAttention(run, ctx), gone ? null : {
+        need: "hard", stopKey: `run:${phase}:2`, since: 10, cause: blockedPhaseClause(phase),
+      }, phase);
+    }
+    if (statuses.includes("failed")) {
+      const failed = workflowRunAttention({ ...base, status: "failed", phase }, ctx);
+      assert.equal(failed?.stopKey, `run:failed:${phase}:2`);
+    }
+  }
+  const mapping = { ...blocked, phase: "evidence_reconciliation_error" };
+  const gateState = { preparationRecovery: {
+    kind: "mapping", state: "pending", attempts: 1, limit: 3, submissionId: "sub", retryAt: 140,
+  } };
+  assert.equal(workflowRunAttention(mapping, { ...ctx, gateState }), null);
+  assert.equal(workflowRunAttention(blocked, { ...ctx, session: { ...session, state: "working" } })?.need, "hard");
+  for (const status of ["blocked", "failed", "running"] as const) {
+    const run = { ...blocked, status };
+    for (const owner of [null, { ...session, state: "exited" as const }, { ...session, noteKey: "other" }, { ...session, id: "other" }]) {
+      assert.equal(workflowRunAttention(run, { ...ctx, session: owner }), null);
+    }
+    for (const bindingState of ["archived", "paused", "orphaned"] as const) {
+      assert.equal(workflowRunAttention({ ...run, bindingState }, ctx), null);
+    }
+  }
+});
+
+test("operator waits are immediate, other open statuses stall, and completed or cancelled runs stay quiet", () => {
+  const owed: Partial<WorkflowRunSummary>[] = [
+    { status: "waiting_for_session", resumptionPolicy: "manual", deliveryMode: "live" },
+    { status: "waiting_for_session", resumptionPolicy: "auto", deliveryMode: "preview" },
+    ...(["needs_operator", "pull_request_wrong_repository", "pull_request_wrong_branch"] as const)
+      .map(actionWait => ({ status: "waiting_for_action" as const, actionWait })),
+  ];
+  for (const fields of owed) {
+    const verdict = workflowRunAttention({ ...base, ...fields }, { ...ctx, now: 10 });
+    assert.equal(verdict?.stopKey, "run:owed:persona_review:2");
+  }
+  for (const status of ["completed", "cancelled"] as const) {
+    assert.equal(workflowRunAttention({ ...base, status }, ctx), null);
+  }
+  for (const status of ["waiting_for_session", "waiting_for_action", "waiting_for_new_head", "waiting_for_pr",
+    "waiting_for_inspector", "waiting_for_evidence_readiness", "capturing", "running"] as const) {
+    const run = { ...base, status, resumptionPolicy: "auto" as const, deliveryMode: "live" as const };
+    const verdict = workflowRunAttention(run, ctx);
+    assert.equal(verdict?.stopKey, `run:stall:${status}:persona_review:2`);
+    assert.equal(verdict?.since, 15);
+    assert.deepEqual(verdict, workflowRunAttention(run, { ...ctx, now: 9999 }));
+    assert.equal(workflowRunAttention(run, { ...ctx, session: { ...session, state: "working" } }), null);
+    assert.equal(workflowRunAttention(run, { ...ctx, session: { ...session, lastActivity: 20 } }), null);
+    assert.equal(workflowRunAttention({ ...run, wakeAt: 20 }, ctx), null);
+    assert.equal(workflowRunAttention({ ...run, wakeAt: 19 }, ctx)?.since, 19);
+    assert.equal(workflowRunAttention({ ...run, updatedAt: 19 }, ctx)?.since, 19);
+  }
+});
+
+test("explicit null wins over legacy waits and mixed versions split without overlap", () => {
+  const gone = { ...blocked, attention: null };
+  const live = { ...blocked, attention: workflowRunAttention(blocked, ctx) };
+  const stall = { ...base, attention: workflowRunAttention(base, ctx) };
+  assert.equal(workflowRunWaitsOnOperator(gone), false);
+  assert.equal(workflowRunWaitsOnOperator(blocked), true);
+  assert.equal(workflowRunWaitsOnOperator(stall), true);
+  assert.deepEqual(workflowRunAttentionSplit([gone, live, blocked, stall]), { needsYou: 2, stalled: 2 });
+});
+
+test("workflow desktop alerts default to off and reject unknown values and empty patches", () => {
+  assert.equal(UiConfigSchema.parse({ inbox: { workflowRuns: { stallMinutes: 30 } } }).inbox.workflowRuns.alerts, "off");
+  for (const workflowRuns of [{}, { alerts: "loud" }, { alerts: false }]) {
+    assert.equal(UiConfigPatchSchema.safeParse({ inbox: { workflowRuns } }).success, false);
+  }
+});
+
+test("the workflow stall setting defaults to 15 minutes and accepts only whole minutes from 5 through 240", () => {
+  assert.equal(UiConfigSchema.parse({}).inbox.workflowRuns.stallMinutes, 15);
+  for (const stallMinutes of [4, 5, 5.5, 240, 241]) {
+    assert.equal(UiConfigPatchSchema.safeParse({ inbox: { workflowRuns: { stallMinutes } } }).success,
+      stallMinutes === 5 || stallMinutes === 240);
+  }
+});

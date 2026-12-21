@@ -92,6 +92,8 @@ function toIngest(payload, event) {
     pullRequestEdit: event === "PreToolUse" && payload.tool_name === "Bash"
       ? pullRequestEdit(payload.tool_input?.command) : undefined,
     prompt: payload.prompt,
+    // Pairs this prompt with the same prompt's Remote Control turn, so Goal captures it once.
+    promptId: typeof payload.prompt_id === "string" && payload.prompt_id ? payload.prompt_id : undefined,
     message: payload.message,
     source: payload.source,
     reason: payload.reason,

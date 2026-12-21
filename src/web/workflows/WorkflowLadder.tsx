@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Check, ChevronDown, Circle, CircleDot, Workflow, X } from "lucide-react";
 import type { Session } from "@shared/types.ts";
 import type { WorkflowRunDetail, WorkflowRunSummary } from "@shared/workflow.ts";
 import {
@@ -23,6 +24,7 @@ import {
   workflowRunTone,
 } from "../components/session-bits.tsx";
 import { isDragSelection, isSurfaceClick } from "../lib/pointer.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { Keycap } from "../components/Keycap.tsx";
 import { CarriedProvenance, Rung, type PipelineStatus } from "./pipeline-bits.tsx";
@@ -127,12 +129,12 @@ interface WorkflowLadderProps {
   isPending?: (id: RunActionId) => boolean;
 }
 
-function statusGlyph(status: PipelineStatus): string {
-  if (status.degraded) return "○";
-  if (status.tone === "passed") return "✓";
-  if (status.tone === "failed") return "×";
-  if (status.tone === "running") return "●";
-  return "○";
+function StatusGlyph({ status }: { status: PipelineStatus }): React.JSX.Element {
+  if (status.degraded) return <Icon icon={Circle} size="xs" />;
+  if (status.tone === "passed") return <Icon icon={Check} size="xs" />;
+  if (status.tone === "failed") return <Icon icon={X} size="xs" />;
+  if (status.tone === "running") return <Icon icon={CircleDot} size="xs" />;
+  return <Icon icon={Circle} size="xs" />;
 }
 
 function LadderAction({
@@ -258,7 +260,10 @@ export function WorkflowLadder({
       ref={sectionRef}
     >
       <header className="wf-ladder-head">
-        <span className="wf-ladder-name">⌁ {summary.workflowName}</span>
+        <span className="wf-ladder-name">
+          <Icon icon={Workflow} size="sm" />
+          {summary.workflowName}
+        </span>
         <span className="wf-ladder-version">v{summary.workflowVersion}</span>
         <span className={`wf-ladder-runstate workflow-${workflowRunTone(summary)}`}>
           {runStatusLabel(summary.status)}
@@ -399,7 +404,7 @@ export function WorkflowLadder({
                       >
                         <span className="wf-ladder-member-row">
                           <span className="wf-ladder-member-mark" aria-hidden>
-                            {statusGlyph(member.status)}
+                            <StatusGlyph status={member.status} />
                           </span>
                           <span className="wf-ladder-member-name">{member.name}</span>
                           {member.status.tooltip ? (
@@ -698,7 +703,9 @@ function WorkflowTileDisclosure({
               aria-expanded={expanded}
               onClick={() => onExpandedChange(!expanded)}
             >
-              <span className="tile-workflow-chevron" aria-hidden>⌄</span>
+              <span className="tile-workflow-chevron" aria-hidden>
+                <Icon icon={ChevronDown} size="xs" />
+              </span>
               <Keycap action="expand" />
               {expanded ? "Collapse workflow" : "Show full workflow"}
             </button>

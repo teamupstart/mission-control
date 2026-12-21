@@ -8,7 +8,7 @@ import { endedOnShutdown } from "./http-shutdown.ts";
 import { taskTitlePresenter } from "./task-titles.ts";
 import { REPO_INDEX_IDENTITY_UNKNOWN } from "@shared/repo-index.ts";
 import { repoIndexIdentity } from "./repos.ts";
-import { sessionControlCallerRefusal } from "./session-control.ts";
+import { isOperatorDashboardRequest, sessionControlCallerRefusal, withoutRemoteControlLink } from "./session-control.ts";
 
 /**
  * The index identity for a snapshot. When the config cannot be read, the sentinel - never an
@@ -100,7 +100,14 @@ export function sseHandler(registry: Registry) {
       // Achievements are the operator's own: a caller carrying an agent's marks is refused them
       // here exactly as `GET /api/achievements` refuses it.
       const withholdAchievements = sessionControlCallerRefusal(c) !== null;
-      try { await streamRegistryEvents(registry, stream, windowId, c.req.header("Last-Event-ID"), { withholdAchievements }); }
+      // The Remote Control link reaches only the operator's dashboard; any other stream carries the state.
+      const withholdRemoteControlLinks = !isOperatorDashboardRequest(c);
+      try {
+        await streamRegistryEvents(registry, stream, windowId, c.req.header("Last-Event-ID"), {
+          withholdAchievements,
+          withholdRemoteControlLinks,
+        });
+      }
       finally { disconnect?.(); }
     }));
 }
@@ -119,8 +126,12 @@ export async function streamRegistryEvents(
   stream: RegistryEventStream,
   windowId?: string,
   lastEventId?: string,
-  options: { withholdAchievements?: boolean } = {},
+  options: { withholdAchievements?: boolean; withholdRemoteControlLinks?: boolean } = {},
 ): Promise<void> {
+  const linkless = (event: ServerEvent): ServerEvent =>
+    options.withholdRemoteControlLinks && event.type === "session_upsert"
+      ? { ...event, session: withoutRemoteControlLink(event.session) }
+      : event;
   const opened = performance.now();
   const voiceTimestamps = () => {
     const voiceServerTime = Date.now();
@@ -155,7 +166,10 @@ export async function streamRegistryEvents(
     // Agent-written lines reach the browser with task ids shown as titles (`task-titles.ts`).
     // The registry's own objects are never touched; the presenter copies what it changes.
     const titled = taskTitlePresenter(registry);
-    const snapshot = titled.snapshot(await registry.snapshotForStream(() => { snapshotCaptured = true; }));
+    const captured = titled.snapshot(await registry.snapshotForStream(() => { snapshotCaptured = true; }));
+    const snapshot = options.withholdRemoteControlLinks
+      ? { ...captured, sessions: captured.sessions.map(withoutRemoteControlLink) }
+      : captured;
     const history = snapshot.voice && snapshot.voice.mode !== "off" ? registry.voiceRouter?.heard : undefined;
     const recovered = history?.receiptsAfter(lastEventId) ?? [];
     await stream.writeSSE({
@@ -181,7 +195,7 @@ export async function streamRegistryEvents(
       }
       while (queue.length > 0 && !stream.aborted) {
         const queued = queue.shift()!;
-        const event = titled.event(queued.event);
+        const event = linkless(titled.event(queued.event));
         // Queued frames may have waited behind a snapshot write. Stamp them as they leave.
         const frame = (event.type === "voice_card" || event.type === "voice_answer")
           ? { ...event, ...voiceTimestamps() }

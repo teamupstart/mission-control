@@ -43,6 +43,32 @@ test("resolve roster rows by click and speech, cancel a split and identify a men
   }
 });
 
+test("the bottom-right queued receipt fits on one line", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  const sidekick = await runningAgent(page, daemon, "Sidekick");
+  const session = daemon.baseURL + "/api/sessions/" + encodeURIComponent(sidekick.id);
+  expect((await page.request.post(session + "/send", { data: { text: "E2E_HOLD_TURN_UNTIL_RELEASED", submit: true, origin: "human" } })).ok()).toBe(true);
+  await say(daemon, "Sidekick, check the receipt");
+  await page.getByRole("status").filter({ hasText: "check the receipt" }).getByRole("button", { name: "Send now" }).click();
+  const card = page.locator(".voice-card-stack").getByRole("status").filter({ hasText: /Queued behind .*Sidekick.*’s current turn/ });
+  await expect(card).toBeVisible();
+  const message = card.getByText(/Queued behind .*Sidekick.*’s current turn/);
+  const { lineHeight, textHeight, textFits } = await message.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const text = range.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect();
+    return {
+      lineHeight: parseFloat(getComputedStyle(element).lineHeight),
+      textHeight: text.height,
+      textFits: text.left >= bounds.left && text.right <= bounds.right,
+    };
+  });
+  await captureCard(card, "queued-behind-bottom-right");
+  expect(textHeight).toBeLessThanOrEqual(lineHeight);
+  expect(textFits).toBe(true);
+});
+
 test("a queued message gets a fresh visible interval when its receipt changes to Sent", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
   const steve = await runningAgent(page, daemon, "Steve");

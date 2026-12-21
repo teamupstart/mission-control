@@ -449,8 +449,13 @@ test("Measure now fills Overview by category, and a free-space floor warns on th
   const problems = dashboard.getByRole("list", { name: "Storage problems" });
   await expect(problems).toContainText("Low free space");
   await expect(problems).toContainText("below your 59 TiB floor");
+  // A window too short for the Cleanup tab's plan: the link still lands on Preview removal.
+  const viewport = dashboard.viewportSize()!;
+  await dashboard.setViewportSize({ width: viewport.width, height: 360 });
   await problems.getByRole("button", { name: "Open cleanup" }).click();
   await expect(dashboard.getByRole("tab", { name: /Cleanup/ })).toHaveAttribute("aria-selected", "true");
+  await expect(dashboard.getByRole("button", { name: "Preview removal" })).toBeInViewport();
+  await dashboard.setViewportSize(viewport);
 
   // The fleet carries the same warning, and Dismiss hides this occurrence.
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);

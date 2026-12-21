@@ -1,3 +1,4 @@
+import type { WorkflowAttention } from "./workflow-attention.ts";
 import type { PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
@@ -181,6 +182,13 @@ export const WORKFLOW_LIMITS = {
  * argv is a shape this product supports rather than a hypothetical.
  */
 export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
+
+/**
+ * The largest workflow write a request may carry: a whole graph at its byte ceiling with every
+ * character escaped, plus room for the fields beside it. Shared so the Library's routes, the
+ * `workflow_library` MCP route and the MCP client refuse the same size.
+ */
+export const WORKFLOW_BODY_MAX_BYTES = WORKFLOW_LIMITS.graphJsonBytes * JSON_UTF8_MAX_BYTES_PER_CHAR + 32 * 1024;
 
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
@@ -835,6 +843,8 @@ export interface WorkflowStagedEvidenceList {
 export interface WorkflowSessionEvidenceList extends WorkflowStagedEvidenceList {
   /** Resolved from the current active binding's pinned Persona graph, never task selection. */
   registrationEligible: boolean;
+  /** Daemon-observed refusal for this binding and resolved intent episode only. */
+  artifactAggregateBlocked?: boolean;
   /** Read-only Foreman assessment of the entire staged packet, bound to both intent revisions. */
   continuation?: {
     episodeKey: string;
@@ -1729,77 +1739,53 @@ export function sessionActionWaitsOnOperator(
   return reason != null && SESSION_ACTION_OPERATOR_WAIT_REASONS.includes(reason);
 }
 
+type AttentionRun = Pick<WorkflowRunSummary,
+  "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention" | "infrastructureFailure">;
+
 /**
- * True when this RUN is stopped on something only a person can clear.
- *
- * The Line's Review fold and the Review drawer both count these, and the drawer marks
- * exactly these rows. Stated once, here, because the two are the same claim rendered at two
- * grains: a strip that says one run needs you, above a drawer that marks none, is the
- * surface arguing with itself - and both readings would be defensible if each carried its
- * own copy of the rule.
- *
- * `blocked`, an operator-only action wait, and a parked repair round that will not resume
- * itself.
- *
- * That third arm used to be absent, on the stated grounds that `waiting_for_session` is the
- * workflow's ordinary repair loop and "the session will resubmit on its own". That is true
- * under `auto` resumption AND `live` delivery, and false under every other posture - so the
- * runs it excluded were not the ones the daemon was about to resume, they were precisely the
- * ones nothing would ever resume. A manual version or a Preview binding parks a round that
- * only a human Resubmit can clear, and this predicate is what puts it on screen; see
- * `workflowRunResumesItself` for why an ABSENT policy still reads as self-resuming.
- *
- * `waiting_for_new_head` is deliberately still absent, and it is not an oversight: that run
- * waits on a PUSHED head, which is the bound session's job and not the operator's. Nothing a
- * person can click moves it. It is not silent, though - the stall detector counts it as
- * outstanding work against the session (`workOutstanding` in `stall.ts`), which is the
- * clock-based signal a status this inert actually needs.
- *
- * This predicate is the WHOLE of "does a person owe this run anything". How that total is
- * SAID - one number, or the two `workflowRunAttentionSplit` reports - is presentation, and
- * splitting the sentence must never narrow the predicate.
+ * Immediate operator waits shared by the daemon and the legacy fallback.
+ * The bound session pushes the head, so `waiting_for_new_head` alone needs no operator
+ * action. The daemon can still flag an overdue push after the stall interval.
  */
-export function workflowRunWaitsOnOperator(
-  run: Pick<
-    WorkflowRunSummary,
-    "status" | "actionWait" | "resumptionPolicy" | "deliveryMode"
-  >,
-): boolean {
-  if (run.status === "blocked") return true;
-  if (sessionActionWaitsOnOperator(run.actionWait)) return true;
-  return run.status === "waiting_for_session" && !workflowRunResumesItself(run);
+export function workflowRunOwesAction(run: AttentionRun): boolean {
+  return sessionActionWaitsOnOperator(run.actionWait)
+    || (run.status === "waiting_for_session" && !workflowRunResumesItself(run));
 }
 
-/** The two halves of `workflowRunWaitsOnOperator`, counted so they cannot overlap. */
+/** An explicit null clears even a blocked run. Older daemons omit the verdict entirely. */
+export function workflowRunWaitsOnOperator(run: AttentionRun): boolean {
+  if (run.infrastructureFailure?.retryAt != null) return false;
+  if (run.attention !== undefined) return run.attention !== null;
+  return run.status === "blocked" || workflowRunOwesAction(run);
+}
+
+/** A failure still owed to a person belongs on the Line alongside open runs. */
+export function workflowRunInReview(run: AttentionRun): boolean {
+  return workflowRunIsOpen(run.status) || run.attention?.need === "failed";
+}
+
+/**
+ * The Line's "stalled" column holds blocks with no attention, including every legacy block.
+ * A `need: "stall"` verdict means an overdue open run and belongs under "Needs you".
+ */
+export function workflowRunBlockedWithoutAttention(run: AttentionRun): boolean {
+  return run.status === "blocked" && run.attention == null;
+}
+
 export interface WorkflowRunAttentionSplit {
-  /** Waiting on a person, and a person's answer still moves it. */
   needsYou: number;
-  /** Stopped. No answer restarts it from here; it is dismissed, reattached, or it stays. */
   stalled: number;
 }
 
-/**
- * "1 needs you · 31 stalled" - one number for what you owe, one for what is simply dead.
- *
- * `workflowRunWaitsOnOperator` is a UNION, and a run can satisfy both of its arms at once:
- * `orphanBinding` blocks a run whose session action was already parked on `needs_operator`.
- * So the split is defined by SUBTRACTION rather than by two independent filters -
- * `needsYou + stalled` is exactly the old single total, and a run counted twice would have
- * the strip claiming more attention than the fleet owes.
- *
- * Blocked wins the overlap, and that is the truer reading rather than a tie-break: a blocked
- * run cannot act on an action wait at all, because `orphanBinding` cancelled its attempts on
- * the way past. Answering its question would move nothing.
- */
-export function workflowRunAttentionSplit(
-  runs: readonly Pick<
-    WorkflowRunSummary,
-    "status" | "actionWait" | "resumptionPolicy" | "deliveryMode"
-  >[],
-): WorkflowRunAttentionSplit {
-  const stalled = runs.filter((run) => run.status === "blocked").length;
-  const waiting = runs.filter(workflowRunWaitsOnOperator).length;
-  return { needsYou: waiting - stalled, stalled };
+export function workflowRunAttentionSplit(runs: readonly AttentionRun[]): WorkflowRunAttentionSplit {
+  let needsYou = 0;
+  let stalled = 0;
+  for (const run of runs) {
+    // A block takes precedence over a leftover action wait because answering it cannot unblock the run.
+    if (workflowRunBlockedWithoutAttention(run)) stalled++;
+    else if (workflowRunWaitsOnOperator(run)) needsYou++;
+  }
+  return { needsYou, stalled };
 }
 
 /**
@@ -1966,6 +1952,12 @@ export interface SessionActionAttemptState {
    * live. Missing on rows from older builds. See `SessionActionAttemptStateSchema`.
    */
   sessionMissingSince?: number | null;
+  /**
+   * An agent setup task's Pull Request action only: the push its packet asks for, recorded when it
+   * is prepared, which the send-time pre-push check validates. Missing on every other action and
+   * on rows from older builds. See `SessionActionAttemptStateSchema`.
+   */
+  setupPush?: { branch: string | null } | null;
 }
 
 /**
@@ -2415,6 +2407,13 @@ export const WORKFLOW_DIAGNOSTIC_CODES = [
   "evidence_readiness_not_enforced",
   "unsupported_effort",
   "session_action_not_a_stage",
+  // The three non-blocking warnings (C5 in `docs/plans/mcp-workflow-authoring/phased-plan.md`).
+  // Severity `warning`, so a draft that has only these is still valid and still publishes.
+  "check_command_unconfigured",
+  "check_slot_not_offered",
+  "published_snapshot_outdated",
+  // APPEND-ONLY: a code reaches stored summaries, MCP results and bug reports. Add new codes
+  // here, at the end, and never rename or reorder one.
 ] as const;
 export type WorkflowDiagnosticCode = (typeof WORKFLOW_DIAGNOSTIC_CODES)[number];
 
@@ -2542,13 +2541,28 @@ export type WorkflowBindingState = (typeof WORKFLOW_BINDING_STATES)[number];
  * action's downstream route, on fresh evidence, without spending a repair round - so sharing
  * the status would hand every action turn to the resumption observer to resubmit.
  */
-export const WORKFLOW_RUN_ENDED_REASONS = ["replaced"] as const;
+export const WORKFLOW_RUN_ENDED_REASONS = ["replaced", "operator_cancel_and_publish", "operator_cancel"] as const;
 /**
- * Why a run was ended by something other than its own result. Only `replaced` exists: a rebind
- * cancelled the run because another workflow took over the task. A run that ended before the
- * reason was recorded has none, and none is ever inferred for it.
+ * A rebind records `replaced`. Detaching on cancellation records `operator_cancel` or
+ * `operator_cancel_and_publish` when a PR packet was prepared. Delivery has its own outcome.
+ * Older runs without a recorded reason keep none.
  */
 export type WorkflowRunEndedReason = (typeof WORKFLOW_RUN_ENDED_REASONS)[number];
+
+export const WORKFLOW_PUBLISH_OUTCOMES = ["none", "pending", "queued", "abandoned"] as const;
+export const WORKFLOW_PUBLISH_REASONS = [
+  "opted_out", "cannot_message", "checkout_unavailable", "nothing_to_publish",
+  "pending", "queued", "conversation_changed", "session_removed", "outbox_unavailable",
+  "outbox_error", "retry_exhausted",
+] as const;
+
+export interface WorkflowPublishResult {
+  runId: string;
+  outcome: (typeof WORKFLOW_PUBLISH_OUTCOMES)[number];
+  reason: (typeof WORKFLOW_PUBLISH_REASONS)[number];
+  /** The outbox accepted the packet. GitHub publication is a separate step. */
+  published: boolean;
+}
 
 export const WORKFLOW_RUN_STATUSES = [
   "capturing",
@@ -4329,6 +4343,50 @@ export interface WorkflowDefinition {
   shippedJudgeRepairPolicy?: WorkflowJudgeRepairPolicy;
 }
 
+/** The create body a duplicate sends: every field `POST /api/workflows` takes. */
+export interface WorkflowDuplicateBody {
+  name: string;
+  description: string;
+  draft: WorkflowDraftGraph;
+  completionPolicy: WorkflowCompletionPolicy;
+  resumptionPolicy: WorkflowResumptionPolicy;
+  evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
+  bindingDefaults: WorkflowBindingDefaults;
+}
+
+/**
+ * The one definition of Duplicate: the create body that copies `source` under `name`, for a
+ * custom workflow and a built-in alike. The builder's Duplicate button sends it, and so will the
+ * library tool, so a copy made either way is the same copy.
+ *
+ * `evidenceReadinessReset` says the copy starts with evidence preflight off although the source
+ * had it on, so a caller can tell whoever asked.
+ */
+export function workflowDuplicateInput(
+  source: Pick<
+    WorkflowDefinition,
+    "description" | "draft" | "completionPolicy" | "resumptionPolicy" | "evidenceReadinessPolicy" | "bindingDefaults"
+  >,
+  name: string,
+): { input: WorkflowDuplicateBody; evidenceReadinessReset: boolean } {
+  return {
+    input: {
+      name,
+      description: source.description,
+      draft: source.draft,
+      completionPolicy: source.completionPolicy,
+      // Carried explicitly, because the create schema's default is `auto` and Duplicate means
+      // "a copy of this one". Omitting it would silently turn a duplicate of a `manual` workflow
+      // (every shipped built-in before version 7) into one that resubmits its own repair rounds.
+      resumptionPolicy: source.resumptionPolicy,
+      // Copies start advisory. Their owners can opt in on the new draft.
+      evidenceReadinessPolicy: "off",
+      bindingDefaults: source.bindingDefaults,
+    },
+    evidenceReadinessReset: source.evidenceReadinessPolicy !== "off",
+  };
+}
+
 export interface WorkflowVersion {
   id: WorkflowVersionId;
   workflowId: WorkflowId;
@@ -4345,6 +4403,30 @@ export interface WorkflowVersion {
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
   bindingDefaults: WorkflowBindingDefaults;
   publishedAt: number;
+  /**
+   * Who published this version: the Library, or a session's request a person approved. Absent on
+   * a version published before attribution was recorded, and on a built-in's shipped versions.
+   */
+  publishedBy?: WorkflowPublishedBy;
+}
+
+/**
+ * Who published a workflow version (`workflow_versions.published_by_json`): the Library's
+ * Publish, or a session's `request_publish` that a person approved on its card.
+ */
+export type WorkflowPublishedBy =
+  | { source: "library" }
+  | { source: "session"; sessionId: string; sessionName: string; reviewId: string; approvedBy: "human" };
+
+/**
+ * A version's attribution as the Library's version history shows it, or null for a version
+ * published before attribution was recorded, which shows nothing.
+ */
+export function workflowPublishedByLabel(publishedBy: WorkflowPublishedBy | undefined): string | null {
+  if (!publishedBy) return null;
+  if (publishedBy.source === "library") return "Published from the Library";
+  const name = publishedBy.sessionName.replace(/\s+/g, " ").trim() || "a session";
+  return `Requested by ${name} · approved by you`;
 }
 
 export type WorkflowVersionMetadata = Omit<WorkflowVersion, "graph"> & { readPersonaIds?: string[] };
@@ -4767,6 +4849,8 @@ export interface WorkflowRunRecovery {
     refusal: string | null;
     unchanged: "repository" | "snapshot" | null;
     requestId: string | null;
+    /** The submission a fresh review action was offered for. */
+    expectedSubmissionId?: WorkflowSubmissionId;
     /** Explicit retry of this submission's reserved repository capture. */
     captureSubmissionId?: WorkflowSubmissionId;
     /** A fresh round with new evidence is also available beside this reserved capture. */
@@ -4977,6 +5061,7 @@ export function manualWorkflowTriggerRequestId(
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
   fallbackRunner?: "codex";
+  autoInfrastructureRetry?: true;
   version: 1;
   /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
   citationManifest?: { images: string[]; artifacts: string[] };
@@ -5473,6 +5558,15 @@ export interface WorkflowRunSummary {
    * intent rereads when it moves.
    */
   intentAdoptionSequence?: number;
+  bindingState?: WorkflowBindingState;
+  /** Latest scheduled retry, in epoch milliseconds. */
+  wakeAt?: number | null;
+  /** A classified Persona infrastructure pause and its pending automatic retry, if any. */
+  infrastructureFailure?: { cause: string; retryAt: number | null };
+  /** Absent outside the preview. Null is a daemon verdict that no person is needed. */
+  attention?: WorkflowAttention | null;
+  /** Cached checkout fact for the attention label. A mutation always probes again. */
+  publishable?: boolean | null;
   status: WorkflowRunStatus;
   phase: string;
   /** Computed alongside every summary, including pages and SSE updates. Never persisted. */

@@ -91,6 +91,7 @@ export function InboxActionButton({
   disabled = false,
   cardOpen = false,
   dialogDefault = false,
+  voiceEnabled = true,
   id,
   ariaLabel,
   ariaExpanded,
@@ -110,6 +111,11 @@ export function InboxActionButton({
   /** Let the enclosing dialog activate this button with Cmd+Enter or Ctrl+Enter. */
   dialogDefault?: boolean;
   /**
+   * Opt a secondary control inside a parent card (such as a paired Reply inside a Report card)
+   * out of card-level voice action binding so voice commands always target the parent card.
+   */
+  voiceEnabled?: boolean;
+  /**
    * The button's element id, so a field can name it as the button its own Cmd+Enter presses
    * (`data-dialog-default-button`, `lib/dialog-default.ts`).
    */
@@ -120,6 +126,7 @@ export function InboxActionButton({
   ariaControls?: string;
 }): React.JSX.Element {
   const spec = inboxAction(action);
+  const voiceActive = voiceEnabled && spec.spoken !== null;
   return (
     <>
       <Tooltip label={tooltip}>
@@ -133,9 +140,9 @@ export function InboxActionButton({
           aria-controls={ariaControls}
           data-dialog-default={dialogDefault || undefined}
           data-inbox-action={spec.id}
-          data-voice-action={spec.spoken && !(onDictate ? dictateDisabled : disabled) ? spec.id : undefined}
+          data-voice-action={voiceActive && !(onDictate ? dictateDisabled : disabled) ? spec.id : undefined}
           ref={button => {
-            if (!button || !spec.spoken) return;
+            if (!button || !voiceActive) return;
             voiceButtonActions.set(button, onDictate ?? onClick);
             return () => { voiceButtonActions.delete(button); };
           }}
@@ -144,7 +151,7 @@ export function InboxActionButton({
           {label ?? spec.label}
         </button>
       </Tooltip>
-      <SpokenHint action={action} name={name} cardOpen={cardOpen} />
+      {voiceEnabled && <SpokenHint action={action} name={name} cardOpen={cardOpen} />}
     </>
   );
 }

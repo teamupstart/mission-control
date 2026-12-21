@@ -3,7 +3,7 @@ import {
   type ArchiveManifestPromptEntry,
   type ArchiveManifestPromptTrail,
 } from "@shared/archives.ts";
-import type { Session, Task, TurnOrigin } from "@shared/types.ts";
+import { operatorOrigin, type Session, type Task, type TurnOrigin } from "@shared/types.ts";
 import { harnessFor, sessionMessages, type SessionMessages } from "../harness/index.ts";
 import type { TranscriptMessages } from "../harness/types.ts";
 import { originOf } from "../injections.ts";
@@ -179,9 +179,10 @@ export function collectScoutPromptTrail(
         // evicted automated instruction. Keep known human rows only rather than inventing a
         // human author for it.
         if (context!.truncated) continue;
-        const attributed =
-          message.origin ??
-          dependencies.liveOrigin(context!.sessionId ?? session?.id ?? "", message.text);
+        // A Remote Control turn is the operator's own, typed on their phone.
+        const attributed = message.origin === undefined
+          ? dependencies.liveOrigin(context!.sessionId ?? session?.id ?? "", message.text)
+          : operatorOrigin(message.origin) ? null : message.origin;
         if (attributed) continue;
         retain({
           entry: {

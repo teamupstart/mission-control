@@ -3,6 +3,7 @@ export const ACTION_EXCLUSIONS = [
   ["PUT", "/api/ui/name-prompt", "One-time onboarding acknowledgement. Keep the operator's personal name and dismissal choice out of action telemetry."],
   ["PUT", "/api/skills/pull-request-writing", "Operator settings change in the Pull Request writing preview. Instruction text stays private."],
   ["POST", "/mcp/pull-request-writing", "Scoped writing lookup and optional workflow pin or adoption verification. Draft content stays private."],
+  ["POST", "/mcp/workflow-library", "actions recorded per operation by WORKFLOW_LIBRARY_ACTIONS: one route carries every workflow_library read and write, so each write records its own workflow.*, persona.* or library.action_* action and reads record none."],
   ["POST", "/mcp/pull-request-draft", "Workflow draft checkpoint in the Pull Request writing preview. Candidate content stays private."],
   ["POST", "/mcp/questions/list", "Read-only outstanding-question query for the calling session."],
   ["POST", "/mcp/tasks/list", "Read-only saved-task query with filters and pagination; no task is launched, modified or reordered."],
@@ -51,6 +52,8 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/sessions/:id/inbox-message", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/workflow-unstarted/submit", "Submit now on an unstarted bound workflow: the workflow owner records the run it starts, and Foreman's completion decision log records the operator's request."],
   ["POST", "/api/sessions/:id/workflow-unstarted/accept-and-start", "Accept intent and start workflow: the intent owner records the acceptance and the workflow owner the run it starts; add request surface only."],
+  ["POST", "/api/sessions/:id/workflow-unstarted/hold", "Hold on an unstarted workflow's automatic start: an operator control recorded in Foreman's log, not a primary action."],
+  ["POST", "/api/sessions/:id/workflow-unstarted/claim", "Foreman's own automatic start of an unstarted bound workflow: the workflow owner records the run it starts, and Foreman's completion decision log records the submit."],
   ["POST", "/api/sessions/:id/select-option", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/submit-options", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/handoff", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
@@ -91,4 +94,5 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/achievements/tour", "Achievements are private to the operator and never reach telemetry: a dashboard's guided-tour signal for the achievements tour window."],
   ["POST", "/api/achievements/batches/:id/ack", "Achievements are private to the operator and never reach telemetry: a dashboard acknowledging the celebration it showed."],
   ["POST", "/api/achievements/digest/ack", "Achievements are private to the operator and never reach telemetry: a dashboard's receipt for the achievement lines its Away digest card showed."],
+  ["POST", "/api/worktrees/inbox-cleanup/question", "Read-only Q&A inspection over flagged worktrees in the Attention Inbox; mutates no worktree or repository state and question text stays private."],
 ] as const;

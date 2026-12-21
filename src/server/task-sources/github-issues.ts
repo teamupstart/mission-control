@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   DeleteCloseActionInput,
   DeleteCloseActionResult,
@@ -18,7 +19,7 @@ import type {
   WritebackNotice,
   WritebackResult,
 } from "@shared/task-source.ts";
-import { GithubIssuesConfigSchema, TASK_SOURCE_KIND_INFO } from "@shared/task-source.ts";
+import { githubLabelKey, GithubIssuesConfigSchema, TASK_SOURCE_KIND_INFO } from "@shared/task-source.ts";
 import type { TaskPriority, TaskSourceItemState } from "@shared/types.ts";
 import { classifyGitHubSsoRefusal, ssoRefusalMessage } from "@shared/github-sso.mjs";
 import { ghBin } from "../config.ts";
@@ -316,6 +317,10 @@ export function candidateFrom(
   // opinion", which is what lets the source's default apply. Setting null here made every
   // swept task unset no matter what the operator chose.
   const mapped = priorityFor(labels, cfg.priorityFrom);
+  const names = new Set(labels.map(githubLabelKey));
+  const kind = cfg.kindMapping.enabled
+    ? cfg.kindMapping.rules.find(rule => names.has(githubLabelKey(rule.label)))?.kind
+    : undefined;
   const blockedBy = relations ? blockedByRefs(issue.blockedBy, ctx) : [];
   const parent = relations ? linkedRef(issue.parent, ctx) : null;
   const state = relations ? issueState(issue) : undefined;
@@ -325,6 +330,7 @@ export function candidateFrom(
     title,
     intent: [head, url, "", trimmed || "(the issue has no description)"].join("\n"),
     repoRoot: ctx.repoRoot,
+    ...(kind ? { kind } : {}),
     ...(mapped ? { priority: mapped } : {}),
     // `normalizeLabels` runs on the way in through `DispatchSchema` (see `ingest.ts`), and
     // it preserves case on purpose - `Type: Bug` has to keep matching the issue it came from.
@@ -1177,6 +1183,11 @@ export const githubIssues: TaskSourceImpl<GithubIssuesConfig> = {
   preflight,
   sweep,
   readLinked,
+  kindRefresh({ kindMapping }) {
+    return {
+      revision: kindMapping.enabled ? createHash("sha256").update(JSON.stringify(kindMapping)).digest("hex") : null,
+    };
+  },
   resolveRepository,
   // Present because the kind's `canPush` says so - the contract test holds the two
   // together in both directions.

@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { ArrowRight } from "lucide-react";
 import type { MissionSchedule } from "@shared/schedules.ts";
 import type { TaskSourcesView } from "@shared/task-source.ts";
 import { relativeTime, untilTime } from "../../lib/format.ts";
 import { fetchTaskSources } from "../../lib/api.ts";
+import { Icon } from "../Icon.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { LineDrawer, LineDrawerEmpty } from "./LineDrawer.tsx";
 
@@ -136,12 +138,12 @@ export function IntakeDrawer({
         <>
           <Tooltip label="Open recurring missions - cadence, preview, and run history">
             <button type="button" className="btn btn-ghost" onClick={onOpenMissions}>
-              Missions <span aria-hidden>→</span>
+              Missions <Icon icon={ArrowRight} size="xs" />
             </button>
           </Tooltip>
           <Tooltip label="Open task sources in Settings - what pulls a real backlog in">
             <button type="button" className="btn btn-ghost" onClick={onOpenTaskSources}>
-              Sources <span aria-hidden>→</span>
+              Sources <Icon icon={ArrowRight} size="xs" />
             </button>
           </Tooltip>
         </>

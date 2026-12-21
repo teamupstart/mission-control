@@ -1,8 +1,10 @@
 import { useCallback, useRef, useState } from "react";
+import { X } from "lucide-react";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import type { TourId } from "../tour/contracts.ts";
 import { containTourTab } from "../tour/focus-containment.ts";
 import { CardArtSvg } from "./CardArt.tsx";
+import { Icon } from "./Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { TOUR_PREFERENCE_ERROR } from "./TourPreferenceNotice.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -46,7 +48,7 @@ export function TourPicker({
         </p></div>
         <Tooltip label="Close the picker without starting a tour">
           <button className="icon-btn" aria-label="Close tour picker" onClick={onClose}
-            autoFocus={!selected}>✕</button>
+            autoFocus={!selected}><Icon icon={X} size="md" /></button>
         </Tooltip>
       </header>
       <div className="modal-bleed tour-picker-content">

@@ -204,15 +204,7 @@ async function seedParkedRun(
   return { runId: submitted.run.id, sessionId };
 }
 
-/**
- * The half of the report that read as "it restarts the prior round", because it did.
- *
- * The fake agent never touches the repository, so the tree behind this run is byte-identical
- * to the one round 1 already reviewed - which is the exact condition the daemon now checks
- * BEFORE it captures anything. The refusal has to cost nothing: no submission, no round, and
- * a durable phase the page can offer a way out of after a reload.
- */
-test("a repair round on unmoved work is refused before it costs one, and offers the override", async ({
+test("an explicit repair round starts against unchanged work", async ({
   dashboard,
   daemon,
 }) => {
@@ -232,61 +224,16 @@ test("a repair round on unmoved work is refused before it costs one, and offers 
 
   const confirm = dashboard.getByRole("dialog", { name: "Start repair round 2" });
   await expect(confirm).toBeVisible();
-  // The cost, and the refusal, stated before the click rather than discovered after it.
   await expect(confirm).toContainText("It spends one repair round.");
-  await expect(confirm).toContainText("If the repository has not moved since the last round");
+  await expect(confirm).toContainText("The review runs even if the repository has not moved");
   await confirm.getByRole("button", { name: "Start round 2" }).click();
   await expect(confirm).toBeHidden();
 
-  /*
-   * And the refusal lands where a person can act on it. Not a toast: `manager.resubmit`
-   * writes the refusal as a run phase, so this affordance survives the reload an operator
-   * reaches for when a click appears to have done nothing.
-   */
-  const anyway = header.getByRole("button", { name: "Review it anyway" });
-  await expect(anyway).toBeVisible({ timeout: 20_000 });
-  /*
-   * And it says WHY it repainted. The header's older sentence explains an empty action row,
-   * so a refusal that leaves a different button standing used to draw nothing - which is the
-   * same "I clicked and something unexplained happened" the grant produced one screen along.
-   */
-  await expect(header.locator("p.wf-run-refused"))
-    .toContainText("The repository has not changed since round 1");
-  await expect(header.locator("p.wf-run-refused")).toContainText("nothing was spent");
-  await shoot(dashboard, "01-unmoved-work-is-refused");
-
-  // Nothing was spent. This is the whole point of probing before capturing rather than
-  // comparing after: round 1 is still the run's last round, and no submission was written.
-  const refused = await runState(daemon, runId);
-  expect(refused.round, "the refused round must not have been spent").toBe(1);
-  expect(refused.status).toBe("waiting_for_session");
-  const submissionsAfterRefusal = await api<{ submissions: unknown[] }>(
-    daemon,
-    `/api/workflow-runs/${runId}`,
-  );
-  expect(submissionsAfterRefusal.submissions.length).toBe(1);
-
-  await dashboard.reload();
-  await expect(header.getByRole("button", { name: "Review it anyway" })).toBeVisible({ timeout: 40_000 });
-
-  /*
-   * The override is a real way through, not a dead end dressed as one. It exists for the
-   * operator whose evidence IS the transcript - a manual verification with no diff - and it
-   * says so, and then it works.
-   */
-  await header.getByRole("button", { name: "Review it anyway" }).click();
-  const override = dashboard.getByRole("dialog", { name: "Review unchanged work" });
-  await expect(override).toBeVisible();
-  await expect(override).toContainText("has not changed since round 1");
-  await expect(override).toContainText("spends one repair round");
-  await expect(override).toContainText("transcript itself is the evidence");
-  await override.getByRole("button", { name: "Review it anyway" }).click();
-  await expect(override).toBeHidden();
-
   await expect.poll(async () => (await runState(daemon, runId)).round, {
-    message: "the override should actually open the round the refusal withheld",
     timeout: 60_000,
   }).toBe(2);
+  await expect(header.getByRole("button", { name: "Review it anyway" })).toHaveCount(0);
+  await shoot(dashboard, "01-unmoved-work-reviewed");
 });
 
 /**

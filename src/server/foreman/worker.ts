@@ -21,7 +21,7 @@ import {
   PROMPTED_DECISION_GAP_PATH_MAX,
   PROMPTED_DECISION_SUMMARY_MAX,
 } from "@shared/protocol.ts";
-import { taskCompletionContract } from "@shared/task-completion.ts";
+import { taskCompletionContract, workflowEvidenceRegistrationRequired } from "@shared/task-completion.ts";
 import { planPublicationStillCurrent, withPlanPublicationGuard } from "./plan-publication.ts";
 import { recordCompletionDecision } from "./decision-log.ts";
 import type {
@@ -160,7 +160,8 @@ import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
 import { draftProposedIntent, intentDraftFallback } from "./intent-draft.ts";
-import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { unstartedAdmitsChat, type WorkflowUnstartedView } from "@shared/workflow-unstarted.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { IntentMismatchTrigger } from "@shared/intent.ts";
 import {
@@ -574,10 +575,10 @@ async function main(): Promise<void> {
 
     // Once per pass, over HTTP like every other read: the worker never opens SQLite. An unread
     // flag is off, which is today's behaviour.
+    const flags = await client.featureFlags().catch(() => null);
     const previews: PassPreviews = {
-      editableIntent: await client.featureFlags()
-        .then((flags) => flags !== null && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, flags))
-        .catch(() => false),
+      editableIntent: flags !== null && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, flags),
+      workflowAutoSubmit: flags !== null && resolveFeatureFlag(WORKFLOW_AUTO_SUBMIT_FLAG_ID, flags),
     };
 
     let targets: Session[] = [];
@@ -662,6 +663,17 @@ async function main(): Promise<void> {
       if (recovered.size > 0) advanced = true;
     } catch (err) {
       if (!(err instanceof LiveRunDraining)) log(`pre-PR ship recovery failed (${String(err)})`);
+    }
+
+    // Beside the shepherd, the unstarted-workflow net's due-time pass: a bound workflow whose
+    // countdown ran out is submitted through the daemon's claim route, which re-checks everything
+    // and wins only the record the shepherd's send armed. It never types into a pane.
+    try {
+      const submitted = await workerHealth.observe({ operation: "ship-recovery" }, () => runUnstartedAutoSubmit(client, cfg, previews, nudgedThisPass));
+      for (const id of submitted) nudgedThisPass.add(id);
+      if (submitted.size > 0) advanced = true;
+    } catch (err) {
+      log(`unstarted-workflow auto-submit failed (${String(err)})`);
     }
 
     if (targets.length === 0) {
@@ -1404,10 +1416,87 @@ async function readReviewFindings(
  */
 export interface PassPreviews {
   editableIntent: boolean;
+  /**
+   * The `foreman-workflow-auto-submit` preview: the unstarted-workflow net's continuation and its
+   * due-time submit. Absent is off.
+   */
+  workflowAutoSubmit?: boolean;
 }
 
 /** Every preview off: today's behaviour, for a caller that read no flags. */
-export const PREVIEWS_OFF: PassPreviews = Object.freeze({ editableIntent: false });
+export const PREVIEWS_OFF: PassPreviews = Object.freeze({ editableIntent: false, workflowAutoSubmit: false });
+
+/** The unstarted-workflow views by session, for one pass. */
+export type UnstartedViews = ReadonlyMap<string, WorkflowUnstartedView>;
+
+const NO_UNSTARTED_VIEWS: UnstartedViews = new Map();
+
+/**
+ * Read the daemon's unstarted-workflow views once, when the net can act at all: the preview on and
+ * the setting on. Any failed read is no views, which sends no continuation and claims nothing.
+ */
+async function readUnstartedViews(
+  client: ForemanClient,
+  cfg: Pick<ForemanConfig, "autoSubmitUnstartedWorkflows">,
+  previews: PassPreviews,
+): Promise<UnstartedViews> {
+  if (!previews.workflowAutoSubmit || cfg.autoSubmitUnstartedWorkflows === false) return NO_UNSTARTED_VIEWS;
+  const views = await client.workflowUnstartedViews().catch(() => null);
+  if (!views || views === "disabled") return NO_UNSTARTED_VIEWS;
+  return new Map(views.map((view) => [view.sessionId, view]));
+}
+
+/**
+ * Submit every bound workflow whose countdown ran out, once, through the daemon's claim route.
+ *
+ * The view is advisory: it picks which sessions to ask about. The daemon recomputes the
+ * classification, re-reads Foreman's authority, the flag, the setting and the Hold, requires the
+ * session settled idle, and wins only an `armed` record, so a replay after a lost response
+ * answers with the run it already started. A refusal is logged once per session, episode,
+ * generation and code, because the next pass asks again.
+ */
+async function runUnstartedAutoSubmit(
+  client: ForemanClient,
+  cfg: ForemanConfig,
+  previews: PassPreviews,
+  alreadyTouched: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const submitted = new Set<string>();
+  if (cfg.mode !== "live") return submitted;
+  const views = await readUnstartedViews(client, cfg, previews);
+  const now = Date.now();
+  for (const view of views.values()) {
+    const result = view.result;
+    if (!result || alreadyTouched.has(view.sessionId)) continue;
+    if (result.mode !== "auto" || !result.armed || result.heldAt !== null || result.dueAt === null || result.dueAt > now) continue;
+    const expected = {
+      bindingId: result.bindingId,
+      workflowVersionId: result.workflowVersionId,
+      episodeKey: result.episodeKey,
+      generation: result.generation,
+    };
+    const claimed = await client.claimUnstartedWorkflow(view.sessionId, expected);
+    const key = `${view.sessionId}:${result.episodeKey}:${result.generation}`;
+    if (claimed.ok) {
+      unstartedRefusalsLogged.delete(key);
+      submitted.add(view.sessionId);
+      log(`${view.sessionId}: auto-submitted ${result.workflowName} v${result.workflowVersion} (${result.cause}), run ${claimed.runId}${claimed.idempotent ? " (already started)" : ""}`);
+      continue;
+    }
+    const code = claimed.code ?? `http_${claimed.status}`;
+    if (unstartedRefusalsLogged.get(key) !== code) {
+      unstartedRefusalsLogged.set(key, code);
+      log(`${view.sessionId}: unstarted-workflow auto-submit refused (${code}: ${claimed.error})`);
+    }
+  }
+  for (const key of unstartedRefusalsLogged.keys()) {
+    if (!views.has(key.slice(0, key.indexOf(":")))) unstartedRefusalsLogged.delete(key);
+  }
+  return submitted;
+}
+
+/** The last refusal code logged per session, episode and generation, so a repeated refusal logs once. */
+const unstartedRefusalsLogged = new Map<string, string>();
 
 /** One gap as a card line: its path, when it names one, and what is missing. */
 function intentGapLine(gap: { path?: string | null; detail: string }): string {
@@ -1518,6 +1607,7 @@ interface ShipRecoveryCandidate {
   diff: SessionDiff;
   decision: Exclude<ShipShepherdDecision, { kind: "skip" }>;
   workflowEvidenceEligible: boolean;
+  artifactAggregateBlocked?: boolean;
 }
 
 /** Resolve the worker's advisory recovery snapshot through one shared set of reads. */
@@ -1527,6 +1617,8 @@ async function resolveShipRecoveryCandidate(
   session: Session,
   sessions: Session[],
   deliveryRoute: ShipRecoveryDeliveryRoute,
+  /** The pass's unstarted-workflow views; empty when the net is off. */
+  views: UnstartedViews = NO_UNSTARTED_VIEWS,
 ): Promise<ShipRecoveryCandidate | null> {
   const task = session.task;
   if (!task) return null;
@@ -1537,7 +1629,10 @@ async function resolveShipRecoveryCandidate(
     const publication = await client.planPublicationContext(session.id).catch(() => null);
     planStartsWorkflow = planStartsWorkflowOnCompletion(task, publication);
   }
-  if (!heldGapRecoveryApplies(task.kind, planStartsWorkflow)) return null;
+  const unstarted = views.get(session.id) ?? null;
+  if (!heldGapRecoveryApplies(task.kind, planStartsWorkflow) && !unstartedAdmitsChat(task.kind, unstarted?.autoBound ?? false)) {
+    return null;
+  }
 
   // Queue and Workflow are durable owners outside the card snapshot. Failure to read
   // either holds this candidate: missing evidence can never become permission to type.
@@ -1564,12 +1659,14 @@ async function resolveShipRecoveryCandidate(
     humanOwnsSession: shipRecoveryHumanOwnsSession(session, sessions),
     workflowOwnsSession: activeWorkflowOwnsSession(workflowRuns),
     workflowEvidenceEligible: evidence.registrationEligible,
+    artifactAggregateBlocked: evidence.artifactAggregateBlocked,
     hasTaskOwnedOpenPr: followupPrs(session).length > 0,
     planStartsWorkflowOnCompletion: planStartsWorkflow,
     diffHasChanges: diff.filesChanged > 0 || diff.insertions > 0 || diff.deletions > 0,
     featureEnabled: cfg.keepShipTasksMoving,
     mayActLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
     recoveryMinutes: cfg.shipRecoveryMinutes,
+    unstarted,
     now: Date.now(),
   };
   const decision = deliveryRoute === "immediate-held"
@@ -1578,6 +1675,7 @@ async function resolveShipRecoveryCandidate(
   return decision.kind === "skip" ? null : {
     session, task, queue, diff, decision,
     workflowEvidenceEligible: evidence.registrationEligible,
+    artifactAggregateBlocked: evidence.artifactAggregateBlocked,
   };
 }
 
@@ -1590,6 +1688,7 @@ async function runShipShepherd(
   const touched = new Set<string>();
   const sessions = await client.sessions().catch(() => null);
   if (!sessions) return touched;
+  const views = await readUnstartedViews(client, cfg, previews);
   const liveNoteKeys = new Set(sessions.map(noteKeyOf));
   for (const [key, failure] of shipRecoveryReviewFailures) {
     if (!liveNoteKeys.has(failure.noteKey)) shipRecoveryReviewFailures.delete(key);
@@ -1606,6 +1705,7 @@ async function runShipShepherd(
       session,
       sessions,
       "shepherd",
+      views,
     );
     if (!candidate) continue;
     const { task, queue, diff } = candidate;
@@ -1646,6 +1746,7 @@ async function runShipShepherd(
               standardsTruncated: standards.truncated,
               completionContract: taskCompletionContract(task.kind, task.workflowId !== null, task.planPolicy?.storage)!,
               workflowEvidenceEligible: candidate.workflowEvidenceEligible,
+              artifactAggregateBlocked: candidate.artifactAggregateBlocked,
               idleMinutes: (Date.now() - (session.lastActivity ?? session.firstSeen)) / 60_000,
               priorRecoverySummary: queue?.promptedRecovery?.payloadSummary ?? null,
             }, ...roleModelOptions(cfg, "review")), "ship-recovery");
@@ -1776,6 +1877,7 @@ async function deliverShipRecovery(
     || !freshQueue
     || !freshEvidence
     || freshEvidence.registrationEligible !== candidate.workflowEvidenceEligible
+    || freshEvidence.artifactAggregateBlocked !== candidate.artifactAggregateBlocked
     || !isLeader
     || !freshCfg.enabled
     || !freshCfg.keepShipTasksMoving
@@ -2466,7 +2568,7 @@ function promptedEvidenceSnapshot(evidence: WorkflowSessionEvidenceList, episode
     .sort((a, b) => a.id.localeCompare(b.id))
     .map(({ updatedAt: _updatedAt, ...item }) => item);
   const excludedCount = items.length === 0 ? evidence.images.length + evidence.artifacts.length : 0;
-  return JSON.stringify([evidence.continuation, excludedCount, items]);
+  return JSON.stringify([evidence.continuation, evidence.artifactAggregateBlocked, excludedCount, items]);
 }
 
 /**
@@ -2522,6 +2624,7 @@ function promptedRegisteredEvidence(
   ].sort((a, b) => a.item.metadata.createdAt - b.item.metadata.createdAt || a.id.localeCompare(b.id));
   return {
     registrationEligible: staged.registrationEligible,
+    artifactAggregateBlocked: staged.artifactAggregateBlocked === true,
     excludedCount: staged.images.length + staged.artifacts.length - items.length,
     continuationStatus: staged.continuation?.episodeKey === episodeKey ? staged.continuation.status : undefined,
     items: items.map(({ item }) => item), totalCount: items.length, truncated: false,
@@ -2911,8 +3014,11 @@ export async function processPromptedWrapup(
     return false;
   }
 
+  const registrationRequired = registeredEvidence && workflowEvidenceRegistrationRequired(
+    registeredEvidence.registrationEligible, registeredEvidence.artifactAggregateBlocked,
+  );
   // A clean model answer cannot turn excluded registrations into completion proof.
-  if (registeredEvidence?.registrationEligible && registeredEvidence.excludedCount &&
+  if (registrationRequired && registeredEvidence.excludedCount &&
       registeredEvidence.totalCount === 0 && !result.verdict.gaps.some(gap => gap.severity === "blocking")) {
     result.verdict.complete = false;
     result.verdict.summary = "Earlier registrations require verified evidence for the current completion contract.";
@@ -2930,9 +3036,9 @@ export async function processPromptedWrapup(
     result.verdict.complete
     && registeredEvidence
     && registeredEvidence.registrationEligible
-    && registeredEvidence.totalCount > 0
-    // A revalidated prior packet can support an ordinary clean verdict. Only registration
-    // in this episode authorizes the separate fallback for still-unverified work.
+    && (registeredEvidence.totalCount > 0 || !registrationRequired)
+    // A revalidated prior packet can support an ordinary clean verdict. The fallback
+    // needs a registration or a daemon-recorded capacity refusal in this episode.
     && registeredEvidence.continuationStatus !== "revalidated"
     && blockingGaps.length > 0
     && blockingGaps.every((gap) => gap.kind === "unverified"),
@@ -2979,6 +3085,10 @@ export async function processPromptedWrapup(
       }));
       log(`${session.name}: workflow claimed prompted completion for run ${claim.result.runId}`);
       return true;
+    }
+    if (registeredEvidence?.artifactAggregateBlocked && claim.result.reason === "no_binding") {
+      log(`${session.name}: prompted wrap-up held - the workflow owning the text refusal could not claim it`);
+      return false;
     }
     if (registeredEvidence?.continuationStatus === "revalidated" && claim.result.reason === "no_binding") {
       log(`${session.name}: prompted wrap-up held - the workflow owning the revalidated evidence could not claim it`);
@@ -3102,14 +3212,21 @@ export async function processPromptedWrapup(
         return true;
       }
     }
+    // A bound chat session reaches its held-gap relay through the unstarted-workflow net, whose
+    // views are read only for it: the ordinary kinds never need them here.
+    const heldTask = current.session.task;
+    const ordinaryHeld = Boolean(heldTask) && heldGapRecoveryApplies(
+      heldTask!.kind,
+      planStartsWorkflowOnCompletion(heldTask!, planPublication),
+    );
+    const heldViews = cfg.keepShipTasksMoving && heldTask?.kind === "chat"
+      ? await readUnstartedViews(client, cfg, previews)
+      : NO_UNSTARTED_VIEWS;
     if (
       cfg.keepShipTasksMoving
-      && current.session.task
-      && heldGapRecoveryApplies(
-        current.session.task.kind,
-        planStartsWorkflowOnCompletion(current.session.task, planPublication),
-      )
-      && isActiveTask(current.session.task.status)
+      && heldTask
+      && (ordinaryHeld || unstartedAdmitsChat(heldTask.kind, heldViews.get(current.session.id)?.autoBound ?? false))
+      && isActiveTask(heldTask.status)
     ) {
       const latestSessions = await client.sessions().catch(() => null);
       const latest = latestSessions
@@ -3122,6 +3239,7 @@ export async function processPromptedWrapup(
           latest,
           latestSessions,
           "immediate-held",
+          heldViews,
         );
         if (recovery && await heldGapDeliveryProceeds(client, cfg, recovery, previews)) {
           const payload = recovery.decision.kind === "recover" ? recovery.decision.payload : null;

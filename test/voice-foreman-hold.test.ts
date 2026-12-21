@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { ensureToken } from "../src/server/auth.ts";
 import { Registry } from "../src/server/registry.ts";
 import { reserveSpokenHandoff, spokenLedger } from "../src/server/delivery-ledgers.ts";
 import { PendingTurnManager } from "../src/server/pending-turns.ts";
@@ -89,7 +90,8 @@ test("confirmed speech holds Foreman past ten minutes and across restart until i
   const app = buildApp({ registry: restored, reviews, tasks: new TaskManager(restored), queues: new QueueManager(restored) });
   const question = reviews.create(id, "input", "Which build?", "Choose one.", null, { snoozable: true });
   const answer = () => app.request(`/api/reviews/${question.id}/resolve`, {
-    method: "POST", headers: { host: "localhost", "content-type": "application/json" },
+    method: "POST", headers: { host: "localhost", "content-type": "application/json",
+      "x-harness-token": ensureToken(), "x-mission-operation-actor": "foreman" },
     body: JSON.stringify({ by: "foreman", action: "answer", response: "main" }),
   });
   const refused = await answer();

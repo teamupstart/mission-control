@@ -1,3 +1,5 @@
+import { WORKFLOW_TEXT_EVIDENCE_LIMITS } from "@shared/workflow.ts";
+
 /**
  * The one refusal type every workflow-evidence path raises.
  *
@@ -27,6 +29,24 @@ export class WorkflowImageEvidenceError extends Error {
     super(message);
     this.name = "WorkflowImageEvidenceError";
   }
+}
+
+/** Keep the inventory bounded and omit paths, captions, and command contents. */
+export function textAggregateError(
+  staged: readonly { clientItemId: string; bytes: number }[],
+  bytes: number,
+  requestOnly = false,
+): WorkflowImageEvidenceError {
+  const used = staged.reduce((sum, item) => sum + item.bytes, 0);
+  const inventory = staged.slice(0, WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount)
+    .map(({ clientItemId, bytes }) => [clientItemId, bytes]);
+  const repair = requestOnly
+    ? "Reduce the request first. It exceeds the limit even with an empty tray."
+    : "Use withdrawClientItemIds to free obsolete text and update or withdraw linked claims in the same call.";
+  return new WorkflowImageEvidenceError("artifact_aggregate",
+    `Workflow text artifacts exceed the aggregate byte limit. ${used} bytes used, limit ${WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes} bytes. `
+    + `${requestOnly ? "Request alone needs at least" : "Proposed tray needs"} ${bytes} bytes. ${repair} `
+    + `Staged [clientItemId, bytes] pairs: ${JSON.stringify(inventory)}`);
 }
 
 /** The registered evidence item a refusal is about, as a reader needs to name it. */

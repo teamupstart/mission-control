@@ -85,6 +85,8 @@ export interface InspectorFeedbackInput {
 }
 
 export interface PrHandoffInput {
+  /** After detachment the session needs the action inline and standalone writing authority. */
+  detachedWorkflow?: { action: string; ended: boolean };
   reviewedPullRequest?: ReviewedPullRequest;
   /** Binding-derived slot for a handoff without a pinned draft. */
   bindingPullRequestRepoSlot?: string | null;
@@ -257,10 +259,10 @@ function testEvidenceRepairRecipe(verdict: PersonaVerdict): string[] {
 }
 
 /** The authorization contract and final instruction every finalized packet ends with. */
-function packetClosing(finalInstruction: string, workflowEvidence: boolean): string {
+function packetClosing(finalInstruction: string, workflowEvidence: boolean, workflowContinuation = true): string {
   const authorization = executionAuthorizationContract({
     workflowEvidence,
-    workflowContinuation: true,
+    workflowContinuation,
   });
   return `${authorization}\n\n${finalInstruction}`;
 }
@@ -270,13 +272,14 @@ function finalizePacket(
   truncated: boolean,
   finalInstruction: string,
   workflowEvidence: boolean,
+  workflowContinuation = true,
 ): {
   payload: string;
   payloadSha256: string;
   truncated: boolean;
 } {
   const cleanBody = sanitizeWorkflowFeedback(body).replace(/\s+$/u, "");
-  const finalBlock = packetClosing(finalInstruction, workflowEvidence);
+  const finalBlock = packetClosing(finalInstruction, workflowEvidence, workflowContinuation);
   let payload = `${cleanBody}\n\n${finalBlock}`;
   if (encoder.encode(payload).byteLength > WORKFLOW_LIMITS.feedbackPayloadBytes) truncated = true;
   if (truncated) {
@@ -995,13 +998,21 @@ export function renderPrHandoff(input: PrHandoffInput): RenderedWorkflowFeedback
   };
   const review = input.reviewedPullRequest;
   const unchanged = review?.kind === "unchanged";
+  const detached = input.detachedWorkflow;
   const body = [
+    ...(detached ? [
+      `Mission Control: the operator ${detached.ended ? "detached the workflow after this run ended" : "cancelled the run and detached the workflow"}. The workflow no longer owns publication. Push and open or update this repository's PR with the session's pull-request skill.`,
+      "",
+    ] : []),
     bounded(input.skillCommand),
     "",
     ...(!unchanged ? [
-      "Prepare the reviewed work for the workflow's GitHub Inspector final gate.",
+      ...(detached ? [
+        "Use the current checkout and standalone PR writing instructions. This supersedes the earlier workflow handoff.",
+        ...(review?.kind === "reviewed" ? ["Previously reviewed draft for reference", bounded(JSON.stringify(review.draft.candidate))] : []),
+      ] : ["Prepare the reviewed work for the workflow's GitHub Inspector final gate."]),
       "",
-      publicationPacketInstructions(review, input.bindingPullRequestRepoSlot,
+      publicationPacketInstructions(detached ? undefined : review, input.bindingPullRequestRepoSlot,
         input.stackInstruction ? bounded(input.stackInstruction) : null).join("\n\n"),
       "",
     ] : []),
@@ -1012,6 +1023,14 @@ export function renderPrHandoff(input: PrHandoffInput): RenderedWorkflowFeedback
     `Run: ${input.runId}`,
     ...(input.repoRoot ? [`Repository: ${bounded(input.repoRoot)}`] : []),
   ].join("\n");
+  if (detached) {
+    const action = bounded(detached.action);
+    const instruction = "Publish only this repository. The workflow has been detached and will not run a final gate. Do not merge.";
+    return {
+      ...finalizePacket(body + "\n\n" + action, truncated, instruction, false, false),
+      failedPersonaCount: 0,
+    };
+  }
   const instruction = unchanged ? NO_CHANGE_PUBLICATION : input.repoRoot
     ? "Use the invoked pull-request skill to commit the reviewed work in the repository named above, push it, and open that repository's pull request with a reviewer-ready description and concrete proof. Leave the task's other repositories alone; each has its own review and its own pull request."
     : "Use the invoked pull-request skill to commit all reviewed work, push it, and open the pull request with a reviewer-ready description and concrete proof.";

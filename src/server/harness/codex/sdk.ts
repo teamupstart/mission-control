@@ -510,6 +510,7 @@ class CodexSdkSession implements SdkSessionHandle {
    * as a precondition and FAILS if it has moved.
    */
   private activeTurnId: string | null = null;
+  private lastCompletion: Extract<SdkEvent, { kind: "turn_done" }> | null = null;
   /** A completed turn's delayed start response must not make it active again. */
   private readonly completedTurns = new Map<string, true>();
   /** The turn paired with the latest `thread/status: active` notification. */
@@ -556,6 +557,12 @@ class CodexSdkSession implements SdkSessionHandle {
 
   get hasActiveTurn(): boolean {
     return this.activeTurnId !== null;
+  }
+
+  // Codex starts or steers, never queues. EventStream preserves object identity, so
+  // an older completion still in the mailbox cannot vouch for a later turn.
+  isDrainedAfter(completion: Extract<SdkEvent, { kind: "turn_done" }>): boolean {
+    return this.activeTurnId === null && this.lastCompletion === completion;
   }
 
   get recoveryProcessId(): number | null {
@@ -921,6 +928,7 @@ class CodexSdkSession implements SdkSessionHandle {
       throw new Error(`Codex reported active thread ${thread.thread.id} without an active turn`);
     }
     this.threadId = thread.thread.id;
+    this.lastCompletion = null;
     this.activeTurnId = activeTurn?.id ?? null;
     this.statusActiveTurnId = thread.thread.status.type === "active" ? this.activeTurnId : null;
     this.lastUsage = null;
@@ -1125,6 +1133,7 @@ class CodexSdkSession implements SdkSessionHandle {
       case "turn/started": {
         if (!this.isCurrentThread(params)) return;
         const turnId = (params as TurnStartedNotification).turn.id;
+        if (this.completedTurns.has(turnId)) return;
         if (this.activeTurnId !== turnId) {
           this.lastUsage = null;
           this.statusActiveTurnId = null;
@@ -1163,7 +1172,9 @@ class CodexSdkSession implements SdkSessionHandle {
           const pairedTurnId = this.statusActiveTurnId;
           this.statusActiveTurnId = null;
           this.finishTurn(pairedTurnId);
-        } else if (status.type === "active") {
+        } else if (status.type === "active" && this.activeTurnId) {
+          // An unpaired status has no turn for the idle backstop to finish. Only
+          // a start or a resumed turn can establish that identity.
           this.statusActiveTurnId = this.activeTurnId;
           this.out.emit({ kind: "state", state: "working", activity: null });
         }
@@ -1248,9 +1259,10 @@ class CodexSdkSession implements SdkSessionHandle {
       }
       case "error": {
         const err = params as ErrorNotification;
+        if (!this.isCurrentThread(params) || !this.activeTurnId || err.turnId !== this.activeTurnId) return;
         const message = err.error?.message?.trim();
         const failure = err.willRetry ? null : codexTurnFailure(err.error, this.modelId) ?? codexFailedTurn(err.error);
-        if (failure && this.isCurrentThread(params) && err.turnId) {
+        if (failure) {
           this.turnFailure = { turnId: err.turnId, failure };
         }
         if (message) {
@@ -1405,7 +1417,8 @@ class CodexSdkSession implements SdkSessionHandle {
     this.completedTurns.set(turnId, true);
     capped(this.completedTurns, COMPLETED_TURN_CAP);
     this.activeTurnId = null;
-    this.out.emit({ kind: "turn_done", usage: this.lastUsage, ...(failure ? { failure } : {}) });
+    this.lastCompletion = { kind: "turn_done", usage: this.lastUsage, ...(failure ? { failure } : {}) };
+    this.out.emit(this.lastCompletion);
     this.compaction.finish();
     return true;
   }

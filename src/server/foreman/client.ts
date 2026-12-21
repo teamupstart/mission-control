@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { BASE_URL, envVar, stateDir } from "@shared/harness-runtime.mjs";
+import { BASE_URL, envVar, readToken, stateDir } from "@shared/harness-runtime.mjs";
 import { LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import {
   CLAUDE_TRANSPORT_ENV,
@@ -32,6 +32,11 @@ import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId } fr
 import { FeatureFlagsConfigSchema, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { INTENT_MISMATCH_STATES, type IntentMismatchRead, type IntentMismatchState } from "@shared/intent.ts";
 import type { FileIntentMismatch } from "@shared/protocol.ts";
+import {
+  WorkflowUnstartedViewsSchema,
+  type WorkflowUnstartedExpected,
+  type WorkflowUnstartedView,
+} from "@shared/workflow-unstarted.ts";
 import { z } from "zod";
 import {
   FOREMAN_LIVE_REMAINING_MS_HEADER,
@@ -176,12 +181,21 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return (await res.json()) as T;
 }
 
-async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+/**
+ * Deadlines on the worker's unstarted-workflow requests, kept through the body read, so a daemon
+ * that stops answering costs one pass rather than holding it open. A claim that runs out answers
+ * `status: 0`; its deterministic request id makes the next pass's replay return the same run.
+ */
+const UNSTARTED_VIEW_TIMEOUT_MS = 10_000;
+const UNSTARTED_CLAIM_TIMEOUT_MS = 30_000;
+
+async function send(method: string, path: string, body?: unknown, signal?: AbortSignal,
+  extraHeaders: Record<string, string> = {}): Promise<Response> {
   return fetch(BASE_URL + path, {
     method,
     headers: { ...(body ? { "content-type": "application/json" } : {}),
       "x-mission-operation-id": randomUUID().replaceAll("-", ""),
-      "x-mission-operation-surface": "automation", "x-mission-operation-actor": "foreman" },
+      "x-mission-operation-surface": "automation", "x-mission-operation-actor": "foreman", ...extraHeaders },
     body: body ? JSON.stringify(body) : undefined,
     signal,
   });
@@ -1683,6 +1697,48 @@ export class ForemanClient implements ForemanActions {
   }
 
   /**
+   * The daemon's unstarted-workflow view of every live session with an active Foreman Complete
+   * binding (`foreman-workflow-auto-submit`). `disabled` is the preview's 404; null is any other
+   * failure, which decides nothing: the shepherd then sends no continuation and the due pass
+   * claims nothing this pass.
+   */
+  async workflowUnstartedViews(): Promise<WorkflowUnstartedView[] | "disabled" | null> {
+    const res = await send("GET", "/api/workflow-unstarted", undefined, AbortSignal.timeout(UNSTARTED_VIEW_TIMEOUT_MS))
+      .catch(() => null);
+    if (!res) return null;
+    if (await isDisabledFeature(res)) return "disabled";
+    if (!res.ok) return null;
+    const parsed = WorkflowUnstartedViewsSchema.safeParse(await res.json().catch(() => null));
+    return parsed.success ? parsed.data.items : null;
+  }
+
+  /**
+   * Foreman's own submit of an unstarted workflow whose countdown ran out. The daemon re-checks
+   * every condition and wins only an armed record; a refusal answers its stable code. `status: 0`
+   * is a daemon that never answered: the submit may have happened, and the next pass's view says.
+   */
+  async claimUnstartedWorkflow(sessionId: string, expected: WorkflowUnstartedExpected): Promise<
+    | { ok: true; runId: string; idempotent: boolean }
+    | { ok: false; status: number; code: string | null; error: string }
+  > {
+    const res = await send("POST", `/api/sessions/${enc(sessionId)}/workflow-unstarted/claim`, { expected },
+      AbortSignal.timeout(UNSTARTED_CLAIM_TIMEOUT_MS)).catch(() => null);
+    if (!res) return { ok: false, status: 0, code: null, error: "the daemon could not be reached" };
+    const json = (await res.json().catch(() => null)) as
+      | { runId?: string; idempotent?: boolean; code?: string; error?: string }
+      | null;
+    if (res.ok && typeof json?.runId === "string") {
+      return { ok: true, runId: json.runId, idempotent: json.idempotent === true };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      code: typeof json?.code === "string" ? json.code : null,
+      error: typeof json?.error === "string" ? json.error : `HTTP ${res.status}`,
+    };
+  }
+
+  /**
    * The session's current intent episode and its mismatch state. `disabled` is the preview's 404,
    * which the worker reads as the preview off; null is any other failure, which decides nothing.
    */
@@ -1795,13 +1851,17 @@ export class ForemanClient implements ForemanActions {
    * its other caller is the dashboard, so the worker has to say who it is; without that,
    * every Foreman auto-answer would render twice in the log, once as its own episode and
    * once as a gold "you answered" card nobody clicked.
+   *
+   * The machine token is what lets the route record `foreman` at all (plan 8.3 of
+   * docs/plans/remote-control-sdk-sessions). It rides on this request alone: on the worker's
+   * other requests it would make every one an agent caller and fail `isForemanCaller`.
    */
   async resolveReview(reviewId: string, action: "answer", response: string): Promise<unknown> {
     const res = await send("POST", `/api/reviews/${enc(reviewId)}/resolve`, {
       action,
       response,
       by: "foreman",
-    });
+    }, undefined, { "x-harness-token": readToken() });
     if (!res.ok) throw new Error(`resolveReview ${reviewId} -> ${res.status}`);
     return res.json();
   }

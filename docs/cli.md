@@ -112,24 +112,39 @@ On a terminal, when a row needs you, a line on stderr says how many, names the f
 ## mctl describe
 
 ```
-mctl describe <task> [--json] [--no-color]
+mctl describe [<task>] [--part <name>[,<name>]] [--shaper <name>] [--json] [--no-color]
 ```
 
-Show what Mission Control injected into a task's session at launch: standing instructions, the task skill, task context from shaping, and Mission Control's own contract. It prints the daemon's sections as stored: a heading line per section (label, `state`, detail, size), the section's note, and its text. The command composes and rewrites nothing, and the closing line says the states describe what Mission Control composed, not that the agent received it.
+Show what Mission Control injected into a task's session at launch, as named parts. Each part is a header line (its label and a one-line summary) and then the part in full, exactly as the daemon stored it. The command composes and rewrites nothing, and it never splits the delivered context text.
 
-The task is a call sign, a title or an id, exact in any letter case. Words in one title also name it when nothing matches exactly, and several words are read as one name (`mctl describe fix the parser`). A name that fits more than one task lists every candidate with its id and exits 2: run it again with the id. Any task in any repository and of any origin (dashboard, MCP, `mctl run`, launcher) is readable; the caller needs no registered home session, and the task needs no live worker session.
+| Part | What it shows |
+| --- | --- |
+| `standing` | Standing instructions, and how they were carried. |
+| `skill` | The repository task skill. |
+| `contract` | Mission Control's contract and manifest. |
+| `context` | A task context summary: state, entries, bytes, routed skill names and counts. |
+| `shapers` | Every task shaper that ran: label, stage, outcome, reason, entries, bytes, duration, truncated, and whether a credential value was removed. |
+| `skills` | Every routed skill: name, state, when it applies, why (reason id), the shaper that routed it, repositories, whether it was verified, and why it was not announced. |
+| `after-work` | The skills that chose the After work, and the After work prompt. |
+| `text` | The delivered task context text. |
 
-When the worker's session is no longer live, turn one (which carries the task skill and the contract) cannot be read, and a section whose record is gone says so: state `degraded`, detail starting `not kept`, never `none`. Standing instructions come from the session's stored launch snapshot and task context from the task's shaping record, so they still show. The command refuses to run inside a Mission Control worker, by the daemon's worker rule: it sends `MISSION_SESSION_ID` when set and its working directory.
+`--part` takes one or more names, comma separated or repeated (`--part shapers,text`). With no `--part`, every part is shown. An unknown name is a usage error that lists the parts. `--shaper <name>` narrows `shapers` and `skills` to one shaper, named by id, label or part of its label. A name that fits several shapers selects none of them and lists their labels and ids, so you can name one by id. The shaping parts (`shapers`, `skills`, `after-work`, `text`) are read from the task's stored shaping record, the one the dashboard's task context card reads (`GET /api/tasks/:id/shaping`), so they work with no live worker and match that card field for field.
 
-`--json` prints the daemon's answer unchanged on one line: `{ task, liveSession, notice, launch: { sessionId, bytes, sections } }`, shaped by `HomeDispatchTaskLaunchContextSchema`. It reads `GET /dispatch/launch-context?task=&cwd=&session=`, the route behind the `get_launch_context` MCP tool.
+The delivered text is stored as one section, so `text` is always the whole of it. When the request names a shaper with `--shaper`, `text` prints that shaper's record beside the whole section and a note: "Mission Control stores the delivered context as one section, so this text includes every shaper's entries."
+
+The task is a call sign, a title or an id, exact in any letter case. Words in one title also name it when nothing matches exactly, and several words are read as one name (`mctl describe fix the parser`). With no task, `mctl describe` lists the candidates, never a guess: running tasks only, newest launch first, each with call sign, title, status, repository and launch time. When nothing is running it lists the most recently finished tasks, marked `finished`. A name that fits more than one task prints its matches the same way and exits 2: run it again with the call sign or id. Any task in any repository and of any origin (dashboard, MCP, `mctl run`, launcher) is readable; the caller needs no registered home session, and the task needs no live worker session.
+
+When the worker's session is no longer live, turn one (which carries the task skill and the contract) cannot be read, and a part whose record is gone says so: state `degraded`, detail starting `not kept`, never `none`. Standing instructions come from the session's stored launch snapshot and the shaping parts from the task's shaping record, so they still show. The command refuses to run inside a Mission Control worker, by the daemon's worker rule: it sends `MISSION_SESSION_ID` when set and its working directory.
+
+`--json` prints the daemon's answer unchanged on one line. For a task it is `{ task, liveSession, notice, parts, launch: { sessionId, bytes, sections }, shapers?, skills?, afterWork?, text? }`, shaped by `HomeDispatchTaskLaunchContextSchema`, where `launch.sections` holds the `standing`, `skill`, `contract` and `context` parts and the other four have their own key. With no task, or an ambiguous one, it is `{ reason, finished, notice, candidates }`. It reads `GET /dispatch/launch-context?task=&part=&shaper=&cwd=&session=`, the route behind the `get_launch_context` MCP tool.
 
 ### Exit codes
 
 | Code | When |
 | --- | --- |
-| 0 | The sections were printed. |
+| 0 | The parts, or the candidate list for no task, were printed. |
 | 1 | The daemon did not answer, refused the token or has headless mode off; no task has that name; the task has not launched; or the caller is inside a worker. |
-| 2 | A missing task, an unknown flag, or a name that fits several tasks. |
+| 2 | An unknown flag or part, or a name that fits several tasks. |
 
 ## mctl open
 

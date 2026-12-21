@@ -74,6 +74,11 @@ test("DisplaySettingsPanel opens on the six-card overview hub with live saved su
       );
     }
   }
+  assert.equal(
+    (html.match(/class="display-hub-card-icon" aria-hidden="true"><svg[^>]*class="lucide /g) ?? []).length,
+    DISPLAY_SETTINGS_SECTIONS.length,
+    "each Display hub card renders its registry Lucide icon",
+  );
   // Live default summary pills are rendered right on the hub cards.
   assert.match(html, /Default/);
   assert.match(html, /Board/);

@@ -113,6 +113,34 @@ export const SKINS = [
       attention: "#ffb13d",
     },
   },
+  {
+    id: "orca-dark",
+    label: "Graphite Dark",
+    description: "Quiet achromatic dark: neutral surfaces, hairlines and monochrome actions.",
+    colorScheme: "dark",
+    swatches: {
+      bg: "#0a0a0a",
+      panel: "#171717",
+      fg: "#f0f0f0",
+      working: "#60a5fa",
+      idle: "#4ade80",
+      attention: "#fb923c",
+    },
+  },
+  {
+    id: "orca-light",
+    label: "Graphite Light",
+    description: "Quiet achromatic light: white canvas, crisp hairlines and ink-black actions.",
+    colorScheme: "light",
+    swatches: {
+      bg: "#f5f5f5",
+      panel: "#ffffff",
+      fg: "#0a0a0a",
+      working: "#0969da",
+      idle: "#147638",
+      attention: "#b84208",
+    },
+  },
 ] as const satisfies readonly Skin[];
 
 export type ShippedSkin = (typeof SKINS)[number];

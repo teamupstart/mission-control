@@ -38,6 +38,7 @@ export const DAEMON_PROTOCOL_CAPABILITIES = {
    */
   inboxFigures: "inbox-figures",
   workflowEvidenceReplacements: "workflow-evidence-replacements-v1",
+  workflowTextWithdrawals: "workflow-text-withdrawals-v1",
 } as const;
 
 export type DaemonProtocolCapability =

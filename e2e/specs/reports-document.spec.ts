@@ -180,6 +180,27 @@ test("Inbox scout recovers from delayed metadata, a missing primary report and a
   await capture(page, "scout-recovered", page);
 });
 
+test("Inbox scout falls back to the primary report when a refresh removes the selected companion", async ({ dashboard: page, daemon }) => {
+  const { path } = await submitInboxScout(daemon);
+  const card = await openCard(await openInbox(page), "Resume permissions");
+  const files = card.getByRole("combobox", { name: "Report and evidence" });
+  await expect(files).toBeVisible();
+  const primary = await files.inputValue();
+  await files.selectOption({ label: "report/notes.md" });
+  await expect(card.getByRole("heading", { name: "Grant trace" })).toBeVisible();
+  const removed = await files.inputValue();
+  await page.route(daemon.baseURL + path, async (route) => {
+    const response = await route.fetch();
+    const detail: ArchiveDetail = await response.json();
+    return route.fulfill({ response, json: { ...detail, artifacts: detail.artifacts.filter((file) => file.id !== removed) } });
+  });
+  await api(daemon, path, { title: "Evidence refreshed" }, "PATCH");
+  await expect(files).toHaveValue(primary);
+  await expect(card.frameLocator("iframe").getByRole("heading", { name: "Resume permission loss" })).toBeVisible();
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  await capture(page, "scout-primary-fallback", page);
+});
+
 test("Inbox scout ignores a valid companion message from an unrelated frame", async ({ dashboard: page, daemon }) => {
   await submitInboxScout(daemon);
   const card = await openCard(await openInbox(page), "Resume permissions");

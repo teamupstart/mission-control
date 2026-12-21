@@ -99,7 +99,8 @@ function ArchivedScout({ archiveKey, revision }: { archiveKey: string; revision?
 
   if (error) return <p role="alert" className="inbox-error">{error}</p>;
   if (!detail) return <p role="status">Loading scout report…</p>;
-  const active = detail.artifacts.find((item) => item.id === (selection ?? detail.primaryArtifactId));
+  const active = detail.artifacts.find((item) => item.id === selection)
+    ?? detail.artifacts.find((item) => item.id === detail.primaryArtifactId);
   if (!active) return <p role="alert">This scout has no readable report.</p>;
   return (
     <div className="report-scout">

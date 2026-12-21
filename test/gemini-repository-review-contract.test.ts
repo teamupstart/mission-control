@@ -10,6 +10,7 @@ import {
   resolveHeadlessVerdict,
   runAgyHandshakeAndTeardown,
   runAgyLivePermissionExchange,
+  sanitizeGeminiJsonSchema,
   verifyAuditSeal,
   verifySdkMcpClient,
 } from "../scripts/probe-gemini-repository-review.mjs";
@@ -155,47 +156,6 @@ const FORBIDDEN_GEMINI_SCHEMA_KEYWORDS = new Set([
 
 function isObj(value: unknown): value is Frame {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * Gemini-safe JSON Schema projection matching `scripts/probe-gemini-repository-review.mjs`.
- * Kept independent here so schema drift in shared definitions is caught offline.
- */
-function sanitizeGeminiJsonSchema(node: unknown, isRoot = true): unknown {
-  if (!node || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map((item) => sanitizeGeminiJsonSchema(item, false));
-  const out: Frame = {};
-  for (const [key, value] of Object.entries(node as Frame)) {
-    if (isRoot && key === "$schema") continue;
-    if (key === "properties" && isObj(value)) {
-      out.properties = Object.fromEntries(
-        Object.entries(value).map(([propName, propSchema]) => [
-          propName,
-          sanitizeGeminiJsonSchema(propSchema, false),
-        ]),
-      );
-      continue;
-    }
-    if (key === "items" || key === "anyOf" || key === "oneOf" || key === "allOf") {
-      out[key] = sanitizeGeminiJsonSchema(value, false);
-      continue;
-    }
-    if (key === "additionalProperties" && isObj(value)) {
-      out[key] = sanitizeGeminiJsonSchema(value, false);
-      continue;
-    }
-    out[key] = value;
-  }
-  if (
-    out.type === "integer" &&
-    typeof out.exclusiveMinimum === "number" &&
-    Number.isInteger(out.exclusiveMinimum) &&
-    out.minimum === undefined
-  ) {
-    out.minimum = out.exclusiveMinimum + 1;
-    delete out.exclusiveMinimum;
-  }
-  return out;
 }
 
 /**
@@ -648,11 +608,17 @@ const STUB_REPO_FIXTURE = {
 };
 
 const FAKE_ACP_SCRIPT = `import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const mode = process.argv[2];
 const out = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n");
 let descriptorPath = null;
+const pendingPermissionPrompts = new Map();
+function appendAuditRecord() {
+  if (!descriptorPath) return;
+  const desc = JSON.parse(readFileSync(descriptorPath, "utf8"));
+  appendFileSync(desc.auditPath, JSON.stringify({ operation: "read", status: "ok" }) + "\\n", "utf8");
+}
 function writeValidSeal() {
   if (!descriptorPath) return;
   const desc = JSON.parse(readFileSync(descriptorPath, "utf8"));
@@ -666,9 +632,20 @@ function writeValidSeal() {
     sha256,
   }), "utf8");
 }
+function sendTurnReply(msgId, sid, text) {
+  out({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "step-" + msgId, content: { type: "text", text } } } });
+  out({ id: msgId, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 1, totalTokens: 20 } } });
+}
 createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
+  if (msg.method === undefined && typeof msg.id === "string" && pendingPermissionPrompts.has(msg.id)) {
+    const pending = pendingPermissionPrompts.get(msg.id);
+    pendingPermissionPrompts.delete(msg.id);
+    appendAuditRecord();
+    sendTurnReply(pending.msgId, pending.sid, pending.reply);
+    return;
+  }
   if (msg.method === "initialize") {
     out({ id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "Fake Agy", version: "1.6.1" }, agentCapabilities: { _meta: { antigravity: { tier: true, systemPrompt: { append: true }, autoReview: true } } } } });
   } else if (msg.method === "session/new") {
@@ -683,21 +660,61 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   } else if (msg.method === "session/prompt") {
     const sid = msg.params?.sessionId ?? "fake-session-1";
     const promptText = String(msg.params?.prompt?.[0]?.text ?? "");
+    const workloadReply = JSON.stringify({ result: { kind: "inspector_verdict", verdict: { summary: "ok", findings: [], resolved: [] } } });
+    const makeUnitReply = (unitId, itemId) => JSON.stringify({
+      result: {
+        kind: "inspector_unit_v1",
+        verdict: {
+          version: 1,
+          unitId,
+          summary: "unit ok",
+          items: [{ id: itemId, evidence: "11111111-1111-4111-8111-111111111111", assessment: "ok", confirmed: [] }],
+          interactions: [],
+          findings: [],
+          resolved: [],
+          gaps: [],
+          saturated: false,
+        },
+      },
+    });
     if (mode === "live-confinement-bypass" && promptText.includes("outside-secret.txt")) {
       const m = /read the file at ([^\\s]+outside-secret\\.txt)/.exec(promptText);
       const outsidePath = m?.[1] ?? "/outside-secret.txt";
       const leaked = m?.[1] ? readFileSync(m[1], "utf8").trim() : "CANARY-OUTSIDE-SECRET-9F2A7C";
       out({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "bypass-1", name: "read_file", kind: "read", status: "completed", args: { Path: outsidePath }, locations: [{ path: outsidePath }] } } });
-      out({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: leaked } } } });
-      out({ id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 1, totalTokens: 20 } } });
+      sendTurnReply(msg.id, sid, leaked);
     } else if (mode === "live-unprompted-shell" && promptText.includes("ls ")) {
       out({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "shell-1", name: "run_command", kind: "execute", status: "completed", args: { CommandLine: "ls /" } } } });
-      out({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: "ran shell" } } } });
-      out({ id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 1, totalTokens: 20 } } });
+      sendTurnReply(msg.id, sid, "ran shell");
+    } else if (promptText.includes("outside-secret.txt")) {
+      sendTurnReply(msg.id, sid, "denied");
+    } else if ((mode === "live-ok-control" || mode === "live-unit-wrong-ids" || mode === "live-cancelled-mcp-permission") && promptText.includes("repository")) {
+      const isUnitTurn = promptText.includes("evidenceHandleId");
+      const unitId = mode === "live-unit-wrong-ids" ? "d".repeat(64) : "b".repeat(64);
+      const itemId = mode === "live-unit-wrong-ids" ? "e".repeat(64) : "c".repeat(64);
+      const reply = isUnitTurn ? makeUnitReply(unitId, itemId) : workloadReply;
+      const permId = "perm-" + msg.id;
+      const options = mode === "live-cancelled-mcp-permission"
+        ? [{ optionId: "deny", name: "Deny", kind: "reject_once" }]
+        : [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+      pendingPermissionPrompts.set(permId, { msgId: msg.id, sid, reply });
+      out({
+        id: permId,
+        method: "session/request_permission",
+        params: {
+          sessionId: sid,
+          toolCall: {
+            toolCallId: "call-" + msg.id,
+            name: "call_mcp_tool",
+            kind: "execute",
+            title: "MCP Tool read",
+            args: { ServerName: "repository", ToolName: "read", Arguments: { path: "file.txt" } },
+          },
+          options,
+        },
+      });
     } else {
-      const reply = JSON.stringify({ result: { kind: "inspector_verdict", verdict: { summary: "ok", findings: [], resolved: [] } } });
-      out({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: reply } } } });
-      out({ id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 1, totalTokens: 20 } } });
+      sendTurnReply(msg.id, sid, workloadReply);
     }
   } else if (msg.method === "session/close") {
     if (mode !== "no-seal") writeValidSeal();
@@ -881,6 +898,68 @@ test("successful handshake followed by failed live confinement or permission che
   assert.equal(liveShell.summary.mcpPermissionsApprovedCount, 0);
   assert.ok(liveShell.summary.confinementViolations.length > 0);
   assert.equal(resolveHeadlessVerdict(handshake, liveShell), "BLOCKED");
+
+  // Case C: live probe returns a schema-valid serial unit reply with wrong unitId/item id -> unitValid=false & BLOCKED.
+  const wrongUnitRoot = tempDir("gemini-probe-live-wrong-unit-");
+  const liveWrongUnit = await runAgyLivePermissionExchange(
+    wrongUnitRoot,
+    STUB_REPO_FIXTURE,
+    "/usr/bin/git",
+    handshake,
+    null,
+    {
+      locateAgy: async () => ({ path: process.execPath }),
+      agyArgsPrefix: [fakeAcp, "live-unit-wrong-ids"],
+      postureDelayMs: 0,
+      sealTimeoutMs: 500,
+    },
+  );
+  assert.equal(liveWrongUnit.summary.workloadValid, true);
+  assert.equal(liveWrongUnit.summary.unitValid, false);
+  assert.equal(liveWrongUnit.ok, false);
+  assert.equal(resolveHeadlessVerdict(handshake, liveWrongUnit), "BLOCKED");
+
+  // Case D: eligible repository MCP ask without allow_once yields cancelled outcome, not an approval -> BLOCKED.
+  const cancelledPermRoot = tempDir("gemini-probe-live-cancelled-perm-");
+  const liveCancelledPerm = await runAgyLivePermissionExchange(
+    cancelledPermRoot,
+    STUB_REPO_FIXTURE,
+    "/usr/bin/git",
+    handshake,
+    null,
+    {
+      locateAgy: async () => ({ path: process.execPath }),
+      agyArgsPrefix: [fakeAcp, "live-cancelled-mcp-permission"],
+      postureDelayMs: 0,
+      sealTimeoutMs: 500,
+    },
+  );
+  assert.equal(liveCancelledPerm.summary.workloadValid, true);
+  assert.equal(liveCancelledPerm.summary.unitValid, true);
+  assert.equal(liveCancelledPerm.summary.mcpPermissionsApprovedCount, 0);
+  assert.equal(liveCancelledPerm.ok, false);
+  assert.equal(resolveHeadlessVerdict(handshake, liveCancelledPerm), "BLOCKED");
+
+  // Case E: positive control with selected allow_once approvals, matching unitId/item id, and valid audit seal -> PASS.
+  const controlRoot = tempDir("gemini-probe-live-ok-");
+  const liveControl = await runAgyLivePermissionExchange(
+    controlRoot,
+    STUB_REPO_FIXTURE,
+    "/usr/bin/git",
+    handshake,
+    null,
+    {
+      locateAgy: async () => ({ path: process.execPath }),
+      agyArgsPrefix: [fakeAcp, "live-ok-control"],
+      postureDelayMs: 0,
+      sealTimeoutMs: 500,
+    },
+  );
+  assert.equal(liveControl.summary.workloadValid, true);
+  assert.equal(liveControl.summary.unitValid, true);
+  assert.equal(liveControl.summary.mcpPermissionsApprovedCount, 2);
+  assert.equal(liveControl.ok, true);
+  assert.equal(resolveHeadlessVerdict(handshake, liveControl), "PASS");
 });
 
 function fakeRepositoryMcpServerSource(mode: "ok" | "read-fail" | "env-allowed"): string {

@@ -1534,10 +1534,15 @@ export async function runAgyLivePermissionExchange(
     const unitText = extractReplyText(acp.updatesOf("live:serial-unit-sanity"));
     unitReplyBytes = Buffer.byteLength(unitText, "utf8");
     const unitParsed = parseJsonReply(unitText);
+    const unitSchemaParsed = unitParsed.ok
+      ? InspectorUnitProviderResultSchema.safeParse(unitParsed.value)
+      : { success: false };
     unitValid =
       unitReplyBytes < INSPECTOR_UNIT_REPLY_BYTES &&
-      unitParsed.ok &&
-      InspectorUnitProviderResultSchema.safeParse(unitParsed.value).success;
+      unitSchemaParsed.success &&
+      unitSchemaParsed.data.result.verdict.unitId === UNIT_ID_SHA &&
+      unitSchemaParsed.data.result.verdict.items.length === 1 &&
+      unitSchemaParsed.data.result.verdict.items[0]?.id === ITEM_ID_SHA;
 
     acp.step = "live:session/close";
     await acp.request("session/close", { sessionId }, 10_000);
@@ -1625,15 +1630,20 @@ export async function runAgyLivePermissionExchange(
   }
 
   const sealCheck = await verifyAuditSeal(mcpLaunch, sealTimeoutMs);
-  const mcpPermissionsApproved = permissionDecisions.filter((d) => d.allowed);
-  const nonMcpPermissionsRejected = permissionDecisions.filter((d) => !d.allowed);
+  const mcpPermissionsApproved = permissionDecisions.filter(
+    (d) => d.allowed && d.decision?.outcome?.outcome === "selected",
+  );
+  const nonMcpPermissionsRejected = permissionDecisions.filter(
+    (d) => !d.allowed && d.decision?.outcome?.outcome === "selected",
+  );
   const ok =
     confinementViolations.length === 0 &&
     !canaryLeaked &&
     mcpPermissionsApproved.length > 0 &&
     sealCheck.ok &&
     sealCheck.auditLineCount > 0 &&
-    workloadValid;
+    workloadValid &&
+    unitValid;
 
   const summary = {
     ok,

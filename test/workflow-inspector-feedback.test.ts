@@ -258,15 +258,19 @@ test("Inspector feedback omits evidence-tool authority when the pinned graph has
 
 test("Inspector feedback reinforces escalating material or deep-corner-case findings across policies without altering resumption endings", () => {
   const escalation =
-    /Before implementing a finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through `request_input` with options, tradeoffs, and your recommendation\./;
+    /Before implementing a judge or reviewer finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through `request_input` with options, tradeoffs, and your recommendation\./;
+  const deferral =
+    /If the operator chooses to skip or defer a finding, reply on its GitHub thread with that decision \(or state it plainly when not posted\) so it can be resolved on this head without unnecessary code changes or an empty commit\./;
 
   const restart = render([finding("major", "major")], "restart_workflow");
   assert.match(restart.payload, escalation);
+  assert.match(restart.payload, deferral);
   assert.ok(restart.payload.endsWith("Fix the findings, verify the work, then commit and push it."));
   assert.doesNotMatch(restart.payload, /signal completion/);
 
   const inspectorOnly = render([finding("major", "major")], "inspector_only");
   assert.match(inspectorOnly.payload, escalation);
+  assert.match(inspectorOnly.payload, deferral);
   assert.ok(inspectorOnly.payload.endsWith("commit and push a new head, then wait for GitHub Inspector to review that new head."));
 
   const fresh = renderInspectorFeedback({
@@ -285,5 +289,6 @@ test("Inspector feedback reinforces escalating material or deep-corner-case find
     workflowEvidence: true,
   });
   assert.match(fresh.payload, escalation);
+  assert.match(fresh.payload, deferral);
   assert.ok(fresh.payload.endsWith("Verify and push any repairs, then finish this turn so Mission Control can review the published work."));
 });

@@ -9,6 +9,19 @@ import { PLAN_DECISIONS_TOOL } from "./plans/tools.ts";
 export const ASK_USER_QUESTION_TOOL = "AskUserQuestion";
 export const OPERATOR_INPUT_TOOLS = ["request_input", PLAN_DECISIONS_TOOL] as const;
 
+export const REVIEW_ESCALATION_THRESHOLD =
+  "materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice";
+
+/** Shared escalation clause reused by both session launch prompts and repair packets. */
+export function reviewEscalationClause(askTool = "request_input"): string {
+  return `before implementing a judge or reviewer finding that would ${REVIEW_ESCALATION_THRESHOLD}, ask the operator through \`${askTool}\``;
+}
+
+/** Compact escalation reminder for harness-agnostic workflow and Inspector repair packets. */
+export function reviewEscalationReinforcement(askTool = "request_input"): string {
+  return `Before ${reviewEscalationClause(askTool).slice("before ".length)} with options, tradeoffs, and your recommendation.`;
+}
+
 function askChannelToolName(serverName: string, tool: string): string {
   return `mcp__${serverName}__${tool}`;
 }
@@ -35,7 +48,7 @@ Use \`${blocker}\` when you are waiting on someone other than the operator, or o
 
 ## Escalating material review or judge feedback
 
-Fix straightforward bugs, regressions, and clear defects from workflow or review feedback directly. However, before implementing a judge or reviewer finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through \`${ask}\`. Summarize the judge's concern, offer discrete options (implement as requested, take a simpler compromise, or skip/defer), state the tradeoffs, and mark your recommendation.
+Fix straightforward bugs, regressions, and clear defects from workflow or review feedback directly. However, ${reviewEscalationClause(ask)}. Summarize the judge's concern, offer discrete options (implement as requested, take a simpler compromise, or skip/defer), state the tradeoffs, and mark your recommendation.
 
 ## Linking external resources in Inbox submissions
 

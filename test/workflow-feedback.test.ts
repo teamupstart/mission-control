@@ -180,7 +180,7 @@ test("repair feedback reinforces escalating material or deep-corner-case finding
   });
   assert.match(
     rendered.payload,
-    /Before implementing a finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through `request_input` with options, tradeoffs, and your recommendation\./,
+    /Before implementing a judge or reviewer finding that would materially change how the feature works, significantly increase scope, complexity, or effort, or only guard against a deep corner case unlikely to surface in practice, ask the operator through `request_input` with options, tradeoffs, and your recommendation\./,
   );
   assert.ok(rendered.payload.endsWith("Make only changes supported by this packet, then verify the work."));
   assert.doesNotMatch(rendered.payload, /signal completion/);

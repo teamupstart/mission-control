@@ -527,6 +527,35 @@ once, with `--channel alpha` if you follow `main`. It replaces the app in the sa
 keeps the state home. Later in-app updates use the corrected check. Installs from before #1216
 update from source and are unaffected.
 
+## Mission Control quits right after an update, or an update keeps rolling back
+
+An in-place update that fails before the new build opens rolls itself back. While the update
+helper is still running, opening the app brings up its progress dialog. Once the helper has
+exited, opening the app starts recovery: it shows **Mission Control is restoring the previous
+version after an interrupted update. It will reopen on its own.** and quits so the bundle can be
+restored. Wait for it to reopen. `update-outcome.json` and the dialog then say why the update did
+not commit.
+
+- **The outcome says Mission Control could not reopen it automatically.** The previous version
+  was restored and verified; only the reopen failed. Open Mission Control from Finder or the Dock.
+- **The update error says LaunchServices still lists an old instance that is still running (pid
+  N).** That pid is a running copy of the app. Quit it, then retry the update. A row whose process
+  has already exited no longer blocks an update.
+- **Recovery says the arguments of a Mission Control process could not be read.** Recovery could
+  not prove that the update's new build never started, so it signalled nothing and changed
+  nothing. Quit that process (`ps -p N`), then open Mission Control again to rerun recovery.
+
+Opening the app again is always the next step after an interrupted in-place update. There is no
+separate system app to reopen. Do not delete `install-migration.json`, `install-receipt.json` or
+the `install-attempts` recovery copy. Recovery needs them.
+
+An in-place update runs the update helper of the build you are leaving, so a build from before
+this recovery behavior can still fail its update the old way. The new build's recovery then
+restores the previous version on the next open. If in-place updates keep rolling back, quit
+Mission Control and run the installer command from the [README](../README.md#installation) once,
+with `--channel alpha` if you follow `main`. It runs the downloaded build's own installer, keeps
+the state home, and later updates use the new checks.
+
 ## Mission Control is not open anymore, or an update relaunch fails
 
 A Dock error saying **The application "Mission Control" is not open anymore**, especially with
@@ -551,7 +580,8 @@ ps -axww -o pid,ppid,stat,comm
 
 Use the actual job label reported by the update error. In `lsappinfo list`, look for
 `bundleID="com.mission-control.app"`, your exact bundle path, the matching PID and
-`type="Foreground"`. A process with state `T` is stopped. A running process whose executable
+`type="Foreground"`. A row whose PID no longer appears in `ps` is stale and harmless: macOS can
+keep a quit app's row for a while after the app exits, and updates ignore it. A process with state `T` is stopped. A running process whose executable
 is the app's `Contents/MacOS/Mission Control` but has no matching Foreground registration is an
 unmanaged start. Electron helper processes normally have no separate Foreground entry.
 

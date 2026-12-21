@@ -46,6 +46,9 @@ test('migration launch opens the exact target and nonce through LaunchServices a
     if (command === '/usr/bin/open') atomicMigrationJson(join(f.stateDirectory, MIGRATION_LAUNCH), f.ack);
     return run(command, args, timeout);
   };
+  // The checks run first, as their own step, before the transaction records the launch.
+  await f.ports.prepareTargetLaunch!(f.journal.plan);
+  assert.ok(!f.calls.some((call) => call.command === '/usr/bin/open'), 'the checks open nothing');
   assert.deepEqual(await f.ports.launchTarget(f.journal.plan), {pid: f.ack.pid, identity: f.ack.identity});
   assert.deepEqual(f.calls.filter((call) => call.command === '/usr/bin/open'), [
     {command: '/usr/bin/open', args: [f.journal.plan.target, '--env', `MISSION_HOME=${f.stateDirectory}`, '--args', '--mission-migration', f.journal.plan.nonce]},
@@ -90,6 +93,7 @@ test('the migration launchd sweep gets the migration budget, not the former 15s 
     if (command === '/usr/bin/open') atomicMigrationJson(join(f.stateDirectory, MIGRATION_LAUNCH), f.ack);
     return run(command, args, timeout);
   };
+  await f.ports.prepareTargetLaunch!(f.journal.plan);
   await f.ports.launchTarget(f.journal.plan);
   // `inspectAppLaunch` turns its timeout into a deadline and hands each probe what REMAINS, and
   // this fixture runs on the real clock, so a probe is offered 120000ms or a millisecond or two
@@ -207,11 +211,12 @@ test('recovery inside the registered retained source does not wait for or spawn 
     uid: 501, now: Date.now, sleep: async () => {}, identity: processIdentity, kill: () => { throw new Error('no signal'); }, readAck: () => null,
     run: async (command) => {
       commands.push(command);
-      return {code: 0, stdout: `1) "Mission Control" ASN:0x0-0x123:\n bundleID="com.mission-control.app"\n bundle path="${source}"\n pid = ${process.pid} type="Foreground"\n`};
+      return {code: 0, stdout: command === '/bin/ps' ? `1 0 S /sbin/launchd\n${process.pid} 1 S ${source}/Contents/MacOS/Mission Control\n`
+        : `1) "Mission Control" ASN:0x0-0x123:\n bundleID="com.mission-control.app"\n bundle path="${source}"\n pid = ${process.pid} type="Foreground"\n`};
     },
   }});
   await ports.launchSource(source);
-  assert.deepEqual(commands, ['/usr/bin/lsappinfo']);
+  assert.deepEqual(commands, ['/usr/bin/lsappinfo', '/bin/ps']);
 });
 
 test('migration recovery opens the exact source through LaunchServices when it is not registered', async (t) => {

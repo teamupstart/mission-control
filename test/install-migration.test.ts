@@ -8,7 +8,8 @@ import { spawn } from 'node:child_process';
 import { processIdentity, processIsAlive } from '../scripts/update-lock.mjs';
 import { removeMigrationSourceLogin } from '../src/main/migration-integration-ports.ts';
 import { CANONICAL_REPO, FORMER_CANONICAL_REPO } from '../src/shared/install-receipt-schema.mjs';
-import { MIGRATION_IN_PROGRESS_NOTICE, migrationStartupGate, migrationRuntimePorts, boundedMigrationWait } from '../scripts/migration-runtime.mjs';
+import { MIGRATION_IN_PROGRESS_NOTICE, migrationStartupGate, migrationRuntimePorts, boundedMigrationWait, recordMigrationLaunch } from '../scripts/migration-runtime.mjs';
+import type { MacAppOps } from '../scripts/mac-app-lifecycle.mjs';
 import { readUpdateOutcome } from '../src/main/update-outcome.ts';
 import {
   prepareMigration, validateMigrationPlan, updateMigrationReceipt, migrationBundleIdentity, atomicMigrationJson, runMigration,
@@ -240,14 +241,22 @@ test('pre-commit launch failure restores the original receipt and stops only the
   assert.equal(readMigrationJournal(f.stateDirectory, f.policy)?.inventory, null, 'restoration discards sensitive inventory');
 });
 
-test('a launch not yet recorded cannot delete its bundle or relaunch the source during recovery', async (t) => {
+test('a launch not yet recorded is closed to its target before recovery restores without it', async (t) => {
   const f = fixture(t);
   f.ports.launchTarget = async () => { throw Object.assign(new Error('died after spawn'), {migrationCrash: true}); };
   await assert.rejects(runMigration(f.plan, f.ports, {policy: f.policy}), /died after spawn/);
-  await assert.rejects(recoverMigration(f.stateDirectory, {...f.ports, stopTarget: migrationRuntimePorts({port: 1}).stopTarget}, {policy: f.policy}), /launch.*identity/);
-  assert.equal(existsSync(f.plan.target), true);
-  assert.equal(f.events.includes('launch-source'), false);
+  // No process carries this attempt's launch argument, which is the proof recovery needs; the
+  // case where one does is `test/in-place-launch-recovery.test.ts`.
+  const mac: MacAppOps = {uid: 501, now: Date.now, sleep: async () => {}, identity: processIdentity, readAck: () => null,
+    kill: () => { throw new Error('no signal'); }, processArguments: () => undefined,
+    run: async (command, args) => ({code: 0, stdout: !command.endsWith('/ps') ? '' : args.includes('pid=,stat=,lstart=,comm=') ? '1 Ss Mon Dec 21 07:01:29 2026 /sbin/launchd\n' : '1 0 S /sbin/launchd\n'})};
+  const journal = await recoverMigration(f.stateDirectory, {...f.ports, stopTarget: migrationRuntimePorts({port: 1, mac}).stopTarget}, {policy: f.policy});
+  assert.equal(journal?.stage, 'restored');
+  assert.equal(existsSync(f.plan.target), false);
+  assert.ok(f.events.includes('launch-source'));
   assert.deepEqual(migrationReceipt(f.stateDirectory), f.receipt);
+  // A target that `open` was still delivering cannot record itself now, so it never runs.
+  assert.throws(() => recordMigrationLaunch(f.plan), /already being rolled back/);
 });
 
 test('the target-owned launch record recovers a real child after the helper dies before journal publication', async (t) => {

@@ -1,9 +1,10 @@
 import { spawnBundledUpdateHelper } from "./update-helper-runtime.mjs";
 // OS ports for the relocation protocol. All waits have deadlines; all signals require
 // the recorded process identity, never just a PID that macOS may have reused.
-import { assertSafeAppLaunch, COMMAND_TIMEOUT_MS, prepareAppLaunch, realMacAppOps, parseLaunchServices, parseAppProcesses, updateProgressRequestPath } from "./mac-app-lifecycle.mjs";
+import { APP_ID, assertSafeAppLaunch, COMMAND_TIMEOUT_MS, findMigrationLaunches, prepareAppLaunch, realMacAppOps, parseLaunchServices, parseAppProcesses, runningRegistrations, updateProgressRequestPath } from "./mac-app-lifecycle.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, linkSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
@@ -91,7 +92,7 @@ export async function daemonPortBlocked(options) {
 }
 
 /**
- * Open the migration app, giving the launchd sweep the migration's own budget.
+ * Every check before the migration app is opened, giving the launchd sweep the migration's own budget.
  *
  * The sweep (`assertSafeAppLaunch`) is the expensive step, and a step that runs out of time
  * rejects rather than retrying, so it gets the budget the migration actually has rather than a
@@ -102,11 +103,127 @@ export async function daemonPortBlocked(options) {
  * the tests set it to milliseconds - while how long one OS command may take is a different
  * question that must not shrink with it.
  */
-async function openMigrationApp(bundle, args, mac, stateDirectory = process.env.MISSION_HOME) {
+async function checkMigrationLaunch(bundle, mac) {
   await prepareAppLaunch(bundle, mac);
   await assertSafeAppLaunch(bundle, mac, MIGRATION_TIMEOUT_MS);
+}
+
+/** Only `open` itself: the checks before it run in `checkMigrationLaunch`, before the transaction records a launch. */
+async function openMigrationApp(bundle, args, mac, stateDirectory = process.env.MISSION_HOME) {
   const result = await mac.run("/usr/bin/open", [bundle, ...(stateDirectory ? ["--env", `MISSION_HOME=${stateDirectory}`] : []), ...(args.length ? ["--args", ...args] : [])], COMMAND_TIMEOUT_MS);
   if (result.code !== 0) throw new Error("LaunchServices could not open the migration app.");
+}
+
+/**
+ * What to do after an interrupted attempt, worded for the transaction's kind. In place and on an
+ * app-name migration there is one app: opening it again starts recovery, which restores the
+ * previous version. Only a protocol-1 relocation keeps a separate system app to go back to.
+ */
+export function migrationRecoveryAdvice(plan) {
+  return plan.kind ? "Quit Mission Control and open it again; it restores the previous version on its own."
+    : "Close the personal app, then reopen the retained system app to recover.";
+}
+
+/** Stages at which the new build is in place and this attempt may have opened it. */
+const LAUNCHABLE_STAGES = ["target-staged", "target-launching"];
+
+/**
+ * The attempt's launch record, a recovery's claim on it (`abandoned`), an `obsolete` record that
+ * cannot be this attempt's, or null when there is none.
+ *
+ * A record is obsolete when it names another attempt, or cannot be parsed. The first is a late
+ * startup of an earlier attempt that published after the next update cleared the path and died
+ * before its journal check could withdraw it. The second is a build from before atomic
+ * publication killed between creating the record and writing it. Neither can vouch for anything
+ * in this attempt, and the argv scan still finds whatever process wrote it.
+ */
+function readLaunchRecord(plan) {
+  const path = join(plan.stateDirectory, MIGRATION_LAUNCH);
+  if (!existsSync(path)) return null;
+  let record;
+  try { record = readMigrationJson(path); }
+  catch (error) {
+    if (error instanceof SyntaxError) return {obsolete: true};
+    throw error;
+  }
+  if (record?.nonce !== plan.nonce) return {obsolete: true};
+  if (record.abandoned === true) return {abandoned: true};
+  if (record.bundle !== plan.target || record.commit !== plan.targetIdentity.commit || record.stateDirectory !== plan.stateDirectory || !Number.isInteger(record.pid) || record.pid < 1 || typeof record.identity !== "string" || !record.identity) throw new Error("The personal app launch identity does not match this attempt.");
+  return record;
+}
+
+/**
+ * Publish the launch record whole and exclusively, or not at all.
+ *
+ * Both of its writers - recovery claiming it, the target recording itself - need the record to
+ * appear complete, because the next reader parses it, and exclusive, because the first owner wins.
+ * Writing the final path directly gives the second but not the first: a writer killed between
+ * creating the file and writing it leaves an empty record. So the record is written whole to a
+ * private sibling and hard-linked into place, which is atomic and fails with EEXIST when another
+ * owner published first. An interrupted writer leaves at most its private sibling, which no reader
+ * opens (`removeLaunchRecords` sweeps it).
+ */
+function publishLaunchRecord(plan, value) {
+  const path = join(plan.stateDirectory, MIGRATION_LAUNCH);
+  const temporary = `${path}.${randomBytes(16).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(value), {flag: "wx", mode: 0o600});
+    linkSync(temporary, path);
+  } finally {
+    rmSync(temporary, {force: true});
+  }
+}
+
+/**
+ * Close the launch record to this attempt's target, so a target that `open` starts from now on
+ * cannot record itself and refuses to start (`recordMigrationLaunch`). Returns the record the
+ * target wrote first, when it won that race.
+ */
+function claimLaunchRecord(plan) {
+  const record = publishOverObsolete(plan, {nonce: plan.nonce, abandoned: true, pid: process.pid});
+  return record?.abandoned || record?.obsolete ? null : record;
+}
+
+/**
+ * Publish `value` as this attempt's launch record. When the path already holds an obsolete record
+ * (`readLaunchRecord`), that one is cleared, once, and the path decides again; the attempt's own
+ * writers are the only ones left to race for it. Returns null when `value` was published, or the
+ * record that holds the path instead.
+ */
+function publishOverObsolete(plan, value) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      publishLaunchRecord(plan, value);
+      return null;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      const current = readLaunchRecord(plan);
+      if (!current?.obsolete || attempt > 0) return current;
+      rmSync(join(plan.stateDirectory, MIGRATION_LAUNCH), {force: true});
+    }
+  }
+}
+
+/**
+ * Stop one process of this attempt, authorized only by its pid AND the start identity recorded or
+ * read for it, never by a pid that macOS may since have reused.
+ */
+async function stopMigrationProcess(record, plan) {
+  if (!migrationProcessIsAlive(record.pid)) return;
+  const identity = processIdentity(record.pid);
+  // The target may exit while ps reads its identity. Positive exit proof needs no
+  // signal; an unreadable identity on a still-live process remains a refusal.
+  if (!identity && !migrationProcessIsAlive(record.pid)) return;
+  if (!identity || !record.identity) throw new Error("The personal app process identity could not be verified for recovery.");
+  if (identity !== record.identity) return;
+  if (record.pid === process.pid) throw new Error(migrationRecoveryAdvice(plan));
+  process.kill(record.pid, "SIGTERM");
+  try {
+    await boundedMigrationWait(() => !sameMigrationProcess(record), "The migration target did not stop.", { timeout: 5000 });
+  } catch {
+    if (processIdentity(record.pid) === record.identity && sameMigrationProcess(record)) process.kill(record.pid, "SIGKILL");
+    await boundedMigrationWait(() => !sameMigrationProcess(record), "The migration target could not be stopped.", { timeout: 5000 });
+  }
 }
 
 export function migrationRuntimePorts({ parent, port, inventory, checkpoint, timeout = MIGRATION_TIMEOUT_MS, mac = realMacAppOps(), ld = launchd(), home = process.env.HOME, log, probe }) {
@@ -129,6 +246,9 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
       }, "A background Mission Control daemon is still running. Stop it, then retry the update.", {timeout});
       return accepted;
     },
+    // Everything that can refuse a launch, before the transaction records one: a refusal here leaves
+    // the attempt at `target-staged` with nothing spawned, which recovery then proves by its scan.
+    prepareTargetLaunch: (plan) => checkMigrationLaunch(plan.target, mac),
     launchTarget: async (plan) => {
       await openMigrationApp(plan.target, ["--mission-migration", plan.nonce], mac, plan.stateDirectory);
       let launched;
@@ -155,49 +275,116 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
         ack.stateDirectory === journal.plan.stateDirectory && ack.bundle === journal.plan.target;
     }, "The personal app did not confirm readiness before the migration timeout.", {timeout}),
     stopTarget: async (journal) => {
-      let record = journal.targetProcess;
-      if (!record && journal.stage === "target-launching") {
-        const path = join(journal.plan.stateDirectory, MIGRATION_LAUNCH);
-        if (!existsSync(path)) throw new Error("The personal app launch has no recorded process identity yet. Close the personal app, then reopen the retained system app to recover.");
-        record = readMigrationJson(path);
-        if (record.nonce !== journal.plan.nonce || record.bundle !== journal.plan.target || record.commit !== journal.plan.targetIdentity.commit || record.stateDirectory !== journal.plan.stateDirectory || !Number.isInteger(record.pid) || record.pid < 1 || typeof record.identity !== "string" || !record.identity) throw new Error("The personal app launch identity does not match this attempt.");
-      }
-      if (!record || !migrationProcessIsAlive(record.pid)) return;
-      const identity = processIdentity(record.pid);
-      // The target may exit while ps reads its identity. Positive exit proof needs no
-      // signal; an unreadable identity on a still-live process remains a refusal.
-      if (!identity && !migrationProcessIsAlive(record.pid)) return;
-      if (!identity || !record.identity) throw new Error("The personal app process identity could not be verified for recovery.");
-      if (identity !== record.identity) return;
-      if (record.pid === process.pid) throw new Error("Close the personal app, then reopen the retained system app to recover.");
-      process.kill(record.pid, "SIGTERM");
-      try {
-        await boundedMigrationWait(() => !sameMigrationProcess(record), "The migration target did not stop.", { timeout: 5000 });
-      } catch {
-        if (processIdentity(record.pid) === record.identity && sameMigrationProcess(record)) process.kill(record.pid, "SIGKILL");
-        await boundedMigrationWait(() => !sameMigrationProcess(record), "The migration target could not be stopped.", { timeout: 5000 });
-      }
+      const {plan} = journal;
+      if (journal.targetProcess) return stopMigrationProcess(journal.targetProcess, plan);
+      // Before the new build is in place there is nothing of this attempt to launch.
+      if (!LAUNCHABLE_STAGES.includes(journal.stage)) return;
+      // The new build is in place and no target process is recorded. At `target-launching`
+      // `open` may have started the target before its identity was recorded: the helper died,
+      // or `open` failed, between the two. At `target-staged` a check before `open` refused, or
+      // the attempt was interrupted before it. Neither is taken as "did not launch" on trust.
+      // First close the record, so a target started from here on refuses to run; then any
+      // process that carries this attempt's launch argument is that launch, and is stopped by
+      // its own identity. Only when none exists is there nothing to stop.
+      const found = readLaunchRecord(plan);
+      const recorded = found && !found.obsolete ? found : claimLaunchRecord(plan);
+      if (recorded && !recorded.abandoned) return stopMigrationProcess(recorded, plan);
+      // One look is not enough: an `open` it sees may deliver the target and exit before its
+      // arguments are read, and a pid may change owners mid-read. So look again until one look
+      // finds nothing of this attempt and nothing in flight, stopping each target it finds by its
+      // identity and waiting out each `open` still delivering one. Nothing new can start meanwhile:
+      // the claimed record refuses a target that `open` delivers from now on.
+      //
+      // And one clean look is not proof either. Its snapshot can predate the target: an `open` it
+      // caught can deliver the target and exit, and hand its pid to another process, before the
+      // pid is read - within the same second, which is all the start time `ps` prints can tell
+      // apart. Only an `open` started before the helper died carries this nonce, and it exits
+      // only after its target exists, so any target it delivered before one look ended is in the
+      // next look's snapshot. Two clean looks in a row are therefore the proof.
+      let clean = 0;
+      await boundedMigrationWait(async () => {
+        const {launches, unsettled} = await findMigrationLaunches(plan.target, plan.nonce, mac);
+        for (const launch of launches) {
+          if (launch.kind !== "target") continue;
+          if (!launch.identity) {
+            if (!migrationProcessIsAlive(launch.pid)) continue;
+            throw new Error(`The identity of Mission Control process ${launch.pid}, started by this update, could not be verified. No process was signalled. ${migrationRecoveryAdvice(plan)}`);
+          }
+          await stopMigrationProcess(launch, plan);
+        }
+        clean = !launches.length && !unsettled ? clean + 1 : 0;
+        return clean >= 2;
+      }, `Recovery could not confirm that this update's launch of the new build ended. Nothing was restored. ${migrationRecoveryAdvice(plan)}`, {timeout});
     },
     launchSource: async (source) => {
-      // Startup recovery can be running inside the unchanged source itself. It must
-      // continue startup, not wait for its own LaunchServices entry to disappear.
-      const registrations = await mac.run("/usr/bin/lsappinfo", ["list"]);
-      if (registrations.code !== 0) throw new Error("Could not inspect LaunchServices during migration recovery.");
-      if (parseLaunchServices(registrations.stdout).some((row) => row.pid === process.pid && row.id === "com.mission-control.app" && row.bundle === source && row.type === "Foreground")) return;
+      // The restored app may already be open, or open while the checks below run: startup
+      // recovery inside the unchanged source itself, or an instance someone opened while the
+      // helper restored it. Either is the relaunch this step exists for, at whichever look it
+      // appears; waiting for that registration to disappear would refuse a healthy app. Only the
+      // bundle's own app executable, registered and running, counts: not a stopped instance, a
+      // row whose process exited, or a helper or tool inside the bundle.
+      const reopened = (row) => row.id === APP_ID && row.type === "Foreground" && row.main && !/[TZUX]/.test(row.state);
+      const isOpen = async () => (await runningRegistrations(source, mac)).some(reopened);
+      // A check can fail because the restored app is starting at that moment: `lsregister` or a
+      // LaunchServices read fails while it registers, or the sweep sees its main process before
+      // LaunchServices lists it and refuses it as unregistered. A failed check is therefore
+      // forgiven when the app has registered by then; otherwise the check's own error stands.
+      const settled = async (check) => {
+        try { return await check(); }
+        catch (error) {
+          if (await isOpen().catch(() => false)) return true;
+          throw error;
+        }
+      };
+      if (await isOpen()) return;
+      if (await settled(() => prepareAppLaunch(source, mac, undefined, {accept: reopened}))) return;
+      if (await settled(async () => { await assertSafeAppLaunch(source, mac, MIGRATION_TIMEOUT_MS); return isOpen(); })) return;
       await openMigrationApp(source, [], mac);
     },
   };
 }
 
 /** The child records itself before asset checks, even if its helper just died.
- * Exclusive creation prevents another launch from replacing this attempt's owner. */
+ * Exclusive publication prevents another launch from replacing this attempt's owner, and a
+ * recovery that already closed the record (`claimLaunchRecord`) refuses this launch.
+ *
+ * The record counts only while its attempt is still the pending transaction. A launch can pass
+ * the journal check and be descheduled before it publishes, and by the time it resumes a
+ * rollback may have archived the journal and removed its own claim, leaving the path free. So
+ * after publishing, the journal is read again: if it is gone, names another attempt or is
+ * finished, this record is withdrawn and the launch refused. The rollback archives the journal
+ * before it removes the claim, so a record published into the freed path always sees that. */
 export function recordMigrationLaunch(plan) {
   const identity = processIdentity(process.pid);
   if (!identity) throw new Error("The personal app could not prove its process identity.");
-  writeFileSync(join(plan.stateDirectory, MIGRATION_LAUNCH), JSON.stringify({
-    nonce: plan.nonce, pid: process.pid, identity, bundle: plan.target,
-    commit: plan.targetIdentity.commit, stateDirectory: plan.stateDirectory,
-  }), {flag: "wx", mode: 0o600});
+  const refused = () => new Error(`This launch arrived after the update was already being rolled back, so it will not start. ${migrationRecoveryAdvice(plan)}`);
+  const record = {nonce: plan.nonce, pid: process.pid, identity, bundle: plan.target,
+    commit: plan.targetIdentity.commit, stateDirectory: plan.stateDirectory};
+  // A recovery's claim, or another launch of this attempt, holds the path: refused. A record an
+  // earlier attempt left behind does not stop this one (`publishOverObsolete`).
+  if (publishOverObsolete(plan, record)) throw refused();
+  if (!launchStillPending(plan)) {
+    withdrawLaunchRecord(plan, record);
+    throw refused();
+  }
+}
+
+/** Whether `plan` is still the transaction its journal names and that has not finished. */
+function launchStillPending(plan) {
+  const path = join(plan.stateDirectory, MIGRATION_JOURNAL);
+  try {
+    const journal = existsSync(path) ? readMigrationJson(path) : null;
+    return journal?.plan?.nonce === plan.nonce && !["restored", "complete"].includes(journal.stage);
+  } catch { return false; }
+}
+
+/** Remove the launch record only while it is still the one this process published. */
+function withdrawLaunchRecord(plan, record) {
+  const path = join(plan.stateDirectory, MIGRATION_LAUNCH);
+  try {
+    const current = readMigrationJson(path);
+    if (current.nonce === record.nonce && current.pid === record.pid && current.identity === record.identity) rmSync(path, {force: true});
+  } catch { /* Gone, or another owner's: either way not this launch's to remove. */ }
 }
 
 /** Read-only asset check, before a daemon, SQLite, session restore or an agent starts. */
@@ -222,15 +409,23 @@ export function verifyMigrationAssets(bundle) {
  */
 export const MIGRATION_IN_PROGRESS_NOTICE = "Mission Control is installing an update. It will reopen on its own when the update finishes.";
 
+/**
+ * What an ordinary launch is told when it finds an interrupted update and hands its rollback to
+ * a recovery helper. That launch must leave the bundle before the helper can restore it, so it
+ * cannot open a window; without this notice it quit with no sign of what was happening. The
+ * helper reopens the restored app itself, and a reopen that fails leaves an outcome saying so.
+ */
+export const MIGRATION_RECOVERY_NOTICE = "Mission Control is restoring the previous version after an interrupted update. It will reopen on its own.";
+
 /** The main entry calls this before its ordinary single-instance/redirect decision. */
-/** `verifyAssets` and `portCheck` (launchd, process table, health probe) are seams for tests; production uses the defaults. */
-export async function migrationStartupGate({ stateDirectory, runningBundle, nonce, port, policy, timeout = MIGRATION_TIMEOUT_MS, verifyAssets = verifyMigrationAssets, portCheck = {} }) {
+/** `verifyAssets`, `portCheck` (launchd, process table, health probe), `spawnRecovery` (the detached recovery helper) and `beforeLaunchRecord` (where a test deschedules a launch just before it records itself) are seams for tests; production uses the defaults. */
+export async function migrationStartupGate({ stateDirectory, runningBundle, nonce, port, policy, timeout = MIGRATION_TIMEOUT_MS, verifyAssets = verifyMigrationAssets, portCheck = {}, spawnRecovery = spawnBundledUpdateHelper, beforeLaunchRecord }) {
   if (!existsSync(join(stateDirectory, MIGRATION_JOURNAL))) {
     if (nonce) throw new Error("The migration launch has no matching transaction.");
     return { proceed: true, committed: false, fresh: false };
   }
   let journal = readMigrationJournal(stateDirectory, policy);
-  if (journal.stage === "restored" && nonce) throw new Error("This migration attempt was restored. Open the retained system app.");
+  if (journal.stage === "restored" && nonce) throw new Error(journal.plan.kind ? "This update attempt was rolled back. Open Mission Control again to use the previous version." : "This migration attempt was restored. Open the retained system app.");
   if (journal.stage === "complete" || journal.stage === "restored") return { proceed: true, committed: journal.stage === "complete", fresh: false };
   const { plan } = journal;
   const ports = migrationRuntimePorts({ port });
@@ -256,7 +451,7 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
   if (target && plan.kind && !nonce && !sameMigrationProcess(journal.owner) && !migrationIsCommitted(journal, migrationReceipt(stateDirectory))) {
     // Recovery must outlive this launch too. Copy a complete runtime before asking
     // this process to leave; never restore over the executable doing the recovery.
-    await spawnBundledUpdateHelper({runtimeBundle: runningBundle,
+    await spawnRecovery({runtimeBundle: runningBundle,
       helperSource: join(runningBundle, "Contents/Resources/app/scripts/apply-update.mjs"), stateDirectory,
       parentPid: process.pid, logPath: join(stateDirectory, "update.log"), recovery: true, handoff: {plan, port}, argv: [
         ...(plan.oldReceipt.sourceClone ? ["--source-clone", plan.oldReceipt.sourceClone] : []),
@@ -264,14 +459,15 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
         "--parent-pid", String(process.pid), "--state-dir", stateDirectory, "--log-path", join(stateDirectory, "update.log"),
         "--staged-bundle", plan.stagedBundle, "--staged-revision", plan.stagedRevision, "--recovery", "1",
       ]});
-    return {proceed: false, committed: false, fresh: false};
+    return {proceed: false, committed: false, fresh: false, notice: MIGRATION_RECOVERY_NOTICE};
   }
   if (target && !migrationIsCommitted(journal, migrationReceipt(stateDirectory))) {
     if (!nonce) throw new Error("An uncommitted personal app cannot start. Reopen the system app to recover the interrupted update.");
     validateMigrationTarget(plan);
     if (realpathSync(runningBundle) !== join(realpathSync(dirname(plan.target)), basename(plan.target))) throw new Error("The migration target resolves to another app.");
+    await beforeLaunchRecord?.();
     recordMigrationLaunch(plan);
-    if (!sameMigrationProcess(journal.owner)) throw new Error("The migration helper exited. Reopen the system app to recover the interrupted update.");
+    if (!sameMigrationProcess(journal.owner)) throw new Error(`The update helper exited before this build was confirmed. ${migrationRecoveryAdvice(plan)}`);
     verifyAssets(plan.target);
     // With the service restarted from this build the daemon may still be binding the port; any other daemon on it is
     // refused, so wait out only the service's own startup.
@@ -286,7 +482,7 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
     });
   }
   await boundedMigrationWait(() => !sameMigrationProcess(journal.owner), "An update helper is still running. Reopen Mission Control after it finishes.", { timeout });
-  if (target && !migrationIsCommitted(journal, migrationReceipt(stateDirectory))) throw new Error("The migration did not commit. Close the personal app and reopen the retained system app to recover.");
+  if (target && !migrationIsCommitted(journal, migrationReceipt(stateDirectory))) throw new Error(`The update did not commit. ${migrationRecoveryAdvice(plan)}`);
   journal = await recoverMigration(stateDirectory, ports, { policy });
   if (journal?.stage === "restored") return { proceed: runningBundle === plan.source, committed: false, fresh: false };
   // A committed target starts only after forward recovery published its marker. The

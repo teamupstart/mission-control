@@ -10,6 +10,7 @@ import {
   type BinAvailabilityDeps,
 } from "./bin.ts";
 import { PLAIN_NAMES } from "./names.ts";
+import { terminalPreviewOff } from "./previews.ts";
 import { defaultTerminalDeps, type TerminalDeps } from "./registry.ts";
 import { underTestRunner } from "../util/test-runner.ts";
 import type { SpawnResult, MuxSpawnResult, NameRules, TerminalBackendId, TerminalResult } from "./types.ts";
@@ -157,6 +158,9 @@ export function homeBackends(
     const backend = deps.multiplexers[id];
     const sessions = backend.sessions;
     if (!sessions || binUnavailableReason(backend.bin, backend.label, deps)) continue;
+    // An opt-in backend is offered only to an explicit choice, so Automatic keeps choosing
+    // exactly what it chose before the backend existed.
+    if (backend.optIn && preferredBackend !== id) continue;
     mux.push({
       id,
       label: backend.label,
@@ -320,7 +324,10 @@ export async function launchHome(
       error: dispatchUnavailable ?? (preferredBackend
         ? `the selected terminal backend ${preferredBackend} cannot host a dispatched agent on this machine`
         : "no terminal backend can host a dispatched agent - install one of " +
-          [...MULTIPLEXER_IDS, ...EMULATOR_IDS.filter((id) => !deps.emulators[id].dispatchUnavailable)].join(", ")),
+          [
+            ...MULTIPLEXER_IDS.filter((id) => !deps.multiplexers[id].optIn && !terminalPreviewOff(id)),
+            ...EMULATOR_IDS.filter((id) => !deps.emulators[id].dispatchUnavailable),
+          ].join(", ")),
     };
   }
   let last = "";

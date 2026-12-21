@@ -1,9 +1,12 @@
 import { plain } from "../../mod/pane/text.ts";
+import { cellWidth, fitCells } from "../../mod/pane/workflow-block.ts";
 import type { HOME_DISPATCH_STAGE_TONES } from "@shared/home-dispatch.ts";
 import { WORKFLOW_BAND_HISTORY_DEFAULT, WORKFLOW_BAND_HISTORY_MAX } from "@shared/home-dispatch-workflow-band.ts";
 import type {
   HomeDispatchWorkflowBandPullRequest,
   HomeDispatchWorkflowBandRun,
+  HomeDispatchWorkflowBandRuns,
+  HomeDispatchWorkflowBandSession,
   HomeDispatchWorkflowBandStage,
   HomeDispatchWorkflowBandView,
 } from "@shared/home-dispatch-workflow-band.ts";
@@ -20,6 +23,8 @@ type Tone = (typeof HOME_DISPATCH_STAGE_TONES)[number];
 /** What the person has chosen in the band. `null` follows the run: its default round, its current stage. */
 export interface WorkflowBandView {
   isOpen: boolean;
+  tabId: string | null;
+  /** The run the stage and round choices belong to. A session tab can move to another run. */
   runId: string | null;
   stageIndex: number | null;
   round: number | null;
@@ -27,18 +32,49 @@ export interface WorkflowBandView {
   history: number;
 }
 
-export const CLOSED_VIEW: WorkflowBandView = { isOpen: false, runId: null, stageIndex: null, round: null, history: WORKFLOW_BAND_HISTORY_DEFAULT };
+export const CLOSED_VIEW: WorkflowBandView = { isOpen: false, tabId: null, runId: null, stageIndex: null, round: null, history: WORKFLOW_BAND_HISTORY_DEFAULT };
 
-/** The runs with a tab: the live ones, then the finished ones the band's history holds. */
-export interface BandRuns {
-  live: readonly HomeDispatchWorkflowBandRun[];
-  history: readonly HomeDispatchWorkflowBandRun[];
+export interface BandTab {
+  id: string;
+  group: "session" | "open" | "gone" | "history";
+  name: string;
+  workflowName: string;
+  repoRoot: string | null;
+  session?: Pick<HomeDispatchWorkflowBandSession, "state" | "tone">;
+  run: HomeDispatchWorkflowBandRun | null;
 }
 
-export const NO_RUNS: BandRuns = { live: [], history: [] };
+/** The session tab owns its newest run. Any other open runs still have their own tabs. */
+export function bandTabs(list: HomeDispatchWorkflowBandRuns): BandTab[] {
+  const sessions = list.liveSessions ?? [];
+  const shown = new Set(sessions.flatMap(({ run }) => run ? [run.id] : []));
+  const runTab = (run: HomeDispatchWorkflowBandRun, group: BandTab["group"]): BandTab => ({
+    id: run.id,
+    group,
+    name: run.sessionName ?? run.workflowName,
+    workflowName: run.workflowName,
+    repoRoot: run.repoRoot,
+    run,
+  });
+  return [
+    ...sessions.map((session): BandTab => ({
+      id: `session:${session.id}`,
+      group: "session",
+      name: session.sessionName,
+      workflowName: session.workflowName,
+      repoRoot: session.repoRoot,
+      session,
+      run: session.run,
+    })),
+    ...list.runs.filter((run) => !shown.has(run.id)).map((run) => runTab(run, "open")),
+    ...(list.sessionGoneRuns ?? []).map((run) => runTab(run, "gone")),
+    ...(list.deduplicatedHistory ?? list.history ?? []).map((run) => runTab(run, "history")),
+  ];
+}
 
-/** Every tab in strip order. */
-export const allRuns = (runs: BandRuns): HomeDispatchWorkflowBandRun[] => [...runs.live, ...runs.history];
+export function selectedTab(tabs: readonly BandTab[], tabId: string | null, runId: string | null): BandTab | undefined {
+  return tabs.find((tab) => tab.id === tabId) ?? tabs.find((tab) => tab.run?.id === runId) ?? tabs[0];
+}
 
 export const GLYPH: Record<Tone, string> = {
   passed: "✓",
@@ -64,16 +100,20 @@ export const ROLE: Record<Tone, Role> = {
 export const LEGEND: ReadonlyArray<{ tone: Tone; words: string }> = [
   { tone: "passed", words: "passed" },
   { tone: "running", words: "running" },
-  { tone: "waiting", words: "waiting" },
+  { tone: "waiting", words: "waiting / idle" },
   { tone: "skipped", words: "skipped" },
   { tone: "failed", words: "failed" },
 ];
 
 /**
- * A run's state in the tab strip, in the stage glyphs so one legend reads both. A finished run shows how
- * it ended: completed, failed or cancelled.
+ * A session tab's mark follows session activity. Run tabs use the run's own status or mark that its
+ * session is gone.
  */
-export function runMark(status: string): { glyph: string; role: Role } {
+export const SESSION_GONE_GLYPH = "⊘";
+export function runMark(tab: BandTab): { glyph: string; role: Role } {
+  if (tab.session) return { glyph: GLYPH[tab.session.tone], role: ROLE[tab.session.tone] };
+  if (tab.group === "gone") return { glyph: SESSION_GONE_GLYPH, role: "inactive" };
+  const status = tab.run?.status;
   if (status === "completed") return { glyph: GLYPH.passed, role: ROLE.passed };
   if (status === "cancelled") return { glyph: GLYPH.stopped, role: ROLE.stopped };
   if (status === "blocked" || status === "failed") return { glyph: GLYPH.failed, role: ROLE.failed };
@@ -105,12 +145,21 @@ export const HISTORY_DIVIDER = "│ history";
 /**
  * The runs the tab strip shows: a window around the selected one that fits `columns`, as the question
  * picker's tabs do. A tab is a space, its glyph, a space, its clipped name and a space, then a gap; the
- * first finished tab (`dividerAt`) also carries the divider before it.
+ * first tab in a labeled group also carries the divider before it if the label fits.
  */
-export function tabWindow(names: readonly string[], selected: number, columns: number, dividerAt: number | null = null): { start: number; end: number } {
-  const width = (i: number) => 2 + Math.min(TAB_NAME_COLUMNS, names[i]!.length) + 3 + (i === dividerAt ? HISTORY_DIVIDER.length + 1 : 0);
-  // The arrows and a `+NN` count each side.
-  let room = columns - 12 - width(selected);
+export function tabWindow(names: readonly string[], selected: number, columns: number, dividers: readonly (string | null)[] = []) {
+  const chipPadding = 5;
+  const dividerWidth = (i: number) => dividers[i] ? cellWidth(dividers[i]!) + 1 : 0;
+  const width = (i: number) => Math.min(TAB_NAME_COLUMNS, cellWidth(names[i]!)) + chipPadding + dividerWidth(i);
+  const arrowWidth = (hidden: number) => hidden > 0 ? 3 + String(hidden).length : 1;
+  // When the counts crowd out the name, reserve only two arrow cells and one gap.
+  const withCounts = columns - arrowWidth(selected) - arrowWidth(names.length - selected - 1) - 1;
+  const showCounts = withCounts > chipPadding;
+  const available = showCounts ? withCounts : columns - 3;
+  const selectedName = fitCells(names[selected]!, Math.min(TAB_NAME_COLUMNS, available - chipPadding));
+  let room = available - cellWidth(selectedName) - chipPadding;
+  const showSelectedDivider = dividerWidth(selected) <= room;
+  if (showSelectedDivider) room -= dividerWidth(selected);
   let start = selected;
   let end = selected + 1;
   for (let grew = true; grew;) {
@@ -118,7 +167,11 @@ export function tabWindow(names: readonly string[], selected: number, columns: n
     if (end < names.length && width(end) <= room) { room -= width(end); end++; grew = true; }
     if (start > 0 && width(start - 1) <= room) { room -= width(start - 1); start--; grew = true; }
   }
-  return { start, end };
+  return {
+    start, end, selectedName, showSelectedDivider,
+    before: showCounts && start > 0 ? `← +${start}` : "←",
+    after: showCounts && end < names.length ? `+${names.length - end} →` : "→",
+  };
 }
 
 /** The round `delta` steps from `round`, wrapping, as `r` and `R` cycle them. */
@@ -130,7 +183,7 @@ export function cycleRound(rounds: readonly number[], round: number, delta: numb
 
 /** What a key does to the band: the one thing it moved. */
 export type BandChange =
-  | { kind: "run"; runId: string }
+  | { kind: "tab"; tab: BandTab }
   | { kind: "stage"; index: number }
   | { kind: "round"; round: number };
 
@@ -142,14 +195,14 @@ export type BandKey = "left" | "right" | "up" | "down" | "tab" | "r" | "R";
  * run with a single round. The prompt lends the band its arrows only for a key that returns a change, so
  * an arrow the band has no use for stays the prompt's (history recall).
  */
-export function bandKeyChange(band: Band | null, tabs: readonly HomeDispatchWorkflowBandRun[], key: BandKey): BandChange | null {
+export function bandKeyChange(band: Band | null, tabs: readonly BandTab[], key: BandKey): BandChange | null {
   if (!band) return null;
   switch (key) {
     case "left":
     case "right": {
       if (tabs.length < 2) return null;
       const next = tabs[(band.index + (key === "left" ? -1 : 1) + tabs.length) % tabs.length]!;
-      return { kind: "run", runId: next.id };
+      return { kind: "tab", tab: next };
     }
     case "up":
     case "down": {
@@ -178,11 +231,11 @@ export interface BandRound {
 }
 
 export interface Band {
-  run: HomeDispatchWorkflowBandRun;
-  /** The run's place among every tab, live and finished. */
+  tab: BandTab;
+  /** The chosen tab's place among every tab. */
   index: number;
-  /** The run has ended: it is one of the band's history. */
-  finished: boolean;
+  /** A detail for the run and round this tab currently shows has arrived. */
+  detailLoaded: boolean;
   /** Null while the run's stages load, or before its first round. */
   round: BandRound | null;
   /** The run's round numbers, oldest first, which `r` cycles. */
@@ -196,22 +249,22 @@ export interface Band {
 }
 
 /**
- * The band for the chosen run, at the chosen round and stage. Null when no run has a tab. A view for
- * another run, or for a round other than the one chosen, is still on its way: the run draws as loading.
+ * The selected tab and any run detail it can show. Choices of stage and round follow their run id.
  */
-export function buildBand(tabs: BandRuns, view: HomeDispatchWorkflowBandView | null, choice: WorkflowBandView): Band | null {
-  const runs = allRuns(tabs);
-  if (runs.length === 0) return null;
-  const index = Math.max(0, runs.findIndex((run) => run.id === choice.runId));
-  const run = runs[index]!;
-  const loading: Band = { run, index, finished: index >= tabs.live.length, round: null, rounds: [], stages: null, stage: null, pullRequest: null, pullRequestStage: null };
-  if (!view || view.runId !== run.id || (choice.round !== null && view.round?.number !== choice.round)) return loading;
-  const base = { ...loading, rounds: view.rounds, pullRequest: view.pullRequest };
+export function buildBand(tabs: readonly BandTab[], view: HomeDispatchWorkflowBandView | null, choice: WorkflowBandView): Band | null {
+  const tab = selectedTab(tabs, choice.tabId, choice.runId);
+  if (!tab) return null;
+  const { run } = tab;
+  const loading: Band = { tab, index: tabs.indexOf(tab), detailLoaded: false, round: null, rounds: [], stages: null, stage: null, pullRequest: null, pullRequestStage: null };
+  if (!run || !view || view.runId !== run.id) return loading;
+  const picked = choice.runId === run.id ? choice : CLOSED_VIEW;
+  if (picked.round !== null && view.round && view.round.number !== picked.round) return loading;
+  const base = { ...loading, detailLoaded: true, rounds: view.rounds, pullRequest: view.pullRequest };
   if (!view.round) return base;
   const round: BandRound = { number: view.round.number, total: run.maxRepairRounds + 1, current: run.round, inspectorOnly: view.round.inspectorOnly };
   const stages = view.stages;
   if (!stages || stages.length === 0) return { ...base, round };
-  const stage = choice.stageIndex !== null && choice.stageIndex < stages.length ? choice.stageIndex : view.current ?? stages.length - 1;
+  const stage = picked.stageIndex !== null && picked.stageIndex < stages.length ? picked.stageIndex : view.current ?? stages.length - 1;
   const pullRequestStage = stages.findIndex((s) => s.opensPullRequest);
   return { ...base, round, stages, stage, pullRequestStage: pullRequestStage >= 0 ? pullRequestStage : null };
 }

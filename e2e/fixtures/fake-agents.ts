@@ -39,6 +39,9 @@ export interface FakeAgents {
     agy: string;
     cmux: string;
     herdr: string;
+    /** Herdr Desktop's window CLI and its `hc` core, both `fake-herdr-desktop.cjs`. */
+    herdrApp: string;
+    herdrCore: string;
     wezterm: string;
     keepAwake: string;
     gh: string;
@@ -1351,6 +1354,15 @@ export function writeFakeAgents(home: string): FakeAgents {
   const cmux = writeNativeTerminalProbe(binDir, "cmux", FAKE_CMUX);
   const herdr = writeNativeTerminalProbe(binDir, "herdr", FAKE_HERDR);
 
+  // One script under two names; the name picks the role. The core only runs when a daemon
+  // opts in with MC_E2E_HERDR_DESKTOP, so these files are inert for every other spec.
+  const herdrApp = join(binDir, "fake-herdr-app");
+  const herdrCore = join(binDir, "fake-hc");
+  for (const bin of [herdrApp, herdrCore]) {
+    copyFileSync(fileURLToPath(new URL("./fake-herdr-desktop.cjs", import.meta.url)), bin);
+    chmodSync(bin, 0o755);
+  }
+
   const wezterm = join(binDir, "fake-wezterm");
   writeFileSync(wezterm, FAKE_WEZTERM);
   chmodSync(wezterm, 0o755);
@@ -1371,5 +1383,5 @@ export function writeFakeAgents(home: string): FakeAgents {
   writeFileSync(acli, FAKE_ACLI);
   chmodSync(acli, 0o755);
 
-  return { recordDir, bins: { claude, codex, pi, agy, cmux, herdr, wezterm, keepAwake, gh, jira, acli } };
+  return { recordDir, bins: { claude, codex, pi, agy, cmux, herdr, herdrApp, herdrCore, wezterm, keepAwake, gh, jira, acli } };
 }

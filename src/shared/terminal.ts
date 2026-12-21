@@ -14,7 +14,7 @@
 
 /**
  * Multiplexers we can drive - named persistent sessions holding panes that outlive any
- * window. (tmux, Herdr, cmux)
+ * window. (tmux, Herdr, Herdr Desktop, cmux)
  *
  * A tuple rather than a bare union because the ORDER is load-bearing, not incidental:
  * discovery correlates backends in this order and the FIRST one holding a pane on a
@@ -28,8 +28,11 @@
  * mints a fresh pty per pane, so an agent under tmux-in-cmux sits on a tty cmux does not
  * report - but the order is what decides it if they ever do, and it should not be decided by
  * which line came first.
+ *
+ * Herdr Desktop (herdr-app) terminals report no tty, so it never competes with another backend
+ * for a process.
  */
-export const MULTIPLEXER_IDS = ["tmux", "herdr", "cmux"] as const;
+export const MULTIPLEXER_IDS = ["tmux", "herdr", "herdr-app", "cmux"] as const;
 
 export type MultiplexerId = (typeof MULTIPLEXER_IDS)[number];
 

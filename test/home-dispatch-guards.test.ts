@@ -27,7 +27,7 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
   // be a deliberate edit of this table, not a side effect of regenerating the oracle.
   const recorded: Record<string, string> = {
     "GET /api/terminal-targets": "200 fields{targets}",
-    "GET /api/terminals/config": "200 {\"externalSessions\":false,\"multiplexerTerminal\":{\"cmux\":null,\"herdr\":null,\"tmux\":null}}",
+    "GET /api/terminals/config": "200 {\"externalSessions\":false,\"multiplexerTerminal\":{\"cmux\":null,\"herdr\":null,\"herdr-app\":null,\"tmux\":null}}",
     "POST /api/sessions/:id/focus": "404 {\"error\":\"no such session\"}",
     "PUT /api/terminals/config": "400 {\"error\":\"[\\n  {\\n    \\\"code\\\": \\\"custom\\\",\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"empty config update\\\"\\n  }\\n]\"}",
   };
@@ -336,8 +336,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
   // GET /api/ui/config includes the off default for inbox.workflowRuns.alerts.
   // GET /api/health advertises workflow-text-withdrawals-v1.
+  // GET /api/reports/guidance ships the updated default for requested updates and scouts.
+  // Herdr Desktop adds `herdr-app` to the multiplexer enums (managed-episode resume, pipeline console and
+  // install) and Setup install, `herdr-app-open` to Setup service, and one `flagsKey` character to GET /api/setup/checks.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "4d6417cdf9f642fd59ac6b21288b3d1f512ca6f142520b6d27c9777a50aa34e3");
+    "1e35e20c28bda72b292f0a9756d8fc59a709b1d63d7ffe4157497fa6cf794475");
 });
 
 function sourceFiles(dir: string): string[] {

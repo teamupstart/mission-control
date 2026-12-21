@@ -9,7 +9,10 @@ import {
   type HomeDispatchWorkflowBandRuns,
   type HomeDispatchWorkflowBandView,
 } from "@shared/home-dispatch-workflow-band.ts";
-import { workflowRunIsOpen, type WorkflowRunDetail, type WorkflowRunSummary, type WorkflowSubmission } from "@shared/workflow.ts";
+import { sessionCallSign } from "@shared/display-name.ts";
+import { stateDisplay } from "@shared/inbox/tone.ts";
+import type { Session } from "@shared/types.ts";
+import { workflowRunIsOpen, type WorkflowBindingSummary, type WorkflowRunDetail, type WorkflowRunSummary, type WorkflowSubmission } from "@shared/workflow.ts";
 import {
   orderedSubmissions,
   walkWorkflowStages,
@@ -26,46 +29,99 @@ import type { HomeDispatchHandler } from "./stub.ts";
 // Claude Code prompt draws (`/mission-control-workflows`). Pure reads. Behind Headless mode, as every
 // `/dispatch` route is.
 
-/**
- * The runs worth a tab: open, and bound to a session that is alive now. A run whose session has gone
- * stays open on the dashboard until someone resolves it, but nothing in it will move, so the band
- * leaves it out. The caller's repository first, each group newest first.
- */
-export function workflowBandRuns(
+/** Project the band from the same live registry snapshot for all groups. */
+export function workflowBandList(
   summaries: readonly WorkflowRunSummary[],
-  liveSessionIds: ReadonlySet<string>,
+  sessions: readonly Session[],
+  bindings: readonly WorkflowBindingSummary[],
+  historyCount: number,
   inThisRepo: (repoRoot: string | null) => boolean,
-): HomeDispatchWorkflowBandRun[] {
-  return bandOrder(summaries.filter((run) => workflowRunIsOpen(run.status) && run.sessionId !== null && liveSessionIds.has(run.sessionId)), inThisRepo);
+): HomeDispatchWorkflowBandRuns {
+  const live = new Map(sessions.filter((session) => session.state !== "exited").map((session) => [session.id, session]));
+  const activeBindings = new Map<string, WorkflowBindingSummary>();
+  const bindingSessions = new Map<string, string>();
+  for (const binding of bindings) {
+    if (binding.state !== "active" || binding.sessionId === null || !live.has(binding.sessionId)) continue;
+    bindingSessions.set(binding.id, binding.sessionId);
+    const previous = activeBindings.get(binding.sessionId);
+    if (!previous || binding.updatedAt > previous.updatedAt) activeBindings.set(binding.sessionId, binding);
+  }
+
+  const newest = new Map<string, WorkflowRunSummary>();
+  const open: WorkflowRunSummary[] = [];
+  const gone: WorkflowRunSummary[] = [];
+  const history: WorkflowRunSummary[] = [];
+  for (const run of summaries) {
+    const { sessionId } = run;
+    if (sessionId !== null && bindingSessions.get(run.bindingId) === sessionId) {
+      const previous = newest.get(sessionId);
+      if (!previous || byRunStart(run, previous) > 0) newest.set(sessionId, run);
+    }
+    if (workflowRunIsOpen(run.status)) {
+      (sessionId !== null && live.has(sessionId) ? open : gone).push(run);
+    } else {
+      history.push(run);
+    }
+  }
+
+  const liveSessions = [...activeBindings].map(([id, binding]) => {
+    const session = live.get(id)!;
+    const status = stateDisplay(session);
+    const latest = newest.get(id);
+    const repoRoot = latest?.repoRoot ?? binding.repoRoot ?? session.repoRoot ?? session.gitRoot ?? null;
+    return {
+      id,
+      sessionName: sessionCallSign({ task: session.task }) ?? session.name,
+      workflowName: latest?.workflowName ?? binding.workflowName,
+      repoRoot,
+      state: status.label,
+      tone: status.tone === "working" || status.tone === "neutral" ? "running" as const : "waiting" as const,
+      run: latest ? bandRun(latest, inThisRepo) : null,
+      updatedAt: latest?.updatedAt ?? binding.updatedAt,
+      inThisRepo: inThisRepo(repoRoot),
+    };
+  }).sort(byRepoAndRecency);
+
+  // Older mods ignore live tabs and need the original history, including the runs those tabs show.
+  const shownRunIds = new Set(Array.from(newest.values(), (run) => run.id));
+  const orderedHistory = bandOrder(history, inThisRepo);
+  return {
+    runs: bandOrder(open, inThisRepo),
+    liveSessions: liveSessions.map(({ updatedAt: _updatedAt, inThisRepo: _inThisRepo, ...session }) => session),
+    sessionGoneRuns: bandOrder(gone, inThisRepo),
+    history: orderedHistory.slice(0, historyCount),
+    deduplicatedHistory: orderedHistory.filter((run) => !shownRunIds.has(run.id)).slice(0, historyCount),
+  };
 }
 
-/**
- * The band's history: the newest `count` finished runs (completed, failed or cancelled), whether or not
- * their session is still open, ordered as the live runs are and counted after that ordering.
- */
-export function workflowBandHistory(
-  summaries: readonly WorkflowRunSummary[],
-  count: number,
-  inThisRepo: (repoRoot: string | null) => boolean,
-): HomeDispatchWorkflowBandRun[] {
-  return bandOrder(summaries.filter((run) => !workflowRunIsOpen(run.status)), inThisRepo).slice(0, count);
+/** Stable even when same-millisecond runs update in a different order. */
+function byRunStart(a: WorkflowRunSummary, b: WorkflowRunSummary): number {
+  return (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.id.localeCompare(b.id);
+}
+
+function bandRun(run: WorkflowRunSummary, inThisRepo: (repoRoot: string | null) => boolean): HomeDispatchWorkflowBandRun {
+  return {
+    id: run.id,
+    status: run.status,
+    workflowName: run.workflowName,
+    sessionName: run.sessionName ?? null,
+    repoRoot: run.repoRoot ?? null,
+    inThisRepo: inThisRepo(run.repoRoot ?? null),
+    round: run.round,
+    maxRepairRounds: run.maxRepairRounds,
+    updatedAt: run.updatedAt,
+  };
 }
 
 /** The caller's repository first, each group newest first. */
 function bandOrder(summaries: readonly WorkflowRunSummary[], inThisRepo: (repoRoot: string | null) => boolean): HomeDispatchWorkflowBandRun[] {
   return summaries
-    .map((run) => ({
-      id: run.id,
-      status: run.status,
-      workflowName: run.workflowName,
-      sessionName: run.sessionName ?? null,
-      repoRoot: run.repoRoot ?? null,
-      inThisRepo: inThisRepo(run.repoRoot ?? null),
-      round: run.round,
-      maxRepairRounds: run.maxRepairRounds,
-      updatedAt: run.updatedAt,
-    }))
-    .sort((a, b) => Number(b.inThisRepo) - Number(a.inThisRepo) || b.updatedAt - a.updatedAt);
+    .map((run) => bandRun(run, inThisRepo))
+    .sort(byRepoAndRecency);
+}
+
+function byRepoAndRecency(a: Pick<HomeDispatchWorkflowBandRun, "inThisRepo" | "updatedAt">, b: Pick<HomeDispatchWorkflowBandRun, "inThisRepo" | "updatedAt">): number {
+  return Number(b.inThisRepo) - Number(a.inThisRepo) || b.updatedAt - a.updatedAt;
 }
 
 /**
@@ -204,8 +260,8 @@ export function workflowBandView(detail: WorkflowRunDetail, round: number | unde
 }
 
 /**
- * `GET /dispatch/workflow-runs?session=&repo=&history=N`: the open runs of live sessions, and the newest
- * N finished runs after them, the caller's repository first in each.
+ * `GET /dispatch/workflow-runs?session=&repo=&history=N`: live bindings, open runs and the newest N
+ * finished runs for each client view, with the caller's repository first in each group.
  */
 export const workflowBandRunsHandler: HomeDispatchHandler = (deps): Handler => async (c) => {
   const query = HomeDispatchWorkflowBandQuerySchema.safeParse(c.req.query());
@@ -213,14 +269,13 @@ export const workflowBandRunsHandler: HomeDispatchHandler = (deps): Handler => a
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
   const repoRoot = outcome.resolved.caller.repoRoot;
-  const live = new Set(deps.registry.sessionList().filter((s) => s.state !== "exited").map((s) => s.id));
-  const summaries = deps.workflows?.runs() ?? [];
-  const here = (root: string | null) => sameRepo(root, repoRoot);
-  const body: HomeDispatchWorkflowBandRuns = {
-    runs: workflowBandRuns(summaries, live, here),
-    history: workflowBandHistory(summaries, query.data.history ?? WORKFLOW_BAND_HISTORY_DEFAULT, here),
-  };
-  return c.json(body);
+  return c.json(workflowBandList(
+    deps.workflows?.runs() ?? [],
+    deps.registry.sessionList(),
+    deps.workflows?.bindingSummaries() ?? [],
+    query.data.history ?? WORKFLOW_BAND_HISTORY_DEFAULT,
+    (root) => sameRepo(root, repoRoot),
+  ));
 };
 
 /**

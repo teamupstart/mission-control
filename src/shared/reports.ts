@@ -228,16 +228,15 @@ export function reportUpdatedNote(version: number): string | null {
  * Settings > Reports (`reports.guidance`), and what Reset to default puts back.
  */
 export const DEFAULT_REPORT_GUIDANCE =
-  "Post a report when your operator asked you for one, or when you have finished something they " +
-  "must read in order to act: a diagnosis, the result of an investigation, a summary of work to " +
-  "review.";
+  "Post a report when your operator asked you for one, or when they ask for a status update or " +
+  "an update of some sort. If they ask for a scout, the scout should be the report.";
 
 /**
- * The fixed half of the when-to-report paragraph, which no edit replaces: progress belongs on
- * `report_status`, and anything urgent or anything the operator must decide is a question.
+ * The fixed half of the when-to-report paragraph. Unsolicited progress goes to `report_status`,
+ * and anything urgent or anything the operator must decide is a question.
  */
 export const REPORT_GUIDANCE_RULES =
-  "Do not post progress here; use report_status for that. Anything urgent, or anything " +
+  "Use report_status for unsolicited progress updates. Anything urgent, or anything " +
   "that needs the operator's decision, is a question: use request_input instead.";
 
 /**

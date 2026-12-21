@@ -196,9 +196,11 @@ Multiplexer and emulator adapters can compose for one visible session. The bindi
 chooses the innermost pane for writing and capture, while focus walks outward to the
 application that can show it to the operator.
 
-The multiplexer registry contains tmux, Herdr, and cmux in that order. The order preserves an
-inner tmux pane as the most specific identity, then prefers a persistent Herdr workspace over the
-outer self-hosting cmux surface when more than one backend can describe a process.
+The multiplexer registry contains tmux, Herdr, Herdr Desktop, and cmux in that order. The order
+preserves an inner tmux pane as the most specific identity, then prefers a persistent Herdr
+workspace over the outer self-hosting cmux surface when more than one backend can describe a
+process. Herdr Desktop is opt-in: Automatic never picks it, so installing it does not move a
+dispatch. See [Herdr Desktop](#herdr-desktop).
 
 cmux needs two things from the machine beyond its CLI, both checked and repairable in
 **Settings > Setup**: its app has to be running and listening on its control socket. Choose
@@ -328,7 +330,7 @@ multiplexers in registry order when any are available, otherwise use installed t
 registry order. The detailed chooser groups those two axes, explains what each launch creates,
 and leaves unavailable integrations visible with the reason they cannot be selected.
 
-An explicit tmux, Herdr, cmux, WezTerm, Ghostty, or iTerm2 choice is exact. The next dispatch for
+An explicit tmux, Herdr, Herdr Desktop, cmux, WezTerm, Ghostty, or iTerm2 choice is exact. The next dispatch for
 that harness uses only the selected backend and reports a launch error if it is no longer
 available rather than silently opening somewhere else. The setting is read at dispatch time, so
 a change reaches the next launch without a daemon restart. It is retained while the harness uses
@@ -571,6 +573,86 @@ to recreate write authority after a daemon restart. Fresh discovery supplies tha
 Neither an unavailable observation nor a refused operation creates an eviction or cleanup
 path. Actions continue to own delivery policy; the adapter owns socket addressing.
 
+
+## Herdr Desktop
+
+Herdr Desktop is its own terminal backend (`herdr-app`), separate from the Herdr TUI above, behind
+the opt-in **Herdr Desktop** preview (`herdr-desktop`). While the preview is off it is left out of
+the **Terminal** chooser and Setup entirely. It is supported on macOS only; on other hosts it stays
+visible but disabled with **Herdr Desktop integration is supported on macOS only**. It was built
+against Herdr Desktop 0.1.21 and herdr-core (`hc`) 0.1.23, protocol generation 1. A core that
+refuses generation 1 is reported as needing an update before anything is sent to a terminal.
+
+It is never Automatic's choice. A harness dispatches to Herdr Desktop only when its **Terminal**
+chooser names it, and an explicit choice that is unavailable fails the dispatch rather than
+falling back to another backend.
+
+Herdr Desktop is two programs. herdr-core runs the terminals and keeps them alive when the window
+closes; the window shows them as spaces, tabs, and panes. Mission Control reads and types through
+the core's JSON-RPC socket and drives the window through `herdr-app ls`, `status`, and `do`. It
+finds the socket the way `hc` does: `HC_SOCKET`, then a top-level `socket` in
+`$XDG_CONFIG_HOME/herdr-core/config.toml`, then
+`$XDG_STATE_HOME/herdr-core/<session>/<session>.sock`, where the session is `HC_SESSION` or
+`default`. It never runs `hc connect` or `hc server status`, because both start a stopped core and
+passive discovery must not start one. Run the daemon with the same `HC_SESSION` as the window.
+
+A space is the session, a tab the window, and a core terminal the pane. The pane id is the
+terminal address and its root process id (`t7@4512`). Discovery lists only local live terminals
+labelled with `herdr.space`, which are the ones the window shows. Unlabelled `hc` terminals and
+remote SSH addresses (`machine/t7`) are skipped. The core reports no tty, so discovery joins agents
+to panes by the terminal's root process. A terminal the core reports without a root process is not
+listed, while liveness checks still count live pending terminals in the recorded space directly on
+the core. Names come from the window, or from the core's `where` label while the window is closed.
+
+A fresh core numbers terminals from `t1` again, and after a core restart the window restores each
+terminal with its old address and space label but a new shell. So an address and label are not
+identity. Before every write, screen read, and focus raise, the adapter re-reads the terminal
+and requires it to be live, labelled with the recorded space, and running under the recorded
+root process. Otherwise the action is refused with **no longer the
+pane Mission Control recorded; refresh and try again**, and nothing is written.
+
+A dispatch opens a new space with the worktree as its folder and the agent's argv, which Herdr
+Desktop runs under the login shell. On one core connection, the adapter confirms that the new
+terminal is on the core it reads and in the requested folder, then waits up to 15 seconds for the
+program to take the pane's foreground; a window showing a different core (naming `HC_SESSION`), a
+mismatched folder, or a program that never starts closes the space. When the core cannot say,
+including when it reports no folder for the new terminal, the space is kept and the outcome is
+reported as unknown, because closing a live agent is the worse mistake. With the window closed,
+the dispatch fails with **Herdr Desktop is not open. Open it from Settings > Setup, then try
+again.** The side pane is best effort.
+
+Paste uses `terminal.send`, which pastes (bracketed when the program enabled bracketed paste) and
+then presses Enter. No parameter holds the text unsent, so the paste reports that it submitted, as
+cmux's does. The submit counts as verified only when the core reports that the program went to
+work within a few seconds, which needs a program that reports its status, as Claude Code does.
+Otherwise it stays unverified and pickup waits for the agent's hook. The core has no write that
+types without pressing Enter, so plain text is typed key by key, and only text made of ASCII letters, digits, spaces, tabs, newlines and the punctuation
+`'`, `,`, `-`, `.`, `/`, `;`, `=`, `[`, `]`, `\` and `` ` `` is accepted. Anything else is refused rather than approximated,
+because a shifted symbol's key depends on a keyboard layout the core does not know. Named keys
+map to the core's names (Escape is `esc`, Shift-Tab is `shift+tab`). Capture reads the visible
+screen.
+
+Focus verifies the pane on the core, runs a bare `herdr-app` detached to raise an open window or
+open a closed one, waits up to 10 seconds for `herdr-app ls` to answer and up to 2 seconds for the
+window to place the terminal in its recorded space, re-checks the pane, then calls `pane.focus`. A window that still
+shows another space is refused with an error naming `HC_SESSION`. It needs no terminal app, so its
+Setup row shows **Needs no terminal**. Rename renames the space, and close closes the space and
+every terminal in it. With the window closed, close ends each of the space's terminals on the core
+instead (skipping other machines' terminals), and the window no longer shows the space when it
+opens. Rename still needs the window open.
+
+The Herdr Desktop row in **Settings > Setup** is satisfied only when both `herdr-app` and `hc` are
+found, the core Mission Control addresses answers, and the window is open and draws that core.
+Space ids are random, so a window showing local terminals that the core does not place in the same
+spaces is reported as showing another `HC_SESSION`. A mismatch counts only when a second read of
+both sides repeats it, so a terminal opening or closing between the reads is not mistaken for
+another core. A read that fails is reported, not taken as a match. A window showing no local
+terminal is accepted. A closed window or a stopped core offers **Open Herdr Desktop**, which opens
+the app and reports success only once that core answers, waiting up to 3 seconds for it, and the
+window does not show another core. Mission Control never starts the core itself.
+
+Not covered: other machines Herdr Desktop reaches over SSH, Linux and Windows hosts, `hc`
+terminals the window does not show, and raising the window from another macOS Space.
 
 ## Dispatch-time model catalogs
 

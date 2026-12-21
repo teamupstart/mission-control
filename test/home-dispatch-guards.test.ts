@@ -336,10 +336,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox Phase 5 adds `inbox.automaticSummaries: true` to GET /api/ui/config.
   // GET /api/ui/config includes the off default for inbox.workflowRuns.alerts.
   // GET /api/health advertises workflow-text-withdrawals-v1.
+  // GET /api/reports/guidance ships the updated default for requested updates and scouts.
   // Herdr Desktop adds `herdr-app` to the multiplexer enums (managed-episode resume, pipeline console and
   // install) and Setup install, `herdr-app-open` to Setup service, and one `flagsKey` character to GET /api/setup/checks.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "90ff2fd128071be8aad36d76d5db7d8cc2d653b2e926839b0cc3d8d7d8768529");
+    "1e35e20c28bda72b292f0a9756d8fc59a709b1d63d7ffe4157497fa6cf794475");
 });
 
 function sourceFiles(dir: string): string[] {

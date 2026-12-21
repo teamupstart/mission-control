@@ -475,7 +475,24 @@ export function herdrDesktopMultiplexer(
       },
       attachArgv: null,
       rename: (from, to) => spaceAction(() => client.renameSpace(from, to), "renamed"),
-      kill: (space) => spaceAction(() => client.closeSpace(space), "closed"),
+      kill: async (space) => {
+        const host = unsupported();
+        if (host) return host;
+        const closed = await client.closeSpace(space);
+        if (closed.ok || closed.code !== WINDOW_CLOSED) return asTerminal(closed);
+        // With the window closed, end the space's terminals on the core instead; the app drops a
+        // space once none of its terminals is left, and draws nothing until then.
+        return asTerminal(await client.withCore(async (core) => {
+          const listed = await core.list({ [SPACE_LABEL]: space });
+          if (!listed.ok) return listed;
+          for (const terminal of listed.value) {
+            if (terminal.address.includes("/") || terminal.labels[SPACE_LABEL] !== space) continue;
+            const killed = await core.kill(terminal.address);
+            if (!killed.ok) return killed;
+          }
+          return ok(true as const);
+        }));
+      },
       names: PLAIN_NAMES,
     },
   };

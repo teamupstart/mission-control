@@ -421,6 +421,8 @@ export interface CoreSessionOps {
   read(address: string): Promise<DesktopResult<string>>;
   keys(address: string, keys: readonly string[]): Promise<DesktopResult<true>>;
   send(address: string, text: string, beforeWrite?: () => void): Promise<DesktopResult<{ started: boolean }>>;
+  /** `terminal.kill`: hangup, then terminate, then kill; fails if the program is still running. */
+  kill(address: string): Promise<DesktopResult<true>>;
 }
 
 export interface DesktopClient {
@@ -490,6 +492,14 @@ export function createDesktopClient(
         ...(beforeWrite ? { beforeWrite } : {}),
       });
       return sent.ok ? ok({ started: sent.value.started === true }) : sent;
+    },
+    kill: async (address) => {
+      const killed = await session.request({
+        method: "terminal.kill", params: { terminal: address }, schema: CoreTerminalSchema,
+        mutation: true, operation: `kill of ${address}`, timeoutMs: deps.actionTimeoutMs,
+      });
+      if (!killed.ok) return killed;
+      return killed.value.state === "live" ? failure(`herdr-core reports ${address} still running after the kill`) : ok(true);
     },
   });
 

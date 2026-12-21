@@ -111,6 +111,14 @@ async function fakeCore(terminals: FakeTerminal[], options: FakeCoreOptions = {}
       case "terminal.read":
         send(socket, { jsonrpc: "2.0", id, result: { text: "screen text" } });
         return;
+      case "terminal.kill": {
+        const found = terminals.find((t) => t.address === params.terminal);
+        if (found) found.state = "finished";
+        send(socket, found
+          ? { jsonrpc: "2.0", id, result: found }
+          : { jsonrpc: "2.0", id, error: { code: -32000, message: "no such terminal", data: { kind: "not_found" } } });
+        return;
+      }
       case "terminal.keys":
         send(socket, { jsonrpc: "2.0", id, result: { turn: 1 } });
         return;
@@ -912,16 +920,43 @@ test("kill, rename, and timed-out app mutations keep outcomeUnknown and never sp
       fakeApp({ "do space.close": CLOSED, "do space.rename": CLOSED }, closedCalls),
       deps(core.path),
     );
-    const closedKill = await asMac(() => closedMux.sessions!.kill!(SPACE));
-    assert.equal(closedKill.ok, false);
-    assert.equal(closedKill.outcomeUnknown, false);
-    assert.match(closedKill.error ?? "", /not open, so its space cannot be closed/);
     const closedRename = await asMac(() => closedMux.sessions!.rename(SPACE, "new"));
     assert.equal(closedRename.ok, false);
     assert.equal(closedRename.outcomeUnknown, false);
     assert.match(closedRename.error ?? "", /not open, so its space cannot be renamed/);
-    assert.equal(closedCalls.length, 2, "WINDOW_CLOSED is read from space.close and space.rename themselves");
+    assert.equal(closedCalls.length, 1, "WINDOW_CLOSED is read from space.rename itself");
   }));
+
+test("with the window closed, kill ends every local terminal in the space on the core", async () => {
+  const terminals = [
+    terminal(),
+    terminal({ address: "t4", pid: 110 }),
+    terminal({ address: "t5", pid: 120, labels: { "herdr.space": OTHER_SPACE } }),
+    terminal({ address: "mini/t1", pid: 130 }),
+  ];
+  await withFakeCore(terminals, async (core) => {
+    const calls: AppCall[] = [];
+    const mux = herdrDesktopMultiplexer(fakeApp({ "do space.close": CLOSED }, calls), deps(core.path));
+    assert.deepEqual(await asMac(() => mux.sessions!.kill!(SPACE)), { ok: true, outcomeUnknown: false });
+    const killed = core.requests.filter((r) => r.method === "terminal.kill").map((r) => (r.params as { terminal: string }).terminal);
+    assert.deepEqual(killed, ["t3", "t4"], "another space and another machine are left alone");
+    assert.equal(calls.length, 1, "space.close is tried first and only once");
+    assert.equal(await asMac(() => mux.sessions!.alive!(SPACE)), false);
+  });
+
+  await withFakeCore([terminal()], async (core) => {
+    const mux = herdrDesktopMultiplexer(fakeApp({ "do space.close": CLOSED }), deps(core.path));
+    const result = await asMac(() => mux.sessions!.kill!(SPACE));
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /core busy/);
+  }, { failing: ["terminal.kill"] });
+
+  await withFakeCore([terminal()], async (core) => {
+    const mux = herdrDesktopMultiplexer(fakeApp({ "do space.close": OK_DO }), deps(core.path));
+    assert.deepEqual(await asMac(() => mux.sessions!.kill!(SPACE)), { ok: true, outcomeUnknown: false });
+    assert.equal(core.requests.some((r) => r.method === "terminal.kill"), false, "an open window closes the space itself");
+  });
+});
 
 test("connect failures outside missing or refused sockets are not classified as core stopped", async () => {
   const eaccesDeps: Partial<DesktopClientDeps> = deps("/unused.sock", {

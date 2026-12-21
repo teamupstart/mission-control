@@ -55,7 +55,7 @@ Control runs inside an hc terminal; they would make requests on that terminal's 
 | `raise` (new, nullable) | Bare `herdr-app`, wait for its control socket and for the window to show the terminal in its space, re-check the pane, then `pane.focus`. A window showing another core is refused. Focus step 3 calls it for a self-drawn backend. Every other adapter declares null, which keeps cmux's gap honest. |
 | `clients` | null. |
 | `sessions.spawnDetached` | `space.new --focus false`, verify the returned terminal on our core carries the returned space label, confirm the program started (foreground pid differs from the root pid), side pane by `pane.split`. A window attached to a different core is refused and its space closed. |
-| `kill` / `rename` | `space.close --confirmed true` / `space.rename`. |
+| `kill` / `rename` | `space.close --confirmed true`, or with the window closed `terminal.kill` for each local terminal labelled with the space / `space.rename`. |
 | `attachArgv` | null: the window draws its sessions. |
 | `closeIfOnlyPane`, `alive` | null. |
 

@@ -617,8 +617,9 @@ terminal is on the core it reads and in the requested folder, then waits up to 1
 program to take the pane's foreground; a window showing a different core (naming `HC_SESSION`), a
 mismatched folder, or a program that never starts closes the space. When the core cannot say,
 including when it reports no folder for the new terminal, the space is kept and the outcome is
-reported as unknown, because closing a live agent is the worse mistake. With the window closed, the dispatch fails with **Herdr Desktop is not open. Open it from
-Settings > Setup, then try again.** The side pane is best effort.
+reported as unknown, because closing a live agent is the worse mistake. With the window closed,
+the dispatch fails with **Herdr Desktop is not open. Open it from Settings > Setup, then try
+again.** The side pane is best effort.
 
 Paste uses `terminal.send`, which pastes (bracketed when the program enabled bracketed paste) and
 then presses Enter. No parameter holds the text unsent, so the paste reports that it submitted, as
@@ -636,7 +637,9 @@ open a closed one, waits up to 10 seconds for `herdr-app ls` to answer and up to
 window to place the terminal in its recorded space, re-checks the pane, then calls `pane.focus`. A window that still
 shows another space is refused with an error naming `HC_SESSION`. It needs no terminal app, so its
 Setup row shows **Needs no terminal**. Rename renames the space, and close closes the space and
-every terminal in it.
+every terminal in it. With the window closed, close ends each of the space's terminals on the core
+instead (skipping other machines' terminals), and the window no longer shows the space when it
+opens. Rename still needs the window open.
 
 The Herdr Desktop row in **Settings > Setup** is satisfied only when both `herdr-app` and `hc` are
 found, the core Mission Control addresses answers, and the window is open and draws that core.

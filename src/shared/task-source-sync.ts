@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { TASK_PRIORITIES, taskHasNoProvisionedResources } from "./task.ts";
+import { BACKLOG_TASK_KINDS, TASK_PRIORITIES, taskHasNoProvisionedResources, taskKindAllowsBacklog } from "./task.ts";
+import { AGENT_TYPES } from "./types.ts";
 import type { Task, TaskDependency } from "./types.ts";
 
 /** One upstream item that blocks the task, named the way the source names it. */
@@ -10,6 +11,7 @@ export const SourceContentSchema = z.object({
   intent: z.string(),
   priority: z.enum(TASK_PRIORITIES).nullable(),
   labels: z.array(z.string()),
+  kind: z.enum(BACKLOG_TASK_KINDS).optional(),
   /**
    * The `dependencies` group: the items of this source that block the task. Absent when the
    * source cannot relate, and in anything saved before the group existed, which reads as
@@ -19,15 +21,25 @@ export const SourceContentSchema = z.object({
 });
 export type SourceContent = z.infer<typeof SourceContentSchema>;
 // Append-only: `conflicts` persists these ids.
-export const SOURCE_CONTENT_GROUPS = ["brief", "priority", "labels", "dependencies"] as const;
+export const SOURCE_CONTENT_GROUPS = ["brief", "priority", "labels", "dependencies", "kind"] as const;
 export type SourceContentGroup = (typeof SOURCE_CONTENT_GROUPS)[number];
 /** A pushed task was written here, so only its upstream blocking links flow back in. */
 export const PUSHED_SOURCE_GROUPS: readonly SourceContentGroup[] = ["dependencies"];
+
+const SourceKindDefaultsSchema = z.object({
+  fallback: z.enum(BACKLOG_TASK_KINDS),
+  // The values last applied by import or sync. Absent means local ownership or unknown provenance.
+  agent: z.enum(AGENT_TYPES).optional(),
+  workflowId: z.string().nullable().optional(),
+});
+export type SourceKindDefaults = z.infer<typeof SourceKindDefaultsSchema>;
 
 export const SourceSyncRecordSchema = z.object({
   origin: z.enum(["imported", "pushed", "legacy"]),
   externalId: z.string(),
   defaults: z.object({ priority: z.enum(TASK_PRIORITIES).nullable(), labels: z.array(z.string()) }),
+  kindDefaults: SourceKindDefaultsSchema.optional(),
+  kindMappingRevision: z.string().optional(),
   baseline: SourceContentSchema.nullable(),
   pending: SourceContentSchema.nullable(),
   conflicts: z.array(z.enum(SOURCE_CONTENT_GROUPS)),
@@ -63,6 +75,7 @@ export const ResolveSourceSyncSchema = z.object({
 export function sourceContent(t: SourceContent): SourceContent {
   const out: SourceContent = { title: t.title, intent: t.intent, priority: t.priority, labels: [...t.labels] };
   if (t.blockedBy) out.blockedBy = t.blockedBy.map((b) => ({ ...b }));
+  if (t.kind !== undefined) out.kind = t.kind;
   return out;
 }
 export function sameSourceContent(a: SourceContent, b: SourceContent): boolean {
@@ -80,8 +93,11 @@ export function sourceBlockers(refs: Iterable<SourceBlocker>): SourceBlocker[] {
  * linked to it. Every other edge (sessions, unlinked tasks, other sources) stays local and
  * outside the group, so sync can neither see nor remove it.
  */
-export function localSourceContent(task: Task, relate: { sourceId: string; tasks: Task[] } | null): SourceContent {
+export function localSourceContent(
+  task: Task, relate: { sourceId: string; tasks: Task[] } | null, tracksKind = false,
+): SourceContent {
   const content = sourceContent({ title: task.title, intent: task.intent, priority: task.priority, labels: task.labels });
+  if (tracksKind && taskKindAllowsBacklog(task.kind)) content.kind = task.kind;
   if (!relate) return content;
   const byId = new Map(relate.tasks.map((t) => [t.id, t]));
   content.blockedBy = sourceBlockers(task.dependencies.flatMap((d) => sourceBlockerOf(d, relate.sourceId, byId) ?? []));
@@ -102,6 +118,7 @@ function groupValue(c: SourceContent, group: SourceContentGroup): unknown {
   if (group === "brief") return [c.title, c.intent];
   if (group === "labels") return [...c.labels].sort();
   if (group === "dependencies") return c.blockedBy ? c.blockedBy.map((b) => b.externalId).sort() : null;
+  if (group === "kind") return c.kind;
   return c.priority;
 }
 function sameGroup(a: SourceContent, b: SourceContent, group: SourceContentGroup): boolean {
@@ -113,6 +130,9 @@ export function copySourceGroup(target: SourceContent, from: SourceContent, grou
   else if (group === "dependencies") {
     if (from.blockedBy) target.blockedBy = from.blockedBy.map((b) => ({ ...b }));
     else delete target.blockedBy;
+  } else if (group === "kind") {
+    if (from.kind === undefined) delete target.kind;
+    else target.kind = from.kind;
   } else target.priority = from.priority;
 }
 

@@ -16,6 +16,7 @@ export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as 
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
+export const GITHUB_KIND_MAPPING_EDITOR_FLAG_ID = "github-kind-mapping-editor" as const;
 
 /**
  * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
@@ -215,6 +216,14 @@ export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+    label: "GitHub task kind mapping editor",
+    description: "Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["github", "issues", "task source", "labels", "mapping", "bugfix", "task kind"],
+  },
   {
     id: REPO_SETUP_FLAG_ID,
     label: "Agent setup prompts",

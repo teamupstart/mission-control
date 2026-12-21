@@ -72,340 +72,102 @@ function diagnosticFor(requestId: string): string | null {
   return row?.reply_outcome ?? null;
 }
 
-test("strict coverage predicate narrows standalone and/or, keeps unfamiliar slash tokens, and vetoes caveats, numbers, polarity and paraphrases in linear time", () => {
-  const covering = (takeaway: string) => ({ covers: true, takeaway, spokenAnswer: null });
+test("coverage trusts covers: true for natural spoken paraphrases and formatted prose, while vetoing visual blocks and incomplete playback versions in linear time", () => {
+  const covering = (takeaway: string, spokenAnswer: string | null = null) => ({ covers: true, takeaway, spokenAnswer });
 
-  // Exact match and incidental Markdown formatting pass.
-  assert.equal(replyComplete(covering("CI passed on the branch."), "takeaway", "**CI passed** on the branch!", { strict: true }), true);
-  assert.equal(replyComplete(covering("Three checks passed."), "takeaway", "3 checks passed.", { strict: true }), true);
-  assert.equal(replyComplete(covering("Tests and or lint passed."), "takeaway", "Tests and/or lint passed.", { strict: true }), true);
-  assert.equal(replyHoldsUnspokenContent("Tests and/or lint passed.", { narrowAndOr: true }), false);
+  // Natural spoken paraphrases and formatted written replies pass when covers is attested.
+  assert.deepEqual(
+    evaluateReplyCoverage(
+      covering(
+        "Opened the scout report.",
+        "Done. I opened the archived Local Inspector failure investigation scout report in your default browser.",
+      ),
+      "spoken-answer",
+      "Opened the archived Investigate recent Local Inspector failures scout report (report.html) in your default browser.",
+    ),
+    { complete: true, reason: null },
+  );
+  assert.equal(replyComplete(covering("CI passed on the branch."), "takeaway", "**CI passed** on the branch!"), true);
+  assert.equal(replyComplete(covering("Yes, all twelve checks passed."), "takeaway", "12 checks passed on `main`."), true);
+  assert.equal(replyComplete(covering("Tests and or lint passed."), "takeaway", "Tests and/or lint passed."), true);
+  assert.equal(replyComplete(covering("I updated reply filing."), "takeaway", "Updated `replyFiling` in `src/shared/voice-replies.ts`."), true);
+  assert.equal(replyComplete(covering("Merged PR 42 cleanly."), "takeaway", "Merged [PR #42](https://github.com/org/repo/pull/42) cleanly."), true);
+  assert.equal(replyComplete(covering("Merged PR 42 cleanly."), "takeaway", "Merged [PR #42][pr] cleanly.\n\n[pr]: https://github.com/org/repo/pull/42"), true);
+  assert.equal(replyComplete(covering("Build and lint are green."), "takeaway", "## Status\n1. Build passed\n2. Lint passed"), true);
+  assert.equal(replyComplete(covering("Saved the mask and backup."), "takeaway", "Updated `~~mask` and saved `/tmp/~~backup` (see ~~mask and /tmp/~~backup)."), true);
+  assert.equal(replyComplete(covering("Escaped backticks."), "takeaway", "Literal \\`` sequence beside ~~mask."), true);
+  assert.equal(replyComplete(covering("Tests passed."), "takeaway", "```npm test``` passed."), true);
+  assert.equal(replyComplete(covering("Not a table."), "takeaway", "Name | Status | Extra\n- | -\nBuild | Passed"), true);
+  assert.equal(replyComplete(covering("Draft report linked."), "takeaway", "See [report](https://example.com/~~draft~~)."), true);
+  assert.equal(replyComplete(covering("Draft and released items."), "takeaway", "- ~~draft\n- released~~"), true);
 
-  // Unfamiliar slash tokens and path-like tokens remain vetoed.
-  for (const slashed of ["src/and/or/file", "/and/or", "and/or.ts", "Check foo/bar now.", "Mode is read/write."]) {
-    assert.equal(replyHoldsUnspokenContent(slashed, { narrowAndOr: true }), true, slashed);
-    assert.equal(replyComplete(covering(slashed), "takeaway", slashed, { strict: true }), false, slashed);
+  // Missing covers, generic cues, shortened fallbacks, and empty spoken text stay incomplete.
+  assert.deepEqual(
+    evaluateReplyCoverage({ covers: false, takeaway: "CI passed.", spokenAnswer: null }, "takeaway", "CI passed."),
+    { complete: false, reason: "covers-absent" },
+  );
+  assert.deepEqual(
+    evaluateReplyCoverage(covering("CI passed."), "cue", "CI passed."),
+    { complete: false, reason: "cue-only" },
+  );
+  assert.deepEqual(
+    evaluateReplyCoverage(covering("CI passed.", "CI passed with all twelve unit checks green."), "takeaway", "CI passed."),
+    { complete: false, reason: "shortened-version" },
+  );
+  assert.deepEqual(
+    evaluateReplyCoverage({ covers: true, takeaway: "   ", spokenAnswer: null }, "takeaway", "CI passed."),
+    { complete: false, reason: "shortened-version" },
+  );
+
+  // Non-speakable visual blocks veto covers: fenced code (top-level or nested), Markdown tables,
+  // images (inline, reference-style, HTML <img>), and paired GFM strikethrough.
+  for (const visual of [
+    "CI passed.\n```\nnpm test\n```",
+    "Output:\n~~~\nok\n~~~",
+    "> ```sh\n> npm test\n> ```",
+    "- Run:\n  ```sh\n  npm test\n  ```",
+    "| Check | Status |\n| --- | --- |\n| lint | pass |",
+    "Name | Status\n- | -\nBuild | Passed",
+    "  | a | b |\n  | --- | --- |",
+    "> | Check | Status |\n> | --- | --- |\n> | lint | pass |",
+    "See ![chart](chart.png) for latency.",
+    "See ![chart](#a(b)) for latency.",
+    "See ![chart](<chart(1.png>) for latency.",
+    "See ![chart](chart.png \"Latency (draft\") for latency.",
+    "See ![Chart for [build 42]](chart.png) for latency.",
+    "Note with ` unmatched.\n\n![diagram](diagram.png)\n\nClosing ` unmatched.",
+    "- Note with ` unmatched.\n- ![diagram](diagram.png)\n- Another ` unmatched.",
+    "Heading with `\n===\n![diagram](diagram.png)\nClosing `",
+    "See <img src=\"chart.png\" alt=\"chart\">.",
+    "See ![chart][plot].\n\n[plot]: https://example.com/chart.png",
+    "See ![chart][`plot`].\n\n[`plot`]: chart.png",
+    "See ![chart][latency].\n\n[latency]: chart.png",
+    "See ![chart][].\n\n[chart]: chart.png",
+    "See ![chart].\n\n[chart]: chart.png",
+    "~~Deploy to production.~~ Deploy to staging.",
+    "Replaced ~~`old_setting`~~ with `new_setting`.",
+  ]) {
+    assert.equal(replyHoldsUnspokenContent(visual), true, visual);
+    assert.deepEqual(
+      evaluateReplyCoverage(covering("Summary spoken."), "takeaway", visual),
+      { complete: false, reason: "unspoken-structure" },
+      visual,
+    );
   }
 
-  // Material written additions, caveats, numbers, contradictions, actions, verification refs and paraphrases veto.
+  // Adversarial 64 KiB inputs stay linear-time and detect visual blocks beyond the 64 KiB storage cut.
+  const largeWithFence = "CI passed on the branch. ".repeat(2800) + "\n```\nnpm test\n```";
+  const largePlain = "CI passed on the branch. ".repeat(2800);
+  const unclosedImage = "![a](".repeat(13_000) + "CI passed.";
   assert.deepEqual(
-    evaluateReplyCoverage(covering("CI passed."), "takeaway", "CI passed on PR 42.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("Four checks passed."), "takeaway", "3 checks passed.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  // Signed numbers and sign flips must never collide with unsigned or opposite-sign values.
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The balance is 5 dollars."), "takeaway", "The balance is -5 dollars.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  // Unicode digits with leading signs, leading-dot decimals, and colons stay distinct.
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("\uFF15 volts is the limit."), "takeaway", "- \uFF15 volts is the limit.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.equal(
-    replyComplete(covering("- \uFF15 volts is the limit."), "takeaway", "-\uFF15 volts is the limit.", { strict: true }),
-    true,
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("5 volts is the limit."), "takeaway", ".5 volts is the limit.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.equal(
-    replyComplete(covering(".5 volts is the limit."), "takeaway", ".5 volts is the limit.", { strict: true }),
-    true,
-  );
-  assert.equal(
-    replyComplete(covering("Do not. Restart the workers."), "takeaway", "Do not: Restart the workers.", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("Do not: Restart the workers."), "takeaway", "Do not: Restart the workers.", { strict: true }),
-    true,
-  );
-  // Nonbreaking spaces after a sign, escaped quotes inside literals, per-mille units, and factorials stay distinct.
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("5 volts is the limit."), "takeaway", "- \u00A05 volts is the limit.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The adjustment is $5."), "takeaway", "The adjustment is - $\u00A05.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.equal(
-    replyComplete(covering("Pass \"a\\\"dry run\\\"b\" to the tool."), "takeaway", "Pass \"a\\\"dry  run\\\"b\" to the tool.", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("Pass \"a\\\"dry  run\\\"b\" to the tool."), "takeaway", "Pass \"a\\\"dry  run\\\"b\" to the tool.", { strict: true }),
-    true,
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The defect rate is 5."), "takeaway", "The defect rate is 5\u2030.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.equal(
-    replyComplete(covering("The defect rate is 5\u2030."), "takeaway", "The defect rate is 5\u2030.", { strict: true }),
-    true,
-  );
-  assert.equal(
-    replyComplete(covering("The result is 5."), "takeaway", "The result is 5!.", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("The result is 5!."), "takeaway", "The result is 5!.", { strict: true }),
-    true,
-  );
-  assert.equal(
-    replyComplete(covering("CI passed."), "takeaway", "CI passed!", { strict: true }),
-    true,
-  );
-  assert.equal(
-    replyComplete(covering("Use std:vector."), "takeaway", "Use std::vector.", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("Use std::vector."), "takeaway", "Use std::vector.", { strict: true }),
-    true,
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The balance is 5 dollars."), "takeaway", "The balance is \u2212 5 dollars.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The balance is 5 dollars."), "takeaway", "The balance is - 5 dollars.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The balance is 5 dollars."), "takeaway", "The balance is + 5 dollars.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The balance is $5."), "takeaway", "The balance is -$5.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The balance is $5."), "takeaway", "The balance is $ \u2212 5.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The balance is five dollars."), "takeaway", "The balance is \u2212 five dollars.", { strict: true }),
-    { complete: false, reason: "polarity-mismatch" },
-  );
-  // Leading signed values ("- 5 dollars", "+ 5 dollars", "- $5", "- five dollars") must stay
-  // distinct from Markdown bullet markers while ordinary prose bullets still normalize cleanly.
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("5 dollars is the adjustment."), "takeaway", "- 5 dollars is the adjustment.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("5 dollars is the adjustment."), "takeaway", "-  5 dollars is the adjustment.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("5 dollars is the adjustment."), "takeaway", "-\t 5 dollars is the adjustment.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("5 dollars is the adjustment."), "takeaway", "+   5 dollars is the adjustment.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("$5 is the adjustment."), "takeaway", "-  $5 is the adjustment.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.equal(
-    replyComplete(covering("five dollars is the adjustment."), "takeaway", "-  five dollars is the adjustment.", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("All checks passed."), "takeaway", "-  **All checks passed.**", { strict: true }),
-    true,
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("5 dollars is the adjustment."), "takeaway", "+ 5 dollars is the adjustment.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("$5 is the adjustment."), "takeaway", "- $5 is the adjustment.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.equal(
-    replyComplete(covering("five dollars is the adjustment."), "takeaway", "- five dollars is the adjustment.", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("All checks passed."), "takeaway", "- **All checks passed.**", { strict: true }),
-    true,
-  );
-  // Quoted literals are captured verbatim BEFORE prose normalization so internal whitespace,
-  // formatting characters, and words inside quotes are compared exact-for-exact.
-  assert.equal(
-    replyComplete(covering("Set the label to \"dry run\"."), "takeaway", "Set the label to \"dry  run\".", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("Set the label to \"dry  run\"."), "takeaway", "Set the label to \"dry  run\".", { strict: true }),
-    true,
-  );
-  assert.equal(
-    replyComplete(covering("Pass \"use beta\" to the tool."), "takeaway", "Pass \"use *beta*\" to the tool.", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("Pass 'use *beta*' to the tool."), "takeaway", "Pass 'use  *beta*' to the tool.", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("Pass 'do not' to the tool."), "takeaway", "Pass 'don't' to the tool.", { strict: true }),
-    false,
-  );
-  // Unicode combining marks (e.g. decomposed "cafe\u0301" vs "cafe") must be preserved in comparison,
-  // while NFC-equivalent forms ("cafe\u0301" vs "café") still match.
-  assert.equal(
-    replyComplete(covering("Use cafe as the label."), "takeaway", "Use cafe\u0301 as the label.", { strict: true }),
-    false,
-  );
-  assert.equal(
-    replyComplete(covering("Use caf\u00e9 as the label."), "takeaway", "Use cafe\u0301 as the label.", { strict: true }),
-    true,
-  );
-  assert.equal(
-    replyComplete(covering("Use a as the label."), "takeaway", "Use a\u0308\u0323 as the label.", { strict: true }),
-    false,
-  );
-  assert.equal(replyComplete(covering("The balance is -5 dollars."), "takeaway", "The balance is \u2212 5 dollars.", { strict: true }), true);
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("Delta is 3.5%."), "takeaway", "Delta is \u22123.5%.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("Delta is +3.5%."), "takeaway", "Delta is -3.5%.", { strict: true }),
-    { complete: false, reason: "unmatched-number" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("The balance is minus 5 dollars."), "takeaway", "The balance is 5 dollars.", { strict: true }),
-    { complete: false, reason: "polarity-mismatch" },
-  );
-  assert.equal(replyComplete(covering("The balance is -5 dollars."), "takeaway", "The balance is \u22125 dollars.", { strict: true }), true);
-  assert.equal(replyComplete(covering("Phase-2 passed."), "takeaway", "Phase-2 passed.", { strict: true }), true);
-  // Hyphens/subtraction between letter operands ("x-y") and exponentiation ("2**3") must not drop.
-  assert.equal(replyComplete(covering("The formula is x y."), "takeaway", "The formula is x-y.", { strict: true }), false);
-  assert.equal(replyComplete(covering("The formula is x-y."), "takeaway", "The formula is x-y.", { strict: true }), true);
-  assert.equal(replyComplete(covering("The result is 2 3."), "takeaway", "The result is 2**3.", { strict: true }), false);
-  assert.equal(replyComplete(covering("The result is 2**3."), "takeaway", "The result is 2**3.", { strict: true }), true);
-  // En-dash numeric ranges must not collapse into comma- or space-separated endpoints.
-  assert.equal(replyComplete(covering("Open ports 8000, 8005."), "takeaway", "Open ports 8000\u20138005.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Ports 8000 8002 are reserved."), "takeaway", "Ports 8000\u20138002 are reserved.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Open ports 8000\u20138005."), "takeaway", "Open ports 8000\u20138005.", { strict: true }), true);
-  // Comparison operators and limit symbols must not be dropped or changed.
-  assert.equal(replyComplete(covering("Target latency is 50 milliseconds."), "takeaway", "Target latency is \u2264 50 milliseconds.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Target latency is 50 milliseconds."), "takeaway", "Target latency is <= 50 milliseconds.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Target latency is < 50 milliseconds."), "takeaway", "Target latency is \u2264 50 milliseconds.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Target latency is 50 milliseconds."), "takeaway", "Target latency is ~50 milliseconds.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Tolerance is 5 milliseconds."), "takeaway", "Tolerance is \u00b1 5 milliseconds.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Latency is 50 milliseconds."), "takeaway", "Latency is \u2248 50 milliseconds.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Target latency is <= 50 milliseconds."), "takeaway", "Target latency is \u2264 50 milliseconds.", { strict: true }), true);
-  // Case-sensitive technical values ("Set MODE to Prod." vs "Set mode to prod.") and argument
-  // quotation boundaries ("Pass \"dry run\" to the tool." vs "Pass dry run to the tool.") must NOT collide.
-  assert.equal(replyComplete(covering("Set mode to prod."), "takeaway", "Set MODE to Prod.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Set MODE to Prod."), "takeaway", "Set MODE to Prod.", { strict: true }), true);
-  assert.equal(replyComplete(covering("prod is ready."), "takeaway", "Prod is ready.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Prod is ready."), "takeaway", "Prod is ready.", { strict: true }), true);
-  assert.equal(replyComplete(covering("mode is ready."), "takeaway", "MODE is ready.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Set a to b."), "takeaway", "Set A to B.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Do not deploy restart the workers."), "takeaway", "Do not deploy, restart the workers.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Do not deploy, restart the workers."), "takeaway", "Do not deploy, restart the workers.", { strict: true }), true);
-  assert.equal(replyComplete(covering("Pass dry run to the tool."), "takeaway", "Pass \"dry run\" to the tool.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Pass \"dry run\" to the tool."), "takeaway", "Pass \"dry run\" to the tool.", { strict: true }), true);
-  assert.equal(replyComplete(covering("Pass dry run to the tool."), "takeaway", "Pass 'dry run' to the tool.", { strict: true }), false);
-  // Quoted literal arguments must not strip articles or apply prose normalization inside quotes.
-  assert.equal(replyComplete(covering("Pass \"build\" to the tool."), "takeaway", "Pass \"the build\" to the tool.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Pass \"the build\" to the tool."), "takeaway", "Pass \"the build\" to the tool.", { strict: true }), true);
-  assert.equal(replyComplete(covering("Pass 'build' to the tool."), "takeaway", "Pass 'the build' to the tool.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Pass \"3\" to the tool."), "takeaway", "Pass \"three\" to the tool.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Pass \"do not\" to the tool."), "takeaway", "Pass \"don't\" to the tool.", { strict: true }), false);
-  assert.equal(replyHoldsUnspokenContent("Pass \"and/or\" to the tool.", { narrowAndOr: true }), true);
-
-  // Ordinary prototype property names ("constructor", "toString", "valueOf", "__proto__") must
-  // pass through as ordinary words and never throw.
-  assert.equal(replyComplete(covering("The constructor changed."), "takeaway", "The constructor changed.", { strict: true }), true);
-  assert.equal(replyComplete(covering("Check toString and valueOf."), "takeaway", "Check toString and valueOf.", { strict: true }), true);
-
-  // Written question vs spoken instruction ("Deploy to production?" vs "Deploy to production.") must NOT collide.
-  assert.equal(replyComplete(covering("Deploy to production."), "takeaway", "Deploy to production?", { strict: true }), false);
-  assert.equal(replyComplete(covering("Deploy to production!"), "takeaway", "Deploy to production?", { strict: true }), false);
-  assert.equal(replyComplete(covering("Deploy to production?"), "takeaway", "Deploy to production.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Deploy to production?"), "takeaway", "Deploy to production?", { strict: true }), true);
-  assert.equal(replyComplete(covering("Deploy to production. Only after CI passes."), "takeaway", "Deploy to production? Only after CI passes.", { strict: true }), false);
-  assert.equal(replyComplete(covering("Deploy to production? Only after CI passes."), "takeaway", "Deploy to production?\nOnly after CI passes.", { strict: true }), true);
-
-  // Strikethrough marks withdrawn instructions and must never be stripped into active text.
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("Deploy to production. Deploy to staging."), "takeaway", "~~Deploy to production.~~ Deploy to staging.", { strict: true }),
+    evaluateReplyCoverage(covering("CI passed on the branch."), "takeaway", largeWithFence),
     { complete: false, reason: "unspoken-structure" },
   );
-  // Subtraction without surrounding spaces ("8-3") must not collide with "8 3".
-  assert.equal(replyComplete(covering("8 3 equals 5."), "takeaway", "8-3 equals 5.", { strict: true }), false);
-  assert.equal(replyComplete(covering("8-3 equals 5."), "takeaway", "8-3 equals 5.", { strict: true }), true);
-  // Spoken version must not shift negation scope by inserting words or splitting clauses/sentences.
   assert.deepEqual(
-    evaluateReplyCoverage(covering("Do not wait. Deploy to production."), "takeaway", "Do not deploy to production.", { strict: true }),
-    { complete: false, reason: "polarity-mismatch" },
+    evaluateReplyCoverage(covering("CI passed on the branch."), "takeaway", largePlain),
+    { complete: true, reason: null },
   );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("Do not. Deploy to production."), "takeaway", "Do not deploy to production.", { strict: true }),
-    { complete: false, reason: "polarity-mismatch" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("No, deploy to production."), "takeaway", "No deploy to production.", { strict: true }),
-    { complete: false, reason: "polarity-mismatch" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("CI passed."), "takeaway", "CI did not pass.", { strict: true }),
-    { complete: false, reason: "polarity-mismatch" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("CI passed."), "takeaway", "CI passed, except lint was skipped.", { strict: true }),
-    { complete: false, reason: "polarity-mismatch" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("CI passed."), "takeaway", "CI passed, however performance is still partial.", { strict: true }),
-    { complete: false, reason: "unspoken-qualification" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("CI passed."), "takeaway", "CI passed. Please review and merge.", { strict: true }),
-    { complete: false, reason: "unspoken-action" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("All good."), "takeaway", "All good on the canary branch.", { strict: true }),
-    { complete: false, reason: "unspoken-verification" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("All done."), "takeaway", "Updated the workspace configuration.", { strict: true }),
-    { complete: false, reason: "uncertain-paraphrase" },
-  );
-  assert.deepEqual(
-    evaluateReplyCoverage(covering("CI passed."), "takeaway", "CI passed.<details>More</details>", { strict: true }),
-    { complete: false, reason: "unspoken-structure" },
-  );
-
-  // Adversarial 64 KiB inputs (unclosed emphasis, malformed HTML tags, malformed footnotes) must return conservative false verdicts.
-  const large = "CI passed on the branch. ".repeat(2800) + "Except one caveat remained.";
-  const unclosedEmphasis = "**a ".repeat(16_000) + "CI passed.";
-  const malformedHtml = "<x ".repeat(20_000) + "CI passed.";
-  const malformedFootnote = "[^a".repeat(20_000) + "CI passed.";
-  const verdict = evaluateReplyCoverage(covering("CI passed on the branch."), "takeaway", large, { strict: true });
-  const verdictEmphasis = evaluateReplyCoverage(covering("CI passed."), "takeaway", unclosedEmphasis, { strict: true });
-  const verdictMalformedHtml = evaluateReplyCoverage(covering("CI passed."), "takeaway", malformedHtml, { strict: true });
-  const verdictMalformedFootnote = evaluateReplyCoverage(covering("CI passed."), "takeaway", malformedFootnote, { strict: true });
-  assert.equal(verdict.complete, false);
-  assert.equal(verdictEmphasis.complete, false);
-  assert.equal(verdictMalformedHtml.complete, false);
-  assert.equal(verdictMalformedFootnote.complete, false);
+  assert.equal(replyComplete(covering("CI passed."), "takeaway", unclosedImage), true);
 });
 
 test("request markers and conversation guidance align with focused-inbox while keeping legacy markers readable and stripping only validated spoken blocks", t => {
@@ -439,7 +201,7 @@ test("request markers and conversation guidance align with focused-inbox while k
   assert.equal(stripValidatedConversationBlock(fencedExample), fencedExample);
 });
 
-test("A1: under focused-inbox, complete speech suppresses under unspoken, caveats file with safe reasons, always keeps one original, and diagnostics record playback-finished never heard", async t => {
+test("A1: under focused-inbox, complete speech suppresses under unspoken (including natural paraphrases and formatted prose), visual blocks and missing covers file with safe reasons, always keeps one original, and diagnostics record playback-finished never heard", async t => {
   const f = await fixture(t);
   withFocusedInbox(t, true);
 
@@ -449,173 +211,91 @@ test("A1: under focused-inbox, complete speech suppresses under unspoken, caveat
   assert.equal(state("exact-ok"), undefined);
   assert.equal(diagnosticFor("exact-ok"), "playback-finished");
 
-  // Prototype property word ("The constructor changed.") must never throw and suppresses when exact.
-  request(f, "constructor-word", {
-    takeaway: "The constructor changed.",
+  // Natural spoken paraphrase with filename/inline code/link in written reply -> suppresses cleanly under unspoken.
+  request(f, "paraphrase-formatted-ok", {
+    takeaway: "Done. I opened the archived scout report in your browser.",
     covers: true,
-    written: "The constructor changed.",
+    written: "Opened the archived Investigate recent Local Inspector failures scout report (report.html) in your default browser.",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "The constructor changed.");
-  assert.equal(state("constructor-word"), undefined);
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Done. I opened the archived scout report in your browser.");
+  assert.equal(state("paraphrase-formatted-ok"), undefined);
+  assert.equal(diagnosticFor("paraphrase-formatted-ok"), "playback-finished");
 
-  // Case-sensitive value ("Set MODE to Prod." vs "Set mode to prod.") and quoted argument ("Pass \"dry run\" to the tool.") must NOT suppress.
-  request(f, "case-sensitive-drop", {
-    takeaway: "Set mode to prod.",
+  request(f, "link-and-code-ok", {
+    takeaway: "Merged PR 42 cleanly.",
     covers: true,
-    written: "Set MODE to Prod.",
+    written: "Merged [PR #42](https://github.com/org/repo/pull/42) and updated `src/shared/voice-replies.ts`.",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Set mode to prod. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("case-sensitive-drop"), "filed");
-  assert.equal(f.replies.get("case-sensitive-drop")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Merged PR 42 cleanly.");
+  assert.equal(state("link-and-code-ok"), undefined);
+  assert.equal(diagnosticFor("link-and-code-ok"), "playback-finished");
 
-  request(f, "quote-boundary-drop", {
-    takeaway: "Pass dry run to the tool.",
+  // Literal double tildes in inline code or filenames (not GFM strikethrough) suppress cleanly.
+  request(f, "literal-tilde-ok", {
+    takeaway: "Updated the mask and saved the backup file.",
     covers: true,
-    written: "Pass \"dry run\" to the tool.",
+    written: "Updated `~~mask` and wrote `/tmp/~~backup` (using ~~mask and /tmp/~~backup).",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Pass dry run to the tool. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("quote-boundary-drop"), "filed");
-  assert.equal(f.replies.get("quote-boundary-drop")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Updated the mask and saved the backup file.");
+  assert.equal(state("literal-tilde-ok"), undefined);
+  assert.equal(diagnosticFor("literal-tilde-ok"), "playback-finished");
 
-  // Dropping an article inside a quoted literal argument ("Pass \"the build\"" vs "Pass \"build\"") must NOT suppress.
-  request(f, "quoted-article-drop", {
-    takeaway: "Pass \"build\" to the tool.",
+  // Missing covers -> files with incomplete-coverage.
+  request(f, "covers-absent", {
+    takeaway: "CI passed on the branch.",
+    covers: false,
+    written: "CI passed on the branch, except the voice spec was skipped.",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("covers-absent"), "filed");
+  assert.equal(f.replies.get("covers-absent")?.deliveryReason, "incomplete-coverage");
+
+  // Non-speakable visual blocks (fenced code including nested, table, inline/reference image, strikethrough) MUST NOT suppress even with covers: true.
+  request(f, "fence-veto", {
+    takeaway: "Run the test command.",
     covers: true,
-    written: "Pass \"the build\" to the tool.",
+    written: "Run the test command:\n```\nnpm test\n```",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Pass \"build\" to the tool. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("quoted-article-drop"), "filed");
-  assert.equal(f.replies.get("quoted-article-drop")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Run the test command. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("fence-veto"), "filed");
+  assert.equal(f.replies.get("fence-veto")?.deliveryReason, "incomplete-coverage");
 
-  // Quoted literal internal whitespace, formatting characters, and leading signed values must NOT suppress.
-  request(f, "quoted-double-space-drop", {
-    takeaway: "Set the label to \"dry run\".",
+  request(f, "nested-fence-veto", {
+    takeaway: "Run the quoted test command.",
     covers: true,
-    written: "Set the label to \"dry  run\".",
+    written: "> ```sh\n> npm test\n> ```",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Set the label to \"dry run\". " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("quoted-double-space-drop"), "filed");
-  assert.equal(f.replies.get("quoted-double-space-drop")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Run the quoted test command. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("nested-fence-veto"), "filed");
+  assert.equal(f.replies.get("nested-fence-veto")?.deliveryReason, "incomplete-coverage");
 
-  request(f, "quoted-emphasis-drop", {
-    takeaway: "Pass \"use beta\" to the tool.",
+  request(f, "table-veto", {
+    takeaway: "Lint passed.",
     covers: true,
-    written: "Pass \"use *beta*\" to the tool.",
+    written: "| Check | Result |\n| --- | --- |\n| lint | pass |",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Pass \"use beta\" to the tool. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("quoted-emphasis-drop"), "filed");
-  assert.equal(f.replies.get("quoted-emphasis-drop")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Lint passed. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("table-veto"), "filed");
+  assert.equal(f.replies.get("table-veto")?.deliveryReason, "incomplete-coverage");
 
-  request(f, "leading-signed-value-drop", {
-    takeaway: "5 dollars is the adjustment.",
+  request(f, "image-veto", {
+    takeaway: "Latency dropped.",
     covers: true,
-    written: "- 5 dollars is the adjustment.",
+    written: "Latency dropped.\n![chart](chart.png)",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "5 dollars is the adjustment. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("leading-signed-value-drop"), "filed");
-  assert.equal(f.replies.get("leading-signed-value-drop")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Latency dropped. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("image-veto"), "filed");
+  assert.equal(f.replies.get("image-veto")?.deliveryReason, "incomplete-coverage");
 
-  request(f, "leading-multi-space-sign-drop", {
-    takeaway: "5 dollars is the adjustment.",
+  request(f, "ref-image-veto", {
+    takeaway: "Latency dropped.",
     covers: true,
-    written: "-  5 dollars is the adjustment.",
+    written: "Latency dropped.\n\n![chart][plot]\n\n[plot]: https://example.com/chart.png",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "5 dollars is the adjustment. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("leading-multi-space-sign-drop"), "filed");
-  assert.equal(f.replies.get("leading-multi-space-sign-drop")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Latency dropped. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("ref-image-veto"), "filed");
+  assert.equal(f.replies.get("ref-image-veto")?.deliveryReason, "incomplete-coverage");
 
-  request(f, "combining-mark-drop", {
-    takeaway: "Use cafe as the label.",
-    covers: true,
-    written: "Use cafe\u0301 as the label.",
-  });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Use cafe as the label. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("combining-mark-drop"), "filed");
-  assert.equal(f.replies.get("combining-mark-drop")?.deliveryReason, "incomplete-coverage");
-
-  // Turning Focused Inbox off AFTER handoff of an already-admitted strict Reply must keep strict
-  // coverage through settlement so a written caveat is never dropped by legacy attestation-only logic.
-  request(f, "inflight-strict-rollback", {
-    takeaway: "CI passed.",
-    covers: true,
-    written: "CI passed, except the voice spec was skipped.",
-  });
-  const inflightStrictJob = f.jobs.at(-1)!;
-  inflightStrictJob.render();
-  inflightStrictJob.handedOff?.();
-  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: false });
-  inflightStrictJob.settled?.("finished");
-  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: true });
-  assert.equal(state("inflight-strict-rollback"), "filed", "rolling back focused-inbox after handoff must preserve strict coverage and file the caveat");
-  assert.equal(f.replies.get("inflight-strict-rollback")?.deliveryReason, "incomplete-coverage");
-
-  // Sentence-initial case distinction ("Prod is ready." vs "prod is ready.") and comma boundary
-  // before affirmative instruction ("Do not deploy, restart the workers.") must NOT suppress.
-  request(f, "initial-case-drop", {
-    takeaway: "prod is ready.",
-    covers: true,
-    written: "Prod is ready.",
-  });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "prod is ready. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("initial-case-drop"), "filed");
-  assert.equal(f.replies.get("initial-case-drop")?.deliveryReason, "incomplete-coverage");
-
-  request(f, "comma-negation-drop", {
-    takeaway: "Do not deploy restart the workers.",
-    covers: true,
-    written: "Do not deploy, restart the workers.",
-  });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Do not deploy restart the workers. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("comma-negation-drop"), "filed");
-  assert.equal(f.replies.get("comma-negation-drop")?.deliveryReason, "incomplete-coverage");
-
-  // Written question turned into a spoken instruction ("Deploy to production?" vs "Deploy to production.") must NOT suppress;
-  // matching spoken question ("Deploy to production?") suppresses cleanly under unspoken.
-  request(f, "question-as-instruction", {
-    takeaway: "Deploy to production.",
-    covers: true,
-    written: "Deploy to production?",
-  });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Deploy to production. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("question-as-instruction"), "filed");
-  assert.equal(f.replies.get("question-as-instruction")?.deliveryReason, "incomplete-coverage");
-
-  request(f, "question-preserved", {
-    takeaway: "Deploy to production?",
-    covers: true,
-    written: "Deploy to production?",
-  });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Deploy to production?");
-  assert.equal(state("question-preserved"), undefined);
-  assert.equal(diagnosticFor("question-preserved"), "playback-finished");
-
-  // Sign flip in spoken takeaway ("5" vs written "-5") must NOT suppress under unspoken.
-  request(f, "sign-flip", { takeaway: "The balance is 5 dollars.", covers: true, written: "The balance is -5 dollars." });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "The balance is 5 dollars. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("sign-flip"), "filed");
-  assert.equal(f.replies.get("sign-flip")?.deliveryReason, "incomplete-coverage");
-
-  // Negation scope reversal ("Do not wait. Deploy to production." vs "Do not deploy to production.") must NOT suppress.
-  request(f, "negation-shift", {
-    takeaway: "Do not wait. Deploy to production.",
-    covers: true,
-    written: "Do not deploy to production.",
-  });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Do not wait. Deploy to production. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("negation-shift"), "filed");
-  assert.equal(f.replies.get("negation-shift")?.deliveryReason, "incomplete-coverage");
-
-  // Omitted comparison operator ("Target latency is 50 milliseconds." vs "Target latency is ≤ 50 milliseconds.") must NOT suppress.
-  request(f, "limit-drop", {
-    takeaway: "Target latency is 50 milliseconds.",
-    covers: true,
-    written: "Target latency is \u2264 50 milliseconds.",
-  });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Target latency is 50 milliseconds. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("limit-drop"), "filed");
-  assert.equal(f.replies.get("limit-drop")?.deliveryReason, "incomplete-coverage");
-
-  // Strikethrough withdrawn instruction must NOT suppress under unspoken.
   request(f, "strikethrough-drop", {
     takeaway: "Deploy to production. Deploy to staging.",
     covers: true,
@@ -625,83 +305,197 @@ test("A1: under focused-inbox, complete speech suppresses under unspoken, caveat
   assert.equal(state("strikethrough-drop"), "filed");
   assert.equal(f.replies.get("strikethrough-drop")?.deliveryReason, "incomplete-coverage");
 
-  // Subtraction without surrounding spaces ("8-3" vs spoken "8 3") must NOT suppress under unspoken.
-  request(f, "sub-no-space", {
-    takeaway: "8 3 equals 5.",
+  request(f, "strikethrough-inline-code-veto", {
+    takeaway: "Replaced old setting with new setting.",
     covers: true,
-    written: "8-3 equals 5.",
+    written: "Replaced ~~`old_setting`~~ with `new_setting`.",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "8 3 equals 5. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("sub-no-space"), "filed");
-  assert.equal(f.replies.get("sub-no-space")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Replaced old setting with new setting. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("strikethrough-inline-code-veto"), "filed");
+  assert.equal(f.replies.get("strikethrough-inline-code-veto")?.deliveryReason, "incomplete-coverage");
 
-  // Formula subtraction between letters ("x-y" vs "x y") and exponentiation ("2**3" vs "2 3") must NOT suppress.
-  request(f, "formula-sub", {
-    takeaway: "The formula is x y.",
+  request(f, "image-between-backticks-veto", {
+    takeaway: "See the diagram.",
     covers: true,
-    written: "The formula is x-y.",
+    written: "First note with ` unmatched.\n\n![diagram](diagram.png)\n\nSecond note with ` unmatched.",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "The formula is x y. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("formula-sub"), "filed");
-  assert.equal(f.replies.get("formula-sub")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "See the diagram. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("image-between-backticks-veto"), "filed");
+  assert.equal(f.replies.get("image-between-backticks-veto")?.deliveryReason, "incomplete-coverage");
 
-  request(f, "formula-exp", {
-    takeaway: "The result is 2 3.",
+  request(f, "short-table-veto", {
+    takeaway: "Build passed.",
     covers: true,
-    written: "The result is 2**3.",
+    written: "Name | Status\n- | -\nBuild | Passed",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "The result is 2 3. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("formula-exp"), "filed");
-  assert.equal(f.replies.get("formula-exp")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Build passed. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("short-table-veto"), "filed");
+  assert.equal(f.replies.get("short-table-veto")?.deliveryReason, "incomplete-coverage");
 
-  // En-dash numeric range omitted ("Ports 80 82 are reserved." / "Open ports 80, 85.") must NOT suppress.
-  request(f, "range-space-drop", {
-    takeaway: "Ports 80 82 are reserved.",
+  request(f, "nested-alt-image-veto", {
+    takeaway: "Build 42 chart attached.",
     covers: true,
-    written: "Ports 80\u201382 are reserved.",
+    written: "See ![Chart for [build 42]](chart.png).",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Ports 80 82 are reserved. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("range-space-drop"), "filed");
-  assert.equal(f.replies.get("range-space-drop")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Build 42 chart attached. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("nested-alt-image-veto"), "filed");
+  assert.equal(f.replies.get("nested-alt-image-veto")?.deliveryReason, "incomplete-coverage");
 
-  request(f, "range-comma-drop", {
-    takeaway: "Open ports 80, 85.",
+  request(f, "escaped-backticks-ok", {
+    takeaway: "Escaped backticks in prose.",
     covers: true,
-    written: "Open ports 80\u201385.",
+    written: "Escaped \\`` sequence beside ~~mask.",
   });
-  assert.equal(play(f.jobs.at(-1)!, "finished"), "Open ports 80, 85. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("range-comma-drop"), "filed");
-  assert.equal(f.replies.get("range-comma-drop")?.deliveryReason, "incomplete-coverage");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Escaped backticks in prose.");
+  assert.equal(state("escaped-backticks-ok"), undefined);
 
-  // 4-digit range ("Ports 8000–8002 are reserved.") also stays filed when spoken omits the range.
-  request(f, "range-8000-drop", {
-    takeaway: "Ports 8000 8002 are reserved.",
+  request(f, "line-start-triple-code-ok", {
+    takeaway: "Tests passed.",
     covers: true,
-    written: "Ports 8000\u20138002 are reserved.",
+    written: "```npm test``` passed.",
   });
-  play(f.jobs.at(-1)!, "finished");
-  assert.equal(state("range-8000-drop"), "filed");
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Tests passed.");
+  assert.equal(state("line-start-triple-code-ok"), undefined);
+
+  request(f, "list-image-between-backticks-veto", {
+    takeaway: "See the diagram.",
+    covers: true,
+    written: "- Note with ` unmatched.\n- ![diagram](diagram.png)\n- Another ` unmatched.",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "See the diagram. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("list-image-between-backticks-veto"), "filed");
+  assert.equal(f.replies.get("list-image-between-backticks-veto")?.deliveryReason, "incomplete-coverage");
+
+  request(f, "angle-dest-image-veto", {
+    takeaway: "Latency chart attached.",
+    covers: true,
+    written: "See ![chart](<chart(1.png>).",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Latency chart attached. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("angle-dest-image-veto"), "filed");
+  assert.equal(f.replies.get("angle-dest-image-veto")?.deliveryReason, "incomplete-coverage");
+
+  request(f, "backticked-ref-image-veto", {
+    takeaway: "Latency chart attached.",
+    covers: true,
+    written: "See ![chart][`plot`].\n\n[`plot`]: chart.png",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Latency chart attached. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("backticked-ref-image-veto"), "filed");
+  assert.equal(f.replies.get("backticked-ref-image-veto")?.deliveryReason, "incomplete-coverage");
+
+  request(f, "mismatched-table-ok", {
+    takeaway: "Build passed.",
+    covers: true,
+    written: "Name | Status | Extra\n- | -\nBuild | Passed",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Build passed.");
+  assert.equal(state("mismatched-table-ok"), undefined);
+
+  request(f, "setext-image-veto", {
+    takeaway: "Diagram attached.",
+    covers: true,
+    written: "Heading with `\n===\n![diagram](diagram.png)\nClosing `",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Diagram attached. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("setext-image-veto"), "filed");
+  assert.equal(f.replies.get("setext-image-veto")?.deliveryReason, "incomplete-coverage");
+
+  request(f, "quoted-title-image-veto", {
+    takeaway: "Latency chart attached.",
+    covers: true,
+    written: "See ![chart](chart.png \"Latency (draft\").",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Latency chart attached. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("quoted-title-image-veto"), "filed");
+  assert.equal(f.replies.get("quoted-title-image-veto")?.deliveryReason, "incomplete-coverage");
+
+  request(f, "link-dest-tildes-ok", {
+    takeaway: "Draft report linked.",
+    covers: true,
+    written: "See [report](https://example.com/~~draft~~).",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Draft report linked.");
+  assert.equal(state("link-dest-tildes-ok"), undefined);
+
+  request(f, "list-tildes-ok", {
+    takeaway: "Draft and released items.",
+    covers: true,
+    written: "- ~~draft\n- released~~",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Draft and released items.");
+  assert.equal(state("list-tildes-ok"), undefined);
+
+  request(f, "list-nested-heading-image-veto", {
+    takeaway: "Diagram attached.",
+    covers: true,
+    written: "- # Heading with `\n  ![diagram](diagram.png)\n  Closing `",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Diagram attached. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("list-nested-heading-image-veto"), "filed");
+  assert.equal(f.replies.get("list-nested-heading-image-veto")?.deliveryReason, "incomplete-coverage");
+
+  request(f, "image-title-backtick-veto", {
+    takeaway: "Draft chart attached.",
+    covers: true,
+    written: "![chart](chart.png \"Draft `\") and `follow-up",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Draft chart attached. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("image-title-backtick-veto"), "filed");
+  assert.equal(f.replies.get("image-title-backtick-veto")?.deliveryReason, "incomplete-coverage");
+
+  request(f, "link-title-image-syntax-ok", {
+    takeaway: "Report linked.",
+    covers: true,
+    written: "See [report](report.html \"![chart](chart.png)\").",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Report linked.");
+  assert.equal(state("link-title-image-syntax-ok"), undefined);
+
+  request(f, "lazy-blockquote-strike-veto", {
+    takeaway: "Old setting removed.",
+    covers: true,
+    written: "> ~~old\nsetting~~",
+  });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), "Old setting removed. " + REPLY_MORE_IN_INBOX);
+  assert.equal(state("lazy-blockquote-strike-veto"), "filed");
+  assert.equal(f.replies.get("lazy-blockquote-strike-veto")?.deliveryReason, "incomplete-coverage");
+
+  // Turning Focused Inbox off AFTER handoff still files a visual-block vetoed Reply cleanly.
+  request(f, "inflight-rollback-visual", {
+    takeaway: "CI passed.",
+    covers: true,
+    written: "~~Deploy to production.~~ Deploy to staging.",
+  });
+  const inflightJob = f.jobs.at(-1)!;
+  inflightJob.render();
+  inflightJob.handedOff?.();
+  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: false });
+  inflightJob.settled?.("finished");
+  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: true });
+  assert.equal(state("inflight-rollback-visual"), "filed", "rolling back focused-inbox after handoff still files visual-block veto");
+  assert.equal(f.replies.get("inflight-rollback-visual")?.deliveryReason, "incomplete-coverage");
 
   // Pre- vs post-64 KiB truncation pair: both finals have byte-for-byte identical 64 KiB stored
-  // prefixes that pass strict coverage; only the second adds a caveat beyond byte 65,536.
+  // prefixes; only the second appends a fenced code block beyond byte 65,536.
   const pad64k = " ".repeat(65_600);
   const cleanOver64k = "CI passed on the branch." + pad64k;
-  const caveatOver64k = "CI passed on the branch." + pad64k + " Except the voice spec was skipped.";
-  assert.equal(boundedReplyText(cleanOver64k).text, boundedReplyText(caveatOver64k).text);
+  const fenceOver64k = "CI passed on the branch." + pad64k + "\n```\nnpm test\n```";
+  assert.equal(boundedReplyText(cleanOver64k).text, boundedReplyText(fenceOver64k).text);
 
   request(f, "over64k-clean", { takeaway: "CI passed on the branch.", covers: true, written: cleanOver64k });
   assert.equal(play(f.jobs.at(-1)!, "finished"), "CI passed on the branch.");
   assert.equal(state("over64k-clean"), undefined, "fully covered >64 KiB final suppresses under unspoken");
   assert.equal(diagnosticFor("over64k-clean"), "playback-finished");
 
-  request(f, "caveat-64k", { takeaway: "CI passed on the branch.", covers: true, written: caveatOver64k });
+  request(f, "fence-64k", { takeaway: "CI passed on the branch.", covers: true, written: fenceOver64k });
   assert.equal(play(f.jobs.at(-1)!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("caveat-64k"), "filed");
-  const caveatItem = f.replies.get("caveat-64k")!;
-  assert.equal(caveatItem.deliveryReason, "incomplete-coverage");
-  assert.equal(caveatItem.truncated, true);
-  assert.ok(caveatItem.conversationKey?.startsWith("conv:"));
-  assert.equal(diagnosticFor("caveat-64k"), "filed");
+  assert.equal(state("fence-64k"), "filed");
+  const fenceItem = f.replies.get("fence-64k")!;
+  assert.equal(fenceItem.deliveryReason, "incomplete-coverage");
+  assert.equal(fenceItem.truncated, true);
+  assert.ok(fenceItem.conversationKey?.startsWith("conv:"));
+  assert.equal(diagnosticFor("fence-64k"), "filed");
 
   // Failed playback -> files once with playback-failed reason.
   request(f, "synth-fail", { takeaway: "CI passed on the branch.", covers: true, written: "CI passed on the branch." });
@@ -1215,9 +1009,9 @@ test("A2: held playback clears only its own proven duplicate under unspoken at b
     return queue.list().lines.at(-1)!;
   }
 
-  // 1. Exact duplicate held under unspoken -> filed immediately, proof never leaks to HeldLine, Play all clears ONLY it.
+  // 1. Complete duplicate held under unspoken -> filed immediately, proof never leaks to HeldLine, Play all clears ONLY it.
   const exactHold = confirmHeldReply("held-exact", "CI passed on the branch.", "CI passed on the branch.", true);
-  const caveatHold = confirmHeldReply("held-caveat", "CI passed.", "CI passed, except the voice spec was skipped.", true);
+  const caveatHold = confirmHeldReply("held-caveat", "CI passed.", "CI passed, except the voice spec was skipped.", false);
   // Neighboring Reply with no held match must never suffer collateral clearance.
   const alwaysHold = (() => {
     setVoiceConfig({ spokenReplies: { replyFiling: "always" } });
@@ -1414,180 +1208,55 @@ test("A2: held playback clears only its own proven duplicate under unspoken at b
   assert.equal(events.slice(eventsBeforeInsertFail).some(e => e.id === "held-insert-fail"), false);
   failInsert = false;
 
-  // Negation scope reversal held reply must never clear on complete held playback.
-  const negShiftHold = confirmHeldReply(
-    "held-neg-shift",
-    "Do not wait. Deploy to production.",
-    "Do not deploy to production.",
+  // Natural spoken paraphrase with covers: true and formatted written text clears on complete held playback.
+  const paraphraseHold = confirmHeldReply(
+    "held-paraphrase",
+    "Done. I opened the archived scout report in your browser.",
+    "Opened the archived Investigate recent Local Inspector failures scout report (report.html) in your default browser.",
     true,
     flakyQueue,
     flakyReplies,
   );
-  assert.equal(flakyQueue.play([negShiftHold.id]), null);
+  assert.equal(flakyQueue.play([paraphraseHold.id]), null);
   finishes.pop()!("finished");
-  assert.equal(state("held-neg-shift"), "filed", "negation scope shift must not clear held duplicate");
+  assert.equal(state("held-paraphrase"), "handled", "natural paraphrase with covers: true clears held duplicate");
 
-  // Case-sensitive values and quoted argument boundaries must NOT clear on held playback.
-  const caseHold = confirmHeldReply(
-    "held-case-sensitive",
-    "Set mode to prod.",
-    "Set MODE to Prod.",
+  // Non-speakable visual blocks (fenced code, table, image, strikethrough) and covers: false must NOT clear on held playback.
+  const fenceHold = confirmHeldReply(
+    "held-fence",
+    "Run the test command.",
+    "Run the test command:\n```\nnpm test\n```",
     true,
     flakyQueue,
     flakyReplies,
   );
-  assert.equal(flakyQueue.play([caseHold.id]), null);
+  assert.equal(flakyQueue.play([fenceHold.id]), null);
   finishes.pop()!("finished");
-  assert.equal(state("held-case-sensitive"), "filed", "case change in technical value must not clear held duplicate");
+  assert.equal(state("held-fence"), "filed", "fenced code block must not clear held duplicate");
 
-  const quoteHold = confirmHeldReply(
-    "held-quote-boundary",
-    "Pass dry run to the tool.",
-    "Pass \"dry run\" to the tool.",
+  const tableHold = confirmHeldReply(
+    "held-table",
+    "Lint passed.",
+    "| Check | Result |\n| --- | --- |\n| lint | pass |",
     true,
     flakyQueue,
     flakyReplies,
   );
-  assert.equal(flakyQueue.play([quoteHold.id]), null);
+  assert.equal(flakyQueue.play([tableHold.id]), null);
   finishes.pop()!("finished");
-  assert.equal(state("held-quote-boundary"), "filed", "dropped argument quotes must not clear held duplicate");
+  assert.equal(state("held-table"), "filed", "Markdown table must not clear held duplicate");
 
-  const quotedArticleHold = confirmHeldReply(
-    "held-quoted-article",
-    "Pass \"build\" to the tool.",
-    "Pass \"the build\" to the tool.",
+  const imageHold = confirmHeldReply(
+    "held-image",
+    "Latency dropped.",
+    "Latency dropped.\n![chart](chart.png)",
     true,
     flakyQueue,
     flakyReplies,
   );
-  assert.equal(flakyQueue.play([quotedArticleHold.id]), null);
+  assert.equal(flakyQueue.play([imageHold.id]), null);
   finishes.pop()!("finished");
-  assert.equal(state("held-quoted-article"), "filed", "dropped article inside quoted argument must not clear held duplicate");
-
-  const initialCaseHold = confirmHeldReply(
-    "held-initial-case",
-    "prod is ready.",
-    "Prod is ready.",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([initialCaseHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-initial-case"), "filed", "sentence-initial case change must not clear held duplicate");
-
-  const commaNegHold = confirmHeldReply(
-    "held-comma-negation",
-    "Do not deploy restart the workers.",
-    "Do not deploy, restart the workers.",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([commaNegHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-comma-negation"), "filed", "omitted comma before affirmative clause must not clear held duplicate");
-
-  // Written question turned into a spoken instruction ("Deploy to production?" vs "Deploy to production.") must NOT clear on held playback.
-  const questionHold = confirmHeldReply(
-    "held-question-as-instruction",
-    "Deploy to production.",
-    "Deploy to production?",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([questionHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-question-as-instruction"), "filed", "written question spoken as an instruction must not clear held duplicate");
-
-  // Quoted literal spacing/formatting and leading signed values must NOT clear on held playback.
-  const literalSpaceHold = confirmHeldReply(
-    "held-literal-space",
-    "Set the label to \"dry run\".",
-    "Set the label to \"dry  run\".",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([literalSpaceHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-literal-space"), "filed", "quoted literal double-space mismatch must not clear held duplicate");
-
-  const literalStarHold = confirmHeldReply(
-    "held-literal-star",
-    "Pass \"use beta\" to the tool.",
-    "Pass \"use *beta*\" to the tool.",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([literalStarHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-literal-star"), "filed", "quoted literal emphasis mismatch must not clear held duplicate");
-
-  const leadingSignHold = confirmHeldReply(
-    "held-leading-sign",
-    "5 dollars is the adjustment.",
-    "- 5 dollars is the adjustment.",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([leadingSignHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-leading-sign"), "filed", "leading signed value must not be stripped as a bullet or clear held duplicate");
-
-  const leadingMultiSpaceSignHold = confirmHeldReply(
-    "held-leading-multi-space-sign",
-    "5 dollars is the adjustment.",
-    "-  5 dollars is the adjustment.",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([leadingMultiSpaceSignHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-leading-multi-space-sign"), "filed", "leading signed value with multiple spaces must not clear held duplicate");
-
-  const combiningMarkHold = confirmHeldReply(
-    "held-combining-mark-drop",
-    "Use cafe as the label.",
-    "Use cafe\u0301 as the label.",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([combiningMarkHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-combining-mark-drop"), "filed", "omitted Unicode combining mark must not clear held duplicate");
-
-  // En-dash numeric range omitted ("Open ports 80, 85." vs "Open ports 80–85.") must NOT clear on held playback.
-  const rangeHold = confirmHeldReply(
-    "held-range-drop",
-    "Open ports 80, 85.",
-    "Open ports 80\u201385.",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(rangeHold.text, "Open ports 80, 85.");
-  assert.equal(flakyQueue.play([rangeHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-range-drop"), "filed", "omitted en-dash range must not clear held duplicate");
-
-  // Formula subtraction between letters ("x-y" vs "x y") must NOT clear on held playback.
-  const formulaSubHold = confirmHeldReply(
-    "held-formula-sub",
-    "The formula is x y.",
-    "The formula is x-y.",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([formulaSubHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-formula-sub"), "filed", "omitted formula subtraction operator must not clear held duplicate");
+  assert.equal(state("held-image"), "filed", "image must not clear held duplicate");
 
   // Strikethrough withdrawn instruction must NOT clear on held playback.
   const strikeHold = confirmHeldReply(
@@ -1601,19 +1270,6 @@ test("A2: held playback clears only its own proven duplicate under unspoken at b
   assert.equal(flakyQueue.play([strikeHold.id]), null);
   finishes.pop()!("finished");
   assert.equal(state("held-strikethrough"), "filed", "strikethrough withdrawal must not clear held duplicate");
-
-  // Omitted comparison operator ("Target latency is 50 milliseconds." vs "Target latency is ≤ 50 milliseconds.") must NOT clear on held playback.
-  const limitHold = confirmHeldReply(
-    "held-limit-drop",
-    "Target latency is 50 milliseconds.",
-    "Target latency is \u2264 50 milliseconds.",
-    true,
-    flakyQueue,
-    flakyReplies,
-  );
-  assert.equal(flakyQueue.play([limitHold.id]), null);
-  finishes.pop()!("finished");
-  assert.equal(state("held-limit-drop"), "filed", "omitted comparison operator must not clear held duplicate");
 
   // Longest supplied spoken version (`spoken-answer`): completed held playback of the matching
   // Detailed answer clears its Reply, while completed playback of the shorter takeaway fallback
@@ -1671,18 +1327,18 @@ test("A2: held playback clears only its own proven duplicate under unspoken at b
   assert.equal(state("held-short-fallback"), "filed", "shorter takeaway fallback must not clear Reply when spoken-answer was supplied");
   assert.equal(events.length, eventsBeforeShortFallback);
 
-  // Separated negative sign ("The balance is − 5 dollars." vs spoken "The balance is 5 dollars.") must NOT clear on held playback.
-  const sepSignHold = confirmHeldReply(
-    "held-sep-sign",
+  // Missing covers (`covers: false`) must NOT clear on held playback.
+  const noCoversHold = confirmHeldReply(
+    "held-no-covers",
     "The balance is 5 dollars.",
-    "The balance is \u2212 5 dollars.",
-    true,
+    "The balance is -5 dollars.",
+    false,
     flakyQueue,
     flakyReplies,
   );
-  assert.equal(flakyQueue.play([sepSignHold.id]), null);
+  assert.equal(flakyQueue.play([noCoversHold.id]), null);
   finishes.pop()!("finished");
-  assert.equal(state("held-sep-sign"), "filed", "separated sign flip must not clear held duplicate");
+  assert.equal(state("held-no-covers"), "filed", "missing covers must not clear held duplicate");
 
   // Failure to persist held-playback clearance AFTER markRead succeeds: audio read mark persists,
   // written Reply stays filed, and no removal event is emitted.
@@ -3668,7 +3324,7 @@ test("filing failure notice survives restart in Inbox snapshot when SQLite rejec
   const reqId = "r18-filing-and-notice-fail";
   request(f, reqId, {
     takeaway: "All green.",
-    covers: true,
+    covers: false,
     written: "All green. SECRET_FILING_FAILURE_TEXT must never appear in notices.",
   });
   const job = f.jobs.at(-1)!;
@@ -3914,7 +3570,7 @@ test("conversation final path strips validated <spoken> block for coverage: comp
   call.availability(true);
   assert.equal(call.change({ action: "start", generation: call.epoch, sessionId: f.sessionId }), null);
 
-  const driveConversationFinal = (reqId: string, writtenBody: string, spoken: string) => {
+  const driveConversationFinal = (reqId: string, writtenBody: string, spoken: string, covers = true) => {
     const startIdx = convJobs.length;
     const result = call.input.complete(
       ++hostUs,
@@ -3933,10 +3589,10 @@ test("conversation final path strips validated <spoken> block for coverage: comp
       final: true,
       writtenAnswer: fullText,
       takeaway: spoken,
-      covers: true,
+      covers,
     }, null, null, call)?.receipt;
     assert.ok(receipt);
-    f.replies.stage(f.sessionId, reqId, { takeaway: spoken, covers: true });
+    f.replies.stage(f.sessionId, reqId, { takeaway: spoken, covers });
     const native = toMessage({
       type: "assistant",
       uuid: reqId + "-final",
@@ -3951,19 +3607,35 @@ test("conversation final path strips validated <spoken> block for coverage: comp
     job.settled?.("finished");
   };
 
-  // Complete conversation final suppresses Reply under unspoken.
-  driveConversationFinal("conv-complete", "All checks passed on the branch.", "All checks passed on the branch.");
+  // Complete conversation final (including natural paraphrase + formatted prose) suppresses Reply under unspoken.
+  driveConversationFinal(
+    "conv-complete",
+    "All 12 checks passed on `main` (see [the log](https://ci.example.com/1)).",
+    "All twelve checks passed on the branch.",
+    true,
+  );
   assert.equal(state("conv-complete"), undefined);
   assert.equal(diagnosticFor("conv-complete"), "playback-finished");
 
-  // Identical spoken block with a written-only caveat files with incomplete-coverage.
+  // Conversation final without covers files with incomplete-coverage.
   driveConversationFinal(
     "conv-caveat",
     "All checks passed on the branch, except the voice spec was skipped.",
     "All checks passed on the branch.",
+    false,
   );
   assert.equal(state("conv-caveat"), "filed");
   assert.equal(f.replies.get("conv-caveat")?.deliveryReason, "incomplete-coverage");
+
+  // Conversation final with a written-only visual block files with incomplete-coverage even when covers: true.
+  driveConversationFinal(
+    "conv-fence",
+    "All checks passed.\n```\nnpm test\n```",
+    "All checks passed.",
+    true,
+  );
+  assert.equal(state("conv-fence"), "filed");
+  assert.equal(f.replies.get("conv-fence")?.deliveryReason, "incomplete-coverage");
 });
 
 test("ReplyCard renders safe delivery reason under focused-inbox only, and reportDrafts preserves vanished reply drafts without retargeting another reply", () => {

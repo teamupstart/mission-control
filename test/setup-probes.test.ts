@@ -9,6 +9,7 @@ import {
   CMUX_APP_REMEDY,
   CMUX_SOCKET_CONTROL_REMEDY,
   CODERABBIT_CHECK_REMEDY,
+  HERDR_DESKTOP_OPEN_REMEDY,
   HERDR_SERVER_REMEDY,
   ACTIVE_SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
@@ -74,6 +75,7 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
     installedBackend: async (id) => `/tools/${id}`,
     herdrServer: async () => ({ state: "ready", socket: "/run/herdr.sock", version: "0.9.0" }),
     cmuxControl: async () => ({ state: "ready", accessMode: "allowAll" }),
+    herdrDesktop: async () => ({ core: { state: "ready", version: "0.1.23" }, window: "open" }),
     ghBin: () => "/tools/gh",
     resolveBinPath: async (bin) => bin === "droid" ? "/tools/droid" : bin === "coderabbit" ? "/tools/coderabbit" : bin === "node" ? "/tools/node" : bin === "acli" ? "/tools/acli" : bin === "agy" ? "/tools/agy" : bin.startsWith("/tools/") ? bin : null,
     runCommand: async (bin, argv) => stubRun({ stdout: bin === "/tools/coderabbit" ? argv[0] === "--version" ? "0.9.1" : JSON.stringify({type:"status", authenticated:true}) : bin === "/tools/node" ? "24.0.0" : bin === "/tools/acli" ? ACLI_SIGNED_IN : bin === "/tools/agy" ? agyAnswer(argv) : "Logged in to github.com account operator", stderr: "", code: 0 }),
@@ -1019,4 +1021,45 @@ test("an untouched install reads no enterprise package catalog and shows no reco
   }));
   assert.ok(reads.some((path) => path.endsWith("enterprise-packages.json")), "switched on, the deployment's catalog is looked for");
   assert.ok(chosen.rows.some((row) => row.recommendations?.length), "and the bundled catalog's recommendation is listed");
+});
+
+test("Herdr Desktop is ready only with both CLIs, its core answering, and its window open", async () => {
+  assert.deepEqual((await probed("herdr-app")).status, {
+    state: "satisfied", evidence: "/tools/herdr-app (herdr-core 0.1.23)",
+  });
+
+  const closed = await probed("herdr-app", {
+    herdrDesktop: async () => ({ core: { state: "ready", version: "0.1.23" }, window: "closed" }),
+  });
+  assert.equal(closed.status.state, "needs-setup");
+  assert.match("why" in closed.status ? closed.status.why : "", /not open/);
+  assert.deepEqual(closed.remedy, HERDR_DESKTOP_OPEN_REMEDY);
+
+  const stopped = await probed("herdr-app", {
+    herdrDesktop: async () => ({ core: { state: "stopped" }, window: "open" }),
+  });
+  assert.match("why" in stopped.status ? stopped.status.why : "", /HC_SESSION/);
+  assert.deepEqual(stopped.remedy, HERDR_DESKTOP_OPEN_REMEDY);
+
+  const incompatible = await probed("herdr-app", {
+    herdrDesktop: async () => ({ core: { state: "failed", error: "herdr-core refused protocol generation 1" }, window: "open" }),
+  });
+  assert.deepEqual(incompatible.status, {
+    state: "needs-setup", why: "herdr-core refused protocol generation 1", evidence: "/tools/herdr-app",
+  });
+  assert.equal(incompatible.remedy, undefined, "opening the app cannot repair an incompatible core");
+});
+
+test("Herdr Desktop without hc names the missing tool and never reads the core", async () => {
+  let reads = 0;
+  const noCore = await probed("herdr-app", {
+    executableDiagnostic: async (id) => (id === "herdr-core" ? null : { path: `/tools/${id}`, source: "PATH" }),
+    herdrDesktop: async () => {
+      reads += 1;
+      return { core: { state: "ready", version: "0.1.23" }, window: "open" };
+    },
+  });
+  assert.equal(noCore.status.state, "needs-setup");
+  assert.match("why" in noCore.status ? noCore.status.why : "", /hc command was not found.*MISSION_HERDR_CORE_BIN/);
+  assert.equal(reads, 0);
 });

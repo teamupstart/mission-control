@@ -156,6 +156,14 @@ share generated version/protocol metadata. Production probe deadlines remain unc
 `test/e2e-native-terminal-probes.test.ts` drives the production adapters with JavaScript
 startup deliberately refused, covering ready, stopped, denied and incompatible states.
 
+Herdr Desktop is pinned to missing paths for every daemon. A spec opts into the fakes with
+`daemonEnv: { MC_E2E_HERDR_DESKTOP: "1" }`, and adds `MC_E2E_HERDR_DESKTOP_WINDOW: "closed"` to
+start with the window closed. `fake-herdr-desktop.cjs` is installed as `fake-herdr-app` (the CLI
+the daemon execs) and `fake-hc` (the core, started by the fixture on `$MISSION_HOME/hc.sock`). The
+core owns the window, spaces and terminals; the CLI forwards its argv to it. Every app call and
+core request is appended to `herdr-desktop.jsonl` in the record directory, and both refuse a
+socket outside `MISSION_HOME`. `specs/herdr-desktop-backend.spec.ts` drives it on macOS.
+
 An SDK invocation count must be attributed to the selected conversation's checkout. A model
 catalog refresh also starts an SDK subprocess in the temporary directory; it is not a session
 relaunch. The auth-recovery spec deliberately refreshes that catalog while recovering.

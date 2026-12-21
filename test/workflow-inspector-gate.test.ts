@@ -855,7 +855,7 @@ test("the automatic missing-PR policy sends one shipping handoff after a passed 
     );
     assert.equal(automatic.injected.length, 1);
     assert.match(automatic.injected[0]!, /^\/pull-request\n/);
-    assert.match(automatic.injected[0]!, /commit all reviewed work, push it, and open the pull request/);
+    assert.match(automatic.injected[0]!, /commit all reviewed work, push it, and create or update the pull request/);
   } finally {
     await automatic.manager.stop();
     setWorkflowPolicy({ liveEnabled: false, repoAllowlist: ["/repo"] });

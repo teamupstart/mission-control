@@ -437,7 +437,7 @@ test("inline Needs you: a count line, the focused item expanded even past the ro
   assert.match(all(first), /Question number 0\?/);
   assert.match(all(first), /\+3 more in the dashboard/);
 
-  // Focus the sixth item, which is past the budget (the way `/mission-dispatch {task}` opens one): it still
+  // Focus the sixth item, which is past the budget (the way `/mission-control-dispatch {task}` opens one): it still
   // draws, expanded, and the summary counts what is left.
   r.ctl.select("mc-w5");
   const view = r.draw("inline", 80);

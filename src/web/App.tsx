@@ -103,7 +103,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -861,6 +861,10 @@ export function App(): React.JSX.Element {
   }, []);
   // The report whose attached document the reader is showing, if any.
   const [documentReport, setDocumentReport] = useState<AgentReport | null>(null);
+  const inboxScouts = resolveFeatureFlag(INBOX_SCOUT_REPORTS_FLAG_ID, featureFlags);
+  useEffect(() => {
+    if (!inboxScouts && documentReport && !documentReport.document) setDocumentReport(null);
+  }, [inboxScouts, documentReport]);
   // Publish as scout's state per report id. Held here, not in the card, so a refusal or a request
   // still in flight survives the card being collapsed or the inbox being closed, until the next
   // attempt starts.
@@ -948,6 +952,7 @@ export function App(): React.JSX.Element {
   // re-renders the card alone; a send that is accepted clears it here.
   const reportControls = useMemo<InboxReportControls>(() => ({
     ...reportEntryControls,
+    archivesRevision,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
     // its agent exits or a resident is relaunched.
     targetFor: (report) => replyTarget(report, streamSessions, residentRuns),
@@ -1020,7 +1025,7 @@ export function App(): React.JSX.Element {
       refreshPinned(report.id);
       return null;
     },
-  }), [reportEntryControls, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
+  }), [reportEntryControls, archivesRevision, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Which half of the Console holds the keyboard: the rail selector, or the open
   // conversation reader. Tab hands it right, Shift+Tab (and Escape) hands it back. It
@@ -7142,7 +7147,7 @@ export function App(): React.JSX.Element {
               {/* Open report: an agent report's attached document, from its stored copy. Opened from
                   an inbox card or a conversation entry, so it sits over either. */}
               {documentReport && (
-                <ReportDocumentReader report={documentReport} onClose={() => setDocumentReport(null)} />
+                <ReportDocumentReader archivesRevision={archivesRevision} report={documentReport} onClose={() => setDocumentReport(null)} />
               )}
 
               {modalSession && (modalReviews.length > 0 || modalDialog) && (

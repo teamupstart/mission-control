@@ -560,9 +560,9 @@ test("the inbox pane survives /clear, and a session that exits tears it down", a
 
 // The launcher's own command carries the inbox words: `inbox` and `check` open the pane and put the
 // keyboard on it, `pane` shows or hides it, and none of them touches the daemon's launcher routes.
-const DISPATCH = (args: string) => ({ command: "mission-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
+const DISPATCH = (args: string) => ({ command: "mission-control-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
 
-test("/mission-dispatch inbox and check open the pane with the keyboard on it, and pane shows it", async ($, on) => {
+test("/mission-control-dispatch inbox and check open the pane with the keyboard on it, and pane shows it", async ($, on) => {
   const opened: { focus?: boolean }[] = [];
   const clock = world(on, [], opened);
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });

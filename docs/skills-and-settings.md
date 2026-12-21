@@ -754,10 +754,9 @@ the consequence is on screen before you go and look at the Board. Two deliberate
 The **attention flags** - a draft or escalated note, a review, a queued turn, a pull request,
 an Inspector verdict, a recurring mission, an ensemble - are not on the list and cannot be
 switched off, so no setting can make a session that needs you look like one that does not.
-And the **shipped defaults draw the card the previous release drew**: everything that was on
-a card is still on it, and the one genuinely new item, the **worktree**, starts off. Turn it
-on and the card prints the checkout's directory name with the full path on hover, which is a
-fact the console detail used to be the only place to read.
+See [Layout](ui.md#layout-console-or-board-in-settings) for which board-card and
+conversation-header items start off by default, how existing profiles migrate on upgrade,
+and what turning **Worktree** on shows.
 
 The same panel holds two **Task type** pickers, one under **Board card** and one under
 **Conversation header**. Every task is marked with its kind, `ship` included, and these choose

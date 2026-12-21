@@ -1408,7 +1408,12 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("hidden-item booleans agree with both persisted visibility lists", async () => {
-    for (const [owner, id] of [["hiddenDisplayItems", "model"], ["hiddenTopbarItems", "sessions"]] as const) {
+    for (const [owner, id] of [
+      ["hiddenDisplayItems", "model"],
+      ["hiddenDisplayItems", "mode"],
+      ["hiddenDisplayItems", "detailMode"],
+      ["hiddenTopbarItems", "sessions"],
+    ] as const) {
       const key = `ui.${owner}.${id}`;
       for (const hidden of [true, false]) {
         assert.deepEqual(await call(claude, { ...set, key, value: hidden }), { ok: true, operation: "set", key, value: hidden });

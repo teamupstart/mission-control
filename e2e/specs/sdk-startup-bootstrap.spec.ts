@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
@@ -12,7 +12,6 @@ const TASK = "prove the Board renders while SDK restoration is pending";
 
 test.use({
   daemonEnv: {
-    MC_E2E_CODEX_RESUME_DELAY_MS: "8000",
     MC_E2E_CODEX_THREAD_ID: "01999999-2222-7000-8000-000000000001",
   },
 });
@@ -88,12 +87,13 @@ test("the built Board is usable while a persisted SDK driver restores", async ({
   // its ordinary empty state rather than becoming a blank screen while the driver is absent.
   await useLayout(dashboard, daemon, "console");
   await daemon.crash();
-  await daemon.restart();
+  const releaseFile = join(daemon.recordDir, "codex", "release-resume");
+  await daemon.restart({ MC_E2E_CODEX_RESUME_RELEASE_FILE: releaseFile });
 
   await expect.poll(() => resumePhase(daemon, "started")).toBe(true);
   expect(
     resumePhase(daemon, "completed"),
-    "health should answer before the delayed native resume handshake completes",
+    "health should answer before the native resume handshake is released",
   ).toBe(false);
 
   await dashboard.reload();
@@ -141,6 +141,9 @@ test("the built Board is usable while a persisted SDK driver restores", async ({
     console.log("CAPTURED e2e/.artifacts/sdk-startup-bootstrap/restoring-board.png");
   }
 
+  // Keep the real daemon in the restoring phase through both layouts and the filter round trip.
+  expect(resumePhase(daemon, "completed"), "resume must wait until the test releases it").toBe(false);
+  writeFileSync(releaseFile, "");
   await expect.poll(() => resumePhase(daemon, "completed"), { timeout: 15_000 }).toBe(true);
   await expect(restoring).toBeHidden();
   const idle = dashboard.locator("section.board-col.tone-idle");

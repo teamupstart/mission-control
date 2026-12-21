@@ -575,6 +575,7 @@ export function ConsoleDetail({
   const shown = useDisplayItems();
   const showPath = shown("detailPath");
   const showBranch = shown("detailBranch") && Boolean(workspaceBranch);
+  const showMode = shown("detailMode");
   // `silent` is already true for a session with no task, so this needs no separate guard.
   const showTaskChip = !pill.silent;
   const showRepoPrs = (session.task?.repoPrs.length ?? 0) > 0;
@@ -810,7 +811,7 @@ export function ConsoleDetail({
             that offers them. */}
         <RemoteControlSwitch rc={remoteControl} />
         <RemoteControlTerminalButton session={session} rc={remoteControl} />
-        <ModePicker session={session} />
+        {showMode && <ModePicker session={session} />}
         <RuntimeMetaRow meta={session.meta} session={session} />
         <CostChip cost={session.cost} />
       </header>

@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { ArchiveDetail } from "../src/shared/archives.ts";
+import { companionId } from "../src/web/components/scouts/ScoutArtifactPreview.tsx";
 import { ScoutReader } from "../src/web/components/scouts/ScoutReader.tsx";
 
 const ORIGINAL = 'Trace <script>alert("initial")</script>\nwithout treating **this** as Markdown.';
@@ -53,6 +54,21 @@ function detail(over: Partial<ArchiveDetail> = {}): ArchiveDetail {
     ...over,
   };
 }
+
+test("scout links use the active companion directory and only resolve to captured ids", () => {
+  const from = {
+    id: "notes", role: "report_companion" as const, archivePath: "report/data/notes.md",
+    repoSlot: null, originalPath: null, bytes: 1, sha256: "", mediaType: "text/markdown",
+  };
+  const rows = { ...from, id: "rows", archivePath: "report/data/row one.csv" };
+  const archive = detail({ artifacts: [from, rows] });
+  assert.equal(companionId(archive, from, "row%20one.csv#results"), "rows");
+  for (const href of ["missing.csv", "#results", "https://example.org/report/data/notes.md",
+    "//example.org/report/data/notes.md", "/report/data/notes.md", "file:/report/data/notes.md",
+    "javascript:alert(1)", "bad%encoding", "../../outside.csv"]) {
+    assert.equal(companionId(archive, from, href), undefined, href);
+  }
+});
 
 function render(archive: ArchiveDetail, renaming = false): string {
   return renderToStaticMarkup(

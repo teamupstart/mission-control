@@ -31,6 +31,7 @@ import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { getAppConfig } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { clearGeminiAuthState } from "./gemini-auth-state.ts";
 
 // The LLM config: a schema-validated blob over the `app_config` KV, mirroring
 // `foreman/config.ts` and `inspector/config.ts`, so a new key needs no migration - Zod's
@@ -84,6 +85,9 @@ export function setLlmConfig(patch: LlmConfigPatch): LlmConfig {
   };
   const next = LlmConfigSchema.parse({ ...before, ...patch, ...merged });
   persistConfigPatch(CONFIG_ENTRY, before, next, patch, Object.keys(merged));
+  if (before.runner !== next.runner || before.geminiTransport !== next.geminiTransport) {
+    clearGeminiAuthState();
+  }
   return next;
 }
 

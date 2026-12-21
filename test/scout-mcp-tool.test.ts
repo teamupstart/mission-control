@@ -9,6 +9,7 @@ import { tempDir } from "./temp-root.mjs";
 
 test("the scout MCP tool gates older daemons, refreshes session authority, and never completes work", { timeout: 60_000 }, async () => {
   const home = tempDir("mission-scout-mcp-");
+  let inboxSupported = false;
   let supported = false;
   let explicitSupported = false;
   const submissions: { body: Record<string, unknown>; authority: unknown }[] = [];
@@ -18,10 +19,10 @@ test("the scout MCP tool gates older daemons, refreshes session authority, and n
     req.on("end", () => {
       res.setHeader("content-type", "application/json");
       if (req.url === "/api/health") {
-        res.end(JSON.stringify({ service: "mission-control", capabilities: [...(supported ? ["multiple-scout-reports-v1"] : []), ...(explicitSupported ? ["explicit-scout-files-v1"] : [])] }));
+        res.end(JSON.stringify({ service: "mission-control", capabilities: [...(inboxSupported ? ["inbox-scout-reports-v1"] : []), ...(supported ? ["multiple-scout-reports-v1"] : []), ...(explicitSupported ? ["explicit-scout-files-v1"] : [])] }));
       } else if (req.url === "/mcp/scouts/submit") {
         submissions.push({ body: JSON.parse(body), authority: req.headers["x-mission-scout-credential"] });
-        res.end(JSON.stringify({ replayed: submissions.length > 1, archive: { key: "producer~report", artifactCount: 2, captureStatus: "complete" } }));
+        res.end(JSON.stringify({ reportId: inboxSupported ? "r-41" : undefined, replayed: submissions.length > 1, archive: { key: "producer~report", artifactCount: 2, captureStatus: "complete" } }));
       } else {
         res.statusCode = 500; res.end("unexpected request");
       }
@@ -76,6 +77,13 @@ test("the scout MCP tool gates older daemons, refreshes session authority, and n
     assert.notEqual(submissions[0]?.authority, submissions[2]?.authority);
     assert.match(JSON.stringify(retry.content), /Edited source bytes were not republished/);
     assert.match(JSON.stringify(retry.content), /#\/scouts\/producer~report/);
+    const send = () => client.callTool({ name: "submit_scout_artifacts", arguments: { ...args, files, sendToInbox: true } });
+    assert.equal((await send()).isError, true);
+    assert.equal(submissions.length, 3, "never downgrade Inbox delivery to archive only");
+    inboxSupported = true;
+    assert.match(JSON.stringify((await send()).content), /Inbox report: r-41/);
+    assert.equal(submissions[3]?.body.sendToInbox, true);
+    assert.deepEqual(submissions[3]?.body.files, files);
   } finally {
     await client.close();
     await new Promise<void>((resolve) => daemon.close(() => resolve()));

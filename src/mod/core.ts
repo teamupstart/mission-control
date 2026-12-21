@@ -48,7 +48,7 @@ export interface ModCore {
   tick: () => Promise<void>;
   /** The person submitted a prompt: the banner has done its job. */
   promptSubmitted: () => void;
-  /** Opens the pane on Needs you with focus: `/mission-dispatch inbox`. */
+  /** Opens the pane on Needs you with focus: `/mission-control-dispatch inbox`. */
   openNeedsYou: () => Promise<void>;
   /**
    * The one pane toggle (spec 7.22): the band's `1` button. Closed opens the pane on Needs you with focus; open
@@ -60,7 +60,7 @@ export interface ModCore {
   paneStateChanged: () => void;
   /** The person closed the pane themselves (ctrl+x x, Esc): the automatic open must not bring it back. */
   paneClosedByPerson: () => void;
-  /** The launcher threw (7.4): draws the one line pointing to /mission-dispatch, unless the connection's own line is up. */
+  /** The launcher threw (7.4): draws the one line pointing to /mission-control-dispatch, unless the connection's own line is up. */
   launcherFailed: () => void;
   phase: () => CorePhase;
   /** The inbox the last successful poll read. */
@@ -336,7 +336,7 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     },
     paneStateChanged: () => {
       if (stopped) return;
-      // Any close this core did not make (`/mission-dispatch pane`, the person's own key) is a dismissal, so the
+      // Any close this core did not make (`/mission-control-dispatch pane`, the person's own key) is a dismissal, so the
       // poll and a reconnect never open the pane again behind them; an open clears it.
       const open = host.paneIsOpen();
       if (lastPaneOpen && !open && !closingSelf) {

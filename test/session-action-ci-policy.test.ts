@@ -148,7 +148,7 @@ test("no-change workflow packets leave out publication, base and CI guidance", (
     skillCommand: packet.skillCommand, workflowEvidence: true });
   for (const payload of [action.payload, inspector.payload]) {
     assert.match(payload, /Return a no-change result and leave GitHub untouched/);
-    assert.doesNotMatch(payload, /get_pull_request_policy|get_pull_request_writing|publication verification|repair mismatches|CI follow-through|Create the pull request on staging|Prepare the reviewed work for|push it, and open/);
+    assert.doesNotMatch(payload, /get_pull_request_policy|get_pull_request_writing|publication verification|repair mismatches|CI follow-through|Create the pull request on staging|Prepare the reviewed work for|push it, and (?:open|create or update)/);
   }
 });
 

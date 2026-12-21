@@ -50,7 +50,7 @@ interface MacScript {
   open?: (args: string[]) => void;
   lsregisterCode?: number;
   /** How long `lsappinfo` takes; a budget shorter than this is killed, as the real ops do. */
-  lsappinfoMs?: number;
+  lsappinfoMs?: number | (() => number);
   /** `lsappinfo`'s exit status at a given (scripted) time; non-zero is an inspection failure, not a time limit. */
   lsappinfoCode?: (now: number) => number;
   /** The kernel's argv per pid: undefined once exited, null when unreadable. A function sees each read in order. */
@@ -92,7 +92,7 @@ function scriptedMac(script: MacScript) {
     run: async (command, args, timeout) => {
       calls.push(`${command.split('/').at(-1)} ${args.join(' ')}`);
       if (command.endsWith('/lsappinfo')) {
-        const cost = script.lsappinfoMs ?? 0;
+        const cost = typeof script.lsappinfoMs === 'function' ? script.lsappinfoMs() : script.lsappinfoMs ?? 0;
         const code = script.lsappinfoCode?.(now) ?? 0;
         if (code !== 0) { now += cost; return {code, stdout: ''}; }
         if (timeout !== undefined && cost > timeout) {
@@ -687,4 +687,52 @@ test('a failed launch preparation still fails the reopen when no restored app re
   const ports = migrationRuntimePorts({port: 1, timeout: 2_000, mac, ld: refusingLaunchd, home: f.root});
   await assert.rejects(ports.launchSource(f.plan.source), {message: 'Could not inspect macOS launch state. Check launchctl and lsappinfo before retrying.'});
   assert.ok(!calls.some((call) => call.startsWith('open ')));
+});
+
+test('a probe that ran out of a full budget is reported as the time limit it hit, not as the instance an earlier probe saw', async () => {
+  const bundle = '/Users/test/Applications/Mission Control.app';
+  // The first look finds a running instance; the next lsappinfo hangs for the rest of the deadline,
+  // so nothing says whether that instance is still running.
+  let probes = 0;
+  const {mac} = scriptedMac({apps: () => registration(bundle, 42), processes: () => `42 1 S ${bundle}/Contents/MacOS/Mission Control\n`,
+    lsappinfoMs: () => (++probes === 1 ? 0 : Number.POSITIVE_INFINITY)});
+  await assert.rejects(prepareAppLaunch(bundle, mac), {message: 'Could not inspect macOS launch state within the time limit (lsappinfo).'});
+});
+
+test('a late startup of an earlier attempt never removes the current attempt\'s launch record', async (t) => {
+  const f = inPlaceFixture(t);
+  await interruptedAtLaunch(f);
+  // Recovery of the current attempt has claimed the record.
+  const record = join(f.stateDirectory, MIGRATION_LAUNCH);
+  const claim = JSON.stringify({nonce: f.plan.nonce, abandoned: true, pid: process.pid});
+  writeFileSync(record, claim, {mode: 0o600});
+  // To the earlier attempt's startup that record names another attempt, so it reads as obsolete.
+  const earlier = {...f.plan, nonce: 'e'.repeat(64)};
+  assert.throws(() => recordMigrationLaunch(earlier), /rolled back/);
+  assert.equal(readFileSync(record, 'utf8'), claim, 'an earlier attempt removed this attempt\'s claim');
+});
+
+test('clearing an obsolete record never removes a record another writer of this attempt just published', async (t) => {
+  const f = inPlaceFixture(t);
+  await interruptedAtLaunch(f);
+  const record = join(f.stateDirectory, MIGRATION_LAUNCH);
+  writeFileSync(record, JSON.stringify(obsoleteRecord(f.plan)), {mode: 0o600});
+  const claim = JSON.stringify({nonce: f.plan.nonce, abandoned: true, pid: process.pid});
+  // The moment this launch has read the obsolete record, recovery clears it and publishes its claim.
+  const read = fs.readFileSync;
+  let raced = false;
+  t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+    const result = read(...args);
+    if (!raced && String(args[0]) === record) {
+      raced = true;
+      fs.rmSync(record);
+      writeFileSync(record, claim, {mode: 0o600});
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => recordMigrationLaunch(f.plan), /rolled back/); }
+  finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.ok(raced, 'the launch never read the obsolete record');
+  assert.equal(readFileSync(record, 'utf8'), claim, 'the claim recovery published was removed as obsolete');
 });

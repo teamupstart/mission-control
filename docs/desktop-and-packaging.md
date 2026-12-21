@@ -655,7 +655,11 @@ record. The restore removes any sibling a killed writer left. A record that name
 or cannot be parsed, is obsolete: a late startup of an earlier attempt that published after the
 next update cleared the path and died before its journal check, or an older build killed while it
 wrote. It cannot vouch for this attempt, so either writer of this attempt clears it once before
-publishing its own, and the scan still finds whatever process wrote it. A target that published its
+publishing its own, and the scan still finds whatever process wrote it. Only the attempt the
+journal names clears anything: to a late startup of an earlier attempt, the current attempt's own
+record reads as obsolete, so that startup refuses before it touches the path. And a clearing
+removes only the exact record it read. It renames the record aside and links back whatever else it
+took, so a record another writer of this attempt published a moment earlier is never removed. A target that published its
 record reads the journal again: if a rollback archived it meanwhile, or finished it, the target
 withdraws its record and refuses to start. The rollback archives the journal before it removes
 its claim, so a launch that resumes after that cannot register.
@@ -847,9 +851,10 @@ row when three in-place updates in a row waited it out on 2026-12-21 was not est
 launches a fresh instance while such a row remains, and LaunchServices then replaces the row with
 the new pid. A timeout names the pid that
 is still running. When a wait's last probe is cut short by the little that remains of its deadline,
-the wait reports what still held rather than that probe's time limit. Only a probe killed for
-running past its budget gives way like this; any other inspection failure is reported as itself,
-however close to the deadline. The helper then rechecks
+the wait reports what still held rather than that probe's time limit. Only a probe handed less
+than a second, and killed for running past it, gives way like this. A probe that had a fair budget
+and still ran out hung, which says nothing about what an earlier probe saw, so it is reported as a
+time limit, and any other inspection failure is reported as itself, however close to the deadline. The helper then rechecks
 launch conflicts and calls `open` on the exact bundle. It never directly executes the application
 binary or requests a new instance with `open -n`.
 

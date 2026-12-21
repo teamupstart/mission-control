@@ -30,6 +30,12 @@ export const COMMAND_TIMEOUT_MS = 15_000;
 export const LAUNCH_INSPECTION_TIMEOUT_MS = 60_000;
 const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const POLL_MS = 250;
+/**
+ * A probe handed less than this is starved by its deadline: a healthy `lsappinfo` or `ps` answers
+ * in well under it, so running out of such a sliver says nothing about the Mac. A probe that had
+ * at least this long and still ran out is a real hang (see `poll`).
+ */
+const STARVED_PROBE_MS = 4 * POLL_MS;
 export const launchAckPath = (directory, nonce) => join(directory, `update-launch-${nonce}.json`);
 export function updateProgressRequestPath(directory, nonce) {
   if (!/^[a-f0-9]{64}$/.test(nonce)) throw new Error('Invalid update progress identity');
@@ -642,14 +648,16 @@ async function poll(ops, timeout, check, message) {
   do {
     let done;
     // The rest of the deadline, for the reason `inspectAppLaunch` gives.
-    try { done = await check(Math.max(1, deadline - ops.now())); }
+    const budget = Math.max(1, deadline - ops.now());
+    try { done = await check(budget); }
     catch (error) {
-      // The last probe gets only the sliver of the deadline left after the final sleep - often
+      // The last probe can get only the sliver of the deadline left after the final sleep - often
       // less than a healthy `lsappinfo` takes - and a probe out of time rejects. Once an earlier
       // probe has answered, that one rejection means only that the condition still held at the
-      // deadline, so the wait's own message, which says what held, is the one reported. Any
-      // other failure, however close to the deadline, is a real inspection error and surfaces.
-      if (error?.timedOut === true && answered && deadline - ops.now() < POLL_MS) break;
+      // deadline, so the wait's own message, which says what held, is the one reported. A probe
+      // that had a fair budget and still ran out of it hung, which says nothing about what an
+      // earlier probe saw, and is reported as itself, as is any other failure.
+      if (error?.timedOut === true && answered && budget < STARVED_PROBE_MS) break;
       throw error;
     }
     if (done) return;

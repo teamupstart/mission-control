@@ -4,7 +4,7 @@ import { spawnBundledUpdateHelper } from "./update-helper-runtime.mjs";
 import { APP_ID, assertSafeAppLaunch, COMMAND_TIMEOUT_MS, findMigrationLaunches, prepareAppLaunch, realMacAppOps, parseLaunchServices, parseAppProcesses, runningRegistrations, updateProgressRequestPath } from "./mac-app-lifecycle.mjs";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, linkSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
@@ -124,6 +124,9 @@ export function migrationRecoveryAdvice(plan) {
     : "Close the personal app, then reopen the retained system app to recover.";
 }
 
+/** The same bound `readMigrationJson` holds every migration record to. */
+const MAX_LAUNCH_RECORD_BYTES = 256 * 1024;
+
 /** Stages at which the new build is in place and this attempt may have opened it. */
 const LAUNCHABLE_STAGES = ["target-staged", "target-launching"];
 
@@ -139,14 +142,18 @@ const LAUNCHABLE_STAGES = ["target-staged", "target-launching"];
  */
 function readLaunchRecord(plan) {
   const path = join(plan.stateDirectory, MIGRATION_LAUNCH);
-  if (!existsSync(path)) return null;
+  const stats = lstatSync(path, {throwIfNoEntry: false});
+  if (!stats) return null;
+  if (!stats.isFile() || stats.isSymbolicLink() || stats.size > MAX_LAUNCH_RECORD_BYTES) throw new Error("The migration record is not a bounded regular file.");
+  // One read, kept with what it decided, so a removal can prove it removes exactly this record.
+  const text = readFileSync(path, "utf8");
   let record;
-  try { record = readMigrationJson(path); }
+  try { record = JSON.parse(text); }
   catch (error) {
-    if (error instanceof SyntaxError) return {obsolete: true};
+    if (error instanceof SyntaxError) return {obsolete: true, text};
     throw error;
   }
-  if (record?.nonce !== plan.nonce) return {obsolete: true};
+  if (record?.nonce !== plan.nonce) return {obsolete: true, text};
   if (record.abandoned === true) return {abandoned: true};
   if (record.bundle !== plan.target || record.commit !== plan.targetIdentity.commit || record.stateDirectory !== plan.stateDirectory || !Number.isInteger(record.pid) || record.pid < 1 || typeof record.identity !== "string" || !record.identity) throw new Error("The personal app launch identity does not match this attempt.");
   return record;
@@ -186,9 +193,13 @@ function claimLaunchRecord(plan) {
 
 /**
  * Publish `value` as this attempt's launch record. When the path already holds an obsolete record
- * (`readLaunchRecord`), that one is cleared, once, and the path decides again; the attempt's own
- * writers are the only ones left to race for it. Returns null when `value` was published, or the
- * record that holds the path instead.
+ * (`readLaunchRecord`), that one is cleared, once, and the path decides again. Returns null when
+ * `value` was published, or the record that holds the path instead.
+ *
+ * Only a writer of the attempt the journal names may call this: to a late startup of an earlier
+ * attempt the current attempt's own record reads as obsolete (`recordMigrationLaunch` checks
+ * first). And the clearing removes only the exact record that was read: another writer of this
+ * attempt may have cleared it and published in between (`removeIfUnchanged`).
  */
 function publishOverObsolete(plan, value) {
   for (let attempt = 0; ; attempt++) {
@@ -199,8 +210,32 @@ function publishOverObsolete(plan, value) {
       if (error?.code !== "EEXIST") throw error;
       const current = readLaunchRecord(plan);
       if (!current?.obsolete || attempt > 0) return current;
-      rmSync(join(plan.stateDirectory, MIGRATION_LAUNCH), {force: true});
+      removeIfUnchanged(plan, current.text);
     }
+  }
+}
+
+/**
+ * Remove the launch record only while it is still exactly `text`. The record is first renamed to a
+ * private sibling, which takes whatever holds the path at that instant in one step; if that is not
+ * the record judged obsolete, it is linked straight back. A record a writer published in the
+ * moment between is then the one left on the path, and its loser is found by the argv scan like
+ * any other launch of this attempt. The sibling has the name `removeLaunchRecords` sweeps.
+ */
+function removeIfUnchanged(plan, text) {
+  const path = join(plan.stateDirectory, MIGRATION_LAUNCH);
+  const aside = `${path}.${randomBytes(16).toString("hex")}.tmp`;
+  try { renameSync(path, aside); }
+  catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  try {
+    if (readFileSync(aside, "utf8") === text) return;
+    try { linkSync(aside, path); }
+    catch (error) { if (error?.code !== "EEXIST") throw error; }
+  } finally {
+    rmSync(aside, {force: true});
   }
 }
 
@@ -356,6 +391,9 @@ export function recordMigrationLaunch(plan) {
   const refused = () => new Error(`This launch arrived after the update was already being rolled back, so it will not start. ${migrationRecoveryAdvice(plan)}`);
   const record = {nonce: plan.nonce, pid: process.pid, identity, bundle: plan.target,
     commit: plan.targetIdentity.commit, stateDirectory: plan.stateDirectory};
+  // A launch of an attempt that is no longer the pending one touches nothing: to it, the current
+  // attempt's own record reads as obsolete, and clearing it would remove that attempt's claim.
+  if (!launchStillPending(plan)) throw refused();
   // A recovery's claim, or another launch of this attempt, holds the path: refused. A record an
   // earlier attempt left behind does not stop this one (`publishOverObsolete`).
   if (publishOverObsolete(plan, record)) throw refused();

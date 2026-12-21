@@ -375,7 +375,9 @@ stage of [task shaping](task-shaping.md) records a skill routed with that point 
 
 How a running session picks up changes depends on its harness and runtime.
 
-- Claude Code gets `/reload-skills` when Mission Control can safely send it. Codex watches
+- Claude Code terminal sessions get `/reload-skills` when Mission Control can safely send
+  it; embedded Claude Code (Agent SDK) sessions pick up skill-folder changes automatically
+  through Claude Code's live watcher and do not wait on `/reload-skills`. Codex watches
   its skill roots and needs no reload command.
 - A Mission Control Pi terminal session gets `/reload` when its transcript confirms it is
   idle. Embedded Pi and hand-started Pi sessions read changes at their next launch.
@@ -389,10 +391,11 @@ How a running session picks up changes depends on its harness and runtime.
   are model-invoked, so each row carries an **enforcement badge** saying which rung it
   sits on. "When relevant" means exactly that.
 - **The "N sessions will pick this up" count is about the reload nudge, not about
-  reach.** It counts the sessions the daemon will type at, which is the ones whose harness
-  declares a reload command and whose per-session readiness source is currently available.
-  It excludes Codex sessions that watch automatically and operator-started Pi sessions that
-  require a restart, while counting identity-bound dispatched Pi sessions.
+  reach.** It counts the sessions the daemon will type at, which is the terminal sessions
+  whose harness declares a reload command for that runtime and whose per-session readiness
+  source is currently available. It excludes Codex and embedded Claude Code sessions that
+  watch automatically, plus embedded and operator-started Pi sessions that require a
+  restart, while counting identity-bound dispatched Pi terminal sessions.
 
 <a id="session-scoped-skills-preview"></a>
 
@@ -476,13 +479,14 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   `additionalDirectories`. Claude Code loads that folder's `.claude/skills` under the skills'
   own names, so `/<name>` and `/reload-skills` are unchanged. Measured against Claude Code
   2.1.341: a skill added to or removed from the folder is picked up live, and `/reload-skills`
-  re-reads it too.
+  re-reads it too. Terminal sessions still receive `/reload-skills` when idle; SDK sessions
+  rely on Claude Code's live watcher without `/reload-skills` being injected or required.
 - **How it reaches a Pi session.** Terminal launches and resumes add `--skill <folder>/pi`;
   Pi loads every skill beneath a folder named that way, as `/skill:<name>`, and `/reload`
   re-reads it. SDK launches, relaunches, clears and restores pass the same folder to Pi's
-  resource loader as `additionalSkillPaths`. The pinned SDK has a loader reload, but the
-  reload loop reaches an embedded session by sending `/reload` as a turn, which the SDK does not
-  run as a command, so an embedded Pi session reads its folder at its next launch.
+  resource loader as `additionalSkillPaths`. Because embedded Pi sessions do not take
+  `/reload` as a live reload command, an embedded Pi session reads its folder at its next
+  launch.
 - **How it reaches a Gemini session.** A launch with a folder starts agy from a private
   `--gemini-dir` (`agy-gemini-dir` in the launch's state home, `agy-home.ts`): links back to
   every entry of your `~/.gemini`, with `skills` a real folder holding a link to each entry of
@@ -519,8 +523,9 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   instead.
 - **Toggles.** A Skills change updates every live session's folder after the links are
   reconciled. A folder that
-  moved bumps the skills generation like a link change does, so the reload loop owes those
-  sessions their harness's reload (`/reload-skills`, `/reload`) exactly as before.
+  moved bumps the skills generation like a link change does, so the reload loop owes terminal
+  sessions of reload-capable harnesses their reload (`/reload-skills`, `/reload`), while
+  Claude SDK and Codex sessions pick up folder changes live without a reload command.
 - **Lifetime.** A terminal session's folder belongs to its launch's private state home and lives
   as long as that home, which the launch wrapper removes only after the agent exits, across
   daemon restarts. A Gemini session's private `--gemini-dir` lives in its state home and goes
@@ -534,7 +539,10 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   an instruction it cannot follow. A folder its launch did not carry is never left on disk, so
   discovery cannot tie a session to it. Before typing a skill invocation into a live session, the
   gate accepts a skill the session's folder holds **or** one a global link delivers to it, and
-  refuses only when neither does.
+  refuses only when neither does. If skills changed after the session started, terminal sessions
+  with a reload command wait for that reload, launch-only runtimes (embedded Pi and Gemini)
+  refuse with a restart-required message instead of sending an unloaded skill, and live-watching
+  runtimes (embedded Claude Code and Codex) proceed without waiting.
 
 #### Codex session skills
 

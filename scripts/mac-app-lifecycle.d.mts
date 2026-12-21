@@ -33,7 +33,7 @@ export const BUNDLE_HOLDERS_NAMED: number;
 export function waitForAppExit(bundle: string, ops: MacAppOps, timeout?: number): Promise<void>;
 export function waitForBundleExit(bundle: string, ops: MacAppOps, timeout?: number, onWaiting?: (message: string) => void, owners?: import('./update-process-owners.mjs').UpdateProcessOwner[]): Promise<void>;
 /** Resolves true when `accept` took a running registration for the app the caller wanted open. */
-export function prepareAppLaunch(bundle: string, ops: MacAppOps, timeout?: number, options?: {accept?: (row: AppRegistration & {state: string; main: boolean}) => boolean}): Promise<boolean>;
+export function prepareAppLaunch(bundle: string, ops: MacAppOps, timeout?: number, options?: {accept?: (row: AppRegistration & {state: string; main: boolean}) => boolean; ignoreExited?: boolean}): Promise<boolean>;
 /** LaunchServices rows for `bundle` whose pid still runs from it; a row left by an exited process is stale. */
 export function runningRegistrations(bundle: string, ops: MacAppOps, timeout?: number): Promise<Array<AppRegistration & {state: string; main: boolean}>>;
 /** One look for processes carrying `--mission-migration <nonce>`, each bound to a start identity stable across its argv read; `unsettled` asks for another look. Rejects when a bundle process's arguments cannot be read. */

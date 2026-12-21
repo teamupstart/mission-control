@@ -848,9 +848,11 @@ Node-mode script, including an orphaned workflow check, is still waited on. A ti
 a script on Mission Control's bundled Node and names the program that started it, never as the
 app itself. Retry cleanup likewise neither refuses over nor signals a Node-mode main process.
 After replacement it runs
-`lsregister -f` using macOS's LaunchServices utility and waits up to 25 seconds until `lsappinfo
-list` shows no registration of the bundle whose process is still running from it. A row whose pid
-has exited, now runs another program or is a zombie is stale and does not count. macOS can keep
+`lsregister -f` using macOS's LaunchServices utility and waits up to 25 seconds. An in-place update
+waits until `lsappinfo list` shows no registration of the bundle whose process is still running
+from it: a row whose pid has exited, now runs another program or is a zombie is stale and does not
+count. Every other install - a protocol-1 relocation, an app-name migration, the binary installer -
+still waits until no row names the bundle at all. macOS can keep
 a quit app's Foreground row, with its exited pid, well after the app is gone. On a test app the
 row stayed for as long as a process the app had started kept running, even one in its own session
 that launchd adopted. Mission Control's agent sessions start `claude`, `codex` and their MCP

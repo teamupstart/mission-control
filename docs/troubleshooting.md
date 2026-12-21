@@ -540,7 +540,7 @@ not commit.
   was restored and verified; only the reopen failed. Open Mission Control from Finder or the Dock.
 - **The update error says LaunchServices still lists an old instance that is still running (pid
   N).** That pid is a running copy of the app. Quit it, then retry the update. A row whose process
-  has already exited no longer blocks an update.
+  has already exited no longer blocks an in-place update.
 - **Recovery says the arguments of a Mission Control process could not be read.** Recovery could
   not prove that the update's new build never started, so it signalled nothing and changed
   nothing. Quit that process (`ps -p N`), then open Mission Control again to rerun recovery.
@@ -581,7 +581,7 @@ ps -axww -o pid,ppid,stat,comm
 Use the actual job label reported by the update error. In `lsappinfo list`, look for
 `bundleID="com.mission-control.app"`, your exact bundle path, the matching PID and
 `type="Foreground"`. A row whose PID no longer appears in `ps` is stale and harmless: macOS can
-keep a quit app's row for a while after the app exits, and updates ignore it. A process with state `T` is stopped. A running process whose executable
+keep a quit app's row for a while after the app exits, and in-place updates ignore it. A process with state `T` is stopped. A running process whose executable
 is the app's `Contents/MacOS/Mission Control` but has no matching Foreground registration is an
 unmanaged start. Electron helper processes normally have no separate Foreground entry.
 

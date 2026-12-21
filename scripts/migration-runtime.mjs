@@ -103,8 +103,9 @@ export async function daemonPortBlocked(options) {
  * the tests set it to milliseconds - while how long one OS command may take is a different
  * question that must not shrink with it.
  */
-async function checkMigrationLaunch(bundle, mac) {
-  await prepareAppLaunch(bundle, mac);
+async function checkMigrationLaunch(bundle, mac, {inPlace = false} = {}) {
+  // Only the in-place update steps past a LaunchServices row whose process has exited.
+  await prepareAppLaunch(bundle, mac, undefined, {ignoreExited: inPlace});
   await assertSafeAppLaunch(bundle, mac, MIGRATION_TIMEOUT_MS);
 }
 
@@ -305,7 +306,7 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
     },
     // Everything that can refuse a launch, before the transaction records one: a refusal here leaves
     // the attempt at `target-staged` with nothing spawned, which recovery then proves by its scan.
-    prepareTargetLaunch: (plan) => checkMigrationLaunch(plan.target, mac),
+    prepareTargetLaunch: (plan) => checkMigrationLaunch(plan.target, mac, {inPlace: plan.kind === "in-place"}),
     launchTarget: async (plan) => {
       await openMigrationApp(plan.target, ["--mission-migration", plan.nonce], mac, plan.stateDirectory);
       let launched;
@@ -418,7 +419,7 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
         }
       };
       if (await settled(isOpen)) return;
-      if (await settled(() => prepareAppLaunch(source, mac, undefined, {accept: reopened}))) return;
+      if (await settled(() => prepareAppLaunch(source, mac, undefined, {accept: reopened, ignoreExited: true}))) return;
       if (await settled(async () => { await assertSafeAppLaunch(source, mac, MIGRATION_TIMEOUT_MS); return isOpen(); })) return;
       await settled(async () => { await openMigrationApp(source, [], mac); return true; });
     },

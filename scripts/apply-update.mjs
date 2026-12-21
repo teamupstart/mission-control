@@ -301,7 +301,8 @@ export function realApplyOperations(
         if (previousMessage && closeProgress && progressMessage !== previousMessage) progress(previousMessage);
       }
     },
-    prepareLaunch: (bundle) => prepareAppLaunch(bundle, mac),
+    // The in-place update for an older target, which has the same stale-row stall to step past.
+    prepareLaunch: (bundle) => prepareAppLaunch(bundle, mac, undefined, {ignoreExited: true}),
     verifyLaunch: (bundle, nonce) => verifyAppLaunch(bundle, nonce, mac),
     stopLaunch: (bundle, nonce) => stopAttemptLaunch(bundle, nonce, mac),
     exists: existsSync,

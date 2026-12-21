@@ -829,13 +829,26 @@ export async function runningRegistrations(bundle, ops, timeout = COMMAND_TIMEOU
 }
 
 /**
- * Register `bundle` and wait until no running instance of it is registered, so `open` starts a
- * fresh one. `accept` lets a caller that wants the app open end the wait early: a registration it
+ * Register `bundle` and wait until LaunchServices no longer lists it, so `open` starts a fresh
+ * instance.
+ *
+ * By default every row naming the bundle is waited out, as it always was. `ignoreExited` is the
+ * in-place update's check: it waits only for a registration whose process still runs from the
+ * bundle (`runningRegistrations`), stepping past the row of a quit app that macOS keeps while
+ * anything the app started is alive. Every other caller - a protocol-1 relocation, an app-name
+ * migration, the binary installer - keeps the original wait.
+ *
+ * `accept` lets a caller that wants the app open end the in-place wait early: a registration it
  * accepts (the app it was about to reopen, opened meanwhile by someone else) resolves true, and
  * waiting for that registration to disappear would refuse a healthy app.
  */
-export async function prepareAppLaunch(bundle, ops, timeout = LAUNCH_TIMEOUT_MS, {accept} = {}) {
+export async function prepareAppLaunch(bundle, ops, timeout = LAUNCH_TIMEOUT_MS, {accept, ignoreExited = false} = {}) {
   await read(ops, LSREGISTER, ["-f", bundle], timeout);
+  if (!ignoreExited) {
+    await poll(ops, timeout, async (budget) => !(await apps(ops, budget)).some((row) => canonical(row.bundle) === canonical(bundle)),
+      "LaunchServices still lists an old instance. The app was not relaunched. Restart macOS if Finder and other apps also cannot open.");
+    return false;
+  }
   let open = [];
   let accepted = false;
   await poll(ops, timeout, async (budget) => {

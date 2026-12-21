@@ -13,6 +13,8 @@ import {
   type WorkflowStagedEvidenceList,
   type WorkflowUploadEvidenceLocator,
 } from "@shared/workflow.ts";
+import { Plus, X } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import {
   AttachmentStrip,
   revokeAttachments,
@@ -621,7 +623,7 @@ function CoverageComposer({
               disabled={disabled || saving}
               onClick={() => void controller.removeCoverage(claim.clientCriterionId).catch(() => undefined)}
             >
-              ✕
+              <Icon icon={X} size="sm" />
             </button>
           </Tooltip>
         </article>
@@ -774,7 +776,7 @@ export function WorkflowEvidenceComposer({
           disabled={disabled || submission.imageCount >= WORKFLOW_IMAGE_LIMITS.maxCount}
           onClick={() => inputRef.current?.click()}
         >
-          <span aria-hidden="true">＋</span>
+          <span aria-hidden="true"><Icon icon={Plus} size="md" /></span>
           <strong>Drop, paste, or choose screenshots</strong>
           <small>PNG, JPEG, static GIF, or WebP · 5 MiB each · 20 MiB total</small>
         </button>
@@ -878,7 +880,7 @@ export function WorkflowEvidenceComposer({
                     disabled={disabled || removing || linked}
                     onClick={() => controller.removeStaged(item.clientItemId)}
                   >
-                    {removing ? "…" : "✕"}
+                    {removing ? "…" : <Icon icon={X} size="sm" />}
                   </button>
                 </Tooltip>
               </div>

@@ -1667,36 +1667,40 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 .wf-run-rail {
   overflow: auto;
   border-right: 1px solid var(--border);
+  background: var(--bg-2);
   padding: 10px;
 }
 
 .wf-run-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   margin-bottom: 9px;
 }
 
 .wf-run-chip {
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--panel);
   color: var(--muted);
   font: inherit;
   font-size: 11px;
+  font-weight: 500;
   line-height: 1;
-  padding: 6px 10px;
+  padding: 5px 9px;
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .wf-run-chip:hover {
-  border-color: var(--working);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
   color: var(--fg);
 }
 
 .wf-run-chip.active {
-  border-color: color-mix(in srgb, var(--working) 60%, var(--border));
-  background: color-mix(in srgb, var(--working) 14%, var(--panel));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
   color: var(--fg);
 }
 
@@ -1705,8 +1709,8 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
   gap: 8px;
   margin-bottom: 10px;
   padding: 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 
@@ -1725,8 +1729,9 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
   color: var(--fg);
   font: inherit;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--bg);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
 }
 
 .wf-run-empty-filter {
@@ -1739,19 +1744,24 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
   gap: 5px;
   justify-items: start;
   width: 100%;
-  margin-bottom: 7px;
+  margin-bottom: 4px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg);
-  padding: 10px;
+  padding: 9px 10px;
   text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
-.wf-run-row:hover,
+.wf-run-row:hover {
+  background: var(--surface-hover);
+}
+
 .wf-run-row.active {
-  border-color: var(--border);
-  background: var(--panel);
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 
 .wf-run-row-head {
@@ -1796,9 +1806,9 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
    declared for the button case - without it the UA fill turns the pill solid grey. */
 .wf-run-version {
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 2px 7px;
-  background: transparent;
+  border-radius: 5px;
+  padding: 2px 6px;
+  background: var(--panel);
   color: var(--muted);
   font: 10px var(--mono);
 }
@@ -1872,14 +1882,23 @@ button.wf-run-version:focus-visible {
 }
 .wf-persona-directive-head h3 { margin: 0; font-size: 19px; line-height: 1.2; }
 .wf-persona-directive-close {
-  width: 32px;
-  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
   padding: 0;
   color: var(--muted);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
   cursor: pointer;
+}
+.wf-persona-directive-close:hover {
+  background: var(--surface-hover);
+  color: var(--fg);
+  border-color: var(--border-strong);
 }
 .wf-persona-directive-body {
   min-height: 0;
@@ -1896,7 +1915,7 @@ button.wf-run-version:focus-visible {
   gap: 11px;
   padding: 14px 14px 14px 17px;
   border: 1px solid color-mix(in srgb, var(--attention) 42%, var(--border));
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--attention) 7%, var(--panel));
 }
 .wf-persona-directive-scope::before {
@@ -1910,6 +1929,9 @@ button.wf-run-version:focus-visible {
   background: var(--attention);
 }
 .wf-persona-directive-scope-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--attention);
   font: 700 9.5px/1 var(--mono);
   letter-spacing: 0.08em;
@@ -2305,21 +2327,23 @@ button.wf-run-version:focus-visible {
   gap: 3px;
   justify-items: start;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   background: var(--panel);
   font: inherit;
   padding: 7px 11px;
   cursor: pointer;
   text-align: left;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .wf-run-round:hover {
-  border-color: var(--working);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 
 .wf-run-round.active {
-  border-color: color-mix(in srgb, var(--working) 60%, var(--border));
-  background: color-mix(in srgb, var(--working) 12%, var(--panel));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 
 /* The round's name and its capture count share a line, so the count reads as a property of
@@ -2344,8 +2368,8 @@ button.wf-run-version:focus-visible {
    move this tile's width, and the tiles after it, on every chip a reader picks. */
 .wf-run-round-count {
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0 6px;
+  border-radius: 5px;
+  padding: 0 5px;
   color: var(--muted);
   font-size: 9.5px;
   white-space: nowrap;
@@ -2356,8 +2380,8 @@ button.wf-run-version:focus-visible {
    collapsed round is exactly where a mid-round failure would otherwise be invisible. */
 .wf-run-round-failed {
   border: 1px solid color-mix(in srgb, currentColor 45%, var(--border));
-  border-radius: 999px;
-  padding: 0 6px;
+  border-radius: 5px;
+  padding: 0 5px;
   font-size: 9.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -2372,9 +2396,9 @@ button.wf-run-version:focus-visible {
 .wf-run-tray {
   display: grid;
   gap: 7px;
-  border: 1px solid color-mix(in srgb, var(--working) 34%, var(--border));
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--working) 6%, var(--panel));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   padding: 9px 11px;
 }
 
@@ -2406,21 +2430,23 @@ button.wf-run-version:focus-visible {
   justify-items: start;
   align-content: start;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: var(--panel);
   font: inherit;
-  padding: 4px 8px;
+  padding: 5px 8px;
   cursor: pointer;
   text-align: left;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .wf-run-tray-chip:hover {
-  border-color: var(--working);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 
 .wf-run-tray-chip.active {
-  border-color: color-mix(in srgb, var(--working) 60%, var(--border));
-  background: color-mix(in srgb, var(--working) 14%, var(--panel));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 
 .wf-run-tray-chip-name {
@@ -2469,8 +2495,9 @@ button.wf-run-version:focus-visible {
   align-items: center;
   gap: 5px;
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 1px 9px;
+  border-radius: 5px;
+  padding: 2px 8px;
+  background: var(--control-surface);
   color: var(--muted);
   font-size: 10.5px;
   cursor: pointer;
@@ -2480,17 +2507,19 @@ button.wf-run-version:focus-visible {
 .wf-run-disclose > summary::-webkit-details-marker { display: none; }
 
 .wf-run-disclose > summary:hover {
-  border-color: var(--working);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
   color: var(--fg);
 }
 
 .wf-run-disclose > summary:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 .wf-run-disclose[open] > summary {
-  border-color: var(--working);
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
   color: var(--fg);
 }
 
@@ -2504,10 +2533,10 @@ button.wf-run-version:focus-visible {
   display: grid;
   gap: 9px;
   width: min(360px, 78vw);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-2);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-md);
+  background: var(--dialog-surface);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
   padding: 12px;
   color: var(--muted);
   font-size: 11.5px;
@@ -2526,9 +2555,10 @@ button.wf-run-version:focus-visible {
 
 .wf-run-disclose-go {
   justify-self: start;
-  border: 1px solid color-mix(in srgb, var(--working) 45%, var(--border));
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--working) 10%, var(--panel));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
   color: var(--fg);
   font: inherit;
   font-size: 11px;
@@ -2536,11 +2566,14 @@ button.wf-run-version:focus-visible {
   cursor: pointer;
 }
 
-.wf-run-disclose-go:hover { border-color: var(--working); }
+.wf-run-disclose-go:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
 
 /* This stylesheet has no global `:focus-visible`; every control declares its own. */
 .wf-run-disclose-go:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -2549,7 +2582,7 @@ button.wf-run-version:focus-visible {
   gap: 12px;
   overflow-x: auto;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--panel);
   padding: 14px;
 }
@@ -2605,17 +2638,19 @@ button.wf-run-version:focus-visible {
   height: 16px;
   margin-left: 6px;
   padding: 0 4px;
-  border-radius: 999px;
+  border-radius: 4px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
-  background: var(--panel-2);
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
 }
 
 .workflow-tabs button.active .wf-run-tab-count {
   color: var(--fg);
-  background: color-mix(in srgb, var(--working) 30%, var(--panel));
+  background: var(--bg-2);
+  border-color: var(--surface-active-border);
 }
 
 .wf-run-pane {
@@ -2646,9 +2681,9 @@ button.wf-run-version:focus-visible {
 
 .wf-run-stat {
   padding: 9px 11px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
 }
 
 .wf-run-stat-key {
@@ -2719,9 +2754,9 @@ button.wf-run-version:focus-visible {
    summary says the bodies behind them are 21,775 characters before anyone commits to reading
    them. */
 .wf-run-disclosure {
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   overflow: hidden;
 }
 
@@ -2817,9 +2852,9 @@ button.wf-run-version:focus-visible {
 /* The one thing the Intent pane leads with: what this round was for, in a sentence. */
 .wf-run-lead {
   padding: 11px 12px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
 }
 
 .wf-run-lead-text {
@@ -2909,17 +2944,17 @@ button.wf-run-version:focus-visible {
   font: inherit;
   text-align: left;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--bg);
   cursor: pointer;
 }
 
 .wf-evidence-card:hover {
-  border-color: var(--working);
+  border-color: var(--border-strong);
 }
 
 .wf-evidence-card:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -3034,9 +3069,9 @@ button.wf-run-version:focus-visible {
   gap: 10px;
   align-items: center;
   padding: 7px 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
-  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
 }
 
 .wf-evidence-claim-body,
@@ -3259,31 +3294,67 @@ button.wf-run-version:focus-visible {
   overflow: auto;
 }
 
-.wf-run-worklist-seg {
+/* Shared flat segmented-control chrome for Phase 4 authoring and execution surfaces,
+   matching Phase 2's `.page-seg` styling. Surface-specific dimensions and layout live on
+   their own selectors below. */
+.wf-run-worklist-seg,
+.workflow-tabs,
+.shiplog-ranges,
+.wf-view-toggle {
   display: flex;
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
-  background: var(--panel-2);
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+}
+
+.wf-run-worklist-seg button,
+.workflow-tabs button,
+.shiplog-chip,
+.wf-view-toggle button {
+  height: 24px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.wf-run-worklist-seg button:hover:not(:disabled):not(.active),
+.workflow-tabs button:hover:not(:disabled):not(.active),
+.shiplog-chip:hover:not(:disabled):not(.is-active),
+.wf-view-toggle button:hover:not(:disabled):not(.active) {
+  color: var(--fg);
+  background: var(--surface-hover);
+}
+
+.wf-run-worklist-seg button.active,
+.workflow-tabs button.active,
+.shiplog-chip.is-active,
+.wf-view-toggle button.active {
+  color: var(--fg);
+  background: var(--surface-active);
+  border-color: var(--surface-active-border);
+}
+
+.wf-run-worklist-seg button:focus-visible,
+.workflow-tabs button:focus-visible,
+.shiplog-chip:focus-visible,
+.wf-view-toggle button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .wf-run-worklist-seg button {
   flex: 1;
-  padding: 5px 8px;
-  font: inherit;
-  font-size: 11px;
-  color: var(--dim);
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  cursor: pointer;
+  padding: 0 8px;
   font-variant-numeric: tabular-nums;
-}
-
-.wf-run-worklist-seg button.active {
-  color: var(--fg);
-  background: color-mix(in oklab, var(--working) 18%, var(--panel));
 }
 
 .wf-run-worklist-group {
@@ -3313,18 +3384,20 @@ button.wf-run-version:focus-visible {
      an `unconfirmed` row has to be visibly NOT the green a resolved one wears, on a rail whose
      stalemate card may be calling that same reviewer a repeat offender. */
   border-left: 3px solid var(--border);
-  border-radius: 9px;
-  background: var(--bg);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .wf-run-worklist-row:hover {
   border-color: var(--border);
+  background: var(--surface-hover);
 }
 
 .wf-run-worklist-row.active {
-  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
-  background: color-mix(in oklab, var(--working) 10%, var(--panel-2));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 
 /*
@@ -3397,6 +3470,11 @@ button.wf-run-version:focus-visible {
   align-items: center;
   gap: 6px;
   padding-top: 2px;
+}
+.wf-run-worklist-walk .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .wf-run-worklist-walk .wf-run-meta {
@@ -3483,9 +3561,10 @@ button.wf-run-version:focus-visible {
 .wf-run-card {
   display: grid;
   gap: 8px;
+  border: 1px solid var(--border);
   border-left: 3px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   padding: 12px;
 }
 
@@ -17656,6 +17735,7 @@ select:not([multiple]) option:focus-visible {
 .ensemble-run-list {
   overflow: auto;
   border-right: 1px solid var(--border);
+  background: var(--bg-2);
   padding: 10px;
 }
 
@@ -17664,8 +17744,8 @@ select:not([multiple]) option:focus-visible {
   gap: 8px;
   margin-bottom: 10px;
   padding: 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 
@@ -17683,8 +17763,9 @@ select:not([multiple]) option:focus-visible {
   color: var(--fg);
   font: inherit;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--bg);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
 }
 
 /* The shared dropdown rule owns its chrome and native-menu scheme. This filter only makes
@@ -17705,20 +17786,24 @@ select:not([multiple]) option:focus-visible {
   display: grid;
   gap: 4px;
   width: 100%;
-  margin-bottom: 7px;
+  margin-bottom: 4px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg);
-  padding: 10px;
+  padding: 9px 10px;
   text-align: left;
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
-.ensemble-run-buttons button:hover,
+.ensemble-run-buttons button:hover {
+  background: var(--surface-hover);
+}
+
 .ensemble-run-buttons button.active {
-  border-color: var(--border);
-  background: var(--panel);
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 
 .ensemble-run-buttons small {
@@ -17818,9 +17903,11 @@ select:not([multiple]) option:focus-visible {
 
 .ensemble-state {
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 5px 10px;
-  font-size: 12px;
+  border-radius: 5px;
+  background: var(--bg-2);
+  padding: 4px 9px;
+  font-size: 11.5px;
+  font-weight: 500;
 }
 
 .ensemble-tone-running { color: var(--working); }
@@ -17834,10 +17921,8 @@ select:not([multiple]) option:focus-visible {
    blue in flight, green walked, red stopped, grey ahead. */
 .ensemble-pipeline {
   border: 1px solid var(--border);
-  border-radius: 12px;
-  background:
-    linear-gradient(90deg, color-mix(in srgb, var(--working) 5%, transparent), transparent 45%),
-    var(--panel);
+  border-radius: var(--radius-md);
+  background: var(--panel);
   padding: 14px;
 }
 
@@ -17879,7 +17964,7 @@ select:not([multiple]) option:focus-visible {
   flex: 0 0 23px;
   border: 1px solid var(--border);
   border-radius: 50%;
-  background: var(--panel-2);
+  background: var(--bg-2);
   color: var(--dim);
   font: 700 10px/1 var(--mono);
 }
@@ -17961,7 +18046,7 @@ select:not([multiple]) option:focus-visible {
   gap: 10px 16px;
   margin: 0;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--panel);
   padding: 14px;
 }
@@ -17986,7 +18071,7 @@ select:not([multiple]) option:focus-visible {
 
 .ensemble-section {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--panel);
   padding: 14px;
 }
@@ -18016,8 +18101,9 @@ select:not([multiple]) option:focus-visible {
 
 .ensemble-pill {
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--bg-2);
+  padding: 2px 7px;
   font-size: 10.5px;
   text-transform: capitalize;
 }
@@ -18042,8 +18128,9 @@ select:not([multiple]) option:focus-visible {
 
 .ensemble-member,
 .ensemble-artifact {
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   padding: 12px;
 }
 
@@ -18076,9 +18163,7 @@ select:not([multiple]) option:focus-visible {
 }
 
 .ensemble-member-lane {
-  background:
-    linear-gradient(110deg, color-mix(in srgb, var(--working) 4%, transparent), transparent 42%),
-    var(--panel);
+  background: var(--panel);
 }
 
 .ensemble-lane-tone {
@@ -18323,8 +18408,9 @@ select:not([multiple]) option:focus-visible {
 .ensemble-compare-count {
   flex: 0 0 auto;
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--bg-2);
+  padding: 2px 7px;
   color: var(--muted);
   font: 600 10.5px/1.3 var(--mono);
 }
@@ -18353,17 +18439,22 @@ select:not([multiple]) option:focus-visible {
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   background: var(--bg-2);
   padding: 6px 9px;
   cursor: pointer;
   font-size: 11.5px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.ensemble-compare-picker label:hover {
+  background: var(--surface-hover);
 }
 
 .ensemble-compare-picker label:has(input:checked) {
-  border-color: color-mix(in srgb, var(--working) 55%, var(--border));
-  background: color-mix(in srgb, var(--working) 8%, var(--panel));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 
 .ensemble-compare-picker label:has(input:disabled) {
@@ -18919,8 +19010,9 @@ select:not([multiple]) option:focus-visible {
 }
 
 .ensemble-scorecard {
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   padding: 12px;
 }
 
@@ -18982,9 +19074,9 @@ select:not([multiple]) option:focus-visible {
 .dossier-at-stake {
   margin: 10px 0 12px;
   padding: 10px 12px;
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--border);
   border-left: 3px solid var(--attention);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--bg-2);
 }
 .dossier-at-stake h5 {
@@ -19115,8 +19207,8 @@ select:not([multiple]) option:focus-visible {
 .dossier-record {
   margin-top: 14px;
   padding: 12px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--bg-2);
 }
 .dossier-record h4 {
@@ -19169,8 +19261,9 @@ select:not([multiple]) option:focus-visible {
 }
 
 .ensemble-divergence {
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   padding: 12px;
 }
 
@@ -19333,7 +19426,8 @@ select:not([multiple]) option:focus-visible {
 
 .ensemble-decision-choices {
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   padding: 10px;
   display: grid;
   gap: 6px;
@@ -19369,8 +19463,9 @@ select:not([multiple]) option:focus-visible {
 .ensemble-field textarea {
   width: 100%;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
   color: var(--fg);
   padding: 8px;
   font: inherit;
@@ -19957,14 +20052,15 @@ select.ensemble-judge-persona {
 }
 .lib-head h2 {
   margin-top: 2px;
-  font-size: 26px;
-  letter-spacing: -0.025em;
+  font-size: 20px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
 }
 .lib-sub {
   margin: 0;
   max-width: 62ch;
   font-size: 12.5px;
-  color: var(--dim);
+  color: var(--muted);
 }
 
 /* The shelf is a grid so the cross-link can share the HEADING's line.
@@ -20006,48 +20102,53 @@ select.ensemble-judge-persona {
   margin-left: 14px;
   display: inline-flex;
   align-items: center;
+  height: 22px;
   font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--working);
-  background: color-mix(in srgb, var(--working) 13%, transparent);
-  border: 1px solid color-mix(in srgb, var(--working) 32%, transparent);
-  border-radius: 999px;
-  padding: 3px 10px;
+  font-size: 10.5px;
+  font-weight: 560;
+  color: var(--muted);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0 8px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 /* The app's status dot, on the one control on this page that reports live state. It is what
-   keeps the pill from reading as plain navigation next to the ＋ New cards. */
+   keeps the pill from reading as plain navigation next to the New cards. */
 .lib-shelf-live::before {
   content: "";
-  width: 5px;
-  height: 5px;
-  margin-right: 7px;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
   border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 2.5px color-mix(in srgb, currentColor 22%, transparent);
+  background: var(--working);
 }
 .lib-shelf-live:hover {
-  background: color-mix(in srgb, var(--working) 22%, transparent);
-  border-color: color-mix(in srgb, var(--working) 58%, transparent);
+  color: var(--fg);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 .lib-shelf-live.is-attention {
   color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 14%, transparent);
-  border-color: color-mix(in srgb, var(--attention) 40%, transparent);
+  background: color-mix(in srgb, var(--attention) 8%, transparent);
+  border-color: color-mix(in srgb, var(--attention) 36%, var(--border));
+}
+.lib-shelf-live.is-attention::before {
+  background: var(--attention);
 }
 .lib-shelf-live.is-attention:hover {
-  background: color-mix(in srgb, var(--attention) 24%, transparent);
-  border-color: color-mix(in srgb, var(--attention) 62%, transparent);
+  background: color-mix(in srgb, var(--attention) 15%, transparent);
+  border-color: color-mix(in srgb, var(--attention) 58%, var(--border));
 }
 .lib-shelf h3 {
   grid-row: 2;
   grid-column: 1;
   margin: 3px 0 2px;
-  font-size: 16px;
-  font-weight: 650;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 .lib-shelf-why {
   grid-row: 3;
@@ -20098,35 +20199,41 @@ select.ensemble-judge-persona {
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
-  min-height: 104px;
-  padding: 12px 14px;
+  min-height: 102px;
+  padding: 12px 13px;
   font: inherit;
   text-align: left;
   color: var(--fg);
   background: var(--panel);
-  border: 1px solid var(--border-soft);
-  border-radius: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  transition: border-color 0.14s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 .lib-asset:hover {
-  border-color: var(--border);
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--fg) 2%, var(--panel));
+}
+.lib-asset:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 .lib-asset-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
 }
 .lib-asset-glyph {
+  display: inline-flex;
+  align-items: center;
   color: var(--muted);
-  font-size: 13px;
 }
 .lib-asset-name {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 580;
   /* Wraps rather than truncating. Most of the shipped Personas have names long enough
      to hit the ellipsis at this column width, and "Documentation Ste…" beside "Intent
      Conformanc…" is a shelf an operator cannot read. The tag beside it is `flex: none` and
@@ -20138,8 +20245,8 @@ select.ensemble-judge-persona {
   font-family: var(--mono);
   font-style: normal;
   font-size: 9.5px;
-  padding: 2px 7px;
-  border-radius: 999px;
+  padding: 2px 6px;
+  border-radius: 5px;
   border: 1px solid var(--border);
   color: var(--dim);
 }
@@ -20192,16 +20299,22 @@ select.ensemble-judge-persona {
   gap: 4px;
   text-align: center;
   border-style: dashed;
-  border-color: var(--border);
-  background: none;
-  color: var(--dim);
+  border-color: var(--border-strong);
+  background: transparent;
+  color: var(--muted);
 }
 .lib-asset-new:hover {
   color: var(--fg);
   border-color: var(--dim);
+  background: var(--surface-hover);
 }
 .lib-asset-new-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 12.5px;
+  font-weight: 550;
+  color: var(--fg);
 }
 .lib-asset-new-sub {
   font-size: 11px;
@@ -20789,16 +20902,17 @@ select.ensemble-judge-persona {
 }
 .workflow-page-head h2 {
   margin-top: 2px;
-  font-size: 26px;
-  letter-spacing: -0.025em;
+  font-size: 20px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
 }
 .workflow-eyebrow {
   font-family: var(--mono);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 650;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--working);
+  color: var(--dim);
 }
 /* What the tab strip used to occupy, now that Runs and Ensembles are pages of their own:
    one sentence saying what this page watches. It takes the middle rather than sitting under
@@ -20806,36 +20920,26 @@ select.ensemble-judge-persona {
 .workflow-page-blurb {
   flex: 1;
   font-size: 12.5px;
-  color: var(--dim);
+  color: var(--muted);
 }
-/* The page-level kind tab, above both of the Runs page's surfaces.
-   `width: max-content` because it is now a block-level child of the page rather than a flex
-   item inside the header: a `display: flex` box in block flow takes the full width, and a
-   tab strip whose border ran the width of the page would read as a toolbar. */
+/* The page-level kind tab, above both of the Runs page's surfaces. Shared segmented chrome
+   is grouped with `.wf-run-worklist-seg` above. `width: max-content` because it is now a
+   block-level child of the page rather than a flex item inside the header: a `display: flex`
+   box in block flow takes the full width, and a tab strip whose border ran the width of the
+   page would read as a toolbar. */
 .workflow-tabs {
-  display: flex;
   width: max-content;
   margin: 0 0 14px;
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
-  background: var(--panel);
 }
 .workflow-tabs button {
-  padding: 7px 13px;
-  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  cursor: pointer;
 }
 .workflow-tabs button.active {
-  color: var(--fg);
-  background: color-mix(in oklab, var(--working) 16%, var(--panel-2));
+  font-weight: 560;
 }
 /* How many runs need you, on the tab itself. `awaiting_decision` fires one toast, and a
    decision nobody caught would otherwise sit silently behind an unvisited tab; this and the
@@ -20864,8 +20968,8 @@ select.ensemble-judge-persona {
   text-align: center;
   color: var(--muted);
   border: 1px dashed var(--border);
-  border-radius: 14px;
-  background: color-mix(in oklab, var(--panel) 80%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--panel);
 }
 .workflow-empty h3 {
   margin: 12px 0 4px;
@@ -20877,8 +20981,15 @@ select.ensemble-judge-persona {
   line-height: 1.6;
 }
 .workflow-empty-mark {
-  font-size: 28px;
-  color: var(--working);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  color: var(--muted);
 }
 
 /* ---- Pipelines: what an external SDLC engine is driving ----
@@ -20907,6 +21018,7 @@ select.ensemble-judge-persona {
 .pipelines-rail {
   overflow: auto;
   border-right: 1px solid var(--border);
+  background: var(--bg-2);
   padding: 10px;
 }
 .pipelines-reader {
@@ -20973,13 +21085,14 @@ select.ensemble-judge-persona {
   width: 100%;
   margin-bottom: 4px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg);
   font: inherit;
   padding: 9px 10px;
   text-align: left;
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 .pipelines-row-pair {
   display: grid;
@@ -20988,29 +21101,31 @@ select.ensemble-judge-persona {
   gap: 4px;
 }
 .pipelines-row-run {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   align-self: stretch;
   margin-bottom: 4px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   background: transparent;
   padding: 0 9px;
   color: var(--muted);
-  font: 14px var(--mono);
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .pipelines-row-run:hover,
 .pipelines-row-run:focus-visible {
   border-color: var(--border);
-  background: var(--panel);
-  color: var(--working);
+  background: var(--surface-hover);
+  color: var(--fg);
 }
-.pipelines-row:hover,
-.pipelines-row.active {
-  border-color: var(--border);
-  background: var(--panel);
+.pipelines-row:hover {
+  background: var(--surface-hover);
 }
 .pipelines-row.active {
-  border-color: color-mix(in srgb, var(--working) 45%, var(--border));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 .pipelines-row-head {
   display: flex;
@@ -21026,9 +21141,13 @@ select.ensemble-judge-persona {
 .pipelines-row-tier,
 .pipelines-chip {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 2px 7px;
+  border-radius: 5px;
+  padding: 2px 6px;
+  background: var(--panel);
   color: var(--muted);
   font: 10px var(--mono);
   white-space: nowrap;
@@ -21182,8 +21301,8 @@ a.pipelines-chip.is-link:focus-visible {
   gap: 9px;
   width: min(380px, 100%);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
   padding: 11px 12px;
   text-align: left;
 }
@@ -21198,8 +21317,9 @@ a.pipelines-chip.is-link:focus-visible {
 .pipelines-field textarea {
   width: 100%;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--panel);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
   color: var(--fg);
   font: inherit;
   font-size: 11.5px;
@@ -21284,7 +21404,7 @@ a.pipelines-chip.is-link:focus-visible {
   gap: 10px;
   overflow-x: auto;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--panel);
   padding: 14px;
 }
@@ -21364,13 +21484,13 @@ a.pipelines-chip.is-link:focus-visible {
   justify-items: start;
   max-width: 320px;
   border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--panel-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
   padding: 7px 11px;
 }
 .pipelines-attempt.is-current {
-  border-color: color-mix(in srgb, var(--working) 60%, var(--border));
-  background: color-mix(in srgb, var(--working) 12%, var(--panel));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 .pipelines-attempt-name {
   color: var(--fg);
@@ -21400,10 +21520,10 @@ a.pipelines-chip.is-link:focus-visible {
 .pipelines-verdict {
   display: grid;
   gap: 4px;
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--border);
   border-left: 3px solid var(--border);
-  border-radius: 9px;
-  background: var(--panel-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
   padding: 9px 11px;
 }
 .pipelines-verdict.is-satisfied {
@@ -21462,31 +21582,10 @@ a.pipelines-chip.is-link:focus-visible {
    Colour is the PR vocabulary the app already has - `--pr-merged` and `--pr-open` - not new
    tokens and not the strip's tones. Both marks are joined by a WORD everywhere they appear,
    because merged/open/gone differ here by hue and a hue is not a reading everyone has. */
+/* Shared segmented chrome is grouped with `.wf-run-worklist-seg` above. */
 .shiplog-ranges {
-  display: flex;
-  gap: 6px;
-}
-.shiplog-chip {
-  padding: 4px 11px;
-  font: inherit;
-  font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  cursor: pointer;
-  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
-}
-.shiplog-chip:hover {
-  color: var(--fg);
-  border-color: var(--muted);
-}
-.shiplog-chip.is-active {
-  color: var(--fg);
-  border-color: var(--pr-merged);
-  background: color-mix(in oklab, var(--pr-merged) 12%, transparent);
+  display: inline-flex;
+  align-items: center;
 }
 
 /* `auto-fit` with a floor, like `.sc-strip`: four tiles on a wide window, two on a narrow
@@ -21501,8 +21600,8 @@ a.pipelines-chip.is-link:focus-visible {
   position: relative;
   min-height: 86px;
   padding: 11px 13px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 .shiplog-kpi-label {
@@ -21529,9 +21628,16 @@ a.pipelines-chip.is-link:focus-visible {
   color: var(--dim);
 }
 .shiplog-kpi-note {
-  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
   font-size: 10.5px;
   color: var(--dim);
+}
+.shiplog-kpi-glyph {
+  display: inline-flex;
+  align-items: center;
 }
 /* A rise in things shipped is good news and a fall is not bad news - a quiet week is a
    quiet week. So the rise is toned and the fall is not: green here would put its opposite
@@ -21576,8 +21682,8 @@ a.pipelines-chip.is-link:focus-visible {
 
 .shiplog-rail {
   padding: 10px 12px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 .shiplog-rail-head {
@@ -21643,13 +21749,13 @@ a.pipelines-chip.is-link:focus-visible {
   transition: background 0.14s ease;
 }
 .shiplog-repo:hover {
-  background: color-mix(in oklab, var(--fg) 5%, transparent);
+  background: var(--surface-hover);
 }
 .shiplog-repo:hover .shiplog-repo-name {
   color: var(--fg);
 }
 .shiplog-repo:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 /* The rail IS the filter, so the selected row has to be findable at a glance. One shade
@@ -21658,7 +21764,7 @@ a.pipelines-chip.is-link:focus-visible {
    mark say it at the distance the rail is actually read from, and the name still brightens
    underneath them. */
 .shiplog-repo.is-active {
-  background: color-mix(in oklab, var(--pr-merged) 14%, transparent);
+  background: var(--surface-active);
   box-shadow: inset 2px 0 0 var(--pr-merged);
 }
 .shiplog-repo-top {
@@ -21714,8 +21820,8 @@ a.pipelines-chip.is-link:focus-visible {
 
 .shiplog-feed {
   overflow: hidden;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 .shiplog-day {
@@ -21730,7 +21836,7 @@ a.pipelines-chip.is-link:focus-visible {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
-  background: var(--panel-2);
+  background: var(--bg-2);
   border-bottom: 1px solid var(--border-soft);
 }
 .shiplog-day-right {
@@ -21751,6 +21857,10 @@ a.pipelines-chip.is-link:focus-visible {
   padding: 8px 14px;
   font-size: 12.5px;
   border-bottom: 1px solid var(--border-soft);
+  transition: background 0.12s ease;
+}
+.shiplog-row:hover {
+  background: var(--surface-hover);
 }
 .shiplog-feed > div:last-child .shiplog-row:last-child {
   border-bottom: 0;
@@ -21841,7 +21951,7 @@ a.pipelines-chip.is-link:focus-visible {
   grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
   min-height: calc(100dvh - var(--topbar-h, 88px) - 112px);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-md);
   overflow: hidden;
   background: var(--panel);
 }
@@ -21868,8 +21978,8 @@ a.pipelines-chip.is-link:focus-visible {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--border-soft);
-  background: var(--panel-2);
+  border-right: 1px solid var(--border);
+  background: var(--bg-2);
 }
 /* The way out, in all four authoring rails.
 
@@ -21910,19 +22020,21 @@ a.pipelines-chip.is-link:focus-visible {
      rather than sitting one hover-target's worth to its right. */
   margin-left: -8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--working);
+  color: var(--muted);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 .lib-back:hover {
-  background: var(--panel);
+  background: var(--surface-hover);
   color: var(--fg);
 }
 .lib-back:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -21953,11 +22065,11 @@ a.pipelines-chip.is-link:focus-visible {
   margin: 8px 0 2px;
   padding: 6px 8px 5px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 650;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--dim);
-  background: var(--panel-2);
+  background: var(--bg-2);
 }
 .lib-rail-group:first-child {
   margin-top: 0;
@@ -22078,7 +22190,7 @@ a.pipelines-chip.is-link:focus-visible {
 .lib-work-name-field input:focus,
 .lib-work-subtitle input:focus {
   outline: none;
-  border-bottom-color: var(--working);
+  border-bottom-color: var(--focus-ring);
 }
 .lib-work-name-field input[readonly],
 .lib-work-subtitle input[readonly] {
@@ -22125,23 +22237,25 @@ a.pipelines-chip.is-link:focus-visible {
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 26px;
+  height: 28px;
   font: inherit;
-  font-size: 15px;
   line-height: 1;
   color: var(--muted);
-  background: transparent;
+  background: var(--control-surface);
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--control-lift);
   cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .lib-menu-btn:hover,
 .lib-menu-btn.is-open {
   color: var(--fg);
-  background: var(--panel);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 .lib-menu-btn:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .lib-menu-pop:focus-visible,
@@ -22156,11 +22270,11 @@ a.pipelines-chip.is-link:focus-visible {
   display: flex;
   flex-direction: column;
   min-width: 190px;
-  padding: 5px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel);
-  box-shadow: 0 14px 36px color-mix(in srgb, var(--shadow-ink) calc(87 / 255 * 100%), transparent);
+  padding: 4px;
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-md);
+  background: var(--dialog-surface);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
 }
 .lib-menu-row {
   width: 100%;
@@ -22171,13 +22285,13 @@ a.pipelines-chip.is-link:focus-visible {
   color: var(--fg);
   background: transparent;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 .lib-menu-row:hover:not(:disabled),
 .lib-menu-row:focus-visible {
   outline: none;
-  background: var(--panel-2);
+  background: var(--surface-hover);
 }
 .lib-menu-row:disabled {
   color: var(--dim);
@@ -22210,23 +22324,25 @@ a.pipelines-chip.is-link:focus-visible {
 .lib-chip {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 9px;
+  gap: 7px;
+  min-height: 26px;
+  padding: 4px 9px;
   font: inherit;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-2);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
 }
 button.lib-chip {
   cursor: pointer;
-  transition: border-color 0.14s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 button.lib-chip:hover,
 button.lib-chip.is-open {
-  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 button.lib-chip:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .lib-chip-k {
@@ -22282,11 +22398,7 @@ button.lib-chip:focus-visible {
 }
 .lib-chip-caret {
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-right: 1.4px solid var(--dim);
-  border-bottom: 1.4px solid var(--dim);
-  transform: translateY(-2px) rotate(45deg);
+  color: var(--dim);
 }
 .lib-chip-pop {
   position: absolute;
@@ -22296,10 +22408,10 @@ button.lib-chip:focus-visible {
   min-width: 300px;
   max-width: min(460px, 70vw);
   padding: 11px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel);
-  box-shadow: 0 14px 36px color-mix(in srgb, var(--shadow-ink) calc(87 / 255 * 100%), transparent);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-md);
+  background: var(--dialog-surface);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
 }
 .lib-chip-host.is-trailing .lib-chip-pop {
   right: 0;
@@ -22338,12 +22450,15 @@ button.lib-chip:focus-visible {
 .persona-search input,
 .wf-action-search input {
   width: 100%;
-  padding: 7px 9px;
+  height: 28px;
+  padding: 0 9px;
   color: var(--fg);
   font: inherit;
+  font-size: 12px;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--panel);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
 }
 .persona-file-input {
   display: none;
@@ -22361,7 +22476,7 @@ button.lib-chip:focus-visible {
   gap: 8px;
   padding: 9px 12px;
   border-top: 1px solid var(--border-soft);
-  background: var(--panel-2);
+  background: var(--bg-2);
 }
 .persona-rail-foot-row {
   display: flex;
@@ -22388,8 +22503,8 @@ button.lib-chip:focus-visible {
 .persona-archived-toggle.on,
 .wf-action-archived-toggle.on {
   color: var(--fg);
-  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
-  background: color-mix(in oklab, var(--working) 12%, transparent);
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 .persona-archived-count,
 .wf-action-archived-count {
@@ -22417,13 +22532,15 @@ button.lib-chip:focus-visible {
 }
 .persona-import-source input {
   width: 100%;
-  padding: 7px 9px;
+  height: 28px;
+  padding: 0 9px;
   color: var(--fg);
   font: inherit;
   font-size: 11.5px;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--panel);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
 }
 .persona-list,
 .wf-action-list,
@@ -22441,7 +22558,39 @@ button.lib-chip:focus-visible {
 }
 .persona-list-item,
 .wf-action-list-item,
-.wf-command-list-item,
+.wf-command-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+  font: inherit;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.persona-list-item:hover,
+.wf-action-list-item:hover,
+.wf-command-list-item:hover {
+  background: var(--surface-hover);
+}
+.persona-list-item.active,
+.wf-action-list-item.active,
+.wf-command-list-item.active {
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
+}
+.persona-list-item:focus-visible,
+.wf-action-list-item:focus-visible,
+.wf-command-list-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+/* Phase 5 owns resident-profile surfaces; keep pre-Phase-4 list-item styling intact here. */
 .resident-list-item {
   display: flex;
   flex-direction: column;
@@ -22456,15 +22605,9 @@ button.lib-chip:focus-visible {
   border-radius: 8px;
   cursor: pointer;
 }
-.persona-list-item:hover,
-.wf-action-list-item:hover,
-.wf-command-list-item:hover,
 .resident-list-item:hover {
   background: color-mix(in oklab, var(--working) 7%, transparent);
 }
-.persona-list-item.active,
-.wf-action-list-item.active,
-.wf-command-list-item.active,
 .resident-list-item.active {
   border-color: color-mix(in oklab, var(--working) 45%, var(--border));
   background: color-mix(in oklab, var(--working) 12%, var(--panel));
@@ -22497,11 +22640,11 @@ button.lib-chip:focus-visible {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   /* The workflow row's name line is a <strong>, so say the weight rather than inherit it. */
-  font-weight: 400;
+  font-weight: 500;
   color: var(--dim);
-  background: var(--panel-2);
+  background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 5px;
 }
 /* The one tag on these rows that is not provenance-as-trivia: an imported Persona's source file
    has moved on, and adopting it is a decision waiting for the operator. Toned like every other
@@ -22803,7 +22946,7 @@ button.lib-chip:focus-visible {
   min-height: 160px;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 .persona-editor-host,
@@ -22834,11 +22977,11 @@ button.lib-chip:focus-visible {
 .lib-asset-usage {
   flex: none;
   position: relative;
-  padding: 10px 12px 10px 16px;
-  border: 1px solid var(--border-soft);
+  padding: 10px 12px 10px 15px;
+  border: 1px solid var(--border);
   border-left: 2px solid color-mix(in oklab, var(--working) 48%, var(--border));
-  border-radius: 9px;
-  background: color-mix(in oklab, var(--panel) 88%, var(--bg-2));
+  border-radius: var(--radius-md);
+  background: var(--panel);
 }
 .lib-asset-usage.is-live {
   border-left-color: var(--attention);
@@ -23171,7 +23314,7 @@ button.lib-chip:focus-visible {
   gap: 10px;
   padding: 14px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 .wf-command-review-fields {
@@ -23198,7 +23341,7 @@ button.lib-chip:focus-visible {
    square corners draw straight through it. */
 .wf-command-rules {
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   overflow: hidden;
   background: var(--panel);
 }
@@ -23314,7 +23457,7 @@ td.wf-command-rule-action {
   min-height: calc(100dvh - var(--topbar-h, 88px) - 112px);
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 .workflow-mobile-drawers { display: none; }
@@ -23322,17 +23465,17 @@ td.wf-command-rule-action {
 .workflow-builder-right {
   min-width: 0;
   overflow-y: auto;
-  background: var(--panel-2);
+  background: var(--bg-2);
 }
-.workflow-library-sidebar { border-right: 1px solid var(--border-soft); }
-.workflow-builder-right { border-left: 1px solid var(--border-soft); }
+.workflow-library-sidebar { border-right: 1px solid var(--border); }
+.workflow-builder-right { border-left: 1px solid var(--border); }
 .workflow-library-sidebar > header,
 .workflow-builder-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 12px;
-  border-bottom: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border);
 }
 .workflow-library-sidebar > header { justify-content: space-between; }
 .workflow-library-sidebar h3,
@@ -23353,7 +23496,7 @@ td.wf-command-rule-action {
 .workflow-library-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   padding: 8px;
 }
 .workflow-library-list > button,
@@ -23364,21 +23507,28 @@ td.wf-command-rule-action {
   flex-direction: column;
   gap: 3px;
   width: 100%;
-  padding: 9px;
+  padding: 8px 9px;
   text-align: left;
   font: inherit;
   color: var(--fg);
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.workflow-library-list > button:hover,
+.workflow-library-list > .tt-anchor > button:hover,
+.workflow-version-list > button:hover,
+.workflow-version-list > .tt-anchor > button:hover {
+  background: var(--surface-hover);
 }
 .workflow-library-list > button.active,
 .workflow-library-list > .tt-anchor > button.active,
 .workflow-version-list > button.active,
 .workflow-version-list > .tt-anchor > button.active {
-  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
-  background: color-mix(in oklab, var(--working) 11%, var(--panel));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 .workflow-library-list span,
 .workflow-version-list span { font-size: 10px; color: var(--dim); }
@@ -23395,11 +23545,11 @@ td.wf-command-rule-action {
 .workflow-palette {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
   margin: 8px;
-  padding: 11px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 .workflow-palette button,
@@ -23410,8 +23560,9 @@ td.wf-command-rule-action {
   font: inherit;
   color: var(--fg);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--panel);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
 }
 /* The selects here take their visuals from the shared `select:not([multiple])` rule and
    only need to fill the column. */
@@ -23419,7 +23570,15 @@ td.wf-command-rule-action {
 .workflow-properties select {
   width: 100%;
 }
-.workflow-palette button { text-align: left; cursor: pointer; }
+.workflow-palette button {
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.workflow-palette button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
 /* What the chosen Command slot is configured to run on THIS machine, under the button that
    adds it. Tighter than the palette's own gap so it reads as that control's footnote rather
    than as a fifth thing to click, and its link is a link rather than a `.workflow-palette
@@ -23497,10 +23656,35 @@ td.wf-command-rule-action {
 /* Read-only is an interaction state, not a size. Only embedded version/run previews opt in
    to this compact frame; a built-in or archived workflow still owns the builder's full
    working surface even though its graph cannot be edited. */
-.workflow-canvas.is-compact { height: 250px; min-height: 250px; border: 1px solid var(--border-soft); border-radius: 8px; overflow: hidden; }
+.workflow-canvas.is-compact { height: 250px; min-height: 250px; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
 .workflow-canvas.is-compact > .react-flow { height: 250px !important; }
-.workflow-canvas .react-flow__controls button { background: var(--panel); border-color: var(--border); fill: var(--fg); }
-.workflow-canvas .react-flow__minimap { background: var(--panel); border: 1px solid var(--border); border-radius: 7px; }
+.workflow-canvas .react-flow__controls {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
+  overflow: hidden;
+}
+.workflow-canvas .react-flow__controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--panel);
+  color: var(--fg);
+  border-color: var(--border);
+  fill: var(--fg);
+}
+.workflow-canvas .react-flow__controls button:hover {
+  background: var(--panel);
+  color: var(--fg);
+}
+.workflow-canvas .react-flow__minimap {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
+  overflow: hidden;
+}
 .workflow-canvas .react-flow__edge-text { fill: var(--muted); font-size: 9px; }
 .workflow-alignment-guide {
   position: absolute;
@@ -23537,9 +23721,9 @@ td.wf-command-rule-action {
   padding: 11px 14px;
   color: var(--fg);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--panel);
-  box-shadow: 0 5px 18px color-mix(in oklab, var(--shadow-ink) 16%, transparent);
+  box-shadow: 0 2px 10px color-mix(in oklab, var(--shadow-ink) 14%, transparent);
 }
 .workflow-node-session { border-color: color-mix(in oklab, var(--working) 65%, var(--border)); }
 .workflow-node-persona { border-color: color-mix(in oklab, var(--working) 60%, var(--border)); }
@@ -23579,9 +23763,10 @@ td.wf-command-rule-action {
    mark below say the same thing at a glance. */
 .workflow-node-runtime {
   margin-top: 5px;
-  border-radius: 999px;
-  background: var(--panel-2);
-  padding: 3px 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  background: var(--bg-2);
+  padding: 2px 7px;
   font-size: 10px;
   text-transform: capitalize;
 }
@@ -23663,14 +23848,18 @@ td.wf-command-rule-action {
   gap: 8px;
   padding: 7px 8px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   color: var(--fg);
   background: var(--panel);
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.workflow-policy-choices label:hover {
+  background: var(--surface-hover);
 }
 .workflow-policy-choices label:has(:checked) {
-  border-color: color-mix(in oklab, var(--working) 35%, var(--border));
-  background: color-mix(in oklab, var(--working) 8%, var(--panel));
+  border-color: var(--surface-active-border);
+  background: var(--surface-active);
 }
 .workflow-policy-choices:disabled label { opacity: 0.6; cursor: default; }
 .workflow-policy-choices input[type="radio"] {
@@ -23737,27 +23926,10 @@ td.wf-command-rule-action {
    `wf-pipeline-*` is the vocabulary the runs monitor draws on too, so a rule added here
    has to be about the SHAPE (a stage, a seam, a reviewer) and not about editing. Anything
    that is only true while authoring belongs on a class the editor owns. */
+/* Shared segmented chrome is grouped with `.wf-run-worklist-seg` above. */
 .wf-view-toggle {
-  display: flex;
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
-  background: var(--panel-2);
-}
-.wf-view-toggle button {
-  padding: 5px 11px;
-  font: inherit;
-  font-size: 11px;
-  color: var(--dim);
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  cursor: pointer;
-}
-.wf-view-toggle button.active {
-  color: var(--fg);
-  background: color-mix(in oklab, var(--working) 18%, var(--panel));
+  display: inline-flex;
+  align-items: center;
 }
 .wf-view-toggle button:disabled { cursor: not-allowed; opacity: 0.45; }
 .workflow-toolbar-group { display: flex; align-items: center; gap: 8px; }
@@ -23824,8 +23996,8 @@ td.wf-command-rule-action {
   line-height: 1.45;
   color: var(--muted);
   border: 1px dashed var(--border);
-  border-radius: 9px;
-  background: var(--panel-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
 }
 .wf-pipeline-keys { margin: 0; font-size: 10px; line-height: 1.5; color: var(--dim); }
 .wf-pipeline-terminus,
@@ -23837,7 +24009,7 @@ td.wf-command-rule-action {
   width: 232px;
   padding: 12px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--panel);
 }
 /* The label column is `minmax(0, 1fr)` so a long name wraps inside the card instead of
@@ -23854,7 +24026,13 @@ td.wf-command-rule-action {
   row-gap: 6px;
   width: 176px;
 }
-.wf-pipeline-terminus-mark { grid-row: 1; font-size: 15px; color: var(--working); }
+.wf-pipeline-terminus-mark {
+  grid-row: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--working);
+}
 /* The diamond is centred against the WHOLE card, so where a chip adds a second row the mark
    has to span it. `grid-row: 1 / -1` cannot do that here and is the trap this rule replaces:
    `-1` counts back from the last line of the EXPLICIT grid, and these rows are implicit, so
@@ -23904,13 +24082,19 @@ td.wf-command-rule-action {
   width: 236px;
   padding: 9px 10px;
   border: 1px dashed color-mix(in oklab, var(--border) 70%, var(--dim));
-  border-radius: 10px;
-  background: var(--panel-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
 }
 .wf-pipeline-inspector .wf-pipeline-status { grid-column: 2; justify-self: start; }
 /* Nudged onto the name's baseline: the glyph's box is taller than the 12.5px line it sits
    beside, so `start` alone leaves it a couple of pixels high. */
-.wf-pipeline-inspector-mark { grid-row: 1; margin-top: 1px; font-size: 14px; color: var(--dim); }
+.wf-pipeline-inspector-mark {
+  grid-row: 1;
+  display: inline-flex;
+  align-items: center;
+  margin-top: 2px;
+  color: var(--dim);
+}
 .wf-pipeline-inspector-name { display: flex; align-items: center; gap: 6px; }
 .wf-pipeline-inspector-sub,
 .wf-pipeline-inspector-detail {
@@ -23920,7 +24104,7 @@ td.wf-command-rule-action {
   overflow-wrap: break-word;
 }
 .wf-pipeline-inspector-detail { color: var(--muted); }
-/* The same pill shape the Built-in tag uses, for the same reason: it reports what a thing IS
+/* The same tag shape the Built-in tag uses, for the same reason: it reports what a thing IS
    rather than what it is doing, so it must not read as a status chip. */
 .wf-pipeline-inspector-fixed,
 .wf-ladder-fixed {
@@ -23933,7 +24117,7 @@ td.wf-command-rule-action {
   color: var(--dim);
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 5px;
 }
 
 /* `break-word`, not `anywhere`: both break a word too long for the line, but `anywhere` also
@@ -23998,8 +24182,8 @@ td.wf-command-rule-action {
   row-gap: 6px;
   padding: 8px 9px;
   border: 1px solid var(--border-soft);
-  border-radius: 9px;
-  background: var(--panel-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
 }
 .wf-pipeline-reviewer-body { grid-column: 1; }
 .wf-pipeline-reviewer-actions { grid-column: 2; grid-row: 1; }
@@ -24050,6 +24234,9 @@ td.wf-command-rule-action {
   overflow-wrap: break-word;
 }
 .wf-pipeline-directive-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   margin-top: 4px;
   color: var(--attention);
   font: 700 8.5px/1.25 var(--mono);
@@ -24083,7 +24270,14 @@ td.wf-command-rule-action {
   border-color: color-mix(in oklab, var(--wf-action) 45%, var(--border));
 }
 .wf-pipeline-reviewer-actions button,
-.wf-pipeline-stage-actions button { padding: 4px 7px; font-size: 10px; }
+.wf-pipeline-stage-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 7px;
+  font-size: 10px;
+}
 
 /* One reviewer occurrence's provider and model, drawn under its row in the Pipeline view and
    inside the selected-node rail in the Graph view. `grid-column: 1 / -1` because the row is a
@@ -24096,8 +24290,8 @@ td.wf-command-rule-action {
   gap: 6px;
   margin-top: 6px;
   padding: 8px;
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   background: var(--panel);
 }
 .wf-node-execution-field { display: grid; gap: 3px; font-size: 10.5px; color: var(--dim); }
@@ -24122,15 +24316,22 @@ td.wf-command-rule-action {
   place-items: center;
   padding: 0 5px;
   color: var(--muted);
-  border: 1px solid var(--border-soft);
-  border-radius: 7px;
-  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
   cursor: pointer;
   list-style: none;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.wf-pipeline-item-menu > summary:hover {
+  background: var(--surface-hover);
+  color: var(--fg);
+  border-color: var(--border-strong);
 }
 .wf-pipeline-item-menu > summary::-webkit-details-marker { display: none; }
 .wf-pipeline-item-menu > summary:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .wf-pipeline-item-menu > .wf-pipeline-item-menu-pop {
@@ -24140,25 +24341,25 @@ td.wf-command-rule-action {
   z-index: 20;
   width: 176px;
   display: grid;
-  gap: 3px;
-  padding: 5px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--bg-2);
-  box-shadow: var(--shadow);
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-md);
+  background: var(--dialog-surface);
+  box-shadow: inset 0 1px 0 var(--dialog-rim), var(--elevation-floating);
 }
 .wf-pipeline-item-menu > div button {
   width: 100%;
-  padding: 7px 8px;
+  padding: 6px 8px;
   color: var(--fg);
   text-align: left;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   cursor: pointer;
 }
 .wf-pipeline-item-menu > div button:hover,
-.wf-pipeline-item-menu > div button:focus-visible { background: var(--panel-2); }
+.wf-pipeline-item-menu > div button:focus-visible { background: var(--surface-hover); }
 /* The runs monitor's per-run disable toggle: the whole row (or the stage header's title
    block) is a real <button>. It occupies the parent grid's first column and reproduces the
    same single-column, two-row internal layout, so a clickable row and the editor's plain
@@ -24240,6 +24441,8 @@ td.wf-command-rule-action {
 }
 .wf-carried-tick {
   flex: none;
+  display: inline-flex;
+  align-items: center;
   color: var(--idle);
   font-weight: 700;
 }
@@ -24248,6 +24451,8 @@ td.wf-command-rule-action {
    punctuation on the sentence. */
 .wf-carried-go {
   flex: none;
+  display: inline-flex;
+  align-items: center;
   margin-left: auto;
   color: var(--dim);
 }
@@ -24275,7 +24480,7 @@ button.wf-carried.is-link:focus-visible {
   line-height: 1.45;
   color: var(--dim);
   border: 1px dashed var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
 }
 .wf-pipeline-stage-foot { display: flex; }
 /* Visuals come from the shared `select:not([multiple])` rule; these only set the width. */
@@ -24295,17 +24500,28 @@ button.wf-carried.is-link:focus-visible {
 /* Fixed height so every seam's connector lines up, marked or not. */
 .wf-pipeline-gate-slot { display: flex; align-items: center; min-height: 18px; }
 .wf-pipeline-gate {
-  padding: 3px 8px;
+  padding: 2px 7px;
   font: 9px/1 var(--mono);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
-  border: 1px solid var(--border-soft);
-  border-radius: 999px;
-  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-2);
 }
-.wf-pipeline-seam-line { color: var(--border); font-size: 16px; line-height: 1; }
-.wf-pipeline-insert { padding: 4px 8px; font-size: 10px; }
+.wf-pipeline-seam-line {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dim);
+}
+.wf-pipeline-insert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 10px;
+}
 .wf-pipeline-status { flex: none; }
 .wf-pipeline-bind { padding: 13px; }
 .wf-pipeline-bind button { width: 100%; }
@@ -24338,8 +24554,8 @@ button.wf-carried.is-link:focus-visible {
   margin: 16px 0;
   padding: 12px;
   border: 1px solid var(--border);
-  border-radius: 11px;
-  background: color-mix(in oklab, var(--bg) 74%, var(--panel));
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
 }
 .workflow-binding-dialog .workflow-evidence-composer { margin: 16px 0 4px; }
 .workflow-evidence-composer.is-dropping {
@@ -24369,21 +24585,24 @@ button.wf-carried.is-link:focus-visible {
   padding: 12px;
   color: var(--muted);
   text-align: left;
-  border: 1px dashed color-mix(in oklab, var(--working) 42%, var(--border));
-  border-radius: 9px;
-  background: color-mix(in oklab, var(--working) 5%, transparent);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--panel);
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 .workflow-evidence-drop > span {
   grid-row: 1 / 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--working);
-  font-size: 20px;
 }
 .workflow-evidence-drop strong { color: var(--fg); font-size: 11.5px; }
 .workflow-evidence-drop small { color: var(--dim); font-size: 10px; }
 .workflow-evidence-drop:hover:not(:disabled) {
   border-color: var(--working);
-  background: color-mix(in oklab, var(--working) 10%, transparent);
+  background: var(--surface-hover);
 }
 .workflow-evidence-drop:disabled { opacity: .55; cursor: not-allowed; }
 .workflow-evidence-draft-list {
@@ -24399,9 +24618,9 @@ button.wf-carried.is-link:focus-visible {
   gap: 10px;
   align-items: start;
   padding: 9px;
-  border: 1px solid var(--border-soft);
-  border-radius: 9px;
-  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
 }
 .workflow-evidence-draft.is-error { border-color: color-mix(in oklab, var(--danger) 50%, var(--border)); }
 .workflow-evidence-fields { display: grid; grid-template-columns: 1fr minmax(150px, .55fr); gap: 8px; }
@@ -24423,17 +24642,19 @@ button.wf-carried.is-link:focus-visible {
   color: var(--fg);
   font: 11px var(--sans);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--bg);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
 }
 .workflow-evidence-fields p { grid-column: 1 / -1; margin: 0; color: var(--danger); font-size: 10.5px; }
 .workflow-evidence-registered {
   display: grid;
   gap: 7px;
   padding: 9px;
+  border: 1px solid var(--border);
   border-left: 3px solid var(--working);
-  border-radius: 7px;
-  background: var(--panel-2);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
 }
 .workflow-evidence-registered-head { color: var(--muted); font-size: 10.5px; }
 .workflow-evidence-registered-head strong { color: var(--fg); }
@@ -24450,7 +24671,7 @@ button.wf-carried.is-link:focus-visible {
 .workflow-evidence-registered-item p,
 .workflow-evidence-registered-item small { color: var(--muted); }
 .workflow-evidence-source {
-  padding: 3px 5px;
+  padding: 2px 5px;
   color: var(--working);
   font: 8.5px var(--mono);
   text-transform: uppercase;
@@ -24472,9 +24693,9 @@ button.wf-carried.is-link:focus-visible {
   gap: 8px;
   align-items: start;
   padding: 8px;
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
-  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
 }
 .workflow-coverage-claim > div { display: grid; gap: 3px; min-width: 0; }
 .workflow-coverage-claim strong { font-size: 11px; overflow-wrap: anywhere; }
@@ -24494,8 +24715,9 @@ button.wf-carried.is-link:focus-visible {
   color: var(--fg);
   font: 11px var(--sans);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--bg);
+  border-radius: var(--radius-sm);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
 }
 .workflow-coverage-fields textarea { min-height: 58px; resize: vertical; }
 .workflow-coverage-gaps { margin: 0; color: var(--attention); font-size: 10.5px; }
@@ -34280,8 +34502,8 @@ span.line-run-prov {
   flex: none;
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--panel-2) 88%, var(--bg));
+  border-radius: var(--radius-md);
+  background: var(--panel);
 }
 .wf-ladder-panel {
   padding: 12px 14px 11px;
@@ -34317,13 +34539,16 @@ span.line-run-prov {
   border-bottom: 1px solid var(--border-soft);
 }
 .wf-ladder-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12.5px;
-  font-weight: 700;
-  color: var(--working);
+  font-weight: 650;
+  color: var(--fg);
 }
 .wf-ladder-version,
 .wf-ladder-round {
@@ -34333,11 +34558,11 @@ span.line-run-prov {
   font-variant-numeric: tabular-nums;
 }
 .wf-ladder-runstate {
-  padding: 2px 7px;
-  border-radius: 999px;
+  padding: 2px 6px;
+  border-radius: 5px;
   background: color-mix(in oklab, currentColor 12%, transparent);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 650;
 }
 .wf-ladder-round {
   margin-left: auto;
@@ -34515,15 +34740,17 @@ span.line-run-prov {
 }
 .wf-ladder-member-row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   min-width: 0;
 }
 .wf-ladder-member-mark {
   flex: none;
-  width: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
   color: var(--wf-ladder-member-tone);
-  text-align: center;
 }
 .wf-ladder-member-name {
   min-width: 0;
@@ -34628,20 +34855,23 @@ span.line-run-prov {
   flex: none;
   padding: 5px 9px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--muted);
-  background: var(--panel);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
   font: inherit;
   font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .wf-ladder-open:hover {
-  border-color: color-mix(in oklab, var(--working) 50%, var(--border));
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
   color: var(--fg);
 }
 .wf-ladder-open:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 /* The ladder's counterpart to `.complete-notice`: what the retro actually did, in the same
@@ -44013,15 +44243,15 @@ body.foreman-sidecar-open .modal-backdrop {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  background: var(--panel);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius) 0 0 var(--radius);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
   border-right: 0;
 }
 .scouts-search {
   flex: none;
   padding: 12px 13px 10px;
-  border-bottom: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border);
 }
 .scouts-search-label {
   display: block;
@@ -44041,6 +44271,11 @@ body.foreman-sidecar-open .modal-backdrop {
   gap: 6px;
   margin-top: 8px;
 }
+.scouts-session-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .scouts-filter { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .scouts-filter-label {
   font-size: 11.5px;
@@ -44051,9 +44286,10 @@ body.foreman-sidecar-open .modal-backdrop {
   font: inherit;
   font-size: 11.5px;
   color: var(--fg);
-  background: var(--bg-2);
+  background: var(--control-surface);
+  box-shadow: var(--control-lift);
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   padding: 4px 7px;
 }
 .scouts-clear { font-size: 11.5px; }
@@ -44076,7 +44312,7 @@ body.foreman-sidecar-open .modal-backdrop {
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--dim);
-  background: var(--panel);
+  background: var(--bg-2);
 }
 .scouts-rows { margin: 0; padding: 0; list-style: none; }
 .scouts-row {
@@ -44085,6 +44321,7 @@ body.foreman-sidecar-open .modal-backdrop {
   align-items: flex-start;
   gap: 2px;
   border-bottom: 1px solid var(--border-soft);
+  transition: background 0.12s ease;
 }
 /* The app's signature 3px tone rail, on the 2px rail-row weight the console uses. */
 .scouts-row::before {
@@ -44100,11 +44337,12 @@ body.foreman-sidecar-open .modal-backdrop {
 .scouts-row.tone-ready { --tone-color: var(--idle); }
 .scouts-row.tone-partial { --tone-color: var(--attention); }
 .scouts-row.tone-unreadable { --tone-color: var(--danger); }
-.scouts-row:hover { background: color-mix(in oklab, var(--panel-2) 70%, transparent); }
+.scouts-row:hover { background: var(--surface-hover); }
 .scouts-row.is-selected {
-  background: color-mix(in oklab, var(--select) 9%, var(--panel));
-  outline: 2px solid var(--select);
-  outline-offset: -2px;
+  background: var(--surface-active);
+  box-shadow:
+    inset 0 1px 0 var(--surface-active-border),
+    inset 0 -1px 0 var(--surface-active-border);
 }
 .scouts-row-open {
   flex: 1;
@@ -44119,6 +44357,10 @@ body.foreman-sidecar-open .modal-backdrop {
   background: none;
   border: 0;
   cursor: pointer;
+}
+.scouts-row-open:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 .scouts-row-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .scouts-row-title {
@@ -44162,8 +44404,11 @@ body.foreman-sidecar-open .modal-backdrop {
 }
 .scouts-row-more {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   margin: 7px 6px 0 0;
-  padding: 2px 7px;
+  padding: 4px 6px;
   line-height: 1;
   color: var(--dim);
 }
@@ -44172,7 +44417,7 @@ body.foreman-sidecar-open .modal-backdrop {
   display: flex;
   justify-content: center;
   padding: 10px;
-  border-top: 1px solid var(--border-soft);
+  border-top: 1px solid var(--border);
 }
 
 .scouts-reader {
@@ -44182,14 +44427,13 @@ body.foreman-sidecar-open .modal-backdrop {
   min-width: 0;
   overflow: auto;
   background: var(--panel);
-  border: 1px solid var(--border-soft);
-  border-left: 1px solid var(--border-soft);
+  border: 1px solid var(--border);
   border-right: 0;
 }
 .scouts-head {
   flex: none;
   padding: 14px 22px 12px;
-  border-bottom: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border);
 }
 .scouts-back { display: none; margin-bottom: 6px; }
 .scouts-eyebrow {
@@ -44233,10 +44477,11 @@ body.foreman-sidecar-open .modal-backdrop {
 }
 .scouts-provenance .chip {
   font-size: 10.5px;
-  color: var(--dim);
-  border: 1px solid var(--border-soft);
-  border-radius: 999px;
-  padding: 3px 8px;
+  color: var(--muted);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 7px;
   white-space: nowrap;
 }
 .scouts-foreign { border-style: dashed; }
@@ -44277,8 +44522,8 @@ body.foreman-sidecar-open .modal-backdrop {
    what they asked gets the report to the top of the pane. */
 .scouts-prompt-disclosure {
   display: inline-flex;
-  align-items: baseline;
-  gap: 7px;
+  align-items: center;
+  gap: 6px;
   margin: 0 0 8px;
   padding: 2px 0;
   font: inherit;
@@ -44292,11 +44537,11 @@ body.foreman-sidecar-open .modal-backdrop {
 .scouts-prompt-disclosure:hover { color: var(--fg); }
 /* Collapsed, the heading is the whole section - no gap left behind for a hidden ledger. */
 .scouts-prompt-disclosure[aria-expanded="false"] { margin-bottom: 0; }
-.scouts-prompt-disclosure:focus-visible { outline: 2px solid var(--select); outline-offset: 3px; border-radius: 4px; }
+.scouts-prompt-disclosure:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: 4px; }
 .scouts-prompt-caret {
-  width: 8px;
-  font-size: 9px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--dim);
 }
 .scouts-prompt-count {
@@ -44331,7 +44576,7 @@ body.foreman-sidecar-open .modal-backdrop {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
-.scouts-prompt-scroll:focus-visible { outline: 2px solid var(--select); outline-offset: 2px; border-radius: 4px; }
+.scouts-prompt-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
 /* Scroll shadows: the two covers are pinned to the box and the two shadows to the content,
    so each edge darkens only while there is text past it. A macOS overlay scrollbar appears
    only while the wheel is moving, so without this a bounded ledger at rest looks complete. */
@@ -44451,8 +44696,8 @@ body.foreman-sidecar-open .modal-backdrop {
   flex: 1;
   min-height: 420px;
   width: 100%;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--bg-2);
 }
 .scouts-markdown,
@@ -44461,8 +44706,8 @@ body.foreman-sidecar-open .modal-backdrop {
   margin: 0;
   padding: 20px 24px;
   overflow: auto;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--bg-2);
 }
 .scouts-text {
@@ -44474,8 +44719,8 @@ body.foreman-sidecar-open .modal-backdrop {
 .scouts-image {
   max-width: 100%;
   align-self: flex-start;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--bg-2);
 }
 .scouts-opaque,
@@ -44495,9 +44740,9 @@ body.foreman-sidecar-open .modal-backdrop {
   min-width: 0;
   overflow: auto;
   padding: 14px 14px 18px;
-  background: var(--panel);
-  border: 1px solid var(--border-soft);
-  border-radius: 0 var(--radius) var(--radius) 0;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
 }
 .scouts-spine-head {
   display: flex;
@@ -44542,13 +44787,14 @@ body.foreman-sidecar-open .modal-backdrop {
   color: var(--fg);
   background: none;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
-.scouts-stop-open:hover { background: var(--panel-2); }
+.scouts-stop-open:hover { background: var(--surface-hover); }
 .scouts-stop.is-selected .scouts-stop-open {
-  background: var(--panel-2);
-  border-color: color-mix(in oklab, var(--select) 45%, var(--border));
+  background: var(--surface-active);
+  border-color: var(--surface-active-border);
 }
 .scouts-stop-node {
   position: absolute;
@@ -44558,7 +44804,7 @@ body.foreman-sidecar-open .modal-backdrop {
   height: 7px;
   border-radius: 50%;
   background: var(--idle);
-  box-shadow: 0 0 0 3px var(--panel);
+  box-shadow: 0 0 0 3px var(--bg-2);
 }
 .scouts-stop-name {
   font-size: 11.5px;
@@ -44580,9 +44826,9 @@ body.foreman-sidecar-open .modal-backdrop {
 .scouts-bundle {
   margin-top: auto;
   padding: 12px;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius);
-  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
 }
 .scouts-bundle-path {
   margin: 0 0 9px;
@@ -44624,8 +44870,8 @@ body.foreman-sidecar-open .modal-backdrop {
   .scouts-rail,
   .scouts-reader,
   .scouts-spine {
-    border-radius: var(--radius);
-    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
   }
   .scouts-reader { order: 1; }
   .scouts-spine { order: 2; }
@@ -44668,9 +44914,10 @@ body.foreman-sidecar-open .modal-backdrop {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--dim);
-  border: 1px solid var(--border-soft);
-  border-radius: 999px;
-  padding: 1px 6px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 5px;
 }
 
 /* ---- an external engine's session, on the fleet ----------------------------------------

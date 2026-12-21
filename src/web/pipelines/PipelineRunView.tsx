@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { ArrowRight } from "lucide-react";
 import {
   PIPELINE_HALT_CLASS_INFO,
   PIPELINE_PROVIDER_INFO,
@@ -7,6 +8,7 @@ import {
   type PipelinePhase,
   type PipelineRun,
 } from "@shared/pipeline.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { compactTokens, relativeTime, repoLeaf } from "../lib/format.ts";
 import {
@@ -245,7 +247,7 @@ export function PipelineRunHeader({
                 target="_blank"
                 rel="noreferrer"
               >
-                Pull request <span aria-hidden>→</span>
+                Pull request <Icon icon={ArrowRight} size="xs" />
               </a>
             </Tooltip>
           )}

@@ -160,7 +160,7 @@ export function EnsembleActions({
           <div className="ensemble-action-row">
             <Tooltip label="Confirm: abandon the failed workflow handoff">
               <button
-                className="btn btn-primary danger"
+                className="btn btn-danger"
                 disabled={busy}
                 onClick={() => {
                   onAction({ kind: "resolve_finalization", skipWorkflowHandoff: true });
@@ -192,7 +192,7 @@ export function EnsembleActions({
           <div className="ensemble-action-row">
             <Tooltip label="Confirm: cancel every launching or active member">
               <button
-                className="btn btn-primary danger"
+                className="btn btn-danger"
                 disabled={busy}
                 onClick={() => {
                   onAction({ kind: "cancel", reason: null });

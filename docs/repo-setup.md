@@ -340,10 +340,3 @@ nothing renders and nothing is fetched.
 - **Settings > Dispatch** lists the repositories marked Never, newest first, each with when it
   was marked and **Ask again**, which clears the stored Not now and Never for it. Whether the note then shows is the daemon's view to say: it returns in the next form only when nothing else hides it, such as an open setup task. It is
   operational state read from `GET /api/repos/setup/never`, not a setting.
-
-**Follow-up.** The `repo-setup` flag's description in `src/shared/feature-flag-registry.ts` still
-says "Nothing is shown yet; the prompts that use it are still being built", which is no longer
-true now that the dashboard draws the note. Changing it touches the shared flag registry and the
-text `e2e/specs/repo-setup-flag.spec.ts` asserts, so it belongs to one follow-up change that
-updates the description, that assertion and the generated copilot knowledge together, once the
-Claude Code row has also landed, so the wording is written once for both surfaces.

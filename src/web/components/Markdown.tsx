@@ -320,7 +320,11 @@ function MarkdownBody({
       if (artifactLink) {
         const open = href && artifactLink(href);
         if (!open) return <>{children}</>;
-        return <button type="button" className="link-btn" onClick={open}>{children}</button>;
+        return (
+          <Tooltip label="Open this captured file in the report reader">
+            <button type="button" className="link-btn" onClick={open}>{children}</button>
+          </Tooltip>
+        );
       }
       return linkable ? (
         <WorkspaceAnchor

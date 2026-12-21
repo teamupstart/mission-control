@@ -106,11 +106,13 @@ function ArchivedScout({ archiveKey, revision }: { archiveKey: string; revision?
       {detail.artifacts.length > 1 && (
         <label className="report-scout-files">
           Report and evidence
-          <select value={active.id} onChange={(event) => setSelection(event.target.value)}>
-            {detail.artifacts.map((item) => (
-              <option key={item.id} value={item.id}>{item.archivePath}</option>
-            ))}
-          </select>
+          <Tooltip label="Choose the report or a captured evidence file to preview">
+            <select value={active.id} onChange={(event) => setSelection(event.target.value)}>
+              {detail.artifacts.map((item) => (
+                <option key={item.id} value={item.id}>{item.archivePath}</option>
+              ))}
+            </select>
+          </Tooltip>
         </label>
       )}
       <ScoutArtifactPreview key={active.id} detail={detail} active={active} onSelect={setSelection} />

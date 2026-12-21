@@ -36,8 +36,9 @@ the same steps for every enabled shaper.
 
 1. Mission Control builds the task's input: the prompt, its kind, title, labels and priority,
    the harness and runtime, the after-work workflow, and every attached repository. A dry run
-   takes the prompt and the one repository from its request, and the kind when it names one
-   (otherwise `ship`). The title is empty, there are no labels, and the rest is null.
+   takes the prompt and the repository from its request, with `additionalRepositories` when it names
+   more than one, and the kind when it names one (otherwise `ship`). The title is empty, there are no
+   labels, and the rest is null.
 2. **Gather.** Each enabled gatherer is called once per repository, all in parallel. Facts the
    gatherers return merge by name, the later gatherer in the list winning, and the repository's
    summary comes from the last gatherer that returned one, cut at a line boundary to 4 KiB. An
@@ -49,13 +50,99 @@ the same steps for every enabled shaper.
    section for that repository. It answers with skills, not entries.
 5. Every reply is validated against its stage's result shape. Anything else becomes an outcome
    with a reason, never an error: Mission Control carries on.
-6. Entries are de-duplicated, fitted into the context budget, and composed into one section,
+6. With two or more repositories, what the selectors and routers chose is compared across the
+   repositories, and only what every repository chose is kept ([Tasks with several
+   repositories](#tasks-with-several-repositories)).
+7. Entries are de-duplicated, fitted into the context budget, and composed into one section,
    followed by "Skills for this task" when a router announced any.
 
 A selector's `kinds` and `repositories` filters narrow where it runs. Empty `kinds` means every
 kind Mission Control launches a harness worker for (`TASK_KIND_BEHAVIOR.launch` is `harness`):
 a resident launch is shaped only when a shaper lists the resident kind, and a resident's wake
 turns are never shaped. Empty `repositories` means every repository.
+
+## Tasks with several repositories
+
+A task can carry more than one repository: a primary and up to eight attached. Each is gathered
+and selected on its own: a gatherer, selector or router is called once per repository, and a
+selector or router receives that repository's own facts and summary, never a mixture of two
+repositories'. The facts a gatherer returns merge only with another gatherer's for the **same**
+repository.
+
+What reaches turn one is the **intersection** of what the repositories chose, not the union.
+Guidance chosen for only one of the repositories would otherwise reach a worker that is working in
+all of them, and could contradict the guidance chosen for another. A selector's entry is kept only
+when every repository that could be compared chose it, identified by the shaper's id and the entry's
+`id`. A routed skill is kept only when every repository of the task routed it, by any router.
+
+- **Same id, same words.** Repositories that chose an entry with the same body get it once, headed
+  with their names: `### Acme guidance: CI policy (billing-api, ledger)`. Each repository's copy is
+  allocated where that repository's own selector listed it, and an identical later copy joins the one
+  already kept, costing only the longer heading, so the words are said once without any repository
+  giving up its own priorities to the shared copy. If the longer heading does not fit, whether for
+  the section, the shaper's share or the 16 KiB cap on one entry, that repository's copy is dropped
+  and recorded as cut: the words are never said a second time beside the kept copy. If another
+  entry already says exactly those words for a repository, such as its own `AGENTS.md` include,
+  the entry is delivered for the others. A router is told the entry for each repository it was
+  delivered for.
+- **Same id, different words.** An entry whose body differs between repositories, such as one that
+  names its repository, is kept, and each repository's own body is delivered under its own name, as
+  before.
+- **Order and repeated ids.** Each repository's entries reach the budget in the order its own
+  selector listed them, so a tight budget keeps what that repository's selector put first. An id a
+  reply repeats counts once toward agreement, and every copy stays eligible: the budget keeps the first
+  copy that fits, so a shorter later copy survives when the first is too large. Two repositories whose
+  copies are the same words, repeated or not, still share one delivery.
+- **Whom a selector is compared over.** The repositories it was called for. A selector an operator
+  scoped to one repository with its `repositories` filter is not compared at all, since there is
+  nothing to compare it with, and its entries are kept. One scoped to two repositories is compared
+  over those two.
+- **Whom a router is compared over.** Every repository of the task. A router an operator scoped to
+  some repositories leaves the others with nothing routed, so what it names is left out unless the
+  routers called for each other repository name it too: two routers scoped to different
+  repositories that both name a skill do keep it. This differs from a selector on purpose. A skill
+  is named by the harness's catalog and is not tied to a repository by anything in the code, but
+  a router chooses it for a repository, for a reason that belongs to that repository, so a skill
+  routed for one repository is not shown to be wanted for another. A repository whose every router
+  call failed or could not be counted is not compared, so one failure does not remove what the
+  others agree on; with only one repository left to compare, all of its skills are kept.
+- **A repository's own files are not compared.** What a gatherer returns as entries, such as the
+  `repository-files` gatherer's `AGENTS.md`, is that repository's own text. It is kept and labelled
+  by repository, whatever the other repositories hold.
+- **A repository that cannot be compared.** A repository whose call failed, timed out, was invalid
+  or was unavailable has no answer, and one that was given no facts while another repository had
+  some has nothing a selector could judge it by. Neither is read as "chose nothing", which would
+  drop everything for every repository. Its answer is left out of the comparison, the rest are
+  compared, and the record names the repository and the reason and is `degraded`. When only one
+  repository can be compared, that repository's whole selection is kept. For routers the facts
+  rule is asked across the whole task: a router scoped to a repository with no facts, while another
+  repository has some, is not counted, so it does not erase the skills another repository's router
+  named. Facts are the `facts` a
+  gatherer returns: a summary alone, such as the one `repository-files` reads from `AGENTS.md`, is
+  text about the repository and not facts, so a repository that has only a summary counts as having
+  no facts. A repository is set aside for that whenever another repository the shaper was called for
+  has facts and it has none, whichever gatherer left it so, including a gatherer an operator scoped
+  to the other repository. With no gatherer at all, or with facts in none of the repositories, no
+  repository has facts to lack and none is set aside. A selector that does not follow facts is best
+  scoped, or its gatherer run for every repository it serves.
+- **Nothing is left unrecorded.** The record carries an optional `overlap` field: the
+  repositories compared, how many entries were kept and left out, the first of the ones left out with the
+  repositories that did choose them, the same for skills, and each repository that could not be
+  compared and why. A task with one repository, or none, records nothing new and is delivered
+  exactly as it was. A record from before this field existed reads as it did.
+
+The conversation's Task context card, the viewer and a dry run over several repositories say it in
+words, for example `Kept 3 entries that match both repositories, left out 2.`, with what was left out
+listed under it: `Go style (only billing-api)`. Each distinct set of repositories whose answers were
+used has its own sentence, since a scoped selector is compared over its repositories alone and one
+that lost a repository's reply over the others: `Kept 1 entry that matches all 3 repositories, left
+out 0. Kept 1 entry that matches billing-api and ledger, left out 1. Not compared: docs (Acme guidance
+timed out).` When no repository could be compared for skills, because every router call failed, it
+reads `No repository could be compared for skills.` With one repository left to compare, it reads `Kept 2 entries chosen for billing-api
+alone, left out 0.` The record keeps these as `overlap.scopes`, and the repositories left out and why
+as `overlap.uncounted`. A task read's one-line summary says
+`left out 2 not shared by every repository`. The budget is spent on what is delivered: an entry
+that was left out takes none of it, and a router is told only the entries that were delivered.
 
 ## The contract
 
@@ -148,7 +235,9 @@ Each shaper's part of a run ends in one outcome, recorded with its reason and du
 | `unavailable` | The shaper could not be reached: a missing command, no worktree, a reference that did not resolve, a URL the egress rule refuses, or a transport this build does not offer yet |
 
 The run is `degraded` when any shaper's outcome is not `ok`. When a shaper is called for
-several repositories, its outcome is the worst of its calls. Truncation is not degradation. A
+several repositories, its outcome is the worst of its calls. Truncation is not degradation, and
+neither is leaving an entry out because not every repository chose it. A selection that could not
+be counted, such as a repository given no facts, is recorded as `degraded` for that call. A
 launch is also recorded as degraded when Pi's launch wrapper had to drop the section at exec
 (see [Where the section lands](#where-the-section-lands)).
 
@@ -182,8 +271,10 @@ launch is also recorded as degraded when Pi's launch wrapper had to drop the sec
   left is dropped. Both are recorded.
 - Entries are de-duplicated per repository: within one repository, the same entry id from the
   same shaper is injected once, and so is an identical body from two shapers. Two repositories
-  whose entries share an id or a body each keep their own. Only a kept entry suppresses a later
-  copy, so an entry the budget dropped never hides an identical one that fits.
+  whose entries share an id but not a body each keep their own, and one that both chose with the
+  same body is injected once for both. Only a kept entry suppresses a later copy, so an entry the
+  budget dropped never hides an identical one that fits. Entries left out because not every
+  repository chose them are never allocated, so they take none of the budget.
 
 ## The section a dry run reports
 
@@ -201,7 +292,8 @@ cannot relax their authorization, plan or workflow rules.
 ```
 
 Each entry is headed by the shaper's label and the entry's title or id. The repository name is
-added only when the task has more than one. With no entries there is no section at all.
+added only when the task has more than one, and an entry every repository chose in the same words
+names them all: `(billing-api, ledger)`. With no entries there is no section at all.
 
 A body is carried with its leading blank lines and trailing whitespace removed, and with every
 run of three or more newlines cut to two. Claude's transcript parser makes that last change to
@@ -273,7 +365,7 @@ All of these routes are behind the flag and answer 404 while it is off. `PUT /ap
 routes use, so a page on another site cannot store an intent or run a shaper. The check runs
 before the body limit, so such a request is refused as forbidden whatever its size.
 
-- **`GET /api/shaping`** returns `{ config, discovered, folder, references, signIns }`. `config` is the config
+- **`GET /api/shaping`** returns `{ config, discovered, folder, references, signIns, dryRunManifest }`. `config` is the config
   view of `app_config.shaping`: `caller`, `limits`, `shapers`, `overrides` and `order`, where
   each known shaper appears in full and an entry this build cannot run appears only as
   `{ id, label, unsupported }`, plus `replaceable: true` when an import under its id replaces
@@ -385,10 +477,27 @@ before the body limit, so such a request is refused as forbidden whatever its si
   sequence is more than a minute ahead of both the daemon's clock and the floor, answers 400
   `unreadable_order` and changes nothing; a write without the header, from any other client, is
   not ordered.
-- **`POST /api/shaping/test`** takes `{ id, repository, prompt?, kind?, expect? }`, where `expect`
-  is refused with 409 `shaper_changed` or `stale_dashboard` as above, and `repository` is
+- **`POST /api/shaping/test`** takes `{ id, repository, additionalRepositories?, prompt?, kind?, expect?, manifest? }`, where `expect`
+  is refused with 409 `shaper_changed` or `stale_dashboard` as above. `manifest` is a folder
+  shaper's manifest hash, as `enable` carries it: the daemon reads the folder once, and refuses
+  with 409 `shaper_changed` when it no longer holds that manifest for the id or a registered
+  shaper has taken the id. That one reading is what runs. A request without `manifest` reads the
+  folder as it always has. A daemon from before the field would drop it and run the folder's
+  shaper unbound, since the request schema drops keys it does not know, so `GET /api/shaping`
+  answers `dryRunManifest: true` and the dashboard sends a folder shaper's dry run only to a
+  daemon that says so. `repository` is
   an absolute path inside a local Git checkout, and runs that one shaper through the shaping
-  engine, whatever its stored choice. A path that is not inside a checkout, such as a mistyped
+  engine, whatever its stored choice. `additionalRepositories` is up to 31 more such paths, run
+  as the task's additional repositories, so the same shaper is called for each and the summary's
+  `overlap` says what a task with those repositories would keep; each is checked as `repository`
+  is, and a refusal names the path it is about. The same working tree twice, whether through a
+  symlink, a trailing slash or a subdirectory, answers 400 `duplicate_repository`, since one checkout
+  would otherwise agree with itself; two linked worktrees of one repository are two working trees and
+  stay valid. Only Git's own newline is removed from the working tree it names, so names that end in
+  a space or a carriage return stay distinct. When Git does not answer which working tree a path is in, a run over several
+  repositories answers 503 `repository_check_failed`, naming the path, before any shaper runs: the
+  path itself would otherwise stand in as its own working tree, and a subdirectory could vote beside
+  its root. A single-repository dry run never asks. Absent, the dry run is a single-repository run, as it was. A path that is not inside a checkout, such as a mistyped
   one that names an ordinary folder, answers 400 `unknown_repository` and runs nothing. A
   gatherer runs at the path given. The repository is named after the checkout, or after the
   repository that owns it when the path is a linked worktree. It answers
@@ -519,27 +628,39 @@ could not confirm which turn one Pi received.
 
 ### On the session
 
-A chip in the session header reads "Context: N entries", "Context: N entries, M skills" when a
-router announced skills, "Skills: M" when only skills were added, or an amber "Context degraded" when a
-shaper failed, timed out, returned an invalid reply, was unavailable or reported itself
-degraded. It opens "Context this session received": each shaper's stage, origin, outcome,
-reason, duration and version, the section exactly as turn one carried it, a note when the section was
-truncated, and a note for a shaper whose reply had a credential value removed. Under "Skills for
-this task" it lists each routed skill: its name, when it applies, its reason id, the router that
-chose it, whether it was verified in the skill catalog, its state and why, and for an after-work
-skill whether and when Mission Control prompted it. A degraded
+The session header carries no task shaping chip. Only a degraded launch draws one amber ◬ mark
+there, shaped like the standing-instructions mark so the header's give-way ladder keeps it past its
+last rung. Its tooltip reads "Context degraded" and the reason, and a click scrolls the conversation
+to the task context card, flashes the turn and opens the card. When no card is drawn, because the
+turn is paged out or find is highlighting it, the click opens the review dialog directly. From
+another tab it switches to the Conversation tab first. An OK launch draws nothing in the header, and
+an OK launch that added nothing has no card and no mark, unless it compared several repositories
+and left an entry or a skill out: its card is then drawn open, with what was kept and left out under its
+line and a note that nothing was added, since there is no text to open. A comparison that left
+nothing out adds no card. The review dialog is "Context this session
+received": each shaper's stage, origin, outcome, reason, duration and version, the section exactly as
+turn one carried it, a note when the section was truncated, and a note for a shaper whose reply had a
+credential value removed, and, for a task with several repositories, what was kept and left out when
+they were compared. Under "Skills for this task" it lists each routed skill: its name, when it
+applies, its reason id, the router that chose it, whether it was verified in the skill catalog, its
+state and why, and for an after-work skill whether and when Mission Control prompted it. A degraded
 launch also shows a marker on its board card and its rail row.
 
 The conversation shows a collapsed card on the turn that carried the section, in the chat and
-terminal renderings: "Task context added by Mission Control", the chip's counts, the section's
-size and "truncated" when it was cut, or an amber "Task context degraded" and the reason. Opened,
-it shows the routed skills' names, a "Cut to fit" note, the section exactly as delivered as
-literal text, and "Open details", which opens the viewer. On a dispatched launch it follows the
+terminal renderings. Its line says who answered and what came back, from the record alone
+(`shapingTeaser` in `src/shared/shaping.ts`): "Task context · Shared context (sign-in) v0.3.0 added
+4 entries · 3.2 KiB · 900 ms". The shapers that kept entries are named as "label version", the
+version as the shaper wrote it, at most two and then "and N more"; a launch that announced skills
+adds "2 skills (a, b)", and a skills-only launch reads "Router routed 2 skills (a, b)". The size
+and the whole step's time follow, then "truncated" when it was cut. A degraded launch reads an
+amber "Task context degraded" and the reason, then the shapers that still added entries. Opened,
+the card shows the routed skills' names, a "Cut to fit" note, what was kept and left out across
+several repositories and the section exactly as delivered as literal text. A small **details** button sits at the end of the line, beside the disclosure and
+never inside it, so a click on it opens the review dialog and does not change whether the card is open or closed. On a dispatched launch it follows the
 operator's request. On a handover the section is cut out of the turn by exact match against the
 stored text, then against it trimmed, then with its runs of three or more newlines cut to two,
 the forms the harness parsers store. The card still shows the stored text. A turn the harness
-recorded differently in any other way, or one with find matches, is drawn whole with no card. A degraded launch that delivered nothing reads "Task context degraded · nothing was
-added to this turn". When the delivered text cannot be read, the card stays and says it could not
+recorded differently in any other way, or one with find matches, is drawn whole with no card. A degraded launch that delivered nothing is still a card: its line reads "Task context degraded", the reason and "nothing was added to this turn", and it opens to a note saying so, so the header's mark has a card to reveal. When the delivered text cannot be read, the card stays and says it could not
 be loaded. A launch delivered something if it counts entries or announced skills, so a skills-only
 launch is never shown as one that added nothing.
 
@@ -635,9 +756,54 @@ nothing: what was entered stays, to compare with the stored settings and send ag
 field only while it answers the latest save that sent that field, so the same draft sent twice is
 never cleared by the earlier save's late answer.
 
-- **The list.** One row per registered shaper, grouped by stage in run order: its label, id,
-  transport and everything it runs or calls, an MCP shaper's tool and context delivery
-  included, with an on or off switch read by the same rule a launch uses. The switch, Remove
+- **Is task shaping working?** The panel opens on a checklist. A verdict heads it, such as
+  "Task shaping is working.", "One shaper is not being called." or "Nothing is set up yet.",
+  and each check has its fix beside it. A warning reads "Something here needs a look.", which
+  claims nothing about whether shaping runs. It says working only once a current dry run shows every
+  switched-on shaper answering; until then, with nothing else wrong, it says "Set up. Run all
+  to check that each shaper answers.":
+  1. The flags: `task-shaping`, and whether `shaper-sign-in` being off keeps a switched-on
+     shaper that signs in from being called, with **Open feature flags**.
+  2. The shapers found, registered and on disk, naming each folder entry that is invalid,
+     refused or shadowed, and each stored entry this build cannot run. With none,
+     **Import a manifest…**.
+  3. How many are switched on, naming those that are off. With none on, **Switch on** beside
+     the check switches a shaper on, exactly as its own line's switch does.
+  4. One line for each connection a switched-on shaper signs in to, named by its host and
+     scope, with the same sentence and controls as the row: "Access token valid until 15:40"
+     once signed in.
+  5. The environment variables a switched-on shaper names that the daemon reports unset.
+  6. The dry run results, with **Run all**.
+  7. The last shaped launch: the newest launch a task's current record describes, with its
+     title, repository, what it received and **Open**, which goes to its session while that is
+     still open.
+- **Run all.** Pick one repository, then **Run all** dry-runs every switched-on shaper that can
+  run, one after another. Each shaper runs alone, exactly as **Dry run** runs it, so a result
+  says what that shaper returns, not what a dispatch would add from the others. A registered
+  shaper is bound to its revision and a folder shaper to its manifest's hash, each read as that
+  shaper's own run starts. A run the daemon refuses, such as one for a definition that changed
+  since it was read, says why on its line, and the next shaper runs. When the shaper list cannot
+  be read as Run all starts, the check says so and nothing runs; when one shaper's definition
+  cannot be read as its turn comes, its line says it was not run, and the next shaper runs. **Stop** stops the shaper
+  running now, and no later one starts. The results are kept in this window only: they survive
+  a switch to another Settings category, never a reload. A result for a definition replaced
+  since it ran, or for another repository than the one picked now, reads as stale, and a shaper
+  that did not apply to the repository is not counted as answering. A folder shaper can change
+  on disk with nothing written here, so the panel reads the shapers folder again once a Run all
+  ends, when the window comes back to the front and every 20 seconds while it is shown, and a
+  folder shaper's result counts only once a read taken after it still shows that manifest. While
+  a read of the folder fails, no folder shaper's result counts and the verdict waits, since a
+  shaper IT installed since may be missing from the list; the next read that succeeds decides
+  again. It also waits until the panel's first read of the folder has answered.
+  Nothing is saved.
+- **The list.** One compact line per shaper, under one line that explains the three stages:
+  its stage, label, id, where it comes from, its transport, its sign-in state when it signs in,
+  and its on or off switch, read by the same rule a launch uses. A write's outcome, the
+  switch's, a move's or a removal's, shows under that line. **Details** holds the rest of the
+  row: everything it runs or calls, an MCP shaper's tool and context delivery included, its
+  sign-in controls, its variables, Dry run, the moves and Remove. Details opens itself for a
+  removal to confirm, for a refusal of one of its sign-in controls, and for a link to that
+  shaper (`task-shaping/<id>`). Rows are grouped by stage in run order. The switch, Remove
   and Dry run carry the revision of the definition the row shows, so the daemon refuses any of
   them once another window has replaced that shaper. A row that names environment variables lists them, each marked set or not set
   once the daemon reports it, never with a value. An entry this build cannot run is listed last,
@@ -666,13 +832,24 @@ never cleared by the earlier save's late answer.
   meantime is kept and a shaper the list does not draw keeps its slot. When the order is full,
   the daemon decides what may make room, and the row says so if nothing can.
 - **Dry run.** Pick a repository Mission Control knows, or type a checkout's path, add a prompt
-  if the shaper needs one, and run it. It runs whether or not it is switched on, saves nothing,
-  and shows the outcome, the duration, the version and each entry it would add. Closing the
+  if the shaper needs one, and run it. **+ Add another repo** runs the same shaper over several
+  repositories, as a task with several would, and the result says what such a task would keep and
+  leave out. A note beside the repositories says the rule the shaper's stage follows: a selector's
+  entry is kept only when every repository chose it, a router's skill only when every repository
+  routed it, and a gatherer's entries are each repository's own text, so every one is kept. Over
+  several repositories the paths are sent exactly as chosen, so a checkout named `repo ` stays
+  apart from one named `repo`. It runs whether or not it is switched on, saves nothing,
+  and shows the outcome, the duration, the version and each entry it would add. A dry run runs only
+  the one shaper, so a selector in it has no facts from a gatherer. Closing the
   dialog stops the run. A shaper just imported here can be dry-run once the daemon has answered
   for it, never on the drawing shown before that. If another window replaces or removes the shaper while the dialog is
-  open, the dialog says so and will not run.
+  open, the dialog says so and will not run. A shaper found in the shapers folder can be
+  dry-run too, bound to the hash of the manifest its row shows: the daemon refuses the run
+  once the folder holds another manifest for that id, or a registered shaper has taken it.
 - **Sign in.** A shaper that carries the `auth` marker shows its sign-in under its **Signs in**
-  line, with **Sign in** and **Sign out**, while `shaper-sign-in` is on.
+  line in Details, with **Sign in** and **Sign out**, while `shaper-sign-in` is on. Its compact
+  line says whether it is signed in, and the checklist offers the same controls for each
+  connection.
   [Signing in from Settings](#signing-in-from-settings) has every state.
 - **Remove** asks once more, then deletes the shaper's stored definition and its on or off
   choice. The confirmation closes if another window replaces the shaper first. When a shaper in
@@ -794,7 +971,10 @@ skills, not context:
   makes that one skill `unsupported` and keeps the rest. Any other mismatch, guidance instead of
   skills included, is the `invalid` outcome. A `degraded: true` reply still contributes its
   skills and marks the launch degraded.
-- **Merging.** Replies merge in list order, then repository order. The first reply that names a
+- **Merging.** The routers' replies are first compared across the task's repositories as
+  [above](#tasks-with-several-repositories), so a skill survives only when every repository that
+  could be compared had it routed. Replies then merge in list
+  order, then repository order. The first reply that names a
   skill sets its point, reason id and router; a later one only adds its repository. At most 10
   skills a launch; the rest are `dropped`. The record keeps at most 32 routed skills, whatever
   their state, in merge order: a distinct skill routed after the record holds 32 is left out of
@@ -830,7 +1010,10 @@ authorization, plan or workflow rules.
   prompt you when the work is complete.
 ```
 
-With several repositories, a skill routed for only some of them ends with their names.
+With several repositories, a skill is kept only when every repository of the task routed it, and the
+ones left out, with the repositories that did route them, are recorded. A skill kept for only the
+repositories that could be compared, because another repository's router failed or had no facts,
+ends with their names.
 
 **After the work.** Once the work is complete, Mission Control itself prompts the session to run
 the skills routed for after the work (D16): when a workflow's after-work step starts (a submission
@@ -1145,8 +1328,8 @@ refresh that fails and an expiry show with no reload.
 | Signed out | "Not signed in.", and the reason when there is one | **Sign in** |
 | Pending, started in this window | "Waiting for the browser." | **Open the sign-in page**, **Copy link**, **Cancel sign-in** |
 | Pending, started elsewhere | "Waiting for the browser. Started in another window, or before this page was reloaded." | **Sign in**, **Cancel sign-in** |
-| Signed in, kept in the Keychain | "Signed in. Kept in the macOS Keychain." | **Sign out** |
-| Signed in, kept in memory | "Signed in until Mission Control restarts. Kept in memory.", and the reason when there is one | **Sign out** |
+| Signed in, kept in the Keychain | "Signed in. Kept in the macOS Keychain.", then "Access token valid until 15:40." when the list says when | **Sign out** |
+| Signed in, kept in memory | "Signed in until Mission Control restarts. Kept in memory.", then the same expiry sentence, and the reason when there is one | **Sign out** |
 | Being renewed | "Renewing the sign-in.", and the reason | **Sign in**, **Sign out** |
 
 - **Sign in** asks the daemon to start a sign-in, then the dashboard opens the authorization
@@ -1182,6 +1365,36 @@ refresh that fails and an expiry show with no reload.
 - While `shaper-sign-in` is off a marked row has no control and says instead that sign-in is
   switched off, naming the flag. The row follows the flag live. Switching it off deletes no
   sign-in.
+
+The expiry sentence is the access token's own, in local time, read from the sign-in list's
+`expiresAt`. A sign-in outlives its access token, which is renewed before it expires, so the
+sentence says what is held now and promises nothing about the sign-in itself. It is left out when
+the list gives no expiry or the time has passed.
+
+##### From Setup and the app banner
+
+The same controls are available outside Settings, while `task-shaping` and `shaper-sign-in` are
+both on:
+
+- **Settings > Setup > Sign-ins** lists each connection a switched-on shaper names, with the
+  shaper's name, the server and scope, the state sentence and the controls above. See
+  [Setup](setup.md). Signing in there is the same sign-in: one window holds one set of links and
+  in-flight requests for all three places, so a link started in the banner is the one Setup
+  offers.
+- **When the server ends a sign-in** while Mission
+  Control runs, an amber banner appears above the dashboard, one line for each connection:
+  "*Shared context* sign-in ended.", then the daemon's own sentence and "Tasks still start
+  without its guidance." **Sign in again** starts the sign-in from the banner, which then shows
+  **Open the sign-in page**, **Copy link** and **Cancel sign-in**. **Remind me tomorrow** hides
+  that connection's line for 24 hours; it is kept per connection in the UI setting
+  `shapingSignInReminders`, which is operational, so a restored backup never carries it, and is
+  dropped once the connection signs in again or no shaper names it. The banner leaves when the
+  connection is no longer lapsed. A sign-in you ended yourself with **Sign out**, and one lost
+  because Mission Control restarted, raise no banner: Setup shows them as "Not signed in.".
+  A lapse is a sign-in the authorization server ended, never a restart or an operator's own
+  sign-out.
+
+Tasks keep starting throughout. A shaper that is not signed in is not called, as before.
 
 What a restart costs depends on where the sign-in is kept. A sign-in **kept in the macOS
 Keychain** outlives a daemon restart, a desktop app restart and a reboot: the daemon reads it
@@ -1287,6 +1500,11 @@ Like every registered shaper it is stored switched off. Dry-run it, then switch 
 The summary and facts are handed to the selectors in their requests. They are not added to the
 section by themselves. A path is relative to the worktree, and every repository attached to a
 task is read at the same paths in its own worktree, so two worktrees give two entries.
+
+The gatherer has a second entry point, outside shaping: `checkRepositorySetup`, which reads
+`AGENTS.md` and the memory index from a repository's committed default branch to say whether it
+has run agent setup. It reads no facts file and changes nothing above. See
+[Agent setup for a repository](repo-setup.md#the-setup-check).
 
 ### How a file is read
 

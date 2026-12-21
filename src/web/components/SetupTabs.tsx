@@ -1,5 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Play } from "lucide-react";
 import { SETUP_TOURS_ANCHOR } from "@shared/settings-controls.ts";
+import { Icon } from "./Icon.tsx";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import type { TourId } from "../tour/contracts.ts";
 import { CardArt } from "./CardArt.tsx";
@@ -18,7 +20,7 @@ function TourGallery({ tours, onBrowseTours, onStartTour }: TourActions): React.
         <p>Choose a tour to explore Mission Control step by step.</p>
         <Tooltip label="Preview all available tours and choose a walkthrough">
           <button type="button" className="btn" onClick={onBrowseTours} aria-label="Browse tours">
-            Browse tours <span aria-hidden>↗</span>
+            Browse tours <Icon icon={ArrowUpRight} size="sm" />
           </button>
         </Tooltip>
       </div>
@@ -33,7 +35,7 @@ function TourGallery({ tours, onBrowseTours, onStartTour }: TourActions): React.
               <Tooltip label={settings.tooltip}>
                 <button type="button" className="btn btn-send" aria-label={settings.ariaLabel}
                   onClick={() => onStartTour(id)}>
-                  <span aria-hidden>▶</span> Start
+                  <Icon icon={Play} size="xs" /> Start
                 </button>
               </Tooltip>
             </footer>

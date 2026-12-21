@@ -6,7 +6,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { enableVoice, say, voiceToken } from "../fixtures/voice.ts";
+import { enableVoice, say, sayAccepted, voiceToken } from "../fixtures/voice.ts";
 import { runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 
 const EVIDENCE = process.env.MC_E2E_EVIDENCE ? artifactsDir("voice-cancel-window") : null;
@@ -15,6 +15,34 @@ async function capture(target: Page | Locator, name: string): Promise<void> {
   if (!EVIDENCE) return;
   mkdirSync(EVIDENCE, { recursive: true });
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
+}
+
+/**
+ * Record every countdown the page draws, as it is drawn. A countdown lasts as long as the daemon's
+ * window, 0.5 s or 1 s of real time, so polling for its text can miss it entirely on a loaded host.
+ * The observer sees each render, and the spec asserts on what was seen.
+ */
+async function watchCountdowns(page: Page) {
+  await page.evaluate(() => {
+    const seen = new Set<string>();
+    Reflect.set(window, "countdownsSeen", seen);
+    const scan = () => {
+      // A "≤" prefix says the page's clock calibration is still wide, as it is on a loaded host.
+      // That is the confirmation-card specs' subject, so the number is what is recorded here.
+      for (const el of document.querySelectorAll(".vc-seconds")) seen.add(`toast ${el.textContent?.replace("≤", "")}`);
+      for (const el of document.querySelectorAll('[role="status"]')) {
+        const footer = /submits in ≤?([\d.]+s)/.exec(el.textContent ?? "");
+        if (footer) seen.add(`footer submits in ${footer[1]}`);
+      }
+    };
+    new MutationObserver(scan).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    scan();
+  });
+  return {
+    seen: () => page.evaluate(() => [...(Reflect.get(window, "countdownsSeen") as Set<string>)]),
+    /** Forget what was seen, so the next assertion can only be met by the next countdown. */
+    reset: () => page.evaluate(() => (Reflect.get(window, "countdownsSeen") as Set<string>).clear()),
+  };
 }
 
 async function readCancelWindow(daemon: DaemonHandle): Promise<{ enabled: boolean; seconds: number }> {
@@ -99,6 +127,7 @@ test("Settings > Voice > Cancel window offers 0.5 s and 1 s, persists across rel
 test("0.5-second, 1-second and Off cancel windows drive countdown display, spoken cancellation, and eventual delivery and answer submission", async ({ dashboard: page, browser, daemon }) => {
   await setupCards(page, daemon, 0.5);
   const steve = await runningAgent(page, daemon, "Steve");
+  const countdowns = await watchCountdowns(page);
 
   const pending = page.getByRole("status").filter({ hasText: "To Steve" }).filter({
     has: page.getByRole("button", { name: "Cancel", exact: true }),
@@ -106,7 +135,7 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
 
   // 0.5 s: toast displays 0.5s and transitions to Sent to Steve once delivered.
   await say(daemon, "Steve, deliver half second");
-  await expect(pending.locator(".vc-seconds")).toHaveText("0.5s");
+  await expect.poll(countdowns.seen).toContain("toast 0.5s");
   await expect(page.getByRole("status").filter({ hasText: "Sent to Steve" })).toBeVisible({ timeout: 5_000 });
   await expect.poll(() => withDaemonDb(daemon, (db) =>
     db.prepare("SELECT spoken_words FROM session_spoken_turns ORDER BY rowid").all().map((row) => row.spoken_words),
@@ -118,10 +147,15 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
   await expect(pending).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "Cancelled" }).last()).toBeVisible();
 
-  // 0.5 s floating pill: cancel immediately after arming, while holding the pill's outcome frame
-  // and pausing its clock so text, geometry, and evidence capture never race the 500 ms deadline.
-  // Playwright controls every clock in a context. Keep the dashboard on real time and
-  // pause the pill before it calibrates its countdown against the daemon.
+  // 0.5 s floating pill: cancel immediately after arming, while holding every frame after the
+  // countdown and pausing the pill's clock so text, geometry, and evidence capture never race the
+  // 500 ms deadline. Playwright controls every clock in a context. Keep the dashboard on real time
+  // and pause the pill before it calibrates its countdown against the daemon.
+  //
+  // The daemon's window is real time, and the pill page is still starting while the two utterances
+  // post. Posted one after the other, the Cancel can land after the 500 ms (a failed run's pill read
+  // "Sending…", the daemon having started delivery). One capture with a separator word routes the
+  // Cancel at the card it follows in the same request, whatever the latency between requests.
   const pill = await browser.newPage();
   try {
     await pill.addInitScript(() => {
@@ -132,7 +166,9 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
           this.addEventListener("message", (event) => {
             if (!event.isTrusted) return;
             const frame = JSON.parse(event.data);
-            if (frame.type === "voice_card" && frame.card.id === "pill-half" && frame.card.state !== "pending") {
+            // Keep the live countdown and hold whatever follows it: the outcome, and the pending frame
+            // without a deadline that a delivery in flight publishes ("Sending…").
+            if (frame.type === "voice_card" && frame.card.id.startsWith("pill-half") && (frame.card.state !== "pending" || frame.card.deadline === null)) {
               event.stopImmediatePropagation();
               window.addEventListener("release-pill-outcome", () => {
                 this.dispatchEvent(new MessageEvent("message", { data: event.data }));
@@ -147,8 +183,7 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
     await pill.clock.pauseAt(freezeAt);
     await pill.goto(`${daemon.baseURL}/#/voice/pill`);
     await expect(pill.locator(".voice-pill")).toBeVisible();
-    await say(daemon, "Steve, pill half second", { id: "pill-half" });
-    await say(daemon, "cancel");
+    await sayAccepted(daemon, "Steve, pill half second, bagel, cancel", { id: "pill-half" });
     const ring = pill.locator(".vc-ring");
     await expect(ring).toHaveText("0.5");
     await expect(ring).toHaveAttribute("data-fractional", "");
@@ -199,7 +234,7 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
   expect(stillPending.status).toBe("pending");
 
   await say(daemon, "Steve, answer: nightly");
-  await expect(answerFooter).toContainText("submits in 0.5s");
+  await expect.poll(countdowns.seen).toContain("footer submits in 0.5s");
   await capture(answerFooter, "answer-footer-half-second");
   await expect.poll(async () => (await (await page.request.get(`${daemon.baseURL}/api/reviews/${reviewId}`)).json())).toMatchObject({
     status: "answered",
@@ -211,15 +246,17 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
   expect((await page.request.put(`${daemon.baseURL}/api/voice/config`, {
     data: { cancelWindow: { enabled: true, seconds: 1 } },
   })).ok()).toBe(true);
+  await countdowns.reset();
   await say(daemon, "Steve, cancel one second");
-  await expect(pending.locator(".vc-seconds")).toHaveText("1s");
+  await expect.poll(countdowns.seen).toContain("toast 1s");
   await page.waitForTimeout(550);
   await say(daemon, "cancel");
   await expect(pending).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "Cancelled" }).last()).toBeVisible();
 
+  await countdowns.reset();
   await say(daemon, "Steve, deliver one second");
-  await expect(pending.locator(".vc-seconds")).toHaveText("1s");
+  await expect.poll(countdowns.seen).toContain("toast 1s");
   await expect(pending).toHaveCount(0, { timeout: 5_000 });
   await expect.poll(() => withDaemonDb(daemon, (db) =>
     db.prepare("SELECT spoken_words FROM session_spoken_turns ORDER BY rowid").all().map((row) => row.spoken_words),

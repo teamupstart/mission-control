@@ -6,7 +6,7 @@ import { CloneJobRow, CloneRefusal } from "./CloneJobRow.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * The Repo field's clone row (`repository-clone` preview), drawn under the field while it names a
+ * The Repo field's clone row (`repository-clone` flag), drawn under the field while it names a
  * GitHub repository that is not on this machine: what `gh` says it is, where it will land with a
  * **change** control, the trust box for that one repository, and the choices a taken folder or a
  * checkout already on disk call for. Once a clone starts it is phase 3's `CloneJobRow` in its job

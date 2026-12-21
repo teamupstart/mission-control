@@ -272,7 +272,7 @@ test("the speaker overlay uses a filed Reply's stored author without a roster na
   const { synthesized, player, store } = rig(t);
   await player.start();
   const { replies, voiceId } = storedReply(t, store);
-  // Its job's own validity check also reads "A call is in progress.": this manager ignores calls, so
+  // Its job's own validity check also reads the call refusal: this manager ignores calls, so
   // only the store stopping every `reply` job on the call can end the line below.
   const ignoringCalls = new ReplyManager(registry, { speech: () => store.speech, speakerUnavailable: () => null });
   t.after(() => ignoringCalls.stop());
@@ -294,7 +294,7 @@ test("the speaker overlay uses a filed Reply's stored author without a roster na
   assert.equal((await player.event(directive.speak.id, "ended")).status, 200);
   await flush();
   assert.equal(store.speech.live, null);
-  assert.deepEqual(replies.play("call-reply"), { ok: false, status: 409, reason: "A call is in progress." });
+  assert.deepEqual(replies.play("call-reply"), { ok: false, status: 409, reason: "A call is in progress and Mute spoken replies during calls is on." });
   assert.equal(replies.get("call-reply")?.id, "call-reply", "a stopped Play never clears the Reply");
 });
 
@@ -2107,3 +2107,39 @@ test("a question replaced while its line is ready but unfetched is withdrawn, an
   assert.equal(synthesized.length, 2, "one line each: the withdrawn one was never heard, the replacement once");
   assert.equal((await player.poll()).speak, null);
 });
+
+for (const [mode, callOn] of [["play", true], ["mute", true], ["hold", true], ["play", false], ["mute", false], ["hold", false]] as const) {
+  const refused = callOn && mode !== "play";
+  test(`the operator's Play of a stored Reply (${mode} mode, call ${callOn ? "on" : "off"}): ${refused ? "is refused and nothing plays" : "reaches the speaker"}`, async t => {
+    enable(true);
+    t.after(() => { enable(false); setVoiceConfig({ autoMuteDuringCalls: true, spokenReplies: { muteDuringCalls: true, holdDuringCalls: true } }); });
+    setVoiceConfig({ muted: false, autoMuteDuringCalls: false, speech: { playback: true }, spokenReplies: {
+      play: { muteDuringCalls: false, holdDuringCalls: false }, mute: { muteDuringCalls: true, holdDuringCalls: false },
+      hold: { muteDuringCalls: true, holdDuringCalls: true } }[mode] });
+    const { synthesized, player, store } = rig(t);
+    await player.start();
+    const { replies, voiceId } = storedReply(t, store);
+    store.acceptShellReport(VoiceShellReportSchema.parse({ callActive: callOn }));
+    store.publish();
+    // The same gate the Replies owner and the dashboard's Play button read.
+    assert.equal(replies.playUnavailable("call-reply"), refused ? "A call is in progress and Mute spoken replies during calls is on." : null);
+
+    const played = replies.play("call-reply");
+    if (refused) {
+      assert.deepEqual(played, { ok: false, status: 409, reason: "A call is in progress and Mute spoken replies during calls is on." });
+      await flush();
+      assert.deepEqual(synthesized, [], "nothing was prepared for the speaker");
+      assert.equal((await player.poll()).speak, null, "and nothing is offered to the listener");
+      return;
+    }
+    assert.equal(played.ok, true, JSON.stringify(played));
+    await flush();
+    const directive = await player.poll();
+    assert.equal(directive.speak.kind, "audio", "the stored reply is offered to the listener during the call");
+    assert.deepEqual(synthesized.at(-1), { text: "CI passed on the branch.", voice: voiceId }, "in the Reply's recorded voice");
+    assert.equal(store.speech.live?.purpose, "reply");
+    assert.equal((await player.event(directive.speak.id, "started")).status, 200);
+    assert.equal((await player.poll()).speak?.id, directive.speak.id, "a call that does not mute leaves the playing Reply alone");
+    assert.equal((await player.event(directive.speak.id, "ended")).status, 200);
+  });
+}

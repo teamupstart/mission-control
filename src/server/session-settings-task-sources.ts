@@ -21,7 +21,7 @@ const queryFields: Record<TaskSourceInstance["kind"], readonly string[]> = {
 };
 
 const providerFields = {
-  "github-issues": [...queryFields["github-issues"], "config.priorityFrom", "config.copyLabels", "config.limit"],
+  "github-issues": [...queryFields["github-issues"], "config.priorityFrom", "config.copyLabels", "config.kindMapping", "config.limit"],
   jira: [...queryFields.jira, "config.limit", "config.priorityFromJira"],
 } as const satisfies Record<TaskSourceInstance["kind"], readonly string[]>;
 
@@ -34,7 +34,7 @@ function sourceField(source: TaskSourceInstance, path: string) {
   return field<TaskSourcesConfig>("taskSources", "sources", "task-sources", {
     key: `taskSources.${settingTargetId(source.id)}.${path}`,
     label: `${source.label.slice(0, 64) || "Task source"}: ${path}`,
-    replacement: /\.(labels|labelsAny|priorityFrom)$/.test(path) ? "composite" : undefined,
+    replacement: /\.(labels|labelsAny|priorityFrom|kindMapping)$/.test(path) ? "composite" : undefined,
     read(config) {
       const current = config.sources.find(row => row.id === source.id && row.kind === source.kind);
       if (!current) throw new Error("Task source no longer exists");

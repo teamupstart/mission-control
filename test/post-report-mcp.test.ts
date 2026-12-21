@@ -108,7 +108,7 @@ test("the tool describes when to report and bounds its fields; a bad field never
   assert.match(tool.description ?? "", /do not wait for a reply/);
   assert.match(tool.description ?? "", /pass its id as `replaces`/);
   const props = (tool.inputSchema as { properties: Record<string, { maxLength?: number }>; required?: string[] }).properties;
-  assert.deepEqual(Object.keys(props).sort(), ["body", "file", "replaces", "title", "url"]);
+  assert.deepEqual(Object.keys(props).sort(), ["body", "file", "replaces", "requestId", "title", "url"]);
   assert.deepEqual((tool.inputSchema as { required?: string[] }).required?.sort(), ["body", "title"]);
   assert.equal(props.title?.maxLength, REPORT_LIMITS.title);
   assert.equal(props.body?.maxLength, REPORT_LIMITS.body);

@@ -10,7 +10,7 @@ const AGENT_TYPES_DECL = `export const AGENT_TYPES = ["claude", "codex", "pi", "
 const PROBE_AGENT = "probeagent";
 
 /**
- * Each `Record<AgentType, …>` that a new harness must fill in, and the type name tsc
+ * Each `Record<AgentType, …>` that a new harness must fill in, and the type name tsrs
  * will quote back. Matched on the CODE plus the missing key plus that type name, per
  * the convention above - never on prose.
  *
@@ -42,10 +42,10 @@ const AGENT_RECORDS: ReadonlyArray<readonly [file: string, type: string]> = [
 /**
  * Escape a TYPE NAME for use inside the match pattern below.
  *
- * The table above is written the way tsc prints, not the way `RegExp` reads, and the
+ * The table above is written the way tsrs prints, not the way `RegExp` reads, and the
  * gap between those is how an assertion here goes quietly green: `string | null`
  * interpolated raw is an alternation whose right branch is the bare pattern ` null`,
- * which matches somewhere in tsc's output no matter what happened in the file the row
+ * which matches somewhere in tsrs's output no matter what happened in the file the row
  * names. That row then passes with the map deleted - the precise rot this test exists
  * to catch. Escaping centrally rather than row by row is the point: a hand-escaped
  * table only holds until the next row someone adds with a `|`, `(` or `?` in it.

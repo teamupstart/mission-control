@@ -66,7 +66,8 @@ export async function requestSessionStop(
   if (stuck) return { ok: false, error: pausedAndStuck(stuck) };
   if (session.runtime !== "sdk") return stopTerminal(session);
   if (!supervisor) return { ok: false, error: "this build has no session supervisor" };
-  return supervisor.requestStop(session.id)
+  // An operator stop or a settled task ends the session, and with it Remote Control (D17).
+  return supervisor.requestStop(session.id, { endRemoteControl: true })
     ? { ok: true }
     : { ok: false, error: "this session has no live embedded driver" };
 }
@@ -187,7 +188,7 @@ export async function stopSession(
     return { ok: false, error: "this session has no live embedded driver" };
   }
   try {
-    await supervisor.stop(session.id);
+    await supervisor.stop(session.id, { endRemoteControl: true });
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

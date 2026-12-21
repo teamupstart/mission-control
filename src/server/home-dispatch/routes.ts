@@ -23,6 +23,7 @@ import { sessionListHandler, sessionStreamHandler } from "./session-list.ts";
 import { runHandler, runStatusHandler, type RunSeams } from "./run.ts";
 import { runTaskHandler } from "./run-task.ts";
 import { runWatchHandler } from "./run-watch.ts";
+import { repoSetupChoiceHandler, repoSetupPendingHandler } from "./repo-setup.ts";
 import { registerSessionHandler } from "./sessions.ts";
 import { retroBandHandler } from "./retro-band.ts";
 import { workflowBandDetailHandler, workflowBandRunsHandler } from "./workflow-band.ts";
@@ -94,4 +95,6 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/tasks/:taskId/intent", intentEditHandler(deps));
   app.post("/dispatch/tasks/:taskId/intent-stop-asking", intentStopAskingHandler(deps));
   app.post("/dispatch/tasks/:taskId/adopt-intent", intentAdoptHandler(deps));
+  app.post("/dispatch/repo-setup", repoSetupChoiceHandler(deps));
+  app.post("/dispatch/repo-setup/pending", repoSetupPendingHandler(deps));
 }

@@ -4,12 +4,14 @@
  * work, and why", for the daemon's stall, the inbox row and the bind chip.
  *
  * A table over every conjunct (each must hold, or nothing is stuck), every cause, and every input
- * that forces notice mode. Phase 2 passes `autoSubmitEnabled: false` everywhere, so even a Live,
- * trusted, invited, task-owned session classifies as `notice`.
+ * that forces notice mode. `autoSubmitEnabled` is false unless a case turns it on, so even a Live,
+ * trusted, invited, task-owned session classifies as `notice` by default; phase 3 adds arming and
+ * Hold, which carry across the generations of one intent episode.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  episodeHeldAt,
   intentEpisodeKey,
   matchesUnstartedExpected,
   WorkflowUnstartedExpectedSchema,
@@ -97,6 +99,7 @@ test("an artifact-only bound retire is cause 1, in notice mode while auto-submit
     cause: "artifact_only",
     mode: "notice",
     dueAt: null,
+    heldAt: null,
     bindingId: "b1",
     workflowVersionId: "v1",
     episodeKey: "intent:1:1",
@@ -164,10 +167,15 @@ test("every mode-forcing input forces notice", () => {
     ["Foreman not Live or untrusted", { foremanLive: false }],
     ["uninvited", { session: { ...input().session, foremanInvite: null } }],
     ["auto-submit off", { autoSubmitEnabled: false }],
+    // A consumed `artifact_only` completion reaches its cause before these, and still never auto-submits.
+    ["unresolved intent after a consumed completion", { goal: goal({ relationship: "unclear" }) }],
+    ["operator hold after a consumed completion", { operatorHold: true }],
+    ["accepted in Accept intent and start", { acceptedIntent: true }],
   ];
   for (const [label, over] of forcing) {
     const result = workflowUnstarted(input({ autoSubmitEnabled: true, ...over }));
     assert.equal(result?.mode, "notice", label);
+    assert.equal(result?.dueAt, null, label);
   }
 });
 
@@ -230,6 +238,63 @@ test("an armed auto result carries its due time; notice mode never does", () => 
   };
   assert.equal(workflowUnstarted(input({ record: armed, autoSubmitEnabled: true }))?.dueAt, NOW - 60_000 + QUIET);
   assert.equal(workflowUnstarted(input({ record: armed }))?.dueAt, null);
+});
+
+test("an armed episode carries to a later generation, one quiet window after it completed", () => {
+  const armed: WorkflowAutoSubmitRecord = {
+    bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 1, cause: "artifact_only",
+    armedAt: NOW - 25 * 60_000, dueAt: NOW - 5 * 60_000, heldAt: null, state: "armed", runId: null, refusal: null, refusalCode: null,
+  };
+  // Generation 2 completed 21 minutes ago, unjudged: due one window after it, never before the record.
+  const completed = NOW - 21 * 60_000;
+  const later = input({
+    record: armed,
+    autoSubmitEnabled: true,
+    queue: unconsumed,
+    session: { ...input().session, workCycle: { logicalKey: "conv", generation: 2, active: false, completedAt: completed, updatedAt: completed } },
+  });
+  assert.equal(workflowUnstarted(later)?.dueAt, Math.max(armed.dueAt!, completed + QUIET));
+  // Another episode, binding or version is not carried.
+  for (const other of [{ episodeKey: "intent:2:2" }, { bindingId: "b9" }, { workflowVersionId: "v9" }]) {
+    assert.equal(workflowUnstarted({ ...later, record: { ...armed, ...other } })?.dueAt, null, JSON.stringify(other));
+  }
+  // A record for a LATER generation does not arm an earlier one.
+  assert.equal(workflowUnstarted(input({ record: { ...armed, generation: 2 }, autoSubmitEnabled: true }))?.dueAt, null);
+});
+
+test("a Hold covers its episode at every generation, and never counts down", () => {
+  const held: WorkflowAutoSubmitRecord = {
+    bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 1, cause: "artifact_only",
+    armedAt: NOW - 60_000, dueAt: NOW + 60_000, heldAt: NOW - 1_000, state: "held", runId: null, refusal: null, refusalCode: null,
+  };
+  const same = workflowUnstarted(input({ record: held, autoSubmitEnabled: true }));
+  assert.equal(same?.heldAt, NOW - 1_000);
+  assert.equal(same?.dueAt, null);
+  const later = workflowUnstarted(input({
+    record: held,
+    autoSubmitEnabled: true,
+    queue: unconsumed,
+    session: { ...input().session, workCycle: { logicalKey: "conv", generation: 3, active: false, completedAt: COMPLETED, updatedAt: COMPLETED } },
+  }));
+  assert.equal(later?.generation, 3);
+  assert.equal(later?.heldAt, NOW - 1_000, "the Hold did not reach a later generation of its episode");
+  const otherEpisode = workflowUnstarted(input({ record: { ...held, episodeKey: "intent:0:0" }, autoSubmitEnabled: true }));
+  assert.equal(otherEpisode?.heldAt, null, "a Hold reached another episode");
+});
+
+test("a Hold outlives a refused Submit now: heldAt, not the held state, is the Hold", () => {
+  const refused: WorkflowAutoSubmitRecord = {
+    bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 1, cause: "artifact_only",
+    armedAt: NOW - 60_000, dueAt: NOW + 60_000, heldAt: NOW - 1_000, state: "refused", runId: null,
+    refusal: "A run is already open.", refusalCode: "run_active",
+  };
+  const identity = { bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 2 };
+  assert.equal(episodeHeldAt(refused, identity), NOW - 1_000);
+  assert.equal(episodeHeldAt({ ...refused, state: "submitting" }, identity), NOW - 1_000);
+  assert.equal(episodeHeldAt({ ...refused, heldAt: null }, identity), null, "a refusal with no Hold read as held");
+  const same = workflowUnstarted(input({ record: refused, autoSubmitEnabled: true }));
+  assert.equal(same?.heldAt, NOW - 1_000);
+  assert.equal(same?.dueAt, null, "a held refusal counted down");
 });
 
 test("Accept intent and start keeps the unresolved cause once the intent is accepted", () => {

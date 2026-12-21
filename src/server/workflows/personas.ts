@@ -33,8 +33,16 @@ import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
 import { enumeratePluginPersonaDocuments } from "../plugins/persona-sources.ts";
 import { WorkflowStore } from "./store.ts";
 import type { PersonaStoreWrite } from "./store.ts";
+import { repositoryAccessRule, type FlagDisabledRefusal } from "./authoring-rules.ts";
+
+/**
+ * A catalog's post-write effect (C6): called once after a Persona or Session Action write has
+ * published its own upsert. The daemon points both catalogs at `WorkflowManager.refreshSummaries`.
+ */
+export type CatalogChangeListener = () => void;
 import { readImportedSource, readPersonaSourceHash } from "./persona-import.ts";
 import type { PersonaImportCatalog } from "./persona-import.ts";
+import { afterCommit } from "./post-commit.ts";
 
 /**
  * What one boot-time catalog reconciliation did, for the log line that reports it.
@@ -71,7 +79,10 @@ export type PersonaMutation =
         // like `builtin`: no retry clears it, only a different effort, provider or model.
         | "unsupported_effort";
       current: PersonaView | null;
-    };
+    }
+  // `repositoryAccessRule` (`authoring-rules.ts`): the write asked for repository access while
+  // the preview is off. Checked before anything is read, so it names no current row.
+  | (FlagDisabledRefusal & { ok: false; current: null });
 
 function resolvePersonaModel(
   runner: LlmRunnerId,
@@ -184,11 +195,23 @@ export interface PersonaUses {
 
 /** Policy, identity, effective-model projection, and Registry/SSE ownership for Personas. */
 export class PersonaManager {
+  private catalogChanged: CatalogChangeListener | null = null;
+
   constructor(
     private readonly registry: Registry,
     readonly store = new WorkflowStore(),
   ) {
     registry.initializePersonas(this.store.personaCatalog().map((persona) => personaView(persona)));
+  }
+
+  /**
+   * What runs once after every Persona write has published its upserts: the daemon refreshes
+   * workflow summaries here, because a Persona write can add or clear a draft's diagnostics and
+   * change Version history's staleness. Set once the workflow manager exists, which is after
+   * this manager is built.
+   */
+  setCatalogChangeListener(listener: CatalogChangeListener | null): void {
+    this.catalogChanged = listener;
   }
 
   list(includeArchived = false): PersonaView[] {
@@ -221,6 +244,8 @@ export class PersonaManager {
     input: Omit<CreatePersona, "effort"> & { effort?: CreatePersona["effort"] },
     now = Date.now(),
   ): PersonaMutation {
+    const flagRefusal = repositoryAccessRule("create", input.repositoryAccess);
+    if (flagRefusal) return { ok: false, ...flagRefusal, current: null };
     if (input.effort && !personaEffortLevels(input.runner, input.model).includes(input.effort)) {
       return { ok: false, reason: "unsupported_effort", current: null };
     }
@@ -236,6 +261,8 @@ export class PersonaManager {
   }
 
   setRepositoryAccess(id: string, input: { expectedAccessRevision: number; repositoryAccess: NonNullable<CreatePersona["repositoryAccess"]> }): PersonaMutation {
+    const flagRefusal = repositoryAccessRule("set", input.repositoryAccess);
+    if (flagRefusal) return { ok: false, ...flagRefusal, current: null };
     return this.publish(this.store.setPersonaRepositoryAccess(id, input.expectedAccessRevision, input.repositoryAccess, Date.now()));
   }
 
@@ -459,9 +486,15 @@ export class PersonaManager {
     return this.store.updatePersonaCas(id, expectedRevision, { guidanceMarkdown }, now);
   }
 
-  /** Publish a Persona whose write has already committed. */
+  /**
+   * Publish a Persona whose write has already committed elsewhere, such as a resident's approved
+   * instruction change, then run the same post-write effects as a write through this manager.
+   */
   announce(persona: Persona): void {
-    this.registry.upsertPersona(personaView(persona));
+    afterCommit(() => {
+      this.registry.upsertPersona(personaView(persona));
+      this.catalogChanged?.();
+    });
   }
 
   private publish(result: PersonaStoreWrite): PersonaMutation {
@@ -472,11 +505,15 @@ export class PersonaManager {
       };
     }
     const view = personaView(result.persona);
-    // Archive is an upsert: the row remains addressable and its archived state is live data.
-    this.registry.upsertPersona(view);
-    for (const persona of this.store.personaCatalog()) {
-      if (persona.builtin) this.registry.upsertPersona(personaView(persona));
-    }
+    // After the commit when the write joined a caller's transaction (`post-commit.ts`).
+    afterCommit(() => {
+      // Archive is an upsert: the row remains addressable and its archived state is live data.
+      this.registry.upsertPersona(view);
+      for (const persona of this.store.personaCatalog()) {
+        if (persona.builtin) this.registry.upsertPersona(personaView(persona));
+      }
+      this.catalogChanged?.();
+    });
     return { ok: true, persona: view };
   }
 }

@@ -28,11 +28,11 @@ provisioned. Mission Control proves whether the repository has a remote named ex
 fetches it, then asks that remote for both halves of one answer: which branch it advertises as
 HEAD, and the commit that branch is on. The frozen base is the commit the remote stated, and the
 local remote-tracking ref has to agree with it - which is what proves the fetch brought that exact
-object down. A remote that advanced between the fetch and the observation disagrees, and is
-refused for retry rather than quietly frozen at the older commit. Every repository the task
-attaches is frozen the same way
-and before the first worktree is taken, so a failure in the third repository costs an error rather
-than two leases to unwind.
+object down. If the two commit IDs differ, dispatch and native Return fetch again and ask
+origin for both the branch and its tip again. They try up to three times in total and stop
+without using either commit if the IDs still disagree. Dispatch freezes every attached
+repository before taking the first worktree, so a failure in the third repository leaves
+no leases to unwind.
 
 The refusals are deliberate. A configured `origin` that cannot be fetched, a remote HEAD that
 cannot be proved, and a default branch that was advertised but not fetched all fail the dispatch
@@ -999,9 +999,141 @@ The answer can be changed at any time, and withdrawn back to unanswered while th
 While the preview is on, a checkout retention removes goes to the holding area. With the preview
 off, retention removes checkouts as described above and nothing else is swept.
 
-When a sweep in On skips something only the operator can resolve, such as local work on a
-finished task, a state quarantine or a lease whose task was deleted, it posts one Mission
-Control notice to the inbox's Reports. It posts again only when that set changes.
+When a sweep skips something only the operator can resolve, such as local work on a finished task,
+a state quarantine, a lease whose task was deleted, an ownerless dirty leftover, an unknown
+repository folder, or a stuck holding-area entry, it surfaces one live **Worktree cleanup** item
+in the Attention Inbox under **To answer** (counting `1` in **to answer** / desktop tray asks).
+Legacy static Markdown notices (`Worktree cleanup needs you` under Reports) are retired; on daemon
+startup, any previously unread legacy cleanup notice is marked read automatically while keeping
+report history intact.
+
+#### Operator attention
+
+##### Cleanup recovery preview
+
+Enable **Worktree cleanup recovery** in Settings > Feature flags while automatic worktree
+cleanup is enabled. Inbox then offers inspection, read-only questions, path copying and
+dismissal. Checkboxes select cases for dismissal. Cleanup actions remain in Settings >
+Worktrees. Old clients that post cleanup IDs receive HTTP 409 and must refresh.
+
+A missing checkout can still have an outstanding archive capture or a reserved pool slot.
+A capture covering multiple repositories keeps a case for each original source. A scoped
+capture tracks only its selected repository. Each case shows whether Git still lists the
+checkout. If the parent or repository cannot be verified, the case says so. An unreadable
+preview cannot establish a clean checkout. Dismissal
+changes no files, leases, archive jobs or retry schedules. Use **Show in Inbox** under
+**Cleanup cases** in Worktrees to bring a case back. Worktrees pages through all cases,
+including dismissed ones. Inbox shows up to 128 at once and advances as cases leave.
+
+The daemon keeps revisioned observations in `worktree_cleanup_projection` separately from
+the original sweep history. Case identity and generation identify observations only.
+The existing dismissal ledger compares the material occurrence and revision on each write,
+including reopening. A matching earlier group dismissal transfers only when a holding
+manifest ties the original entry to the same registered checkout. Legacy archive failures
+did not record whether the checkout existed or whether Git listed it. Those cases appear
+together for review, as do slots whose earlier lease cannot be verified.
+
+Sweeps and rechecks retain an unlisted leftover while its directory or Git registration
+remains or the inventory is incomplete. Dry run keeps an interrupted purge visible for
+review without removing held files. Turn the preview off to return to the original
+behavior below. Per-case decisions remain available when it is enabled again.
+
+###### When a dismissed cleanup case returns
+
+A dismissal covers one occurrence of one case. A new case can bring back the Inbox
+card without reopening dismissed cases. For an unresolved case, a new occurrence
+starts when Mission Control confirms a change in one of these fields.
+
+- **Resource generation.** Replacing a checkout directory at the same path changes its
+  generation, even when the original archive capture still needs that source.
+- **Blocker category or interrupted holding operation.** A change from occupancy to
+  quarantine counts. So does a change between a move, restore or purge of the same
+  holding entry. Repeated failures of the same purge alone leave it dismissed.
+- **Actionability.** The case moves between `locked` (an active task owns it), `recover`
+  (an archive needs its source), `repair` (a checkout is missing) and `inspect` (other
+  cases). Inbox remains read-only for cleanup.
+- **Checkout presence and Git registration.** The checkout appears or disappears, Git
+  starts or stops listing it, or a previously unknown state is verified for the first time.
+
+An inconclusive checkout inspection alone preserves the last confirmed state for
+dismissal. Risk flags, safety details and available remedies matter only if they change
+one of the fields above. Updated previews, Q&A answers and changes to other cases
+leave the dismissal intact.
+
+If occupancy returns after quarantine, the earlier occupancy dismissal no longer applies.
+Confirmed resolution also ends the occurrence. The same problem returning on the same
+lease then needs fresh review.
+
+##### Default behavior
+
+Each sweep in On or Dry run keeps one structured record per thing only the operator can resolve,
+so the Attention Inbox can name, inspect, and act on it directly. The daemon's `WorktreeSweep`
+holds the one copy, persisted as `attention` in the `worktreeSweep` app config entry, at most
+128 records. A record names its target by a deterministic id:
+
+| Id | Target |
+| --- | --- |
+| `task:<taskId>` | A task's checkouts that retention refused for local work or unpublished commits. All of a multi-repository task's checkouts are one record. |
+| `slot:<slotId>` | A pool slot in an operator quarantine, or leased to a deleted task. |
+| `leftover:<root>/<name>` | An ownerless folder with files no commit holds. |
+| `registered:<root>/<name>` | An ownerless checkout Git still registers, refused by its proofs. |
+| `unknown:<root>/<name>` | An orphaned folder of a repository Mission Control does not know. |
+| `holding:<id>` | A holding-area entry stuck mid-move, mid-restore or mid-purge. |
+
+Each record carries its owner (the task's title, status, session and pull request, a deleted
+task, or no owner), the repository, branch, path and size, the skip reason without absolute
+paths, and a read-only preview: at most 10 blocking files, relative to the checkout, and at most
+5 commits that `HEAD --not --remotes=origin` names, with totals. The previews run Git with
+`--no-optional-locks` and `core.fsmonitor=false`, five seconds per command, and read as nothing
+found on any failure, including a checkout whose `git status` fails or times out. Only a folder
+with no `.git` lists its top-level entries instead. A record is cleanable only when it has no task or its task is `done`,
+`failed` or `cancelled` (`isInboxCleanableTaskStatus`), and only a `done` task's record is
+selected by default.
+
+Between sweeps, a task change or removal, or a worktree change the sweep did not make, re-validates
+the records within two seconds without Git: a record whose task was returned or proved, whose slot
+left its quarantine, whose folder is gone or whose holding entry is no longer stuck leaves, and a
+task's status and pull request are refreshed. A record leaves only on a read that proves it
+resolved: a leftover whose proof threw or could not read process occupancy, a leftover under a root the inventory listed only in part
+or could not read, and a holding entry while the holding area or its manifest cannot be read all
+keep the record they already had. When the last record leaves, any question about
+them, its answers and the saved selection go with it, and the Inbox item auto-withdraws
+immediately. While anything is still flagged, a pending question stays pending and the saved
+selection keeps only the records that are still cleanable. An answer re-validates the records
+first. It is dropped when nothing is flagged any more or its question is no longer the pending one;
+otherwise it keeps only the records that are still there. A question still pending when the daemon
+starts is cleared, because the daemon that was answering it is gone.
+
+The registry reads the records live into the SSE snapshot as `worktreeCleanupAttention` and
+broadcasts every change as `worktree_cleanup_changed`, carrying the whole state. A sweep that
+moves only `lastSweepAt` is stored without a broadcast; the next snapshot carries it. Both carry the
+empty state while `automatic-worktree-cleanup` is off. Both the dashboard (`useEventStream().worktreeCleanupAttention`)
+and the daemon's desktop inbox figures fold the same state under the **Worktree cleanup** category
+in **Settings > Inbox** (`inbox.categories.worktreeCleanup`, on by default while
+`automatic-worktree-cleanup` is on).
+
+In the Attention Inbox, the live card renders as a compact 5-column triage table (**Sel**,
+**Task / Worktree**, **Task Status**, **Why Automatic Cleanup Skipped**, and **Size**):
+
+- **Defaults and active-task lock:** Only completed (`done`) tasks are pre-checked by default;
+  incomplete terminal (`failed` / `cancelled`) tasks and unowned/edge leftovers stay unchecked, and
+  non-terminal (`running`, `dispatching`, `hibernated`, `backlog`) tasks render with a disabled
+  checkbox, an **Open session** (or **Settings > Worktrees**) link, and are excluded from bulk
+  cleanup.
+- **Expandable details (zero LLM tokens):** Expanding any row reveals bounded blocking files,
+  unpushed commit SHAs and subjects, and the worktree path inline.
+- **Single-click direct cleanup:** **Clean up selected** and **Clean up all flagged (N)** call
+  `POST /api/worktrees/inbox-cleanup` with the exact snapshot-bound list of rendered cleanable IDs
+  (never a wildcard, and never touching newly flagged worktrees or active tasks). Removal executes
+  directly without routing through the 3-day holding area and without a second confirmation click,
+  accompanied by an inline red warning describing permanent removal.
+- **Read-only Q&A (`Respond with question`):** Typing a freeform question illuminates **Respond
+  with question** and binds **Cmd+Enter** (**Ctrl+Enter**). Submitting calls
+  `POST /api/worktrees/inbox-cleanup/question`, preserves checked rows, temporarily clears the card
+  from **To answer** while the daemon runs read-only Git/FS inspection (excluding secret-bearing
+  file contents) and the `worktree-cleanup-qa` daemon LLM job (falling back to deterministic Git/FS
+  findings if the model is unavailable), and then resurfaces the card in **To answer** with the
+  answer attached inline and selections restored.
 
 The settings MCP reads and sets `worktrees.automaticCleanup.mode`,
 `worktrees.automaticCleanup.holdDays` and `worktrees.automaticCleanup.pauseRetention`. It reads `worktrees.automaticCleanup.summary`, which is

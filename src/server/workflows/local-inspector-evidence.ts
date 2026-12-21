@@ -40,14 +40,16 @@ interface QueryJournal {
   attempt: string;
   snapshot: string;
   audits: Audit[];
+  queryBytes?: number;
 }
 
 // Receipt acceptance and recovery must agree on the usable evidence. Keep
 // the original journal intact for accounting and replay.
 export function inspectorQueryEvidence(input: QueryJournal): Audit[] | ReviewGap {
   const { unit } = input;
+  const queryBytes = input.queryBytes ?? INSPECTOR_UNIT_QUERY_BYTES;
   if (input.audits.length > REPOSITORY_DEFAULT_BUDGETS.attemptCalls ||
-      input.audits.reduce((sum, a) => sum + a.bytes, 0) > INSPECTOR_UNIT_QUERY_BYTES)
+      input.audits.reduce((sum, a) => sum + a.bytes, 0) > queryBytes)
     return new ReviewGap("query_budget", unit);
   // Only later, complete evidence for the same operation and normalized inputs
   // can discharge a failure in this ordered, sealed journal.
@@ -56,14 +58,15 @@ export function inspectorQueryEvidence(input: QueryJournal): Audit[] | ReviewGap
   const audits: Audit[] = [];
   for (const audit of input.audits) {
     if (audit.workloadId !== input.call || audit.attemptId !== input.attempt ||
-        audit.snapshotDigest !== input.snapshot || audit.truncated || audit.hasNextPage || audit.continued)
+        audit.snapshotDigest !== input.snapshot)
       return new ReviewGap("audit", unit);
     // Only a call-scoped cancellation leaves the workload available to retry.
     if (audit.code === "audit_unavailable" ||
         ((audit.status === "cancelled" || audit.code === "cancelled") && audit.cancellationScope !== "call"))
       return new ReviewGap("audit", unit);
     const ok = audit.status === "ok" && !audit.code;
-    if (audit.readLayer === "base" && (!ok || !audit.items || audit.handles.length !== audit.items))
+    const paged = Boolean(audit.truncated || audit.hasNextPage || audit.continued);
+    if (audit.readLayer === "base" && (!ok || paged || !audit.items || audit.handles.length !== audit.items))
       return new ReviewGap("old_evidence", unit, { operation: audit.operationId });
     const pending = audit.operation === "search" ? searches : audit.readLayer === "worktree" ? reads : undefined;
     if (!pending && (audit.code === "unavailable" || audit.code === "timeout" || audit.code === "budget_exhausted"))
@@ -76,8 +79,8 @@ export function inspectorQueryEvidence(input: QueryJournal): Audit[] | ReviewGap
         pending.set(audit.inputHash, failed);
         continue;
       }
-      // An empty page cannot replace a refused read of a worktree window.
-      if (audit.operation === "search" || audit.items > 0) pending.delete(audit.inputHash);
+      // An empty or partial page cannot replace a refused search or worktree read.
+      if (!paged && (audit.operation === "search" || audit.items > 0)) pending.delete(audit.inputHash);
     }
     if (ok) audits.push(audit);
   }
@@ -156,8 +159,9 @@ export function verifyInspectorUnit(input: QueryJournal & {
     for (const [i, query] of item.searches.entries()) {
       const hash = digest(RepositoryOperationSchemas.search.parse({ query, caseSensitive: true }));
       // Equal search terms can produce separate handles for different assignments.
-      // Require a whole result for this source, never a union of partial reports.
-      const matches = audits.filter(a => a.operation === "search" && a.inputHash === hash);
+      // Require a whole, untruncated result for this source, never a union of partial reports.
+      const matches = audits.filter(a => a.operation === "search" && a.inputHash === hash
+        && !a.truncated && !a.hasNextPage && !a.continued);
       if (!matches.length) throw new ReviewGap("search", id, { hash });
       // A single-edit assignment fixes the edit even for a module search.
       // In mixed assignments only the indexed declarations prescribe edits.
@@ -177,10 +181,9 @@ export function verifyInspectorUnit(input: QueryJournal & {
     }
   }
 
-  // Additional searches are discoveries too. Do not let the model omit
-  // their hits simply because the daemon did not suggest the search term.
-  const discovered = new Set(audits.filter(a => a.operation === "search")
-    .flatMap(a => a.handles.map(h => h.evidenceHandleId)));
+  // Exploratory searches the reviewer initiates beyond item.searches are allowed to paginate
+  // and need not enumerate every match in interactions. Any interaction the reviewer does
+  // report is still strictly verified against the audited handles below.
   const sources = assignedSources(items);
   const edges = reply.interactions.map(link => {
     const source = sources.get(link.source);
@@ -189,8 +192,6 @@ export function verifyInspectorUnit(input: QueryJournal & {
     if (!source?.edits.has(link.edit) || !handle || handle.range.kind === "diff" ||
         (query?.operation !== "search" && query?.readLayer !== "worktree") || !approvedPath(handle.path))
       throw new ReviewGap("interaction", link.source);
-    // Coverage is per hit. A hit remains evidence for other distinct source links.
-    discovered.delete(link.consumer);
     if (link.disposition === "uncertain") throw new ReviewGap("uncertain", link.source, link);
     if (link.disposition === "defect" && !reply.findings.some(f => f.path === source.path || f.path === handle.path))
       throw new ReviewGap("unsupported_defect", link.source);
@@ -198,7 +199,6 @@ export function verifyInspectorUnit(input: QueryJournal & {
       edit: link.edit, source: source.path,
       path: handle.path, range: handle.range, disposition: link.disposition, reason: link.reason };
   });
-  if (discovered.size) throw new MissingConsumerGap(unit, [...discovered].map(handle => ({ handle })));
 
   const resolutions = reply.resolved.map(({ fingerprint, evidence }) => {
     const prior = input.prior.find(p => p.fingerprint === fingerprint);

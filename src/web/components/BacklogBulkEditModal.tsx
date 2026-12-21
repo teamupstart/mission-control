@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { Check, X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { capabilitiesFor, pickableAgentTypes } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -216,7 +218,7 @@ export function BacklogBulkEditModal({
           <h2>Edit {plural(n, "backlog task")}</h2>
           <Tooltip label="Close without changing anything (Escape)">
             <button type="button" className="icon-btn" aria-label="Close" onClick={onClose} disabled={busy}>
-              ✕
+              <Icon icon={X} size="md" />
             </button>
           </Tooltip>
         </header>
@@ -636,7 +638,7 @@ function BulkRow({
   return (
     <div className={`bulk-row${changed ? " is-changed" : ""}${wide ? " has-chips" : ""}`}>
       <span className="bulk-row-mark" aria-hidden>
-        {changed ? "✓" : ""}
+        {changed ? <Icon icon={Check} size="sm" /> : null}
       </span>
       <span className="bulk-row-name">{label}</span>
       <span className="bulk-row-control">{children}</span>

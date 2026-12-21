@@ -205,7 +205,7 @@ function cfg(over: Partial<ForemanConfig> = {}): ForemanConfig {
     skipScoutWrapup: true, skipReviewArtifactWrapup: true,
     wrapupTriggers: ["drain"], wrapup: "ask", trackReviewFeedback: true,
     trackCiFailures: true,
-    keepShipTasksMoving: true, shipRecoveryMinutes: 20,
+    keepShipTasksMoving: true, shipRecoveryMinutes: 20, autoSubmitUnstartedWorkflows: true,
     autoBacklog: false, maxSessions: 3, backlogRespectOpenPrs: true,
     backlogDefaultModel: { claude: null, codex: null, pi: null, gemini: null },
     ...over,

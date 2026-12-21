@@ -278,6 +278,16 @@ function withoutDeliveredSection(summary: TaskShaping, reason: string, state: Ta
     limit: { bytes: 0, reason: reason.slice(0, SHAPING_LIMITS.reasonChars) },
     shapers: summary.shapers.map((shaper) =>
       shaper.entries || shaper.bytes ? { ...shaper, entries: 0, bytes: 0, truncated: true } : shaper),
+    // What the comparison left out is still what it left out, but nothing was kept: none of it was delivered.
+    ...(summary.overlap
+      ? {
+        overlap: {
+          ...summary.overlap, kept: 0,
+          ...(summary.overlap.scopes ? { scopes: summary.overlap.scopes.map((scope) => ({ ...scope, kept: 0 })) } : {}),
+          ...(summary.overlap.skills ? { skills: { ...summary.overlap.skills, kept: 0 } } : {}),
+        },
+      }
+      : {}),
   };
 }
 

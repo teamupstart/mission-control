@@ -88,12 +88,15 @@ export function fixNodes(item: HomeDispatchInboxItem, progress: FixProgress, pan
   const columns = cardColumns(paneColumns);
   const out: PaneNode[] = [];
   for (const fix of run.fixes) {
-    out.push(text([span(fix.role === "primary" ? "Fix " : "Or  ", "meta"), span(clip(plain(fix.label), columns - 4), "strong")]));
-    out.push(...wrapped(fix.explanation, columns, "meta"));
+    // A one-press move already has its full label on the button.
+    if (!fix.runnable || fix.explanation || fix.grant || fix.confirmation) {
+      out.push(text([span(fix.role === "primary" ? "Fix " : "Or  ", "meta"), span(clip(plain(fix.label), columns - 4), "strong")]));
+    }
+    if (fix.explanation) out.push(...wrapped(fix.explanation, columns, "meta"));
     const requestId = fix.requestId;
     if (!fix.runnable || !requestId) {
       out.push(...wrapped(fix.reason ?? "Only the dashboard can do this one.", columns, "plain"));
-      out.push(text([span("Do this one in Mission Control ↗", "meta")]));
+      out.push(...wrapped(fix.link ?? "Do this one in Mission Control ↗", columns, "meta"));
       continue;
     }
     const target: FixTarget = { taskId: item.taskId, runId: run.runId, fixId: fix.id, requestId };

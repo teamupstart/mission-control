@@ -9,17 +9,16 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 
 /**
  * Inherits the real `compilerOptions` so a future strictness flag reaches the
- * probes too, but re-declares `baseUrl`/`paths` deliberately: inherited paths
+ * probes too, but re-declares `paths` deliberately: inherited paths
  * resolve against the config that declared them, which would send `@shared/*`
  * back to the real `src` and typecheck the unpatched tree - every probe would
- * pass vacuously. Re-declaring both re-roots resolution at the copy. `include`
+ * pass vacuously. Re-declaring the relative alias re-roots resolution at the copy. `include`
  * narrows to `src` because the copy has no `test`/`vite.config.ts`.
  */
 const PROBE_TSCONFIG = {
   extends: path.join(REPO, "tsconfig.json"),
   compilerOptions: {
-    baseUrl: ".",
-    paths: { "@shared/*": ["src/shared/*"] },
+    paths: { "@shared/*": ["./src/shared/*"] },
   },
   include: ["src"],
 };
@@ -45,14 +44,16 @@ export function typecheckWithPatch(patch: ((dir: string) => void) | null): strin
     writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify(PROBE_TSCONFIG));
     patch?.(dir);
     try {
-      execFileSync(path.join(REPO, "node_modules/.bin/tsc"), ["--noEmit", "-p", dir], {
+      execFileSync(path.join(REPO, "node_modules/.bin/tsrs"), ["--noEmit", "--fast", "-p", dir], {
         encoding: "utf8",
         stdio: "pipe",
       });
       return "";
     } catch (e) {
       const err = e as { stdout?: string; stderr?: string };
-      return `${err.stdout ?? ""}${err.stderr ?? ""}`;
+      const diagnostics = `${err.stdout ?? ""}${err.stderr ?? ""}`;
+      if (!diagnostics.trim()) throw e;
+      return diagnostics;
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

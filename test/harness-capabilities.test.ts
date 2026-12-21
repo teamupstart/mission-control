@@ -38,6 +38,8 @@ const {
   autoModeUnsupportedWhy,
   capabilitiesFor,
   sessionEffortLevels,
+  skillLoadsAtLaunchOnly,
+  skillReloadCommand,
   skillsAgents,
   supportsSessionEffort,
   workQueueUnsupportedWhy,
@@ -483,6 +485,22 @@ test("the reload command comes from the harness, not from a shared constant", ()
     assert.ok(cmd.startsWith("/"), "a reload command is a slash command");
     assert.doesNotMatch(cmd, /\n/, "a command carrying a newline is two submissions");
   }
+  assert.equal(skillReloadCommand("claude", "terminal"), "/reload-skills");
+  assert.equal(skillReloadCommand("claude", "sdk"), null);
+  assert.equal(skillReloadCommand("pi", "terminal"), "/reload");
+  assert.equal(skillReloadCommand("pi", "sdk"), null);
+  assert.equal(skillReloadCommand("codex", "terminal"), null);
+  assert.equal(skillReloadCommand("codex", "sdk"), null);
+  assert.equal(skillReloadCommand("gemini", "sdk"), null);
+
+  assert.equal(skillLoadsAtLaunchOnly("claude", "terminal"), false);
+  assert.equal(skillLoadsAtLaunchOnly("claude", "sdk"), false);
+  assert.equal(skillLoadsAtLaunchOnly("codex", "terminal"), false);
+  assert.equal(skillLoadsAtLaunchOnly("codex", "sdk"), false);
+  assert.equal(skillLoadsAtLaunchOnly("pi", "terminal"), false);
+  assert.equal(skillLoadsAtLaunchOnly("pi", "sdk"), true);
+  assert.equal(skillLoadsAtLaunchOnly("gemini", "sdk"), true);
+  assert.equal(skillLoadsAtLaunchOnly("factory", "sdk"), false);
 });
 
 // ---- work queue ----

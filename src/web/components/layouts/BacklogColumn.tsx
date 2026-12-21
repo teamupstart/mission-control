@@ -1,5 +1,7 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { Check, ListTodo } from "lucide-react";
 import type { BacklogBlocker } from "@shared/backlog.ts";
+import { Icon } from "../Icon.tsx";
 import type { AssignResetConfirm, BacklogPlan, Session, Task, TaskPriority } from "@shared/types.ts";
 import type { ReorderTask } from "@shared/protocol.ts";
 import type { WorkflowRunSummary, WorkflowSummary } from "@shared/workflow.ts";
@@ -484,7 +486,9 @@ export function BacklogColumn({
     >
       {/* The same two ways in as every other column head - see BoardView. */}
       <header className="board-col-head" onDoubleClick={toggleWide}>
-        <span className="board-swatch" aria-hidden />
+        <span className="board-lane-icon" aria-hidden="true">
+          <Icon icon={ListTodo} size="sm" />
+        </span>
         <h2>Backlog</h2>
         {/* Before the count, for the reason BoardView's head states. */}
         {width && onWidthChange && (
@@ -1032,7 +1036,7 @@ function BacklogCard({
             onSelect(e.shiftKey ? "range" : "toggle");
           }}
         >
-          <span aria-hidden>✓</span>
+          <Icon icon={Check} size="xs" />
         </button>
       </Tooltip>
       {/* The real, focusable control behind the card-wide click: a card is not a button

@@ -9,7 +9,7 @@ import {
   type HomeDispatchInboxItem,
   type InboxState,
 } from "@shared/home-dispatch.ts";
-import { inboxStateFor, needsYouOrder, runBlockedReason, workflowSlug } from "@shared/home-dispatch-inbox.ts";
+import { inboxStateFor, needsYouOrder, runBlockedReason, workflowItemId, workflowSlug } from "@shared/home-dispatch-inbox.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
 import { retroOfferReasons, retroReasonWords } from "@shared/retro-offer-rule.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
@@ -220,7 +220,7 @@ function stagesOf(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSum
 }
 
 /** The run's id and fixes, only while it is blocked on the operator with a fix on offer. */
-function fixesOf(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): Pick<NonNullable<HomeDispatchInboxItem["run"]>, "runId" | "fixes"> {
+function fixesOf(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: WorkflowRunSummary): Pick<NonNullable<HomeDispatchInboxItem["run"]>, "runId" | "fixes"> {
   return fixesFor(deps, run) ?? {};
 }
 
@@ -302,7 +302,7 @@ function historyOf(
   };
 }
 
-function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
+function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
   const fixes = fixesOf(deps, run);
   return {
     workflowId: run.workflowId,
@@ -314,6 +314,7 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSum
     of: run.maxRepairRounds,
     checks: runChecksFor(run.id),
     blockedReason: runBlockedReason(run),
+    ...(run.attention ? { attention: run.attention } : {}),
     // Daemon-counted, as the dashboard counts them, so the pane does no round arithmetic.
     ...(featureEnabled(HEADLESS_MODE_FLAG_ID)
       ? { rounds: workflowRoundFigures(run, fixes.fixes?.some((fix) => fix.runnable) ?? false) }
@@ -359,6 +360,11 @@ function pendingItemFor(review: ReviewItem, task: Task, resident: boolean, retro
 
 /** The id prefix of an item that stands for a pending review no task can be named for. */
 export const UNATTRIBUTED_ITEM_PREFIX = "review:";
+
+export function workflowTask(deps: Pick<HomeDispatchDeps, "registry">, sessionId: string, startedAt?: number): Task | undefined {
+  const owner = taskOwningSession(deps, sessionId, startedAt);
+  return owner && "task" in owner && !("unestablished" in owner) ? owner.task : undefined;
+}
 
 /**
  * The pending questions no single task can be named for, as dashboard-only items. Two cases: another
@@ -470,10 +476,13 @@ function taskFacts(
   // A review belongs to the one task that owns its session; a task that merely shares the session
   // (an earlier one) never shows the question, and an ambiguous session shows it on neither.
   const owner = task.sessionId ? taskOwningSession(deps, task.sessionId) : undefined;
-  const owned = owner && "task" in owner && owner.task.id === task.id ? pendingOf(deps, task.sessionId, task) : [];
+  const ownsSession = owner && "task" in owner && owner.task.id === task.id;
+  const owned = ownsSession ? pendingOf(deps, task.sessionId, task) : [];
   const [pending, ...furtherPending] = owned;
+  // A stop belongs to one task even when a previous task still points to the session.
+  const summaries = task.sessionId ? runs.get(task.sessionId) : undefined;
   const { run, waiting, previous } = task.sessionId
-    ? workflowOfTask(deps, task, runs.get(task.sessionId), bound.get(task.sessionId))
+    ? workflowOfTask(deps, task, ownsSession ? summaries : summaries?.filter(s => !s.attention), bound.get(task.sessionId))
     : ({} as TaskWorkflow);
   const state = inboxStateFor({
     taskStatus: task.status,
@@ -520,6 +529,7 @@ export function buildInbox(
   const runs = runsBySession(deps);
   const bound = boundWorkflowsBySession(deps);
   const positions = queuePositions(tasks);
+  const shownRuns = new Set<string>();
   // The retro starts, read once and only if a pending review needs them to be told from any other.
   let known: RetroKnown | undefined;
   const retroKnown = (): RetroKnown => (known ??= loadRetroKnown());
@@ -540,8 +550,8 @@ export function buildInbox(
     // waiting task, and a resident without a request is still a running task. The `global` block
     // reads these same counts.
     if (state !== null) count(task.kind, state);
-    // A resident run is in the inbox only while it has a request; the Residents tab lists the rest.
-    if (resident && !pending) continue;
+    // The Residents tab lists residents that have neither a question nor a workflow stop.
+    if (resident && !pending && !run?.attention) continue;
     if (state === null) continue;
 
     const started = task.dispatchedAt ?? task.createdAt;
@@ -566,7 +576,7 @@ export function buildInbox(
         originRepo: origin.originRepo,
         startedBySession: origin.originSessionId,
       })),
-      changedAt: Math.max(task.updatedAt, pending?.createdAt ?? 0),
+      changedAt: !pending && run?.attention ? run.attention.since : Math.max(task.updatedAt, pending?.createdAt ?? 0),
       ...(inBacklog ? {} : { startedAt: started }),
       ...(positions.has(task.id) ? { queuePosition: positions.get(task.id)! } : {}),
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
@@ -578,7 +588,7 @@ export function buildInbox(
       runtime: session?.runtime ?? null,
       ...(model ? { model } : {}),
       ...(pr ? { pr } : {}),
-      ...(run ? { run: runBlock(deps, run) } : {}),
+      ...(run && !(pending && run.attention) ? { run: runBlock(deps, run) } : {}),
       ...(waiting ? { workflow: { workflowId: waiting.workflowId, slug: workflowSlug(waiting.workflowName), version: waiting.workflowVersion, state: "waiting" as const } } : {}),
       ...(history ? { history } : {}),
       ...(pending ? { pending: pendingItemFor(pending, task, resident !== undefined, retroKnown) } : {}),
@@ -586,8 +596,34 @@ export function buildInbox(
       ...(shaping ? { shaping } : {}),
       ...retroBlock(session, run),
     };
+    if (run?.attention && !pending) {
+      shownRuns.add(run.id);
+      if (run.repoRoot && task.extraRepos.length) item.title += ` · ${repoNameOf(run.repoRoot)}`;
+    }
     items.push(item);
     for (const review of furtherPending) items.push(furtherPendingItem(review, item, task, resident !== undefined, retroKnown));
+  }
+
+  // A question can occupy the task row, a session can have several repositories, and
+  // a manually bound session need not have a task at all. Keep each remaining stop reachable.
+  for (const [sessionId, summaries] of runs) {
+    for (const run of summaries) {
+      if (!run.attention || shownRuns.has(run.id)) continue;
+      const session = deps.registry.getSession(sessionId);
+      if (!session) continue;
+      const task = workflowTask(deps, sessionId, run.startedAt);
+      const root = run.repoRoot || session.repoRoot;
+      const kind = task?.kind ?? "chat";
+      const title = task?.title ?? session.name;
+      items.push({
+        taskId: workflowItemId(run.id), title: root ? `${title} · ${repoNameOf(root)}` : title,
+        kind, state: "blocked", origin: (task && origins.get(task.id)?.originSurface) ?? "dashboard",
+        ...repoIdentityFor(caller, { roots: task ? taskRepoRoots(task) : root ? [root] : [] }),
+        changedAt: run.attention.since, canMessage: false, agent: session.agent, runtime: null,
+        run: runBlock(deps, run),
+      });
+      count(kind, "blocked");
+    }
   }
 
   // A question no task owns (taken over, ambiguous or taskless) is one waiting item that needs the

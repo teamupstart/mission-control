@@ -632,6 +632,7 @@ test("workflow evidence HTTP sizing reserves metadata for every command item", (
     + (WORKFLOW_IMAGE_LIMITS.locatorJsonBytes + WORKFLOW_TEXT_EVIDENCE_LIMITS.locatorJsonBytes)
       * JSON_UTF8_MAX_BYTES_PER_CHAR
     + WORKFLOW_EVIDENCE_COVERAGE_LIMITS.aggregateJsonBytes * JSON_UTF8_MAX_BYTES_PER_CHAR
+    + WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount * (WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars * JSON_UTF8_MAX_BYTES_PER_CHAR + 3)
     + 32 * 1024;
   const everyCommandItemMetadata =
     WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount

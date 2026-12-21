@@ -15,6 +15,7 @@ import {
   INBOX_SPLIT_TAB_LABELS,
   INBOX_SPLIT_TABS,
   entriesForTab,
+  entryPairedReply,
   entryReport,
   followOnEntries,
   inboxSplitTabCounts,
@@ -169,6 +170,15 @@ export function InboxSplitView({
       selectedEntryNow.key,
       selectedEntryNow.item.replies.map((reply) => reply.id),
     );
+  } else if (selectedEntryNow) {
+    const pairedReply = entryPairedReply(selectedEntryNow);
+    if (pairedReply) {
+      selectedReplyIdsRef.current = retainSelectedReplyIds(
+        selectedReplyIdsRef.current,
+        selectedEntryNow.key,
+        [pairedReply.id],
+      );
+    }
   }
   const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
   if (change) {

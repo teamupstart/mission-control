@@ -80,6 +80,16 @@ import {
   type HomeSessionRegistrationAnswer,
 } from "../../src/shared/home-dispatch.ts";
 import { advertisedDaemonCapabilities } from "../../src/shared/daemon-protocol.ts";
+import {
+  HomeRepoSetupAnswerSchema,
+  HomeRepoSetupPendingAnswerSchema,
+  HomeRepoSetupPendingRequestSchema,
+  HomeRepoSetupRequestSchema,
+  repoSetupCopy,
+  repoSetupReceipt,
+  type HomeRepoSetupAnswer,
+  type HomeRepoSetupPendingAnswer,
+} from "../../src/shared/repo-setup.ts";
 import type {
   ModAskAnswer,
   ModAskQuestion,
@@ -115,6 +125,49 @@ export const CANNED_REGISTRATION: HomeSessionRegistrationAnswer = {
   daemonVersion: "2.2.0",
   minModApi: 1,
   dashboardUrl: "http://127.0.0.1:7317/",
+};
+
+/** The repository name the canned agent setup block and receipts use (`FAKE_REPO_ROOT`'s). */
+export const FAKE_REPO_NAME = "repo";
+
+/**
+ * A registration answer carrying the agent setup row's block (`docs/repo-setup.md`), for the CLI
+ * nudge: the daemon sends it only for a new interactive `startup` session before its first prompt,
+ * while `repo-setup` is on and the repository needs setup. `CANNED_REGISTRATION` is the same
+ * answer without it.
+ */
+export const CANNED_REGISTRATION_WITH_REPO_SETUP: HomeSessionRegistrationAnswer = {
+  ...CANNED_REGISTRATION,
+  repoSetup: {
+    repoName: FAKE_REPO_NAME,
+    reasons: ["no-agents-md", "no-memory-index"],
+    line: repoSetupCopy({ repoName: FAKE_REPO_NAME, reasons: ["no-agents-md", "no-memory-index"] }).line,
+  },
+};
+
+/**
+ * A registration answer for a new interactive `startup` session whose setup view was still running
+ * at the daemon's 500 ms deadline: `repoSetupPending` stands in for the block, and the mod reads
+ * it once from `POST /dispatch/repo-setup/pending` (`CANNED_REPO_SETUP_PENDING_ANSWER`).
+ */
+export const CANNED_REGISTRATION_WITH_REPO_SETUP_PENDING: HomeSessionRegistrationAnswer = {
+  ...CANNED_REGISTRATION,
+  repoSetupPending: true,
+};
+
+/** The pending read's answer when the view finished and says `show`: the same block a registration carries. */
+export const CANNED_REPO_SETUP_PENDING_ANSWER: HomeRepoSetupPendingAnswer = {
+  repoSetup: CANNED_REGISTRATION_WITH_REPO_SETUP.repoSetup!,
+};
+
+/** The pending read's answer for everything else (hidden, unfinished, expired or ineligible): no block. */
+export const CANNED_REPO_SETUP_PENDING_EMPTY_ANSWER: HomeRepoSetupPendingAnswer = {};
+
+/** A recorded Not now from `POST /dispatch/repo-setup`. */
+export const CANNED_REPO_SETUP_ANSWER: HomeRepoSetupAnswer = {
+  choice: "later",
+  outcome: "recorded",
+  receipt: repoSetupReceipt({ kind: "later", repoName: FAKE_REPO_NAME }),
 };
 
 export const CANNED_INBOX: HomeDispatchInbox = {
@@ -377,6 +430,8 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   }),
   "GET /dispatch/workflow-runs/:id": json({ runId: "run-1", rounds: [1], round: { number: 1, inspectorOnly: false }, stages: [], current: null, pullRequest: null }),
   "GET /dispatch/retros": json({ retros: [], history: [], others: [] }),
+  "POST /dispatch/repo-setup": json(CANNED_REPO_SETUP_ANSWER),
+  "POST /dispatch/repo-setup/pending": json(CANNED_REPO_SETUP_PENDING_ANSWER),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */
@@ -426,6 +481,8 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/workflow-runs": HomeDispatchWorkflowBandRunsSchema,
   "GET /dispatch/workflow-runs/:id": HomeDispatchWorkflowBandViewSchema,
   "GET /dispatch/retros": HomeDispatchRetroBandSchema,
+  "POST /dispatch/repo-setup": HomeRepoSetupAnswerSchema,
+  "POST /dispatch/repo-setup/pending": HomeRepoSetupPendingAnswerSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */
@@ -446,6 +503,8 @@ export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/tasks/:taskId/intent-stop-asking": DispatchIntentStopAskingSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": DispatchIntentAdoptSchema,
   "POST /dispatch/workflow-fixes": HomeDispatchFixRequestSchema,
+  "POST /dispatch/repo-setup": HomeRepoSetupRequestSchema,
+  "POST /dispatch/repo-setup/pending": HomeRepoSetupPendingRequestSchema,
 };
 
 /**

@@ -1,4 +1,17 @@
 import type { SkillsConfigPatch } from "@shared/skills-config.ts";
+import { CleanupCasePageSchema } from "@shared/worktree-automatic-cleanup.ts";
+import {
+  RepoSetupChoiceAnswerSchema,
+  RepoSetupNeverListSchema,
+  RepoSetupRefusalSchema,
+  RepoSetupViewSchema,
+  repoSetupReceipt,
+  type RepoSetupChoice,
+  type RepoSetupChoiceAnswer,
+  type RepoSetupNeverList,
+  type RepoSetupRefusal,
+  type RepoSetupView,
+} from "@shared/repo-setup.ts";
 import type { PullRequestWritingSettings } from "@shared/pull-request-writing.ts";
 import type { PullRequestWritingUpdate } from "@shared/pull-request-writing-source.ts";
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
@@ -8,10 +21,12 @@ import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIn
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { WorkflowUnstartedExpected } from "@shared/workflow-unstarted.ts";
+import { freshReviewParameters } from "@shared/workflow-recovery-moves.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
 import type {
+  GitHubRepositoriesView,
   RepoCloneConfigView,
   RepoCloneErrorCode,
   RepoCloneJob,
@@ -496,6 +511,18 @@ export const restoreHeldCheckout = (id: string) =>
   worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
     "/api/worktrees/automatic-cleanup/held/" + encodeURIComponent(id) + "/restore", "POST", {});
 
+/** Direct snapshot-bound cleanup for flagged worktrees shown in the Attention Inbox. */
+export const cleanupInboxWorktrees = (itemIds: readonly string[]) =>
+  worktreeRequest<import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeCleanupResult>(
+    "/api/worktrees/inbox-cleanup", "POST", { itemIds: [...itemIds] });
+
+/** Ask a read-only question about flagged worktrees shown in the Attention Inbox. */
+export const askInboxWorktreeQuestion = (
+  payload: import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeQuestionRequest,
+) =>
+  worktreeRequest<import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeQuestionAccepted>(
+    "/api/worktrees/inbox-cleanup/question", "POST", payload);
+
 export const dismissWorktreeOperation = (id: string) =>
   worktreeRequest<Record<string, never>>(`/api/worktrees/operations/${encodeURIComponent(id)}/dismiss`, "POST", {});
 
@@ -830,6 +857,68 @@ export const fetchResolvedStandingInstructions = (
   if (launch.personaId) q.set("personaId", launch.personaId);
   if (launch.kind) q.set("kind", launch.kind);
   return fetchJsonWithSignal<StandingInstructionsDelivery>(`/api/instructions/resolved?${q}`, signal);
+};
+
+/**
+ * `GET /api/repos/setup?repo=<root>`: the daemon's one answer to "has this repository run agent
+ * setup?" (`docs/repo-setup.md`). Null when the request failed, the flag is off, the answer is not
+ * the contract's shape, or the read was aborted; the note then shows nothing.
+ */
+export const fetchRepoSetup = async (repoRoot: string, signal?: AbortSignal): Promise<RepoSetupView | null> => {
+  const body = await fetchJsonWithSignal<unknown>(`/api/repos/setup?repo=${encodeURIComponent(repoRoot)}`, signal);
+  const parsed = RepoSetupViewSchema.safeParse(body);
+  return parsed.success ? parsed.data : null;
+};
+
+/**
+ * `POST /api/repos/setup`: one answer to the nudge. A 200 is the answer, a 409 or 503 the shared
+ * refusal, and anything else (a closed daemon, the flag turned off, a body that is not the
+ * contract's) a failure with no refusal. Every failure carries its `receipt` sentence: the
+ * refusal's own, or the shared `unavailable` receipt for the repository, so each surface (the
+ * dashboard note, Settings, and the next ones) words the same failure the same way.
+ */
+export type RepoSetupChoiceResult =
+  | { ok: true; answer: RepoSetupChoiceAnswer }
+  | { ok: false; refusal: RepoSetupRefusal | null; receipt: string };
+
+/**
+ * How long a choice may take before the form stops waiting. Start looks for an earlier setup pull
+ * request on GitHub (up to 20 s) before it files, so this is well past the daemon's own work and
+ * only ends a request that never completes, which would leave every choice disabled. A choice that
+ * did go through is picked up by the `repo_setup_changed` reread.
+ */
+export const REPO_SETUP_REQUEST_TIMEOUT_MS = 90_000;
+
+export async function chooseRepoSetup(repoRoot: string, repoName: string, choice: RepoSetupChoice): Promise<RepoSetupChoiceResult> {
+  const unavailable = (): RepoSetupChoiceResult => ({
+    ok: false,
+    refusal: null,
+    receipt: repoSetupReceipt({ kind: "unavailable", repoName, reason: "the request did not go through" }),
+  });
+  try {
+    const res = await actionFetch("/api/repos/setup", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repoRoot, choice }),
+      signal: AbortSignal.timeout(REPO_SETUP_REQUEST_TIMEOUT_MS),
+    });
+    const body: unknown = await res.json().catch(() => null);
+    if (res.ok) {
+      const answer = RepoSetupChoiceAnswerSchema.safeParse(body);
+      return answer.success ? { ok: true, answer: answer.data } : unavailable();
+    }
+    const refusal = RepoSetupRefusalSchema.safeParse(body);
+    return refusal.success ? { ok: false, refusal: refusal.data, receipt: refusal.data.receipt } : unavailable();
+  } catch {
+    return unavailable();
+  }
+}
+
+/** `GET /api/repos/setup/never`: every repository marked Never, newest first; null when unavailable. */
+export const fetchRepoSetupNever = async (signal?: AbortSignal): Promise<RepoSetupNeverList | null> => {
+  const body = await fetchJsonWithSignal<unknown>("/api/repos/setup/never", signal);
+  const parsed = RepoSetupNeverListSchema.safeParse(body);
+  return parsed.success ? parsed.data : null;
 };
 
 /** `GET /api/tasks/:id/shaping`: what the task's current session received from task shaping. */
@@ -1356,9 +1445,16 @@ export type RepoCloneResult<T> =
 /** Long enough for `gh repo view` (20 s) and the viewer's three `gh` calls, short of a hung daemon. */
 export const REPO_CLONE_REQUEST_TIMEOUT_MS = 90_000;
 
-async function repoCloneRequest<T>(method: "GET" | "PUT" | "POST", url: string, body?: unknown): Promise<RepoCloneResult<T>> {
+async function repoCloneRequest<T>(
+  method: "GET" | "PUT" | "POST",
+  url: string,
+  body?: unknown,
+  /** The caller's own patience: aborting it ends this request, which the daemon sees as the caller leaving. */
+  caller?: AbortSignal,
+): Promise<RepoCloneResult<T>> {
   try {
-    const signal = AbortSignal.timeout(REPO_CLONE_REQUEST_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(REPO_CLONE_REQUEST_TIMEOUT_MS);
+    const signal = caller ? AbortSignal.any([timeout, caller]) : timeout;
     const res = await actionFetch(url, body === undefined ? { method, signal } : {
       method,
       headers: { "content-type": "application/json" },
@@ -1386,7 +1482,7 @@ async function repoCloneRequest<T>(method: "GET" | "PUT" | "POST", url: string, 
   }
 }
 
-/** The clone folder, its suggestion and whether the index is managed by the environment (`repository-clone` preview). */
+/** The clone folder, its suggestion and whether the index is managed by the environment (`repository-clone` flag). */
 export const fetchCloneConfig = () => repoCloneRequest<RepoCloneConfigView>("GET", "/api/repos/clone/config");
 /** Save the clone folder. Operator only: a request from an agent or the CLI is refused. */
 export const saveCloneDirectory = (directory: string) =>
@@ -1397,6 +1493,18 @@ export const resolveClone = (repository: string, directory?: string) =>
 /** Start a clone, or join the one already running for the same repository. */
 export const startClone = (request: RepoCloneStart) =>
   repoCloneRequest<RepoCloneStarted>("POST", "/api/repos/clone", request);
+/**
+ * The picker's GitHub group: the signed-in account's recently pushed repositories (no `query`), or
+ * a scoped name search (`query` of two or more characters). `signal` ends the request, so a search
+ * the user has typed past never keeps a daemon call waiting.
+ */
+export const fetchGitHubRepositories = (query: string | null, signal?: AbortSignal) =>
+  repoCloneRequest<GitHubRepositoriesView>(
+    "GET",
+    query === null ? "/api/github/repositories" : `/api/github/repositories?q=${encodeURIComponent(query)}`,
+    undefined,
+    signal,
+  );
 /** Active clone jobs first, then the last finished ones. */
 export const fetchCloneJobs = () => repoCloneRequest<RepoClonesView>("GET", "/api/repos/clones");
 /** Stop a clone and remove what it wrote. A job already finishing is left as it is (`cancelled: false`). */
@@ -2586,6 +2694,13 @@ export const api = {
       { expected },
       { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
     ),
+  /** Stop Foreman's automatic start of this unstarted workflow for the current instruction. */
+  holdUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/hold`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
   /** Accept the session's current intent, then start its unstarted workflow on it, as one request. */
   acceptAndStartUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
     post<UnstartedWorkflowResult>(
@@ -2597,10 +2712,10 @@ export const api = {
    * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
    * request id.
    */
-  resubmitWorkflowRun: (runId: string) =>
+  resubmitWorkflowRun: (runId: string, expectedSubmissionId: string | undefined) =>
     post(`/api/workflow-runs/${encodeURIComponent(runId)}/resubmit`, {
       requestId: crypto.randomUUID(),
-      resubmitUnchanged: false,
+      ...freshReviewParameters(expectedSubmissionId),
     }),
   deliverPendingTurn: (id: string, turnId: string, revision: number, action: "steer" | "interrupt") =>
     post(`/api/sessions/${encodeURIComponent(id)}/pending-turns/${encodeURIComponent(turnId)}/deliver`, { revision, action }),
@@ -2737,6 +2852,15 @@ export const api = {
     ),
   setModel: (id: string, model: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/model`, { model }),
+  /** Turn Remote Control on or off for a live Agent SDK session (`remote-control` preview). */
+  setRemoteControl: (id: string, enabled: boolean) =>
+    post<ActionResult & { state?: "on" | "off"; url?: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/remote-control`,
+      { enabled },
+    ),
+  /** Type the harness's `/remote-control` into a terminal session at its prompt. */
+  sendRemoteControlCommand: (id: string) =>
+    post<ActionResult & { message?: string }>(`/api/sessions/${encodeURIComponent(id)}/remote-control/terminal`),
   reset: (id: string, clear = true) =>
     post(`/api/sessions/${encodeURIComponent(id)}/reset`, { clear }),
   /**
@@ -2810,6 +2934,26 @@ export const api = {
   openReport: (id: string) => post(`/api/reports/${encodeURIComponent(id)}/opened`),
   /** Mark an agent report read. Idempotent; the first time and way are kept. */
   markReportRead: (id: string) => markReportRead(id, post),
+  /** Mark a visible paired agent report and linked voice Reply read in one transaction (Focused Inbox Phase 4). */
+  markReportReadWithReply: async (
+    id: string,
+    input: { reportVersion: number; replyId: string; pairToken: string },
+    deadlineMs = voiceReplyBatchRequestMs,
+  ): Promise<ActionResult & { report?: ReportItem; alreadyRead?: boolean; code?: string; timedOut?: boolean }> => {
+    const deadline = AbortSignal.timeout(deadlineMs);
+    const result = await post<ActionResult & { report?: ReportItem; alreadyRead?: boolean; code?: string }>(
+      `/api/reports/${encodeURIComponent(id)}/read-with-reply`,
+      input,
+      { signal: deadline },
+    );
+    return deadline.aborted
+      ? {
+          ok: false,
+          timedOut: true,
+          error: "Marking this report and reply read timed out. The change may still have completed; check whether they cleared before trying again.",
+        }
+      : result;
+  },
   /** Reply to an agent report: delivered as the operator's message, and marks it read. */
   replyToReport: (id: string, text: string) => post(`/api/reports/${encodeURIComponent(id)}/reply`, { text }),
   /**
@@ -3093,6 +3237,11 @@ export const api = {
     post<ActionResult & { dismissed?: number }>(`/api/launch-failures/dismiss`, { taskIds }),
   // Attention-inbox rows dismissed without resolving them (`src/server/attention-dismissals.ts`).
   // Null from the read means "not known", never "nothing dismissed".
+  cleanupCases: async (offset: number) => {
+    const page = await fetchJsonWithSignal<unknown>(`/api/worktrees/inbox-cleanup/cases?offset=${offset}`);
+    const parsed = CleanupCasePageSchema.safeParse(page);
+    return parsed.success ? parsed.data : null;
+  },
   listAttentionDismissals: () =>
     fetchJsonWithSignal<{ dismissals: AttentionDismissal[] }>("/api/attention/dismissals"),
   // Refused with 409 and `superseded` when another window dismissed one of these rows since this
@@ -3342,6 +3491,8 @@ export const api = {
     post<ActionResult & Partial<CallHoldList>>("/api/voice/held/read", ids ? { ids } : {}, voiceSpeechRequestOptions()),
   clearHeldReplies: () => request<ActionResult & Partial<CallHoldList>>("DELETE", "/api/voice/held", undefined, voiceSpeechRequestOptions()),
   /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
+  cancelConversationQuestion: (request: import("@shared/voice.ts").ConversationCancellation) =>
+    post<ActionResult & { inactive?: boolean }>("/api/voice/conversation/question/cancel", request, voiceSpeechRequestOptions()),
   changeConversation: async (change: import("@shared/voice.ts").ConversationMutation) => {
     const options = voiceSpeechRequestOptions();
     const result = await put<ActionResult>("/api/voice/conversation", change, options);
@@ -3364,8 +3515,8 @@ export const api = {
       "DELETE", `/api/voice/decision-key?provider=${encodeURIComponent(provider)}`, undefined, keyWriteRequest(options)),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
-  getShaping: () =>
-    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping"),
+  getShaping: (signal?: AbortSignal) =>
+    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping", undefined, { signal }),
   /**
    * Start a sign-in for a shaper that carries the `auth` marker (404 while `shaper-sign-in` is
    * off). The reply's `authorizationUrl` is the one place the link appears: the sign-in list

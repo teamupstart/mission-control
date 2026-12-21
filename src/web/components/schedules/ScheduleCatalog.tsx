@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
+import { Clock, Search } from "lucide-react";
 import type { MissionSchedule } from "@shared/schedules.ts";
+import { Icon } from "../Icon.tsx";
 import {
   cadenceLabel,
   scheduleHealthLabel,
@@ -90,7 +92,7 @@ export function ScheduleCatalog({
     <div className="rm-catalog">
       <div className="rm-catalog-toolbar">
         <div className="rm-search">
-          <span aria-hidden>⌕</span>
+          <Icon icon={Search} size="md" />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -229,7 +231,7 @@ function ScheduleRow({
         aria-current={selected ? "true" : undefined}
       >
         <span className="rm-row-icon" aria-hidden>
-          ◷
+          <Icon icon={Clock} size="sm" />
         </span>
         <span className="rm-row-main">
           <strong className="rm-row-name">{schedule.name}</strong>

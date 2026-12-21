@@ -3533,7 +3533,15 @@ test("PendingTurnManager Gemini recovery note rebases (0, null) baseline, attrib
     const noteKey = noteKeyFor(session);
     const binding = { id: "binding-rec-rebase", sessionId, noteKey } as WorkflowBinding;
 
-    let now = Date.now();
+    // `beforeStart` records the second-floored dispatch time as the note's `minTs`, and
+    // resolution refuses a matching turn stamped before it. That guard is sound because agy can
+    // stamp the note only after the driver calls `beforeStart` and sends it the prompt
+    // (`src/server/harness/gemini/sdk.ts`), so every line is stamped when it lands. The manager's
+    // clock follows the wall clock until dispatch, so idle settling sees real time. Then it is
+    // pinned at the start of a second, and the earlier operator turn is stamped at the last
+    // millisecond of the second before. Stamping the note with a wall-clock read taken before
+    // dispatch failed whenever a second ended between that read and the one in `beforeStart`.
+    let pinnedClock: number | undefined;
     let capturedLifecycle: import("../src/server/harness/types.ts").SdkTurnLifecycle | undefined;
     let startedDone!: () => void;
     const started = new Promise<void>((resolve) => {
@@ -3545,10 +3553,11 @@ test("PendingTurnManager Gemini recovery note rebases (0, null) baseline, attrib
         sendWhenIdle: async (_id, turn, beforeSend) => {
           if (beforeSend?.()) return null;
           capturedLifecycle = turn.turnLifecycle;
+          const dispatchSecond = Math.floor(Date.now() / 1000) * 1000;
           // Earlier operator turn creates the transcript before the recovery note dispatches.
-          writeFileSync(transcriptPath, userLine(0, recoveryText, now));
-          // Advance past a transcript timestamp boundary before recording the dispatch anchor.
-          now += 1_000;
+          writeFileSync(transcriptPath, userLine(0, recoveryText, dispatchSecond - 1));
+          // The dispatch falls in the next second.
+          pinnedClock = dispatchSecond;
           // Driver dispatches the recovery note with the (0, null) baseline from the earlier send.
           capturedLifecycle?.beforeStart?.({
             priorSameFingerprint: 1,
@@ -3561,13 +3570,12 @@ test("PendingTurnManager Gemini recovery note rebases (0, null) baseline, attrib
         send: async () => "queued",
         interruptForDelivery: async () => {},
       },
-      { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s), now: () => now },
+      { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s), now: () => pinnedClock ?? Date.now() },
     );
 
     clearResolvedPendingTurnCache();
     outbox.start();
     registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
-    now = Date.now();
     try {
       assert.equal(outbox.submitWorkflowRecoveryNote(sessionId, recoveryText).ok, true);
       await started;
@@ -3575,9 +3583,9 @@ test("PendingTurnManager Gemini recovery note rebases (0, null) baseline, attrib
       assert.ok(capturedLifecycle?.beforeStart, "recovery note must arm lifecycle");
 
       // Daemon note lands on disk while the turn is STILL running (before onSettled fires!).
-      appendFileSync(transcriptPath, userLine(1, recoveryText, now));
+      appendFileSync(transcriptPath, userLine(1, recoveryText, pinnedClock!));
       // Operator repeats the recovery text again afterward.
-      appendFileSync(transcriptPath, userLine(2, recoveryText, now));
+      appendFileSync(transcriptPath, userLine(2, recoveryText, pinnedClock!));
 
       const inFlightIntent = readWorkflowIntentSnapshot(registry, binding, [])!;
       assert.deepEqual(

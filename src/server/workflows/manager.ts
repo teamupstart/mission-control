@@ -13717,6 +13717,7 @@ export class WorkflowManager {
           // Also here rather than on a timer of its own: this asks whether provider-owned
           // cleanup for a blocked run has settled. One observer, one interval, one answer.
           this.engine.resumeClearedCheckCleanup();
+          this.engine.retryPausedInfrastructure();
           this.attention.tick();
           this.publishHandoffs.tick();
         },

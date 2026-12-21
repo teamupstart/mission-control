@@ -9,7 +9,7 @@
 import type { InboxMessageKind } from "./inbox.ts";
 import type { WorkflowDelivery, WorkflowRecoveryOperation, WorkflowRunDetail } from "./workflow.ts";
 import { workflowRunGaveUp } from "./workflow.ts";
-import { workflowInspectorOnlyRepair, BLOCKED_PHASE_SETTINGS, workflowRunPhaseRecognized, WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE, blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowPreparationRecovery, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
+import { workflowInspectorOnlyRepair, BLOCKED_PHASE_SETTINGS, workflowRunPhaseRecognized, WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE, blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowInfrastructureFailure, workflowPreparationRecovery, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
 import { orderedSubmissions } from "./workflow-stage-status.ts";
 
 export type RunActionId = string;
@@ -412,6 +412,9 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
         confirm: null,
       };
     }
+    const infrastructure = workflowInfrastructureFailure({
+      status: detail.run.status, phase: detail.run.currentPhase, gateState: detail.run.gateState,
+    });
     return {
       id: "retry",
       kind: "retry",
@@ -420,7 +423,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
         ? "Resolve the reported Command problem before retrying this check on the same snapshot"
         : "The provider call failed rather than the review - try it again",
       path: runPath(detail, "retry"),
-      body: {},
+      body: infrastructure ? { nodeAttemptId: infrastructure.failedAttemptId } : {},
       confirm: null,
     };
   }
@@ -684,6 +687,9 @@ const ACTION_BY_KIND: Record<RunNextMove["kind"], RecoveryMoveRequest["action"] 
  * read clean is a different offer once a push changes it, even though both are the same grant.
  */
 export function recoveryOfferTag(detail: WorkflowRunDetail): string {
+  const { status, currentPhase: phase, gateState } = detail.run;
+  const infrastructure = workflowInfrastructureFailure({ status, phase, gateState });
+  if (infrastructure) return infrastructure.failedAttemptId;
   const condition = spentInspectorGateCondition(detail);
   if (!condition) return "";
   return condition.kind === "clean_exact_head"
@@ -804,6 +810,7 @@ function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): Recover
  */
 export function recoveryChoicesFor(detail: WorkflowRunDetail, inboxCards = false): RecoveryChoices | null {
   if (detail.run.status !== "blocked") return null;
+  if (detail.summary.infrastructureFailure?.retryAt != null) return null;
   // A second question can hold the very session whose repair the engine is awaiting.
   if (workflowPreparationRecovery({ status: detail.run.status, phase: detail.run.currentPhase,
     gateState: detail.run.gateState ?? null })?.state === "pending") return null;

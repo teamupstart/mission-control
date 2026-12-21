@@ -619,6 +619,11 @@ messages, the label reads **Cancel run** for an active run or **Detach workflow*
 run. Detaching preserves the failed outcome. The daemon checks again when you click. These
 actions have no confirmation dialog.
 
+When [Workflow infrastructure auto-retry](workflows.md#workflow-infrastructure-auto-retry-preview)
+is enabled, an eligible Persona pause stays out of the Inbox during its cool-off. If the run
+still needs help after retrying, its card names the Persona and the timeout or disconnect and
+offers **Retry the failed call**. The same card contributes to the Away digest.
+
 **Dismiss** hides just this stop. **Remind me later** moves it to Snoozed, where **Show now**
 brings it back. When anyone moves the run, the card disappears or updates to the next stop.
 For a parked run, Idle's **In your Inbox** opens the visible card. Turning off **Workflow runs**,

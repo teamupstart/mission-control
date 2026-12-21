@@ -322,6 +322,7 @@ function codexWorkflowAnswer(prompt) {
       verdict: "fail",
       summary: "Deterministic Codex e2e objection",
       requestedChanges: [{
+        basis: "substantive",
         title: "E2E Codex requested change",
         rationale: "This Codex reviewer is scripted to object",
         evidence: [{ kind: "goal", quote: "deterministic e2e evidence" }],
@@ -377,6 +378,12 @@ if (process.argv[2] === "exec") {
     process.stdin.on("data", (chunk) => chunks.push(chunk));
     process.stdin.on("end", async () => {
       const prompt = Buffer.concat(chunks).toString("utf8");
+      if (prompt.includes("E2E_PERSONA_CONNECTION_LOST")) {
+        process.stdout.write(JSON.stringify({ type: "turn.failed", error: { message: "Connection reset: fixture provider" } }) + "\n");
+        process.exitCode = 1;
+        done();
+        return;
+      }
       if (prompt.includes("fallback fixture") && existsSync(join(homedir(), "form-fallback"))) {
         writeFileSync(join(homedir(), "form-codex-turn"), prompt);
         while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));

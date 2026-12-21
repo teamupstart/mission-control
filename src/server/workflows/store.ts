@@ -36,6 +36,7 @@ import { INTENT_SURFACES, isIntentActor, type IntentActor, type IntentSurface } 
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { repositoryCaptureRetryAvailable, projectWorkflowRecovery } from "./recovery.ts";
+import { isPersonaProviderRetry, PERSONA_INFRASTRUCTURE_COOL_OFFS_MS, PERSONA_PROVIDER_RETRY_CODES } from "./persona-transport.ts";
 import { noteDiscardedWorkflowReceipt, WORKFLOW_TRANSCRIPT_ANCHOR_LIMIT } from "../delivery-ledgers.ts";
 import type { DeliveredWorkflowTranscriptAnchor } from "./context.ts";
 import { PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
@@ -171,6 +172,7 @@ import {
   workflowRoundLimitParkedPhase,
   workflowJudgeRepairBlock,
   workflowCaptureFailure,
+  workflowInfrastructureFailure,
   isRetryableRepositoryCaptureCode,
   decodeWorkflowRunLifecycle,
   workflowRunLifecycleViolation,
@@ -6656,6 +6658,10 @@ export class WorkflowStore {
       const activeSessionActionAttempts = attempts.filter((attempt) =>
         attempt.sessionAction && attempt.state === "waiting");
       const gateState = inspectorGateState(run);
+      const infrastructure = workflowInfrastructureFailure(runLifecycleRecord(run));
+      const infrastructureCause = infrastructure?.transport === "timeout" ? "timed out"
+        : infrastructure?.transport === "connection" ? "lost its connection"
+        : infrastructure ? `could not finish. ${scrubRunnerError(infrastructure.error).replace(/\s+/g, " ").trim().slice(0, 240)}` : null;
       const mapping = workflowPreparationRecovery(runLifecycleRecord(run));
       const backoffKey = run.currentPhase === "inspector_review_backoff" ? gateState?.prKey ?? null : null;
       const wakeAt = Math.max(
@@ -6719,6 +6725,10 @@ export class WorkflowStore {
         phase: run.currentPhase,
         bindingState: recoveryBinding.state,
         wakeAt: wakeAt || null,
+        ...(infrastructure && { infrastructureFailure: {
+          cause: `${latestAttempts.get(infrastructure.nodeId)?.persona?.name ?? infrastructure.nodeId} ${infrastructureCause}`,
+          retryAt: infrastructure.retryAt ?? null,
+        } }),
         recovery: projectWorkflowRecovery({
           captureRetryAvailable: repositoryCaptureRetryAvailable(run),
           status: run.status,
@@ -12042,7 +12052,7 @@ export class WorkflowStore {
         this.insertAttempt({
           id: randomUUID(), submissionId, nodeId: failed.nodeId, attempt: failed.attempt + 1,
           state: "queued", persona: failed.persona, checkEvidence: failed.checkEvidence,
-          reviewInput: { ...failed.reviewInput, operationId: randomUUID(), fallbackRunner: "codex" },
+          reviewInput: { ...failed.reviewInput, operationId: randomUUID(), fallbackRunner: "codex", autoInfrastructureRetry: undefined },
           inputFingerprint: failed.inputFingerprint, now,
         });
         this.appendEvent(runId, "persona_model_fallback", {
@@ -12106,7 +12116,7 @@ export class WorkflowStore {
           state: "queued",
           persona: attempt.persona,
           checkEvidence: attempt.checkEvidence,
-          reviewInput: attempt.reviewInput ? { ...attempt.reviewInput, operationId: randomUUID() } : undefined,
+          reviewInput: attempt.reviewInput ? { ...attempt.reviewInput, operationId: randomUUID(), autoInfrastructureRetry: undefined } : undefined,
           inputFingerprint: attempt.inputFingerprint,
           now,
         });
@@ -12132,6 +12142,42 @@ export class WorkflowStore {
         submission: this.mustSubmission(submissionId),
         idempotent: false,
       };
+    });
+  }
+
+  infrastructureAutoRetries(runId: string, submissionId: string): number {
+    return (this.db.prepare(`SELECT count(*) AS count FROM workflow_events
+      WHERE run_id = ? AND event_kind = 'infrastructure_auto_retry'
+      AND json_extract(payload_json, '$.submissionId') = ?`).get(runId, submissionId) as { count: number }).count;
+  }
+
+  /** Claim the scheduled failure and resume its frozen submission in the same transaction. */
+  resumeInfrastructureRetry(runId: string, failed: WorkflowNodeAttempt, now: number): WorkflowRun | null {
+    return this.transact(() => {
+      const run = this.getRunMetadata(runId);
+      const block = run && workflowInfrastructureFailure(runLifecycleRecord(run));
+      const submission = this.latestSubmission(runId);
+      const latest = this.latestAttemptForNode(failed.submissionId, failed.nodeId);
+      if (!run || !block?.transport || block.retryAt === undefined || block.retryAt > now || block.failedAttemptId !== failed.id || block.nodeId !== failed.nodeId
+          || submission?.id !== failed.submissionId || latest?.id !== failed.id || latest.state !== "error"
+          || !latest.reviewInput || this.getBinding(run.bindingId)?.state !== "active") return null;
+      const used = this.infrastructureAutoRetries(runId, submission.id);
+      if (used >= PERSONA_INFRASTRUCTURE_COOL_OFFS_MS.length) return null;
+      if (!this.reviveFailedSubmission(submission.id, runId, "infrastructure_error", now)) return null;
+      const gate = inspectorGateState(run);
+      const next = this.setRunState(runId, "running", "persona_review", gate ? withInspectorGate({}, gate) : null, now);
+      const attempt = this.insertAttempt({
+        id: randomUUID(), submissionId: submission.id, nodeId: latest.nodeId, attempt: latest.attempt + 1,
+        state: "queued", persona: latest.persona, checkEvidence: latest.checkEvidence,
+        reviewInput: { ...latest.reviewInput, operationId: randomUUID(), autoInfrastructureRetry: true },
+        inputFingerprint: latest.inputFingerprint, now,
+      });
+      this.appendEvent(runId, "infrastructure_auto_retry", {
+        nodeId: latest.nodeId, submissionId: submission.id, failedAttemptId: latest.id,
+        attemptId: attempt.id, retry: used + 1,
+        reason: block.transport,
+      }, now, `infrastructure-auto-retry:${latest.id}`);
+      return next;
     });
   }
 
@@ -13183,10 +13229,10 @@ export class WorkflowStore {
     return (this.db.prepare(`SELECT count(*) AS n FROM workflow_llm_calls c
       JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
       WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
-        AND c.error_code IS NOT 'persona_provider_retryable'
+        AND (${PERSONA_PROVIDER_RETRY_CODES.map(() => "c.error_code IS NOT ?").join(" AND ")})
         AND c.error_code IS NOT 'persona_host_suspended'
         AND c.error_code IS NOT 'live_run_draining'`)
-      .get(operationId) as { n: number }).n;
+      .get(operationId, ...PERSONA_PROVIDER_RETRY_CODES) as { n: number }).n;
   }
 
   /**
@@ -13204,14 +13250,14 @@ export class WorkflowStore {
   }
 
   /** The first completed provider refusal is the durable origin of the retry deadline. */
-  personaProviderRetryState(operationId: string): { firstFailureAt: number; failures: number } | null {
-    const row = this.db.prepare(`SELECT MIN(c.finished_at) AS first_failure_at, count(*) AS failures
+  personaProviderRetryState(operationId: string): { firstFailureAt: number; failures: number; lastCode: string } | null {
+    const rows = this.db.prepare(`SELECT c.finished_at, c.error_code
       FROM workflow_llm_calls c JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
       WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
-        AND c.error_code = 'persona_provider_retryable' AND c.finished_at IS NOT NULL`)
-      .get(operationId) as { first_failure_at: number | null; failures: number };
-    return row.first_failure_at === null
-      ? null : { firstFailureAt: row.first_failure_at, failures: row.failures };
+        AND c.error_code IN (${PERSONA_PROVIDER_RETRY_CODES.map(() => "?").join(", ")}) AND c.finished_at IS NOT NULL
+      ORDER BY c.finished_at, c.rowid`)
+      .all(operationId, ...PERSONA_PROVIDER_RETRY_CODES) as Array<{ finished_at: number; error_code: string }>;
+    return rows.length ? { firstFailureAt: rows[0]!.finished_at, failures: rows.length, lastCode: rows.at(-1)!.error_code } : null;
   }
 
   /** Older turn-limit calls recorded only their code. */
@@ -14080,10 +14126,12 @@ export class WorkflowStore {
       // still unwinding. Do not log the later callback as if it replaced that durable
       // outcome.
       if (!updated) return;
-      if ((errorCode === PERSONA_TURN_LIMIT || errorCode === "persona_token_exhausted") && providerDiagnostic) {
+      const automaticProviderStop = isPersonaProviderRetry(errorCode) || errorCode === "provider_authentication_required";
+      if (providerDiagnostic && (errorCode === PERSONA_TURN_LIMIT || errorCode === "persona_token_exhausted" || automaticProviderStop)) {
         // Settle the call and save its cause together, before a restart can split them.
-        this.db.prepare("UPDATE workflow_node_attempts SET error = ? WHERE id = ? AND state = 'running'")
-          .run(providerDiagnostic.slice(0, 500), updated.node_attempt_id);
+        this.db.prepare(`UPDATE workflow_node_attempts SET error = ? WHERE id = ? AND state = 'running'
+          AND (? = 0 OR json_extract(review_input_json, '$.autoInfrastructureRetry') = 1)`)
+          .run(scrubRunnerError(providerDiagnostic).slice(0, 500), updated.node_attempt_id, automaticProviderStop ? 1 : 0);
       }
       workflowLog(state === "succeeded" ? "info" : "warn", {
         run: updated.run_id,

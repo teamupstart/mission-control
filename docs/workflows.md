@@ -2304,8 +2304,9 @@ a durable maximum of two correction executions with parsing, local transport and
 A confirmed provider refusal has a separate, durable ten-minute window measured from the first
 refusal. The daemon retries the same frozen input after progressive delays of 1, 2, 4, 8, 16, 32,
 then at most 60 seconds, without consuming the correction budget. A restart preserves the window
-and pending retry. When the window ends, the run pauses in `infrastructure_error`; an explicit
-infrastructure retry starts a new bounded operation. Provider token or quota exhaustion instead
+and pending retry. When the window ends, the run pauses in `infrastructure_error`. An explicit
+infrastructure retry starts a new bounded operation. The [infrastructure auto-retry preview](#workflow-infrastructure-auto-retry-preview)
+can also resume a confirmed timeout or disconnect. Provider token or quota exhaustion instead
 pauses immediately in `provider_token_exhausted` and shows the error to the operator. With **Workflow Persona model fallback**
 (`workflow-persona-model-fallback`, on by default; switch it off under **Settings > Feature flags > Advanced**),
 a Claude account usage limit starts a fresh Codex Persona review
@@ -2315,8 +2316,8 @@ still pauses the review, as does a usage limit on Codex. Switching the flag on o
 the daemon with it on also resumes submissions blocked by a confirmed Claude quota
 failure, including older runs whose provider retry window expired. An explicit off choice for
 Workflow Persona model fallback takes precedence over the default and over **Enable all feature flags**. Local CLI
-timeouts, process failures, parse errors, and contract violations keep their existing bounded
-policy. Rejected responses remain inspectable on the attempt. When the 64,000-byte
+timeouts, process failures, parse errors, and contract violations use this bounded policy before
+any cool-off. Rejected responses remain inspectable on the attempt. When the 64,000-byte
 retention limit clips a first rejected reply, the engine saves its fitted correction with
 the same record. On restart it checks the saved correction format, frozen label-to-ID
 mapping and request budget. A direct review without a saved provider conversation can send a fresh retry when the
@@ -2602,6 +2603,26 @@ the only place the browser is sent both the author's public item id and the daem
 id. A submission whose reconciliation resolved neither - one that came back `unavailable`, or a
 claim no canonical criterion matched - shows its images without an item id and without a "cited by"
 line rather than guessing at one.
+
+### Workflow infrastructure auto-retry (preview)
+
+Enable **Workflow infrastructure auto-retry** under **Settings > Feature flags > Advanced**.
+After normal retries are spent, a confirmed Persona timeout or disconnect pauses the run in
+`infrastructure_error`. Runs shows when the same submission will retry. The daemon waits five
+minutes before making one additional call and fifteen minutes after another eligible failure
+before making the second. It saves each deadline across restarts and records each resumption as
+`infrastructure_auto_retry` in the run timeline. Both retries reuse the submitted evidence and
+leave the repair-round count alone.
+
+If the run still needs help, [Workflow attention](attention-and-alerts.md#workflow-runs-preview)
+shows the Persona and the failure that needs attention. For a timeout or disconnect that has
+exhausted its automatic retries, it offers **Retry the failed call**. If provider sign-in fails,
+the Inbox shows the sign-in reason so you can restore credentials before retrying manually.
+Manual Retry restores the usual call budget on the same submission. You can also retry during
+a cool-off from Runs.
+Turning the preview off clears pending cool-offs. Only recorded timeout or connection evidence
+qualifies for a cool-off. Older pauses, contract failures, exhausted quotas and unrelated
+infrastructure errors keep their manual recovery paths.
 
 ### Watching a run
 

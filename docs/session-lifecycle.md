@@ -48,9 +48,12 @@ Codex starts a turn or steers the current one. A thread status without a tracked
 a late error or a replayed start for a completed turn cannot open another reservation.
 On completion the supervisor can retire surplus reservations only when the driver confirms
 that this exact completion is still its latest and no active or queued turn remains.
-A pending send keeps its reservation through acknowledgement, when the supervisor checks
-the confirmation again. Context clears retain their own accounting. Drivers without
-this confirmation keep counting one completion per outstanding turn.
+A pending send keeps its reservation until the driver acknowledges it. If the driver
+started a turn, the supervisor rechecks the drain at acknowledgement. A steer shares
+the original turn's completion. If new work starts after the drain, one reservation
+stays live until that work finishes.
+Context clears retain their own accounting. Drivers without this confirmation keep
+counting one completion per outstanding turn.
 
 ### Model capacity retries
 

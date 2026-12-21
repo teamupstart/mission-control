@@ -2333,6 +2333,9 @@ test("a steered follow-up leaves no completion outstanding once the turn ends", 
     const session = await supervisor.start(START);
     handle.send = async (turn) => {
       handle.sent.push(turn);
+      // Activity from the original turn during acceptance must not add a slot.
+      handle.push({ kind: "state", state: "working", activity: "still on the original turn" });
+      await drain();
       return "steered" as const;
     };
 
@@ -4543,6 +4546,47 @@ for (const earlyFinish of [true, false]) {
     assert.equal(supervisor.hasOutstandingTurn(id), !earlyFinish);
     assert.equal(getSdkSession(id)?.turnInProgress, !earlyFinish);
     assert.equal(registry.getSession(id)?.state, earlyFinish ? "idle" : "working");
+  });
+}
+
+for (const later of ["absent", "running", "finished"] as const) {
+  test(`a steer acknowledgement after a confirmed drain accounts for later work (${later})`, async t => {
+    const { handle, registry, supervisor, session: { id } } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    // The repair and a surplus slot are both counted before the steer reserves a third.
+    await supervisor.send(id, { text: "repair" });
+    const done = { kind: "turn_done" as const, usage: null };
+    let drained = true;
+    handle.isDrainedAfter = event => drained && event === done;
+    handle.send = async () => {
+      handle.push({ kind: "state", state: "working", activity: "finishing the repair" });
+      handle.push(done);
+      await drain();
+      assert.equal(registry.getSession(id)?.workCycle?.active, false);
+      assert.equal(getSdkSession(id)?.turnInProgress, true);
+      if (later !== "absent") {
+        drained = false;
+        handle.push({ kind: "state", state: "working", activity: "independent work" });
+        if (later === "finished") handle.push({ kind: "turn_done", usage: null });
+        await drain();
+      }
+      return "steered";
+    };
+
+    assert.equal(await supervisor.send(id, { text: "follow-up" }), "steered");
+    const running = later === "running";
+    assert.equal(supervisor.hasOutstandingTurn(id), running);
+    assert.equal(supervisor.hasInFlightWork(), running);
+    assert.equal(getSdkSession(id)?.turnInProgress, running);
+    assert.equal(registry.getSession(id)?.state, running ? "working" : "idle");
+    if (running) {
+      handle.push({ kind: "turn_done", usage: null });
+      await drain();
+      assert.equal(supervisor.hasOutstandingTurn(id), false);
+      assert.equal(supervisor.hasInFlightWork(), false);
+      assert.equal(getSdkSession(id)?.turnInProgress, false);
+      assert.equal(registry.getSession(id)?.state, "idle");
+    }
   });
 }
 

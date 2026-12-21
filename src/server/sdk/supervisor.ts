@@ -1213,8 +1213,11 @@ export class SdkSupervisor {
           // A steer uses the active turn's completion. If the driver already began a
           // continuation after capacity failure, the outstanding reservation now owns it.
           const clear = this.pendingClears.get(id);
-          const remaining = unfinished === 0 || acceptance.capacityFailure?.continuing
-            ? outstanding : Math.max(0, outstanding - 1);
+          const shared = unfinished > 0 && !acceptance.capacityFailure?.continuing;
+          // Each completion resets observedWorking. Activity since then needs one
+          // slot, even if a drain left only the provisional one. Activity from the
+          // steered turn itself must not prevent releasing a duplicate reservation.
+          const remaining = Math.max(acceptance.observedWorking ? 1 : 0, outstanding - (shared ? 1 : 0));
           // A steer into otherwise untracked work is not an independent replacement turn.
           if (clear && unfinished === 0 && remaining > 0) clear.retiringTurns = 1;
           this.unfinishedTurns.set(id, remaining);

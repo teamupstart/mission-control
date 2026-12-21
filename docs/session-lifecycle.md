@@ -38,6 +38,20 @@ Only the owned driver's final exit closes the durable SDK row and begins evictio
 hooks cannot reopen a closing card. Explicit stop stays closed across restart, while daemon
 shutdown suspends the row for restoration.
 
+### SDK turn completion
+
+The supervisor reserves a turn before sending it. A completed work cycle can leave the
+session working when another accepted turn is queued. Workflows wait for the session to
+settle idle even when the last cycle is inactive.
+
+Codex starts a turn or steers the current one. A thread status without a tracked turn,
+a late error or a replayed start for a completed turn cannot open another reservation.
+On completion the supervisor can retire surplus reservations only when the driver confirms
+that this exact completion is still its latest and no active or queued turn remains.
+A pending send keeps its reservation through acknowledgement, when the supervisor checks
+the confirmation again. Context clears retain their own accounting. Drivers without
+this confirmation keep counting one completion per outstanding turn.
+
 ### Model capacity retries
 
 When the provider ends an SDK turn because the selected model is at capacity, the turn is

@@ -544,12 +544,17 @@ test("retry capacity includes the refused swap's withdrawals", async () => {
   assert.equal((await submit(swap)).status, 200);
 });
 
-test("recaptioning or removing the old bytes of a refused replacement leaves the file blocked", async () => {
+test("replaying, recaptioning or removing the old bytes leaves a refused replacement blocked", async () => {
   const { repo, workflows, binding, submit, completion, part } = await stageRefusedPlanPart("plan-replace");
   writeFileSync(join(repo, "summary.txt"), "summary");
   const summary = { ...part("latest"), path: "summary.txt" };
   assert.equal((await submit({ artifacts: [summary] })).status, 200);
+  assert.ok(!(await completion())?.artifactAggregateBlocked);
   assert.equal((await submit({ artifacts: [part("latest")] })).status, 409);
+  const refused = await completion();
+  assert.equal(refused?.artifactAggregateBlocked, true);
+  assert.equal((await submit({ artifacts: [summary] })).status, 200);
+  assert.deepEqual(await completion(), refused, "replaying the same ID and bytes leaves the larger plan refused");
   assert.equal((await submit({ artifacts: [{ ...summary, caption: "Rechecked" }] })).status, 200);
   assert.equal((await completion())?.artifactAggregateBlocked, true);
   assert.equal(workflows.removeStagedEvidence(binding.id, "latest")?.artifacts.length, 6);

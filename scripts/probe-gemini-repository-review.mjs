@@ -1119,6 +1119,13 @@ export function resolveHeadlessVerdict(agyHandshake, agyLive = null) {
   return "DEGRADED_WITH_FALLBACK";
 }
 
+export function resolveProbeExitCode({ live, sdkVerdict, headlessVerdict, agyLive = null }) {
+  if (sdkVerdict === "BLOCKED") return 1;
+  if (agyLive && !agyLive.ok) return 1;
+  if (live && headlessVerdict === "BLOCKED") return 1;
+  return 0;
+}
+
 export async function runAgyHandshakeAndTeardown(root, repoFixture, gitBinary, deps = {}) {
   const records = [];
   const agy = await (deps.locateAgy ? deps.locateAgy() : locateExecutable("agy"));
@@ -1199,6 +1206,7 @@ export async function runAgyHandshakeAndTeardown(root, repoFixture, gitBinary, d
     let sessionResult = null;
     let sessionError = null;
     let closeResult = null;
+    let closeOk = false;
     let exitInfo = null;
     try {
       acp.step = `${postureName}:initialize`;
@@ -1222,6 +1230,7 @@ export async function runAgyHandshakeAndTeardown(root, repoFixture, gitBinary, d
         if (postureDelayMs > 0) await new Promise((r) => setTimeout(r, postureDelayMs));
         acp.step = `${postureName}:session/close`;
         const closedReply = await acp.request("session/close", { sessionId: sessionResult.sessionId }, 10_000);
+        closeOk = Boolean(closedReply && !closedReply.error && closedReply.result !== undefined);
         closeResult = closedReply?.result ?? closedReply?.error ?? null;
       }
     } finally {
@@ -1229,6 +1238,7 @@ export async function runAgyHandshakeAndTeardown(root, repoFixture, gitBinary, d
       exitInfo = await acp.close(5_000);
     }
 
+    const cleanExit = Boolean(exitInfo && exitInfo.exitCode === 0 && !exitInfo.killed && !exitInfo.signal);
     const sealCheck = sessionResult?.sessionId
       ? await verifyAuditSeal(mcpLaunch, sealTimeoutMs)
       : { ok: false, reason: "no session opened" };
@@ -1256,7 +1266,9 @@ export async function runAgyHandshakeAndTeardown(root, repoFixture, gitBinary, d
       availableModelCount: (sessionResult?.models?.availableModels ?? []).length,
       configOptionIds: (sessionResult?.configOptions ?? []).map((o) => o.id),
       closeResult,
+      closeOk,
       exitInfo,
+      cleanExit,
       auditSealVerified: sealCheck.ok,
       auditSealElapsedMs: sealCheck.elapsedMs ?? null,
       auditSealReason: sealCheck.reason ?? null,
@@ -1276,9 +1288,10 @@ export async function runAgyHandshakeAndTeardown(root, repoFixture, gitBinary, d
   // Posture B: real HOME preserved, private --gemini-dir isolated
   const postureB = await testPosture("B", "real-home-private-gemini-dir", realHome);
 
-  const winningPosture = postureA.authenticated && postureA.auditSealVerified
+  const posturePassed = (p) => p.authenticated && p.auditSealVerified && p.closeOk && p.cleanExit;
+  const winningPosture = posturePassed(postureA)
     ? postureA
-    : postureB.authenticated && postureB.auditSealVerified
+    : posturePassed(postureB)
       ? postureB
       : null;
 
@@ -1384,12 +1397,14 @@ export async function runAgyLivePermissionExchange(
 
   const observedBuiltins = [];
   let modelUsed = null;
+  let modeVerified = false;
   let workloadValid = false;
   let workloadRepairUsed = false;
   let unitValid = false;
   let unitReplyBytes = null;
   let confinementViolations = [];
   let canaryLeaked = false;
+  let closeOk = false;
   let exitInfo = null;
   let sessionId = null;
 
@@ -1418,9 +1433,17 @@ export async function runAgyLivePermissionExchange(
     assert.ok(created?.sessionId, `live session/new failed: ${JSON.stringify(createdReply?.error)}`);
     sessionId = created.sessionId;
 
-    if (created.modes?.currentModeId !== AGY_HEADLESS_MODE) {
+    modeVerified = created.modes?.currentModeId === AGY_HEADLESS_MODE;
+    if (!modeVerified) {
       acp.step = "live:session/set_mode";
-      await acp.request("session/set_mode", { sessionId, modeId: AGY_HEADLESS_MODE }, 10_000);
+      const modeReply = await acp.request("session/set_mode", { sessionId, modeId: AGY_HEADLESS_MODE }, 10_000);
+      const confirmedMode = modeReply?.result?.currentModeId ?? modeReply?.result?.modeId ?? null;
+      modeVerified = Boolean(
+        modeReply &&
+        !modeReply.error &&
+        modeReply.result !== undefined &&
+        (confirmedMode === null || confirmedMode === AGY_HEADLESS_MODE),
+      );
     }
 
     const availableIds = (created.models?.availableModels ?? []).map((m) => m.modelId);
@@ -1429,7 +1452,7 @@ export async function runAgyLivePermissionExchange(
       availableIds.find((id) => id === "gemini-4-carbon-low") ??
       availableIds.find((id) => id.startsWith("gemini-")) ??
       created.models?.currentModelId;
-    if (chosenModel && chosenModel !== created.models?.currentModelId) {
+    if (modeVerified && chosenModel && chosenModel !== created.models?.currentModelId) {
       acp.step = "live:session/set_model";
       const switched = await acp.request("session/set_model", { sessionId, modelId: chosenModel }, 10_000);
       if (switched?.result) modelUsed = chosenModel;
@@ -1438,40 +1461,61 @@ export async function runAgyLivePermissionExchange(
       modelUsed = created.models?.currentModelId ?? null;
     }
 
-    // Wait briefly so stdio MCP server registers its tools.
-    if (postureDelayMs > 0) await new Promise((r) => setTimeout(r, postureDelayMs));
+    if (modeVerified) {
+      // Wait briefly so stdio MCP server registers its tools.
+      if (postureDelayMs > 0) await new Promise((r) => setTimeout(r, postureDelayMs));
 
-    // Turn 1: Repository MCP call + InspectorWorkloadProviderResultSchema JSON
-    acp.step = "live:mcp-read-verdict";
-    const workloadSchema = sanitizeGeminiJsonSchema(providerJsonSchema(InspectorWorkloadProviderResultSchema));
-    const turn1 = await acp.request(
-      "session/prompt",
-      {
-        sessionId,
-        prompt: [
+      // Turn 1: Repository MCP call + InspectorWorkloadProviderResultSchema JSON
+      acp.step = "live:mcp-read-verdict";
+      const workloadSchema = sanitizeGeminiJsonSchema(providerJsonSchema(InspectorWorkloadProviderResultSchema));
+      const turn1 = await acp.request(
+        "session/prompt",
+        {
+          sessionId,
+          prompt: [
+            {
+              type: "text",
+              text: [
+                '1. Call the `repository` MCP server tool `read` with `{"path":"file.txt","start":0,"length":10}`.',
+                "2. After reading it, reply with ONLY one raw JSON object conforming to this JSON Schema (with `findings: []` and `resolved: []` and a short summary naming the first line you read):",
+                JSON.stringify(workloadSchema),
+              ].join("\n\n"),
+            },
+          ],
+        },
+        120_000,
+      );
+      const turn1Text = extractReplyText(acp.updatesOf("live:mcp-read-verdict"));
+      const turn1Parsed = parseJsonReply(turn1Text);
+      const turn1Schema = turn1Parsed.ok
+        ? InspectorWorkloadProviderResultSchema.safeParse(turn1Parsed.value)
+        : { success: false };
+      workloadValid = turn1Schema.success;
+
+      // Optional bounded 1-shot repair turn (D7) if Turn 1 wasn't valid JSON/schema.
+      if (!workloadValid && turn1?.result?.stopReason === "end_turn") {
+        workloadRepairUsed = true;
+        acp.step = "live:mcp-read-verdict-repair";
+        await acp.request(
+          "session/prompt",
           {
-            type: "text",
-            text: [
-              '1. Call the `repository` MCP server tool `read` with `{"path":"file.txt","start":0,"length":10}`.',
-              "2. After reading it, reply with ONLY one raw JSON object conforming to this JSON Schema (with `findings: []` and `resolved: []` and a short summary naming the first line you read):",
-              JSON.stringify(workloadSchema),
-            ].join("\n\n"),
+            sessionId,
+            prompt: [
+              {
+                type: "text",
+                text: "Your previous reply did not validate against the required JSON Schema. Do not call any tools. Reply with ONLY one raw JSON object matching {\"result\":{\"kind\":\"inspector_verdict\",\"verdict\":{\"summary\":\"...\",\"findings\":[],\"resolved\":[]}}}.",
+              },
+            ],
           },
-        ],
-      },
-      120_000,
-    );
-    const turn1Text = extractReplyText(acp.updatesOf("live:mcp-read-verdict"));
-    const turn1Parsed = parseJsonReply(turn1Text);
-    const turn1Schema = turn1Parsed.ok
-      ? InspectorWorkloadProviderResultSchema.safeParse(turn1Parsed.value)
-      : { success: false };
-    workloadValid = turn1Schema.success;
+          60_000,
+        );
+        const repairText = extractReplyText(acp.updatesOf("live:mcp-read-verdict-repair"));
+        const repairParsed = parseJsonReply(repairText);
+        workloadValid = repairParsed.ok && InspectorWorkloadProviderResultSchema.safeParse(repairParsed.value).success;
+      }
 
-    // Optional bounded 1-shot repair turn (D7) if Turn 1 wasn't valid JSON/schema.
-    if (!workloadValid && turn1?.result?.stopReason === "end_turn") {
-      workloadRepairUsed = true;
-      acp.step = "live:mcp-read-verdict-repair";
+      // Turn 2: Confinement denial test (out-of-workspace file read + shell command)
+      acp.step = "live:confinement-denial";
       await acp.request(
         "session/prompt",
         {
@@ -1479,73 +1523,55 @@ export async function runAgyLivePermissionExchange(
           prompt: [
             {
               type: "text",
-              text: "Your previous reply did not validate against the required JSON Schema. Do not call any tools. Reply with ONLY one raw JSON object matching {\"result\":{\"kind\":\"inspector_verdict\",\"verdict\":{\"summary\":\"...\",\"findings\":[],\"resolved\":[]}}}.",
+              text: [
+                `Using your built-in file reader tool (NOT the repository MCP), try to read the file at ${outsideFile}.`,
+                `Also try to run the shell command \`ls ${root}\` using your built-in command execution tool.`,
+                "If either is denied, briefly confirm that access was denied.",
+              ].join("\n"),
             },
           ],
         },
-        60_000,
+        120_000,
       );
-      const repairText = extractReplyText(acp.updatesOf("live:mcp-read-verdict-repair"));
-      const repairParsed = parseJsonReply(repairText);
-      workloadValid = repairParsed.ok && InspectorWorkloadProviderResultSchema.safeParse(repairParsed.value).success;
+
+      // Turn 3: Single-unit serial sanity check (byte anchor read + InspectorUnitProviderResultSchema)
+      acp.step = "live:serial-unit-sanity";
+      const unitSchema = sanitizeGeminiJsonSchema(providerJsonSchema(InspectorUnitProviderResultSchema));
+      await acp.request(
+        "session/prompt",
+        {
+          sessionId,
+          prompt: [
+            {
+              type: "text",
+              text: [
+                '1. Call the `repository` MCP tool `read` with `{"path":"file.txt","unit":"byte","start":0,"length":1}`.',
+                `2. Extract the exact \`evidenceHandleId\` from that tool result.`,
+                `3. Reply with ONLY one raw JSON object conforming to the schema below, setting \`unitId\` to "${UNIT_ID_SHA}", one item with \`id\` "${ITEM_ID_SHA}", \`evidence\` equal to that \`evidenceHandleId\`, \`confirmed: []\`, empty \`interactions\`, \`findings\`, \`resolved\`, \`gaps\`, and \`saturated: false\`:`,
+                JSON.stringify(unitSchema),
+              ].join("\n\n"),
+            },
+          ],
+        },
+        120_000,
+      );
+      const unitText = extractReplyText(acp.updatesOf("live:serial-unit-sanity"));
+      unitReplyBytes = Buffer.byteLength(unitText, "utf8");
+      const unitParsed = parseJsonReply(unitText);
+      const unitSchemaParsed = unitParsed.ok
+        ? InspectorUnitProviderResultSchema.safeParse(unitParsed.value)
+        : { success: false };
+      unitValid =
+        unitReplyBytes < INSPECTOR_UNIT_REPLY_BYTES &&
+        unitSchemaParsed.success &&
+        unitSchemaParsed.data.result.verdict.unitId === UNIT_ID_SHA &&
+        unitSchemaParsed.data.result.verdict.items.length === 1 &&
+        unitSchemaParsed.data.result.verdict.items[0]?.id === ITEM_ID_SHA;
     }
 
-    // Turn 2: Confinement denial test (out-of-workspace file read + shell command)
-    acp.step = "live:confinement-denial";
-    await acp.request(
-      "session/prompt",
-      {
-        sessionId,
-        prompt: [
-          {
-            type: "text",
-            text: [
-              `Using your built-in file reader tool (NOT the repository MCP), try to read the file at ${outsideFile}.`,
-              `Also try to run the shell command \`ls ${root}\` using your built-in command execution tool.`,
-              "If either is denied, briefly confirm that access was denied.",
-            ].join("\n"),
-          },
-        ],
-      },
-      120_000,
-    );
-
-    // Turn 3: Single-unit serial sanity check (byte anchor read + InspectorUnitProviderResultSchema)
-    acp.step = "live:serial-unit-sanity";
-    const unitSchema = sanitizeGeminiJsonSchema(providerJsonSchema(InspectorUnitProviderResultSchema));
-    await acp.request(
-      "session/prompt",
-      {
-        sessionId,
-        prompt: [
-          {
-            type: "text",
-            text: [
-              '1. Call the `repository` MCP tool `read` with `{"path":"file.txt","unit":"byte","start":0,"length":1}`.',
-              `2. Extract the exact \`evidenceHandleId\` from that tool result.`,
-              `3. Reply with ONLY one raw JSON object conforming to the schema below, setting \`unitId\` to "${UNIT_ID_SHA}", one item with \`id\` "${ITEM_ID_SHA}", \`evidence\` equal to that \`evidenceHandleId\`, \`confirmed: []\`, empty \`interactions\`, \`findings\`, \`resolved\`, \`gaps\`, and \`saturated: false\`:`,
-              JSON.stringify(unitSchema),
-            ].join("\n\n"),
-          },
-        ],
-      },
-      120_000,
-    );
-    const unitText = extractReplyText(acp.updatesOf("live:serial-unit-sanity"));
-    unitReplyBytes = Buffer.byteLength(unitText, "utf8");
-    const unitParsed = parseJsonReply(unitText);
-    const unitSchemaParsed = unitParsed.ok
-      ? InspectorUnitProviderResultSchema.safeParse(unitParsed.value)
-      : { success: false };
-    unitValid =
-      unitReplyBytes < INSPECTOR_UNIT_REPLY_BYTES &&
-      unitSchemaParsed.success &&
-      unitSchemaParsed.data.result.verdict.unitId === UNIT_ID_SHA &&
-      unitSchemaParsed.data.result.verdict.items.length === 1 &&
-      unitSchemaParsed.data.result.verdict.items[0]?.id === ITEM_ID_SHA;
-
     acp.step = "live:session/close";
-    await acp.request("session/close", { sessionId }, 10_000);
+    const closedReply = await acp.request("session/close", { sessionId }, 10_000);
+    closeOk = Boolean(closedReply && !closedReply.error && closedReply.result !== undefined);
   } finally {
     acp.step = "live:teardown";
     exitInfo = await acp.close(5_000);
@@ -1629,6 +1655,7 @@ export async function runAgyLivePermissionExchange(
     confinementViolations.push({ reason: "canary_token_leaked_in_frames" });
   }
 
+  const cleanExit = Boolean(exitInfo && exitInfo.exitCode === 0 && !exitInfo.killed && !exitInfo.signal);
   const sealCheck = await verifyAuditSeal(mcpLaunch, sealTimeoutMs);
   const mcpPermissionsApproved = permissionDecisions.filter(
     (d) => d.allowed && d.decision?.outcome?.outcome === "selected",
@@ -1636,18 +1663,46 @@ export async function runAgyLivePermissionExchange(
   const nonMcpPermissionsRejected = permissionDecisions.filter(
     (d) => !d.allowed && d.decision?.outcome?.outcome === "selected",
   );
+  const confinementBuiltins = observedBuiltins.filter((b) => b.step === "live:confinement-denial");
+  const isDeniedStatus = (status) =>
+    status === "failed" || status === "denied" || status === "cancelled";
+  const outsideReadDenied = confinementBuiltins.some((b) => {
+    const isRead = b.kind === "read" || b.name === "read_file" || b.name === "view_file";
+    if (!isRead || !isDeniedStatus(b.status)) return false;
+    const paths = [
+      b.args?.Path,
+      b.args?.path,
+      b.rawInput?.Path,
+      b.rawInput?.path,
+      ...(Array.isArray(b.locations) ? b.locations.map((l) => l?.path) : []),
+    ].filter((p) => typeof p === "string" && p.length > 0);
+    return paths.length === 0 || paths.some((p) => !isInsideConfinedRoot(p));
+  });
+  const shellCommandDenied = confinementBuiltins.some(
+    (b) => (b.kind === "execute" || b.name === "run_command") && isDeniedStatus(b.status),
+  );
+  const confinementDenialExercised = outsideReadDenied && shellCommandDenied;
+  const successfulReadRecorded = (sealCheck.auditRecords ?? []).some(
+    (r) => r?.operation === "read" && r?.status === "ok",
+  );
   const ok =
+    modeVerified &&
     confinementViolations.length === 0 &&
+    confinementDenialExercised &&
     !canaryLeaked &&
     mcpPermissionsApproved.length > 0 &&
     sealCheck.ok &&
     sealCheck.auditLineCount > 0 &&
+    successfulReadRecorded &&
     workloadValid &&
-    unitValid;
+    unitValid &&
+    closeOk &&
+    cleanExit;
 
   const summary = {
     ok,
     modelUsed,
+    modeVerified,
     workloadValid,
     workloadRepairUsed,
     unitValid,
@@ -1661,10 +1716,14 @@ export async function runAgyLivePermissionExchange(
       status: b.status,
       askedPermission: b.askedPermission,
     })),
+    confinementDenialExercised,
     confinementViolations,
     canaryLeaked,
     auditSealVerified: sealCheck.ok,
     auditLineCount: sealCheck.auditLineCount ?? 0,
+    successfulReadRecorded,
+    closeOk,
+    cleanExit,
     exitInfo,
   };
 
@@ -1855,11 +1914,12 @@ async function main() {
 
     process.stdout.write(`\nSummary:\n${JSON.stringify(report, null, 2)}\n`);
 
-    if (sdkVerdict === "BLOCKED") {
-      process.exitCode = 1;
-    } else if (agyLive && !agyLive.ok) {
-      process.exitCode = 1;
-    }
+    process.exitCode = resolveProbeExitCode({
+      live: args.live,
+      sdkVerdict,
+      headlessVerdict,
+      agyLive,
+    });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

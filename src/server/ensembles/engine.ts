@@ -98,6 +98,8 @@ export interface ReplacementTaskRequest {
   snapshotSha: string;
   /** The run's member Task ids, winner first: the replacement shares their work unit. */
   workUnitFrom: string[];
+  /** Source work stream inheritance: winner's source task first, else the run's launch work stream. */
+  workStreamSource?: { inherit: readonly string[]; fallbackStreamId?: string | null };
 }
 
 /**
@@ -215,6 +217,12 @@ export interface MemberTaskRequest {
    * Task gets a new work unit and every later member, retry and replacement shares it.
    */
   workUnitFrom: string[];
+  /**
+   * Source work stream inheritance: first-wave members inherit the run's persisted launch work
+   * stream; retries inherit their prior attempt's task (falling back to the run's launch stream)
+   * rather than an arbitrary moved peer.
+   */
+  workStreamSource?: { inherit: readonly string[]; fallbackStreamId?: string | null };
 }
 
 /**
@@ -934,6 +942,10 @@ export class EnsembleEngine {
         model: role.model,
         effort: role.effort,
         workUnitFrom: this.workUnitPeers(state.run.id, taskId),
+        workStreamSource: {
+          inherit: prior.taskId ? [prior.taskId] : [],
+          fallbackStreamId: state.run.workStreamId ?? null,
+        },
       });
       // Hand the retry to the Task owner now so the operator's launch-hold override applies.
       // A deferred attempt returns to pending, where stage servicing can resume it later.
@@ -2338,6 +2350,9 @@ export class EnsembleEngine {
       model: role.model,
       effort: role.effort,
       workUnitFrom: this.workUnitPeers(run.id, taskId),
+      workStreamSource: run.workStreamId
+        ? { inherit: [], fallbackStreamId: run.workStreamId }
+        : undefined,
     });
     this.event(run.id, "member_created", { memberId: member.id, taskId }, `member_created:${member.id}`);
   }
@@ -2356,6 +2371,13 @@ export class EnsembleEngine {
       baseSha: attempt.baseSha,
       parentLabels: input.parentLabels,
     });
+    const priorMemberAttempt =
+      attempt.attempt > 1
+        ? state.attempts.find(
+            (candidate) =>
+              candidate.memberId === member.id && candidate.attempt === attempt.attempt - 1,
+          )
+        : undefined;
     this.tasks.create({
       taskId: attempt.taskId,
       runId: state.run.id,
@@ -2367,6 +2389,13 @@ export class EnsembleEngine {
       model: attempt.requestedModel,
       effort: attempt.requestedEffort,
       workUnitFrom: this.workUnitPeers(state.run.id, attempt.taskId),
+      workStreamSource:
+        priorMemberAttempt?.taskId || state.run.workStreamId
+          ? {
+              inherit: priorMemberAttempt?.taskId ? [priorMemberAttempt.taskId] : [],
+              fallbackStreamId: state.run.workStreamId ?? null,
+            }
+          : undefined,
     });
   }
 
@@ -3163,6 +3192,13 @@ export class EnsembleEngine {
       effort: winnerAttempt?.requestedEffort ?? role?.effort ?? null,
       snapshotSha,
       workUnitFrom: this.workUnitPeers(run.id, replacementTaskId, winnerAttempt?.taskId ?? null),
+      workStreamSource:
+        winnerAttempt?.taskId || run.workStreamId
+          ? {
+              inherit: winnerAttempt?.taskId ? [winnerAttempt.taskId] : [],
+              fallbackStreamId: run.workStreamId ?? null,
+            }
+          : undefined,
     });
     if (!materialize.ok && materialize.launchHeld) {
       // The hold began between this engine's check above and TaskManager's. Parked like the check

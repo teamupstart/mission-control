@@ -220,6 +220,8 @@ export function createFinalizeDeps(deps: {
           undefined,
           // The selected result continues the run's work, so it keeps the run's work unit.
           { inherit: request.workUnitFrom },
+          false,
+          request.workStreamSource,
         );
       } catch (err) {
         if (err instanceof TaskIdCollisionError) {

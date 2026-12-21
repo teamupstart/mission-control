@@ -1,6 +1,7 @@
 import type { Context, Handler, Hono } from "hono";
 import { CompleteAndCloseSchema } from "@shared/protocol.ts";
 import { sessionEndActions } from "@shared/session-end-actions.ts";
+import { isTerminalTask } from "@shared/task-status.ts";
 import type { Session } from "@shared/types.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { parseBody } from "./http-body.ts";
@@ -33,6 +34,38 @@ export function scoutRefusal(reply: Reply): { problems?: string[]; confirmIncomp
     ...(problems.length > 0 ? { problems } : {}),
     ...(reply.body.confirmIncompleteScout === true ? { confirmIncompleteScout: true as const } : {}),
   };
+}
+
+/**
+ * Close an open session whose bound task is already terminal (`done`, `failed`, or `cancelled`).
+ *
+ * Unlike `completeAndCloseHandler`, this never re-completes the task, so a `failed` or
+ * `cancelled` outcome, error text, and dependency state are preserved intact. Sessions still
+ * leave strictly through `/api/sessions/:id/kill` -> `Registry.beginEviction`.
+ */
+export async function closeTerminalBoundSession(
+  c: Context,
+  app: Hono,
+  session: Session,
+  expectedTaskId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { task } = sessionEndActions(session, featureEnabled("managed-session-completion"));
+  const boundTask = task && task.id === expectedTaskId
+    ? task
+    : session.task?.boundToSession && session.task.id === expectedTaskId
+      ? session.task
+      : null;
+  if (!boundTask) {
+    return { ok: false, error: "session is no longer bound to the expected finished task" };
+  }
+  if (!isTerminalTask(boundTask.status)) {
+    return { ok: false, error: `bound task is ${boundTask.status}, not finished` };
+  }
+  const killed = await callApi(c, app, "/api/sessions/" + encodeURIComponent(session.id) + "/kill", {});
+  if (killed.status !== 200) {
+    return { ok: false, error: errorOf(killed, "session could not be closed") };
+  }
+  return { ok: true };
 }
 
 /**

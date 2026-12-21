@@ -33,6 +33,7 @@ import type { Registry } from "../registry.ts";
 import { AGENT_TYPES, type AgentType, type Session } from "@shared/types.ts";
 import { carriesMissionMcp, harnessUnavailableWhy, supportsEffort } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { validateExplicitWorkStreamSelection } from "../work-streams/store.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { agentBinPresent } from "../dispatcher.ts";
 import { resolveDispatchEffort } from "../harnesses.ts";
@@ -890,6 +891,23 @@ export class EnsembleManager {
       };
     }
     const config = request.strategyConfig ?? {};
+    if (request.workStreamId !== undefined) {
+      const checked = validateExplicitWorkStreamSelection(request.workStreamId);
+      if (!checked.ok) {
+        const message =
+          checked.reason === "archived" && checked.streamName
+            ? `Work stream "${checked.streamName}" is archived. Reopen it before launching an ensemble into it.`
+            : checked.error;
+        return {
+          ok: false,
+          outcome: {
+            ok: false,
+            reason: "invalid_config",
+            issues: [{ path: "workStreamId", message }],
+          },
+        };
+      }
+    }
     const context = this.compileContext(descriptor, request.repoRoot, config, now);
     if (!context.ok) return { ok: false, outcome: { ok: false, reason: "invalid_config", issues: context.issues } };
     const compiled = descriptor.compile(config, context.value);
@@ -931,6 +949,7 @@ export class EnsembleManager {
         strategyConfig: config,
         status,
         workflowHandoff,
+        workStreamId: request.workStreamId ?? null,
         requestFingerprint: createRequestFingerprint(request, config),
         members,
       },
@@ -1490,6 +1509,9 @@ function createRequestFingerprint(
     workflow: request.workflow
       ? { workflowId: request.workflow.workflowId, workflowVersion: request.workflow.workflowVersion }
       : null,
+    // Omit when null/unset so pre-schema-179 Default runs keep byte-identical fingerprints on
+    // idempotent replay, while any named work stream selection alters the hash for conflict checks.
+    ...(request.workStreamId ? { workStreamId: request.workStreamId } : {}),
   };
   return createHash("sha256").update(canonicalEnsembleJson(material)).digest("hex");
 }

@@ -778,6 +778,8 @@ export interface EnsembleCreateInput {
    * binding defaults, or delivery mode.
    */
   workflow?: { workflowId: string; workflowVersion: number } | null;
+  /** Optional open work stream id chosen at Ensemble Dispatch (View 10 Option A); null/absent means Default. */
+  workStreamId?: string | null;
 }
 
 // ---- durable records ----
@@ -915,6 +917,8 @@ export interface EnsembleRun {
   outcome: EnsembleOutcome | null;
   /** The optional post-selection Workflow handoff, pinned at creation, or null when none was chosen. */
   workflowHandoff: EnsembleWorkflowHandoff | null;
+  /** Optional launch work stream id persisted at creation so first-wave members, retries and replacements inherit it. */
+  workStreamId?: string | null;
   unreadable: EnsembleUnreadable | null;
   /** When the operator retired a failed run's attention signal without deleting its history. */
   failureAcknowledgedAt: number | null;

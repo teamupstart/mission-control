@@ -548,3 +548,14 @@ adds `return_state`, `return_hold`, `returned_at` and `released_path` to
 has not been returned. Only a checkout row that also records an end request
 (`end_requested_at`) is a pending return obligation; a legacy row without one is never selected
 for return. [Worktrees and checks](worktrees-and-checks.md) describes the return itself.
+
+### Work streams
+
+Schema version 179 adds the `work_streams` table (`id`, `name`, `name_key`, `color`, `status`,
+`first_task_at`, `created_at`, `archived_at`, `updated_at`) with unique case-insensitive
+`name_key` across both `open` and `archived` statuses and stable indexes for open (`id ASC`)
+and archived (`archived_at DESC, id DESC`) pagination. It also adds nullable
+`tasks.work_stream_id` (followed by `idx_tasks_work_stream_status` on `(work_stream_id, status)`)
+and nullable `ensemble_runs.work_stream_id` launch context with no backfill, so existing tasks
+belong to the Default stream (`NULL`). Unlike `work_unit_id`, `work_stream_id` is mutable and
+stamps `first_task_at` once when a task joins a named stream.

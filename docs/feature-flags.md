@@ -12,8 +12,9 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Workflow attention](workflows.md#workflow-attention-preview) (`workflow-inbox-cards`),
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
-[Background service](background-service.md#the-preview-flag) (`background-service`) and
-[Remote Control](sessions.md#remote-control) (`remote-control`) as previews.
+[Background service](background-service.md#the-preview-flag) (`background-service`),
+[Remote Control](sessions.md#remote-control) (`remote-control`) and
+[Work streams](#work-streams) (`work-streams`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
@@ -103,6 +104,22 @@ leave it off until chosen individually. Turning it off hides independent placeme
 returns rendering to the single **Confirmation card** (`ui.voice.confirmation`) setting while
 preserving saved independent placements in SQLite for when it is re-enabled. See
 [Independent voice surface placement](voice.md#independent-voice-surface-placement-preview).
+
+### Work streams
+
+**Work streams** (`work-streams`, setting key `featureFlags.work-streams`) is a `preview` flag
+controlled only by the operator. The current preview ships the Settings > Feature flags control
+and the daemon foundation: durable cross-repository membership, the `/api/work-streams` operator
+API, the bounded `workStreams` reconnect snapshot and live `work_stream_upsert` /
+`work_stream_remove` events, `TaskSummary.workStreamId`, safe archive/reopen lifecycle, and
+automatic membership inheritance for new work spawned from inside a stream. Dashboard fleet
+filtering, stream pickers, and stream management views are not yet shipped and arrive in a
+follow-up phase. Switching the flag off keeps stored `tasks.work_stream_id` assignments intact in
+SQLite, hides stream projections, refuses explicit stream selections, suppresses inheritance, and
+returns to an undivided fleet. On startup with the flag on and on every live off-to-on transition,
+the daemon reconciles archived streams in a SQLite transaction before serving reads or snapshots,
+reopening any archived stream that holds a non-terminal task (`backlog`, `dispatching`, `running`,
+or `hibernated`) while leaving empty and terminal-only archives unchanged.
 
 **Clone repositories from GitHub** (`repository-clone`) is on by default, the second of its
 [three pull requests](#three-pull-requests-per-flag); the third retires the flag after a release

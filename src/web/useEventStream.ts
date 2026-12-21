@@ -34,6 +34,14 @@ import type {
   SettingsStatus,
   Task,
 } from "@shared/types.ts";
+import type { WorkStreamAutoReopenReason, WorkStreamSnapshot } from "@shared/work-stream.ts";
+import {
+  INITIAL_WORK_STREAM_STREAM_STATE,
+  applyWorkStreamRemove,
+  applyWorkStreamSnapshot,
+  applyWorkStreamUpsert,
+  type WorkStreamStreamState,
+} from "./lib/work-stream-stream.ts";
 import type { LineSummary } from "@shared/line.ts";
 import type { StorageHealth } from "@shared/storage-health.ts";
 import { EMPTY_PAUSE_STATE, type PauseState } from "@shared/pause.ts";
@@ -162,6 +170,12 @@ export interface MissionState {
   /** Safe content-free fallback reason codes keyed by opaque groupKey (`focused-inbox` Phase 5). */
   inboxReplySummaryReasons: ReadonlyMap<string, InboxSummaryFallbackReason>;
   tasks: Task[];
+  /** Bounded reconnect window of Work streams while `work-streams` is on; null when off. */
+  workStreams: WorkStreamSnapshot | null;
+  /** Bumped on reconnect and off-page/membership deltas so paged work-stream queries refresh. */
+  workStreamsPagesRevision: number;
+  /** Latest one-time live auto-reopen notice (never populated from snapshot). */
+  latestWorkStreamAutoReopen: WorkStreamAutoReopenReason | null;
   personas: PersonaView[];
   /** The SessionAction catalog, archived rows included so a node can always name its source. */
   sessionActions: SessionAction[];
@@ -412,6 +426,9 @@ export function useEventStream(): MissionState {
   const [inboxReplySummaryReasons, setInboxReplySummaryReasons] = useState<ReadonlyMap<string, InboxSummaryFallbackReason>>(new Map());
   const inboxSummaryGenerationRef = useRef(0);
   const [tasks, setTasks] = useState<Map<string, Task>>(new Map());
+  const [workStreamState, setWorkStreamState] = useState<WorkStreamStreamState>(
+    INITIAL_WORK_STREAM_STREAM_STATE,
+  );
   const [personas, setPersonas] = useState<Map<string, PersonaView>>(new Map());
   const [sessionActions, setSessionActions] = useState<Map<string, SessionAction>>(new Map());
   const [workflowCommands, setWorkflowCommands] = useState<Map<string, WorkflowCommandView>>(
@@ -721,6 +738,7 @@ export function useEventStream(): MissionState {
             setInboxReplySummaryReasons(new Map());
           }
           setTasks(new Map(msg.tasks.map((t) => [t.id, t])));
+          setWorkStreamState((prev) => applyWorkStreamSnapshot(prev, msg.workStreams));
           setPersonas(new Map(msg.personas.map((persona) => [persona.id, persona])));
           setSessionActions(new Map(msg.sessionActions.map((action) => [action.id, action])));
           // Replaced wholesale, like every other collection here. A daemon that migrated or
@@ -959,6 +977,12 @@ export function useEventStream(): MissionState {
             next.delete(msg.id);
             return next;
           });
+          break;
+        case "work_stream_upsert":
+          setWorkStreamState((prev) => applyWorkStreamUpsert(prev, msg));
+          break;
+        case "work_stream_remove":
+          setWorkStreamState((prev) => applyWorkStreamRemove(prev, msg));
           break;
         case "persona_upsert":
           setPersonas((prev) => new Map(prev).set(msg.persona.id, msg.persona));
@@ -1401,6 +1425,9 @@ export function useEventStream(): MissionState {
     inboxReplySummaries,
     inboxReplySummaryReasons,
     tasks: tasksList,
+    workStreams: workStreamState.snapshot,
+    workStreamsPagesRevision: workStreamState.pagesRevision,
+    latestWorkStreamAutoReopen: workStreamState.latestAutoReopen,
     personas: personasList,
     sessionActions: sessionActionsList,
     workflowCommands: workflowCommandsList,

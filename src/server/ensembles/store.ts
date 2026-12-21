@@ -65,6 +65,7 @@ import {
   EnsembleWorkflowHandoffSchema,
 } from "@shared/protocol.ts";
 import { AGENT_TYPES, THINKING_LEVELS, type AgentType, type ThinkingLevel } from "@shared/types.ts";
+import { isWorkStreamId } from "@shared/work-stream.ts";
 import { openDb } from "../db.ts";
 
 /**
@@ -180,6 +181,7 @@ const RunRowSchema = z.object({
   active_stage_id: nullableText,
   outcome_json: nullableText,
   workflow_handoff_json: nullableText,
+  work_stream_id: nullableText.optional().default(null),
   request_fingerprint: z.string(),
   failure_acknowledged_at: integer.nullable(),
   created_at: integer,
@@ -236,6 +238,7 @@ function readRunRow(value: unknown): { row: RunRow; issues: RunRowIssue[] } {
       active_stage_id: read("active_stage_id", nullableText, null),
       outcome_json: read("outcome_json", nullableText, null),
       workflow_handoff_json: read("workflow_handoff_json", nullableText, null),
+      work_stream_id: read("work_stream_id", nullableText.optional().default(null), null),
       request_fingerprint: read("request_fingerprint", z.string(), ""),
       failure_acknowledged_at: read("failure_acknowledged_at", integer.nullable(), null),
       created_at: read("created_at", integer, 0),
@@ -559,6 +562,7 @@ function rowToRun(value: unknown): EnsembleRun {
     activeStageId: row.active_stage_id,
     outcome: snapshot.outcome,
     workflowHandoff: snapshot.workflowHandoff,
+    workStreamId: isWorkStreamId(row.work_stream_id) ? row.work_stream_id : null,
     unreadable: snapshot.unreadable,
     failureAcknowledgedAt: row.failure_acknowledged_at,
     error: row.error,
@@ -798,6 +802,8 @@ export interface EnsembleRunInsert {
   status: EnsembleStatus;
   /** The pinned post-selection Workflow handoff snapshot, or null when none was chosen. */
   workflowHandoff: EnsembleWorkflowHandoff | null;
+  /** Optional launch work stream id persisted at creation so waves, retries and replacements inherit it. */
+  workStreamId?: string | null;
   /** A stable fingerprint of the raw create request, for source-key replay-conflict detection. */
   requestFingerprint: string;
   members: EnsembleMemberInsert[];
@@ -1015,9 +1021,9 @@ export class EnsembleStore {
           `INSERT INTO ensemble_runs (id, source_kind, source_key, source_id, strategy_id,
              strategy_version, strategy_key, strategy_label, title, intent, repo_root,
              base_branch, base_sha, compiled_plan_json, strategy_config_json, status,
-             active_stage_id, outcome_json, workflow_handoff_json, request_fingerprint, created_at,
+             active_stage_id, outcome_json, workflow_handoff_json, work_stream_id, request_fingerprint, created_at,
              updated_at, completed_at, error)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL, NULL)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL, NULL)`,
         )
         .run(
           id,
@@ -1043,6 +1049,7 @@ export class EnsembleStore {
           input.workflowHandoff === null
             ? null
             : serializedJson(input.workflowHandoff as unknown as EnsembleJson, ENSEMBLE_LIMITS.artifactMetadataJsonBytes, "workflow handoff"),
+          isWorkStreamId(input.workStreamId) ? input.workStreamId : null,
           bounded(input.requestFingerprint, ENSEMBLE_LIMITS.sourceKey),
           now,
           now,

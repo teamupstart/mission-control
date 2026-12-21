@@ -1,3 +1,5 @@
+import type { UiConfig } from "../protocol.ts";
+
 // Inbox written detail preference: how much written detail Inbox previews and future agent
 // Report guidance target. Browser-safe and React-free.
 
@@ -29,11 +31,12 @@ export function mergeInboxConfig<
     writtenDetail: InboxWrittenDetail;
     automaticSummaries: boolean;
     categories: TCategories;
+    workflowRuns?: UiConfig["inbox"]["workflowRuns"];
   },
 >(
   base: TInbox,
   patch: {
-    workflowRuns?: { stallMinutes: number };
+    workflowRuns?: Partial<UiConfig["inbox"]["workflowRuns"]>;
     writtenDetail?: InboxWrittenDetail;
     automaticSummaries?: boolean;
     categories?: Partial<TCategories>;
@@ -42,7 +45,7 @@ export function mergeInboxConfig<
   if (!patch) return base;
   return {
     ...base,
-    ...(patch.workflowRuns && { workflowRuns: patch.workflowRuns }),
+    ...(patch.workflowRuns && { workflowRuns: { ...base.workflowRuns, ...patch.workflowRuns } }),
     ...(patch.writtenDetail !== undefined ? { writtenDetail: patch.writtenDetail } : {}),
     ...(patch.automaticSummaries !== undefined ? { automaticSummaries: patch.automaticSummaries } : {}),
     categories: patch.categories ? { ...base.categories, ...patch.categories } : base.categories,

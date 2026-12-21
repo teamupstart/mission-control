@@ -81,6 +81,13 @@ test("explicit null wins over legacy waits and mixed versions split without over
   assert.deepEqual(workflowRunAttentionSplit([gone, live, blocked, stall]), { needsYou: 2, stalled: 2 });
 });
 
+test("workflow desktop alerts default to off and reject unknown values and empty patches", () => {
+  assert.equal(UiConfigSchema.parse({ inbox: { workflowRuns: { stallMinutes: 30 } } }).inbox.workflowRuns.alerts, "off");
+  for (const workflowRuns of [{}, { alerts: "loud" }, { alerts: false }]) {
+    assert.equal(UiConfigPatchSchema.safeParse({ inbox: { workflowRuns } }).success, false);
+  }
+});
+
 test("the workflow stall setting defaults to 15 minutes and accepts only whole minutes from 5 through 240", () => {
   assert.equal(UiConfigSchema.parse({}).inbox.workflowRuns.stallMinutes, 15);
   for (const stallMinutes of [4, 5, 5.5, 240, 241]) {

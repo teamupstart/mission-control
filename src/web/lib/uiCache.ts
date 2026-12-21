@@ -13,6 +13,7 @@ import {
   TASK_KIND_HEADER_STYLES,
   UI_CONFIG_DEFAULTS,
   OperatorNameSchema,
+  WorkflowAlertsSchema,
   WorkflowStallMinutesSchema,
 } from "@shared/protocol.ts";
 import { isSkinId, type SkinId } from "@shared/skins.ts";
@@ -255,6 +256,8 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     inbox: {
       categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, ...booleansOf(raw?.inbox?.categories) },
       workflowRuns: {
+        alerts: WorkflowAlertsSchema.safeParse(raw?.inbox?.workflowRuns?.alerts).data
+          ?? UI_CONFIG_DEFAULTS.inbox.workflowRuns.alerts,
         stallMinutes: WorkflowStallMinutesSchema.safeParse(raw?.inbox?.workflowRuns?.stallMinutes).data
           ?? UI_CONFIG_DEFAULTS.inbox.workflowRuns.stallMinutes,
       },

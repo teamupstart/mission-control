@@ -681,7 +681,10 @@ export function App(): React.JSX.Element {
   // What a click on a report notification does. Assigned further down, once the inbox's fold
   // exists; the notifier reads it when the click lands, so the toast never holds a stale one.
   const openReportFromNotification = useRef<(reportId: string) => void>(() => undefined);
+  const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
+  const workflowAlerts = useUiConfig().inbox.workflowRuns.alerts;
   useNotifier(alertScope, alertSettings, hasSnapshot, {
+    workflowAlerts: workflowInbox ? workflowAlerts : undefined,
     notify: alertSettings.notify,
     // Still away until the daemon has closed the window and marked what its digest counted, and
     // unknown (null) until its first answer, so a report stamped during page load waits for it.
@@ -3794,7 +3797,6 @@ export function App(): React.JSX.Element {
   // Read only once the daemon's flag snapshot is applied. Before it, `inboxRules` is the registry
   // stage (default-on), which a stored off contradicts; the daemon answers a read it gates with a
   // 404, so asking early logs a console error on every load of an install with the flag off.
-  const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
   const reminders = inboxRules || workflowInbox;
   const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, reminders && hasSnapshot);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the

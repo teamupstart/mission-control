@@ -1,5 +1,5 @@
 import { useContext, useRef, useState } from "react";
-import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
 import { AUTOMATIC_SUMMARIES_DISCLOSURE } from "@shared/inbox/automatic-summaries.ts";
@@ -9,7 +9,7 @@ import { INBOX_CATEGORY_COPY, inboxCategoryAvailable } from "@shared/settings-co
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
-import { WorkflowStallMinutesSchema } from "@shared/protocol.ts";
+import { WorkflowAlertsSchema, WorkflowStallMinutesSchema } from "@shared/protocol.ts";
 import { useUiConfig, updateUiConfig } from "../lib/uiConfig.ts";
 import { useAlertSettings } from "../lib/alertSettings.ts";
 import { useInboxAutomaticSummaries, useInboxCategories, useInboxWrittenDetail } from "../lib/inbox-categories.ts";
@@ -25,6 +25,32 @@ const WRITTEN_DETAIL_DESCRIPTIONS: Record<InboxWrittenDetail, string> = {
 };
 
 const VOLUME_CATEGORIES: readonly InboxCategory[] = ["replies", "reports"];
+
+function WorkflowAlertsControl(): React.JSX.Element {
+  const alerts = useUiConfig().inbox.workflowRuns.alerts;
+  const [failed, setFailed] = useState(false);
+  return (
+    <div data-anchor="inbox/workflow-alerts">
+      <label className="settings-toggle">
+        <Tooltip label="Choose which workflow runs can send a desktop alert">
+          <select aria-label="Workflow desktop alerts" value={alerts} onChange={async event => {
+            const value = WorkflowAlertsSchema.parse(event.target.value);
+            setFailed(!await updateUiConfig({ inbox: { workflowRuns: { alerts: value } } }));
+          }}>
+            <option value="off">Off</option>
+            <option value="hard">Hard blocks</option>
+            <option value="all">Hard blocks and stalls</option>
+          </select>
+        </Tooltip>
+        <span className="settings-toggle-text">
+          <span className="settings-toggle-label">Workflow desktop alerts</span>
+          <span className="settings-toggle-desc">Hard blocks include runs waiting for your action. Open cards still appear in the Away digest.</span>
+        </span>
+      </label>
+      {failed && <p className="settings-error" role="alert">Could not save workflow desktop alerts.</p>}
+    </div>
+  );
+}
 
 function WorkflowThreshold(): React.JSX.Element {
   const minutes = useUiConfig().inbox.workflowRuns.stallMinutes;
@@ -152,6 +178,7 @@ export function InboxSettingsPanel({
     });
   };
   const focusedInbox = resolveFeatureFlag(FOCUSED_INBOX_FLAG_ID, flags);
+  const workflowAlerts = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, flags) && <WorkflowAlertsControl />;
   const titleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, flags);
   const voiceOn = resolveFeatureFlag(VOICE_FLAG, flags);
   const spokenRepliesOn = resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, flags);
@@ -161,6 +188,9 @@ export function InboxSettingsPanel({
     inboxCategoryAvailable(category, (flag) => resolveFeatureFlag(flag, flags)),
   );
 
+  if (!focusedInbox && !titleBar) {
+    return <section className="settings-section" aria-label="Inbox">{workflowAlerts}</section>;
+  }
   if (!focusedInbox) {
     return (
       <section className="settings-section" aria-label="Inbox">
@@ -183,6 +213,7 @@ export function InboxSettingsPanel({
           />
         ))}
         {visibleCategories.includes("workflowRuns") && <WorkflowThreshold />}
+        {workflowAlerts}
       </section>
     );
   }
@@ -476,6 +507,7 @@ export function InboxSettingsPanel({
           {otherCategories.includes("workflowRuns") && <WorkflowThreshold />}
         </section>
       )}
+      {workflowAlerts}
     </section>
   );
 }

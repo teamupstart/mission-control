@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { pinSidebarTourLinks } from "../fixtures/tours.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -144,6 +145,9 @@ test("the tour dispatches the live Sol default, pauses for a review, and complet
   daemon,
 }) => {
   await dashboard.emulateMedia({ reducedMotion: "reduce" });
+  // This tour starts from the sidebar's Help & tours links and returns there, so Guided tours in
+  // Setup, on by default, is switched off.
+  await pinSidebarTourLinks(daemon);
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
   const operatorDraft = "Keep this operator draft";
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
@@ -164,7 +168,16 @@ test("the tour dispatches the live Sol default, pauses for a review, and complet
   await expect(dialog).toContainText("Step 1 of 14");
   const progressRail = dialog.getByRole("progressbar", { name: "See the work tour progress" });
   await expect(progressRail).toHaveAttribute("aria-valuenow", "1");
-  await expect(dialog).toHaveCSS("background-image", /linear-gradient/);
+  const dialogSurface = await dashboard.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--dialog-surface)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  });
+  await expect(dialog).toHaveCSS("background-image", "none");
+  await expect(dialog).toHaveCSS("background-color", dialogSurface);
   await expectTourButtonsCentered(dialog);
   const highlightedLine = dashboard.getByRole("navigation", { name: "The Line" });
   await expect(highlightedLine).toHaveCSS("outline-width", "2px");
@@ -417,6 +430,7 @@ test("Exit during the live demo leaves the task done and no session behind", asy
   dashboard,
   daemon,
 }) => {
+  await pinSidebarTourLinks(daemon);
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
   const start = dashboard.getByRole("button", { name: "Start See the work tour" });
   await start.click();

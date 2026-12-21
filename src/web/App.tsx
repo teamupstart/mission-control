@@ -3,20 +3,54 @@ import { reportCopilotFeatureUse, useCopilotFeatureReports } from "./copilot/fea
 import { useFeatureFlagsSettings } from "./useFeatureFlagsSettings.ts";
 import { useShapingSettings } from "./useShapingSettings.ts";
 import { FeatureFlagsContext } from "./useFeatureFlag.ts";
+import { RepoCloneRevisionContext } from "./useCloneJobs.ts";
 import { ModelCatalogProvider } from "./model-catalog.tsx";
 
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { availableCardCategory, type WhatsNewCard } from "@shared/whats-new.ts";
 import type { Stall } from "@shared/stall.ts";
 import { useNow } from "./useNow.ts";
 import { anyAwaiting, awaitingSessionIds, keepAwaitingIds, NO_AWAITING_SESSIONS } from "./lib/awaiting.ts";
 import { RecentlyHeard } from "./components/RecentlyHeard.tsx";
 import { HeldReplies } from "./components/HeldReplies.tsx";
 import { useVoiceSurface, VoiceCardOutlet, voicePortal } from "./components/VoiceFloatingSurface.tsx";
-import { VoiceCardHost } from "./components/VoiceCardHost.tsx";
+import { VoiceCardHost, type VoiceMuteFailureNotice } from "./components/VoiceCardHost.tsx";
+import { CountdownAnnouncement, type VoiceCardActions } from "./components/VoiceCardView.tsx";
 import { launchResident } from "./residents/launch.ts";
 import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicators.tsx";
-import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import {
+  VOICE_FLAG,
+  VOICE_FORM_FILL_FLAG,
+  VOICE_SURFACE_CATEGORIES,
+  VOICE_SURFACE_CATEGORY_PRIORITY,
+  VOICE_SURFACE_PLACEMENT_FLAG,
+  resolveEffectivePlacement,
+  resolvedVoicePlacements,
+  uniformVoicePlacements,
+  voiceCapable,
+  voiceCardSurfaceCategory,
+  voiceCardsShowCallSigns,
+  voiceCardsShowSpokenNames,
+  type VoiceInWindowZone,
+  type VoiceSurfaceCategory,
+  type VoiceSurfacePlacements,
+} from "@shared/voice.ts";
+import {
+  VOICE_FOCUS_PRIORITIES,
+  VOICE_MUTE_FAILURE_CARD_ID,
+  focusVoiceCardInDocument,
+  selectVoiceFocusTarget,
+  voiceCardFocusPriority,
+  type VoiceFocusCandidate,
+  type VoiceFocusHostId,
+  type VoiceFocusZone,
+} from "@shared/voice-focus-runtime.ts";
+import { voiceCardDeadline, type DashboardVoiceCard } from "./lib/voice-card-clock.ts";
+import { useVoiceCardOperations } from "./lib/voice-card-operations.ts";
+import { useVoiceAwayNotifications } from "./lib/voice-away-notifications.ts";
+import { useVoiceStackCollisions, type ActiveInWindowStackDescriptor } from "./lib/voice-stack-collisions.ts";
+import { SpeakerOverlay } from "./components/SpeakerOverlay.tsx";
+import { SPEAKER_OVERLAY_FLAGS, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { replyDraftKey, type InboxReplyControls } from "./components/ReplyCard.tsx";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
@@ -24,7 +58,10 @@ import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
 import { ResidentNamesContext } from "./lib/agent-names.ts";
 import { LiveSessionsContext } from "./lib/inbox-subject.ts";
-import { useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
+import { voiceReviewEligible } from "@shared/voice-form-inbox.ts";
+import { useVoiceNavigation } from "./components/VoiceNavigation.tsx";
+import { useVoiceForms } from "./lib/voice-forms.ts";
+import { useConversationQuestions, useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
 import { VoiceHintsContext } from "./lib/agent-names.ts";
 import { NO_SPOKEN_NAMES, VoiceRosterContext } from "./lib/voice-roster.ts";
 import { sessionCallSign, withCurrentReferenceNames } from "@shared/display-name.ts";
@@ -57,14 +94,16 @@ import { agentLaunchAction } from "@shared/session-launch.ts";
 import { sessionTransferUnresolved } from "@shared/session-transfer.ts";
 import { api, acknowledgeTelemetryOrganizationNotice, fetchReport, fetchRepos } from "./lib/api.ts";
 import { pinnedToShow, placeReport, reportToShow, resolvedReport, type ReportPlacement } from "./lib/report-notification.ts";
+import { reportPairSnapshotToken } from "@shared/inbox/report-pairs.ts";
 import { markAllReportsRead } from "./lib/report-state.ts";
+import { markReplyGroupRead } from "./lib/reply-batch.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { beginOperation } from "./lib/operation-context.ts";
 import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -72,7 +111,7 @@ import { AchievementCelebrations } from "./achievements/Celebrations.tsx";
 import { useAchievements } from "./achievements/store.ts";
 import { inboxFigures, type AttentionInput } from "@shared/inbox/index.ts";
 import { NO_NEED_YOU_GAPS, needYouGaps, needYouTooltip, titleBarBubbles } from "./lib/inbox-title-bar.ts";
-import type { InboxOpen } from "./lib/inbox-split.ts";
+import type { InboxOpen, InboxViewBookmark } from "./lib/inbox-split.ts";
 import { setInboxCategory } from "./lib/inbox-categories.ts";
 import { fitTopbar, observeTopbar } from "./topbarLadder.ts";
 import type { ActionBarHandle } from "./components/ActionBar.tsx";
@@ -119,7 +158,8 @@ import { settingsGearDot } from "./lib/settings-dots.ts";
 import { WORKFLOW_LAUNCH_FIX_DOORS } from "./lib/workflow-fix.ts";
 import type { WorkflowLaunchFix } from "@shared/workflow.ts";
 import type { EnvironmentCheckId } from "@shared/environment-checks.ts";
-import { setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { SETUP_REPOSITORY_ANCHORS, setupFamilyFlagOn, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { setupReportsNoRepositories } from "@shared/setup-banner.ts";
 import { ShipLogPage } from "./components/ShipLogPage.tsx";
 import { ScoutsPage } from "./components/scouts/ScoutsPage.tsx";
 import { LineStageDock, LineStrip, type LineDockProps } from "./components/LineStrip.tsx";
@@ -132,6 +172,7 @@ import { LINE_STAGE_TARGETS } from "./lib/line-targets.ts";
 import { nextLineDrawer, type LineDrawerStage } from "./lib/line-drawer.ts";
 import type { LineStageId } from "@shared/line.ts";
 import { Tooltip } from "./components/Tooltip.tsx";
+import { FirstRunFleetActions } from "./components/FirstRunFleetActions.tsx";
 import { Topbar } from "./components/Topbar.tsx";
 import { ConsoleView } from "./components/layouts/ConsoleView.tsx";
 import { ManagedEpisodeHistory, useManagedEpisodeHistory } from "./components/ManagedEpisodeHistory.tsx";
@@ -149,6 +190,9 @@ import { useCost } from "./useCost.ts";
 import { useLlm } from "./useLlm.ts";
 import { useAlertSettings } from "./lib/alertSettings.ts";
 import { useAwayMode } from "./lib/awayMode.ts";
+import { workflowNeedYou } from "@shared/inbox/figures.ts";
+import { workflowInboxRows } from "@shared/inbox/fold.ts";
+import { workflowRunParkedOnSession } from "@shared/workflow.ts";
 import { useStalls } from "./lib/stalls.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
 import { detailLayer, useLayoutMode, type LayoutMode } from "./lib/layout.ts";
@@ -177,6 +221,7 @@ import { hiddenSessionIds, useRepoCollapsed } from "./lib/repo-collapse.ts";
 import { collapsedColumnSessionIds, setColumnWidth } from "./lib/column-width.ts";
 import { reviewChordTarget } from "./lib/review-shortcut.ts";
 import { HeldSessionsContext, heldSessionIds, ownBindingBySession } from "./lib/held.ts";
+import { UnstartedWorkflowsContext, unstartedBySession } from "./lib/workflow-unstarted.ts";
 import { InboxReplyBoxesContext, withInboxReplyBox } from "./lib/inbox-reply-boxes.ts";
 import { foldAttention, foldWhileDismissalsUnknown, launchFailureItemId, stallDismissalKey } from "./lib/attention.ts";
 import { snoozedQuestions } from "./lib/review-snooze.ts";
@@ -227,6 +272,7 @@ import { SessionActionLibrary } from "./workflows/SessionActionLibrary.tsx";
 import { CommandLibrary } from "./workflows/CommandLibrary.tsx";
 import { WorkflowLibrary } from "./workflows/WorkflowLibrary.tsx";
 import { AppPageShell } from "./components/AppPageShell.tsx";
+import { readPracticeReturn, savePracticeReturn, usePracticeClosure, type PracticeReturn } from "./lib/voice-practice-entry.ts";
 import { VoicePracticePage } from "./components/VoicePracticePage.tsx";
 import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { ExecutionPage } from "./workflows/ExecutionPage.tsx";
@@ -241,7 +287,8 @@ import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesRes
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
 import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
-import { PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds } from "./lib/async-questions.ts";
+import { CleanupContext } from "./components/CleanupCases.tsx";
+import { AttentionDismissalsContext, PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds, selectSessionModalReviews } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
 import { detailSessionLookup, residentPlacement as placeResidents, unnumberedResidents } from "./lib/resident-placement.ts";
 import { WorkflowConfirmModal } from "./workflows/WorkflowConfirmModal.tsx";
@@ -259,13 +306,19 @@ import { useUpdateDialog } from "./useUpdateDialog.ts";
 import { UpdateBanner } from "./components/UpdateBanner.tsx";
 import { UpdateDialog } from "./components/UpdateDialog.tsx";
 import { SettingsRestoredBanner } from "./components/SettingsRestoredBanner.tsx";
+import { WhatsNew } from "./components/WhatsNew.tsx";
 import { SetupBanner } from "./components/SetupBanner.tsx";
+import { ShaperSignInLapseBanner } from "./components/ShaperSignInLapseBanner.tsx";
 import { StorageBanner, useStorageNotifications } from "./components/StorageBanner.tsx";
 import { OrganizationTelemetryNotice } from "./components/OrganizationTelemetryNotice.tsx";
 import { useSetupChecks } from "./useSetupChecks.ts";
+import { ShaperSignInProvider } from "./useShaperSignIn.ts";
+import { ShapingRunAllProvider } from "./useShapingRunAll.ts";
+import { shapingSetupKey } from "./lib/shaping-sign-ins.ts";
 import { useGuidedDispatch } from "./lib/guided-dispatch.ts";
 import { activateDeleteShortcut, deleteShortcutMatchesChord } from "./lib/delete-shortcut.ts";
 import { GuidedTourController } from "./tour/GuidedTourController.tsx";
+import { OperatorNamePrompt } from "./components/OperatorName.tsx";
 import { TourPicker } from "./components/TourPicker.tsx";
 import { TourPreferenceNotice } from "./components/TourPreferenceNotice.tsx";
 import { tourCatalog } from "./tour/catalog.ts";
@@ -418,6 +471,41 @@ interface TourBinding {
 /** Shown in place of a disabled voice card. One object, so effects keyed on `route` hold still. */
 const VOICE_DISABLED_ROUTE: MissionRoute = { page: "fleet" };
 
+type ResolvedVoiceHost =
+  | { desiredHost: VoiceFocusHostId; host: "floating-pill" }
+  | { desiredHost: VoiceFocusHostId; host: "floating-popover" }
+  | { desiredHost: VoiceFocusHostId; host: "dashboard"; zone: VoiceInWindowZone };
+
+function resolveVoiceCategoryHosts(
+  placements: VoiceSurfacePlacements,
+  desktopFloating: boolean,
+  roots: { pill: HTMLElement | null; popover: HTMLElement | null },
+): Record<VoiceSurfaceCategory, ResolvedVoiceHost> {
+  const hosts = {} as Record<VoiceSurfaceCategory, ResolvedVoiceHost>;
+  for (const category of VOICE_SURFACE_CATEGORIES) {
+    const placement = placements[category];
+    const effective = resolveEffectivePlacement(placement, desktopFloating);
+    if (effective.kind === "floating") {
+      const desiredHost: VoiceFocusHostId = effective.surface === "pill" ? "floating-pill" : "floating-popover";
+      if (effective.surface === "pill" && roots.pill) {
+        hosts[category] = { desiredHost, host: "floating-pill" };
+      } else if (effective.surface === "popover" && roots.popover) {
+        hosts[category] = { desiredHost, host: "floating-popover" };
+      } else {
+        const fallback = resolveEffectivePlacement(placement, false);
+        hosts[category] = {
+          desiredHost,
+          host: "dashboard",
+          zone: fallback.kind === "in-window" ? fallback.zone : "top-center",
+        };
+      }
+    } else {
+      hosts[category] = { desiredHost: "dashboard", host: "dashboard", zone: effective.zone };
+    }
+  }
+  return hosts;
+}
+
 export function App(): React.JSX.Element {
   const desktopUpdates = useDesktopUpdates();
   // The updater's own questions. The banner reports state the operator can act on at their
@@ -431,6 +519,9 @@ export function App(): React.JSX.Element {
     reportMutes,
     voiceReplies,
     replyMutes,
+    voiceReplyDeliveryFailures,
+    inboxReplySummaries,
+    inboxReplySummaryReasons,
     tasks: streamTasks,
     personas,
     sessionActions,
@@ -446,12 +537,15 @@ export function App(): React.JSX.Element {
     fleetCost,
     lineSummary,
     featureFlags,
+    whatsNew,
+    removeWhatsNewCard,
+    removeWhatsNewCards,
     subscribeFeatureFlags,
     shaping,
     subscribeShaping,
     shapingSignIns,
     voice,
-    voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId,
+    voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId, daemonClockSample,
     fadingVoiceCards,
     setVoiceCardRetention,
     dismissVoiceCard,
@@ -462,6 +556,8 @@ export function App(): React.JSX.Element {
     storageHealth,
     harnessesRevision,
     worktreesRevision,
+    worktreeCleanupAttention,
+    repoCloneRevision,
     storageConfigRevision,
     attentionDismissalsRevision,
     // One counter, bumped per reconciled batch of archives and once per reconnect. It is
@@ -474,12 +570,13 @@ export function App(): React.JSX.Element {
     residentRuns,
     connected,
     hasSnapshot,
+    hasLiveSnapshot,
     sessionTransfers,
     latestSessionTransfer,
   } = useEventStream();
   // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
-  // left out of every fleet surface - the Board, the counts, the inbox and its Did not start rows,
-  // the palette - and only the Residents page, which is handed `streamSessions`, draws its run.
+  // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox uses `streamSessions`
+  // to join questions and find live reply targets, including Copilot.
   // The mark is the task's own (`Task.systemResident`), so it outlives the run.
   const systemResidentTaskIds = useMemo(
     () => new Set(streamTasks.filter((task) => task.systemResident).map((task) => task.id)),
@@ -500,18 +597,30 @@ export function App(): React.JSX.Element {
     useWorkflowRoute(workflowDirty);
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
   // Voice replies in the inbox: effective only with Voice addressing and spoken announcements on.
-  const repliesOn = spokenNames && resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, featureFlags)
-    && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
+  const announcementsOn = spokenNames && resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, featureFlags);
+  const repliesOn = announcementsOn && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
+  const speakerOverlayOn = spokenNames && SPEAKER_OVERLAY_FLAGS.every(id => resolveFeatureFlag(id, featureFlags));
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
-  // Voice practice rides the same flag: it exists only while voice does.
-  const disabledVoiceRoute = (requestedRoute.page === "voice-card" || requestedRoute.page === "voice-practice")
-    && hasSnapshot && !spokenNames;
+  // A practice deep link can still explain how to turn Voice back on.
+  const disabledVoiceRoute = requestedRoute.page === "voice-card" && hasSnapshot && !spokenNames;
   // The Achievements page exists only while its preview flag is on, decided live rather than by
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
   const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
   const disabledAchievementsRoute = requestedRoute.page === "achievements" && hasSnapshot && !achievementsFlag;
   const route = disabledVoiceRoute || disabledAchievementsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
+  // A successful acknowledgment can remove the card via SSE before its HTTP response.
+  const currentRoute = useRef(route);
+  useLayoutEffect(() => { currentRoute.current = route; }, [route]);
+  // A flag frame can precede the HTTP response but still be waiting for React to render.
+  const confirmedFlags = useRef(featureFlags);
+  useLayoutEffect(() => subscribeFeatureFlags(config => {
+    confirmedFlags.current = config;
+  }), [subscribeFeatureFlags]);
+  function canOpenCardShortcut(card: WhatsNewCard, category: SettingsCategoryId) {
+    return currentRoute.current === route && parseMissionRoute(window.location.hash).page === "fleet"
+      && hasLiveSnapshot() && availableCardCategory(card, confirmedFlags.current) === category;
+  }
   useEffect(() => {
     if (disabledVoiceRoute || disabledAchievementsRoute) replace({ page: "fleet" });
   }, [disabledVoiceRoute, disabledAchievementsRoute, replace]);
@@ -529,6 +638,9 @@ export function App(): React.JSX.Element {
   // raise a notification - so they are polled back in here to give the `stuck` alert
   // a delivery path instead of leaving it to the return digest.
   const { reported: reportedStalls, current: stalls } = useStalls(sessions, hasSnapshot ? workflowRuns : undefined);
+  // The unstarted-workflow facts by session, for the bind chip and dialog. Read from the stalls
+  // before any dismissal: dismissing the inbox row hides the row, not the chip's state.
+  const unstartedWorkflows = useMemo(() => unstartedBySession(stalls), [stalls]);
   // Alert titles name an agent by the one naming rule, which reads the resident runs; the
   // daemon's Away watcher passes them too.
   // The runs as the naming rule reads them: each with its profile's current reference name, the
@@ -538,8 +650,13 @@ export function App(): React.JSX.Element {
     [residentRuns, residentProfiles],
   );
   // Call signs and reference names are voice's names: they name an agent only while it is on.
-  // Read while Settings > Voice or voice practice is open: practice shows the separator word and cancel window.
-  const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || route.page === "voice-practice"));
+  const focusedInbox = resolveFeatureFlag(FOCUSED_INBOX_FLAG_ID, featureFlags);
+  // Read while Settings > Voice, Settings > Inbox (under Focused Inbox), or voice practice is open.
+  const voiceConfig = useVoiceConfig(
+    spokenNames
+    && ((route.page === "settings" && (route.category === "voice" || (focusedInbox && route.category === "inbox")))
+      || (hasSnapshot && route.page === "voice-practice")),
+  );
   // Muted report authors: left out of the fold and its to read figure, and never notified.
   const mutedReportAuthors = useMemo(() => mutedAuthorKeys(reportMutes), [reportMutes]);
   // Muted Reply speakers: left out of the Replies section and the to read figure, never read.
@@ -565,7 +682,10 @@ export function App(): React.JSX.Element {
   // What a click on a report notification does. Assigned further down, once the inbox's fold
   // exists; the notifier reads it when the click lands, so the toast never holds a stale one.
   const openReportFromNotification = useRef<(reportId: string) => void>(() => undefined);
+  const workflowInbox = resolveFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID, featureFlags);
+  const workflowAlerts = useUiConfig().inbox.workflowRuns.alerts;
   useNotifier(alertScope, alertSettings, hasSnapshot, {
+    workflowAlerts: workflowInbox ? workflowAlerts : undefined,
     notify: alertSettings.notify,
     // Still away until the daemon has closed the window and marked what its digest counted, and
     // unknown (null) until its first answer, so a report stamped during page load waits for it.
@@ -604,7 +724,12 @@ export function App(): React.JSX.Element {
     () => (hasSnapshot ? setupReadingFlags((id) => resolveFeatureFlag(id, featureFlags)) ?? "" : null),
     [hasSnapshot, featureFlags],
   );
-  const setup = useSetupChecks(true, liveSetupFlags);
+  // What Setup's Sign-ins row depends on in the shaping config, only while the row can exist: both flags on.
+  const signInsSetupKey = useMemo(
+    () => (hasSnapshot && setupFamilyFlagOn("sign-ins", (id) => resolveFeatureFlag(id, featureFlags)) ? shapingSetupKey(shaping) : null),
+    [hasSnapshot, featureFlags, shaping],
+  );
+  const setup = useSetupChecks(true, liveSetupFlags, signInsSetupKey);
   // Owned here for the same reason as `cost` above: two surfaces read one answer. The Library
   // shelf badges reviewer cards with it and the Persona editor badges the open row, and a copy
   // per surface would mean two requests and two chances to disagree about the same file.
@@ -624,7 +749,11 @@ export function App(): React.JSX.Element {
   // Storage's size and free-space warnings, as a desktop notification when the operator asked.
   useStorageNotifications(storageHealth);
   const voiceHints = spokenNames && !!voice && voice.mode !== "off";
-  useVoiceOpenCards(voiceHints && connected ? voiceWindowId : undefined, route.page !== "voice-card");
+  const questionFor = useConversationQuestions(voiceHints ? voice?.conversation : undefined, reviews);
+  const formClient = useVoiceForms(voiceHints && connected && resolveFeatureFlag(VOICE_FORM_FILL_FLAG, featureFlags)
+    && route.page !== "voice-card" && route.page !== "voice-practice"
+    && voice.mode !== "muted" && voice.mode !== "unavailable" ? voiceWindowId : undefined);
+  useVoiceOpenCards(voiceHints && connected ? voiceWindowId : undefined, route.page !== "voice-card", formClient?.available);
   const [reviewRequest, setReviewRequest] = useState<{ sessionId: string; questionId?: string } | null>(null);
   const reviewSessionId = reviewRequest?.sessionId ?? null;
   const setReviewSessionId = useCallback((sessionId: string | null) => {
@@ -633,15 +762,17 @@ export function App(): React.JSX.Element {
   // The entry point can ask for initial focus on a conversation's question. The inbox still
   // renders the live attention fold.
   const [inbox, setInbox] = useState<InboxOpen | null>(null);
-  // The `inbox-title-bar` preview: the title-bar Inbox mark, the `i` key, and the per-session
+  // The `inbox-title-bar` flag: the title-bar Inbox mark, the `i` key, and the per-session
   // entry points (the conversation's question badge and Answer, the Residents drawer's ask row)
   // opening Inbox on their item instead of the review modal. This is the one switch the modal's
   // retirement removes.
   const inboxTitleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
   const editableIntent = resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, featureFlags);
   // Copilot's console: its live run is the system resident's, and its session is found through
-  // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface.
-  const copilotOn = resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
+  // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface. Copilot is on
+  // by default, so before the first snapshot the flag would resolve on even where it was switched
+  // off; nothing of Copilot's mounts or reads its routes until the daemon's choice is known.
+  const copilotOn = hasSnapshot && resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
   // The palette, shortcuts and the inbox key count toward Copilot's learner record (counts only).
   useCopilotFeatureReports(copilotOn, bindings);
   const copilotRun = useMemo(
@@ -774,12 +905,25 @@ export function App(): React.JSX.Element {
       return refused;
     };
     return {
-      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, sessions, residentRuns),
+      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, streamSessions, residentRuns),
       onReply: async (reply: VoiceReplyItem, text: string) =>
         sent(reply, text, result(await api.replyToVoiceReply(reply.id, text), "Could not send the reply")),
+      onReplyWithHandoff: async (reply: VoiceReplyItem, text: string, confirmTargetSessionId?: string) => {
+        const outcome = await api.replyToVoiceReply(reply.id, text, confirmTargetSessionId);
+        const refused = result(outcome, "Could not send the reply");
+        if (refused === null) clearReportDraft(replyDraftKey(reply), text);
+        return {
+          error: refused,
+          ...(outcome.code ? { code: outcome.code } : {}),
+          ...(outcome.currentTargetSessionId ? { currentTargetSessionId: outcome.currentTargetSessionId } : {}),
+          ...(outcome.currentTargetName ? { currentTargetName: outcome.currentTargetName } : {}),
+        };
+      },
       onFollowUp: async (reply: VoiceReplyItem, text: string) =>
         sent(reply, text, result(await api.followUpVoiceReply(reply.id, text), "Could not start the follow-up task")),
       onMarkRead: async (reply: VoiceReplyItem) => result(await api.markVoiceReplyRead(reply.id), "Could not mark this reply read"),
+      onMarkGroupRead: (groupKey: string, capturedReplies: readonly VoiceReplyItem[]) =>
+        markReplyGroupRead(groupKey, capturedReplies, (batch) => api.markVoiceRepliesReadBatch(batch)),
       onPlay: async (reply: VoiceReplyItem) => playingReplyJob?.cardId === reply.id
         ? result(await api.stopVoiceSpeech(playingReplyJob.id), "Could not stop playback")
         : result(await api.playVoiceReply(reply.id), "Could not play this reply"),
@@ -790,8 +934,15 @@ export function App(): React.JSX.Element {
         const read = await api.voiceReplyPlayback(reply.id);
         return read.ok ? read.unavailable : null;
       },
+      sessionNameFor: (sessionId: string) => streamSessions.find((session) => session.id === sessionId)?.name ?? null,
+      aiSummaryFor: (groupKey: string, snapshotToken: string, detail) => {
+        const candidate = inboxReplySummaries.get(groupKey);
+        if (!candidate || candidate.snapshotToken !== snapshotToken || candidate.detail !== detail) return null;
+        return candidate;
+      },
+      summaryReasonFor: (groupKey: string) => inboxReplySummaryReasons.get(groupKey) ?? null,
     };
-  }, [playingReplyJob, voice, sessions, residentRuns]);
+  }, [playingReplyJob, voice, streamSessions, residentRuns, inboxReplySummaries, inboxReplySummaryReasons]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
@@ -799,7 +950,7 @@ export function App(): React.JSX.Element {
     ...reportEntryControls,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
     // its agent exits or a resident is relaunched.
-    targetFor: (report) => replyTarget(report, sessions, residentRuns),
+    targetFor: (report) => replyTarget(report, streamSessions, residentRuns),
     onReply: async (report, text) => {
       const result = await api.replyToReport(report.id, text);
       if (!result.ok) return result.error ?? "Could not send the reply";
@@ -854,7 +1005,22 @@ export function App(): React.JSX.Element {
       setInbox(null);
       navigate({ page: "scouts", archiveKey: report.publishedArchiveKey });
     },
-  }), [reportEntryControls, sessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
+    onMarkReadWithReply: async (report, reply) => {
+      const pairToken = reportPairSnapshotToken(report, reply);
+      const result = await api.markReportReadWithReply(report.id, {
+        reportVersion: report.version,
+        replyId: reply.id,
+        pairToken,
+      });
+      if (!result.ok) {
+        if (result.timedOut) refreshPinned(report.id);
+        return result.error ?? "Could not mark the report and reply read together";
+      }
+      setOpenReportId((current) => (current === report.id ? null : current));
+      refreshPinned(report.id);
+      return null;
+    },
+  }), [reportEntryControls, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Which half of the Console holds the keyboard: the rail selector, or the open
   // conversation reader. Tab hands it right, Shift+Tab (and Escape) hands it back. It
@@ -1098,22 +1264,212 @@ export function App(): React.JSX.Element {
   const standalone = route.page === "voice-card";
   const desktopVoice = spokenNames && !standalone && !!window.missionDesktop?.isDesktop;
   const trayHistory = desktopVoice && !!window.missionDesktop?.onRecentlyHeard;
-  const preferredPlacement = useUiConfig().voice.confirmation;
-  const voicePlacement = desktopVoice && voiceCapable(voice, "floating-windows") ? preferredPlacement : "toast";
+  const independentVoicePlacement = spokenNames && !standalone && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, featureFlags);
+  const voiceUiConfig = useUiConfig().voice;
+  const preferredPlacement = voiceUiConfig.confirmation;
+  const desktopFloating = desktopVoice && voiceCapable(voice, "floating-windows");
+  const voicePlacement = desktopFloating ? preferredPlacement : "toast";
+  const voicePlacements = useMemo(() => resolvedVoicePlacements(voiceUiConfig), [voiceUiConfig]);
+  const effectiveVoicePlacements = useMemo(
+    () => independentVoicePlacement ? voicePlacements : uniformVoicePlacements(voicePlacement),
+    [independentVoicePlacement, voicePlacements, voicePlacement],
+  );
+  const [voiceMuteFailure, setVoiceMuteFailure] = useState<{ message: string; dismiss: () => void } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const closeTrayHistory = useCallback(() => setHistoryOpen(false), []);
-  const { root: pillRoot, requestOpen: requestPill } = useVoiceSurface("pill", voicePlacement === "pill");
-  const { root: popRoot, requestOpen: requestPopover } = useVoiceSurface("popover", voicePlacement === "popover" || (trayHistory && historyOpen), closeTrayHistory);
+  const wantsFloatingSurface = (surface: "pill" | "popover") =>
+    VOICE_SURFACE_CATEGORIES.some((category) => {
+      const effective = resolveEffectivePlacement(effectiveVoicePlacements[category], desktopFloating);
+      return effective.kind === "floating" && effective.surface === surface;
+    });
+  const { root: pillRoot, requestOpen: requestPill } = useVoiceSurface("pill", wantsFloatingSurface("pill"));
+  const { root: popRoot, requestOpen: requestPopover } = useVoiceSurface(
+    "popover",
+    wantsFloatingSurface("popover") || (trayHistory && historyOpen),
+    closeTrayHistory,
+  );
+  const voiceCategoryHosts = useMemo(
+    () => resolveVoiceCategoryHosts(effectiveVoicePlacements, desktopFloating, { pill: pillRoot, popover: popRoot }),
+    [effectiveVoicePlacements, desktopFloating, pillRoot, popRoot],
+  );
   const previousCards = useRef(voiceCards);
+  const previousMuteFailure = useRef<string | null>(null);
   useEffect(() => {
     const previous = previousCards.current;
     previousCards.current = voiceCards;
-    if (![...voiceCards.keys()].some(id => !previous.has(id))) return;
-    if (voicePlacement === "pill") requestPill();
-    if (voicePlacement === "popover") requestPopover();
-  }, [voiceCards, voicePlacement, requestPill, requestPopover]);
+    const prevFailure = previousMuteFailure.current;
+    previousMuteFailure.current = voiceMuteFailure?.message ?? null;
+    const newCards = [...voiceCards.values()].filter((card) => !previous.has(card.id));
+    const newMuteFailure = Boolean(voiceMuteFailure && voiceMuteFailure.message !== prevFailure);
+    if (!newCards.length && (!independentVoicePlacement || !newMuteFailure)) return;
+    let needPill = false;
+    let needPopover = false;
+    const markNeeded = (desired: VoiceFocusHostId) => {
+      if (desired === "floating-pill") needPill = true;
+      else if (desired === "floating-popover") needPopover = true;
+    };
+    for (const card of newCards) markNeeded(voiceCategoryHosts[voiceCardSurfaceCategory(card)].desiredHost);
+    if (independentVoicePlacement && newMuteFailure) markNeeded(voiceCategoryHosts.notices.desiredHost);
+    if (needPill) requestPill();
+    if (needPopover) requestPopover();
+  }, [voiceCards, voiceMuteFailure, independentVoicePlacement, voiceCategoryHosts, requestPill, requestPopover]);
   const openTrayHistory = useCallback(() => { setHistoryOpen(true); requestPopover(); }, [requestPopover]);
   const surfaceRoot = voicePlacement === "popover" ? popRoot : voicePlacement === "pill" ? pillRoot : null;
+  const voiceCardOperations = useVoiceCardOperations(voiceCards);
+  useVoiceAwayNotifications(
+    {
+      enabled: spokenNames && !standalone && independentVoicePlacement,
+      independentPlacement: independentVoicePlacement,
+      desktopVoice,
+      desktopFloating,
+      legacyInWindow: voicePlacement === "toast",
+      placements: voicePlacements,
+      cards: voiceCards,
+      sound: alertSettings.sound,
+      notifications: alertSettings.notifications,
+    },
+    voiceCardOperations,
+  );
+  const partitionedVoice = useMemo(() => {
+    const pillCards = new Map<string, DashboardVoiceCard>();
+    const popoverCards = new Map<string, DashboardVoiceCard>();
+    const inWindow = new Map<VoiceInWindowZone, { cards: Map<string, DashboardVoiceCard>; hasMuteFailure: boolean; priority: number }>();
+    const cardOriginZones = new Map<string, VoiceInWindowZone>();
+    let pillHasMuteFailure = false;
+    let popoverHasMuteFailure = false;
+    let noticesOriginZone: VoiceInWindowZone | undefined;
+
+    if (!independentVoicePlacement) {
+      return {
+        pillCards,
+        popoverCards,
+        pillHasMuteFailure,
+        popoverHasMuteFailure,
+        inWindow,
+        activeInWindowStacks: [] as ActiveInWindowStackDescriptor[],
+        cardOriginZones,
+        noticesOriginZone,
+      };
+    }
+
+    const ensureZone = (zone: VoiceInWindowZone) => {
+      let bucket = inWindow.get(zone);
+      if (!bucket) {
+        bucket = { cards: new Map(), hasMuteFailure: false, priority: 0 };
+        inWindow.set(zone, bucket);
+      }
+      return bucket;
+    };
+
+    for (const [id, card] of voiceCards) {
+      const category = voiceCardSurfaceCategory(card);
+      const resolved = voiceCategoryHosts[category];
+      if (resolved.host === "floating-pill") {
+        pillCards.set(id, card);
+      } else if (resolved.host === "floating-popover") {
+        popoverCards.set(id, card);
+      } else {
+        const bucket = ensureZone(resolved.zone);
+        bucket.cards.set(id, card);
+        bucket.priority = Math.max(bucket.priority, VOICE_SURFACE_CATEGORY_PRIORITY[category]);
+        cardOriginZones.set(id, resolved.zone);
+      }
+    }
+
+    if (voiceMuteFailure) {
+      const resolved = voiceCategoryHosts.notices;
+      if (resolved.host === "floating-pill") {
+        pillHasMuteFailure = true;
+      } else if (resolved.host === "floating-popover") {
+        popoverHasMuteFailure = true;
+      } else {
+        const bucket = ensureZone(resolved.zone);
+        bucket.hasMuteFailure = true;
+        bucket.priority = Math.max(bucket.priority, VOICE_SURFACE_CATEGORY_PRIORITY.notices);
+        noticesOriginZone = resolved.zone;
+      }
+    }
+
+    const activeInWindowStacks: ActiveInWindowStackDescriptor[] = [...inWindow.entries()].map(([zone, bucket]) => ({
+      zone,
+      cards: [...bucket.cards.values()],
+      hasMuteFailure: bucket.hasMuteFailure,
+      priority: bucket.priority || VOICE_SURFACE_CATEGORY_PRIORITY.notices,
+    }));
+
+    return {
+      pillCards,
+      popoverCards,
+      pillHasMuteFailure,
+      popoverHasMuteFailure,
+      inWindow,
+      activeInWindowStacks,
+      cardOriginZones,
+      noticesOriginZone,
+    };
+  }, [independentVoicePlacement, voiceCards, voiceMuteFailure, voiceCategoryHosts]);
+  const voiceStackCollisions = useVoiceStackCollisions(
+    spokenNames && !standalone && independentVoicePlacement,
+    partitionedVoice.activeInWindowStacks,
+  );
+  const bestVoiceFocusTarget = useMemo(() => {
+    if (!spokenNames || standalone) return null;
+    const candidates: VoiceFocusCandidate[] = [];
+    let order = 0;
+    const pushHostCandidates = (
+      host: VoiceFocusHostId,
+      cards: Iterable<DashboardVoiceCard>,
+      hasMuteFailure: boolean,
+      zone?: VoiceFocusZone,
+    ) => {
+      for (const card of cards) {
+        candidates.push({
+          host,
+          cardId: card.id,
+          priority: voiceCardFocusPriority(card),
+          ...(zone ? { zone } : {}),
+          order: order++,
+        });
+      }
+      if (hasMuteFailure) {
+        candidates.push({
+          host,
+          cardId: VOICE_MUTE_FAILURE_CARD_ID,
+          priority: VOICE_FOCUS_PRIORITIES.settled,
+          ...(zone ? { zone } : {}),
+          order: order++,
+        });
+      }
+    };
+    if (!independentVoicePlacement) {
+      const legacyHost = voiceCategoryHosts.countdown.host;
+      if (!(legacyHost === "floating-popover" && historyOpen)) {
+        pushHostCandidates(legacyHost, voiceCards.values(), false, legacyHost === "dashboard" ? "bottom-right" : undefined);
+      }
+      return selectVoiceFocusTarget(candidates);
+    }
+    pushHostCandidates("floating-pill", partitionedVoice.pillCards.values(), partitionedVoice.pillHasMuteFailure);
+    if (!historyOpen) {
+      pushHostCandidates("floating-popover", partitionedVoice.popoverCards.values(), partitionedVoice.popoverHasMuteFailure);
+    }
+    const compactZones = voiceStackCollisions?.compactZones;
+    for (const [zone, bucket] of partitionedVoice.inWindow) {
+      pushHostCandidates("dashboard", bucket.cards.values(), bucket.hasMuteFailure, compactZones?.has(zone) ? "compact-lane" : zone);
+    }
+    return selectVoiceFocusTarget(candidates);
+  }, [spokenNames, standalone, independentVoicePlacement, historyOpen, voiceCategoryHosts, voiceCards, partitionedVoice, voiceStackCollisions]);
+  useEffect(() => {
+    window.missionDesktop?.reportVoiceFocusTarget?.(bestVoiceFocusTarget);
+  }, [bestVoiceFocusTarget]);
+  useEffect(() => () => {
+    window.missionDesktop?.reportVoiceFocusTarget?.(null);
+  }, []);
+  useEffect(() => {
+    if (standalone) return;
+    return window.missionDesktop?.onFocusVoiceConfirmation?.((cardId) => {
+      focusVoiceCardInDocument(document, cardId);
+    });
+  }, [standalone]);
   useEffect(() => {
     if (!trayHistory) { setHistoryOpen(false); return; }
     return window.missionDesktop?.onRecentlyHeard?.(openTrayHistory);
@@ -1126,6 +1482,41 @@ export function App(): React.JSX.Element {
     child.addEventListener("keydown", escape);
     return () => { child.removeEventListener("blur", closeTrayHistory); child.removeEventListener("keydown", escape); };
   }, [historyOpen, popRoot, closeTrayHistory]);
+  // Remember a detour independently of the picker and of passed/skipped progress.
+  const [practiceReturn, setPracticeReturn] = useState<PracticeReturn | null>(readPracticeReturn);
+  const [inboxReturn, setInboxReturn] = useState<{
+    inbox: InboxOpen;
+    view: InboxViewBookmark;
+    returnRoute: typeof route;
+    pinnedReport: PinnedReport | null;
+  } | null>(null);
+  const practiceClosure = usePracticeClosure();
+  useEffect(() => {
+    savePracticeReturn(route.page === "settings" ? practiceReturn : null);
+    if (route.page !== "settings" && route.page !== "voice-practice") setPracticeReturn(null);
+    if (route.page !== "settings") setInboxReturn(null);
+  }, [route.page, practiceReturn]);
+  const openInboxSettings = useCallback((view: InboxViewBookmark) => {
+    if (!inbox) return;
+    const savedInbox = inbox;
+    const savedRoute = route;
+    const savedPinned = pinnedReport?.status === "ready" ? pinnedReport : null;
+    navigate({ page: "settings", category: "inbox" }, (allowed) => {
+      if (!allowed) return;
+      setInboxReturn({ inbox: savedInbox, view, returnRoute: savedRoute, pinnedReport: savedPinned });
+      setInbox(null);
+    });
+  }, [inbox, route, pinnedReport, navigate]);
+  const returnToInbox = useCallback(() => {
+    if (!inboxReturn) return;
+    const saved = inboxReturn;
+    navigate(saved.returnRoute, (allowed) => {
+      if (!allowed) return;
+      setInboxReturn(null);
+      setPinnedReport(saved.pinnedReport);
+      setInbox({ ...saved.inbox, restoreView: saved.view });
+    });
+  }, [inboxReturn, navigate]);
   const openVoiceSetup = useCallback(() => openSettingsAnchor("setup", "setup/family-voice"), [openSettingsAnchor]);
   const openForemanTrust = useCallback(
     (): void => openSettingsAnchor("trust", "trust/matrix"),
@@ -1161,6 +1552,15 @@ export function App(): React.JSX.Element {
     },
     [openSettingsAnchor, refreshSetup],
   );
+  // Re-read for the same reason: the index may have changed since startup.
+  const openRepositorySetup = useCallback((): void => {
+    void refreshSetup();
+    openSettingsAnchor("setup", SETUP_REPOSITORY_ANCHORS.add);
+  }, [openSettingsAnchor, refreshSetup]);
+  // The empty fleet offers Dispatch and repository setup only while Setup's reading says
+  // nothing is indexed, so an install with repositories keeps the fleet it always had.
+  const noRepositories = setup.view ? setupReportsNoRepositories(setup.view.rows) : false;
+  const refreshSetupReading = useCallback((): void => { void refreshSetup(); }, [refreshSetup]);
   const [scoutsTabRequest, setScoutsTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [intentTabRequest, setIntentTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [workflowsTabRequest, setWorkflowsTabRequest] = useState<{
@@ -1177,7 +1577,7 @@ export function App(): React.JSX.Element {
   const [resetSessionId, setResetSessionId] = useState<string | null>(null);
   const [completeSessionId, setCompleteSessionId] = useState<string | null>(null);
   /** Set while the Complete dialog is Restart's offer, so it can say why it opened. */
-  const [restartPromptSessionId, setRestartPromptSessionId] = useState<string | null>(null);
+  const [restartPrompt, setRestartPrompt] = useState<{ sessionId: string; sameProfile: boolean } | null>(null);
   const [killSessionId, setKillSessionId] = useState<string | null>(null);
   const [requeueSessionId, setRequeueSessionId] = useState<string | null>(null);
   // The session the Return to backlog confirm was showing when it sent its request. Requeueing
@@ -1453,18 +1853,18 @@ export function App(): React.JSX.Element {
   }, [followUpRequest]);
   const closeComplete = useCallback(() => {
     setCompleteSessionId(null);
-    setRestartPromptSessionId(null);
+    setRestartPrompt(null);
   }, []);
   /**
-   * Restart on new profile succeeded somewhere - a card menu, the band, the dock or the
+   * Restart succeeded somewhere - a card menu, the band, the dock or the
    * Residents page - and left the original task open. Offer to complete it now, with the
    * ordinary Complete dialog over whatever page the operator is on; Cancel keeps it open, and
    * the replaced session's band keeps the offer afterwards.
    */
-  const promptRestartCompletion = useCallback((replacedTaskId: string) => {
+  const promptRestartCompletion = useCallback((replacedTaskId: string, sameProfile: boolean) => {
     const session = sessionsRef.current.find((candidate) => candidate.task?.id === replacedTaskId);
     if (!session) return;
-    setRestartPromptSessionId(session.id);
+    setRestartPrompt({ sessionId: session.id, sameProfile });
     setCompleteSessionId(session.id);
   }, []);
   /**
@@ -1534,9 +1934,10 @@ export function App(): React.JSX.Element {
   // from any page, and `DispatchSettingsPanel` and the dispatch modal's header switch read
   // the same module-level store, so this is a third reader of one value rather than a copy.
   const [guidedDispatch, setGuidedDispatch] = useGuidedDispatch();
-  const { showToursOnStartup, announcedTours } = useUiConfig();
+  const { showToursOnStartup, announcedTours, namePromptSeen } = useUiConfig();
   const tourPreferenceHydrated = useUiConfigHydrated();
-  // A tour that needs a preview (voice practice needs voice) is listed only while it is on.
+  const namePromptPending = tourPreferenceHydrated && !namePromptSeen && !standalone;
+  // List a tour only while its required feature is on.
   const catalog = useMemo(
     () => tourCatalog(availableTourEntries({ voice: spokenNames })),
     [spokenNames],
@@ -1590,7 +1991,7 @@ export function App(): React.JSX.Element {
   ): void => {
     if (activeTourRef.current || (fromPalette
       ? !overlaysRef.current.onlyOpen(OVERLAY_IDS.palette)
-      : overlaysRef.current.anyOpen)) return;
+      : !overlaysRef.current.onlyOpen(OVERLAY_IDS.whatsNew))) return;
     startupTourHandled.current = true;
     // A palette opened from the document root has no focusable invoker to return to.
     tourPickerOrigin.current = origin.element === document.body
@@ -1972,14 +2373,14 @@ export function App(): React.JSX.Element {
     return true;
   }, [boardOpen, filter, layout, lineDrawer, navigate, route, selectedId, tourStarters]);
 
+  const nonWhatsNewOverlayOpen = !overlays.onlyOpen(OVERLAY_IDS.whatsNew);
+
   useEffect(() => {
     const decision = startupTourDecision({
       handled: startupTourHandled.current,
-      // The flags arrive with the first snapshot. When the only tour owed sits behind a preview
-      // (voice practice), deciding before them would settle without announcing it.
+      // Wait for stored choices before recording any announcement that depends on a flag.
       hydrated: tourPreferenceHydrated && (hasSnapshot || !announcementAwaitsFlags(
         withOwedAnnouncements(announcedToursRef.current, readOwedAnnouncements()),
-        catalog.map((entry) => entry.id),
         PREVIEW_TOURS,
       )),
       enabled: showToursOnStartup,
@@ -1987,7 +2388,7 @@ export function App(): React.JSX.Element {
       // dialog must not open past an opt-out for a debt another window has since settled.
       announcing: owedTourAnnouncement() !== null,
       hasTours: catalog.length > 0,
-      busy: overlaysRef.current.anyOpen || activeTour !== null,
+      busy: namePromptPending || !overlaysRef.current.onlyOpen(OVERLAY_IDS.whatsNew) || activeTour !== null,
     });
     if (decision === "settle") startupTourHandled.current = true;
     if (decision === "wait") {
@@ -2017,8 +2418,9 @@ export function App(): React.JSX.Element {
     announcedTours,
     catalog,
     hasSnapshot,
+    namePromptPending,
+    nonWhatsNewOverlayOpen,
     openTourPicker,
-    overlays.anyOpen,
     owedTourAnnouncement,
     showToursOnStartup,
     startupRecheck,
@@ -2722,6 +3124,24 @@ export function App(): React.JSX.Element {
     if (!voiceFocusFleet.current.some((s) => s.id === sessionId)) setFilter("");
     openSessionOnFleet(sessionId);
   }, [openSessionOnFleet]);
+  // `mctl open` links here (`#/fleet?session=` or `#/fleet?task=`). The item is acted on once the
+  // stream has delivered it, then the address goes back to plain `#/fleet` so a reload or Back does
+  // not reopen it. A link to an item this daemon does not hold stays in the address and does nothing.
+  const fleetLinkSession = route.page === "fleet" ? route.session : undefined;
+  const fleetLinkTask = route.page === "fleet" ? route.task : undefined;
+  // Like the routes `mctl open` reads, the links it prints are headless mode's: with the flag off
+  // a link is left in the address and does nothing.
+  const headlessModeOn = resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, featureFlags);
+  useEffect(() => {
+    if (!headlessModeOn) return;
+    if (fleetLinkSession !== undefined && sessions.some((s) => s.id === fleetLinkSession)) {
+      openSessionFromDock(fleetLinkSession);
+      replace({ page: "fleet" });
+    } else if (fleetLinkTask !== undefined && tasks.some((t) => t.id === fleetLinkTask)) {
+      openTaskEditor(fleetLinkTask);
+      replace({ page: "fleet" });
+    }
+  }, [headlessModeOn, fleetLinkSession, fleetLinkTask, sessions, tasks, openSessionFromDock, openTaskEditor, replace]);
   // Copilot's footer hands ongoing work to Sidekick (R2.2): open its live session, or launch it
   // through the dashboard's own Launch, the click that can give it its session-control grant.
   // Copilot never launches Sidekick itself.
@@ -3368,18 +3788,22 @@ export function App(): React.JSX.Element {
   // rows and their counts. Idle shows stalled cards so a delayed or failed read still leaves
   // their fixes reachable. A previously dismissed card can appear briefly after a reload.
   const attentionDismissals = useAttentionDismissals(attentionDismissalsRevision, stalls);
-  // The `inbox-title-bar` preview: Settings → Inbox categories, Stuck Remind me later and
+  // The `inbox-title-bar` flag: Settings → Inbox categories, Stuck Remind me later and
   // rule-scoped Dismiss, report Dismiss, and mutes that silence notifications only. With the flag
   // off none of these reach the fold, so it is exactly the fold it was.
   const inboxRules = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
-  // The `inbox-launch-failures` preview: a Did not start row per open launch failure, and the
+  // The `inbox-launch-failures` flag: a Did not start row per open launch failure, and the
   // `did not start` figure opening the inbox on the newest one instead of the board.
   const inboxLaunchFailures = resolveFeatureFlag(INBOX_LAUNCH_FAILURES_FLAG_ID, featureFlags);
   const inboxCategories = useUiConfig().inbox.categories;
-  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules);
+  // Read only once the daemon's flag snapshot is applied. Before it, `inboxRules` is the registry
+  // stage (default-on), which a stored off contradicts; the daemon answers a read it gates with a
+  // 404, so asking early logs a console error on every load of an install with the flag off.
+  const reminders = inboxRules || workflowInbox;
+  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, reminders && hasSnapshot);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
   // inbox holds back as it does for unknown dismissals.
-  const attentionHeld = attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null);
+  const attentionHeld = attentionDismissals.dismissed === null || (reminders && attentionSnoozes.snoozes === null);
   // Idle's Stalled section: the idle stalls, by session, that the Board and the
   // Console rail draw under the Stalled rule and the inbox no longer folds. One map, handed to the
   // fleet ordering below and to both views, so the arrow keys walk the order the columns draw.
@@ -3387,6 +3811,20 @@ export function App(): React.JSX.Element {
     () => stalledSessions(stalls, attentionDismissals.dismissed, inboxRules),
     [stalls, attentionDismissals.dismissed, inboxRules],
   );
+  // Idle points to the first visible parked run in Inbox order. A session can also
+  // have an unrelated real stall, which keeps its own facts and dismissal.
+  const workflowInboxLinks = useMemo(() => {
+    const links = new Map<string, string>();
+    if (!workflowInbox || attentionHeld || !inboxCategories.workflowRuns) return links;
+    const { workflowRows } = workflowInboxRows({
+      workflowRuns, categories: inboxCategories, dismissed: attentionDismissals.dismissed ?? undefined,
+      snoozes: attentionSnoozes.snoozes ?? undefined, now: Date.now(),
+    }, new Map(streamSessions.map(session => [session.id, session])));
+    for (const { id, session, run } of workflowRows) {
+      if (workflowRunParkedOnSession(run.status) && !links.has(session.id)) links.set(session.id, id);
+    }
+    return links;
+  }, [attentionDismissals.dismissed, inboxCategories, attentionSnoozes.snoozes, attentionHeld, workflowRuns, workflowInbox, streamSessions]);
   const dismissAttention = attentionDismissals.dismiss;
   const dismissStall = useCallback(async (sessionId: string, stall: Stall) => {
     const name = sessionsRef.current.find(session => session.id === sessionId)?.name;
@@ -3433,11 +3871,11 @@ export function App(): React.JSX.Element {
     });
     return orderSessions(
       matched, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
-      awaitingIds, stalledById,
+      awaitingIds, stalledById, workflowInboxLinks,
     );
   }, [sessions, placement, fleetQuery, allCallSigns, residentBySession, residentSearchNow,
     residentLoopFeedback, layout, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey,
-    pinnedResidents, blockedPlacement, awaitingIds, stalledById]);
+    pinnedResidents, blockedPlacement, awaitingIds, stalledById, workflowInboxLinks]);
   const visible = fleet.sessions;
   voiceFocusFleet.current = visible;
   // The sessions Idle's Stalled section draws, which are the only stalls the inbox leaves out
@@ -3447,15 +3885,19 @@ export function App(): React.JSX.Element {
   // filter: a card a search hides is still in Idle, and finding it again must not move its stall.
   const stalledDrawn = useMemo(() => {
     if (stalledById.size === 0) return NO_STALLED_DRAWN;
-    if (!fleetQuery) return stalledInOrder(fleet.groups);
+    const drawnStalls = (groups: typeof fleet.groups) => {
+      const drawn = stalledInOrder(groups);
+      return workflowInboxLinks.size ? new Set([...drawn].filter(id => stalledById.has(id))) : drawn;
+    };
+    if (!fleetQuery) return drawnStalls(fleet.groups);
     const placed = placement.excluded.size > 0
       ? sessions.filter((s) => !placement.excluded.has(s.id))
       : sessions;
-    return stalledInOrder(orderSessions(
+    return drawnStalls(orderSessions(
       placed, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
-      awaitingIds, stalledById,
+      awaitingIds, stalledById, workflowInboxLinks,
     ).groups);
-  }, [stalledById, fleetQuery, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
+  }, [stalledById, workflowInboxLinks, fleetQuery, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
     pipelineRunByKey, pinnedResidents, blockedPlacement, awaitingIds]);
   /**
    * The session whose detail is open: the fleet list first, then - in Drawer placement - the
@@ -3498,7 +3940,7 @@ export function App(): React.JSX.Element {
    * questions read as stopped on every surface (`questionAgentStatus`). Components read it from
    * `PausedResidentsContext`; the review chord is handed it through `residentKeysRef`.
    */
-  const pausedResidents = useMemo(() => pausedResidentSessionIds(residentRuns, sessions), [residentRuns, sessions]);
+  const pausedResidents = useMemo(() => pausedResidentSessionIds(residentRuns, streamSessions), [residentRuns, streamSessions]);
   /**
    * What the global key handler needs about residents, read through a ref so the listener does
    * not re-subscribe on every resident or drawer change.
@@ -3601,24 +4043,9 @@ export function App(): React.JSX.Element {
   // Every pause control reads this one fold (`lib/fleet-pause.ts`), so the title bar, the
   // cards and the console cannot count paused sessions differently.
   const fleetPause = useMemo(() => fleetPauseView(sessions, pauseState), [sessions, pauseState]);
-  // What the attention fold answers from, deliberately NARROWER than `pendingReviews`.
-  //
-  // An inbox row is a thing to act on, and a review whose session is gone has nothing left to
-  // answer: it used to leave the topbar counting a question whose only entry point set
-  // `reviewSessionId` to an id `sessions.find` never matched, so the click silently did
-  // nothing. The daemon settles those now (`ReviewManager`'s two eviction halves), which is the
-  // real fix; this is what keeps the count and what opens under it answering the same question
-  // by construction, including in the seconds after a restart before the first discovery sweep
-  // has said which agents are still out there. `pendingReviews` itself stays whole: Foreman's
-  // draft-staleness check asks whether a review was RESOLVED, which is a different question
-  // from whether its agent is still around to hear the answer.
-  const answerableReviews = useMemo(() => {
-    const live = new Set(sessions.map((s) => s.id));
-    return pendingReviews.filter((r) => live.has(r.sessionId));
-  }, [pendingReviews, sessions]);
   // Questions parked with "Remind me later", for the inbox's Snoozed section and the topbar's
   // `snoozed` segment - one list, so the figure and what opens under it cannot disagree.
-  const snoozed = useMemo(() => snoozedQuestions(reviews, sessions), [reviews, sessions]);
+  const snoozed = useMemo(() => snoozedQuestions(reviews, streamSessions), [reviews, streamSessions]);
 
   // Live schedule names by id, so a generated task's provenance mark reads "Scheduled by
   // <name>" without every renderer re-deriving it. Archived schedules leave the live
@@ -3666,11 +4093,14 @@ export function App(): React.JSX.Element {
   // the same input with every category on to name why a Needs you session counts no ask.
   const attentionInput = useMemo<AttentionInput | null>(
     () =>
-      attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null)
+      attentionDismissals.dismissed === null || (reminders && attentionSnoozes.snoozes === null)
         ? null
         : {
             sessions,
-            reviews: answerableReviews,
+            ...(workflowInbox ? { workflowRuns, categories: { workflowRuns: inboxCategories.workflowRuns } } : {}),
+            ...(reminders && attentionSnoozes.snoozes ? { snoozes: attentionSnoozes.snoozes, now: Date.now() } : {}),
+            reviewSessions: streamSessions,
+            reviews: pendingReviews,
             residentRuns,
             ensembles: ensembleSummaries,
             pipelineRuns,
@@ -3686,19 +4116,23 @@ export function App(): React.JSX.Element {
                   reports,
                   categories: inboxCategories,
                   inboxRules: true,
-                  ...(attentionSnoozes.snoozes ? { snoozes: attentionSnoozes.snoozes } : {}),
-                  now: Date.now(),
                 }
               : alertSettings.reportsInInbox ? { reports, mutedAuthors: mutedReportAuthors } : {}),
             // Stuck rows fold the daemon's stalls, and leave the idle ones Idle's Stalled section
             // draws to it.
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
             ...(inboxLaunchFailures ? { launchFailures: true } : {}),
+            ...(focusedInbox ? { focusedInbox: true } : {}),
+            worktreeCleanupAttention,
             ...inboxReplies,
           },
     [
       sessions,
-      answerableReviews,
+      streamSessions,
+      workflowRuns,
+      workflowInbox,
+      reminders,
+      pendingReviews,
       stalls,
       stalledDrawn,
       ensembleSummaries,
@@ -3714,6 +4148,8 @@ export function App(): React.JSX.Element {
       inboxCategories,
       attentionSnoozes.snoozes,
       inboxLaunchFailures,
+      focusedInbox,
+      worktreeCleanupAttention,
       inboxReplies,
     ],
   );
@@ -3727,6 +4163,7 @@ export function App(): React.JSX.Element {
           ? foldWhileDismissalsUnknown(reports, sessions, undefined, {
             categories: inboxCategories,
             inboxRules: true,
+            ...(focusedInbox ? { focusedInbox: true } : {}),
             ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
             ...inboxReplies,
           })
@@ -3734,12 +4171,35 @@ export function App(): React.JSX.Element {
             alertSettings.reportsInInbox ? reports : undefined,
             sessions,
             mutedReportAuthors,
-            { ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}), ...inboxReplies },
+            {
+              ...(focusedInbox ? { focusedInbox: true } : {}),
+              ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
+              ...inboxReplies,
+            },
           )
         : foldAttention(attentionInput),
-    [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
+    [attentionInput, inboxRules, focusedInbox, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
       inboxLaunchFailures, tasks, inboxReplies],
   );
+  const voiceNavigation = useVoiceNavigation(!activeTour && !overlays.anyOpen && !workflowDirty ? formClient : undefined,
+    confirmedFlags, achievementsOn && tourPreferenceHydrated, navigate, openSettingsAnchor);
+  const [voiceInbox, setVoiceInbox] = useState<string>();
+  // If a review leaves while focus confirmation is in flight, its replacement
+  // must not become the sole destination of speech captured before it arrived.
+  const inboxCandidates = formClient && !activeTour && overlays.onlyOpen(OVERLAY_IDS.attention)
+    ? attention.items.flatMap(item => item.kind === "session_reviews"
+      ? item.reviews.filter(r => voiceReviewEligible(r, voice?.planFormsByVoice !== false)).map(r => r.id) : []) : [];
+  const inboxClient = inboxCandidates.length ? formClient : undefined;
+  const inboxScope = JSON.stringify(inboxCandidates);
+  useLayoutEffect(() => {
+    inboxClient?.setInboxGeneration(crypto.randomUUID());
+    return () => inboxClient?.setInboxGeneration(undefined);
+  }, [inboxClient, inboxScope]);
+  useLayoutEffect(() => inboxClient?.offer("inbox", instance => {
+    setVoiceInbox(instance);
+    openConversationInbox();
+  }, () => setVoiceInbox(undefined)), [inboxClient, openConversationInbox]);
+
   // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
   // snooze is holding back while the Stuck category is on (`inboxFigures`).
   const inboxRulesControls = useMemo(
@@ -3752,7 +4212,7 @@ export function App(): React.JSX.Element {
     () => (inboxRules ? inboxFigures(attention, { snoozedQuestions: snoozed.length }) : null),
     [inboxRules, attention, snoozed.length],
   );
-  const snoozedFigure = titleBarFigures ? titleBarFigures.snoozed : snoozed.length;
+  const snoozedFigure = titleBarFigures ? titleBarFigures.snoozed : snoozed.length + (attention.snoozedWorkflowRuns?.length ?? 0);
   // Under the preview, `need you` and `working` are the Board's own Needs you and Working columns
   // over the whole fleet: every session, unfiltered and with drawer residents in, placed with the
   // same inputs as `stalledDrawn`, so a search or the drawer never changes them.
@@ -3767,13 +4227,17 @@ export function App(): React.JSX.Element {
           blockedPlacement,
           awaiting: awaitingIds,
           stalls: stalledById,
+          workflowInboxLinks,
         })
       : null),
     [inboxRules, sessions, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents,
-      blockedPlacement, awaitingIds, stalledById],
+      blockedPlacement, awaitingIds, stalledById, workflowInboxLinks],
   );
   // The `need you` tooltip: what it counts, and why a Needs you session adds no ask, from the
   // fold's own inputs. While the inbox is held the hold is the one cause it names.
+  const needYou = workflowInbox
+    ? workflowNeedYou(attention, titleBarCounts?.needYouIds ?? sessions.filter(s => stateDisplay(s).tone === "attention").map(s => s.id))
+    : titleBarCounts?.needYou ?? counts.attention;
   const needYouTip = useMemo(() => {
     if (!titleBarCounts || !titleBarFigures) return undefined;
     const gaps = attentionInput === null
@@ -3784,8 +4248,8 @@ export function App(): React.JSX.Element {
           () => foldAttention({ ...attentionInput, categories: undefined }),
           new Set(snoozed.map((entry) => entry.session.id)),
         );
-    return needYouTooltip({ needYou: titleBarCounts.needYou, filtered: fleetQuery !== "", held: attentionHeld, gaps });
-  }, [titleBarCounts, titleBarFigures, attentionInput, attentionHeld, snoozed, fleetQuery]);
+    return needYouTooltip({ needYou, workflow: needYou !== titleBarCounts.needYou, filtered: fleetQuery !== "", held: attentionHeld, gaps });
+  }, [needYou, titleBarCounts, titleBarFigures, attentionInput, attentionHeld, snoozed, fleetQuery]);
   const reportsById = useMemo(() => new Map(reports.map((report) => [report.id, report])), [reports]);
   // The band's report as the window's state moves on: followed to its replacement, and gone once
   // a Reports row lists it (`pinnedToShow`).
@@ -3890,8 +4354,9 @@ export function App(): React.JSX.Element {
   // focused column is drawn as the rail in full whatever the overview had folded, so its rows
   // have to stay walkable there.
   const { collapsedBoardColumns: collapsedColumns, boardSidebarAllSessions } = useUiConfig();
+  const replyDeliveryFailureCount = focusedInbox && repliesOn ? voiceReplyDeliveryFailures.length : 0;
   const hasAnswers = attention.total > 0;
-  const hasOtherInboxItems = attention.toRead > 0 || snoozedFigure > 0;
+  const hasOtherInboxItems = attention.toRead > 0 || snoozedFigure > 0 || replyDeliveryFailureCount > 0;
   // A filter can hide the selected detail without clearing the saved drill-in intent.
   // Navigation follows the overview that BoardView renders until a detail is visible again.
   const boardDetailOpen = layout === "board" && boardOpen && selected !== null;
@@ -4056,7 +4521,7 @@ export function App(): React.JSX.Element {
 
   const modalSession = reviewSessionId ? sessions.find((s) => s.id === reviewSessionId) : null;
   const modalReviews = modalSession
-    ? pendingReviews.filter((r) => r.sessionId === modalSession.id && (!reviewRequest?.questionId || r.id === reviewRequest.questionId))
+    ? selectSessionModalReviews(pendingReviews, modalSession.id, attentionDismissals.dismissed, reviewRequest?.questionId)
     : [];
   // A menu the session is parked on is answered in the same modal as its reviews: a resident
   // card's menu row opens it, as its review rows do.
@@ -4511,6 +4976,8 @@ export function App(): React.JSX.Element {
     }),
     awaitingIds,
     stalledById,
+    workflowInboxLinks,
+    onOpenInboxItem: focusEntryKey => setInbox({ focusSessionId: null, focusEntryKey }),
     onDismissStall: dismissStall,
     residentReplacementBySession,
     onFocusSession: focusSession,
@@ -4695,7 +5162,7 @@ export function App(): React.JSX.Element {
       if (
         route.page !== "voice-card" && chord === bindings.settingsSearch &&
         (!typing || chordHasCommandModifier(bindings.settingsSearch)) &&
-        overlaysRef.current.onlyOpen(OVERLAY_IDS.palette)
+        overlaysRef.current.openEntries.every((entry) => entry.id === OVERLAY_IDS.palette || entry.id === OVERLAY_IDS.whatsNew)
       ) {
         e.preventDefault();
         setPaletteOpen((open) => {
@@ -4798,7 +5265,7 @@ export function App(): React.JSX.Element {
         residentActionsRef.current.toggleSurface();
         return;
       }
-      // `i` toggles the Inbox (the `inbox-title-bar` preview), from every page, as the title-bar
+      // `i` toggles the Inbox (the `inbox-title-bar` flag), from every page, as the title-bar
       // mark it stands for does. It stands down while typing, while renaming, and under any other
       // overlay; `onlyOpen` is the Sitrep chord's pattern, which lets it close its own. In a
       // conversation it opens on that session's first pending item (a session-targeted open);
@@ -4968,8 +5435,8 @@ export function App(): React.JSX.Element {
       // The Console's stage dock is a row of ordinary buttons, so Tab and Shift+Tab move along
       // it natively. Without this they would act as they do on a rail row: Tab dives into the
       // reader and Shift+Tab cycles the selected session's permission mode, so a keyboard could
-      // never get from Intake to Backlog. The achievement ribbon's View and dismiss buttons are
-      // reached the same way.
+      // never get from Intake to Backlog. The achievement ribbon also relies on native Tab order
+      // between its buttons.
       // In the Idle preview, Tab enters a section's controls and rows natively.
       // Once a row has focus, Tab and Shift+Tab keep their session shortcuts.
       const inIdleSections = Boolean(target?.closest(".has-idle-sections"));
@@ -4980,7 +5447,8 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") || (inIdleSections && !target?.closest(".rail-row"))
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") ||
+        (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
       if (readerSession && !typing) {
@@ -5659,51 +6127,193 @@ export function App(): React.JSX.Element {
     }
   }, [openVoiceQuestion, setReviewSessionId, consumeVoiceQuestion, route.page]);
 
-  const voiceCardHost = <VoiceHintsContext.Provider value={voiceHints}><VoiceCardHost cards={voiceCards} fadingCards={fadingVoiceCards}
-    surface={route.page === "voice-card" ? route.placement : surfaceRoot && voicePlacement !== "toast" ? voicePlacement : undefined}
-    sound={alertSettings.sound} notifications={alertSettings.notifications}
-    actions={{ speechJob: voice?.speech?.job, sessions, roster: voiceRoster, reviews: pendingReviews, setVoiceCardRetention, dismiss: dismissVoiceCard,
-      openRecentlyHeard: () => trayHistory ? openTrayHistory() : openSettingsAnchor("voice", "voice/heard"),
-      openQuestion: (sessionId, questionId) => { if (surfaceRoot) window.missionDesktop?.revealVoiceDashboard?.(); navigate({ page: "fleet" }, allowed => {
+  const voiceCardActions = (revealDashboard: boolean): VoiceCardActions => ({
+    speechJob: voice?.speech?.job,
+    sessions,
+    roster: voiceRoster,
+    reviews: pendingReviews,
+    setVoiceCardRetention,
+    dismiss: dismissVoiceCard,
+    openRecentlyHeard: () => trayHistory ? openTrayHistory() : openSettingsAnchor("voice", "voice/heard"),
+    openQuestion: (sessionId, questionId) => {
+      if (revealDashboard) window.missionDesktop?.revealVoiceDashboard?.();
+      navigate({ page: "fleet" }, allowed => {
         if (allowed) setReviewRequest({ sessionId, questionId });
-      }); },
-      followUp: async taskId => {
-        const id = newRequestId();
-        pendingVoiceFollowUp.current = id;
-        const superseded = { ok: false, error: "Another Dispatch opening took precedence." };
-        const task = await api.voiceFollowUpRepository(taskId);
-        if (pendingVoiceFollowUp.current !== id) return superseded;
-        if (!task.ok || !task.repoRoot) return { ok: false, error: task.error ?? "The task repository is unavailable." };
-        const repoRoot = task.repoRoot;
-        if (surfaceRoot) window.missionDesktop?.revealVoiceDashboard?.();
-        return new Promise(resolve => navigate({ page: "fleet" }, allowed => {
-          if (pendingVoiceFollowUp.current !== id) return resolve(superseded);
-          if (allowed) requestDispatch({ kind: "new", followUp: { id, repoRoot } });
-          resolve(allowed ? { ok: true } : { ok: false, error: "Follow-up stayed closed. Your draft is still open." });
-        }));
-      },
-      relaunch: async (target, requestId) => {
-        const profile = residentProfiles.find(p => "resident:" + p.id === target.key);
-        if (!profile) return { ok: false, error: "The resident profile is unavailable." };
-        const { defaultRepoRoot, additionalRepoRoots } = profile.settings.workspace;
-        const result = await launchResident(profile.id, { repoRoot: defaultRepoRoot, additionalRepoRoots, requestId, answerWhen: "accepted" }, { profile });
-        return result.state === "failed" || result.state === "refused" ? { ok: false, error: result.error } : { ok: true };
-      },
-    }} /></VoiceHintsContext.Provider>;
+      });
+    },
+    followUp: async taskId => {
+      const id = newRequestId();
+      pendingVoiceFollowUp.current = id;
+      const superseded = { ok: false, error: "Another Dispatch opening took precedence." };
+      const task = await api.voiceFollowUpRepository(taskId);
+      if (pendingVoiceFollowUp.current !== id) return superseded;
+      if (!task.ok || !task.repoRoot) return { ok: false, error: task.error ?? "The task repository is unavailable." };
+      const repoRoot = task.repoRoot;
+      if (revealDashboard) window.missionDesktop?.revealVoiceDashboard?.();
+      return new Promise(resolve => navigate({ page: "fleet" }, allowed => {
+        if (pendingVoiceFollowUp.current !== id) return resolve(superseded);
+        if (allowed) requestDispatch({ kind: "new", followUp: { id, repoRoot } });
+        resolve(allowed ? { ok: true } : { ok: false, error: "Follow-up stayed closed. Your draft is still open." });
+      }));
+    },
+    relaunch: async (target, requestId) => {
+      const profile = residentProfiles.find(p => "resident:" + p.id === target.key);
+      if (!profile) return { ok: false, error: "The resident profile is unavailable." };
+      const { defaultRepoRoot, additionalRepoRoots } = profile.settings.workspace;
+      const result = await launchResident(profile.id, { repoRoot: defaultRepoRoot, additionalRepoRoots, requestId, answerWhen: "accepted" }, { profile });
+      return result.state === "failed" || result.state === "refused" ? { ok: false, error: result.error } : { ok: true };
+    },
+  });
+
+  const legacyVoiceCardHost = <VoiceHintsContext.Provider value={voiceHints}><VoiceCardHost cards={voiceCards} fadingCards={fadingVoiceCards}
+    surface={route.page === "voice-card" ? route.placement : surfaceRoot && voicePlacement !== "toast" ? voicePlacement : undefined}
+    operations={voiceCardOperations}
+    sound={alertSettings.sound} notifications={alertSettings.notifications}
+    actions={voiceCardActions(Boolean(surfaceRoot))} /></VoiceHintsContext.Provider>;
+
+  const renderPartitionedVoiceHosts = () => {
+    const muteFailureNotice = (originZone?: VoiceInWindowZone): VoiceMuteFailureNotice | null =>
+      voiceMuteFailure ? { message: voiceMuteFailure.message, onDismiss: voiceMuteFailure.dismiss, originZone } : null;
+    const nowMs = performance.now();
+    const activeCountdowns = [...voiceCards.values()].filter(
+      (card) => card.state === "pending" && (voiceCardDeadline(card) ?? 0) > nowMs,
+    );
+    const pillActive = partitionedVoice.pillCards.size > 0 || partitionedVoice.pillHasMuteFailure;
+    const popoverActive = partitionedVoice.popoverCards.size > 0 || partitionedVoice.popoverHasMuteFailure;
+    const compactZones = voiceStackCollisions?.compactZones ?? new Set<VoiceInWindowZone>();
+    const compactLanes = voiceStackCollisions?.compactLanes ?? [];
+
+    return <VoiceHintsContext.Provider value={voiceHints}>
+      <div className="sr-only" role="region" aria-live="polite" aria-relevant="additions" aria-label="Voice countdown">
+        {activeCountdowns.map((card) => (
+          <CountdownAnnouncement key={JSON.stringify([card.id, card.deadline])} card={card} deadline={voiceCardDeadline(card)!} />
+        ))}
+      </div>
+      {pillActive && pillRoot && (
+        <VoiceCardOutlet root={pillRoot} placement="pill" hidden={false}>
+          <VoiceCardHost
+            cards={partitionedVoice.pillCards}
+            fadingCards={fadingVoiceCards}
+            surface="pill"
+            muteFailure={partitionedVoice.pillHasMuteFailure ? muteFailureNotice() : null}
+            operations={voiceCardOperations}
+            suppressLiveRegion
+            disableHostNotifications
+            allowCoLocatedNotices
+            sound={alertSettings.sound}
+            notifications={alertSettings.notifications}
+            actions={voiceCardActions(true)}
+          />
+        </VoiceCardOutlet>
+      )}
+      {popoverActive && popRoot && (
+        <VoiceCardOutlet root={popRoot} placement="popover" hidden={historyOpen}>
+          <VoiceCardHost
+            cards={partitionedVoice.popoverCards}
+            fadingCards={fadingVoiceCards}
+            surface="popover"
+            muteFailure={partitionedVoice.popoverHasMuteFailure ? muteFailureNotice() : null}
+            operations={voiceCardOperations}
+            suppressLiveRegion
+            disableHostNotifications
+            sound={alertSettings.sound}
+            notifications={alertSettings.notifications}
+            actions={voiceCardActions(true)}
+          />
+        </VoiceCardOutlet>
+      )}
+      {[...partitionedVoice.inWindow.entries()].map(([zone, bucket]) => {
+        if (compactZones.has(zone)) return null;
+        const placed = voiceStackCollisions?.zones.get(zone);
+        const stackStyle: Record<string, string | number> = {
+          "--voice-stack-z": 70 + bucket.priority,
+        };
+        if (placed) {
+          stackStyle["--voice-stack-max-h"] = `${placed.maxHeight}px`;
+          if (placed.collisionTop !== undefined) stackStyle["--voice-stack-collision-top"] = `${placed.collisionTop}px`;
+          if (placed.collisionBottom !== undefined) stackStyle["--voice-stack-collision-bottom"] = `${placed.collisionBottom}px`;
+        }
+        return (
+          <VoiceCardHost
+            key={`zone:${zone}`}
+            zone={zone}
+            cards={bucket.cards}
+            fadingCards={fadingVoiceCards}
+            cardOriginZones={partitionedVoice.cardOriginZones}
+            muteFailure={bucket.hasMuteFailure ? muteFailureNotice(zone) : null}
+            operations={voiceCardOperations}
+            suppressLiveRegion
+            disableHostNotifications
+            stackStyle={stackStyle as React.CSSProperties}
+            sound={alertSettings.sound}
+            notifications={alertSettings.notifications}
+            actions={voiceCardActions(false)}
+          />
+        );
+      })}
+      {compactLanes.map((lane) => {
+        const laneCards = new Map<string, DashboardVoiceCard>();
+        let laneMuteFailure: VoiceMuteFailureNotice | null = null;
+        for (const zone of lane.zones) {
+          const bucket = partitionedVoice.inWindow.get(zone);
+          if (!bucket) continue;
+          for (const [id, card] of bucket.cards) laneCards.set(id, card);
+          if (bucket.hasMuteFailure && !laneMuteFailure) laneMuteFailure = muteFailureNotice(zone);
+        }
+        if (laneCards.size === 0 && !laneMuteFailure) return null;
+        const stackStyle: Record<string, string> = {
+          "--voice-compact-left": `${lane.left}px`,
+          "--voice-compact-width": `${lane.width}px`,
+          "--voice-compact-top": `${lane.top}px`,
+          "--voice-compact-max-h": `${lane.maxHeight}px`,
+        };
+        return (
+          <VoiceCardHost
+            key={`compact:${lane.id}`}
+            compactLane
+            cards={laneCards}
+            fadingCards={fadingVoiceCards}
+            cardOriginZones={partitionedVoice.cardOriginZones}
+            muteFailure={laneMuteFailure}
+            operations={voiceCardOperations}
+            suppressLiveRegion
+            disableHostNotifications
+            stackStyle={stackStyle as React.CSSProperties}
+            sound={alertSettings.sound}
+            notifications={alertSettings.notifications}
+            actions={voiceCardActions(false)}
+          />
+        );
+      })}
+    </VoiceHintsContext.Provider>;
+  };
   const history = <><HeldReplies summary={voice?.callHold} roster={voiceRoster} mode={voice?.mode} />
     <RecentlyHeard roster={voiceRoster} mode={voice?.mode ?? "off"} /></>;
 
   return (
     <OverlayHost value={overlays}>
       <FeatureFlagsContext.Provider value={featureFlags}>
+      <ShaperSignInProvider signIns={shapingSignIns} config={shaping}>
+      <ShapingRunAllProvider>
+      <RepoCloneRevisionContext.Provider value={repoCloneRevision}>
       <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
       <HeldSessionsContext.Provider value={heldIds}>
+      <UnstartedWorkflowsContext.Provider value={unstartedWorkflows}>
       <PausedResidentsContext.Provider value={pausedResidents}>
+      <CleanupContext.Provider value={worktreeCleanupAttention}>
+      <AttentionDismissalsContext.Provider value={attentionDismissals.dismissed}>
       <ResidentNamesContext.Provider value={residentNames}>
       <LiveSessionsContext.Provider value={sessions}>
-      <VoiceWindowProvider enabled={spokenNames && !standalone} state={voice} acknowledgeVoiceMode={acknowledgeVoiceMode} openSetup={openVoiceSetup}>
-      <VoiceAnswersContext.Provider value={voiceHints ? { planFormsByVoice: voice?.planFormsByVoice ?? true, answers: voiceAnswers, windowId: connected ? voiceWindowId : undefined } : null}>
+      <VoiceWindowProvider
+        enabled={spokenNames && !standalone}
+        state={voice}
+        acknowledgeVoiceMode={acknowledgeVoiceMode}
+        openSetup={openVoiceSetup}
+        routeFailureToNotices={independentVoicePlacement}
+        onMuteFailureChange={setVoiceMuteFailure}
+      >
+      <VoiceAnswersContext.Provider value={voiceHints ? { conversation: voice?.conversation, questionFor, planFormsByVoice: voice?.planFormsByVoice ?? true, answers: voiceAnswers, windowId: connected ? voiceWindowId : undefined } : null}>
       <VoiceRosterContext.Provider value={voiceRoster}>
       <InboxReplyBoxesContext.Provider value={inboxReplyBoxes}>
       <LaunchFailureProvider value={launchFailureControls}>
@@ -5715,8 +6325,10 @@ export function App(): React.JSX.Element {
       >
       {!standalone && <ContextMenuHost ref={contextMenuRef} />}
       <div className={route.page === "voice-card" ? `voice-standalone voice-${route.placement}` : `app app-${layout}`} role={standalone ? "main" : undefined}>
-        {spokenNames && <VoiceCardOutlet root={voiceCards.size ? surfaceRoot : null} placement={voicePlacement}
-          hidden={voicePlacement === "popover" && historyOpen}>{voiceCardHost}</VoiceCardOutlet>}
+        {spokenNames && (independentVoicePlacement
+          ? renderPartitionedVoiceHosts()
+          : <VoiceCardOutlet root={voiceCards.size ? surfaceRoot : null} placement={voicePlacement}
+              hidden={voicePlacement === "popover" && historyOpen}>{legacyVoiceCardHost}</VoiceCardOutlet>)}
         {historyOpen && popRoot && voicePortal(popRoot, <div className="voice-standalone voice-popover">{history}</div>)}
         {!standalone && <>
         <VoiceIndicator id="edge" />
@@ -5731,7 +6343,7 @@ export function App(): React.JSX.Element {
           connected={connected}
           keepAwake={keepAwakeStatus}
           sessions={sessions.length}
-          attention={titleBarCounts ? titleBarCounts.needYou : counts.attention}
+          attention={needYou}
           working={titleBarCounts ? titleBarCounts.working : counts.working}
           {...(needYouTip !== undefined ? { needYouTip } : {})}
           {...(titleBarFigures
@@ -5740,12 +6352,13 @@ export function App(): React.JSX.Element {
                 // dismissals, or unknown snoozes under the preview. The Inbox it opens and the
                 // `need you` tooltip read the same predicate, so none of them claims an all-clear
                 // while the others say the inbox is held.
-                inboxMark: { figures: titleBarFigures, held: attentionHeld },
+                inboxMark: { figures: titleBarFigures, held: attentionHeld, replyFailures: replyDeliveryFailureCount },
               }
             : {})}
           inbox={attention.total}
           snoozed={snoozedFigure}
           toRead={attention.toRead}
+          replyFailures={replyDeliveryFailureCount}
           inboxUnavailable={attentionDismissals.dismissed === null && attentionDismissals.unreadable}
           onOpenInbox={() => setInbox({ focusSessionId: null })}
           didNotStart={launchFailureGroups.length}
@@ -5826,6 +6439,7 @@ export function App(): React.JSX.Element {
           onReload={() => window.location.reload()}
         />
         <SetupBanner view={setup.view} onDismiss={setup.dismissBanner} />
+        <ShaperSignInLapseBanner setup={setup.view} />
         <FleetPauseBanner />
         <StorageBanner health={storageHealth} />
         <OrganizationTelemetryNotice
@@ -6024,16 +6638,24 @@ export function App(): React.JSX.Element {
           achievements={route.page === "achievements" && achievementsFlag ? (
             <AchievementsPage {...(route.item ? { item: route.item } : {})} />
           ) : null}
-          voice-practice={route.page === "voice-practice" && spokenNames ? (
+          voice-practice={route.page === "voice-practice" ? (
             <VoicePracticePage
+              enabled={hasSnapshot ? spokenNames : null}
+              returnTo={practiceReturn}
+              practiceClosure={practiceClosure}
+              onStepChange={setPracticeReturn}
+              onOpenVoiceSetup={openVoiceSetup}
               voice={voice}
               voiceSettings={voiceConfig}
               tasks={tasks}
               questions={pendingReviews}
               onOpenQuestion={openInboxOn}
               onCloseQuestion={closeInboxOn}
-              onOpenVoiceSettings={() => navigate({ page: "settings", category: "voice" })}
-              onExit={() => navigate({ page: "fleet" })}
+              onOpenVoiceSettings={(anchor) => openSettingsAnchor("voice", anchor)}
+              onExit={() => {
+                setPracticeReturn(null);
+                navigate({ page: "fleet" });
+              }}
             />
           ) : null}
           shipped={
@@ -6046,10 +6668,11 @@ export function App(): React.JSX.Element {
           }
           settings={(
             <SettingsPage
+              onReturnToPractice={practiceReturn ? () => navigate({ page: "voice-practice" }) : undefined}
+              onReturnToInbox={inboxReturn ? returnToInbox : undefined}
               voiceConfig={voiceConfig}
               featureFlagsSettings={featureFlagsSettings}
               shapingSettings={shapingSettings}
-              shapingSignIns={shapingSignIns}
               reportMutes={reportMutes}
               replyMutes={repliesOn ? replyMutes : undefined}
               voice={voice}
@@ -6092,11 +6715,14 @@ export function App(): React.JSX.Element {
                 focusSession(sessionId);
                 setIntentTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
               }}
+              // Task shaping's last shaped launch: the fleet, that session.
+              onOpenSession={(sessionId) => focusSession(sessionId)}
               onOpenForemanProfile={() => navigate({
                 page: "library",
                 shelf: "personas",
                 assetId: "foreman",
               })}
+              voiceNavigation={voiceNavigation}
               jump={settingsJump}
             />
           )}
@@ -6352,6 +6978,13 @@ export function App(): React.JSX.Element {
                 Start a {agentList(visibleAgentTypes(resolveFeatureFlag(GEMINI_INTEGRATION_FLAG_ID, featureFlags)))} session in a terminal pane and it will appear
                 here.
               </p>
+              {noRepositories && (
+                <FirstRunFleetActions
+                  onDispatch={openDispatch}
+                  onSetUpRepositories={openRepositorySetup}
+                  onRepositoriesFound={refreshSetupReading}
+                />
+              )}
               {/* The stream can be reconnecting behind this screen, which looks identical to
                   "nothing is running" - so the way out of a stale view is printed here rather
                   than left for the operator to guess. */}
@@ -6396,7 +7029,7 @@ export function App(): React.JSX.Element {
           )}
           overlays={(
             <>
-              {/* In the slot every page shares: Restart on new profile offers it from the
+              {/* In the slot every page shares: Restart offers it from the
                   Residents page and the dock as well as the fleet. */}
               {completeSession && (
                 <CompleteModal
@@ -6405,8 +7038,10 @@ export function App(): React.JSX.Element {
                   tourOutcome={
                     completeSession.task?.id === seeWorkTourTaskId ? "Tour demo" : undefined
                   }
-                  lead={restartPromptSessionId === completeSession.id
-                    ? "Restart ended this session's run and is moving the resident to its new profile revision. This session stays open: complete it now, or cancel to keep it - its band keeps this offer."
+                  lead={restartPrompt?.sessionId === completeSession.id
+                    ? restartPrompt.sameProfile
+                      ? "Restart ended this session's run and is starting a replacement. You can complete this session now or leave it open and complete it later from its resident banner."
+                      : "Restart ended this session's run and is moving the resident to its new profile revision. This session stays open: complete it now, or cancel to keep it - its band keeps this offer."
                     : undefined}
                   resident={completeResident}
                   onCompleted={() => { episodeHistory.refresh(); onKilled(completeSession.id); }}
@@ -6424,6 +7059,27 @@ export function App(): React.JSX.Element {
                 stores={paletteStores}
               />
 
+              {/* Centered What's new deck: sits behind any active tour, tour picker, or higher-priority
+                  dialog, surfacing automatically once that layer closes. */}
+              {route.page === "fleet"
+                && whatsNew.length > 0
+                && !tourPickerOpen
+                && !activeTour
+                && !nonWhatsNewOverlayOpen && (
+                  <WhatsNew
+                    cards={whatsNew}
+                    shortcutsReady={connected && hasSnapshot}
+                    canOpenShortcut={canOpenCardShortcut}
+                    onAcknowledged={(card, category) => {
+                      removeWhatsNewCard(card.id);
+                      if (category && canOpenCardShortcut(card, category)) navigate({ page: "settings", category });
+                    }}
+                    onAcknowledgedAll={removeWhatsNewCards}
+                  />
+                )}
+
+              <OperatorNamePrompt pending={namePromptPending && !activeTour && !tourPickerOpen
+                && overlays.openEntries.every((entry) => entry.id === OVERLAY_IDS.operatorName || entry.id === OVERLAY_IDS.whatsNew)} />
               {tourPickerOpen && (
                 <TourPicker entries={catalog} featuredId={tourPickerFeatured} enabled={showToursOnStartup}
                   hydrated={tourPreferenceHydrated} saving={tourPreferenceSaving}
@@ -6440,6 +7096,7 @@ export function App(): React.JSX.Element {
 
               {inbox && (
                 <AttentionInbox
+                  voiceFill={inboxClient && voiceInbox ? { client: inboxClient, instance: voiceInbox } : undefined}
                   fold={attention}
                   focusSessionId={inbox.focusSessionId}
                   {...(inbox.focusItemId ? { focusItemId: inbox.focusItemId } : {})}
@@ -6450,19 +7107,36 @@ export function App(): React.JSX.Element {
                   onDismiss={attentionDismissals.dismiss}
                   onClose={() => setInbox(null)}
                   onOpenEnsemble={openEnsembleRun}
-                  onOpenSession={focusSession}
+                  onOpenSession={(sessionId) => {
+                    if (sessionId === copilotSession?.id) openCopilotConsole();
+                    else focusSession(sessionId);
+                  }}
+                  onOpenWorktreeSettings={() => openSettingsAnchor("worktrees", "worktrees/automatic-cleanup")}
                   onOpenPipelineCommission={openPipelineCommission}
                   onShowLaunchFailure={showLaunchFailure}
                   onComplete={setCompleteSessionId}
                   onReplyBox={noteInboxReplyBox}
                   reports={reportControls}
                   replies={repliesOn ? replyControls : undefined}
+                  replyDeliveryFailures={repliesOn ? voiceReplyDeliveryFailures : []}
+                  onDismissReplyDeliveryFailure={
+                    repliesOn
+                      ? async (id) => {
+                          const outcome = await api.dismissVoiceReplyFailure(id);
+                          return outcome.ok ? null : outcome.error ?? "Could not dismiss that notice";
+                        }
+                      : undefined
+                  }
+                  liveSessionIds={new Set(streamSessions.map((session) => session.id))}
                   held={attentionHeld}
                   pinned={pinnedBand}
                   files={files}
                   // The question stays pending; "to answer" brings the operator back to decide.
                   onOpenPath={openSessionPathOnFleet}
                   rules={inboxRules ? inboxRulesControls : undefined}
+                  workflowRules={workflowInbox ? inboxRulesControls : undefined}
+                  initialView={inbox.restoreView ?? null}
+                  onOpenInboxSettings={openInboxSettings}
                 />
               )}
               {/* Open report: an agent report's attached document, from its stored copy. Opened from
@@ -6671,9 +7345,14 @@ export function App(): React.JSX.Element {
         )}
         <VoiceIndicator id="floating" />
         <VoiceIndicator id="status-line" />
+        {connected && hasSnapshot && speakerOverlayOn && voice && <SpeakerOverlay key={voice.modeVersion?.source} voice={voice}
+          daemonClockSample={daemonClockSample} />}
         </>}
         <DispatchLayer
           opening={dispatchOpening}
+          formClient={!activeTour && !dispatchRefusal && (!dispatchRequest || (dispatchRequest.kind === "new" && !dispatchRequest.followUp))
+            && (!overlays.anyOpen || overlays.onlyOpen(OVERLAY_IDS.dispatch)) ? formClient : undefined}
+          onVoiceOpen={openDispatch}
           suspended={standalone}
           repairFollowUpId={dispatchRequest?.kind === "repair-follow-up" ? dispatchRequest.followUp.id : undefined}
           tasks={tasks}
@@ -6681,6 +7360,7 @@ export function App(): React.JSX.Element {
           personas={personas}
           workflowSummaries={workflowSummaries}
           foremanEnabled={foreman.config?.enabled ?? false}
+          backlogTrust={backlogTrust}
           harnessesRevision={harnessesRevision}
           stackingDefault={settingsStatus?.shipping.stacking}
           pipelinesRevision={
@@ -6701,6 +7381,10 @@ export function App(): React.JSX.Element {
             if (followUpRequest?.followUp) requestDispatch({ kind: "repair-follow-up", followUp: followUpRequest.followUp });
             openEnvironmentFix(check);
           }}
+          onOpenRepositorySetup={() => {
+            if (followUpRequest?.followUp) requestDispatch({ kind: "repair-follow-up", followUp: followUpRequest.followUp });
+            openRepositorySetup();
+          }}
           onEnsembleLaunched={openEnsembleRun}
           residentProfiles={residentProfiles}
           onEditResidentProfile={(profileId) =>
@@ -6716,10 +7400,16 @@ export function App(): React.JSX.Element {
       </VoiceWindowProvider>
       </LiveSessionsContext.Provider>
       </ResidentNamesContext.Provider>
+      </AttentionDismissalsContext.Provider>
+      </CleanupContext.Provider>
       </PausedResidentsContext.Provider>
+      </UnstartedWorkflowsContext.Provider>
       </HeldSessionsContext.Provider>
       </FleetPauseContext.Provider>
       </ModelCatalogProvider>
+      </RepoCloneRevisionContext.Provider>
+      </ShapingRunAllProvider>
+      </ShaperSignInProvider>
       </FeatureFlagsContext.Provider>
     </OverlayHost>
   );

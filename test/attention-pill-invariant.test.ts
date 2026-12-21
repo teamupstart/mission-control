@@ -1,3 +1,4 @@
+import { ladderDetail } from "./helpers/workflow-ladder.ts";
 /**
  * What is at stake: the two amber figures in the topbar must not contradict each other.
  *
@@ -217,7 +218,7 @@ test("App's `summarize` is still the derivation this file re-implements", () => 
   assert.match(app, /inbox=\{attention\.total\}/);
 });
 
-// ---- Under the `inbox-title-bar` preview ----
+// ---- Under the `inbox-title-bar` flag ----
 //
 // One rule, stated in counted amber actions: `asks >=` the number of Needs you sessions (the
 // Board's own column count) holding at least one counted action. A counted action is a row the
@@ -341,7 +342,7 @@ test("preview: the need you tooltip names each cause of a gap, and never a repor
   assert.equal(off.figures.asks, 0);
   assert.equal(off.bubbles.needYou, 1);
   assert.deepEqual([...off.gaps.categories], [["parkedMenus", 1]]);
-  assert.equal(off.tip, "1 session in Needs you across the whole fleet. 1 is parked on a menu, which your Inbox categories leave out");
+  assert.equal(off.tip, "1 session in Needs you across the whole fleet. 1 is parked on a menu, which your Inbox categories leave out. Open the inbox");
 
   // Pipelines off, worded as the plan names it.
   const pipelines = preview({
@@ -354,7 +355,7 @@ test("preview: the need you tooltip names each cause of a gap, and never a repor
   const snoozes = new Map([["stuck:s-stuck", { rule: "silent-working", until: NOW + 60_000 }]]) as AttentionInput["snoozes"];
   const snoozed = preview({ sessions: [amberStuck()], reviews: [], ensembles: [], stalls: [stuck("s-stuck")], snoozes });
   assert.equal(snoozed.figures.asks, 0);
-  assert.equal(snoozed.tip, "1 session in Needs you across the whole fleet. 1 has only a snoozed item");
+  assert.equal(snoozed.tip, "1 session in Needs you across the whole fleet. 1 has only a snoozed item. Open the inbox");
 
   // A snoozed question names the same cause.
   const snoozedQuestion = preview({ sessions: [amberStuck()], reviews: [], ensembles: [], stalls: [stuck("s-stuck")], snoozes }, new Set(["s-stuck"]));
@@ -367,7 +368,7 @@ test("preview: the need you tooltip names each cause of a gap, and never a repor
     dismissed: new Map([[rule.itemId, rule.occurrence]]),
   });
   assert.equal(dismissed.figures.asks, 0);
-  assert.equal(dismissed.tip, "1 session in Needs you across the whole fleet. 1 has only a dismissed item");
+  assert.equal(dismissed.tip, "1 session in Needs you across the whole fleet. 1 has only a dismissed item. Open the inbox");
 
   // A report is never a cause: Reports off leaves the session's Waiting on you row and action.
   const reports = preview({
@@ -377,13 +378,13 @@ test("preview: the need you tooltip names each cause of a gap, and never a repor
   assert.equal(reports.figures.asks, 1);
   assert.equal(reports.figures.unreadReports, 0);
   assert.equal(reports.gaps, NO_NEED_YOU_GAPS);
-  assert.equal(reports.tip, "1 session in Needs you across the whole fleet");
+  assert.equal(reports.tip, "1 session in Needs you across the whole fleet. Open the inbox");
   assert.doesNotMatch(reports.tip, /report/);
 
   // A Board search adds that the Board is filtered, and nothing else changes.
   assert.equal(
     needYouTooltip({ needYou: 2, filtered: true, held: false, gaps: NO_NEED_YOU_GAPS }),
-    "2 sessions in Needs you across the whole fleet (the Board is filtered)",
+    "2 sessions in Needs you across the whole fleet (the Board is filtered). Open the inbox",
   );
 });
 
@@ -400,7 +401,7 @@ test("preview: while held, asks is the held fold's control requests and the tool
   const bubbles = titleBarBubbles(sessions);
   assert.ok(bubbles.needYouIds.includes("s-ask"), "the question's session still counts in need you");
   const tip = needYouTooltip({ needYou: bubbles.needYou, filtered: false, held: true, gaps: NO_NEED_YOU_GAPS });
-  assert.ok(tip.endsWith(NEED_YOU_HELD_SENTENCE), tip);
+  assert.equal(tip, `1 session in Needs you across the whole fleet. ${NEED_YOU_HELD_SENTENCE}. Open the inbox`);
   assert.doesNotMatch(tip, /snoozed|dismissed|categories/);
 
   // The question alone: a held asks of 0, against 1 over known dismissals.
@@ -408,3 +409,35 @@ test("preview: while held, asks is the held fold's control requests and the tool
   assert.equal(inboxFigures(foldAttention({ sessions: [asking()], reviews: [question], ensembles: [], inboxRules: true })).asks, 1);
 });
 
+
+test("one ask per workflow, including two repositories on one amber session, with no backstop", async () => {
+  const { workflowNeedYou } = await import("../src/shared/inbox/figures.ts");
+  const { workflowSnoozeId } = await import("../src/shared/inbox/fold.ts");
+  const session = mkSession({ state: "awaiting_input" });
+  const run = (id: string, need: "stall" | "owed" | "failed" | "hard", since: number) => ({
+    ...ladderDetail("changes").summary, id, sessionId: session.id,
+    attention: { need, since, cause: "Stopped", stopKey: id + ":stop" },
+  });
+  const first = run("a", "hard", 3);
+  const input = { sessions: [session], reviews: [], ensembles: [], inboxRules: true,
+    workflowRuns: [first, run("b", "stall", 1), run("c", "failed", 4), run("d", "owed", 2), first] };
+  const fold = foldAttention(input);
+  assert.deepEqual(fold.items.map(item => item.id), ["d", "a", "c", "b"].map(id => "workflow-run:" + id));
+  assert.equal(fold.total, 4);
+  assert.equal(workflowNeedYou(fold, [session.id]), fold.total);
+  assert.equal(inboxFigures(fold).bySession.get(session.id)?.blocking, 4);
+  assert.equal(foldAttention({ ...input, categories: { workflowRuns: false } }).total, 0);
+  const itemId = "workflow-run:a";
+  assert.deepEqual(attentionDismissalKeys(fold.items[1]!), [{ itemId, occurrence: "a:stop" }]);
+  assert.equal(foldAttention({ ...input, dismissed: new Map([[itemId, "a:stop"]]) }).total, 3);
+  assert.equal(foldAttention({ ...input, dismissed: new Map([[itemId, "a:old"]]) }).total, 4);
+  const snoozes = new Map([[workflowSnoozeId("a", "a:stop"), { rule: "workflow-run", until: 10 }]]);
+  const later = foldAttention({ ...input, snoozes, now: 5 });
+  assert.equal(later.total, 3);
+  assert.equal(inboxFigures(later).snoozed, 1);
+  assert.equal(later.snoozedWorkflowRuns?.[0]?.run.id, "a");
+  assert.equal(foldAttention({ ...input, snoozes, now: 10 }).total, 4);
+  first.attention.stopKey = "a:new";
+  assert.equal(foldAttention({ ...input, snoozes, now: 5 }).total, 4);
+  assert.equal(foldAttention({ ...input, sessions: [] }).total, 0);
+});

@@ -1,7 +1,11 @@
+import { FORM_RUN_REPLY_LIMIT, privateFormFailure, probeFormSubscription, type FormSubscriptionAccount } from "./form-subscription.ts";
+import { codexSystemSandboxArgs } from "../harness/codex/sdk.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { run } from "../util/exec.ts";
+import { parseReplyObject } from "./structured.ts";
 import { locateExecutable } from "../executables/locator.ts";
 import { processLifetime } from "../platform/process-lifetime.ts";
 import { killLiveCodexSdkRuns, runCodexSdkOneShot, withSystemPrompt, type CodexSdkDeps } from "./codex-sdk.ts";
@@ -14,6 +18,7 @@ import { validateLlmImages } from "./images.ts";
 import { finishReviewConversation } from "./review-conversation.ts";
 import { ProviderFailure } from "./provider-failure.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
+import { liveRun } from "../live-run.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import type { LlmRunOptions, LlmRunner } from "@shared/llm.ts";
 import { reviewCorrectionSpendId, type LlmSpendReport } from "@shared/llm-spend.ts";
@@ -50,7 +55,7 @@ const DEFAULT_TIMEOUT_MS = Number(process.env.MISSION_CODEX_TIMEOUT_MS || 120_00
 const FAILURE_DETAIL_MAX = 300;
 const live = new Set<ChildProcess>();
 /** Schema directories whose runs have not finished, including during synchronous shutdown. */
-const liveSchemaDirs = new Set<string>();
+const liveRunDirs = new Set<string>();
 
 function headlessEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = agentSubprocessEnv(process.env, { loopbackAccess: true });
@@ -86,9 +91,9 @@ function killLiveCodexRuns(): void {
   killLiveCodexSdkRuns();
   // Foreman's SIGINT/SIGTERM path exits synchronously after killing live model runs, so a
   // promise's `finally` is not guaranteed to run. Sweep the exact directories minted by
-  // `materializeSchema` here as well; its ordinary cleanup is idempotent with this path.
-  for (const dir of liveSchemaDirs) rmSync(dir, { recursive: true, force: true });
-  liveSchemaDirs.clear();
+  // `materializeCodexInput` here as well; its ordinary cleanup is idempotent with this path.
+  for (const dir of liveRunDirs) rmSync(dir, { recursive: true, force: true });
+  liveRunDirs.clear();
 }
 
 let exitHooked = false;
@@ -131,10 +136,12 @@ function readCodexEvents(stdout: string): {
   text: string;
   usage: Record<string, unknown> | null;
   threadId: string;
+  completed: boolean;
 } {
   let text = "";
   let usage: Record<string, unknown> | null = null;
   let threadId = "";
+  let completed = false;
   for (const line of stdout.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -146,14 +153,15 @@ function readCodexEvents(stdout: string): {
     }
     if (event.type === "thread.started" && typeof event.thread_id === "string") {
       threadId = event.thread_id;
-    } else if (event.type === "turn.completed" && event.usage && typeof event.usage === "object") {
-      usage = event.usage as Record<string, unknown>;
+    } else if (event.type === "turn.completed") {
+      completed = true;
+      if (event.usage && typeof event.usage === "object") usage = event.usage as Record<string, unknown>;
     } else if (event.type === "item.completed" && event.item && typeof event.item === "object") {
       const item = event.item as Record<string, unknown>;
       if (item.type === "agent_message" && typeof item.text === "string") text = item.text;
     }
   }
-  return { text, usage, threadId };
+  return { text, usage, threadId, completed };
 }
 
 /** One bounded, single-line provider diagnostic, never an agent message or raw stream. */
@@ -219,32 +227,91 @@ function codexProviderFailure(stdout: string): ProviderFailure | null {
   return null;
 }
 
-interface MaterializedSchema {
+function codexPrivateFailure(stdout: string, stderr: string, code: number | null): Error | null {
+  for (const line of stdout.split("\n").reverse()) {
+    try {
+      const event = JSON.parse(line) as Record<string, unknown>;
+      if (event.type !== "turn.failed") continue;
+      const error = event.error;
+      if (typeof error === "string") return privateFormFailure(error);
+      if (!error || typeof error !== "object") return privateFormFailure("");
+      const detail = error as Record<string, unknown>;
+      return privateFormFailure(typeof detail.message === "string" ? detail.message : "",
+        null, detail.status, detail.resetAt);
+    } catch {
+      // Ignore unrelated CLI output.
+    }
+  }
+  return code === 0 ? null : privateFormFailure(readCodexFailure(stdout) || stderr);
+}
+
+interface MaterializedInput {
   path: string;
   cleanup(): void;
 }
 
 /** Give `codex exec` a schema file whose lifetime is exactly one run. */
-function materializeSchema(schema: Record<string, unknown> | undefined): MaterializedSchema | null {
-  if (!schema) return null;
-  const dir = mkdtempSync(join(tmpdir(), "mission-codex-schema-"));
-  const path = join(dir, "output-schema.json");
+function materializeCodexInput(name: string, value: Record<string, unknown>): MaterializedInput {
+  const dir = mkdtempSync(join(tmpdir(), "mission-codex-input-"));
+  const path = join(dir, name);
   try {
-    writeFileSync(path, JSON.stringify(schema), { encoding: "utf8", mode: 0o600 });
+    writeFileSync(path, JSON.stringify(value), { encoding: "utf8", mode: 0o600 });
   } catch (err) {
     rmSync(dir, { recursive: true, force: true });
     throw err;
   }
-  liveSchemaDirs.add(dir);
+  liveRunDirs.add(dir);
   return {
     path,
     // `dir` is a unique directory minted above and contains only the file this function
     // wrote. Never broaden this to the shared temp directory or a caller-provided path.
     cleanup: () => {
-      liveSchemaDirs.delete(dir);
+      liveRunDirs.delete(dir);
       rmSync(dir, { recursive: true, force: true });
     },
   };
+}
+
+/**
+ * Bundled Luna includes apply_patch and can force code mode independently of the feature flags.
+ * Read its installed catalog without inference, then pin only the selected model with those
+ * capabilities removed. Failure to load this catalog excludes the transport for the turn.
+ */
+async function privateCodexCatalog(account: FormSubscriptionAccount, model: string, signal: AbortSignal) {
+  const result = await run(account.executable, ["debug", "models", "--bundled"], {
+    signal, cwd: tmpdir(), env: account.env, timeoutMs: 2_000, maxBuffer: 2 * 1024 * 1024, input: "",
+  });
+  signal.throwIfAborted();
+  const catalog = result.code === 0 && !result.outcomeUnknown ? parseReplyObject(result.stdout)?.models : null;
+  const entry = Array.isArray(catalog) ? catalog.find(value => value?.slug === model) : null;
+  if (!entry) throw new Error("Codex form model has no bundled tool profile");
+  return materializeCodexInput("form-model.json", {
+    models: [{
+      ...entry,
+      base_instructions: "Return the form patch requested in the user message.",
+      model_messages: null,
+      shell_type: "disabled",
+      apply_patch_tool_type: null,
+      tool_mode: "direct",
+      experimental_supported_tools: [],
+    }],
+  });
+}
+
+function privateCodexArgs(catalog: MaterializedInput): string[] {
+  const dir = dirname(catalog.path);
+  const config = [
+    'forced_login_method="chatgpt"', 'model_provider="openai"', "mcp_servers={}",
+    "agents.enabled=false", "analytics.enabled=false", "feedback.enabled=false",
+    "tools.update_plan.enabled=false", "tools.experimental_request_user_input.enabled=false",
+    "include_environment_context=false", "project_doc_max_bytes=0", "skills.include_instructions=false",
+    'history.persistence="none"', "features.skip_host_skill_discovery=true",
+    `log_dir=${JSON.stringify(dir)}`, `model_catalog_json=${JSON.stringify(catalog.path)}`,
+    ...["view_image", "image_generation", "goals", "sleep_tool", "hooks", "skill_search",
+      "code_mode", "code_mode_only", "tool_suggest", "memories", "send_message_to_user_async",
+      "current_time_reminder", "token_budget", "runtime_metrics", "step_model_switching"].map(name => `features.${name}=false`),
+  ];
+  return [...codexSystemSandboxArgs(), ...config.flatMap(value => ["-c", value])];
 }
 
 /**
@@ -261,7 +328,7 @@ function materializeSchema(schema: Record<string, unknown> | undefined): Materia
  * calls, so there is no default to be wrong about - but it is also why a run that omits
  * `opts.model` reports an empty id and prices as unknown rather than guessing.
  */
-function reportCodexSpend(opts: LlmRunOptions, { threadId, usage }: ReturnType<typeof readCodexEvents>): void {
+function reportCodexSpend(opts: LlmRunOptions, { threadId, usage }: Pick<ReturnType<typeof readCodexEvents>, "threadId" | "usage">): void {
   // The frozen review owns one correction even if the SDK reports a different thread afterward.
   const resumeId = opts.reviewConversation?.resume;
   const runId = resumeId ? reviewCorrectionSpendId(resumeId) : threadId;
@@ -278,21 +345,29 @@ function reportCodexSpend(opts: LlmRunOptions, { threadId, usage }: ReturnType<t
   if (spendReportIsRecordable(report)) reportLlmSpend(report);
 }
 
-function codexRun(beforeTurn?: () => void): LlmRunner["run"] {
+function codexRun(beforeTurn?: () => void, form?: { account: FormSubscriptionAccount; catalog: MaterializedInput }): LlmRunner["run"] {
   return async (prompt, opts = {}) => {
+    const isolated = opts.isolated === true;
     const grant = opts.grant ?? null;
+    if (isolated && (grant || opts.reviewConversation || (opts.images && opts.images.length > 0))) {
+      throw new Error("codex runner refused isolated call with unsupported options");
+    }
+    const transport = form ? "exec" : resolveCodexTransport();
+    if (isolated && transport !== "exec") {
+      throw new Error("codex SDK transport cannot guarantee an isolated ephemeral call");
+    }
     if (grant) {
       const refusal = grantRefusal(codexRunner.sandbox, grant);
       throw new Error(`codex runner refused the tool grant: ${refusal ?? "unsupported grant"}`);
     }
-    const executable = await locateExecutable("codex", opts.signal);
+    const executable = form ? { path: form.account.executable } : await locateExecutable("codex", opts.signal);
     opts.signal?.throwIfAborted();
     if (!executable) throw new Error('agent binary "codex" not found in the executable environment');
-    // The typed transport, when the operator has selected it. Resolved per call for the
-    // reason every other LLM config read is - a Settings edit must reach the next run
-    // rather than the next daemon restart. It spawns the SAME binary (see `codex-sdk.ts`),
-    // so this is a choice about how the reply is parsed, never about what is executed.
-    if (resolveCodexTransport() === "sdk") {
+    // The typed transport, when the operator has selected it. Resolved once per call before
+    // executable discovery so admission and dispatch cannot diverge if Settings change mid-await.
+    // It spawns the SAME binary (see `codex-sdk.ts`), so this is a choice about how the reply is
+    // parsed, never about what is executed.
+    if (transport === "sdk") {
       const sdk = await runCodexSdkOneShot(prompt, executable.path, opts, codexSdkDeps, beforeTurn);
       // A completed turn incurred its usage even if the thread check rejects its reply.
       reportCodexSpend(opts, sdk);
@@ -302,7 +377,7 @@ function codexRun(beforeTurn?: () => void): LlmRunner["run"] {
     // Open and verify every image before schema materialization and, critically, before
     // the provider process is spawned. Empty and omitted lists preserve the former argv.
     const images = validateLlmImages(opts.images);
-    const schema = materializeSchema(opts.schema);
+    const schema = opts.schema ? materializeCodexInput("output-schema.json", opts.schema) : null;
     try {
       const result = await new Promise<ReturnType<typeof readCodexEvents>>((resolve, reject) => {
         const args = [
@@ -316,11 +391,25 @@ function codexRun(beforeTurn?: () => void): LlmRunner["run"] {
           "-c", 'approval_policy="never"',
           "-c", "features.shell_tool=false",
           "-c", "features.unified_exec=false",
+          ...(isolated ? [
+            "-c", "mcp_servers={}",
+            "-c", "agents.enabled=false",
+            "-c", 'history.persistence="none"',
+            "-c", "include_environment_context=false",
+            "-c", "project_doc_max_bytes=0",
+            "-c", "skills.include_instructions=false",
+            "-c", "features.skip_host_skill_discovery=true",
+            "-c", "features.hooks=false",
+            "-c", "features.memories=false",
+            "-c", "features.code_mode=false",
+            "-c", "features.code_mode_only=false",
+          ] : []),
           // Machine-readable events instead of the human transcript - see `readCodexEvents`.
           // Load-bearing for accounting: an `--ephemeral` run writes no rollout file, so this
           // stream is the only place its token usage is ever stated.
           "--json",
         ];
+        if (form) args.push(...form.account.authArgs, ...privateCodexArgs(form.catalog));
         if (schema) args.push("--output-schema", schema.path);
         if (opts.model) args.push("--model", opts.model);
         // The interactive harness's own launch flag, so the two cannot spell effort differently.
@@ -331,13 +420,14 @@ function codexRun(beforeTurn?: () => void): LlmRunner["run"] {
         for (const image of images) args.push("--image", image.path);
         if (opts.reviewConversation?.resume) args.push("resume", opts.reviewConversation.resume);
         args.push("-");
-        const env = headlessEnv();
+        const env = form ? { ...form.account.env } : headlessEnv();
         const child = (() => {
           try {
+            liveRun.assertCanStart();
             beforeTurn?.();
             return spawn(executable.path, args, {
               ...processLifetime.treeRootOptions,
-              cwd: tmpdir(),
+              cwd: form ? dirname(form.catalog.path) : tmpdir(),
               stdio: ["pipe", "pipe", "pipe"],
               env,
             });
@@ -374,8 +464,22 @@ function codexRun(beforeTurn?: () => void): LlmRunner["run"] {
         }, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
-        child.stdout.on("data", (d: string) => (out += d));
-        child.stderr.on("data", (d: string) => (err += d));
+        const cap = () => {
+          if (!form || Buffer.byteLength(out) + Buffer.byteLength(err) <= FORM_RUN_REPLY_LIMIT) return;
+          killTree(child);
+          done();
+          reject(new Error("Form subscription reply exceeds the limit"));
+        };
+        child.stdout.on("data", (d: string) => {
+          if (settled) return;
+          out += d;
+          cap();
+        });
+        child.stderr.on("data", (d: string) => {
+          if (settled) return;
+          err += d;
+          cap();
+        });
         child.stdin.on("error", () => {});
         child.on("error", (e) => {
           done();
@@ -402,20 +506,37 @@ function codexRun(beforeTurn?: () => void): LlmRunner["run"] {
           if (signal === null && !killed) return;
           done();
           const how = signal ?? (killed ? "on shutdown" : code);
-          reject(codexProviderFailure(out) ?? new Error(`codex exited ${how}: ${codexFailureDetail(out, err)}`));
+          reject(form || isolated ? privateFormFailure("") :
+            codexProviderFailure(out) ?? new Error(`codex exited ${how}: ${codexFailureDetail(out, err)}`));
         });
         child.on("close", (code) => {
+          if (settled) return;
           done();
+          if (form || isolated) {
+            const failure = codexPrivateFailure(out, err, code);
+            if (failure) {
+              reject(failure);
+              return;
+            }
+          }
           if (code !== 0) {
             reject(codexProviderFailure(out) ?? new Error(`codex exited ${code}: ${codexFailureDetail(out, err)}`));
             return;
           }
           const events = readCodexEvents(out);
+          if (form && !events.completed) {
+            reject(new Error("Form subscription stream ended before completion"));
+            return;
+          }
           // Reported BEFORE resolving, so the accounting cannot be skipped by a caller that
           // throws on the value - and after the exit check, so a failed spawn reports nothing.
           reportCodexSpend(opts, events);
           resolve(events);
         });
+        if (form && opts.signal?.aborted) {
+          onAbort();
+          return;
+        }
         child.stdin.end(withSystemPrompt(prompt, opts.systemPrompt));
       });
       finishReviewConversation(opts.reviewConversation, result.threadId);
@@ -440,6 +561,31 @@ export const codexRunner: LlmRunner = {
 
   run: codexRun(),
   withReviewResumeStart: codexRun,
+
+  async prepareFormConversation(signal) {
+    // This SDK constructs a persistent exec and offers no ephemeral turn option.
+    if (resolveCodexTransport() !== "exec") return null;
+    liveRun.assertCanStart();
+    const account = await probeFormSubscription("codex", signal);
+    if (!account || account === "signed-out") return account;
+    return {
+      credential: account.credential,
+      async run(prompt, { schema: _schema, ...opts }) {
+        // Codex strict schemas require all properties; a patch contains changed keys only.
+        // The form service validates every reply against the live patch schema.
+        // This subscription path does not run through the tracked observedRunner.
+        liveRun.assertCanStart();
+        using _operation = liveRun.track();
+        const catalog = await privateCodexCatalog(account, opts.model, opts.signal);
+        try {
+          const text = await codexRun(undefined, { account, catalog })(prompt, { ...opts, role: "voice:form-fill" });
+          return { text, model: opts.model };
+        } finally {
+          catalog.cleanup();
+        }
+      },
+    };
+  },
 
   /**
    * Value a headless run at the same Standard API rates an interactive Codex session is
@@ -478,6 +624,9 @@ export const codexRunner: LlmRunner = {
   // Keep the provider-neutral parse retry until a real conformance test proves that stronger
   // promise; advertising it early would make malformed successful output less recoverable.
   structuredOutput: null,
+  get isolatedCallSupported(): boolean {
+    return resolveCodexTransport() === "exec";
+  },
   sandbox: null,
   litter: null,
   killLiveRuns: killLiveCodexRuns,

@@ -6,9 +6,11 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { beListener, enableVoice } from "../fixtures/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { ServerEvent } from "../../src/shared/types.ts";
+import { DASHBOARD_REQUEST_HEADERS } from "../fixtures/dashboard-request.ts";
 
 /**
  * The Residents drawer: residents leave the Board columns and the Console rail for a drawer on
@@ -33,7 +35,7 @@ async function capture(page: Page, name: string): Promise<void> {
 
 async function request<T>(daemon: DaemonHandle, path: string, body?: unknown, method = "POST"): Promise<T> {
   const response = await fetch(daemon.baseURL + path, body === undefined && method === "GET" ? {} : {
-    method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    method, headers: { "content-type": "application/json", ...DASHBOARD_REQUEST_HEADERS }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
   return response.json() as Promise<T>;
@@ -835,6 +837,7 @@ test("Board and Console placement restores the fleet placement and the dock, liv
   await expectOffFleet(page);
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Placement");
   const picker = page.getByRole("radiogroup", { name: "Where residents live" });
   await expect(picker.getByRole("radio", { name: "Drawer" })).toBeChecked();
   await picker.getByRole("radio", { name: "Board and Console" }).check();
@@ -1119,7 +1122,7 @@ test("the drawer's footer launches a profile, and a profile with no repository l
 
   await expect(edgeTab(page)).toHaveAccessibleName("Open the Residents drawer - 0 live");
   await expect(edgeTab(page).locator(".residents-edge-count")).toHaveCount(0);
-  await expect(edgeTab(page)).toHaveText("⌂");
+  await expect(edgeTab(page).locator(".residents-edge-glyph svg.lucide-home[aria-hidden='true']")).toBeVisible();
 
   await page.keyboard.press("Shift+KeyH");
   const drawer = drawerOf(page);

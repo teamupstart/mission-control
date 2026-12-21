@@ -7,7 +7,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isIdleStall, legacyStallFingerprint, stallFingerprint, type Stall, type StallFacts } from "../src/shared/stall.ts";
 import { inboxStalls, NO_STALLED_DRAWN, NO_STALLED_SESSIONS, stalledSessions } from "../src/web/lib/stalled.ts";
-import { captureStalls, currentStalls } from "../src/web/lib/stalls.ts";
+import { captureStalls, currentStalls, stallsPollSignature } from "../src/web/lib/stalls.ts";
+import { unstartedConfirmationText } from "../src/web/lib/workflow-unstarted.ts";
 import { orderSessions, stalledInOrder } from "../src/web/lib/fleet-order.ts";
 import { attentionDismissalKeys, foldAttention, stallDismissalKey } from "../src/web/lib/attention.ts";
 import type { Session } from "../src/shared/types.ts";
@@ -97,10 +98,10 @@ test("a card and an inbox row dismiss a stall under one key", () => {
   assert.deepEqual(attentionDismissalKeys(row), [stallDismissalKey(session.id, IDLE_WORK)]);
 });
 
-test("Silent while working and an unanswered escalation stay Stuck rows", () => {
-  // The inbox fold as App builds it: the stalls minus the ones Idle drew. A silent-working session
-  // is in Working and an escalation is a decision for a person, so neither is drawn in Idle, and
-  // both keep their rows; the two idle stalls are cards in Idle and are not rows.
+test("an unanswered idle escalation stays a Stuck row while working sessions stay out of the inbox", () => {
+  // The inbox fold as App builds it: the stalls minus the ones Idle drew. Idle stalls are cards in
+  // Idle, a working session's stall is never surfaced in the Inbox, and a non-working escalation
+  // stays an inbox Stuck row.
   const sessions = [
     idleSession("s-idle"),
     idleSession("s-parked"),
@@ -112,7 +113,7 @@ test("Silent while working and an unanswered escalation stay Stuck rows", () => 
   const stuck = fold.items.filter((item) => item.kind === "session_stuck");
   assert.deepEqual(
     stuck.map((item) => (item.kind === "session_stuck" ? `${item.session.id}:${item.stall.kind}` : "")).sort(),
-    ["s-escalated:escalated", "s-silent:silent-working"],
+    ["s-escalated:escalated"],
   );
 });
 
@@ -214,6 +215,30 @@ test("a new activity episode retires an idle stall even if the session returns t
   }
 });
 
+test("entering working or starting immediately retires cached stalls of every kind before the next poll", () => {
+  for (const state of ["working", "starting"] as const) {
+    const activeIdle = mkSession({ id: "s-idle", name: "s-idle", state, lastActivity: 0 });
+    const activeParked = mkSession({ id: "s-parked", name: "s-parked", state, lastActivity: 0 });
+    const activeSilent = mkSession({ id: "s-silent", name: "s-silent", state, lastActivity: 0 });
+    const activeEsc = mkSession({ id: "s-escalated", name: "s-escalated", state, lastActivity: 0 });
+    assert.deepEqual(currentStalls(ALL, [activeIdle, activeParked, activeSilent, activeEsc]), []);
+  }
+
+  // An escalated stall stays valid while idle with `lastActivity: null` even if `firstSeen > since`,
+  // matching the watcher and `detectStall`, and retires immediately once activity advances or the
+  // note leaves `escalated`.
+  const escalatedAt100 = { ...ESCALATED, since: 100 };
+  const idleNullActivity = mkSession({ id: "s-escalated", name: "s-escalated", state: "idle", firstSeen: 500, lastActivity: null });
+  assert.deepEqual(currentStalls([escalatedAt100], [idleNullActivity]), [escalatedAt100]);
+  const idleAfterWork = mkSession({ id: "s-escalated", name: "s-escalated", state: "idle", lastActivity: 200 });
+  assert.deepEqual(currentStalls([escalatedAt100], [idleAfterWork]), []);
+  const idleNoteRetired = mkSession({
+    id: "s-escalated", name: "s-escalated", state: "idle", lastActivity: 50,
+    note: { purpose: null, brief: null, recommendation: null, disposition: "skipped", lastAction: null, handledMarker: null, updatedAt: 100 },
+  });
+  assert.deepEqual(currentStalls([escalatedAt100], [idleNoteRetired]), []);
+});
+
 test("board and inbox honor the old reason hash only for a fingerprintless daemon response", () => {
   const session = idleSession("s-parked");
   const legacy = { ...PARKED, fingerprint: undefined, reason: "Previous review" };
@@ -226,4 +251,35 @@ test("board and inbox honor the old reason hash only for a fingerprintless daemo
     assert.equal(fold.items.some(item => item.kind === "session_stuck"), visible);
     assert.notEqual(stallDismissalKey(session.id, stalls[0]!).occurrence, "f782ee25");
   }
+});
+
+test("the poll re-renders when an unstarted-workflow row arms or is held under the same dismissal key", () => {
+  // The row keeps its episode's dismissal key and its sentence while its countdown arms and is
+  // held, so only its facts say what changed. A poll that ignored them drew the stale notice.
+  const facts: Extract<StallFacts, { kind: "workflow-unstarted" }> = {
+    kind: "workflow-unstarted", bindingId: "b1", workflowVersionId: "v1", workflowName: "Review", workflowVersion: 1,
+    episodeKey: "intent:1:1", generation: 1, cause: "artifact_only", mode: "notice", dueAt: null, heldAt: null,
+    refusal: null, refusalCode: null, objective: "Ship it", foremanRunning: true,
+  };
+  const row: Stall = {
+    sessionId: "s", kind: "workflow-unstarted", forMs: 60_000, since: 1, reason: "Review v1 has not started",
+    fingerprint: "episode-key", facts,
+  };
+  const notice = stallsPollSignature([row]);
+  assert.equal(stallsPollSignature([{ ...row, forMs: 120_000 }]), notice, "a row that only ages is unchanged");
+  const armed = stallsPollSignature([{ ...row, facts: { ...facts, mode: "auto", dueAt: 61_000 } }]);
+  assert.notEqual(armed, notice, "arming the countdown is a change");
+  // Only `heldAt` moves, so a signature that ignored it would read the held row as the armed one.
+  assert.notEqual(stallsPollSignature([{ ...row, facts: { ...facts, mode: "auto", dueAt: 61_000, heldAt: 70_000 } }]), armed,
+    "Hold is a change");
+});
+
+test("the bind dialog's Hold confirmation describes only the instruction it held", () => {
+  const held = { text: "Held auto-submit for this instruction.", episodeKey: "intent:1:1" };
+  assert.equal(unstartedConfirmationText(held, { episodeKey: "intent:1:1" }), held.text);
+  assert.equal(unstartedConfirmationText(held, { episodeKey: "intent:2:2" }), null, "the Hold line outlived its instruction");
+  assert.equal(unstartedConfirmationText(held, null), null);
+  const started = { text: "Accepted the intent and started Review v1.", episodeKey: null };
+  assert.equal(unstartedConfirmationText(started, null), started.text, "an unscoped confirmation hid once the row left");
+  assert.equal(unstartedConfirmationText(null, { episodeKey: "intent:1:1" }), null);
 });

@@ -434,7 +434,7 @@ test("Fleet action waits remain visible across multiple repositories and disappe
     actionWait: "needs_operator" as const };
   const html = renderToStaticMarkup(createElement(WorkflowActionWait, { runs: [waiting, operator] }));
   assert.match(html, /Plan validation/);
-  assert.match(html, /Next: the session must open or identify the pull request/);
+  assert.match(html, /Next: Mission Control verifies the pull request/);
   assert.match(html, /Other repository/);
   assert.match(html, /Next: you must answer/);
   for (const status of ["completed", "cancelled", "failed"] as const) {
@@ -479,6 +479,34 @@ test("an idle stall is drawn in Idle's Stalled section with what is open and the
   // Without the map (no idle stalls), nothing about the section is drawn.
   const off = renderToStaticMarkup(createElement(BoardView, props([stalled, free])));
   assert.doesNotMatch(off, /stalled/i);
+});
+
+test("a parked Inbox link groups Idle once and only a real stall supplies age and dismissal", () => {
+  const session = mkSession({ id: "parked", name: "maple", state: "idle" });
+  const view = {
+    ...props([session]),
+    workflowRunsBySession: new Map([[session.id, [{ ...workflowRun, sessionId: session.id }]]]),
+    workflowInboxLinks: new Map([[session.id, "workflow-run:one"]]),
+    onOpenInboxItem: () => {},
+    onDismissStall: () => {},
+  };
+  const board = renderToStaticMarkup(createElement(BoardView, view));
+  const rail = renderToStaticMarkup(createElement(ConsoleView, view));
+  for (const html of [board, rail]) {
+    assert.match(html, /fleet-section-stalled/);
+    assert.doesNotMatch(html, /is-held/);
+  }
+  assert.match(board, />In your Inbox</);
+  assert.doesNotMatch(board, /tile-stalled-age|Dismiss maple from Stalled|data-inbox-action="resubmit"/);
+  const stall = { sessionId: session.id, kind: "unfinished-work" as const, reason: "Open work", forMs: 120_000 };
+  const both = renderToStaticMarkup(createElement(BoardView, {
+    ...view, stalledById: new Map([[session.id, stall]]),
+  }));
+  assert.match(both, /fleet-section-n">1</);
+  assert.match(both, />In your Inbox</);
+  assert.match(both, />Open work</);
+  assert.match(both, /tile-stalled-age">2m</);
+  assert.match(both, /Dismiss maple from Stalled/);
 });
 
 test("a held session that stalled reads stalled, never held, on the Board card and the Console rail", () => {

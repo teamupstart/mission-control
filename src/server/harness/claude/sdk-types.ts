@@ -124,8 +124,55 @@ export interface ClaudeSdkQuery extends AsyncIterable<ClaudeSdkMessage> {
    */
   usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(): Promise<ClaudeSdkUsageResponse>;
   /** The MCP servers this query configured, by name. Absent on scripted test transports. */
-  mcpServerStatus?(): Promise<Array<{ name: string; status: string }>>;
+  mcpServerStatus?(): Promise<ClaudeSdkMcpStatus[]>;
+  /**
+   * Claude Code's own breakdown of the request it would send, as `/context` shows it. `summary`
+   * counts locally, with no token-count call. Absent on scripted test transports and older CLIs.
+   */
+  getContextUsage?(opts?: { detail?: "summary" | "full" }): Promise<ClaudeSdkContextUsage>;
+  /**
+   * Remote Control: make this session reachable from claude.ai/code and the Claude phone app.
+   * Undeclared in the vendor's `sdk.d.ts` (anthropics/claude-agent-sdk-typescript#460), so typed
+   * here and detected with `typeof` at each call, never by version. Absent on scripted test
+   * transports. `test/claude-sdk-remote-control-contract.test.ts` fails when an installed SDK
+   * drops it. Delete this member once the vendor declares it.
+   */
+  enableRemoteControl?(
+    enabled: boolean,
+    name?: string,
+    opts?: { reattachSessionId?: string; keepSessionOnExit?: boolean },
+  ): Promise<ClaudeSdkRemoteControlResponse>;
 }
+
+/**
+ * The fields of the CLI's `remote_control` answer this driver reads. `session_url` is private
+ * (`SessionRemoteControl.url`); `bridge_session_id` (`cse_...`) is what a later Query reattaches.
+ * `connect_url`, `environment_id` and `bridge_epoch` are also sent and ignored.
+ */
+export interface ClaudeSdkRemoteControlResponse {
+  session_url?: string;
+  bridge_session_id?: string;
+  keeps_session_on_exit?: boolean;
+  [key: string]: unknown;
+}
+
+/**
+ * One server as Claude Code's `mcp_status` reports it: the fields the resident checks and the
+ * start preflight's fallback estimate read. `tools` (names and descriptions, no schemas) arrive
+ * once it is connected; `config` is its configuration, `alwaysLoad` included.
+ */
+export interface ClaudeSdkMcpStatus {
+  name: string;
+  status: string;
+  tools?: Array<{ name: string; description?: string }>;
+  config?: { alwaysLoad?: boolean } & Record<string, unknown>;
+}
+
+/** The fields of Claude Code's context breakdown the start preflight reads. */
+export type ClaudeSdkContextUsage = Pick<
+  import("@anthropic-ai/claude-agent-sdk").SDKControlGetContextUsageResponse,
+  "categories" | "maxTokens" | "rawMaxTokens" | "model" | "mcpTools" | "mcpInstructions" | "systemPromptSections"
+>;
 
 /**
  * The permission modes Claude Code itself has.
@@ -252,6 +299,8 @@ export interface ClaudeSdkQueryOptions {
  * a validated grant may populate tools and inline deny settings.
  */
 export interface ClaudeSdkOneShotQueryOptions {
+  persistSession?: false;
+  extraArgs?: Record<string, string | null>;
   resume?: string;
   cwd: string;
   pathToClaudeCodeExecutable: string;
@@ -291,6 +340,7 @@ export interface ClaudeSdkOneShotQueryOptions {
 export interface ClaudeSdkDeps {
   /** A failed constructor reports outstanding child lifetimes separately from its rejection. */
   query(params: {
+    assertCanStart?: () => void;
     childOwner?: import("../types.ts").SdkChildOwner;
     /** Start the CLI path as a script on this runtime: the voice practice agent. */
     scriptedRuntime?: import("../types.ts").ScriptedAgentLaunch["runtime"];
@@ -304,6 +354,10 @@ export interface ClaudeSdkDeps {
   env(cwd?: string, stateHome?: string, namedEnvironment?: NamedAgentEnvironment): Record<string, string | undefined>;
   /** How long a resident's start waits to confirm its MCP servers. Production uses the default. */
   residentMcpSettleMs?: number;
+  /** How long the start preflight waits for servers still connecting before it measures. */
+  contextPreflightSettleMs?: number;
+  /** How long one context-breakdown read may take before it is retried, then estimated. */
+  contextUsageReadMs?: number;
   /**
    * How long a resident start that is about to be refused waits for its process to report how its
    * start went, so a late authentication failure is named instead of a server. Production uses the
@@ -327,6 +381,8 @@ export interface ClaudeSdkDeps {
    * input closes, and again after `return()` asks it to stop. Production uses the default.
    */
   authRecoveryDrainMs?: number;
+  /** How long one Remote Control enable may take before it is reported as an error. Production uses 60 s. */
+  remoteControlTimeoutMs?: number;
 }
 
 /** A one-shot only needs to consume frames; it drives none of the live query controls. */
@@ -335,6 +391,7 @@ export interface ClaudeSdkOneShotQuery extends AsyncIterable<ClaudeSdkMessage> {
 /** The same vendor seam, narrowed to the one-shot call shape. */
 export interface ClaudeSdkOneShotDeps {
   query(params: {
+    assertCanStart?: () => void;
     prompt: string | AsyncIterable<ClaudeSdkUserMessage>;
     options: ClaudeSdkOneShotQueryOptions;
   }): Promise<ClaudeSdkOneShotQuery>;

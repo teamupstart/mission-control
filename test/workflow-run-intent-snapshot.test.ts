@@ -494,7 +494,7 @@ for (const [producer, provenance] of [
     });
     const unverified = await standalone.request(`/api/reviews/${unverifiedReview.id}/resolve`, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({
         action: "answer", by: "human", response: "Yes, disable it everywhere.", workflowDecisionRequestId: requestId,
       }),
@@ -504,20 +504,20 @@ for (const [producer, provenance] of [
     assert.equal(loadReview(unverifiedReview.id)?.status, "pending");
     const ordinary = await standalone.request(`/api/reviews/${unverifiedReview.id}/resolve`, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({ action: "answer", response: "Yes, disable it everywhere." }),
     });
     assert.equal(ordinary.status, 200);
     const tampered = await app.request(`/api/reviews/${reviewId}/resolve`, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({ action: "answer", response: "Disable all recovery.", workflowDecisionRequestId: requestId }),
     });
     assert.equal(tampered.status, 403);
     assert.equal(loadReview(reviewId)?.status, "pending");
     const resolved = await app.request(`/api/reviews/${reviewId}/resolve`, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
       body: JSON.stringify({ action: "answer", by: "human", response, workflowDecisionRequestId: requestId }),
     });
     assert.equal(resolved.status, 200);
@@ -620,7 +620,7 @@ for (const boundary of ["upstream check", "queued Persona", "running Persona", "
       : checkRuns === 1 || personaQueued || prompts.length === 1, `${boundary} did not start`);
 
     const answer = "Allow manual recovery only for pre-upgrade non-empty remnants. Keep automatic recovery for new leases.";
-    const headers = { host: "127.0.0.1:7317", "content-type": "application/json" };
+    const headers = { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" };
     if (upstreamCheck) {
       const review = reviews.create(sessionId, "input", "Which hand-back recovery policy applies?", "", null,
         { workflowDecisionEligible: true });
@@ -1030,7 +1030,7 @@ test("a repair and Foreman read the same late operator answers without rewriting
   assert.equal(loadReview(reminderOnlyId)?.workflowDecisionEligible, false);
   const reminderAnswer = await app.request(`/api/reviews/${reminderOnlyId}/resolve`, {
     method: "POST",
-    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     body: JSON.stringify({ action: "answer", by: "human", response: "Yes." }),
   });
   assert.equal(reminderAnswer.status, 200);
@@ -3150,3 +3150,64 @@ test("a round is judged against the intent it began with, and an adoption applie
   const round3 = await h.repair(3);
   assert.equal(round3.primaryGoal.rawPrompt, ASK_V3);
 });
+
+for (const { label, note, edited, eligible, leaveBlocked = false } of [
+  { label: "alone does not invalidate its own submission", note: "", edited: false, eligible: false },
+  { label: "with operator context requires a fresh review", note: "Also review the new requirement", edited: false, eligible: true },
+  { label: "with an edited question and no extra text requires a fresh review", note: "", edited: true, eligible: true },
+  { label: "form keeps an exact Leave blocked answer decision-eligible", note: "", edited: false, eligible: true, leaveBlocked: true },
+]) {
+  test(`verified recovery retry ${label}`, async t => {
+    const { recoveryChoicesFor } = await import("../src/shared/workflow-recovery-moves.ts");
+    const { formatResponse, decisionLead } = await import("../src/shared/review-item.ts");
+    let calls = 0;
+    const h = await repairHarness(t, "operational-retry-" + (leaveBlocked ? "leave" : edited ? "edited" : note.length), async raw => fallbackWorkflowContext(raw, null),
+      undefined, { check: "upstream", engine: {
+        workflowPolicy: () => ({ ...getWorkflowPolicy(), checksEnabled: true }),
+        workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), defaultCommand: ["node", "--version"], onUnavailable: "block", maxRuns: 2 }),
+        checkDeps: () => ({ execute: async () => ++calls === 1 ? { kind: "unavailable", note: "fixture unavailable" }
+          : { kind: "exited", exitCode: 0, output: "verified", truncatedBytes: 0 } }),
+      } });
+    const reviews = new ReviewManager(h.registry);
+    const app = buildApp({ registry: h.registry, reviews, tasks: new TaskManager(h.registry),
+      queues: new QueueManager(h.registry), workflows: h.manager, authorizeWorkflowDecision: async () => true });
+    const initial = await h.manager.submit(h.binding.id, { requestId: "initial" }, Date.now() - 1000);
+    assert.ok(initial.ok);
+    const { run, submission } = initial.value;
+    await waitFor(() => h.store.getRun(run.id)?.status === "blocked", "expected a recoverable check failure");
+    const found = h.manager.run(run.id);
+    assert.equal(found.kind, "found");
+    const offer = recoveryChoicesFor(found.detail);
+    assert.ok(offer?.ask);
+    const retry = offer.choices[0]!;
+    assert.equal(retry.mode, "session");
+    assert.equal(retry.kind, "retry");
+    const form = requestInputReview(offer.ask);
+    if (edited) form.decisions![0]!.question = "Retry and include the new requirement in this review?";
+    const review = reviews.create(h.binding.sessionId!, "input", form.title, form.body, form.decisions!,
+      { workflowDecisionEligible: true, snoozable: true });
+    const decision = form.decisions![0]!;
+    const option = decision.options.find(item => item.label === (leaveBlocked ? "Leave blocked" : retry.label));
+    assert.ok(option);
+    const selections = [{ decisionId: decision.id, selected: [option.id], other: note || null }];
+    const response = formatResponse(form.decisions!, selections, decisionLead("input"));
+    const resolved = await app.request(`/api/reviews/${review.id}/resolve`, {
+      method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ action: "answer", by: "human", selections, response,
+        workflowDecisionRequestId: "f2345678-1234-4234-8234-123456789abc" }),
+    });
+    assert.equal(resolved.status, 200);
+    assert.equal(loadReview(review.id)?.workflowDecisionVerified, true);
+    assert.equal(loadReview(review.id)?.workflowDecisionEligible, eligible);
+    if (leaveBlocked) {
+      assert.equal(loadReview(review.id)?.response, response);
+      assert.equal(h.store.getRun(run.id)?.status, "blocked");
+      assert.equal(calls, 1);
+      return;
+    }
+    assert.ok(h.manager.retry(run.id, { requestId: retry.request.parameters.requestId }).ok);
+    await waitFor(() => h.store.getRun(run.id)?.status === "waiting_for_session", "retry did not settle");
+    assert.equal(h.store.getRun(run.id)?.currentPhase, eligible ? WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE : "persona_feedback");
+    assert.deepEqual(h.store.getSubmission(submission.id)?.context, submission.context);
+  });
+}

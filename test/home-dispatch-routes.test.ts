@@ -40,14 +40,19 @@ function setFlag(enabled: boolean) {
 const EXTRAS_PATHS = [
   "/dispatch/residents",
   "/dispatch/residents/:runId/:action",
+  "/dispatch/residents/profile-defaults",
+  "/dispatch/residents/profiles",
+  "/dispatch/residents/profiles/:id/launch",
   "/dispatch/tasks/:taskId/transcript",
   "/dispatch/tasks/:taskId/transcript/stream",
   "/dispatch/tasks/:taskId/launch-context",
+  "/dispatch/launch-context",
+  "/dispatch/workers/:workerSessionId/launch-context",
   "/dispatch/tasks/:taskId/send",
 ];
 const EXTRAS_ROUTES = new Set(EXTRAS_PATHS);
 const concrete = (path: string) =>
-  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1");
+  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1").replace(":workerSessionId", "worker-1").replace(":name", "kinds").replace(":nonce", "0123456789abcdef0123");
 const call = (route: { method: string; path: string }, headers: Record<string, string>) =>
   app.request(concrete(route.path), { method: route.method, headers });
 
@@ -56,7 +61,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 19);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 46);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -74,10 +79,24 @@ test("flag off: every route answers the disabled 404, even with a token, and the
 const FILLED = new Set([
   ...EXTRAS_PATHS,
   "/dispatch/sessions",
+  "/dispatch/sessions/stream",
+  "/dispatch/catalog/:name",
+  "/dispatch/open-targets",
+  "/dispatch/open-acks/:nonce",
+  "/dispatch/run",
+  "/dispatch/run-task",
+  "/dispatch/runs/:taskId",
+  "/dispatch/runs/:taskId/events",
+  "/dispatch/sessions/:id/end-plan",
+  "/dispatch/sessions/:id/end",
+  "/dispatch/tasks/:taskId/retro",
   "/dispatch/inbox",
   "/dispatch/answers",
   "/dispatch/config",
   "/dispatch/dispatch-options",
+  "/dispatch/launcher/repos",
+  "/dispatch/launcher/choices",
+  "/dispatch/launcher/trust",
   "/dispatch/drafts",
   "/dispatch/drafts/:id",
   "/dispatch/drafts/:id/confirm",
@@ -85,6 +104,15 @@ const FILLED = new Set([
   "/dispatch/tasks/:taskId/intent",
   "/dispatch/tasks/:taskId/intent-stop-asking",
   "/dispatch/tasks/:taskId/adopt-intent",
+  "/dispatch/workflow-fixes",
+  // The workflow band's reads: 400 without a session or repository, never 501.
+  "/dispatch/workflow-runs",
+  "/dispatch/workflow-runs/:id",
+  // The retro band's read: 400 without a session or repository, never 501.
+  "/dispatch/retros",
+  // The agent setup row's door: 404 while `repo-setup` is off, never 501.
+  "/dispatch/repo-setup",
+  "/dispatch/repo-setup/pending",
 ]);
 
 test("flag on: every unfilled route is 501 with a token, 401 without one and 403 off loopback", async () => {
@@ -117,7 +145,8 @@ test("a flag change takes effect on the next request, in both directions, with n
 test("the pane extras routes and their capability follow headless mode alone", async () => {
   const capabilities = async () => ((await (await app.request("/api/health", { headers: loopback })).json()) as { capabilities: string[] }).capabilities;
   const extras = HOME_DISPATCH_ROUTES.filter((r) => EXTRAS_ROUTES.has(r.path));
-  assert.equal(extras.length, EXTRAS_PATHS.length);
+  // A path may serve two methods (the profile roster reads and creates), so compare the paths, not the routes.
+  assert.deepEqual(new Set(extras.map((r) => r.path)), EXTRAS_ROUTES);
 
   setFlag(true);
   assert.ok((await capabilities()).includes(DAEMON_PROTOCOL_CAPABILITIES.homeDispatchPaneExtras));
@@ -139,7 +168,7 @@ test("nothing headless is reachable with the flag off, and headless-mode is the 
   const registered = app.routes.filter((route) => route.path.startsWith("/dispatch") && route.method !== "ALL");
   assert.ok(registered.length >= HOME_DISPATCH_ROUTES.length);
   const registryModule = await import("../src/shared/feature-flag-registry.ts");
-  const headlessIds = registryModule.FEATURE_FLAGS.map((f) => f.id).filter((id) => /headless|dispatch/.test(id));
+  const headlessIds = registryModule.FEATURE_FLAGS.map((f) => f.id).filter((id) => /headless|dispatch|modv2/.test(id));
   assert.deepEqual(headlessIds, ["headless-mode"]);
   for (const route of registered) {
     for (const headers of [authed, loopback]) {
@@ -173,21 +202,67 @@ test("the inbox says whether Foreman is switched on and whether a worker leads i
   assert.deepEqual(await foreman(), { enabled: false, running: false });
 });
 
-test("the inbox reports whether the keyboard shortcuts flag is on, and follows a toggle on the next read", async () => {
+test("the inbox reports the keyboard shortcuts as on with headless-mode alone, and 404s with it off", async () => {
   setFlag(true);
-  const cli = { ...authed, "x-harness-surface": "cli" };
-  const shortcuts = async () => {
+  try {
+    const cli = { ...authed, "x-harness-surface": "cli" };
     const res = await app.request("/dispatch/inbox?repo=*", { headers: cli });
     assert.equal(res.status, 200);
-    return HomeDispatchInboxSchema.parse(await res.json()).keyboardShortcuts;
-  };
-  const set = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "modv2-keys", enabled }).ok, true);
-  try {
-    set(false);
-    assert.equal(await shortcuts(), false);
-    set(true);
-    assert.equal(await shortcuts(), true);
+    assert.equal(HomeDispatchInboxSchema.parse(await res.json()).keyboardShortcuts, true);
+    setFlag(false);
+    assert.equal((await app.request("/dispatch/inbox?repo=*", { headers: cli })).status, 404);
   } finally {
-    set(false);
+    setFlag(false);
+  }
+});
+
+// `mctl get`: the catalogs are built by the daemon from the registries that own the items.
+test("GET /dispatch/catalog/:name answers each catalog in its shared schema, and 404s an unknown one", async () => {
+  const { CATALOG_NAMES, CATALOG_SCHEMAS } = await import("../src/shared/home-dispatch-catalog.ts");
+  setFlag(true);
+  for (const name of CATALOG_NAMES) {
+    const res = await app.request("/dispatch/catalog/" + name, { headers: authed });
+    assert.equal(res.status, 200, name);
+    assert.ok(CATALOG_SCHEMAS[name].safeParse(await res.json()).success, name);
+  }
+  const kinds = (await (await app.request("/dispatch/catalog/kinds", { headers: authed })).json()) as {
+    kinds: Array<{ slug: string; default: boolean }>;
+  };
+  assert.deepEqual(kinds.kinds.filter((k) => k.default).map((k) => k.slug), ["ship"]);
+  assert.equal((await app.request("/dispatch/catalog/nope", { headers: authed })).status, 404);
+  assert.equal((await app.request("/dispatch/catalog/kinds", { headers: loopback })).status, 401);
+});
+
+// `mctl open`: the daemon builds the list of sessions, tasks and resident profiles a link can open.
+test("GET /dispatch/open-targets answers in its shared schema behind the token and the flag", async () => {
+  const { OpenTargetListSchema } = await import("../src/shared/home-dispatch-open.ts");
+  setFlag(true);
+  try {
+    const res = await app.request("/dispatch/open-targets", { headers: authed });
+    assert.equal(res.status, 200);
+    assert.ok(OpenTargetListSchema.safeParse(await res.json()).success);
+    assert.equal((await app.request("/dispatch/open-targets", { headers: loopback })).status, 401);
+  } finally {
+    setFlag(false);
+  }
+  assert.equal((await app.request("/dispatch/open-targets", { headers: authed })).status, 404);
+});
+
+// `mctl open`: the desktop window acknowledges a link it followed, and `mctl` reads that back.
+test("POST /api/open-ack is what GET /dispatch/open-acks/:nonce reports, behind the flag and the pattern", async () => {
+  const nonce = "0123456789abcdef0123";
+  const post = (body: unknown) => app.request("/api/open-ack", { method: "POST", headers: { ...loopback, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const read = async (word: string) => ((await (await app.request("/dispatch/open-acks/" + word, { headers: authed })).json()) as { acknowledged: boolean }).acknowledged;
+  assert.equal((await post({ nonce })).status, 404, "flag off: the window's post is refused");
+  setFlag(true);
+  try {
+    assert.equal(await read(nonce), false);
+    assert.equal((await post({ nonce: "short" })).status, 400);
+    assert.equal((await post({ nonce })).status, 204);
+    assert.equal(await read(nonce), true);
+    assert.equal(await read("fedcba9876543210fedc"), false, "another word was never acknowledged");
+    assert.equal((await app.request("/dispatch/open-acks/" + nonce, { headers: loopback })).status, 401);
+  } finally {
+    setFlag(false);
   }
 });

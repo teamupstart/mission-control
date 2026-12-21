@@ -83,18 +83,43 @@ still passes the separate MCP bundle `initialize` and `tools/list` verification.
 
 ### Factory Droid SDK probe
 
-From a source checkout with dependencies installed, export `FACTORY_API_KEY` in the
-current shell and run `node --import tsx scripts/probe-factory-sdk.ts`. Install the
-Droid CLI separately. Pass its absolute path as the script's first argument to
-select a specific binary. The probe uses the CLI's streaming JSON-RPC transport,
-which Factory also uses in its Node SDK. [Droid Exec protocol](https://docs.factory.com/droid-exec/overview#interactive-stream-jsonrpc-mode)
+From a source checkout with dependencies installed, export a disposable
+`FACTORY_API_KEY` in a dedicated shell and run `node --import tsx scripts/probe-factory-sdk.ts`.
+Install Droid separately. Pass its absolute path as the first argument to select
+an exact binary. The probe uses the CLI's streaming JSON-RPC transport, not an
+installed Factory Node SDK. [Droid Exec protocol](https://docs.factory.com/droid-exec/overview#interactive-stream-jsonrpc-mode)
 
-The probe asks Droid for its model catalog, then opens, closes and resumes a
-session in an empty scratch directory. It sends no model prompts and removes
-the scratch directory and its private Droid home when it finishes. It reports the
+The probe asks Droid for its model catalog, then opens, closes and resumes the same
+native ID with autonomy off in an empty scratch directory. It sends no model
+prompts and removes the scratch directory and private Droid home. It reports the
 catalog count and the session round trip. A credentialed model turn provides a
 separate check of account access. The probe is a development entry point for
 [Factory dispatch support](https://github.com/teamupstart/mission-control/issues/1945).
+
+#### Dispatch release gate
+
+The [Factory release gate](https://github.com/teamupstart/mission-control/issues/2393)
+is not yet met. No real CLI and protocol combination is certified for Dispatch.
+The client sends protocol `1.406.0` and the required legacy API version `1.0.0`.
+
+| Runtime and peer | Evidence | Not established |
+| --- | --- | --- |
+| Offline CLI fixture, standalone Node on Linux | Catalog, assigned cwd, same native ID, autonomy off, turns and interrupt. Resume bounds the history read; an oversized UTF-8 frame retires the connection. A timed-out approval cannot be answered or replayed. Shutdown stops the owned process group. | Vendor behavior or security isolation. |
+| Droid `1.35.0`, Linux x64, peer protocol `1.473.0` | A disposable invalid sentinel produced `-32001` for catalog and initialization over client protocol `1.406.0`. The binary hash was unchanged for the probe; no turn was sent. | Authenticated catalog, settings, resume, interrupt, update behavior during an owned turn, or child credential isolation. |
+| Packaged macOS Electron | `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` exercises the shipped bundle with a fake Droid. | No packaged macOS app or real CLI was exercised on the Linux test host. |
+
+Droid starts with the [vendor auto-update guard](https://docs.factory.com/droid-cli/cli-reference)
+and folder trust required. Those are not security boundaries. A private `HOME` plus an
+allowlisted environment does not stop Droid or code running under the same account
+from reading the key. A successful response likewise does not prove project configuration
+was ignored. Before registration, verify a disposable credential with a real binary on
+both hosts: inspect argv, logs, settings exports, transcripts/events, and run separate
+sentinel checks for shell tools, hooks/plugins, and MCP children in both a private home and
+a fixture checkout with inherited project configuration. Record only presence booleans and
+version/results, never raw responses or key values. Verify a live opt-in turn, interrupt,
+same-ID resume, and cleanup including descendants. The process group does not contain
+children that create a new session. Until these checks pass and the credential boundary is
+enforceable, keep Dispatch unavailable. Setup reports presence, not authenticated readiness.
 
 The server-side Factory session client keeps one verified Droid process open for
 a bounded caller. The client can stream text from serial turns. A turn settles
@@ -103,6 +128,67 @@ message ID. The client retires the connection if the child exits. If the caller
 aborts or completion times out, the client retires the connection and starts
 shutting down Droid immediately, even while the caller's callback is still running.
 
+Callers of `withFactorySession` can pass an exact `model` catalog ID, a
+`reasoningEffort`, or both. The client checks Droid's account catalog for
+enabled models and supported effort levels, then verifies the session settings
+before the caller can send a turn. Custom IDs are eligible when Droid lists
+them as enabled. With only an effort, the client checks it against the model
+Droid selects. On resume, explicit settings must match the saved session.
+Omit both options to use Droid's default or saved settings without a catalog
+lookup. [Droid stream JSON-RPC reference](https://docs.factory.com/droid-exec/stream-jsonrpc-reference)
+
+The [managed SDK driver](../src/server/factory-droid/sdk.ts) uses that same client.
+Dispatch checks the [preview and private key](feature-flags.md#factory-droid-readiness-preview)
+before acquiring a worktree. The driver checks again at startup and confirms any
+pinned model and effort with Droid before sending turn one. An interrupted session
+resumes the native conversation without sending a recovery prompt.
+
+Each native conversation keeps its private home and display transcript under
+`factory-droid-<native UUID>` in the daemon state directory. Fresh startup failure
+removes the just-created home after the child drains. A failed resume leaves the
+original home untouched. Normal stop, daemon restart, archive capture and Registry
+eviction also retain it: those events do not prove the native conversation or its
+transcript is safe to delete. Do not remove that directory while its conversation
+is needed. Resume requires the same home, the original checkout and autonomy off.
+Interrupt stops the active turn without closing the session. A lost connection
+ends the driver without reporting a completed turn.
+
+#### Live conversation and tool evidence
+
+After Droid acknowledges a prompt, the conversation can show partial assistant prose
+and observed tool activity while the turn is still running. Reopening the conversation
+reads the current snapshot, not a replay of the deltas. Droid's final assistant message
+replaces the corresponding streamed blocks. The daemon appends one display record for
+the assistant side of each turn, also retaining accepted partial evidence on interrupt,
+connection loss or orderly daemon shutdown. A hard daemon kill can lose the in-memory
+snapshot. Resume does not import native history or replace old text-only records.
+
+The driver matches notifications to the bound session and its one active send, then
+matches progress and results to a tool invocation in that turn. Current JSON-RPC tool
+notifications do not carry a turn ID. The driver ignores mismatched IDs when supplied
+and keeps a bounded set of recent tool IDs to reject replays. Approval remains in
+Attention; neither approval, output chunks nor turn completion proves a tool succeeded.
+The conversation and Activity rail show a confirmed tool result or failure only with
+matching native terminal evidence, including numeric Execute exit status when reported.
+An unresolved invocation stays **Result unconfirmed** when the turn ends.
+
+The display record omits tool arguments, raw output, private messages and model-only
+content. Assistant prose is capped and screened for recognizable credential material;
+live text holds the last unfinished word to avoid emitting a partial credential. This is
+a display safeguard, not credential isolation or protection from arbitrary sensitive prose.
+[Live-output coverage](https://github.com/teamupstart/mission-control/issues/2395) uses
+fake Droid over the documented JSON-RPC transport and the real browser stream. It does
+not verify a credentialed CLI or change the Dispatch release gate.
+
+The driver forwards blocking AskUser questions and supported tool approvals to
+the attention inbox. Only an operator can answer the current request. Execute,
+Create and Edit requests must describe every action in full and offer both
+one-time approval and denial. The driver declines unsupported actions, relayed
+requests and nonblocking questionnaires. It never selects a persistent approval.
+Interrupting cancels pending requests. A completed turn, timeout or disconnect
+retires any outstanding answers. Probes and other noninteractive callers still
+reject permission requests automatically.
+
 ### Terminal registry
 
 Terminal mechanics are similarly collected in the [terminal registry](../src/server/terminal/registry.ts).
@@ -110,9 +196,11 @@ Multiplexer and emulator adapters can compose for one visible session. The bindi
 chooses the innermost pane for writing and capture, while focus walks outward to the
 application that can show it to the operator.
 
-The multiplexer registry contains tmux, Herdr, and cmux in that order. The order preserves an
-inner tmux pane as the most specific identity, then prefers a persistent Herdr workspace over the
-outer self-hosting cmux surface when more than one backend can describe a process.
+The multiplexer registry contains tmux, Herdr, Herdr Desktop, and cmux in that order. The order
+preserves an inner tmux pane as the most specific identity, then prefers a persistent Herdr
+workspace over the outer self-hosting cmux surface when more than one backend can describe a
+process. Herdr Desktop is opt-in: Automatic never picks it, so installing it does not move a
+dispatch. See [Herdr Desktop](#herdr-desktop).
 
 cmux needs two things from the machine beyond its CLI, both checked and repairable in
 **Settings > Setup**: its app has to be running and listening on its control socket. Choose
@@ -242,7 +330,7 @@ multiplexers in registry order when any are available, otherwise use installed t
 registry order. The detailed chooser groups those two axes, explains what each launch creates,
 and leaves unavailable integrations visible with the reason they cannot be selected.
 
-An explicit tmux, Herdr, cmux, WezTerm, Ghostty, or iTerm2 choice is exact. The next dispatch for
+An explicit tmux, Herdr, Herdr Desktop, cmux, WezTerm, Ghostty, or iTerm2 choice is exact. The next dispatch for
 that harness uses only the selected backend and reports a launch error if it is no longer
 available rather than silently opening somewhere else. The setting is read at dispatch time, so
 a change reaches the next launch without a daemon restart. It is retained while the harness uses
@@ -486,6 +574,86 @@ Neither an unavailable observation nor a refused operation creates an eviction o
 path. Actions continue to own delivery policy; the adapter owns socket addressing.
 
 
+## Herdr Desktop
+
+Herdr Desktop is its own terminal backend (`herdr-app`), separate from the Herdr TUI above, behind
+the opt-in **Herdr Desktop** preview (`herdr-desktop`). While the preview is off it is left out of
+the **Terminal** chooser and Setup entirely. It is supported on macOS only; on other hosts it stays
+visible but disabled with **Herdr Desktop integration is supported on macOS only**. It was built
+against Herdr Desktop 0.1.21 and herdr-core (`hc`) 0.1.23, protocol generation 1. A core that
+refuses generation 1 is reported as needing an update before anything is sent to a terminal.
+
+It is never Automatic's choice. A harness dispatches to Herdr Desktop only when its **Terminal**
+chooser names it, and an explicit choice that is unavailable fails the dispatch rather than
+falling back to another backend.
+
+Herdr Desktop is two programs. herdr-core runs the terminals and keeps them alive when the window
+closes; the window shows them as spaces, tabs, and panes. Mission Control reads and types through
+the core's JSON-RPC socket and drives the window through `herdr-app ls`, `status`, and `do`. It
+finds the socket the way `hc` does: `HC_SOCKET`, then a top-level `socket` in
+`$XDG_CONFIG_HOME/herdr-core/config.toml`, then
+`$XDG_STATE_HOME/herdr-core/<session>/<session>.sock`, where the session is `HC_SESSION` or
+`default`. It never runs `hc connect` or `hc server status`, because both start a stopped core and
+passive discovery must not start one. Run the daemon with the same `HC_SESSION` as the window.
+
+A space is the session, a tab the window, and a core terminal the pane. The pane id is the
+terminal address and its root process id (`t7@4512`). Discovery lists only local live terminals
+labelled with `herdr.space`, which are the ones the window shows. Unlabelled `hc` terminals and
+remote SSH addresses (`machine/t7`) are skipped. The core reports no tty, so discovery joins agents
+to panes by the terminal's root process. A terminal the core reports without a root process is not
+listed, while liveness checks still count live pending terminals in the recorded space directly on
+the core. Names come from the window, or from the core's `where` label while the window is closed.
+
+A fresh core numbers terminals from `t1` again, and after a core restart the window restores each
+terminal with its old address and space label but a new shell. So an address and label are not
+identity. Before every write, screen read, and focus raise, the adapter re-reads the terminal
+and requires it to be live, labelled with the recorded space, and running under the recorded
+root process. Otherwise the action is refused with **no longer the
+pane Mission Control recorded; refresh and try again**, and nothing is written.
+
+A dispatch opens a new space with the worktree as its folder and the agent's argv, which Herdr
+Desktop runs under the login shell. On one core connection, the adapter confirms that the new
+terminal is on the core it reads and in the requested folder, then waits up to 15 seconds for the
+program to take the pane's foreground; a window showing a different core (naming `HC_SESSION`), a
+mismatched folder, or a program that never starts closes the space. When the core cannot say,
+including when it reports no folder for the new terminal, the space is kept and the outcome is
+reported as unknown, because closing a live agent is the worse mistake. With the window closed,
+the dispatch fails with **Herdr Desktop is not open. Open it from Settings > Setup, then try
+again.** The side pane is best effort.
+
+Paste uses `terminal.send`, which pastes (bracketed when the program enabled bracketed paste) and
+then presses Enter. No parameter holds the text unsent, so the paste reports that it submitted, as
+cmux's does. The submit counts as verified only when the core reports that the program went to
+work within a few seconds, which needs a program that reports its status, as Claude Code does.
+Otherwise it stays unverified and pickup waits for the agent's hook. The core has no write that
+types without pressing Enter, so plain text is typed key by key, and only text made of ASCII letters, digits, spaces, tabs, newlines and the punctuation
+`'`, `,`, `-`, `.`, `/`, `;`, `=`, `[`, `]`, `\` and `` ` `` is accepted. Anything else is refused rather than approximated,
+because a shifted symbol's key depends on a keyboard layout the core does not know. Named keys
+map to the core's names (Escape is `esc`, Shift-Tab is `shift+tab`). Capture reads the visible
+screen.
+
+Focus verifies the pane on the core, runs a bare `herdr-app` detached to raise an open window or
+open a closed one, waits up to 10 seconds for `herdr-app ls` to answer and up to 2 seconds for the
+window to place the terminal in its recorded space, re-checks the pane, then calls `pane.focus`. A window that still
+shows another space is refused with an error naming `HC_SESSION`. It needs no terminal app, so its
+Setup row shows **Needs no terminal**. Rename renames the space, and close closes the space and
+every terminal in it. With the window closed, close ends each of the space's terminals on the core
+instead (skipping other machines' terminals), and the window no longer shows the space when it
+opens. Rename still needs the window open.
+
+The Herdr Desktop row in **Settings > Setup** is satisfied only when both `herdr-app` and `hc` are
+found, the core Mission Control addresses answers, and the window is open and draws that core.
+Space ids are random, so a window showing local terminals that the core does not place in the same
+spaces is reported as showing another `HC_SESSION`. A mismatch counts only when a second read of
+both sides repeats it, so a terminal opening or closing between the reads is not mistaken for
+another core. A read that fails is reported, not taken as a match. A window showing no local
+terminal is accepted. A closed window or a stopped core offers **Open Herdr Desktop**, which opens
+the app and reports success only once that core answers, waiting up to 3 seconds for it, and the
+window does not show another core. Mission Control never starts the core itself.
+
+Not covered: other machines Herdr Desktop reaches over SSH, Linux and Windows hosts, `hc`
+terminals the window does not show, and raising the window from another macOS Space.
+
 ## Dispatch-time model catalogs
 
 Every model picker that can affect a dispatch reads one browser catalog. The browser starts with
@@ -560,7 +728,7 @@ feature flag and the global install switch.
 
 | Harness | Terminal | Agent SDK | Reads global links of | Measured |
 | --- | --- | --- | --- | --- |
-| Claude | `--add-dir <folder>/claude` on launch and resume, plus a one-time folder-trust record for the folder root | `additionalDirectories` on launch, relaunch and restore | Claude (`~/.claude/skills`) | 2.1.341: skills load under their own names; additions and removals are picked up live and by `/reload-skills` |
+| Claude | `--add-dir <folder>/claude` on launch and resume, plus a one-time folder-trust record for the folder root | `additionalDirectories` on launch, relaunch and restore | Claude (`~/.claude/skills`) | 2.1.341: skills load under their own names; additions and removals are picked up live and by `/reload-skills` (terminal sessions receive `/reload-skills`; SDK sessions rely on live folder watching) |
 | Codex | A private `CODEX_HOME` on launch and resume: the bundle's `codex` folder, linking every entry of the operator's Codex home unchanged, with a real `skills` folder of links to the operator's own skills plus the copies | `skills/extraRoots/set` with `<folder>/codex/skills`, after `initialize` and before `thread/start` or `thread/resume` | Codex (`~/.agents/skills`) | 0.172.0 and 0.174.0: both list the skills under their frontmatter names, and Codex's watcher carries toggles, so neither needs a reload command. The extra root reports additions and removals; the private home's `skills` reports additions, while a removal was not reported within four seconds (a re-scan drops it) |
 | Pi | `--skill <folder>/pi` on launch and resume; no trust record | `additionalSkillPaths` on launch, relaunch, clear and restore; read at launch (no reload) | Pi (`~/.pi/agent/skills`), Codex (`~/.agents/skills`) | 0.85.1 terminal: a `--skill` folder's skills are listed as `/skill:<name>` (RPC `get_commands`); SDK 1.8.0: `additionalSkillPaths` is merged on every loader load |
 | Gemini (Antigravity) | None: Gemini has no terminal runtime | A private `--gemini-dir` (`agy-gemini-dir` in the launch's state home) on launch, relaunch and restore: links back to your `~/.gemini`, with a real `skills` folder of links to your own skills and the folder's copies, rebuilt at each launch and restore; read when a session opens (agy acp has no reload command) | Gemini (`~/.gemini/skills`), Codex (`~/.agents/skills`) | agy 1.5.28: `--gemini-dir` moves agy's user skills directory to `<gemini-dir>/skills` (`spike-findings.md`, answer 18); without it agy reads `~/.gemini/skills` (answer 20) |

@@ -1,4 +1,7 @@
+import { ArrowRight, Cpu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { actionWaitSentence } from "../workflows/run-model.ts";
+import { Icon } from "./Icon.tsx";
+import { inspectorChipView, type InspectorChipView, type InspectorTone } from "@shared/inspector-chip.ts";
 import { prCheckSummary } from "@shared/pr-check-details.ts";
 import { ChecksFailedIcon, PrChecksStatus } from "./PrChecksStatus.tsx";
 import { canMessage } from "@shared/pane.ts";
@@ -92,8 +95,8 @@ export function SessionWhere({ session }: { session: Session }): React.JSX.Eleme
   return (
     <Tooltip label={RUNTIME_TITLE}>
       <span className="name-source runtime-chip" aria-label={RUNTIME_TITLE}>
-        <span className="runtime-glyph" aria-hidden>
-          ◈
+        <span className="runtime-glyph" aria-hidden="true">
+          <Icon icon={Cpu} size="xs" />
         </span>
         {/* Its own element so the LABEL is what shrinks on a narrow card. Left as the
             chip's bare text it is an atomic box: the pill would be clipped mid-word with
@@ -110,7 +113,7 @@ export function RuntimeTileFlag({ session }: { session: Session }): React.JSX.El
   return (
     <Tooltip label={RUNTIME_TITLE}>
       <span className="tile-flag runtime-flag" aria-label={RUNTIME_TITLE}>
-        ◈ {RUNTIME_LABEL}
+        <Icon icon={Cpu} size="xs" /> {RUNTIME_LABEL}
       </span>
     </Tooltip>
   );
@@ -1513,84 +1516,8 @@ export function GoalLine({
  * Counts rather than findings. The card's job is to say whether to go and look; the pull
  * request is where you look.
  */
-export type InspectorTone = "insp-failed" | "insp-queued" | "insp-clean" | "insp-findings";
-
-export interface InspectorChipView {
-  mark: string;
-  /**
-   * A union rather than a string, because the rail FILTERS on it. These double as CSS
-   * class names, so a rename that updated the helper and `styles.css` would silently
-   * turn the rail's suppression off with no type error anywhere.
-   */
-  tone: InspectorTone;
-  /**
-   * Reviewed but posted nothing. Its own field rather than prose folded into `title`,
-   * so every surface can render the distinction instead of only the one that happens to
-   * check `mode` itself. This is the difference the feature's safety story rests on: a
-   * bare `⌕ 3` must not read the same whether those three findings are public review
-   * comments or were merely recorded.
-   */
-  dry: boolean;
-  title: string;
-}
-
-export function inspectorChipView(inspector: Session["inspector"]): InspectorChipView | null {
-  if (!inspector) return null;
-  const dry = inspector.mode === "dry-run";
-  const suffix = dry ? " (dry run - nothing was posted)" : "";
-  if (inspector.failed) {
-    return {
-      mark: "!",
-      tone: "insp-failed",
-      dry,
-      title: `GitHub Inspector: the last review of this pull request did not complete${suffix}`,
-    };
-  }
-  // A head the Local Inspector passed before the pull request opened. Ahead of the round
-  // count, because no GitHub round ever runs for it: "not looked at yet" would be wrong.
-  const local = inspector.localReviewHeadSha;
-  if (local && local === inspector.observedHeadSha && inspector.open === 0) {
-    return {
-      mark: "✓",
-      tone: "insp-clean",
-      dry,
-      title: `GitHub Inspector: reviewed locally before the pull request opened, at ${local.slice(0, 8)}. `
-        + "No GitHub review ran and nothing was posted. Workflow completion is separate.",
-    };
-  }
-  if (inspector.round === 0) {
-    // Glyph alone. "Adopted, not looked at yet" is the least urgent thing this chip can
-    // say, and it should not cost a single character more than its own presence.
-    return {
-      mark: "",
-      tone: "insp-queued",
-      dry,
-      title: `GitHub Inspector: adopted for review, not looked at yet${suffix}`,
-    };
-  }
-  if (inspector.open === 0) {
-    const head = inspector.reviewedHeadSha;
-    const current = !!head && head === inspector.observedHeadSha;
-    const published = current && inspector.cleanReviewHeadSha === head;
-    const passed = current && (published || dry);
-    const conclusion = !current ? "Waiting for the current PR commit to be reviewed."
-      : dry ? "" : published ? "Final clean review published." : "Final clean review pending.";
-    return {
-      mark: passed ? "✓" : "…",
-      tone: passed ? "insp-clean" : "insp-queued",
-      dry,
-      title: `GitHub Inspector: no open findings${head ? ` at ${head.slice(0, 8)}` : ""}${suffix}. ${conclusion ? `${conclusion} ` : ""}Workflow completion is separate.`,
-    };
-  }
-  return {
-    mark: `${inspector.open}`,
-    tone: "insp-findings",
-    dry,
-    title:
-      `GitHub Inspector: ${inspector.open} open finding${inspector.open === 1 ? "" : "s"} ` +
-      `after ${inspector.round} round${inspector.round === 1 ? "" : "s"}${suffix}`,
-  };
-}
+export { inspectorChipView };
+export type { InspectorChipView, InspectorTone };
 
 /** The card/detail Inspector chip; all four drawings share `inspectorChipView`. */
 export function InspectorChip({ session }: { session: Session }): React.JSX.Element | null {
@@ -1876,8 +1803,8 @@ export function StateBadge({
           {/* Its own element so the console header's ladder can shed it: this button is the
               one thing that row is never allowed to hide, so what it gives up on a narrow
               pane is the chord hint and this arrow (`detailHeadLadder.ts`, rung 1). */}
-          <span className="badge-go" aria-hidden>
-            →
+          <span className="badge-go" aria-hidden="true">
+            <Icon icon={ArrowRight} size="xs" />
           </span>
         </button>
       </Tooltip>
@@ -2582,19 +2509,27 @@ export function BacklogTaskNotice({
   notice,
   className,
   onManageTrust,
+  onRecoverSourceClose,
 }: {
   notice: BacklogTaskNoticeView | null;
   className: string;
   onManageTrust?: () => void;
+  onRecoverSourceClose?: () => void;
 }): React.JSX.Element | null {
   if (!notice) return null;
   const hasDuplicateLeaves = notice.kind === "trust"
     && new Set(notice.missingRoots.map(repoLeaf)).size !== notice.missingRoots.length;
+  const toneClass =
+    notice.kind === "source-close"
+      ? notice.status === "unknown"
+        ? "is-trust"
+        : "is-error"
+      : `is-${notice.kind}`;
 
   return (
     <span
-      className={`${className} backlog-task-notice is-${notice.kind}`}
-      role={notice.kind === "error" ? "status" : undefined}
+      className={`${className} backlog-task-notice ${toneClass}`}
+      role={notice.kind === "error" || notice.kind === "source-close" ? "status" : undefined}
     >
       <span className="backlog-task-notice-copy">{notice.message}</span>
       {hasDuplicateLeaves && (
@@ -2616,6 +2551,24 @@ export function BacklogTaskNotice({
               }}
             >
               Manage trust
+            </button>
+          </Tooltip>
+        </>
+      )}
+      {notice.kind === "source-close" && notice.status !== "in_progress" && onRecoverSourceClose && (
+        <>
+          {" "}
+          <Tooltip label="Retry closing the upstream item or finish deleting the local task">
+            <button
+              type="button"
+              className="backlog-task-notice-action"
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onRecoverSourceClose();
+              }}
+            >
+              Finish or retry…
             </button>
           </Tooltip>
         </>
@@ -2721,7 +2674,7 @@ export function SessionRailFoldButton({ onFold }: { onFold: () => void }): React
         aria-keyshortcuts={ariaKeyshortcuts(bindings.sessionRail)}
         onClick={onFold}
       >
-        «
+        <Icon icon={PanelLeftClose} size="sm" />
       </button>
     </Tooltip>
   );
@@ -2766,7 +2719,9 @@ export function FoldedSessionRail({
         aria-keyshortcuts={ariaKeyshortcuts(bindings.sessionRail)}
         onClick={onUnfold}
       >
-        <span className="session-rail-strip-glyph" aria-hidden>»</span>
+        <span className="session-rail-strip-glyph" aria-hidden="true">
+          <Icon icon={PanelLeftOpen} size="sm" />
+        </span>
         {groups.filter((g) => g.count > 0).map((g) => (
           <FoldedRailCount key={g.tone} group={g} pulses={g.tone === "attention" ? pulses : 0} />
         ))}

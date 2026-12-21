@@ -7,16 +7,20 @@ import { gitIn, mkLinkedWorktree, mkOriginAndClone } from "./helpers/git-fixture
 import { taskRepoRefs } from "../src/shared/task-repos.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { TaskArchiveGate, TaskManagerStartupDeps } from "../src/server/tasks.ts";
+import type { NativeReturnTarget } from "../src/server/worktrees/native-lease-return.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // A physical home: macOS's temp directory sits behind the `/var` -> `/private/var` link.
 const home = realpathSync(tempDir("mission-native-lease-return-"));
 process.env.MISSION_HOME = home;
 const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
+const { cleanupEnvCopies } = await import("../src/server/worktrees/lease-env.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
 const { closeDb, getTaskWorktreeRetention } = await import("../src/server/db.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+const { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const {
   createDaemonRetentionObserver, subscribeNativeLeaseReturns, backgroundWorktreeRetentionStatus, RETENTION_WINDOW_MS: WEEK,
 } = await import("../src/server/task-worktree-retention.ts");
@@ -47,6 +51,7 @@ function enable(t: TestContext): void {
 }
 
 interface WorldOptions {
+  returnPolicy?: Omit<NativeReturnTarget, "sha">;
   /** Shape the slot while it is still a clean checkout of the default branch. */
   prepare?: (path: string) => void;
   /** Shape the slot after the task finished: what an agent left behind. */
@@ -129,8 +134,15 @@ function world(t: TestContext, options: WorldOptions = {}) {
           state.order.push("reset");
           const retained = extensions?.retainedUnder?.get(checkout);
           if (retained) {
-            const result = await new NativeWorktreeGit().reset(checkout, retained.sha, retained);
+            const { sha, preservePaths = [], omittedPaths, omittedEnvCopies, envCopies } = retained;
+            const result = await new NativeWorktreeGit().reset(checkout, sha, { savedPaths: preservePaths, omittedPaths, omittedEnvCopies, envCopies: envCopies ?? [],
+                beforeCheckout: async () => null, checkRetention: () => null });
             assert.equal(result.ok, true, JSON.stringify(result));
+            if (envCopies?.length) {
+              // The real manager removes recorded copies separately after Git clean.
+              const removed = await cleanupEnvCopies(checkout, envCopies, "delete");
+              assert.deepEqual(removed, { copies: envCopies, failed: [] });
+            }
           } else {
             gitIn(checkout, "reset", "--hard", "-q");
             gitIn(checkout, "clean", "-fdq");
@@ -142,7 +154,7 @@ function world(t: TestContext, options: WorldOptions = {}) {
     },
     // The slice of the allocator `TaskManager` reads: construction subscribes to claim changes,
     // and the safety check asks whether the recorded lease is still the slot's active one.
-    { retentionReturnTarget: async () => ({ sha: baseSha, preservePaths: [] }),
+    { retentionReturnTarget: async () => ({ sha: baseSha, ...(options.returnPolicy ?? { preservePaths: [] }) }),
       store: { slots: () => [] }, lookupLease: () => ({ state: "active" }), onClaimChange: () => () => {}, stopTaskClaims: () => {} } as never,
   );
   registry.applyDiscovery([]);
@@ -272,6 +284,7 @@ test("a recorded merged head that is not this checkout's HEAD proves nothing", a
 
 test("after the window, a slot with local work is archived first and only then reset", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   for (const status of ["done", "failed", "cancelled"] as const) {
     const w = world(t, { prepare: warm, leave: leaveLocalWork, status });
     const pass = await w.runToDeadline();
@@ -291,8 +304,9 @@ test("after the window, a slot with local work is archived first and only then r
   }
 });
 
-test("retention returns an ordinary untracked Node install while archiving the task's edits", async t => {
+test("retention archives ordinary files inside an unignored dependency directory", async t => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare(path) {
       warm(path);
@@ -303,16 +317,34 @@ test("retention returns an ordinary untracked Node install while archiving the t
       gitIn(path, "push", "-q", "origin", "HEAD:refs/heads/published");
     },
     leave(path) {
-      mkdirSync(join(path, "node_modules/.bin"));
-      symlinkSync("../warm.js", join(path, "node_modules/.bin/tool"));
       leaveLocalWork(path);
     },
   });
   assert.deepEqual((await w.runToDeadline()).cleanups, { reclaimed: 1 });
-  assert.deepEqual(w.state.preserved[0]?.files.map(file => file.path), ["README.md", "docs/reports/scout.md"]);
+  assert.deepEqual(w.state.preserved[0]?.files.map(file => file.path), ["README.md", "docs/reports/scout.md", "node_modules/warm.js"]);
   assert.deepEqual(w.state.order, ["archive", "hold", "reset", "release"]);
   assert.equal(w.task().worktreePath, null);
-  assert.equal(readFileSync(join(w.path, "node_modules/.bin/tool"), "utf8"), "cache\n");
+  assert.equal(existsSync(join(w.path, "node_modules")), false);
+});
+
+test("task retention sends only task work to the archive beside a saved link and a recorded env copy", async t => {
+  enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
+  const w = world(t, {
+    returnPolicy: { preservePaths: ["tools"], envCopies: [".env.local"] },
+    leave(path) {
+      mkdirSync(join(path, "tools"));
+      writeFileSync(join(path, "tools/compiler"), "warm install");
+      symlinkSync("compiler", join(path, "tools/current"));
+      writeFileSync(join(path, ".env.local"), "FROM=fixture\n");
+      leaveLocalWork(path);
+    },
+  });
+  assert.deepEqual((await w.runToDeadline()).cleanups, { reclaimed: 1 });
+  assert.deepEqual(w.state.order, ["archive", "hold", "reset", "release"]);
+  assert.deepEqual(w.state.preserved[0]?.files.map(file => file.path), ["README.md", "docs/reports/scout.md"]);
+  assert.equal(readFileSync(join(w.path, "tools/current"), "utf8"), "warm install");
+  assert.equal(existsSync(join(w.path, ".env.local")), false);
 });
 
 test("after the window, a clean slot returns without any archive", async (t) => {
@@ -327,6 +359,7 @@ test("after the window, a clean slot returns without any archive", async (t) => 
 
 test("an archive the library will not hold through the reset stops the reset before it starts", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare: warm,
     leave: leaveLocalWork,
@@ -343,6 +376,7 @@ test("an archive the library will not hold through the reset stops the reset bef
 
 test("a slot whose local work cannot be archived is held untouched and retried later", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare: warm,
     leave: leaveLocalWork,
@@ -359,6 +393,7 @@ test("a slot whose local work cannot be archived is held untouched and retried l
 
 test("a file written while the archive is taken aborts the attempt before anything is reset", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare: warm,
     leave: leaveLocalWork,
@@ -380,6 +415,7 @@ test("a file written while the archive is taken aborts the attempt before anythi
 
 test("after the window, unpublished commits on a named branch go back and the branch stays on them", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   let unpublished = "";
   const w = world(t, {
     prepare: warm,
@@ -395,8 +431,38 @@ test("after the window, unpublished commits on a named branch go back and the br
   assert.equal(gitIn(w.clone, "rev-parse", w.branch), unpublished, "the branch still points at the unpublished commit");
 });
 
+// With automatic worktree cleanup on (the default), the window no longer forces a return over work that fails
+// the sweep's proofs: local work or a local-only commit holds the slot, and the reason is
+// reported. With the flag off (the tests above), retention archives and resets as before.
+test("with automatic worktree cleanup on, a slot with local work or a local-only commit is held at its deadline, not reset", async (t) => {
+  enable(t);
+  const leaveUnpublished = (path: string) => {
+    writeFileSync(join(path, "kept.txt"), "work\n");
+    gitIn(path, "add", "kept.txt");
+    gitIn(path, "commit", "-qm", "local only");
+  };
+  for (const [label, leave, reason] of [
+    ["local work", leaveLocalWork, /uncommitted|untracked|tracked changes/],
+    ["a local-only commit", leaveUnpublished, /unpublished|not published|pushed/],
+  ] as const) {
+    const w = world(t, { prepare: warm, leave });
+    const pass = await w.runToDeadline();
+    assert.deepEqual(pass.cleanups, {}, label);
+    assert.deepEqual(w.state.teardowns, [], `${label}: nothing was reset`);
+    assert.deepEqual(w.state.preserved, [], `${label}: nothing was archived`);
+    assert.ok(w.task().worktreePath, `${label}: the task still holds its slot`);
+    assert.match(w.row()?.lastError ?? "", reason, `${label}: ${w.row()?.lastError}`);
+    assert.ok(existsSync(join(w.path, label === "local work" ? "docs/reports/scout.md" : "kept.txt")), `${label}: the work is in place`);
+  }
+  // A clean, published slot still goes back with the preview on, at its first observation.
+  const clean = world(t, { prepare: warm });
+  assert.deepEqual((await clean.observer.runPass()).cleanups, { reclaimed: 1 });
+  assert.deepEqual(clean.state.teardowns, [clean.id]);
+});
+
 test("after the window, unpublished commits on a detached HEAD are held rather than orphaned", async (t) => {
   enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
   const w = world(t, {
     prepare: warm,
     leave: (path) => {
@@ -519,6 +585,55 @@ test("quarantine cleanup schedules task updates without rescheduling its own sum
   assert.deepEqual(scopes, [task.id]);
   registry.upsertTask({ ...task, completedAt: Date.now() });
   assert.deepEqual(scopes, [task.id, task.id]);
+});
+
+test("an automatic cleanup sweep's own summary never schedules another sweep", t => {
+  const registry = new Registry();
+  const scopes: Array<string | null | undefined> = [];
+  t.after(subscribeNativeLeaseReturns(registry, { nudge: (_, scope) => scopes.push(scope) }));
+  registry.emitWorktreesChanged("automatic_cleanup");
+  assert.deepEqual(scopes, [], "the sweep's summary is not a change to answer");
+  registry.emitWorktreesChanged();
+  assert.deepEqual(scopes, [null], "any other worktree change still is");
+});
+
+test("a task that ends failed schedules the task-end sweep, as done and cancelled do", async (t) => {
+  const { TaskWorktreeRetentionObserver, defaultRetentionObserverDeps, RETENTION_NUDGE_DELAY_MS } =
+    await import("../src/server/task-worktree-retention.ts");
+  const registry = new Registry();
+  const triggers: string[] = [];
+  const nudges: Array<() => void> = [];
+  let swept = () => {};
+  const observer = new TaskWorktreeRetentionObserver({
+    ...defaultRetentionObserverDeps,
+    listTasks: () => registry.listTasks(),
+    listOrphans: () => [],
+    afterPass: async (_result, trigger) => { triggers.push(trigger); swept(); },
+    schedule: (fn, delay) => {
+      if (delay === RETENTION_NUDGE_DELAY_MS) nudges.push(fn);
+      return () => {};
+    },
+  });
+  t.after(() => observer.stop());
+  const started = new Promise<void>((resolve) => { swept = resolve; });
+  observer.start();
+  await started;
+  t.after(subscribeNativeLeaseReturns(registry, observer, () => true));
+
+  for (const status of ["running", "failed", "done", "cancelled"] as const) {
+    nudges.length = 0;
+    triggers.length = 0;
+    registry.upsertTask(mkTask({ id: `ends-${status}`, status, worktreePath: null, dispatchedAt: 1, completedAt: 1 }));
+    if (status === "running") {
+      assert.equal(nudges.length, 0, "a task still running ends nothing");
+      continue;
+    }
+    assert.equal(nudges.length, 1, `a task ending ${status} schedules a targeted pass`);
+    const ran = new Promise<void>((resolve) => { swept = resolve; });
+    nudges[0]!();
+    await ran;
+    assert.deepEqual(triggers, ["task-end"], `the pass for a task ending ${status} runs the sweep as a task end`);
+  }
 });
 
 test("in report-only mode the subscription is silent", () => {

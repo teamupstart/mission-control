@@ -39,6 +39,9 @@ export interface FakeAgents {
     agy: string;
     cmux: string;
     herdr: string;
+    /** Herdr Desktop's window CLI and its `hc` core, both `fake-herdr-desktop.cjs`. */
+    herdrApp: string;
+    herdrCore: string;
     wezterm: string;
     keepAwake: string;
     gh: string;
@@ -110,6 +113,7 @@ export function writeCodexCatalogMode(home: string, mode: FakeCodexCatalogMode):
  */
 export interface FakePullRequest {
   headRefName?: string;
+  headRepository?: string;
   /** The branch it targets. Defaults to `main`, the fixture repository's default branch. */
   baseRefName?: string;
   /**
@@ -125,6 +129,8 @@ export interface FakePullRequest {
   issueComments?: { nodes: unknown[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
   reviewError?: boolean;
   diff?: string;
+  /** Expose this PR to open-only branch lookup while the poller's all-state lookup sees none. */
+  openListOnly?: boolean;
   /** Absolute path of the worktree whose `gh pr list` should report this pull request. */
   cwd: string;
   url: string;
@@ -134,6 +140,7 @@ export interface FakePullRequest {
   createdAt: string;
   mergedAt: string | null;
   headRefOid: string;
+  headTreeOid?: string;
   /**
    * The head commit's checks, in the shape `gh pr list --json statusCheckRollup` prints: one
    * entry per check RUN, so a check that ran twice on one commit appears twice. Omitted means
@@ -306,8 +313,9 @@ export function writeGhProductScript(home: string, script: FakeGhProductScript):
  * unknown split is that it is read off what the process did.
  */
 export interface FakeGhWritebackScript {
-  comment?: "ok" | "refused";
-  close?: "ok" | "refused";
+  comment?: "ok" | "refused" | "no-answer";
+  close?: "ok" | "refused" | "already-closed" | "no-answer";
+  error?: string;
 }
 
 /** Where a spec scripts `FAKE_GH`'s write-back behavior for one daemon. */
@@ -631,6 +639,67 @@ const FAKE_WEZTERM = [
 ].join("\n");
 
 /**
+ * What `FAKE_GH` answers the clone service (`gh repo view --json`, `gh api user`, `gh repo clone`)
+ * and the `gh auth status` probe. Absent means: signed in as `ada`, no repository known to the
+ * account (so a clone is "not found"), which is what every spec that never clones expects.
+ */
+export interface FakeGhCloneScript {
+  /** `gh auth status` and every `gh api` call refuse, as a signed-out gh does. */
+  signedOut?: boolean;
+  /** The signed-in login (default `ada`). */
+  login?: string;
+  /** Organization logins the account belongs to. */
+  orgs?: string[];
+  /** `owner/name` slugs the account can read; every other slug is "not found". */
+  known?: string[];
+  /** Organizations whose repositories answer with the SAML SSO refusal and its authorize link. */
+  sso?: string[];
+  /** The bare repository a clone copies. Required to clone. */
+  bare?: string;
+  /** `diskUsage` in `repo view`, in KB (default 120). */
+  sizeKb?: number;
+  /**
+   * `ok` (default); `network` (fails with a partial folder); `progress` (prints percent lines);
+   * `hold` (prints 40% and waits until `holdFile` exists, so a spec can look at a clone mid-way
+   * or cancel it).
+   */
+  clone?: "ok" | "network" | "progress" | "hold";
+  holdFile?: string;
+  /** `repo view` waits until this file exists before answering, so a spec can move on while a lookup is in flight. */
+  viewHoldFile?: string;
+  /** Like `viewHoldFile`, for one repository: its `repo view` waits until its own file exists. */
+  viewHolds?: Record<string, string>;
+  /**
+   * The picker's GitHub group (`gh api graphql`: `viewer.repositories` and `search`): the
+   * repositories the account sees, most recently pushed first. A string is `owner/name`.
+   */
+  repositories?: (string | { slug: string; visibility?: "PUBLIC" | "PRIVATE" | "INTERNAL"; fork?: boolean; archived?: boolean })[];
+  /** What `rateLimit` reports in every graphql answer (default 4900 remaining, far from the floor). */
+  rate?: { remaining: number; resetAt: string };
+  /** `totalCount` / `repositoryCount` to report, to say GitHub holds more than the rows returned. */
+  total?: number;
+  /** Every graphql call appends a line here (`recent` or `search <q>`), so a spec counts them. */
+  graphqlLog?: string;
+  /**
+   * An organization that enforces SAML SSO for the picker's graphql answers: the good rows, then the
+   * refusal and its authorize link, and exit 1, as `gh api graphql` does when errors arrive beside data.
+   */
+  listSso?: string;
+  /** A graphql call waits until this file exists before answering, so a spec can look at the picker while GitHub has not. */
+  graphqlHoldFile?: string;
+}
+
+/** Where a spec scripts `FAKE_GH`'s clone behavior for one daemon. */
+export function ghCloneScriptPath(home: string): string {
+  return join(home, "gh-clone-script.json");
+}
+
+/** Script what `gh` answers the clone service, from now on. Re-read by the fake per call. */
+export function writeGhCloneScript(home: string, script: FakeGhCloneScript): void {
+  writeFileSync(ghCloneScriptPath(home), JSON.stringify(script, null, 2));
+}
+
+/**
  * The stand-in `gh`, so a spec can watch what the daemon asks GitHub to do - and so that it
  * never actually asks.
  *
@@ -711,6 +780,24 @@ function writebackScript() {
     return fallback;
   }
 }
+/** The clone script, re-read per call. Absent means signed in as ada, knowing no repository. */
+function cloneScript() {
+  const path = process.env.MC_E2E_GH_CLONE;
+  if (!path) return {};
+  try {
+    return JSON.parse(require("node:fs").readFileSync(path, "utf8"));
+  } catch {
+    return {};
+  }
+}
+const clone = cloneScript();
+/** Only a spec that scripted the clone service gets its gh api user answers; the Inspector's own login read keeps its fixed bot login. */
+const cloneScripted = Object.keys(clone).length > 0;
+/** What a signed-out gh prints, and its exit code. */
+function signedOutExit() {
+  process.stderr.write("To get started with GitHub CLI, please run:  gh auth login\\n");
+  process.exit(4);
+}
 const REQUIRED_LABELS = ${JSON.stringify(PRODUCT_ISSUE_REQUIRED_LABELS)};
 const product = productScript();
 /** Fail exactly the scripted preflight question, the way the real CLI fails it. */
@@ -728,7 +815,119 @@ if (argv[0] === "--version") {
   );
 } else if (command.startsWith("auth status")) {
   preflightRefusal("gh-auth");
+  if (clone.signedOut) {
+    process.stderr.write("You are not logged into any GitHub hosts. To log in, run: gh auth login\\n");
+    process.exit(1);
+  }
   process.stdout.write("Logged in to github.com as fake\\n");
+} else if (command.startsWith("auth login")) {
+  // Only a record: the sign-in the daemon opens runs in a terminal the e2e fake never executes.
+  process.stdout.write("fake gh: sign-in is not performed\\n");
+} else if (cloneScripted && argv[0] === "api" && argv[1] === "user") {
+  if (clone.signedOut) signedOutExit();
+  process.stdout.write((clone.login || "ada") + "\\n");
+} else if (cloneScripted && argv[0] === "api" && argv[1].startsWith("user/orgs")) {
+  if (clone.signedOut) signedOutExit();
+  for (const org of clone.orgs || []) process.stdout.write(org + "\\n");
+} else if (command.startsWith("repo view") && (argv[argv.indexOf("--json") + 1] || "").includes("viewerPermission")) {
+  // The clone service's read (it asks for \`viewerPermission\`). The product reporter's preflight and the
+  // pull-request default-branch read also pass --json, with other fields, and keep their own answers.
+  if (clone.signedOut) signedOutExit();
+  const target = argv[2];
+  const org = (clone.sso || []).find((name) => target.toLowerCase().startsWith(name.toLowerCase() + "/"));
+  if (org) {
+    process.stderr.write("GraphQL: Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. (repository)\\n");
+    process.stderr.write("Authorize in your web browser:  https://github.com/orgs/" + org + "/sso?authorization_request=abc123\\n");
+    process.exit(1);
+  }
+  if (!(clone.known || []).some((slug) => slug.toLowerCase() === target.toLowerCase())) {
+    process.stderr.write("GraphQL: Could not resolve to a Repository with the name '" + target + "'. (repository)\\n");
+    process.exit(1);
+  }
+  const holdFile = (clone.viewHolds || {})[target] || clone.viewHoldFile;
+  if (holdFile) {
+    const fs = require("node:fs");
+    const until = Date.now() + 60000;
+    while (!fs.existsSync(holdFile) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  const [owner] = target.split("/");
+  process.stdout.write(JSON.stringify({
+    nameWithOwner: target, visibility: "PUBLIC", isFork: false, parent: null, isArchived: false,
+    diskUsage: clone.sizeKb || 120, defaultBranchRef: { name: "main" }, viewerPermission: "WRITE",
+    owner: { login: owner },
+  }) + "\\n");
+} else if (cloneScripted && argv[0] === "api" && argv[1] === "rate_limit") {
+  // GitHub's own figure, free of charge: what the picker reads before its first graphql call.
+  if (clone.signedOut) signedOutExit();
+  const rate = clone.rate || { remaining: 4900, resetAt: "2999-01-01T00:00:00Z" };
+  const reset = Math.floor(Date.parse(rate.resetAt) / 1000);
+  process.stdout.write(JSON.stringify({ resources: { graphql: { limit: 5000, remaining: rate.remaining, reset } } }) + "\\n");
+} else if (cloneScripted && command.startsWith("api graphql") && argv.some((a) => a.includes("repositories(") || a.includes("search("))) {
+  // The picker's GitHub group. \`viewer.repositories\` (no \`q\`) is the recent list; \`search(\` carries \`-f q=<text> in:name ...\`.
+  if (clone.signedOut) signedOutExit();
+  const fs = require("node:fs");
+  const doc = argv.find((a) => a.startsWith("query=")) || "";
+  const searching = doc.includes("search(");
+  const qArg = argv.find((a) => a.startsWith("q0=")) || "q0=";
+  const needle = qArg.slice(3).split(/\\s+/)[0].toLowerCase();
+  if (clone.graphqlLog) fs.appendFileSync(clone.graphqlLog, (searching ? "search " + qArg.slice(3) : "recent") + "\\n");
+  if (clone.graphqlHoldFile) {
+    const until = Date.now() + 60000;
+    while (!fs.existsSync(clone.graphqlHoldFile) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  const all = (clone.repositories || []).map((entry) => typeof entry === "string" ? { slug: entry } : entry);
+  // GitHub leaves forks out of a repository search unless the query asks for them.
+  const withForks = qArg.includes("fork:true");
+  const picked = all.filter((entry) => !searching || (entry.slug.split("/")[1].toLowerCase().includes(needle) && (withForks || !entry.fork))).slice(0, searching ? 20 : 30);
+  const nodes = picked.map((entry, index) => ({
+    name: entry.slug.split("/")[1], owner: { login: entry.slug.split("/")[0] }, visibility: entry.visibility || "PUBLIC",
+    isFork: Boolean(entry.fork), isArchived: Boolean(entry.archived), pushedAt: "2026-12-1" + (index % 9) + "T10:00:00Z", diskUsage: 120 + index,
+  }));
+  const total = clone.total !== undefined ? clone.total : nodes.length;
+  const rate = clone.rate || { remaining: 4900, resetAt: "2999-01-01T00:00:00Z" };
+  const data = searching
+    ? { s0: { repositoryCount: total, nodes } }
+    : { viewer: { repositories: { totalCount: total, nodes } } };
+  const body = { data: { ...data, rateLimit: rate } };
+  if (clone.listSso) {
+    const message = "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.";
+    process.stdout.write(JSON.stringify({ ...body, errors: [{ type: "FORBIDDEN", message }] }) + "\\n");
+    process.stderr.write("gh: " + message + "\\nAuthorize in your web browser:  https://github.com/orgs/" + clone.listSso + "/sso?authorization_request=abc123\\n");
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify(body) + "\\n");
+} else if (command.startsWith("repo clone")) {
+  if (clone.signedOut) signedOutExit();
+  const fs = require("node:fs");
+  const slug = argv[2];
+  const dest = argv[3];
+  const mode = clone.clone || "ok";
+  const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  if (mode === "network") {
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(require("node:path").join(dest, ".partial"), "partial");
+    process.stderr.write("fatal: unable to access 'https://github.com/" + slug + "/': Could not resolve host: github.com\\n");
+    process.exit(128);
+  }
+  if (mode === "progress") {
+    for (let i = 10; i <= 80; i += 10) { process.stderr.write("Receiving objects: " + i + "% (" + i + "/100)\\r"); sleep(40); }
+  }
+  if (mode === "hold") {
+    // A partial checkout is on disk while it is held, so cancelling must remove it.
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(require("node:path").join(dest, ".partial"), "partial");
+    process.stderr.write("Receiving objects:  40% (40/100)\\r");
+    const until = Date.now() + 60000;
+    while (clone.holdFile && !fs.existsSync(clone.holdFile) && Date.now() < until) sleep(50);
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+  const git = require("node:child_process").spawnSync("git", ["clone", "--quiet", "--no-hardlinks", clone.bare, dest], { stdio: "inherit" });
+  if (git.status !== 0) process.exit(git.status || 1);
+  // As gh leaves it: origin is the repository's GitHub address.
+  require("node:child_process").spawnSync("git", ["-C", dest, "remote", "set-url", "origin", "https://github.com/" + slug + ".git"]);
+  // And later fetches go to the fixture's bare repository, never to GitHub, so a dispatch into the clone needs no network.
+  require("node:child_process").spawnSync("git", ["-C", dest, "config", "url." + clone.bare + ".insteadOf", "https://github.com/" + slug + ".git"]);
+  process.stderr.write("Receiving objects: 100% (2/2), done.\\nResolving deltas: 100% (1/1), done.\\n");
 } else if (command.startsWith("repo view")) {
   preflightRefusal("repository");
   process.stdout.write((argv[2] || "acme/public-issues") + "\\n");
@@ -743,8 +942,15 @@ if (argv[0] === "--version") {
   // The two write-back verbs. Recorded above like everything else, so a spec reads the body
   // and the close reason off the argv - and nothing is published either way.
   const verb = argv[1] === "comment" ? "comment" : "close";
-  if (writebackScript()[verb] === "refused") {
-    process.stderr.write("could not " + verb + " issue: HTTP 403 (fake)\\n");
+  const script = writebackScript();
+  const mode = script[verb];
+  if (mode === "no-answer") {
+    process.kill(process.pid, "SIGKILL");
+  } else if (mode === "already-closed" && verb === "close") {
+    process.stderr.write("issue is already closed\\n");
+    process.exit(1);
+  } else if (mode === "refused") {
+    process.stderr.write((script.error || ("could not " + verb + " issue: HTTP 403 (fake)")) + "\\n");
     process.exit(1);
   }
 } else if (command.startsWith("issue create") && command.includes("${PRODUCT_ISSUE_STATUS_LABEL}")) {
@@ -799,12 +1005,14 @@ if (argv[0] === "--version") {
   if (pr?.reviewError) process.stdout.write(JSON.stringify({ errors: [{ message: "scripted provider unavailable" }] }));
   else process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: pr ? {
     state: pr.state, headRefOid: pr.headRefOid, headRefName: pr.headRefName ?? "fix",
+    headRepository: pr.headRepository ? { nameWithOwner: pr.headRepository } : null,
     baseRefName: pr.baseRefName ?? "main", baseRefOid: pr.baseRefOid ?? "ba5e".repeat(10),
     mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null, mergedAt: pr.mergedAt ?? null,
     repository: { defaultBranchRef: { name: pr.defaultBranch ?? "main" } },
-    ...(pr.checkRollupState ? { reviewDecision: null, commits: { nodes: [{ commit: {
-      oid: pr.headRefOid, statusCheckRollup: { state: pr.checkRollupState,
-        contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checkContexts } },
+    ...(pr.checkRollupState || pr.headTreeOid ? { reviewDecision: null, commits: { nodes: [{ commit: {
+      oid: pr.headRefOid, tree: pr.headTreeOid ? { oid: pr.headTreeOid } : undefined,
+      statusCheckRollup: pr.checkRollupState ? { state: pr.checkRollupState,
+        contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checkContexts } } : null,
     } }] } } : {}),
     isDraft: false, title: "CodeRabbit fixture PR", body: "", createdAt: pr.createdAt,
     ...(pr.mergeGate ? { mergeable: pr.mergeGate.mergeable ?? "MERGEABLE", reviewDecision: null,
@@ -912,7 +1120,8 @@ if (argv[0] === "--version") {
   const found = scriptedPrs().find((pr) => pr.url === url);
   if (found) process.stdout.write(JSON.stringify({ state: found.state, mergedAt: found.mergedAt ?? null }) + "\\n");
 } else if (command.startsWith("pr list")) {
-  const here = scriptedPrs().filter((pr) => pr.cwd === process.cwd());
+  const openOnly = argv[argv.indexOf("--state") + 1] === "open";
+  const here = scriptedPrs().filter((pr) => pr.cwd === process.cwd() && (!pr.openListOnly || openOnly));
   process.stdout.write(JSON.stringify(here) + "\\n");
 } else if (command.startsWith("issue list") || command.startsWith("issue view")) {
   let refusal = "";
@@ -1016,7 +1225,13 @@ if (argv[0] === "--version") {
   } else {
     process.stdout.write(JSON.stringify({
       key: argv[3], self: state.self || "https://jira-prod-us-0-0.prod.atl-paas.net/rest/api/3/issue/1",
-      fields: { status: { name: state.status || "In Review" } }, transitions: state.transitions ?? null,
+      fields: {
+        status: {
+          name: state.status || "In Review",
+          ...(state.statusCategory ? { statusCategory: { key: state.statusCategory } } : {}),
+        },
+      },
+      transitions: state.transitions ?? null,
     }) + "\\n");
   }
 } else if (command === "jira workitem comment" || command === "jira workitem transition") {
@@ -1139,6 +1354,15 @@ export function writeFakeAgents(home: string): FakeAgents {
   const cmux = writeNativeTerminalProbe(binDir, "cmux", FAKE_CMUX);
   const herdr = writeNativeTerminalProbe(binDir, "herdr", FAKE_HERDR);
 
+  // One script under two names; the name picks the role. The core only runs when a daemon
+  // opts in with MC_E2E_HERDR_DESKTOP, so these files are inert for every other spec.
+  const herdrApp = join(binDir, "fake-herdr-app");
+  const herdrCore = join(binDir, "fake-hc");
+  for (const bin of [herdrApp, herdrCore]) {
+    copyFileSync(fileURLToPath(new URL("./fake-herdr-desktop.cjs", import.meta.url)), bin);
+    chmodSync(bin, 0o755);
+  }
+
   const wezterm = join(binDir, "fake-wezterm");
   writeFileSync(wezterm, FAKE_WEZTERM);
   chmodSync(wezterm, 0o755);
@@ -1159,5 +1383,5 @@ export function writeFakeAgents(home: string): FakeAgents {
   writeFileSync(acli, FAKE_ACLI);
   chmodSync(acli, 0o755);
 
-  return { recordDir, bins: { claude, codex, pi, agy, cmux, herdr, wezterm, keepAwake, gh, jira, acli } };
+  return { recordDir, bins: { claude, codex, pi, agy, cmux, herdr, herdrApp, herdrCore, wezterm, keepAwake, gh, jira, acli } };
 }

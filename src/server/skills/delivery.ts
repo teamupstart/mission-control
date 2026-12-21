@@ -9,7 +9,7 @@ import { prepareCodexSessionHome } from "../harness/codex/session-home.ts";
 import { AGENT_TYPES, type AgentType, type SessionRuntime } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { raiseSessionSkillsRefusedNotice } from "./cleanup-notice.ts";
-import { getSkillsConfig, reconcileSkills } from "./config.ts";
+import { getSkillsDeliveryConfig, reconcileSkills } from "./config.ts";
 import {
   globalDeliveryFor,
   markSessionSkillsRefused,
@@ -37,7 +37,7 @@ export { forgetSessionSkillRefusals, globalSkillFolders } from "./global-deliver
 
 export const defaultDeliveryDeps: DeliveryDeps = {
   flag: () => featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID),
-  globalInstall: () => getSkillsConfig().globalInstall,
+  globalInstall: () => getSkillsDeliveryConfig().globalInstall,
   sessionRefused: sessionSkillsRefused,
 };
 
@@ -188,7 +188,7 @@ export function prepareSessionSkills(
       console.warn("[skills] session bundle:", problem);
       return { ...NOTHING, problems: [problem] };
     }
-    const bundle = materializeSessionBundle({ agent, owner, config: getSkillsConfig() });
+    const bundle = materializeSessionBundle({ agent, owner, config: getSkillsDeliveryConfig() });
     if (!bundle) return NOTHING;
     made = bundle;
     const problems = [...bundle.problems];

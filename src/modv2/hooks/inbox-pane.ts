@@ -1,8 +1,8 @@
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
-import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../../mod/client.ts";
+import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
-import { createInboxController, type InboxController, type JumpOutcome } from "./inbox-controller.ts";
+import { createInboxController, type InboxController, type InboxControllerDeps, type JumpOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
 import { composerKey, inboxNodes, type FollowTarget, type InboxActions } from "./inbox-view.ts";
 import { readBoundChords } from "./shortcuts.ts";
@@ -36,6 +36,15 @@ export interface InboxSession {
   register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
 }
 
+/**
+ * `POST /dispatch/answers` for this session: the one answer client, which the pane and the answer
+ * dialog (`answer-dialog.ts`) both send through, adding the calling session as v1's pane does.
+ */
+export function answerClient(session: Pick<InboxSession, "fetcher" | "sessionId" | "cwd">): InboxControllerDeps["answer"] {
+  const { fetcher, sessionId, cwd } = session;
+  return (request) => postAnswer(fetcher, { ...request, sessionId, cwd });
+}
+
 export function startInbox($: EngineInterface, session: InboxSession): void {
   controller?.stop();
   const { fetcher, sessionId, cwd } = session;
@@ -46,8 +55,9 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     transcript: (taskId, since) => fetchTranscript(fetcher, { taskId, sessionId, since }),
     launchContext: (taskId) => fetchLaunchContext(fetcher, { taskId, sessionId }),
     send: (taskId, text) => postSend(fetcher, taskId, { sessionId, text }),
-    answer: (request) => postAnswer(fetcher, { ...request, sessionId, cwd }),
+    answer: answerClient(session),
     residentAction: (runId, action) => postResidentAction(fetcher, runId, action, { sessionId, cwd }),
+    fix: (request) => postWorkflowFix(fetcher, { ...request, sessionId, cwd }),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
@@ -60,6 +70,11 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
 export async function refreshInboxChords($: EngineInterface): Promise<void> {
   const chords = await readBoundChords($);
   controller?.setChords(chords);
+}
+
+/** Reads the inbox list now, as after a pane action; nothing when the pane is not polling. */
+export function refreshInbox(): void {
+  controller?.refresh();
 }
 
 export function stopInbox(): void {
@@ -160,7 +175,7 @@ export function toggleInboxSheet(): boolean | null {
   return controller?.toggleSheet() ?? null;
 }
 
-/** Tells the pane the `modv2-keys` flag as a registration just answered it. */
+/** Tells the pane the Headless mode flag as a registration just answered it. */
 export function setInboxShortcuts(on: boolean): void {
   controller?.setShortcuts(on);
 }
@@ -209,6 +224,19 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     setChangesDraft: (plan, text) => ctl.setChangesDraft(plan, text),
     requestChanges: (plan, text) => ctl.requestChanges(plan, text),
     residentAction: (run, action) => ctl.residentAction(run, action),
+    formChoose: (form, decisionId, option) => ctl.formChoose(form, decisionId, option),
+    formRewrite: (form, decisionId, text) => ctl.formRewrite(form, decisionId, text),
+    formWriting: (form, open) => ctl.formWriting(form, open),
+    setFormDraft: (form, decisionId, text) => ctl.setFormDraft(form, decisionId, text),
+    formStep: (form, delta) => ctl.formStep(form, delta),
+    formSubmit: (form) => ctl.formSubmit(form),
+    formDismiss: (form) => ctl.formDismiss(form),
+    fixCount: (fix, delta) => ctl.fixCount(fix, delta),
+    fixAsk: (fix) => ctl.fixAsk(fix),
+    fixCancel: () => ctl.fixCancel(),
+    setFixPhrase: (text) => ctl.setFixPhrase(text),
+    fixRun: (fix, phrase) => ctl.fixRun(fix, phrase),
+    dismissNotice: () => ctl.dismissNotice(),
     toggleSheet: () => void ctl.toggleSheet(),
     toggleLaunch: (taskId) => ctl.toggleLaunch(taskId),
     toggleLaunchSection: (taskId, sectionId) => ctl.toggleLaunchSection(taskId, sectionId),

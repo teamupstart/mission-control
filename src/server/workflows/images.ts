@@ -1,3 +1,5 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -9,7 +11,6 @@ import {
   openSync,
   readFileSync,
   readSync,
-  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -20,6 +21,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import type { LlmImageInput } from "@shared/llm.ts";
 import type {
   WorkflowAgentEvidenceLocator,
+  WorkflowBinding,
   WorkflowAgentCommandEvidenceLocator,
   WorkflowAgentTextEvidenceLocator,
   WorkflowEvidenceImage,
@@ -50,9 +52,10 @@ import {
 } from "../scouts/repos.ts";
 import { resolveImageUpload } from "../uploads.ts";
 import { validateLlmImages } from "../llm/images.ts";
-import { WorkflowImageEvidenceError, withEvidenceItem } from "./evidence-error.ts";
+import { WorkflowImageEvidenceError, textAggregateError, withEvidenceItem } from "./evidence-error.ts";
 import { restorePersonaManifest } from "./persona-citations.ts";
 import { workflowLog } from "./log.ts";
+import { cleanupEntries, removeCleanupEntry } from "./cleanup-directory.ts";
 import { frozenEvidenceId, legacyLocalReportStagingId, LOCAL_REPORT_STAGING_PREFIX } from "./store.ts";
 import type {
   WorkflowInheritableEvidence,
@@ -330,6 +333,8 @@ export async function stageAgentWorkflowEvidence(input: {
   commandOutputs?: readonly WorkflowAgentCommandEvidenceLocator[];
   coverage?: readonly WorkflowEvidenceCoverageClaim[];
   withdrawClientCriterionIds?: readonly string[];
+  withdrawClientItemIds?: readonly string[];
+  liveOriginBinding?: () => WorkflowBinding | null;
   continuationContract?: string | null;
   now?: number;
   episodeKey?: string | null;
@@ -408,6 +413,7 @@ export async function stageAgentWorkflowEvidence(input: {
     writes.push({
       id: randomUUID(),
       clientItemId: image.clientItemId,
+      replacesClientItemId: image.replacesClientItemId,
       sourceKind: "agent",
       sourceRoot: selected.realRoot,
       sourceLocator: image.path,
@@ -440,14 +446,12 @@ export async function stageAgentWorkflowEvidence(input: {
     }
     artifactAggregate += inspected.bytes;
     if (artifactAggregate > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes) {
-      throw new WorkflowImageEvidenceError(
-        "artifact_aggregate",
-        "Workflow text evidence exceeds the aggregate byte limit",
-      );
+      throw textAggregateError(input.store.listWorkflowEvidence(input.noteKey).artifacts, artifactAggregate, true);
     }
     writes.push({
       id: randomUUID(),
       clientItemId: artifact.clientItemId,
+      replacesClientItemId: artifact.replacesClientItemId,
       sourceKind: "agent",
       evidenceKind: "text",
       sourceRoot: selected.realRoot,
@@ -474,14 +478,12 @@ export async function stageAgentWorkflowEvidence(input: {
     const content = workflowCommandEvidenceContent(commandOutput);
     const data = Buffer.from(content, "utf8");
     artifactAggregate += data.byteLength;
-    if (
-      data.byteLength > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact
-      || artifactAggregate > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes
-    ) {
-      throw new WorkflowImageEvidenceError(
-        "artifact_aggregate",
-        "Workflow text evidence exceeds its byte limit",
-      );
+    if (data.byteLength > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact) {
+      throw new WorkflowImageEvidenceError("artifact_size",
+        `Command evidence exceeds ${WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact} bytes`);
+    }
+    if (artifactAggregate > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes) {
+      throw textAggregateError(input.store.listWorkflowEvidence(input.noteKey).artifacts, artifactAggregate, true);
     }
     writes.push({
       id: randomUUID(),
@@ -514,16 +516,29 @@ export async function stageAgentWorkflowEvidence(input: {
   // Only a self-contained, single-checkout registration can witness an entire packet.
   const checkout = before && root
     ? await checkoutDigest(root) : null;
-  return input.store.stageWorkflowEvidence(
-    input.noteKey,
-    writes,
-    input.now,
-    input.episodeKey ?? null,
-    coverageWrites,
-    input.withdrawClientCriterionIds,
-    checkout && checkout === before && input.continuationContract && root
-      ? { contract: input.continuationContract, root, checkout } : undefined,
-  );
+  try {
+    return input.store.stageWorkflowEvidence(
+      input.noteKey,
+      writes,
+      input.now,
+      input.episodeKey ?? null,
+      coverageWrites,
+      input.withdrawClientCriterionIds,
+      checkout && checkout === before && input.continuationContract && root
+        ? { contract: input.continuationContract, root, checkout } : undefined,
+      input.withdrawClientItemIds,
+      input.liveOriginBinding,
+    );
+  } catch (error) {
+    // Only a request that fit on its own and collided with existing staged bytes
+    // qualifies. Record it after rollback, without advancing the evidence generation.
+    if (input.episodeKey && artifactAggregate > 0
+        && error instanceof WorkflowImageEvidenceError && error.code === "artifact_aggregate") {
+      const binding = input.liveOriginBinding?.();
+      if (binding) input.store.recordTextRefusal(binding, input.episodeKey, writes, input.withdrawClientItemIds);
+    }
+    throw error;
+  }
 }
 
 /** Commands were digest-checked while decoding staging rows. Reopen path sources with
@@ -817,7 +832,20 @@ export async function captureSubmissionImages(
   const borrowed = new Map<string, { data: Buffer; ownPath: string }>();
   try {
     for (const item of reserved) {
-      const inspected = await inspectReservedSource(item);
+      // A restaged, frozen sibling belongs to this repair even if its checkout
+      // file has disappeared. Never grant this exception on a digest match alone.
+      const retained = store.retainedRepairImage(submissionId, item);
+      let parentBytes: InspectedImage | undefined;
+      if (retained) {
+        try {
+          parentBytes = inspectOpenFile(resolveEvidenceStoragePath(retained.path), {
+            bytes: item.bytes, sha256: item.sha256, mimeType: item.mimeType as WorkflowEvidenceImage["mimeType"],
+          });
+        } catch {
+          // An unavailable or corrupt body requires normal source verification.
+        }
+      }
+      const inspected = parentBytes ?? await inspectReservedSource(item);
       const id = frozenEvidenceId("img", submissionId, item.id);
       /*
        * These exact bytes, wherever they already live.
@@ -829,7 +857,7 @@ export async function captureSubmissionImages(
        * disagrees with its digest sends this capture back to writing its own copy instead of
        * freezing a reference to nothing.
        */
-      const shared = writtenHere.get(inspected.sha256)
+      const shared = writtenHere.get(inspected.sha256) ?? (parentBytes && retained?.path)
         ?? shareableStoragePath(store, inspected.sha256);
       const ownPath = join("retained", submissionId, `${id}.${extensionFor(inspected.mimeType)}`);
       const storageRelativePath = shared ?? ownPath;
@@ -844,6 +872,7 @@ export async function captureSubmissionImages(
       writes.push({
         id,
         stagingId: item.id,
+        inheritedFrom: parentBytes ? retained?.inheritedFrom : null,
         ordinal: item.ordinal,
         displayName: item.displayName,
         caption: item.caption,
@@ -1101,10 +1130,11 @@ export async function inheritSubmissionEvidence(
   store: WorkflowStore,
   submission: WorkflowSubmission,
   now = Date.now(),
+  options: { verifySources?: boolean } = {},
 ): Promise<number> {
   let resolved = store.evidenceInheritanceSource(submission);
   const visited = new Set<string>([submission.id]);
-  let verifySources = false;
+  let verifySources = options.verifySources === true;
   let total = 0;
   // A failed image capture never reached inheritance. Walk through that incomplete packet
   // to the last completed capture, giving the child's and nearest parent's evidence priority.
@@ -1178,62 +1208,47 @@ export function readSubmissionImageBody(store: WorkflowStore, runId: string, ima
   return { image: record, data: inspected.data };
 }
 
-/** Startup-only temp cleanup. Referenced and orphaned retained bodies are left untouched. */
-export function reconcileWorkflowEvidenceFiles(store: WorkflowStore): void {
+/** Walk asynchronously. Keep the retained-reference check and move to
+ * trash in one turn so a newly shared digest cannot lose its body. */
+export async function reconcileWorkflowEvidenceFiles(store: WorkflowStore): Promise<void> {
   try {
-    mkdirSync(RETAINED_DIR, { recursive: true });
-    mkdirSync(TEMP_DIR, { recursive: true });
-    mkdirSync(TRASH_DIR, { recursive: true });
+    for (const dir of [RETAINED_DIR, TEMP_DIR, TRASH_DIR]) await mkdir(dir, { recursive: true });
   } catch {
     return;
   }
-  for (const name of safeDirectoryNames(TEMP_DIR)) {
-    rmSync(join(TEMP_DIR, name), { force: true, recursive: true });
+  for await (const entry of cleanupEntries(TEMP_DIR)) {
+    await removeCleanupEntry(join(TEMP_DIR, entry.name), { recursive: true });
   }
-  store.processWorkflowImageCleanup((storageRelativePath, trashRelativePath) => {
+  await store.processWorkflowImageCleanup((storageRelativePath, trashRelativePath) => {
     const retained = resolveEvidenceStoragePath(storageRelativePath);
     const trash = resolveEvidenceStoragePath(trashRelativePath);
     mkdirSync(dirname(trash), { recursive: true });
     if (existsSync(retained) && !existsSync(trash)) renameSync(retained, trash);
-    rmSync(trash, { force: true });
+    return rm(trash, { force: true });
   });
 }
 
-/** Count, but never delete, retained files no durable retained row references. */
-export function workflowEvidenceOrphanCount(store: WorkflowStore, limit = 1_000): number {
-  const referenced = new Set(store.trackedImageStoragePaths().map((path) => path.split(sep).join("/")));
+/** Count, but never delete, retained files no durable row references. */
+export async function workflowEvidenceOrphanCount(store: WorkflowStore, limit = 1_000): Promise<number> {
   let count = 0;
-  const walk = (directory: string): void => {
-    if (count >= limit) return;
-    let entries;
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (count >= limit) break;
+  const directories = [RETAINED_DIR];
+  while (directories.length && count < limit) {
+    const directory = directories.pop()!;
+    const paths: string[] = [];
+    for await (const entry of cleanupEntries(directory)) {
       if (entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        walk(path);
-        continue;
+      if (entry.isDirectory()) directories.push(path);
+      if (entry.isFile()) paths.push(relative(WORKFLOW_EVIDENCE_DIR, path).split(sep).join("/"));
+      if (paths.length === 100) {
+        count += store.untrackedImageCount(paths.splice(0));
+        if (count >= limit) return limit;
+        await yieldToEventLoop();
       }
-      if (!entry.isFile()) continue;
-      const storage = relative(WORKFLOW_EVIDENCE_DIR, path).split(sep).join("/");
-      if (!referenced.has(storage)) count++;
     }
-  };
-  walk(RETAINED_DIR);
-  return count;
-}
-
-function safeDirectoryNames(path: string): string[] {
-  try {
-    return readdirSync(path);
-  } catch {
-    return [];
+    if (paths.length) count += store.untrackedImageCount(paths);
   }
+  return Math.min(count, limit);
 }
 
 export function workflowEvidenceRelativePath(path: string): string {

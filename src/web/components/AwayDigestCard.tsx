@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { AwayDigest } from "@shared/away-buffer.ts";
 import { unlockEmblem, type AwayAchievementLine } from "@shared/achievement-celebrations.ts";
 import { AchievementEmblem } from "../achievements/AchievementEmblem.tsx";
@@ -78,7 +80,7 @@ export function AwayDigestCard({
         <span className="away-digest-span">{digest.awayMs > 0 ? span(digest.awayMs) : ""}</span>
         <Tooltip label="Dismiss this digest">
           <button className="icon-btn" aria-label="Dismiss" onClick={onDismiss}>
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>

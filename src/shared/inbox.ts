@@ -114,6 +114,17 @@ export const INBOX_ACTIONS = [
   { id: "mark-done", label: "Mark done", spoken: { named: "{name}, mark done", whileOpen: null }, clickOnly: null },
   { id: "resubmit", label: "Resubmit", spoken: { named: "{name}, resubmit", whileOpen: null }, clickOnly: null },
   { id: "push", label: "Tell it to push", spoken: { named: "{name}, push", whileOpen: null }, clickOnly: null },
+  // The unstarted-workflow Stuck row (`foreman-workflow-auto-submit`): start the bound workflow
+  // that has not started, or, for an unresolved intent, accept that intent and then start it.
+  // Hold stops Foreman's automatic start for this instruction and leaves Submit now.
+  { id: "submit-unstarted", label: "Submit now", spoken: { named: "{name}, submit now", whileOpen: null }, clickOnly: null },
+  {
+    id: "accept-and-start",
+    label: "Accept intent and start workflow",
+    spoken: { named: "{name}, accept intent and start workflow", whileOpen: null },
+    clickOnly: null,
+  },
+  { id: "hold-unstarted", label: "Hold", spoken: { named: "{name}, hold", whileOpen: null }, clickOnly: null },
   { id: "stop", label: "Interrupt", spoken: { named: "{name}, stop", whileOpen: null }, clickOnly: null },
   { id: "message", label: "Send", spoken: { named: "{name}, ...", whileOpen: "reply, ..." }, clickOnly: null },
   { id: "open-session", label: "Open session", spoken: null, clickOnly: "navigation" },
@@ -130,7 +141,7 @@ export const INBOX_ACTIONS = [
   // The Reports heading's Mark all read. It names no agent, and voice routes speech only by an
   // agent's name or "reply", so it is reached by a click alone.
   { id: "mark-all-read", label: "Mark all read", spoken: null, clickOnly: "section-wide" },
-  // A Stuck row's Remind me later, under the `inbox-title-bar` preview: it only sets the row
+  // A Stuck row's Remind me later, under the `inbox-title-bar` flag: it only sets the row
   // aside until a chosen time, and Show now on the Snoozed tab brings it back early.
   { id: "remind-later", label: "Remind me later", spoken: null, clickOnly: "dismissal" },
   { id: "show-now", label: "Show now", spoken: null, clickOnly: "dismissal" },
@@ -140,6 +151,24 @@ export const INBOX_ACTIONS = [
   // A voice Reply's mute: hides that agent's Replies without marking any read, as a dismissal
   // hides a row. Unmute lives in Settings > Voice > Spoken replies.
   { id: "mute-replies", label: "Mute replies", spoken: null, clickOnly: "dismissal" },
+  // Expand or collapse a Reply or Report preview to read its full retained Markdown.
+  { id: "toggle-full-text", label: "Show full text", spoken: null, clickOnly: "disclosure" },
+  // Focused Inbox Phase 3: conversation-group disclosure, explicit snapshot batch read, member
+  // selection, user-directed conversation navigation, and replacement-target handoff confirmation.
+  { id: "toggle-originals", label: "Show originals", spoken: null, clickOnly: "disclosure" },
+  { id: "mark-group-read", label: "Mark read", spoken: null, clickOnly: "section-wide" },
+  { id: "open-conversation", label: "Open conversation", spoken: null, clickOnly: "navigation" },
+  { id: "select-original", label: "Select original", spoken: null, clickOnly: "disclosure" },
+  { id: "confirm-handoff", label: "Confirm handoff", spoken: null, clickOnly: "disclosure" },
+  // Focused Inbox Phase 4: explicit joint read for a paired Report + Reply and disclosure of a
+  // paired original Reply beside a Report.
+  { id: "mark-pair-read", label: "Mark report and reply read", spoken: null, clickOnly: "section-wide" },
+  { id: "toggle-paired-original", label: "Show original", spoken: null, clickOnly: "disclosure" },
+  // Focused Inbox Phase 5: immediate opt-out, settings jump, and dismissal of the first-exposure
+  // automatic summaries disclosure inside a conversation summary card.
+  { id: "disable-automatic-summaries", label: "Turn off automatic summaries", spoken: null, clickOnly: "dismissal" },
+  { id: "open-inbox-settings", label: "Inbox settings", spoken: null, clickOnly: "navigation" },
+  { id: "dismiss-summary-notice", label: "Got it", spoken: null, clickOnly: "dismissal" },
 ] as const satisfies readonly InboxActionSpec[];
 
 export type InboxActionId = (typeof INBOX_ACTIONS)[number]["id"];

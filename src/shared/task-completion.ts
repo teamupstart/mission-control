@@ -156,7 +156,20 @@ const KIND_COMPLETION_CONTRACT: Record<TaskKind, TaskCompletionContract | null> 
     ],
   },
   ship: SHIP_CONTRACT,
-  bugfix: { ...SHIP_CONTRACT, kind: "bugfix", boundary: "the initial implementation handoff of a dispatched bugfix task" },
+  bugfix: {
+    ...SHIP_CONTRACT,
+    kind: "bugfix",
+    boundary: "the initial implementation handoff of a dispatched bugfix task",
+    complete: [
+      "the reported issue has been deeply investigated to its root cause and reproduced where practical before framing options or implementing a change",
+      "the operator has been given the observed evidence, the root cause or any remaining uncertainty, and practical options with their tradeoffs (including a remove, simplify, or avoid path when warranted alongside targeted fixes)",
+      "the operator has been asked which path to take through request_input and has answered before implementing the chosen path",
+      "the chosen path is implemented",
+      "repository documentation the change requires is updated",
+      "the focused tests and verification the change requires have been run",
+      "workflow evidence registration the task asked for is done when an active Persona workflow accepts it",
+    ],
+  },
   scout: null,
   plan: null,
   pipeline: null,
@@ -182,10 +195,20 @@ export function taskCompletionContract(
 }
 
 /** Current daemon authority overrides an evidence demand retained in an older prompt or gap. */
-export function workflowEvidenceRequirement(eligible: boolean): string {
-  return eligible
-    ? "An active Persona workflow accepts evidence. Complete the workflow evidence registration the task requires before handoff."
-    : "No active Persona workflow accepts evidence. Workflow evidence registration is not required for this handoff. Do not request it or treat its absence as a blocking gap, even if an earlier instruction or review requested it. Implementation, required documentation, and focused verification are still required.";
+export function workflowEvidenceRegistrationRequired(eligible: boolean, artifactAggregateBlocked = false): boolean {
+  return eligible && !artifactAggregateBlocked;
+}
+
+export function workflowEvidenceRequirement(eligible: boolean, artifactAggregateBlocked = false): string {
+  if (workflowEvidenceRegistrationRequired(eligible, artifactAggregateBlocked)) {
+    return "An active Persona workflow accepts evidence. Complete the workflow evidence registration the task requires before handoff.";
+  }
+  if (eligible) {
+    return "Mission Control recorded an artifact_aggregate refusal for this workflow and intent episode. "
+      + "Treat the refused text registration as a known external blocker. Do not hold this handoff or request another upload solely for that missing text, even if an earlier review did. "
+      + "The refusal proves no work. Continue to require the deliverables, approval, documentation and focused verification that apply.";
+  }
+  return "No active Persona workflow accepts evidence. Workflow evidence registration is not required for this handoff. Do not request it or treat its absence as a blocking gap, even if an earlier instruction or review requested it. Implementation, required documentation, and focused verification are still required.";
 }
 
 /** "commit, push, create or update a pull request, … or wait for pull-request CI". */

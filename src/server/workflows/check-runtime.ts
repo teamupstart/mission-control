@@ -1,4 +1,8 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { CodeRabbitResultParser, CODERABBIT_RESULT_LIMITS } from "./coderabbit-result.ts";
+
+/** What a review that never exited normally (killed, timed out, supervisor failure) is handed to the parser as. */
+const NO_EXIT_CODE = -1;
 import { reviewChangedPaths, type ReviewChangedPaths } from "./review-comparison.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { WORKFLOW_COMMAND_INTERPRETERS, type WorkflowCommandArtifactDescriptor } from "@shared/workflow.ts";
@@ -29,7 +33,6 @@ import {
   type CheckSupervisorLookup,
 } from "./check-supervisor.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
-import { leaseOwnedSlotState } from "../worktrees/native-lease-return.ts";
 
 // The execution runtime a Check node reaches: the ONE place the worktree lease and the gated
 // process supervisor meet, and the change that makes a configured check gate stop passing
@@ -53,7 +56,7 @@ import { leaseOwnedSlotState } from "../worktrees/native-lease-return.ts";
 //     lease a SECOND tree while the first group may still be writing into the first.
 //  4. **Only a proven-empty group authorises the return.** Anything else keeps the row and
 //     the pin and hands the lease to the reclamation pass.
-//  5. **A proved run's result stands** (Lease-owned slot state). Proved, before the hand-back,
+//  5. **A proved run's result stands**. Proved, before the hand-back,
 //     means the group is empty, the lease is still this attempt's and the tree is still at the
 //     pinned commit. A hand-back that then fails is the pool's problem: the command's own
 //     result is reported with `handBack` attached, and reclamation keeps the lease as before.
@@ -314,6 +317,7 @@ export class CheckRuntime {
     } catch (err) {
       // The tree is already back: `acquireForAttempt` throws this only after its return is
       // confirmed. Nothing ran, so this attempt never retakes the slot it gave up.
+      if (err instanceof LiveRunDraining) throw err;
       if (err instanceof CheckDependencyClaimError && headSha) {
         return await this.dependencyFailure(request, headSha, err.failure);
       }
@@ -336,6 +340,10 @@ export class CheckRuntime {
         reason: `the ${request.slot} check was cancelled before its Command started`,
         ranNothing: true,
       };
+    }
+
+    if (!liveRun.allowsStart()) {
+      return this.deferUnstarted(attempt.attemptId, new LiveRunDraining());
     }
 
     const parser = request.coderabbit ? new CodeRabbitResultParser(attempt.attemptId, request.coderabbit.severity, changedPaths) : null;
@@ -379,11 +387,12 @@ export class CheckRuntime {
         },
       );
     } catch (err) {
+      if (err instanceof LiveRunDraining) return this.deferUnstarted(attempt.attemptId, err, capture);
       let artifacts: WorkflowCommandArtifactDescriptor[];
       let review: import("@shared/workflow.ts").CodeRabbitReviewSummary | undefined;
       try {
         artifacts = capture?.finalize(false) ?? [];
-        review = this.retainReview(attempt, request, parser, artifacts, false, 1);
+        review = this.retainReview(attempt, request, parser, artifacts, false, NO_EXIT_CODE);
       } catch (captureError) {
         throw new AggregateError([err, captureError], "Check supervision and artifact metadata failed");
       } finally {
@@ -432,7 +441,7 @@ export class CheckRuntime {
     // The command's own outcome rides along in the reason rather than being dropped, so the
     // operator can still see what the build said before the lease went wrong.
     const review = this.retainReview(attempt, request, parser, artifacts, cleanup.ok || proved,
-      outcome.result.kind === "exited" ? outcome.result.exitCode : 1);
+      outcome.result.kind === "exited" ? outcome.result.exitCode : NO_EXIT_CODE);
     if (!cleanup.ok && proved && outcome.result.kind === "exited") {
       // A proved run: the tree was this attempt's, at the pinned commit, with nothing left
       // running, so the verdict is about the commit it claims. Only the hand-back failed, and
@@ -457,13 +466,33 @@ export class CheckRuntime {
       : outcome.result;
   }
 
+  private async deferUnstarted(
+    attemptId: string,
+    refusal: LiveRunDraining,
+    capture?: ReturnType<WorkflowCommandArtifactService["beginCapture"]>,
+  ): Promise<CheckExecutionResult> {
+    let discardFailure: string | undefined;
+    try {
+      capture?.discardUnstarted();
+    } catch (error) {
+      discardFailure = `the unstarted capture could not be discarded: ${message(error)}`;
+    }
+    const cleanup = await this.settle(attemptId, "empty");
+    const leaseFailure = !cleanup.ok ? cleanup.reason
+      : this.leases.forgetReturnedUnstartedAttempt(attemptId) ? undefined : "the returned lease could not be cleared for retry";
+    if (!discardFailure && !leaseFailure) throw refusal;
+    const reason = [discardFailure, leaseFailure].filter(Boolean).join("; ");
+    return { kind: "infrastructure", started: false, ranNothing: true, cleanupFailed: true,
+      reason: `the check was deferred at the live duration deadline, but ${reason}` };
+  }
+
   /**
-   * Rule 5's proof, asked only under Lease-owned slot state and only for a Command that exited
+   * Rule 5's proof, asked only for a Command that exited
    * with its process group proved empty. Never throws: a proof that cannot be completed is not a
    * proof, and the run keeps today's withhold path.
    */
   private async proveRun(attemptId: string, headSha: string | null, outcome: CheckSpawnOutcome): Promise<boolean> {
-    if (!leaseOwnedSlotState() || outcome.result.kind !== "exited" || outcome.emptiness !== "empty" || !headSha) {
+    if (outcome.result.kind !== "exited" || outcome.emptiness !== "empty" || !headSha) {
       return false;
     }
     try {
@@ -493,6 +522,7 @@ export class CheckRuntime {
     return { comparison: request.coderabbit,
       status: lost || !complete ? "incomplete" : semantic.status === "skipped" ? "skipped" : "complete",
       counts: semantic.counts, titles: semantic.titles,
+      ...(semantic.unverified > 0 ? { unverified: semantic.unverified, unverifiedTitles: semantic.unverifiedTitles } : {}),
       ...(!lost && cleanupComplete && semantic.retryableConnection ? { retryableConnection: true as const } : {}),
       ...(semantic.retryAt ? { retryAt: semantic.retryAt } : {}),
       ...(semantic.expectedDuration ? { expectedDuration: semantic.expectedDuration } : {}),

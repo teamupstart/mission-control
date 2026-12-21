@@ -77,7 +77,7 @@ function terminals() {
     iterm,
     deps: {
       ...configuredTerminalDeps,
-      multiplexers: { tmux, herdr: fakeMultiplexer({ id: "herdr" }), cmux: fakeMultiplexer({ id: "cmux" }) },
+      multiplexers: { tmux, herdr: fakeMultiplexer({ id: "herdr" }), "herdr-app": fakeMultiplexer({ id: "herdr-app" }), cmux: fakeMultiplexer({ id: "cmux" }) },
       emulators: { ...configuredTerminalDeps.emulators, wezterm: wezterm.backend, ghostty: ghostty.backend, iterm: iterm.backend },
       // Travels with the registries: `installed` probes the real filesystem for the real
       // adapters' binaries, and fake adapters carry a spec no machine has. Leaving the

@@ -25,7 +25,7 @@ const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { HomeDispatchReceiptSchema } = await import("../src/shared/home-dispatch.ts");
 const { isApprovingActor, isHomeDispatchActor } = await import("../src/shared/review-item.ts");
-const { receiptLine, HOME_DISPATCH_CHAT_FIRST_TEXT } = await import("../src/shared/home-dispatch-inbox.ts");
+const { receiptLine, HOME_DISPATCH_ALREADY_SETTLED, HOME_DISPATCH_CHAT_FIRST_TEXT } = await import("../src/shared/home-dispatch-inbox.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 const { revisionHashFor, taskOwningSession } = await import("../src/server/home-dispatch/approval.ts");
 const { unattributedItems } = await import("../src/server/home-dispatch/inbox.ts");
@@ -37,7 +37,7 @@ const registry = new Registry();
 const reviews = new ReviewManager(registry);
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
@@ -370,16 +370,23 @@ test("a dashboard answer to the review means a home session's retry is 409, not 
 });
 
 test("bad answers are refused with the reason and settle nothing", async () => {
+  const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   const h = await homeIn("bad");
   const worker = addTask("t-bad", h.repo, "home-session");
   const options = reviews.create(worker, "input", "Opts", "Keep?", [QUESTION]);
   const send = (r: { id: string }, extra: Record<string, unknown>) => answer(h, { action: "answer", taskId: "t-bad", reviewId: r.id, ...extra });
 
   assert.equal((await send(options, { option: "Maybe" })).status, 400, "an option that is not a label");
-  assert.match(await errorOf(await send(options, { text: "keep it" })), /takes one of its options/, "text alone, no free-text field");
-  assert.equal((await send(options, { option: "Keep", text: "and more" })).status, 400, "text beside an option, no free-text field");
   assert.equal((await send(options, {})).status, 400, "nothing at all");
   assert.equal((await answer(h, { action: "approve_review", taskId: "t-bad", reviewId: options.id, revisionHash: "x" })).status, 400, "an action that does not fit");
+  // When inbox-direct-answers is explicitly turned off, text is refused on option-only decisions.
+  flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+  try {
+    assert.match(await errorOf(await send(options, { text: "keep it" })), /takes one of its options/, "text alone, no free-text field");
+    assert.equal((await send(options, { option: "Keep", text: "and more" })).status, 400, "text beside an option, no free-text field");
+  } finally {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
+  }
   assert.equal(row(options.id).status, "pending");
 
   const free = reviews.create(worker, "input", "Free", "What now?", null);
@@ -392,6 +399,107 @@ test("bad answers are refused with the reason and settle nothing", async () => {
   assert.equal(res.status, 200);
   assert.equal((await receiptOf(res)).sent, "neither");
   assert.deepEqual(row(withOther.id).selections, [{ decisionId: "q2", selected: [], other: "neither" }]);
+});
+
+const MULTI: PlanDecision = {
+  id: "q", question: "Which packages?", multiSelect: true, allowOther: true,
+  options: [{ id: "web", label: "web" }, { id: "server", label: "server" }, { id: "cli", label: "cli" }],
+};
+
+test("several options settle a multi-select question in its own order, with the person's words beside them", async () => {
+  const h = await homeIn("multi");
+  const worker = addTask("t-multi", h.repo, "home-session");
+  const review = reviews.create(worker, "input", "Q", "Which?", [MULTI]);
+  const res = await answer(h, { action: "answer", taskId: "t-multi", reviewId: review.id, options: ["cli", "web"] });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal((await receiptOf(res)).sent, "web, cli");
+  assert.deepEqual(row(review.id).selections, [{ decisionId: "q", selected: ["web", "cli"], other: null }]);
+
+  const worded = reviews.create(worker, "input", "Q2", "Which?", [MULTI]);
+  const withText = await answer(h, { action: "answer", taskId: "t-multi", reviewId: worded.id, options: ["server"], text: "and the docs" });
+  assert.equal(withText.status, 200);
+  assert.equal((await receiptOf(withText)).sent, "server: and the docs");
+  assert.deepEqual(row(worded.id).selections, [{ decisionId: "q", selected: ["server"], other: "and the docs" }]);
+});
+
+test("a label named twice in several options is chosen once", async () => {
+  const h = await homeIn("multi-dup");
+  const worker = addTask("t-multi-dup", h.repo, "home-session");
+  const review = reviews.create(worker, "input", "Q", "Which?", [MULTI]);
+  const res = await answer(h, { action: "answer", taskId: "t-multi-dup", reviewId: review.id, options: ["cli", "web", "cli"] });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal((await receiptOf(res)).sent, "web, cli");
+  assert.deepEqual(row(review.id).selections, [{ decisionId: "q", selected: ["web", "cli"], other: null }]);
+});
+
+test("a label two options share is refused rather than settled as both", async () => {
+  const h = await homeIn("shared-label");
+  const worker = addTask("t-shared-label", h.repo, "home-session");
+  const twin: PlanDecision = { id: "q", question: "Which?", options: [{ id: "a1", label: "A" }, { id: "a2", label: "A" }, { id: "b", label: "B" }] };
+  const single = reviews.create(worker, "input", "Q", "Which?", [twin]);
+  const res = await answer(h, { action: "answer", taskId: "t-shared-label", reviewId: single.id, option: "A" });
+  assert.equal(res.status, 400);
+  assert.match(await errorOf(res), /names more than one option/);
+  assert.equal(row(single.id).status, "pending");
+  const multi = reviews.create(worker, "input", "Q2", "Which?", [{ ...twin, multiSelect: true }]);
+  const several = await answer(h, { action: "answer", taskId: "t-shared-label", reviewId: multi.id, options: ["A", "B"] });
+  assert.equal(several.status, 400);
+  const plain = await answer(h, { action: "answer", taskId: "t-shared-label", reviewId: multi.id, options: ["B"] });
+  assert.equal(plain.status, 200, "an unshared label still answers");
+});
+
+test("one option alone answers a multi-select question, and a settled one is refused in the shared words", async () => {
+  const h = await homeIn("multi-one");
+  const peer = await homeIn("multi-one", "home-multi-one-peer");
+  const worker = addTask("t-multi-one", h.repo, "home-session");
+  const review = reviews.create(worker, "input", "Q", "Which?", [MULTI]);
+  const res = await answer(h, { action: "answer", taskId: "t-multi-one", reviewId: review.id, option: "server" });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(row(review.id).selections, [{ decisionId: "q", selected: ["server"], other: null }]);
+
+  // A second home session's dialog, open on the same question, answers after the first.
+  const again = await answer(peer, { action: "answer", taskId: "t-multi-one", reviewId: review.id, options: ["web"] });
+  assert.equal(again.status, 409);
+  assert.equal(await errorOf(again), HOME_DISPATCH_ALREADY_SETTLED);
+});
+
+test("several options are refused for a single-choice question, beside one option, and for a label not offered", async () => {
+  const h = await homeIn("multi-bad");
+  const worker = addTask("t-multi-bad", h.repo, "home-session");
+  const single = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  const send = (r: { id: string }, extra: Record<string, unknown>) => answer(h, { action: "answer", taskId: "t-multi-bad", reviewId: r.id, ...extra });
+  const several = await send(single, { options: ["Keep", "Delete"] });
+  assert.equal(several.status, 400);
+  assert.match(await errorOf(several), /takes one option, not several/);
+  assert.equal(row(single.id).status, "pending");
+
+  const multi = reviews.create(worker, "input", "Q", "Which?", [MULTI]);
+  assert.match(await errorOf(await send(multi, { options: ["web"], option: "cli" })), /one option or several, not both/);
+  assert.match(await errorOf(await send(multi, { options: ["web", "mobile"] })), /"mobile" is not one of the options/);
+  assert.equal((await send(multi, { options: [] })).status, 400, "an empty list is not an answer");
+  assert.equal(row(multi.id).status, "pending");
+  const free = reviews.create(worker, "input", "Free", "What now?", null);
+  assert.match(await errorOf(await send(free, { options: ["web"] })), /takes text, not an option/);
+});
+
+test("text on a question without a free-text field is accepted with Direct decision answers on and refused with it off", async () => {
+  const h = await homeIn("direct-text");
+  const worker = addTask("t-direct-text", h.repo, "home-session");
+  const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  // QUESTION has no `allowOther` and option ids that are not positional, so nothing restores text on it.
+  const off = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  try {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+    const refused = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
+    assert.equal(refused.status, 400);
+    assert.match(await errorOf(refused), /takes one of its options/);
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
+    const accepted = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
+    assert.equal(accepted.status, 200);
+    assert.equal((await receiptOf(accepted)).sent, "archive it");
+  } finally {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
+  }
 });
 
 test("an item only the dashboard can answer is refused with that text, and a replaced question is a 409", async () => {
@@ -702,7 +810,8 @@ test("the dashboard's own resolve route still settles as the human, unchanged", 
   const worker = liveSession("w-dashboard-resolve");
   const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
   const res = await app.request(`/api/reviews/${review.id}/resolve`, {
-    method: "POST", headers, body: JSON.stringify({ action: "answer", response: "Keep" }),
+    method: "POST", headers: { host: headers.host, "content-type": "application/json", "sec-fetch-site": "same-origin" },
+    body: JSON.stringify({ action: "answer", response: "Keep" }),
   });
   assert.equal(res.status, 200);
   assert.equal(row(review.id).resolvedBy, "human");
@@ -728,17 +837,33 @@ test("flag off: answering an item from another repository is the disabled 404 an
   assert.equal(inbox.status, 404);
 });
 
-test("chat_first is refused where the follow-up message could not be sent, and settles nothing", async () => {
+test("chat_first is accepted for any task in the global inbox, and refused to the command line", async () => {
   const h = await homeIn("chatfirst-a");
   const other = await homeIn("chatfirst-b");
   const worker = addTask("t-chatfirst", h.repo, "home-session");
   const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
-  const refused = await answer(other, { action: "chat_first", taskId: "t-chatfirst", reviewId: review.id });
-  assert.equal(refused.status, 403);
-  assert.match(await errorOf(refused), /chat first would leave the worker waiting/);
-  assert.equal(row(review.id).status, "pending");
-  // A plain answer from the same session is still accepted: only the chat promise needs the send rule.
-  assert.equal((await answer(other, { action: "answer", taskId: "t-chatfirst", reviewId: review.id, option: "Keep" })).status, 200);
+  // Another repository's session may chat first: the inbox is global (7.7).
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst", reviewId: review.id })).status, 200);
+  // A task whose session cannot take a message now: chat_first would promise messages the send
+  // route refuses, so it is refused and the review stays pending.
+  const mute = addTask("t-chatfirst-mute", h.repo, "home-session");
+  const muteReview = reviews.create(mute, "input", "Q", "Keep?", [QUESTION]);
+  discovered.find((d) => d.syntheticId === mute)!.terminals = [];
+  registry.applyDiscovery(discovered);
+  const muted = await answer(other, { action: "chat_first", taskId: "t-chatfirst-mute", reviewId: muteReview.id });
+  assert.equal(muted.status, 409);
+  assert.equal(row(muteReview.id).status, "pending");
+  // A retry of a chat_first that already settled returns its receipt even once the session cannot take a message.
+  const kept = addTask("t-chatfirst-kept", h.repo, "home-session");
+  const keptReview = reviews.create(kept, "input", "Q", "Keep?", [QUESTION]);
+  const first = await answer(other, { action: "chat_first", taskId: "t-chatfirst-kept", reviewId: keptReview.id });
+  assert.equal(first.status, 200);
+  discovered.find((d) => d.syntheticId === kept)!.terminals = [];
+  registry.applyDiscovery(discovered);
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-kept", reviewId: keptReview.id })).status, 200, "the retry replays the receipt");
+  const dash = addTask("t-chatfirst-dash", h.repo, null);
+  const dashReview = reviews.create(dash, "input", "Q", "Keep?", [QUESTION]);
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-dash", reviewId: dashReview.id })).status, 200, "a dashboard task");
   // A task the caller started keeps chat_first, wherever it is registered now.
   const mine = addTask("t-chatfirst-own", h.repo, "home-session");
   openDb().prepare(`UPDATE tasks SET origin_session_id = ? WHERE id = ?`).run(other.sessionId, "t-chatfirst-own");
@@ -781,5 +906,254 @@ test("canMessage is true only where the send route would accept a message", asyn
   const read = async (who: { sessionId: string }) => (await (await app.request(`/dispatch/inbox?session=${who.sessionId}`, { headers })).json()) as
     { items: Array<{ taskId: string; canMessage: boolean }> };
   assert.equal((await read(h)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, true);
-  assert.equal((await read(other)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, false, "another repository's task offers no message box");
+  assert.equal((await read(other)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, true, "the inbox is global: another repository's task offers the message box too");
+});
+
+// ---- a multi-decision form, answered one decision at a time in the pane ----------------
+
+const MEMORY = (id: string): PlanDecision => ({
+  id, question: `Commit ${id}?`, allowOther: true,
+  options: [{ id: "add", label: "Commit this memory" }, { id: "skip", label: "Skip it" }],
+});
+const RETRO_BODY = "## memory-one\nFull text of the first memory.\n\nEvidence: one.\n\n## memory-two\nFull text of the second.\n\n## memory-three\nThird.";
+
+async function retroForm(name: string, decisions: PlanDecision[] = [MEMORY("memory-one"), MEMORY("memory-two"), MEMORY("memory-three")], body = RETRO_BODY) {
+  const h = await homeIn(name);
+  const taskId = `t-${name}`;
+  const worker = addTask(taskId, h.repo, "home-session");
+  const review = reviews.create(worker, "plan-decisions", "Retro", body, decisions);
+  const inbox = (await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json()) as
+    { items: Array<{ taskId: string; pending?: { dashboardOnly: boolean; form?: { revisionHash: string; body: string; decisions: unknown[] } } }> };
+  const pending = inbox.items.find((i) => i.taskId === taskId)?.pending;
+  return { h, taskId, review, form: pending?.form, dashboardOnly: pending?.dashboardOnly };
+}
+
+const ALL_THREE = (over: Record<string, { option?: string; text?: string }> = {}) =>
+  ["memory-one", "memory-two", "memory-three"].map((decisionId) => ({ decisionId, option: "add", ...over[decisionId] }));
+
+test("a multi-decision form is offered to the pane whole, and still marked dashboard-only for an older mod", async () => {
+  const { form, dashboardOnly } = await retroForm("form-offer");
+  assert.ok(form, "the inbox carries the form");
+  assert.equal(dashboardOnly, true, "a mod that predates the form keeps its link");
+  assert.equal(form.body, RETRO_BODY, "the full text, never a summary");
+  assert.equal(form.decisions.length, 3);
+  assert.match(form.revisionHash, /^[0-9a-f]{64}$/);
+});
+
+test("a form answered in the pane settles once, with the response and selections the dashboard would send", async () => {
+  const { h, taskId, review, form } = await retroForm("form-answer");
+  const res = await answer(h, {
+    action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash,
+    answers: ALL_THREE({ "memory-two": { option: "skip" }, "memory-three": { option: undefined, text: "My own\nwording" } }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  const settled = row(review.id);
+  assert.equal(settled.status, "answered");
+  assert.equal(settled.resolvedBy, `home-approval:${h.sessionId}`);
+  assert.deepEqual(settled.selections, [
+    { decisionId: "memory-one", selected: ["add"], other: null },
+    { decisionId: "memory-two", selected: ["skip"], other: null },
+    { decisionId: "memory-three", selected: [], other: "My own\nwording" },
+  ]);
+  const { formatResponse, decisionLead } = await import("../src/shared/review-item.ts");
+  assert.equal(settled.response, formatResponse(settled.decisions!, settled.selections!, decisionLead("plan-decisions")));
+  assert.match(settled.response!, /Other: My own\nwording/, "rewrite text reaches the agent as typed");
+  // A retry by the same session returns its receipt; the review is settled once.
+  const again = await answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash, answers: ALL_THREE() });
+  assert.equal(again.status, 200);
+  assert.equal(row(review.id).response, settled.response);
+});
+
+test("answers sent in reverse order settle in the review's order, and the receipt numbers each choice by its decision", async () => {
+  const { h, taskId, review, form } = await retroForm("form-reversed");
+  const res = await answer(h, {
+    action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash,
+    answers: [{ decisionId: "memory-three", text: "third words" }, { decisionId: "memory-two", option: "skip" }, { decisionId: "memory-one", option: "add" }],
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal((await receiptOf(res)).sent, "1. Commit this memory | 2. Skip it | 3. third words");
+  assert.deepEqual(row(review.id).selections?.map((s) => s.decisionId), ["memory-one", "memory-two", "memory-three"]);
+});
+
+test("a form needs every decision answered from its own options, and refuses a changed version", async () => {
+  const { h, taskId, review, form } = await retroForm("form-refuse");
+  const send = (body: Record<string, unknown>) => answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash, ...body });
+  assert.equal((await send({ answers: ALL_THREE().slice(0, 2) })).status, 400);
+  assert.equal((await send({ answers: ALL_THREE({ "memory-one": { option: "bogus" } }) })).status, 400);
+  assert.equal((await send({ answers: [...ALL_THREE(), { decisionId: "memory-one", option: "skip" }] })).status, 400);
+  assert.equal((await send({ answers: ALL_THREE({ "memory-one": { option: undefined } }) })).status, 400, "an empty answer is not an answer");
+  assert.equal((await send({ revisionHash: "0".repeat(64), answers: ALL_THREE() })).status, 409);
+  assert.equal(row(review.id).status, "pending", "a refusal settles nothing");
+});
+
+test("more answers than a review can have decisions is refused at the schema, before the handler reads them", async () => {
+  const { h, taskId, review, form } = await retroForm("form-oversized");
+  const answers = Array.from({ length: 101 }, (_, i) => ({ decisionId: `d${i}`, option: "add" }));
+  const res = await answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash, answers });
+  assert.equal(res.status, 400);
+  assert.doesNotMatch(await errorOf(res), /not one of this review's decisions/, "refused by the schema, not the handler");
+  assert.equal(row(review.id).status, "pending");
+});
+
+test("a form dismissed from the pane is a dismissal: nothing is answered", async () => {
+  const { h, taskId, review, form } = await retroForm("form-dismiss");
+  assert.equal((await answer(h, { action: "dismiss_decisions", taskId, reviewId: review.id, revisionHash: "f".repeat(64) })).status, 409);
+  const res = await answer(h, { action: "dismiss_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash });
+  assert.equal(res.status, 200, await res.clone().text());
+  const settled = row(review.id);
+  assert.equal(settled.status, "dismissed");
+  assert.equal(settled.response, null);
+  assert.equal(settled.selections, null);
+});
+
+test("a form already answered in the dashboard is refused, not answered a second time", async () => {
+  const { h, taskId, review, form } = await retroForm("form-settled");
+  reviews.resolve(review.id, "answer", "from the dashboard", "human", null);
+  const res = await answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash, answers: ALL_THREE() });
+  assert.equal(res.status, 409);
+  assert.equal(row(review.id).response, "from the dashboard");
+});
+
+test("direct text is allowed by default, refused when inbox-direct-answers is off, and unknown decisions are always refused", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
+
+  applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
+  const { h, taskId, review, form } = await retroForm("form-notext", [MEMORY("memory-one"), { ...MEMORY("memory-two"), allowOther: false }]);
+  assert.ok(form);
+  // Default-on: every plan decision permits direct text, while unknown decision ids are still refused.
+  assert.equal((form.decisions as Array<{ allowsText: boolean }>).every((d) => d.allowsText), true);
+  const send = (answers: unknown[], revisionHash = form.revisionHash) =>
+    answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash, answers });
+  const unknown = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "nope", option: "add" }]);
+  assert.equal(unknown.status, 400);
+  assert.match(await errorOf(unknown), /not one of this review's decisions/);
+  assert.equal(row(review.id).status, "pending");
+
+  try {
+    // Switching Direct decision answers explicitly off refuses direct text on allowOther: false decisions.
+    applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+    const offForm = decisionFormOf(row(review.id));
+    assert.ok(offForm);
+    const text = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", text: "my own words" }], offForm.revisionHash);
+    assert.equal(text.status, 400);
+    assert.match(await errorOf(text), /takes one of its options, not text/);
+    assert.equal(row(review.id).status, "pending");
+
+    // With the flag off, a legacy positional request_input stored without allowOther
+    // still includes its restored free-form text in the formatted response.
+    const legacyQuestion = reviews.create(review.sessionId, "input", "Legacy Q", "Pick one", [{
+      id: "q",
+      question: "Pick one",
+      options: [{ id: "o0", label: "First" }, { id: "o1", label: "Second" }],
+    }]);
+    const legacyRes = await answer(h, {
+      action: "answer",
+      taskId,
+      reviewId: legacyQuestion.id,
+      text: "Use a third approach",
+    });
+    assert.equal(legacyRes.status, 200);
+    assert.match(row(legacyQuestion.id).response ?? "", /Other: Use a third approach/);
+    assert.doesNotMatch(row(legacyQuestion.id).response ?? "", /\(no selection\)/);
+
+    // Turning Direct decision answers back on permits direct text on every plan decision live.
+    applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
+    const enabledForm = decisionFormOf(row(review.id));
+    assert.ok(enabledForm);
+    assert.equal(enabledForm.decisions.every((d) => d.allowsText), true);
+    const allowed = await answer(h, {
+      action: "answer_decisions",
+      taskId,
+      reviewId: review.id,
+      revisionHash: enabledForm.revisionHash,
+      answers: [
+        { decisionId: "memory-one", option: "add" },
+        { decisionId: "memory-two", text: "my own words" },
+      ],
+    });
+    assert.equal(allowed.status, 200);
+    assert.deepEqual(row(review.id).selections, [
+      { decisionId: "memory-one", selected: ["add"], other: null },
+      { decisionId: "memory-two", selected: [], other: "my own words" },
+    ]);
+
+    // A single-decision request_input stored without allowOther also preserves text in formatted response.
+    const directQuestion = reviews.create(review.sessionId, "input", "Q", "Keep?", [QUESTION]);
+    const directRes = await answer(h, {
+      action: "answer",
+      taskId,
+      reviewId: directQuestion.id,
+      text: "Archive it instead",
+    });
+    assert.equal(directRes.status, 200);
+    assert.match(row(directQuestion.id).response ?? "", /Other: Archive it instead/);
+    assert.doesNotMatch(row(directQuestion.id).response ?? "", /\(no selection\)/);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
+  }
+});
+
+test("the form is offered at 60,000 characters of body and withheld at 60,001, which keeps the dashboard link", async () => {
+  const fits = await retroForm("form-limit-ok", undefined, "x".repeat(60_000));
+  assert.ok(fits.form, "a body at the limit is offered whole");
+  assert.equal(fits.form.body.length, 60_000);
+  const over = await retroForm("form-limit-over", undefined, "x".repeat(60_001));
+  assert.equal(over.form, undefined, "a body that could not be shown whole is not offered");
+  assert.equal(over.dashboardOnly, true);
+  const res = await answer(over.h, { action: "answer_decisions", taskId: over.taskId, reviewId: over.review.id, revisionHash: "a".repeat(64), answers: ALL_THREE() });
+  assert.equal(res.status, 400);
+});
+
+test("a review that repeats a decision id is never offered, and an answer for it is refused", async () => {
+  const dup = await retroForm("form-dup", [MEMORY("memory-one"), MEMORY("memory-one"), MEMORY("memory-two")]);
+  assert.equal(dup.form, undefined, "one answer could not tell the two apart");
+  const res = await answer(dup.h, { action: "answer_decisions", taskId: dup.taskId, reviewId: dup.review.id, revisionHash: "a".repeat(64), answers: [{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", option: "add" }] });
+  assert.equal(res.status, 400);
+  assert.equal(row(dup.review.id).status, "pending");
+});
+
+test("a review carrying the final-bundle decision id is never offered as a form", async () => {
+  const h = await homeIn("form-reserved");
+  const worker = addTask("t-form-reserved", h.repo, "home-session");
+  const review = reviews.create(worker, "plan-decisions", "Plan", "The plan", [BUNDLE, { ...BUNDLE, id: "second" }]);
+  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
+  assert.equal(decisionFormOf(row(review.id)), null);
+});
+
+test("a managed plan review with ordinary decision ids is excluded by its managed record alone", async () => {
+  const h = await homeIn("form-managed");
+  const worker = addTask("t-form-managed", h.repo, "home-session");
+  const review = reviews.create(worker, "plan-decisions", "Plan", "The plan", [MEMORY("memory-one"), MEMORY("memory-two")]);
+  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
+  assert.ok(decisionFormOf(row(review.id)), "offered until it is recorded as a managed plan");
+  openDb()
+    .prepare(`INSERT INTO managed_plan_reviews (review_id, plan_id, revision, session_id, task_id, manifest_hash) VALUES (?, ?, 1, ?, ?, ?)`)
+    .run(review.id, `plan-${review.id}`, worker, "t-form-managed", "c".repeat(64));
+  assert.equal(decisionFormOf(row(review.id)), null);
+});
+
+test("a form no task owns is listed dashboard-only without its form", async () => {
+  const h = await homeIn("form-taskless");
+  const session = liveSession("w-form-taskless", h.repo);
+  const review = reviews.create(session, "plan-decisions", "Loose retro", RETRO_BODY, [MEMORY("memory-one"), MEMORY("memory-two")]);
+  const inbox = await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json() as
+    { items: Array<{ taskId: string; pending?: { dashboardOnly: boolean; form?: unknown } }> };
+  const item = inbox.items.find((i) => i.taskId === `review:${review.id}`);
+  assert.equal(item?.pending?.dashboardOnly, true);
+  assert.equal(item?.pending?.form, undefined, "nothing could answer it from the pane");
+});
+
+test("a multi-select form, a single decision and a plain question stay out of the pane's form path", async () => {
+  const multi = await retroForm("form-multi", [MEMORY("memory-one"), { ...MEMORY("memory-two"), multiSelect: true }]);
+  assert.equal(multi.form, undefined);
+  assert.equal(multi.dashboardOnly, true);
+  const refused = await answer(multi.h, { action: "answer_decisions", taskId: multi.taskId, reviewId: multi.review.id, revisionHash: "a".repeat(64), answers: [{ decisionId: "memory-one", option: "add" }] });
+  assert.equal(refused.status, 400);
+  assert.equal((await retroForm("form-single", [MEMORY("memory-one")])).form, undefined);
+  const h = await homeIn("form-q");
+  const worker = addTask("t-form-q", h.repo, "home-session");
+  const q = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  assert.equal((await answer(h, { action: "answer_decisions", taskId: "t-form-q", reviewId: q.id, revisionHash: "a".repeat(64), answers: [{ decisionId: "q", option: "keep" }] })).status, 400);
 });

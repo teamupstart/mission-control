@@ -28,11 +28,29 @@ export const VoiceListenerUtteranceSchema = VoiceUtteranceSchema.extend({
 });
 export type VoiceListenerUtterance = z.infer<typeof VoiceListenerUtteranceSchema>;
 
+/** Detail text emitted when a not-running target's session is gone and cannot be relaunched or followed up. */
+export const VOICE_SESSION_UNAVAILABLE_DETAIL = "The selected session is unavailable.";
+
 export type VoiceDeliveryOutcome = "sent" | "queued" | "held" | "not-running" | "failed";
-export const VoiceCardNoticeSchema = z.object({
-  id: z.string().uuid(), title: z.string().max(256), body: z.string().max(32768),
-  remainingMs: z.number().int().positive(), scope: z.enum(["single", "both", "remaining"]).default("single"),
+export const VoiceCountdownNoticeSchema = z.object({
+  kind: z.literal("countdown").default("countdown"),
+  id: z.string().uuid(),
+  title: z.string().max(256),
+  body: z.string().max(32768),
+  remainingMs: z.number().int().positive(),
+  scope: z.enum(["single", "both", "remaining"]).default("single"),
 }).strict();
+export const VoicePickerNoticeSchema = z.object({
+  kind: z.literal("picker"),
+  id: z.string().uuid(),
+  title: z.string().max(256),
+  body: z.string().max(32768),
+  remainingMs: z.number().int().positive().optional(),
+}).strict();
+export const VoiceCardNoticeSchema = z.union([
+  VoiceCountdownNoticeSchema,
+  VoicePickerNoticeSchema,
+]);
 export type VoiceCardNotice = z.input<typeof VoiceCardNoticeSchema>;
 /** A focus race can be retried on blur. A null result ends the request without an action. */
 export type VoiceCardNoticeResult = "cancel" | "send-now" | "window-focused" | null;
@@ -48,6 +66,8 @@ export interface VoiceCard {
     /** The addressed command executed for this receipt. */
     command?: VoiceAddressedCommand;
     detail?: string;
+    /** True when a not-running target's session is gone (no relaunch or follow-up offer). */
+    unavailable?: boolean;
     /** The exact outbox row to recall, including after a two-part delivery. */
     turnId?: string;
     /** Addressed stops run as soon as routing resolves, even during a split's countdown. */
@@ -104,7 +124,7 @@ export function isTypedCaptureId(id: string): boolean {
   return id.startsWith(TYPED_CAPTURE_PREFIX);
 }
 
-export function voiceCardCanExpire(card: VoiceCard): boolean {
+export function voiceCardCanExpire(card: Pick<VoiceCard, "state" | "parts">): boolean {
   return !["pending", "resolving", "unsure", "held"].includes(card.state)
     && !card.parts.some(part => part.outcome === "held" || (part.immediateStop && !part.outcome));
 }

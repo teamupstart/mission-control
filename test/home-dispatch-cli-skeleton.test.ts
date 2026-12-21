@@ -24,9 +24,9 @@ function capture() {
 
 // The stub owners of P2's handoff (section 9). A command added without an owner fails here.
 const OWNERS: Record<string, string> = {
-  get: "P10", describe: "P10", logs: "P10", status: "P10", config: "P10",
-  run: "P13", claude: "P13", daemon: "P13",
-  setup: "P14", trust: "P14", doctor: "P14",
+  get: "P10", ls: "P10", resident: "P10", open: "P10", complete: "P10", completion: "P10", kill: "P10", describe: "P10", logs: "P10", status: "P10", config: "P10",
+  run: "P13", claude: "P13", daemon: "P13", service: "P13",
+  setup: "P14", trust: "P14", clone: "P14", doctor: "P14",
 };
 
 test("the registry lists every spec 7.13 command once, each with its owner", () => {
@@ -36,7 +36,7 @@ test("the registry lists every spec 7.13 command once, each with its owner", () 
 });
 
 // P14 replaced `setup` and `doctor`; their behavior is pinned in home-dispatch-setup-doctor.test.ts.
-const REPLACED = new Set(["setup", "doctor", "status", "trust"]);
+const REPLACED = new Set(["describe", "setup", "doctor", "status", "trust", "clone", "service", "ls", "get", "resident", "open", "run", "complete", "completion", "kill"]);
 for (const command of COMMANDS.filter((c) => !REPLACED.has(c.name))) {
   test(`mctl ${command.name} is a stub that says not implemented and exits 1`, async () => {
     const { io, out, err } = capture();
@@ -48,27 +48,49 @@ for (const command of COMMANDS.filter((c) => !REPLACED.has(c.name))) {
   });
 }
 
-test("help lists every command, and an unknown or missing command is a usage error", async () => {
+test("help lists every implemented command and no stub, and an unknown or missing command is a usage error", async () => {
   const help = capture();
   assert.equal(await runCli(["--help"], help.io), 0);
-  for (const command of COMMANDS) assert.match(help.out.join(""), new RegExp(`^  ${command.name}\\s+${command.summary}$`, "m"));
-  assert.equal(help.out.join(""), usageText());
+  const text = help.out.join("");
+  for (const command of COMMANDS) {
+    if (command.implemented) assert.match(text, new RegExp(`^  ${command.name}\\s+${command.summary}$`, "m"), command.name);
+    else assert.doesNotMatch(text, new RegExp(`^  ${command.name}\\s`, "m"), `stub ${command.name} must not be listed`);
+  }
+  assert.equal(text, usageText());
+  // Alignment is computed over the listed commands only.
+  const listed = COMMANDS.filter((c) => c.implemented);
+  const width = Math.max(...listed.map((c) => c.name.length));
+  for (const c of listed) assert.ok(text.includes(`  ${c.name.padEnd(width)}  ${c.summary}\n`), c.name);
 
   const unknown = capture();
   assert.equal(await runCli(["frobnicate"], unknown.io), 2);
   assert.match(unknown.err.join(""), /unknown command frobnicate/);
+  for (const c of COMMANDS.filter((x) => !x.implemented)) {
+    assert.doesNotMatch(unknown.err.join(""), new RegExp(`^  ${c.name}\\s`, "m"), `stub ${c.name} must not be listed`);
+  }
 
   const none = capture();
   assert.equal(await runCli([], none.io), 2);
   assert.equal(findCommand("frobnicate"), undefined);
 });
 
-test("mctl <command> --help prints that command's usage and exits 0 without running it", async () => {
-  for (const command of COMMANDS) {
+test("mctl <stub> --help reports not implemented and exits 1", async () => {
+  for (const command of COMMANDS.filter((c) => !c.implemented)) {
+    for (const flag of ["--help", "-h"]) {
+      const { io, out, err } = capture();
+      assert.equal(await runCli([command.name, flag], io), 1, `${command.name} ${flag}`);
+      assert.deepEqual(out, []);
+      assert.equal(err.join(""), `mctl ${command.name}: ${NOT_IMPLEMENTED_TEXT}\n`);
+    }
+  }
+});
+
+test("mctl <implemented> --help prints that command's usage and exits 0 without running it", async () => {
+  for (const command of COMMANDS.filter((c) => c.implemented)) {
     for (const flag of ["--help", "-h"]) {
       const { io, out, err } = capture();
       assert.equal(await runCli([command.name, flag], io), 0, `${command.name} ${flag}`);
-      assert.equal(out.join(""), `usage: ${command.usage}\n\n${command.summary}\n`);
+      assert.equal(out.join(""), `usage: ${command.usage}\n\n${command.summary}\n${command.details ? `\n${command.details}` : ""}`);
       assert.deepEqual(err, [], `${command.name} ${flag} ran nothing`);
     }
   }
@@ -79,12 +101,12 @@ test("mctl <command> --help prints that command's usage and exits 0 without runn
 });
 
 // P2's handoff: P14 owns the step bodies except `agents` (P15) and `codex` (P7).
-const STEP_OWNERS = { daemon: "P14", flag: "P14", trust: "P14", mod: "P14", keys: "P14", agents: "P15", codex: "P7", doctor: "P14" };
+const STEP_OWNERS = { daemon: "P14", flag: "P14", trust: "P14", repositories: "P14", skills: "P14", mod: "P14", keys: "P14", permission: "P14", agents: "P15", codex: "P7", doctor: "P14" };
 
 test("the setup steps are the spec 7.14 list in order; only agents and codex are still stubs", async () => {
   assert.deepEqual(SETUP_STEPS.map((s) => s.id), [...SETUP_STEP_IDS]);
   assert.deepEqual(Object.fromEntries(SETUP_STEPS.map((s) => [s.id, s.owner])), STEP_OWNERS);
-  assert.deepEqual([...SETUP_STEP_IDS], ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
+  assert.deepEqual([...SETUP_STEP_IDS], ["daemon", "flag", "trust", "repositories", "skills", "mod", "keys", "permission", "agents", "codex", "doctor"]);
   for (const step of SETUP_STEPS) {
     assert.equal(step.implemented, step.owner === "P14", `${step.id} implemented only when P14 owns it`);
     if (step.implemented) continue;
@@ -120,10 +142,14 @@ test("the built mctl bundle that bin.mctl names runs: help exits 0, a stub exits
     const run = (...args: string[]) => spawnSync(process.execPath, [bundle, ...args], { encoding: "utf8" });
     const help = run("--help");
     assert.equal(help.status, 0);
-    for (const command of COMMANDS) assert.match(help.stdout, new RegExp("^  " + command.name + "\\s", "m"));
-    const stub = run("get");
+    for (const command of COMMANDS) {
+      const row = new RegExp("^  " + command.name + "\\s", "m");
+      if (command.implemented) assert.match(help.stdout, row, command.name);
+      else assert.doesNotMatch(help.stdout, row, `stub ${command.name} must not be listed`);
+    }
+    const stub = run("logs");
     assert.equal(stub.status, 1);
-    assert.equal(stub.stderr, "mctl get: not implemented\n");
+    assert.equal(stub.stderr, "mctl logs: not implemented\n");
     const unknown = run("frobnicate");
     assert.equal(unknown.status, 2);
     assert.match(unknown.stderr, /unknown command frobnicate/);

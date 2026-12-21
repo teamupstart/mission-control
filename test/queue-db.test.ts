@@ -38,6 +38,7 @@ const {
   markPromptedHandoffUndelivered,
   claimPromptedRecovery,
   resolvePromptedRecoveryDelivery,
+  readWorkflowAutoSubmit,
 } = await import("../src/server/db.ts");
 
 after(() => {
@@ -298,6 +299,37 @@ test("an ambiguous legacy ceiling blocks its cycle but naturally allows the next
   assert.equal(getQueueRow(key)?.promptedConsumedGeneration, 2);
 });
 
+test("an unbound-owner guard refuses the direct-ship latch while any binding owns the note", () => {
+  // Foreman sends `owner: "skill"` on a chat's direct-ship consume. Its binding reads are
+  // observations, so the refusal has to live in this one statement: a binding attached after
+  // the last read must stop the latch, and with it the instruction Foreman would type.
+  const key = "prompted-unbound-owner-guard";
+  const consume = (generation: number) => consumePromptedGeneration({
+    noteKey: key, sessionCwd: "/repo", generation, ask: false,
+    expectedPlanPublication: { owner: "skill" },
+    directHandoff: { kind: "direct-ship", episodeKey: "intent:1:1" }, decision: null, now: 100 + generation,
+  });
+  const bind = (state: string) => openDb().prepare(
+    `INSERT INTO workflow_bindings (id, workflow_version_id, note_key, trigger_mode, delivery_mode, state,
+       max_repair_rounds, created_at, updated_at)
+     VALUES (?, 'wfv-guard', ?, 'foreman_complete', 'live', ?, 3, 1, 1)`,
+  ).run(`binding-${state}`, key, state);
+
+  markWorkCycleActive(key, 10);
+  completeWorkCycle(key, 11, 11);
+  bind("active");
+  assert.equal(consume(1), false, "an active binding refuses the latch");
+  assert.equal(getQueueRow(key)?.promptedDirectHandoff ?? null, null, "and nothing was recorded");
+  assert.equal(getQueueRow(key)?.promptedConsumedGeneration ?? null, null, "the generation stays armed");
+
+  openDb().prepare("UPDATE workflow_bindings SET state = 'paused' WHERE note_key = ?").run(key);
+  assert.equal(consume(1), false, "a paused binding still owns the note");
+
+  openDb().prepare("UPDATE workflow_bindings SET state = 'archived' WHERE note_key = ?").run(key);
+  assert.equal(consume(1), true, "with only an archived binding left the latch is recorded");
+  assert.equal(getQueueRow(key)?.promptedDirectHandoff?.kind, "direct-ship");
+});
+
 test("the direct-shipping handoff is stamped by the consume, and only by it", () => {
   const key = "prompted-direct-handoff";
   markWorkCycleActive(key, 10);
@@ -525,6 +557,41 @@ test("legacy prompted bootstrap does not consume a completion newer than its bou
     true,
     "the newer completion remains eligible for normal generation consumption",
   );
+});
+
+test("an existing queue database gains the unstarted-workflow record column, empty", () => {
+  const db = openDb();
+  const key = "legacy-auto-submit";
+  markWorkCycleActive(key, 10);
+  completeWorkCycle(key, 11, 11);
+  db.exec("ALTER TABLE foreman_queues DROP COLUMN workflow_auto_submit");
+  upgradeDatabaseToCurrentSchema(db);
+  const columns = db.prepare("PRAGMA table_info(foreman_queues)").all() as { name: string }[];
+  assert.ok(columns.some((column) => column.name === "workflow_auto_submit"));
+  assert.equal(readWorkflowAutoSubmit(key), null, "an upgraded row invented a record");
+  db.prepare("UPDATE foreman_queues SET workflow_auto_submit = ? WHERE note_key = ?").run("{not json", key);
+  assert.equal(readWorkflowAutoSubmit(key), null, "an unreadable record is read as none");
+});
+
+test("a retired decision round-trips bindingPending, and only a retired one keeps it", () => {
+  const key = "retired-binding-pending";
+  markWorkCycleActive(key, 10);
+  completeWorkCycle(key, 11, 11);
+  assert.equal(consumePromptedGeneration({
+    noteKey: key, sessionCwd: "/repo", generation: 1, ask: false, directHandoff: null,
+    decision: { outcome: "retired", summary: "Only review artifacts changed.", gaps: [], bindingPending: true },
+    now: 12,
+  }), true);
+  assert.equal(getQueueRow(key)?.promptedDecision?.bindingPending, true);
+  const other = "held-binding-pending";
+  markWorkCycleActive(other, 10);
+  completeWorkCycle(other, 11, 11);
+  assert.equal(consumePromptedGeneration({
+    noteKey: other, sessionCwd: "/repo", generation: 1, ask: false, directHandoff: null,
+    decision: { outcome: "held", summary: "Gaps remain.", gaps: [], bindingPending: true },
+    now: 12,
+  }), true);
+  assert.equal(getQueueRow(other)?.promptedDecision?.bindingPending, undefined);
 });
 
 test("prompted consumption never moves a consumed generation backward", () => {

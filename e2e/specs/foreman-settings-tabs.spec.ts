@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
-import { FOREMAN_SETTINGS_TABS } from "../../src/web/lib/foreman-settings-tabs.ts";
+import { FOREMAN_SETTINGS_TABS, foremanVisibleAnchors } from "../../src/web/lib/foreman-settings-tabs.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 
@@ -13,7 +13,8 @@ const GROUPS = ["Posture", "Launches", "Safety"] as const;
 function declaredCount(name: (typeof GROUPS)[number]): number {
   const group = FOREMAN_SETTINGS_TABS.find((candidate) => candidate.label === name);
   if (!group) throw new Error(`no Foreman settings group is labelled ${name}`);
-  return group.anchors.length;
+  // Every preview is off in this suite, so a preview-gated row is neither drawn nor counted.
+  return foremanVisibleAnchors(group, () => false).length;
 }
 
 function controls(page: Page): Locator {
@@ -82,13 +83,13 @@ test("each Foreman tab reveals one group while the posture and read-only cards s
     heights.set(name, height);
   }
 
-  // The bound sits between two measured states of this column, not at a target. The compact
-  // Standing guidance card added by the fixed System profile puts the tallest tab near
-  // 1160px locally and 1185px in CI. Printing the per-field prose again would add roughly
-  // 245px, so 1300 still catches that regression while leaving room for CI font metrics.
+  // The bound sits between two measured states of this column, not at a target. With
+  // default-on Gemini adding the fourth backlog-model row to Launches, the tallest tab
+  // sits near 1340px in CI. Printing the per-field prose again would add roughly 245px,
+  // so 1420 still catches that regression while leaving room for CI font metrics.
   expect(Math.max(...heights.values()),
     `a field's explanation is printing under it again: ${JSON.stringify(Object.fromEntries(heights))}`)
-    .toBeLessThan(1_300);
+    .toBeLessThan(1_420);
   if (process.env.MC_E2E_EVIDENCE) {
     console.log(`OBSERVED Foreman control heights: ${JSON.stringify(Object.fromEntries(heights))}`);
   }

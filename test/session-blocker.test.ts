@@ -473,7 +473,8 @@ test("the daemon refuses Foreman's automated writes and wrap-up ask into a block
   const appWithReviews = buildApp({ registry, reviews, tasks: {} as TaskManager, queues });
   const review = reviews.create(d.syntheticId, "plan", "Which retention window?", "Pick one");
   const answered = await appWithReviews.request(`/api/reviews/${review.id}/resolve`, {
-    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json",
+      "x-harness-token": ensureToken(), "x-mission-operation-actor": "foreman" },
     body: JSON.stringify({ action: "approve", response: "30 days", by: "foreman" }),
   });
   assert.equal(answered.status, 200, `a structured Foreman answer was refused while blocked: ${await answered.clone().text()}`);
@@ -538,6 +539,66 @@ test("a blocker reported while a Foreman write or wrap-up ask is in flight still
     duplex: "half",
   } as RequestInit));
   assert.equal(asked.status, 409, "the wrap-up ask read a session snapshot from before the blocker");
+});
+
+test("a Foreman write is refused into a session holding a snoozed plan form, whether snoozed before the write or while it is in flight", async () => {
+  const registry = new Registry();
+  const queues = new QueueManager(registry);
+  const reviews = new ReviewManager(registry);
+  const delivered: string[] = [];
+  let duringSend: (() => void) | null = null;
+  const sdkSessions = {
+    send: async (_id: string, input: { text: string }, guard?: () => string | null) => {
+      duringSend?.();
+      const blocked = guard?.();
+      if (blocked) throw new Error(blocked);
+      delivered.push(input.text);
+      return "started";
+    },
+  } as unknown as import("../src/server/sdk/supervisor.ts").SdkSupervisor;
+  const app = buildApp({ registry, reviews: reviews as ReviewManagerT, tasks: {} as TaskManager, queues, sdkSessions });
+  const s = registry.registerSdkSession({ id: `sdk:snoozed-plan-${++seq}`, agent: "claude", name: "embedded", cwd: "/repo", agentSessionId: `agent-snoozed-plan-${seq}` });
+  // A filed plan form the operator snoozed: in neither session count, so the session is idle and
+  // not needs-you, but its agent is stopped on an unapproved plan.
+  const snoozePlan = () => {
+    const plan = reviews.create(s.id, "plan-decisions", "Release plan", "# Release plan", [
+      { id: "q", question: "Ship now?", options: [{ id: "a", label: "Yes" }, { id: "b", label: "Wait" }] },
+    ], { waitMode: "message" });
+    reviews.snooze(plan.id, 60 * 60_000, { mode: "hold" });
+    assert.equal(registry.getSession(s.id)?.snoozedPlanForms, 1);
+    return () => { reviews.withdrawQuestion(s.id, plan.id, "The scope changed."); };
+  };
+  const post = (path: string, body: unknown) => app.request(`/api/sessions/${s.id}${path}`, {
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+
+  for (const [path, body] of [
+    ["/inject", { text: "Wrap up and open the PR", origin: "foreman" }],
+    ["/send", { text: "Wrap up and open the PR", submit: true, origin: "foreman" }],
+  ] as const) {
+    // Snoozed before the write: refused when the route accepts it.
+    const takeBack = snoozePlan();
+    const before = await (await post(path, body)).json() as { ok?: boolean; error?: string };
+    assert.notEqual(before.ok, true, `${path} delivered into a session holding a snoozed plan`);
+    assert.match(before.error ?? "", /plan form the operator snoozed/);
+    takeBack();
+
+    // Snoozed while the write is in flight, after the route's own checks: refused at delivery.
+    let releaseLater: (() => void) | null = null;
+    duringSend = () => { releaseLater = snoozePlan(); };
+    const during = await (await post(path, body)).json() as { ok?: boolean; error?: string };
+    duringSend = null;
+    assert.notEqual(during.ok, true, `${path} delivered after a plan was snoozed mid-delivery`);
+    assert.match(during.error ?? "", /plan form the operator snoozed/);
+    assert.deepEqual(delivered, []);
+    (releaseLater as (() => void) | null)?.();
+
+    // Control: the same Foreman write into the unheld session is delivered.
+    const unheld = await (await post(path, body)).json() as { ok?: boolean; error?: string };
+    assert.equal(unheld.ok, true, `${path} into the unheld session was refused: ${unheld.error}`);
+    assert.deepEqual(delivered, ["Wrap up and open the PR"]);
+    delivered.length = 0;
+  }
 });
 
 test("a Flag reply or Clear aimed at an earlier blocker cannot act on its replacement, even in the same millisecond", async () => {

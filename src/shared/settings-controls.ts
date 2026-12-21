@@ -1,5 +1,5 @@
-import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -26,6 +26,7 @@ import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { VOICE_SURFACE_PLACEMENT_FLAG, voicePlacementControlId } from "./voice.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -62,9 +63,19 @@ export interface SettingsControl {
   backup: SettingsBackupCoverage;
   /** A preview flag the control is drawn under (a gated shortcut's row): off, search leaves it out. */
   featureFlag?: FeatureFlagId;
+  /** Multiple flags that must all resolve on for this control to appear in search. */
+  requiredFlags?: readonly FeatureFlagId[];
+  /**
+   * The control is declared (its setting, its searchable metadata, its backup coverage) before the
+   * page draws its row. Search leaves it out, flag or not: a hit that jumps to nothing is worse
+   * than none. The phase that draws the row deletes this field and its entry in
+   * `ANCHORS_NOT_DRAWN_YET` (`test/settings-search.test.ts`).
+   */
+  withheld?: true;
 }
 
 export const SETUP_TOURS_ANCHOR = "setup/tours";
+export const OPERATOR_NAME_ANCHOR = "setup/your-name";
 
 export const SHIPPING_LIFECYCLE_CONTROL = {
   id: "shipping-lifecycle",
@@ -106,6 +117,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
     description: "A pipeline whose lifecycle or engine stopped for a person.",
     keywords: ["pipeline", "halt", "lifecycle", "conductor"],
   },
+  workflowRuns: {
+    label: "Workflow runs",
+    description: "Runs that need your help, including stalled runs and snoozed reminders.",
+    keywords: ["workflow", "blocked", "repair", "stalled"],
+    featureFlag: WORKFLOW_INBOX_CARDS_FLAG_ID,
+  },
   stuck: {
     label: "Stuck sessions",
     description: "A session the stall rules flagged, and its snoozed reminders.",
@@ -115,6 +132,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
     label: "Waiting on you",
     description: "A session waiting on you that nothing else in the inbox accounts for.",
     keywords: ["waiting", "blocked", "amber", "needs you"],
+  },
+  worktreeCleanup: {
+    label: "Worktree cleanup",
+    description: "Worktrees automatic cleanup skipped because they need your decision.",
+    keywords: ["worktree", "cleanup", "dirty", "unpushed", "orphan", "disk"],
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
   },
   replies: {
     label: "Replies",
@@ -129,6 +152,23 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
   },
 };
 
+/**
+ * Feature flags that must all be enabled for an Inbox category control to be available.
+ * Single source of truth shared by Settings search, session settings owners, and Settings > Inbox.
+ */
+export function inboxCategoryRequiredFlags(category: InboxCategory): readonly FeatureFlagId[] {
+  const categoryFlag = INBOX_CATEGORY_COPY[category].featureFlag;
+  return categoryFlag ? [INBOX_TITLE_BAR_FLAG_ID, categoryFlag] : [INBOX_TITLE_BAR_FLAG_ID];
+}
+
+/** Whether an Inbox category control is available under the supplied feature-flag predicate. */
+export function inboxCategoryAvailable(
+  category: InboxCategory,
+  isEnabled: (flag: FeatureFlagId) => boolean,
+): boolean {
+  return inboxCategoryRequiredFlags(category).every(isEnabled);
+}
+
 const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((category) => ({
   id: `inbox-${category}`,
   label: `Inbox: ${INBOX_CATEGORY_COPY[category].label}`,
@@ -136,19 +176,44 @@ const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((categor
   category: "inbox",
   anchor: `inbox/${category}`,
   keywords: ["inbox", "category", ...INBOX_CATEGORY_COPY[category].keywords],
-  ...(INBOX_CATEGORY_COPY[category].featureFlag ? { featureFlag: INBOX_CATEGORY_COPY[category].featureFlag } : {}),
+  requiredFlags: [...inboxCategoryRequiredFlags(category)],
   kind: "toggle",
   backup: backupDomains("ui"),
 }));
+
+const INBOX_WRITTEN_DETAIL_CONTROL: SettingsControl = {
+  id: "inbox-written-detail",
+  label: "Inbox written detail",
+  description: "Choose Concise or Detailed for Inbox previews and future agents' Report writing guidance. Previews update immediately; running sessions keep their Report guidance.",
+  category: "inbox",
+  anchor: "inbox/written-detail",
+  keywords: ["inbox", "written detail", "concise", "detailed", "preview", "reports", "replies", "length", "verbose", "short"],
+  featureFlag: FOCUSED_INBOX_FLAG_ID,
+  kind: "jump",
+  backup: backupDomains("ui"),
+};
+
+const INBOX_AUTOMATIC_SUMMARIES_CONTROL: SettingsControl = {
+  id: "inbox-automatic-summaries",
+  label: "Automatic Inbox summaries",
+  description: "Automatically combine 2–12 complete unread replies in one verified conversation using its verified original provider, with immediate local fallback and opt-out.",
+  category: "inbox",
+  anchor: "inbox/automatic-summaries",
+  keywords: ["inbox", "automatic", "summaries", "ai summary", "batch", "provider", "opt out", "opt-out", "local preview", "replies"],
+  featureFlag: FOCUSED_INBOX_FLAG_ID,
+  kind: "jump",
+  backup: backupDomains("ui"),
+};
 
 /**
  * The per-harness cards, derived from the harness union rather than hand-listed, so a new
  * agent's card is searchable the moment it exists - the same reason `HarnessesPanel` builds
  * its cards from `AGENT_TYPES`. Each points at that card's `harnesses/<agent>` anchor.
  */
-const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => {
-  const previewFlag = capabilitiesFor(agent).previewFlag;
-  return {
+const HARNESS_CONTROLS = AGENT_TYPES.flatMap<SettingsControl>((agent) => {
+  const { previewFlag, interactiveDispatchOnly } = capabilitiesFor(agent);
+  if (interactiveDispatchOnly) return [];
+  return [{
     id: `harness-${agent}`,
     label: `${AGENT_IDENTITY[agent].label} defaults`,
     description: "What a dispatch of this harness launches with - default model and effort.",
@@ -158,7 +223,7 @@ const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => {
     kind: "jump",
     backup: backupDomains("harnesses"),
     ...(previewFlag ? { featureFlag: previewFlag } : {}),
-  };
+  }];
 });
 
 const FEATURE_FLAG_CONTROLS: SettingsControl[] = (FEATURE_FLAGS as readonly FeatureFlagDefinition[]).map(flag => ({
@@ -187,6 +252,17 @@ const KEYBOARD_CONTROLS: SettingsControl[] = ACTIONS.map((a) => ({
   backup: backupDomains("ui"),
   ...(a.featureFlag ? { featureFlag: a.featureFlag } : {}),
 }));
+
+export const VOICE_SPEECH_SPEED_CONTROL = {
+  id: "voice-speech-speed",
+  label: "Speech speed",
+  description: "Applies to Mission Control voices. Apple voices use their usual speed.",
+  category: "voice",
+  anchor: "voice/speech-speed",
+  keywords: ["spoken replies", "rate", "playback", "pace", "faster", "Supertonic"],
+  kind: "jump",
+  backup: backupDomains("voice"),
+} satisfies SettingsControl;
 
 /**
  * Every settings control worth searching for, in a stable order (the empty-query preview
@@ -329,7 +405,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     label: "Board card",
     description: "Choose which items a session card draws in every Board column, how a session shows its background sub-agents, how a card shows its call sign while Always-on listens, and how a resident's card shows its name.",
     category: "display",
-    anchor: "display/board-card",
+    anchor: DISPLAY_ANCHORS.boardCard,
     // "hide"/"show"/"customize" are what an operator types who wants the panel and has not
     // read its label; the item names are what someone types who wants ONE of them gone and
     // does not know they are all in one place. `kind` is "jump" rather than "toggle"
@@ -477,7 +553,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     description:
       "Choose how the console marks a task's kind, and whether it states a session's working directory and branch above its conversation.",
     category: "display",
-    anchor: "display/board-card",
+    anchor: DISPLAY_ANCHORS.conversationHeader,
     keywords: [
       "path",
       "working directory",
@@ -506,7 +582,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     description:
       "Choose whether a working session's status row stays pinned while you scroll back, and whether the reply box shows a progress bar.",
     category: "display",
-    anchor: "display/board-card",
+    anchor: DISPLAY_ANCHORS.workingIndicator,
     keywords: [
       "working",
       "busy",
@@ -574,6 +650,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     ],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),
+  },
+  {
+    id: "operator-name",
+    label: "Your name",
+    description: "Choose what sessions call you in conversation mode.",
+    category: "setup",
+    anchor: OPERATOR_NAME_ANCHOR,
+    keywords: ["voice", "spoken replies", "commander", "operator", "nickname"],
+    kind: "jump",
+    backup: backupDomains("ui"),
   },
   {
     id: "setup-tours",
@@ -648,6 +734,19 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["default", "dispatch", "after work", "workflow", "agent", "task", "task kind", "per kind"],
     kind: "jump",
     backup: backupDomains("workflow-policy"),
+  },
+  {
+    // Derived status: the checklist reads the config, the sign-ins and the tasks, and Run all
+    // keeps its results in the window only, so there is nothing of its own to back up.
+    id: "task-shaping-verify",
+    label: "Is task shaping working?",
+    description: "A checklist of the flags, the shapers found and switched on, sign-ins, environment variables, a dry run of every switched-on shaper and the last shaped launch, each with its fix.",
+    category: "task-shaping",
+    // Not `task-shaping/verify`: a shaper may have the id `verify`, and its row anchors there.
+    anchor: "task-shaping/checklist/verify",
+    keywords: ["verify", "check", "checklist", "working", "status", "run all", "dry run", "sign in", "health", "troubleshoot"],
+    kind: "jump",
+    backup: backupNotApplicable("derived-status"),
   },
   {
     id: "task-shaping-shapers",
@@ -731,6 +830,39 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("ui"),
   },
   {
+    id: voicePlacementControlId("countdown"),
+    label: "Send countdown & receipts placement",
+    description: "Choose where active voice send timers and Sent, Queued, or Cancelled receipts appear.",
+    category: "voice",
+    anchor: "voice/confirmation",
+    keywords: ["voice", "placement", "countdown", "timer", "receipt", "sent", "queued", "cancelled", "pill", "corner", "tray"],
+    kind: "jump",
+    featureFlag: VOICE_SURFACE_PLACEMENT_FLAG,
+    backup: backupDomains("ui"),
+  },
+  {
+    id: voicePlacementControlId("notices"),
+    label: "Errors & small notices placement",
+    description: "Choose where voice error alerts, mute failures, stopped-agent notices, and small status notices appear.",
+    category: "voice",
+    anchor: "voice/confirmation",
+    keywords: ["voice", "placement", "errors", "notices", "not sent", "failed", "relaunch", "mute", "toast", "corner", "tray"],
+    kind: "jump",
+    featureFlag: VOICE_SURFACE_PLACEMENT_FLAG,
+    backup: backupDomains("ui"),
+  },
+  {
+    id: voicePlacementControlId("picker"),
+    label: "Recipient picker & larger cards placement",
+    description: "Choose where ambiguous recipient prompts, question pickers, and held message cards appear.",
+    category: "voice",
+    anchor: "voice/confirmation",
+    keywords: ["voice", "placement", "picker", "recipient", "who is this for", "held", "focus", "question", "corner", "tray"],
+    kind: "jump",
+    featureFlag: VOICE_SURFACE_PLACEMENT_FLAG,
+    backup: backupDomains("ui"),
+  },
+  {
     id: "voice-indicators",
     label: "In the window",
     description: "Select voice indicators and preview their modes.",
@@ -743,10 +875,10 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-heard",
     label: "Recently heard",
-    description: "Review recent utterances, their matching rule and routing outcome, and older ones from the heard log.",
+    description: "Play held replies after a call or review recent utterances, routing outcomes and the heard log.",
     category: "voice",
     anchor: "voice/heard",
-    keywords: ["diagnostics", "history", "utterances", "match"],
+    keywords: ["diagnostics", "history", "utterances", "match", "held replies", "play after call"],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),
   },
@@ -813,7 +945,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-auto-mute",
     label: "Auto-mute on calls",
-    description: "Stop listening while another app, such as a call, is using the microphone.",
+    description: "Pause Always-on listening while another app, such as a call, is using the microphone.",
     category: "voice",
     anchor: "voice/auto-mute",
     keywords: ["call", "meeting", "microphone", "mute", "zoom"],
@@ -843,15 +975,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-spoken-replies",
     label: "Spoken replies",
-    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Hold the lines a call silences to play after it. Turn playback on or off, choose a voice, and hear a sample question.",
+    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Mute spoken replies during calls, or let them play, and keep what a call mutes to play after it. Turn playback on or off, choose a voice, and hear a sample question.",
     category: "voice",
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
       "work started", "completion acknowledgment", "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice",
-      "call sign", "say call sign", "who is speaking", "agent name", "hold during calls", "held replies", "zoom", "meeting", "play after call"],
+      "call sign", "say call sign", "who is speaking", "speaker overlay", "live captions", "agent name", "hold during calls", "mute during calls", "play during calls", "call", "headphones", "zoom", "meeting"],
     kind: "jump",
     backup: backupDomains("voice"),
   },
+  VOICE_SPEECH_SPEED_CONTROL,
   {
     id: "voice-plan-forms",
     label: "Plan forms by voice",
@@ -913,6 +1046,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("worktrees"),
   },
   {
+    id: "worktree-automatic-cleanup",
+    label: "Automatic worktree cleanup",
+    description: "Whether the background sweep acts, only reports (Dry run) or is off, how long removed leftovers stay restorable, and what the last sweep reclaimed and skipped.",
+    category: "worktrees",
+    anchor: "worktrees/automatic-cleanup",
+    keywords: ["sweep", "cleanup", "dry run", "holding", "restore", "reclaim", "disk", "retention", "leftover", "lease"],
+    kind: "jump",
+    backup: backupDomains("worktrees"),
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+  },
+  {
     id: "native-worktree-pools",
     label: "Native worktree pools",
     description: "Inspect slots and preview Return, Prune, Reconcile, and Destroy.",
@@ -941,6 +1085,18 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["repository", "add", "path", "directory", "workspace", "folder"],
     kind: "jump",
     backup: backupDomains("repo-index"),
+  },
+  {
+    id: "repository-clone-folder",
+    label: "Clone folder",
+    description: "Choose the folder repositories cloned from GitHub land in.",
+    category: "setup",
+    anchor: "setup/repositories-clone-folder",
+    keywords: ["clone", "folder", "github", "repository", "directory"],
+    kind: "jump",
+    featureFlag: REPOSITORY_CLONE_FLAG_ID,
+    // A folder on this machine: a snapshot from another one must not point clones at it.
+    backup: backupNotApplicable("machine-local"),
   },
   {
     id: "repository-index-rescan",
@@ -1013,6 +1169,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("skills"),
   },
   {
+    id: "skills-pull-request-writing",
+    label: "Pull request writing instructions",
+    description: "Review, edit or import the Markdown used to draft pull requests on this machine.",
+    category: "skills",
+    anchor: "skills/pull-request-writing",
+    keywords: ["pull request", "Markdown", "SKILL.md", "personal copy"],
+    kind: "jump",
+    backup: backupDomains("skills"),
+    featureFlag: PULL_REQUEST_WRITING_FLAG_ID,
+  },
+  {
     id: "standing-instructions-default",
     label: "Standing instructions for every repository",
     description: "The machine-wide text a session gets when its checkout has no rule of its own.",
@@ -1021,6 +1188,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["instruction", "prompt", "default", "global", "preamble", "always"],
     kind: "jump",
     backup: backupDomains("standing-instructions"),
+  },
+  {
+    id: "standing-instructions-residents",
+    label: "Standing instructions for residents",
+    description: "Shared instructions sent when Mission Control launches a resident.",
+    category: "standing-instructions",
+    anchor: "standing-instructions/residents",
+    keywords: ["resident", "instruction", "prompt", "every resident", "restart"],
+    kind: "jump",
+    backup: backupDomains("standing-instructions"),
+    featureFlag: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
   },
   {
     id: "standing-instructions-repositories",
@@ -1054,7 +1232,31 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     // restored onto another installation would name agents that never ran there.
     backup: backupNotApplicable("operational-action"),
   },
+  INBOX_WRITTEN_DETAIL_CONTROL,
+  INBOX_AUTOMATIC_SUMMARIES_CONTROL,
   ...INBOX_CATEGORY_CONTROLS,
+  {
+    id: "inbox-workflow-alerts",
+    label: "Workflow desktop alerts",
+    description: "Choose desktop alerts for hard blocks or for hard blocks and stalls.",
+    category: "inbox",
+    anchor: "inbox/workflow-alerts",
+    requiredFlags: [WORKFLOW_INBOX_CARDS_FLAG_ID],
+    keywords: ["workflow", "stall", "desktop", "notifications"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
+  {
+    id: "inbox-workflow-stall",
+    label: "Workflow stall threshold",
+    description: "How many minutes a workflow can wait without progress before appearing in the Inbox.",
+    category: "inbox",
+    anchor: "inbox/workflow-stall",
+    requiredFlags: [...inboxCategoryRequiredFlags("workflowRuns")],
+    keywords: ["workflow", "stall", "minutes", "threshold"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
   // Settings > Achievements, drawn while the `achievements` preview is on. Jumps rather than
   // toggles: the off switch shows a note during the preview, and the chime row sits beside its
   // Hear it button, which a flip from the palette would leave behind. Both keys stay
@@ -1277,6 +1479,18 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "pull request",
     ],
     kind: "jump",
+    backup: backupDomains("foreman"),
+  },
+  {
+    id: "foreman-auto-submit-unstarted-workflows",
+    label: "Auto-submit idle bound workflows",
+    description:
+      "Start a bound Foreman Complete workflow that has not started once Foreman's one continuation has had the quiet window to land.",
+    category: "foreman",
+    anchor: "foreman/auto-submit-unstarted-workflows",
+    keywords: ["workflow", "auto-submit", "bound", "unstarted", "idle", "countdown", "hold", "Foreman Complete"],
+    kind: "jump",
+    featureFlag: WORKFLOW_AUTO_SUBMIT_FLAG_ID,
     backup: backupDomains("foreman"),
   },
   {
@@ -1674,6 +1888,19 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     kind: "jump",
     backup: backupDomains("ui", "foreman", "workflow-policy", "inspector", "shipping"),
   },
+  {
+    id: "trusted-folders",
+    label: "Trusted folders",
+    description: "Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector.",
+    category: "trust",
+    anchor: "trust/folders",
+    keywords: ["folder", "directory", "workspace", "code", "trust folder", "whole folder", "allowlist", "indexed"],
+    kind: "jump",
+    featureFlag: TRUSTED_FOLDERS_FLAG_ID,
+    // A trusted folder is an entry in the Foreman, Workflows and GitHub Inspector allowlists,
+    // and trusting a folder outside the index also adds it to the indexed directories.
+    backup: backupDomains("foreman", "workflow-policy", "inspector", "repo-index"),
+  },
 ];
 
 /**
@@ -1683,9 +1910,20 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
  * category gate, live, never frozen at module load.
  */
 export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsControl[] {
-  return ALL_SETTINGS_CONTROLS.filter((control) =>
-    settingsCategoryAvailable(control.category, flags)
-    && (!control.featureFlag || resolveFeatureFlag(control.featureFlag, flags)));
+  const titleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, flags);
+  return ALL_SETTINGS_CONTROLS
+    .filter((control) =>
+      !control.withheld
+      && settingsCategoryAvailable(control.category, flags)
+      && (!control.featureFlag || resolveFeatureFlag(control.featureFlag, flags))
+      && (!control.requiredFlags || control.requiredFlags.every((flag) => resolveFeatureFlag(flag, flags))))
+    .map((control) =>
+      control.id === "reports-muted" && titleBar
+        ? {
+            ...control,
+            description: "Agents whose reports raise no notification or spoken announcement. Their reports stay listed in the inbox; unmute one to notify again.",
+          }
+        : control);
 }
 
 /**

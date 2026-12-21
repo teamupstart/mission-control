@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { LongAnswerLevel } from "./voice-direct-answers.ts";
 
 // Spoken replies held during a call (`docs/voice.md#holding-spoken-replies-during-a-call-preview`).
 // While a call is detected, every line a session or resident would speak is kept here instead of
@@ -33,6 +34,8 @@ export interface HeldLine {
   kind: HeldLineKind;
   /** The line as it would have been spoken, before any call sign. */
   text: string;
+  /** The original budget for a multi-part answer. Absent for brief and pre-upgrade lines. */
+  level?: LongAnswerLevel;
   /** About how long it takes to say (`estimatedSpeechMs`). */
   estimatedMs: number;
   /** When it was played to the end or marked read; null while it still waits. */
@@ -45,6 +48,14 @@ export interface CallHoldSummary {
   active: boolean;
   /** When the current hold began, or null outside a call. */
   since: number | null;
+  /**
+   * A call is detected and spoken replies are muted now, whether or not lines are held. Set only on
+   * the voice state's summary, where it tells the held list that Play would be refused. Absent
+   * elsewhere, and absent means not known to be muting.
+   */
+  muting?: boolean;
+  /** A call is detected now, whatever it does to spoken replies. Set only on the voice state's summary. */
+  call?: boolean;
   /** Lines still waiting to be played: the tray's count. */
   unread: number;
   /** Every line the list shows, read or not. */

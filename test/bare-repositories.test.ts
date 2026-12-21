@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { scanRepos, resolveRepoPath, resolveTaskRepoRoot } from "../src/server/repos.ts";
-import { gitInfo, isBareRepository, mainRepoRoot, worktreeRepositoryIdentity } from "../src/server/util/git.ts";
+import { gitInfo, isBareRepository, mainRepoRoot, mainRepoRootAsync, worktreeRepositoryIdentity } from "../src/server/util/git.ts";
 import { repoAllowlisted } from "../src/shared/allowlist.ts";
 import { resolveDispatchBase, provisionWorktree, teardownWorktree } from "../src/server/dispatcher.ts";
 import { WorktreeManager } from "../src/server/worktrees/manager.ts";
@@ -32,7 +32,7 @@ for (const name of ["project.git", "project", "container/.bare", "container/.git
       assert.equal(identity.mainCheckoutRoot, bare);
       assert.equal(identity.gitCommonDirectory, bare);
       for (const path of [bare, linked, alias]) {
-        assert.equal(mainRepoRoot(path), bare);
+        await assertMainRepoRoot(path, bare);
         assert.deepEqual(await resolveRepoPath(path), { repoRoot: bare, path: bare });
         assert.deepEqual(await resolveTaskRepoRoot(path), { ok: true, repoRoot: bare });
         assert.deepEqual(worktreeRepositoryIdentity(path, join(root, "pools")), identity);
@@ -48,23 +48,29 @@ for (const name of ["project.git", "project", "container/.bare", "container/.git
   });
 }
 
-test("bare identity follows Git boolean syntax and changes in included config, refusing unreadable identity", () => {
+/** `mainRepoRoot` and its asynchronous twin give the same answer for every path asked. */
+async function assertMainRepoRoot(path: string | null, expected: string | null, message?: string): Promise<void> {
+  assert.equal(mainRepoRoot(path), expected, message);
+  assert.equal(await mainRepoRootAsync(path), expected, message ? `${message} (async)` : "async");
+}
+
+test("bare identity follows Git boolean syntax and changes in included config, refusing unreadable identity", async () => {
   const { root } = mkOriginAndClone("mission-bare-config-");
   try {
     const bare = join(root, "container", ".git");
     execFileSync("git", ["init", "--bare", "-q", bare]);
-    assert.equal(mainRepoRoot(bare), bare);
+    await assertMainRepoRoot(bare, bare);
     writeFileSync(join(bare, "config"), '[core]\n bare = "yes"\n');
     assert.equal(isBareRepository(bare), true);
     for (const section of ["include", `includeIf "gitdir:${bare}"`]) {
       writeFileSync(join(bare, "included"), "[core]\n bare = true\n");
       writeFileSync(join(bare, "config"), `[${section}]\n path = included\n`);
-      assert.equal(mainRepoRoot(bare), bare, section);
+      await assertMainRepoRoot(bare, bare, section);
       writeFileSync(join(bare, "included"), "[core]\n bare = false\n");
       assert.equal(isBareRepository(bare), false, `${section} changed without changing the parent config`);
     }
     writeFileSync(join(bare, "config"), "[core]\n bare = invalid\n");
-    assert.equal(mainRepoRoot(bare), null);
+    await assertMainRepoRoot(bare, null);
     assert.equal(gitInfo(bare).repoRoot, null, "unknown bare state must not grant the container");
     assert.equal(worktreeRepositoryIdentity(bare), null);
   } finally {
@@ -127,7 +133,7 @@ test("bare config detection agrees with Git on literals, overrides, unsupported 
   }
 });
 
-test("unknown nested bare metadata never inherits the enclosing checkout's identity", () => {
+test("unknown nested bare metadata never inherits the enclosing checkout's identity", async () => {
   const { root, clone, origin } = mkOriginAndClone("mission-bare-unknown-boundary-");
   try {
     for (const leaf of ["repo.git", ".bare", ".git"]) {
@@ -144,7 +150,7 @@ test("unknown nested bare metadata never inherits the enclosing checkout's ident
           mkdirSync(join(bare, "config"));
         }
         for (const path of paths) {
-          assert.equal(mainRepoRoot(path), null, `${leaf}: ${reason}`);
+          await assertMainRepoRoot(path, null, `${leaf}: ${reason}`);
           assert.equal(gitInfo(path).repoRoot, null, `${leaf}: ${reason}`);
           assert.equal(worktreeRepositoryIdentity(path), null, `${leaf}: ${reason}`);
         }

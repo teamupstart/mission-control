@@ -359,7 +359,7 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
 - **Agent SDK** - the daemon runs the agent itself: Claude Code through
   `@anthropic-ai/claude-agent-sdk`, Codex through `codex app-server` (JSON-RPC over stdio),
   Pi through `@earendil-works/pi-coding-agent`'s own session runtime, and, behind the
-  `gemini-integration` preview flag, Gemini through Google's Antigravity CLI as
+  default-on `gemini-integration` flag, Gemini through Google's Antigravity CLI as
   `agy acp --disable-telemetry` (the Agent Client Protocol over stdio). There is no pane. On Claude, Codex and Gemini a permission prompt
   or an approval arrives as data, including what is being asked and the exact rows to offer,
   which the session detail renders directly.
@@ -493,8 +493,8 @@ Dispatch re-checks both prerequisites and refuses an SDK launch if either one la
 Turn it on per harness when you want it. [What a managed Pi session does
 differently](#what-a-managed-pi-session-does-differently) is below.
 
-Gemini is a preview harness: nothing about it is offered until the `gemini-integration`
-flag is on. Once it is, a dispatched Gemini session runs on Google's Antigravity CLI (`agy`)
+Gemini is enabled by default under the `gemini-integration` flag (turn it off under
+**Settings → Feature flags → Advanced**). While it is on, a dispatched Gemini session runs on Google's Antigravity CLI (`agy`)
 under your own agy login, on **Agent SDK** only: Gemini has no terminal runtime until the
 migration's optional terminal phase ([Gemini and the terminal](#gemini-and-the-terminal)), and
 a saved `terminal` choice is read as Agent SDK. Mission's server is passed to each ACP session it
@@ -695,8 +695,8 @@ The managed adapter pins `@earendil-works/pi-coding-agent` **0.85.1**. The
 
 A Gemini session runs on the Antigravity CLI you already installed, started as
 `agy acp --disable-telemetry` and driven over the Agent Client Protocol (JSON-RPC over stdio).
-It is measured against agy 1.5.28, the minimum it accepts, and stays behind the
-`gemini-integration` preview flag. Offline Gemini jobs also use Antigravity in headless mode ([Models](models.md)).
+It is measured against agy 1.5.28, the minimum it accepts, and is gated by the default-on
+`gemini-integration` flag. Offline Gemini jobs also use Antigravity in headless mode ([Models](models.md)).
 
 Saved Gemini CLI conversations cannot reopen in Antigravity. Their original chat files
 stay on disk. Mission Control omits their historical messages and model metadata after the switch.
@@ -715,11 +715,38 @@ stay on disk. Mission Control omits their historical messages and model metadata
   Control answers its own operator-input tools (`request_input`, `request_plan_decisions`)
   itself, so the question, not an approval card, reaches the inbox.
 - **Modes.** Default, Accept edits, Plan and Auto map to agy's `default`, `accept-edits`,
-  `plan` and `auto` modes through `session/set_mode`, at launch and live from the card. A
-  dispatch with auto mode on starts in Accept edits. Bypass permissions starts agy with
-  `--dangerously-skip-permissions` and cannot be switched to or from on a running session. A
-  tool call that ran without asking in auto mode, or that agy marks as auto-reviewed, shows
-  **Auto-approved** on the card.
+  `plan` and `auto` modes at launch and live from the card. When Antigravity advertises the
+  mode config option, Mission Control confirms the selection from its ACP reply. Older
+  sessions without the option use `session/set_mode` and a mode notification. A dispatch with
+  auto mode on requests native Auto before the first prompt. The session card follows Antigravity's mode
+  notifications and config-option updates. A live change saves the selected mode once
+  Antigravity confirms it. If a switch goes unconfirmed, the picker shows the latest
+  mode reported during the switch. The mode is unknown if no report arrived, a config
+  write only received an echo of its previous mode, or a notification could come from
+  an earlier write whose reply reported a different mode or whose confirmation was superseded.
+  A late echo of the pre-write mode leaves the mode unknown after an unconfirmed config write,
+  including when the opening reply supplied that mode.
+  A report matching the last confirmed mode restores the display after a delayed notification.
+  If a timed-out write later replies with a different mode or without confirming the mode,
+  the picker shows an unknown mode until it can confirm the effective mode again.
+  After an unconfirmed switch, any subsequent selection in that conversation requires
+  Antigravity to report the active mode in its reply. Notifications from unresolved writes
+  cannot establish the active mode during that selection. Returning to a mode selected through
+  `session/set_mode` also requires that reply, since a delayed duplicate can still report
+  the earlier selection. If an older Antigravity version cannot confirm the change,
+  start a new Gemini session and choose the required mode at launch.
+  To update Antigravity first, run `agy update`.
+  Bypass permissions starts agy with `--dangerously-skip-permissions`
+  and cannot be switched to or from on a running session.
+- **Auto can still ask.** Antigravity runs eligible commands automatically and can escalate a
+  command for manual review. The Inbox shows an escalation and the reason when Antigravity
+  supplies them, including a matching rule sent in a separate tool update. Choose **Yes** or
+  **No** for that request, even if you switch modes while it
+  is pending. If a harmless command regularly triggers review, check the matching Ask rule
+  in Antigravity's `/permissions`. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli)
+- **Auto-approved activity.** The card counts completed calls that ran in Auto without a
+  permission request. A running call gets the **Auto-approved** label when agy explicitly
+  reports approval.
 - **Mission tools ride the launch.** Mission Control passes its MCP server in every
   `session/new`, resume and fork, so scouts, managed plans, operator questions, Ensemble
   workers and workflow and session control all work here.
@@ -775,10 +802,11 @@ stay on disk. Mission Control omits their historical messages and model metadata
   request, so compaction asks for a summary and continues in a new conversation seeded with it.
   See [Residents](residents.md#compaction-and-guardrails).
 - **The transcript.** agy writes each conversation under
-  `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`, which the
-  conversation view reads. Each tool call agy recorded there appears in the conversation and
-  in the Activity rail: a shell command by its command name, a file tool by its file, and an
-  MCP call by its server and tool, such as `mission-control:request_input`.
+  `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` (beside its
+  compact `transcript.jsonl`), which the conversation view reads so long prompts and replies stay
+  intact. Each tool call agy recorded there appears in the conversation and in the Activity rail: a
+  shell command by its command name, a file tool by its file, and an MCP call by its server and
+  tool, such as `mission-control:request_input`.
 
 #### Continue in terminal
 
@@ -1407,9 +1435,8 @@ line; they fetch the same account windows through the SDK instead. Reasoning eff
 no status line on either path: Claude writes the level each turn ran under onto that turn's
 own transcript record, which is where an embedded session's badge comes from - it never
 types `/effort`, so no slash-command echo would ever say. For the passive context
-meter, Mission Control applies each recognized model's default window: Fable 5, Opus 4.6+
-and Sonnet 4.6+ use 1M, while Opus/Sonnet 4.5 and Haiku 4.5 use 200k. An explicit window
-reported by Claude remains authoritative.
+meter, Mission Control uses the window Claude reports. When that is missing, an explicit
+size marker such as `[200k]` wins. A bare Claude model ID defaults to a 1M-token estimate.
 
 For a live **Agent SDK** session, click the model badge in the Console detail or Board card
 to open a dropdown, just like the effort picker. Choose a model from that harness's shared
@@ -1828,6 +1855,11 @@ still on its way, so either turn could have arrived first - the message is left 
 rather than credited to the wrong sender, and it then reads like an ordinary turn. See
 [Let a session steer other sessions](#let-a-session-steer-other-sessions) for the exact cases.
 
+A message you typed on the phone or on claude.ai/code into a [Remote Control](#remote-control)
+session is still your voice: it stays under "you", drawn in the Remote Control cyan with a
+**via Remote Control (Android)** tag naming the device, and `you@claude.ai` on the terminal
+rendering's shell host.
+
 What the CLI writes into the conversation on its own behalf is not one of those voices and
 never reaches the dashboard: the note it leaves in place of a pasted image, the payload it
 attaches when a skill loads, its own resume nudge. The CLI marks those records as its own
@@ -2167,8 +2199,8 @@ objective, not a copy of the newest prompt or the step the agent happens to be w
 **Console detail draws it in the same place** - under the session's name, with the other
 facts that change rarely - rather than in a band above the transcript. There it takes one
 line and ellipses, and hovering gives you the whole sentence along with whatever the Goal's
-state has to add ("being refined", "automatic wrap-up is paused"). Both paused states end by
-naming their exit, **Accept objective as is** in the Foreman drawer. A harness that can never
+state has to add ("being refined", "automatic wrap-up is paused"). In either paused state the hover points to the
+[Intent tab](#the-intent-tab), or to the Foreman drawer if Editable intent is off. A harness that can never
 carry a Goal still says so there, in the same slot.
 
 The first substantive instruction establishes an immediate provisional objective with no
@@ -2266,7 +2298,9 @@ Resident wake turns carry the `resident` origin. The conversation displays the l
 without its delivery marker; the native transcript retains that marker for crash reconciliation.
 Human and compaction turns are not resident iterations. See [the resident loop](residents.md#the-persistent-loop).
 
-Each reconciliation records one of five relationships:
+By default, in a session judged by Foreman or a workflow, **replace** and **unclear** can
+open an [intent card](#intent-cards) before reconciliation finishes. The instruction stays
+pending until you decide. The following outcomes describe reconciliation without a card.
 
 - **initial** establishes the first objective;
 - **steer** changes the method, priority, sequence, or next step without shrinking the
@@ -2326,8 +2360,8 @@ transcript: it is judged unclear because its reply is not yet in view, waits for
 and is reconsidered once as soon as the reply can be shown. An approval whose reply was shown
 and still judged unclear is never asked again. The daemon log records the session and
 revision. An approval that is still ambiguous stays unclear and is not asked again, and a short
-reply the earlier verdict already saw whole keeps its verdict. **Accept objective as is**
-remains available in either case.
+reply the earlier verdict already saw whole keeps its verdict. You can confirm the current intent
+if no intent card is waiting.
 
 No command or special vocabulary is required. The model infers the relationship from the
 instruction and conversation. An amendment is accepted only when its proposed contract
@@ -2371,9 +2405,10 @@ ones. Prompted automatic wrap-up stays paused until every instruction has a reso
 unambiguous relationship. The same fail-closed rule covers migrated state whose missing prompt
 text cannot be recovered.
 
-**Accept objective as is** is the way out of that pause. While the Goal is reconciling or
-`unclear`, the Foreman drawer (opened from **Foreman intent** in the console header) offers it
-under the relationship, and the Goal line's hover names it. Pressing it records every pending
+While the Goal is reconciling or `unclear`, answer any [intent card](#intent-cards) first.
+Otherwise, choose **Accept intent as is** in the Intent tab. If you disabled Editable intent,
+open **Foreman intent** in the console header and choose **Accept objective as is** in the
+drawer. Either control records every pending
 instruction as steering, oldest first, with the rationale "Accepted by you: the current
 objective is the completion contract." An instruction whose text was lost before it could be
 stored is recorded as "(not captured)". An `unclear` verdict with nothing left pending records
@@ -2382,24 +2417,27 @@ reconcile before acceptance can confirm an eligible Goal. The relationship becom
 counts as resolved, and Foreman judges completion against the objective on its next tick,
 which can claim a bound Workflow. A run frozen afterwards carries those instructions as
 steering. It confirms the contract and never rewrites it: the objective, its version, the
-card sentence and the opening request are left exactly as they were. Growing or replacing
-the objective stays the reconciler's job, through the next **amend** or **replace**. A
-session with no objective yet has nothing to accept, so the drawer shows no button; its
+card sentence and the opening request are left exactly as they were. A
+session with no objective yet has nothing to accept, so there is no button; its
 next instruction becomes the objective. Pressing it again once the Goal has settled changes
-nothing. If the request fails, the drawer shows why under the button and the pause stays as it
+nothing. If the request fails, the control shows why and the pause stays as it
 was, so it can be pressed again. The route behind the control, and what it may and may not write, are specified in
 [Who may change a Goal's objective](agent-guides/change-contracts.md#who-may-change-a-goals-objective).
 
-#### The Intent tab (preview)
+#### The Intent tab
 
-With the **Editable intent** preview flag on (Settings > Feature flags), a session detail has an
-**Intent** tab, second after **Conversation**. Press Shift+I with a session selected, or click
+**Editable intent** is on by default for new and upgraded installations. An explicit off stays
+off. You can change it in **Settings > Feature flags > Advanced**. See
+[what changes on upgrade](feature-flags.md#editable-intent-on-upgrade) for pending proposals and runs.
+
+The **Intent** tab comes second after **Conversation**. Press Shift+I with a session selected, or click
 the Goal line under the title, to open it. The Foreman drawer's intent section becomes a short
 summary with an **Open the Intent tab** button. With the flag off, none of this appears and the
 drawer and Goal line work as described above.
 
-The tab shows the intent the session is judged against as a document, with its version and the
-last change. **Edit** opens the text in a box; **Save intent** replaces it as a new version. The
+The tab shows the intent the session is judged against as a document, with its version, the
+last change, and a compact **?** help button explaining how Foreman uses task intent to judge
+completion and workflow submission eligibility (and how edits and proposals apply). **Edit** opens the text in a box; **Save intent** replaces it as a new version. The
 session is sent an **Intent notice** in its conversation with the new text, and its byline says
 Intent notice rather than you, so the notice is never read back as a new instruction. If the
 session cannot take messages, the tab says the version is saved but the session was not
@@ -2407,7 +2445,7 @@ notified, and that it keeps working to the previous text until it is told. Any
 instruction still waiting to be reconciled is recorded as steering, superseded by your edit. If
 the text you save drops the line `Automatic handoff: operator only`, the box warns that saving
 lifts the hold. While the intent is reconciling or `unclear`, **Accept intent as is** does what
-the drawer's accept button does. It is hidden while an [intent card](#intent-cards-preview) is
+the drawer's accept button does. It is hidden while an [intent card](#intent-cards) is
 open for the session, because the card is where that decision is made, and the daemon refuses
 the accept route with 409 until the card is answered.
 
@@ -2446,7 +2484,7 @@ without asking the classifier; any other first message is classified against the
 like a later instruction. The task's saved prompt is never rewritten. A carried-over row starts
 its conversation, so it cannot be reverted; edit the intent instead. Changes made without your
 click, carry-overs included, are also listed across every session under
-[Settings → Foreman](foreman.md#intent-changes-nobody-clicked-preview).
+[Settings → Foreman](foreman.md#intent-changes-nobody-clicked).
 
 **Workflow runs** lists each live workflow run of the conversation with the intent version it
 reviews. Your edit, your revert and an intent card you accept reach every such run: its next
@@ -2455,9 +2493,9 @@ does not, so the run is shown behind the current version, with **Apply to this r
 it, and **Open run** goes to the run. See
 [a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
 
-#### Intent cards (preview)
+#### Intent cards
 
-With the **Editable intent** preview on, a large change to a judged session's intent asks you
+With **Editable intent** on, a large change to a judged session's intent asks you
 first. A **judged session** is one something decides is done: Foreman is invited, or a workflow
 is bound to its conversation. Other sessions behave as before.
 
@@ -2467,15 +2505,29 @@ When the classifier reads your message in a judged session, it asks before anyth
 |---|---|
 | `steer` | The focus changes and the intent stays, as before |
 | `amend` | The intent is extended on its own, as before, tagged **no click** in History |
-| `replace` | One inbox card, **Change this session's intent?**, with the classifier's text in the box. The intent does not move until you answer |
+| `replace` | One inbox card, **Change this session's intent?**, with the classifier's text in the box. The intent does not move until you answer. A replace whose wording is the current intent's files no card: the message is recorded as steering (`Intent unchanged:`) and the version stands |
 | `unclear` | One card whose box holds the current intent, so you can write what you meant |
+
+A proposal whose wording is the current intent's changes nothing, so it never asks you, from
+whichever door it comes: a session's `propose_intent_change` is refused with "That is already the
+intent", Foreman's mismatch filing is refused (see [Foreman](foreman.md#editable-intent-mismatch)),
+and a relayed Goal amendment that changes nothing is refused. Wording is compared ignoring spacing
+and line endings, so a change that only re-spaces the text counts as none; dropping the line
+`Automatic handoff: operator only` is a change and still asks. The classifier's `unclear` card is
+the one exception, because it is a question rather than a proposal: an open `unclear` card stays
+in the inbox until you answer or dismiss it, and is closed as superseded only when it goes stale
+and its session is read or answered. A no-op card filed before this rule is closed as superseded
+when its session is read and when sessions are restored after a restart, and it leaves the inbox
+and the counts.
 
 A message that restricts or releases automatic handoff never files a card. While a card is
 open, its message stays unresolved, so the Goal reads as reconciling and Foreman skips the
 session, and the classifier reads no further messages for that conversation: they wait in order
 and are classified once you answer. The tactical focus still updates at once.
 
-The inbox and review modal lead with a one-sentence **AI summary** of what would change.
+The inbox and review modal lead with a one-sentence **AI summary** of what would change, with a
+compact **?** help button beside the heading explaining why you review task intent and how approving
+or keeping affects Foreman wrap-up and workflow submission.
 When a card is filed, Mission Control asks the [Goal model](models.md) to compare the current
 and proposed wording. All windows share the result. A daemon restart can regenerate it for
 an open card. Identical wording needs no model call. If the proposal becomes stale, the card
@@ -2515,10 +2567,11 @@ a manual workflow submission is refused, and Foreman's completion claim is refus
 [Foreman](foreman.md)). Foreman never answers the card. The Intent tab's pip shows 1 and a banner
 links to the card, so a waiting card is visible without opening the inbox.
 
-A session can propose a change itself with two Mission Control tools, launched pre-approved
-while the preview is on: `get_intent` returns the intent, its version, whether something judges
+With the flag on, Mission Control pre-approves two tools for task kinds that can be judged.
+The task launch excludes residents from this pre-approval. `get_intent` returns the intent,
+its version, whether something judges
 the session and whether a card is open, and `propose_intent_change({ proposedIntent, reason })`
-files a proposal. A session launched with the preview on is told to propose only when its work
+files a proposal. A session launched with the flag on is told to propose only when its work
 shows the intent cannot or should not be met as written, never to restate your steering. The
 first matching row applies:
 
@@ -2526,6 +2579,7 @@ first matching row applies:
 |---|---|
 | A card is already open for the conversation | Joins that card as an alternative wording |
 | Judged session, no stop-asking grant | A card, **The session proposes a new intent**, is filed. The tool returns a receipt and the answer arrives later |
+| Judged session, proposal drops the operator-only handoff hold | A card asks for approval even with stop-asking granted |
 | Judged session, stop-asking granted | Applied at once, logged as **Proposal approved automatically**, **no click** |
 | Nothing judges the session | Refused: the intent was left unchanged |
 
@@ -2536,7 +2590,7 @@ and not to propose that change again, and the tool refuses the same text for the
 this task**, honoured with either answer, and the Intent tab has the same switch. While it is on,
 a `replace` applies as before (tagged **no click**), an `unclear` message is kept as steering on
 its own with a rationale that starts `Kept automatically:`, and a session's proposal applies at
-once. It covers this task only, and turning the switch off revokes it. Each grant and revoke is a
+once unless it would lift the operator-only handoff hold. It covers this task only, and turning the switch off revokes it. Each grant and revoke is a
 History row. A session with no task shows neither the checkbox nor the switch.
 
 **Foreman's mismatch card.** Foreman can ask too, when it finds that the work and the intent do
@@ -2559,11 +2613,11 @@ accepted instruction), and none while another intent card is open. After you ans
 ask again for that episode: a later held verdict is handled as before, and a spent budget
 escalates as before, but only once the work has been verified again after your answer. Its
 verifier is also told that you confirmed this version and when, so no message from before then
-can reopen the question. See [Foreman](foreman.md#editable-intent-mismatch-preview).
+can reopen the question. See [Foreman](foreman.md#editable-intent-mismatch).
 
-With the preview off, no card is filed and the classifier behaves as before. A card already open
+With the flag off, no card is filed and the classifier behaves as before. A card already open
 stays listed for reference but holds nothing and cannot be accepted; dismissing it closes it with
-no change to the intent, and the classifier reads its waiting message as before. If the preview
+no change to the intent, and the classifier reads its waiting message as before. If the flag
 is turned on again, a card that is still current holds and can be answered again. `mctl` answers
 cards and turns the switch through [its own doors](headless-mode.md).
 
@@ -2579,7 +2633,7 @@ What it deliberately isn't:
   deliveries also carry authorship, so Foreman and workflow instructions do not replace your
   Goal.
 - `/clear` starts a new session, so it wipes the goal; `/compact` keeps the same session
-  and leaves it alone. With the Editable intent preview on, a cleared session that belongs to a
+  and leaves it alone. With Editable intent on, a cleared session that belongs to a
   task starts from the task's carried-over intent instead (see above).
 
 **Codex sessions carry a Goal too**, and both tiers reach them. Agent SDK sessions for Claude
@@ -2897,6 +2951,170 @@ model allowlist; a missing reported cost is never guessed.
 Claude's estimate can include provider-priced server tools such as web search; Codex
 rollouts do not currently expose every separately billed hosted-tool fee.
 
+### Remote Control
+
+Remote Control lets you reach a running Claude Code session from
+[claude.ai/code](https://claude.ai/code) and the Claude app on your phone. It is a preview
+behind the `remote-control` [feature flag](feature-flags.md) and is off for every session until
+you turn it on. It is turned on from the dashboard. No MCP tool turns it on, and the routes
+refuse a caller that carries an agent marker (the machine token, a scout credential or an agent
+actor header), which includes a phone user steering a session. They also refuse a request that
+does not look like the dashboard's own page: a browser's `Sec-Fetch-Site: same-origin`, or an
+`Origin` that names the daemon's address. That is a context check, not authentication, and it
+asks for no desktop click. A local process that sends no agent marker and forges those headers is
+served as the dashboard. See [security](security.md#remote-control).
+
+**Agent SDK sessions.** A Claude session on the Agent SDK runtime shows a **Remote Control**
+switch in its header, beside the permission mode. It shortens to **Remote** when the header is
+narrow. Switching it on opens a confirmation every time. The confirmation names the session and
+says who can reach it: anyone signed in to your claude.ai account, on any device. It also shows
+the session's permission mode against what a phone user can do in each mode:
+
+| Permission mode | What a phone user can do |
+|---|---|
+| Manual, Accept edits or Plan mode | Chat and steer. Tools that need approval are declined and relayed to the phone, where you can approve them. |
+| Auto | Everything Auto mode allows without asking. |
+| Bypass permissions (full access) | Run any tool, including shell commands, with no approval. |
+
+A mode with no row (Don't ask, or a mode not observed yet) marks none. While it connects, a band
+under the header says **Remote Control connecting…** for up to 60 seconds. Once it is on, the band
+shows the time it came on, the link, **Open** and **Copy link**. If the CLI refuses, the band
+shows the CLI's own message, **Try again** and **Turn off**, and the switch reads off in the
+error tone.
+Switching it off asks no confirmation. The board card's foot line shows **Remote** while it is
+on, **Remote…** while it connects and **Remote failed** after an error.
+
+It stays on across restarts. Each new Agent SDK query of the session (a daemon restart, a wake
+from hibernation, a reopen, a preflight or sign-in recovery) re-enables it, reattaching the same
+remote session, so the phone keeps working. When the CLI refuses to reattach, Mission Control
+starts a new remote session and shows one notice: "Remote Control moved to a new link. The old
+link no longer opens this session." Dismissing the notice hides it for that move in this
+browser. It ends only with the session: when its task completes, is cancelled, rescheduled,
+reclaimed or removed, when you Kill it, and when you **Continue in terminal**, whose
+tooltip says so. Every other stop keeps it for the next launch, among them hibernation, daemon
+and sign-in restarts, dispatch cleanups and a resident's relaunch. Copilot never offers it.
+
+**Terminal sessions.** A Claude terminal session shows **Send /remote-control** in its header
+instead. It types the CLI's own `/remote-control` command into the pane and works only while the
+terminal is at its prompt; while a turn runs it is disabled with "Available when the terminal is
+at its prompt". The result, "Sent: check the terminal for the link.", is a toast that stays until
+you click it or Dismiss it. Mission Control does not track Remote Control in a terminal session.
+
+**Messages from the phone.** A message you type on the phone or on claude.ai/code into a session
+with Remote Control on is your own steering. The conversation shows it as yours ("you"), in the
+Remote Control cyan, tagged **via Remote Control (Android)** with the device Claude Code names
+(Android, iOS or Web). In the terminal view its host is `you@claude.ai`. The card works while
+its turn runs and goes idle when the turn ends. Goal takes it as your instruction, and Foreman
+reconciles it like a message you sent from the dashboard. What the CLI does with a phone
+message sent while a turn is already running has not been checked on a real phone yet (step 5
+below). Mission Control handles both shapes it could take: a turn of its own that starts after
+the running one, or a queued message taken into the running turn, which is kept and tagged.
+With the `remote-control` preview off the same turn reads as your plain message, untagged.
+
+Mission Control tells a phone message from its own by the ids on what it sends: every message
+the dashboard, the outbox or the daemon writes to the session carries one. A turn the CLI starts
+for any other command is the phone's. Its text comes from the CLI's prompt hook while it runs and
+from the transcript row Claude Code writes for it, which records it as typed by a person on
+another device, once it ends. The row's words are the ones Goal keeps. If your own
+`~/.claude/settings.json` prompt hook also reports the message, it is captured into Goal once.
+
+The link is yours alone: it is never logged or written to reports, telemetry or evidence. Only
+the dashboard's session list and event stream carry it; an agent, a script or any other reader
+gets the state without it. See
+[security](security.md#remote-control).
+
+#### Working through the inbox from the phone
+
+With Remote Control on, you can ask the session from the phone to go through your Mission
+Control inbox ("anything waiting for me?"). The agent lists cards with `remote_inbox_list`,
+shows them one at a time and records the answer you give in your next message with
+`remote_inbox_answer`. A task session sees and answers only the cards it filed. A resident sees
+the whole inbox. Every kind of card can be answered: questions, plan decisions, reviews, intent
+cards and goal changes. A goal change can be kept from the phone, but confirming the new Goal
+stays a click in the desktop app, as it is for every other surface.
+
+The answer is recorded as yours, as if you had clicked it on the dashboard: the asking agent,
+workflows, managed-plan approval and Foreman all read it as the operator's. The answered card
+shows **Answered via Remote Control (Android)**, naming the device once the turn ends, followed
+by the phone message that answered it.
+
+Mission Control accepts a phone answer only when all of these hold, and otherwise the tool
+returns one sentence saying why:
+
+- the `remote-control` preview is on and Remote Control is on for the session;
+- the call is made inside a turn you typed through Remote Control, and Mission Control has
+  that turn's text;
+- the card is still waiting, and the session may answer it;
+- the card was first shown in an earlier Remote Control turn of this session, either by a list
+  call or by being relayed as a tool approval card.
+
+The last rule means the answer comes from a message you sent after the card was shown to you.
+In the turn that shows a card, the agent cannot answer it, so text it reads while working (a
+file, a web page) cannot make it approve its own call.
+
+**Questions while Remote Control is on.** A question the session files with `request_input`,
+`request_plan_decisions` or `request_review` while Remote Control is on does not hold the turn.
+The tool answers at once that the question is filed, not answered, so the phone turn can end and
+show it to you, and your answer arrives later as a message. A question answered from inside the
+asking session's own phone turn is delivered by that tool call, so no second message follows.
+Tools that act on your answer within the same call, such as proposing an intent change, still
+wait for it. A call that was already waiting when Remote Control came on keeps waiting; answer
+it on the dashboard or from the phone, and the waiting call receives the answer.
+
+**Approvals.** In a turn you typed on the phone, a tool call that would otherwise stop and ask
+for permission (in Manual, Accept edits or Plan mode) is declined at once instead of holding the
+phone turn. Mission Control files an **Allow Bash?** card (named for the tool) showing your phone
+message and the exact call, and the agent tells you what it wants to run and why. If you agree,
+the agent answers the card with **Allow once** in your next message's turn and makes the same
+call again, which runs. The
+allow covers that one session, tool and input (in any key order), once, within 10 minutes; a
+second identical call is declined again. If you say no, the agent answers the card with **Deny**.
+**Deny**, or no answer, stores nothing. Repeating the same call before the card is answered
+points at the same card rather than filing another. You can also
+answer the card on the dashboard; the agent is then told whether to make the call again. Only
+your answer allows the call: an approval by Foreman or by another session stores nothing. An
+unanswered card leaves the session waiting on your answer, like any question it filed. A
+daemon restart drops unused allows and disconnects pending approval cards from their tool calls.
+Request the call again to get a fresh approval. Turns started from the dashboard keep holding their
+approvals in the conversation as before, and the `AskUserQuestion` tool is never relayed.
+
+The two tools are pre-approved, and the agent is given a short "Remote Control" section of
+instructions, on Claude Agent SDK sessions launched while the preview is on. A session launched
+before the preview was turned on gets them at its next launch; Copilot never does.
+
+#### Checking Remote Control by hand
+
+Real Remote Control cannot run in CI. `scripts/manual/remote-control-check.ts` drives the Agent
+SDK directly on your own sign-in (it spends tokens): it enables, waits for phone turns, restarts
+and reattaches, then disables, writing the link only to its own log. Then check the built app:
+
+- **Step 1.** Turn Remote Control on for a real task session; the link opens the session on the
+  phone.
+- **Step 2.** From the phone, send "reply with pong". The conversation shows it tagged
+  **via Remote Control (Android)**, the card works and then idles, and Goal and Foreman show it as
+  your instruction.
+- **Step 3.** Have the session file a `request_input` card from a dashboard turn, then ask from
+  the phone "anything waiting for me?" and answer it. The card shows **Answered via Remote
+  Control (Android)** with your message, and the agent continues with your answer.
+- **Step 4.** In Manual mode, ask from the phone for a shell command (for example "run `ls`").
+  It is declined, an **Allow Bash?** card appears, and the agent asks you on the phone. Say yes;
+  the command runs once. Ask for it again and it is declined again.
+- **Step 5.** Send a phone message while a dashboard turn runs; record what happens.
+- **Step 6.** Send a dashboard message; record whether it shows on the phone.
+- **Step 7.** Restart the daemon; the same phone session keeps working.
+- **Step 8.** Launch a Claude Code resident whose profile has
+  [Remote Control on while running](residents.md#remote-control), then **Restart on new
+  profile**. Record whether the new run kept the same link or moved to a new one. Run the script
+  with `--resident-relaunch` first: it resumes the conversation into a new agent session and
+  reattaches the first remote session there.
+- **Step 9.** Turn it off; record what the phone shows. Complete the task; the phone session ends.
+- **Step 10.** On a terminal session, **Send /remote-control** at the prompt; it is refused while
+  a turn runs.
+
+The script logs each phone message as the daemon parses it (`remote turn ...` lines), and walks
+steps 2, 5 and 6 at the SDK level before you check them in the app, and step 8 with
+`--resident-relaunch`.
+
 ### Let a session steer other sessions
 
 In the Mission Control desktop app, open a session's Conversation tab and open the **Session control** icon menu,
@@ -3004,9 +3222,9 @@ worktrees. A session closes only through `complete`, with its task recorded firs
 
 #### Confirming a relayed Goal amendment
 
-Enable **Relayed Goal amendments** in Settings → Feature flags. A controller with **Control other sessions** can use `read_sessions` on a running Ship or Bugfix session to read its resolved Goal. With `control_session`, choose `propose_goal_amendment`, supply the instruction in `text`, and specify the exact passage in `edit.replaces` and its new wording in `edit.replacement`. The passage must occur once, and the target's bound workflow must still be waiting for its first run. The delivery receipt includes `amendmentReviewId` when the daemon files the confirmation. If delivery succeeded but the request could not be filed, the receipt explains why in `amendmentError`.
+**Relayed Goal amendments** (`relayed-goal-amendments`) is on by default (turn it off under Settings → Feature flags → Advanced). A controller with **Control other sessions** can use `read_sessions` on a running Ship or Bugfix session to read its resolved Goal. With `control_session`, choose `propose_goal_amendment`, supply the instruction in `text`, and specify the exact passage in `edit.replaces` and its new wording in `edit.replacement`. The passage must occur once, and the target's bound workflow must still be waiting for its first run. The delivery receipt includes `amendmentReviewId` when the daemon files the confirmation. If delivery succeeded but the request could not be filed, the receipt explains why in `amendmentError`.
 
-In the desktop attention inbox, compare **Current Goal** and **Proposed Goal**. The sender and delivered instruction have separate fields. Expand **Delivery details** to inspect the target session and task. A pending amendment holds completion while the session remains available for addressed follow-ups. Select **Confirm amendment** and submit. That click advances the Goal revision for Foreman and the next workflow run. The opening ask and the controller's attribution stay in the record. If a workflow starts on the target conversation during delivery, the delivery receipt reports that no confirmation was filed, even if the binding has since been removed. If the proposal is already in the inbox when the workflow starts, the first submission freezes the current Goal. The proposal releases its Foreman hold and stays in the inbox for reference. Pausing, archiving, or removing that binding cannot revive the proposal. A proposal from an earlier preview that lacks a binding record also needs to be filed again before the operator can confirm it. A proposal also releases its hold if its Goal revision or target conversation changes, its task ceases to be the session’s running implementation task, or the preview is turned off. Re-enabling the preview restores the hold for proposals still eligible for confirmation. Other open questions keep their own completion holds. **Keep current Goal** closes a proposal with the current contract in force. If the target conversation, task or Goal has changed, request a fresh proposal to make a further amendment. Ordinary controller messages continue to deliver directly.
+In the desktop attention inbox, compare **Current Goal** and **Proposed Goal**. The sender and delivered instruction have separate fields. Expand **Delivery details** to inspect the target session and task. A pending amendment holds completion while the session remains available for addressed follow-ups. Select **Confirm amendment** and submit. That click advances the Goal revision for Foreman and the next workflow run. The opening ask and the controller's attribution stay in the record. If a workflow starts on the target conversation during delivery, the delivery receipt reports that no confirmation was filed, even if the binding has since been removed. If the proposal is already in the inbox when the workflow starts, the first submission freezes the current Goal. The proposal releases its Foreman hold and stays in the inbox for reference. Pausing, archiving, or removing that binding cannot revive the proposal. A proposal from an earlier preview that lacks a binding record also needs to be filed again before the operator can confirm it. A proposal also releases its hold if its Goal revision or target conversation changes, its task ceases to be the session’s running implementation task, or the flag is turned off. Re-enabling the flag restores the hold for proposals still eligible for confirmation. Other open questions keep their own completion holds. **Keep current Goal** closes a proposal with the current contract in force. If the target conversation, task or Goal has changed, request a fresh proposal to make a further amendment. Ordinary controller messages continue to deliver directly.
 
 ### Blocked sessions
 
@@ -3313,6 +3531,34 @@ The MCP tools are:
   durable work-episode bindings, so running work can report a PR before completion. See
   [MCP task-read access](security.md#mcp-task-reads) for the security contract.
   Neither tool launches, modifies, or reorders work.
+- `get_launch_context(task?, part?, shaper?)` - **read-only operator tool** that shows what
+  Mission Control injected into a task's session at launch, as named parts: `standing`
+  (standing instructions), `skill` (the repository task skill), `contract` (Mission Control's
+  contract and manifest), `context` (a summary: state, entries, bytes, routed skill names and
+  counts), `shapers` (every task shaper that ran, with label, stage, outcome, reason, entries,
+  bytes, duration, truncated and whether a credential value was removed), `skills` (every
+  routed skill with its state, lifecycle point, reason id, router, repositories, verified flag
+  and why it was not announced), `after-work` (the skills that chose the After work and the
+  After work prompt) and `text` (the delivered task context). `part` takes one name or a list;
+  none returns every part. "Show me the task shapers that ran for Quasar and the injected
+  context from the shapers" is one call with `part: ["shapers", "text"]`. The shaping parts
+  read the stored record behind the dashboard's task context card (`GET /api/tasks/:id/shaping`)
+  and never parse the delivered text. That text is stored as one section, so it is never split
+  by shaper: `shaper` narrows `shapers` and `skills` to one shaper and `text` then carries the
+  note "Mission Control stores the delivered context as one section, so this text includes every
+  shaper's entries." `task` is a call sign, part of a title or an id. When it is missing or fits
+  several tasks the answer is the candidates, not an error: running tasks only, newest launch
+  first, each with call sign, title, status, repository and launch time, or the most recently
+  finished tasks marked `finished` when nothing runs. The tool's description tells the model
+  never to guess: offer the first 4 candidates through `AskUserQuestion` in Claude Code (its
+  Other option covers anything else) and as a numbered list on other harnesses. It reads
+  `GET /dispatch/launch-context`, the same route as [`mctl describe`](cli.md#mctl-describe), so
+  it works from a hand-started Claude, Codex or Pi session that the registry does not track, for
+  any task in any repository, with no live worker session. A part whose record is gone reads
+  `not kept`, never `none`. It is refused inside a Mission Control worker and needs the Headless
+  mode preview. In Claude Code the model receives every part in full as JSON and the mod
+  redraws the row (see [Launch context row](headless-mode.md#launch-context-row)); Codex and Pi
+  receive the same parts as labelled plain text.
 - `update_task(taskId, ...)` - edit a task still in the backlog, using the same configuration
   fields and repository selectors as creation, plus `title` and `intent`. Only supplied fields
   change. Null `model` or `effort` restores inheritance; changing `agent` clears either override
@@ -3605,8 +3851,9 @@ publishes nothing and returns `outcome=cancelled reason=chat published=false`.
 
 #### Remind me later
 
-Every question an agent asks through the `request_input` tool has a **Remind me later…** button
-beside **Dismiss**, on its card in the review modal and in the attention inbox. Use it when you
+Every question an agent asks through the `request_input` tool has a **Remind** button (with a
+clock icon, labelled "Remind me later") beside **Dismiss**, on its card in the review modal and in
+the attention inbox. Use it when you
 cannot decide yet but do not want the agent to stop. The button opens a short sheet in place of
 the answer form with two choices:
 
@@ -3656,8 +3903,9 @@ chose. For **Keep doing what it said** that is "You left it to do what it said i
 asked", never a claim that the agent kept working: by the time the question comes back it may have
 stopped, which the card's own status line says.
 
-Only `request_input`'s own questions offer this. Other cards drawn the same way act on what
-you select and have no agent told how to carry on: a public product issue confirmation, a
+Only `request_input`'s own questions offer this, and filed plan forms
+([Remind me later on a filed plan](#remind-me-later-on-a-filed-plan)). Other cards drawn
+the same way act on what you select and have no agent told how to carry on: a public product issue confirmation, a
 workflow Command override and a resident's proposed instruction changes. The operator alone can
 snooze or bring a question back early. Session control has no snooze command. The daemon refuses
 both from any other actor, such as a controlling session or Foreman, and from any request that
@@ -3781,15 +4029,17 @@ The form is still a gate:
 
 - The receipt says the plan is filed and not answered. The agent may do read-only preparation,
   makes no edits, commits, pushes, task creation or other outward action, does not file the form
-  again or poll, then says what is waiting and ends its turn. Nothing enforces read-only at the
+  again or poll, keeps holding if you choose **Remind me later**, then says what is waiting and
+  ends its turn. Nothing enforces read-only at the
   tool level; it is an instruction, as `request_input`'s receipt is.
 - The session is amber and the form counts in **to answer** from the moment it is filed, while
   the agent is still finishing its turn and after it stops. The session reads **to review**, and
   the "needs review" alert fires once, at filing. A resident with a filed form is held too.
 - The form is the one a blocking plan form uses: the inbox row, the review modal, Submit and
-  Dismiss, and the check that keeps a half-filled form from being submitted. It offers no
-  **Remind me later**, and its status line reads **Waiting on your decisions**, never "Still
-  working". The conversation shows a **Plan filed** entry where it was filed, with an **Open**
+  Dismiss, and the check that keeps a half-filled form from being submitted. It also offers
+  **Remind me later** (see [Remind me later on a filed plan](#remind-me-later-on-a-filed-plan)).
+  Its status line
+  reads **Waiting on your decisions**, never "Still working". The conversation shows a **Plan filed** entry where it was filed, with an **Open**
   button while it is open and how it ended afterwards.
 - Your answer reaches the agent as one message through the same outbox as a filed question's
   answer. It names the form and how long ago it was filed, the plan's title, an excerpt of the
@@ -3825,6 +4075,59 @@ withdrawable, and a merge leaves it open, as with any call-mode plan form. If th
 being cancelled, the form stays attached to it until a daemon restart, after which its answer arrives
 as a message.
 
+##### Remind me later on a filed plan
+
+A filed plan form has **Remind** (with a clock icon, labelled "Remind me later") beside **Dismiss**, on its card in the review modal and in the attention
+inbox, as a question does. Use it for a plan you cannot decide yet. It defers when you are asked,
+never the gate.
+
+- The sheet offers the same **Ask me again in** delays, 15 minutes to 1 day. It offers no
+  **Meanwhile** choice. A plan is never acted on before you approve it, so none of its options can
+  stand as a provisional answer, and the form's first decision speaks for none of the others.
+  Instead the sheet says what the agent does: only read-only preparation, holding everything that
+  depends on the plan, which is what its filing receipt told it. The daemon refuses any other
+  choice.
+- **Remind me at …** parks the form with the status `snoozed`. The agent's call returned when the
+  form was filed, so its receipt comes at once as a message, with the
+  `[mission-control:remind-later review=<id>]` marker: the plan is not approved, when you will be
+  asked again, what it does meanwhile (only read-only preparation, holding everything that depends
+  on the plan), not to file the form again or poll, and that the answer arrives later as a message.
+  It is sent once, on the first snooze: snoozing it again moves only the time. In the conversation
+  the delivered message is drawn as the blue **Snoozed** entry. If the agent files the same form
+  again while it is snoozed, the result says the same. A snooze is never approval. It records no selection, so `publish_plan` and the workflow
+  freeze still find no approval and a managed final bundle stays unapproved.
+- Anything you had picked or typed on the form stays in its draft for when it returns.
+- While it is snoozed, the session is not amber, the form is not counted in **to answer**, and the
+  inbox and the top bar list it apart as a **Snoozed plan**; see
+  [Snoozed questions](attention-and-alerts.md#snoozed-questions). The conversation shows the blue
+  **Snoozed** entry with **Answer now**, and the **Plan filed** entry reads **Snoozed: it comes
+  back to you later**, without **Open**.
+- Every hold of an open filed form stays. Prompted completion, workflow resumption and automatic
+  evidence preparation refuse, so a plan task cannot complete and its phase tasks, which wait on
+  it, are not released. Hibernation refuses, so its session is not closed. A resident is still
+  held off its cadence. Foreman sends nothing into the session (no ship recovery, queue item, pull
+  request follow-up or wrap-up), no backlog task is assigned to it, by Foreman or by hand, a
+  workflow session action reads it as waiting on you, and the
+  **idle with work unfinished** Stuck rule does not fire on it. A merge still closes it as
+  `orphaned` with the reason `merged`.
+- At the chosen time the daemon puts the form back to pending, on the same 15-second check and
+  after downtime too. The session turns amber again, the form counts in **to answer**, and its card
+  carries the **reminder** tag and a line saying when you snoozed it and that the plan is still not
+  approved. You can snooze it again: the new delay applies. Its return is silent, as a question's
+  is (see [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview)), and voice
+  fills only a pending form, so a snoozed one is not a voice target until it comes back.
+- Your answer or dismissal reaches the agent as the filed form's usual message, described above.
+- The agent can still take a snoozed form back with `withdraw_question`, or revise it with
+  `revises`, which withdraws it in the same step as it does an open one.
+- Only a filed form offers it. A plan form that waits inside its call does not: one from an older
+  MCP child, one in a session no message can reach, and a filed form that an older child re-asked.
+  Its agent is blocked in that call, and returning the call would end the form's completion hold,
+  while a session no message can reach could never hear the answer. The planning sessions of plan
+  workflows such as Plan Validation file their managed final bundle with `request_plan_decisions`,
+  so the same rule applies to them: filed, the form offers **Remind** beside **Dismiss**
+  and **Approve all future bundles for this task** beside **Submit**; waiting in a call, it does
+  not.
+
 ##### Revising a filed plan
 
 When scope changes after a plan is filed, the agent files the revised plan with
@@ -3832,7 +4135,8 @@ When scope changes after a plan is filed, the agent files the revised plan with
 filed form says so. You then see one card, tagged **Revision 2** (then 3, and so on), never two
 cards for one plan.
 
-- The earlier form may be still open or already withdrawn by its agent with `withdraw_question`.
+- The earlier form may be still open, pending or snoozed, or already withdrawn by its agent with
+  `withdraw_question`.
   An open one is withdrawn in the same step as the revision is filed, with the reason "Revised:
   replaced by revision N of this plan.", through the same write path `withdraw_question` uses. If
   filing fails, neither happens.
@@ -3950,18 +4254,31 @@ leaves whatever **Install integrations** registered machine-wide alone.
 
 ### Agent reports
 
-An agent tells you it has finished something you need to read with the Mission Control MCP tool
-`post_report`. It takes a one-line `title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
-`.html` or `.md` `file`, an http(s) `url`, and `replaces`, the id of one of its own earlier
-reports. The tool returns at once with a receipt naming the report's id (`r-42`) and telling the
-agent not to wait for a reply. Its description tells the agent when to report: by default, when
-asked to, or when it has finished something you must read to act. You can change that sentence,
-and reset it, in Settings > **Reports**
+An agent posts to your Inbox with the Mission Control MCP tool `post_report`. It takes a one-line
+`title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
+`.html` or `.md` `file`, an http(s) `url`, `replaces` (the id of one of its own earlier unread
+reports), and `requestId` (the originating request id from a `[mission-control:...]` request marker
+when answering a specific operator request). A standalone report needs no `requestId` and creates
+no Reply; under [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a verified
+`requestId` (or, when omitted, the only open request for this session within 24 hours) lets the Inbox pair a matching unread Reply
+beside the report without copying Reply text into permanent report storage or altering report
+history on `GET /api/sessions/:id/reports`. The tool returns at once with a receipt naming the report's id (`r-42`) and telling the
+agent not to wait for a reply. By default, the description tells agents to report when you ask
+for a report or an update, and to deliver a requested scout as the report. You can edit and reset
+this guidance in Settings > **Reports**
 ([When reports get chatty](attention-and-alerts.md#when-reports-get-chatty)). The session's MCP
 child reads it once as it starts (`GET /mcp/reports/guidance`, with a short timeout and the
 default on any failure), so a change reaches sessions started afterwards and a running session
-keeps what it started with. Progress stays on `report_status`, and anything urgent or needing
-your decision is a `request_input` question; that half of the description never changes.
+keeps what it started with. Unsolicited progress goes to `report_status`, and anything urgent or needing
+your decision is a `request_input` question; that half of the description never changes. When the
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) preview is on,
+`GET /mcp/reports/guidance` also supplies a separate `style` paragraph matching
+`ui.inbox.writtenDetail` (**Concise** or **Detailed**): for reports posted under your guidance
+above (such as requested results or review-worthy findings), it asks agents to update the same
+unread result with `replaces` and follow the selected writing detail while explicitly deferring
+to your saved posting instructions and any explicit operator request for more or less detail.
+Your custom posting policy, editable 2,000-character guidance budget, ordinary conversation
+answers, and spoken answer length stay unchanged.
 
 - **Stored apart from questions.** A report has its own table and never becomes a review: the
   session does not turn amber, nothing counts toward **need you** or **to answer**, completion is
@@ -3994,7 +4311,13 @@ your decision is a `request_input` question; that half of the description never 
   ordinary operator message, but its text is built from the report: a line naming it, the report
   restated, then your words (see the format in
   [Answering a report](attention-and-alerts.md#answering-a-report)).
-  Messages you type in the composer are unchanged: nothing is added to them.
+  Messages you type in the composer are unchanged: nothing is added to them. Under
+  [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), replying to a filed voice Reply
+  whose originating conversation has changed (after a session reset or when a resident has been
+  relaunched in a new run) refuses a silent send and asks for explicit handoff confirmation naming
+  the current target session before delivering the draft. When a Reply's session is no longer open
+  and no local transcript history is cached, the Inbox keeps the stored Reply copy available and
+  states whether it is complete or truncated at the 64 KiB cap.
 - **A muted agent.** Muting an agent never refuses its posts and never changes its conversation:
   every report it posts is an entry here, waiting to be read, while the inbox leaves it out and no
   notification is raised for it.

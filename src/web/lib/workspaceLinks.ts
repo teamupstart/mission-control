@@ -431,6 +431,24 @@ function listedFragment(
 }
 
 /**
+ * Whether `href` could name a checkout file once a listing is known: false for what no listing
+ * can make one, which is an empty href, an in-page `#anchor` (a `#checkout:` link aside), a
+ * query, a protocol-relative URL and anything with a scheme (`https:`, `mailto:`). A root
+ * source location such as `README.md:12` reads like a scheme but is kept, as
+ * `checkoutLinkTarget` resolves it. A caller with no listing yet waits only on the hrefs this keeps.
+ */
+export function couldBeCheckoutLink(href: string): boolean {
+  if (href.startsWith(CHECKOUT_FRAGMENT_PREFIX)) return true;
+  if (!href || href.startsWith("#") || href.startsWith("?") || href.startsWith("//")) return false;
+  if (!linkScheme(href)) return true;
+  const cutAt = [href.indexOf("#"), href.indexOf("?")]
+    .filter((at) => at >= 0)
+    .reduce((a, b) => Math.min(a, b), href.length);
+  const decoded = decodePath(href.slice(0, cutAt));
+  return decoded !== null && isRootSourceLocation(decoded);
+}
+
+/**
  * The checkout file a WRITTEN link names, by membership in the session's listing, or null.
  *
  * The claim rule for every surface that shows an agent's Markdown with a session behind it

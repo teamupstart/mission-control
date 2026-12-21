@@ -74,15 +74,15 @@ into its private session folders under `mission-<id>`, and each harness loads th
 The **Pull Request** row applies whenever a session prepares, opens, or reports a
 PR. GitHub Inspector-gated workflows also require it for **Prepare PR in session** and invoke it
 through the bound harness's native skill syntax, so that final handoff is enforced rather
-than left to model selection. Its reviewer-ready description contract has two sections: a
+than left to model selection. The shipped writing instructions use two sections, a
 concise **For Humans** with change bullets and verification, including tradeoffs, known gaps,
 and follow-ups only when significant and specific to the task, with empty subsections omitted;
 and **For Agents** for direct links to the plan and technical documentation, technical context those documents do not cover, and deliberately
 handled failure modes. Links and technical context are descriptive references, without
 instructions to the reviewer. It does not inventory changed tests or repeat design detail
 already covered by the linked documents. Already-published workflow versions retain their frozen action prompts; newly published
-workflows capture the revised action. The full contract lives in
-[`skills/pull-request/SKILL.md`](../skills/pull-request/SKILL.md).
+workflows capture the revised action. The skill links to both the shipped writing instructions
+and the mandatory publication rules. [Pull Request skill](../skills/pull-request/SKILL.md)
 
 **Always create draft PRs**, beside that row, defaults off. Turning it on makes new PRs
 created through the Pull Request skill or a workflow PR phase drafts in every repository.
@@ -96,8 +96,92 @@ It stays editable and applies to workflow PR phases even when the Skills master 
 The skill and workflow packets use `get_pull_request_policy` immediately before each creation,
 so already-running sessions and older published workflow actions read the current choice.
 An unavailable tool or invalid stored configuration blocks creation instead of assuming off.
+With personal PR writing instructions active, the policy call tells a signed standalone
+session using the older cached wrapper to reload or restart and draft again from the selected
+instructions. The current standalone wrapper identifies its writing version on the live
+policy read. A workflow handoff supplies its repository slot for the live draft-status read
+and uses that repository's reviewed writing contract. Successful reads still return only
+`alwaysDraftPr`.
+When reporting an existing standalone PR, the skill reads the current writing instructions
+and checks GitHub's published content against them and the mandatory requirements. It reports
+any mismatch and corrects it only when the task authorizes an edit.
+
+### Edit the Pull Request skill
+
+**Pull request writing instructions** (`pull-request-writing`) is on by default (turn it off under
+**Settings → Feature flags → Advanced**). Open
+**Settings → Skills → Pull request writing instructions** beneath the Pull Request skill.
+The editor shows the active Markdown, its content revision, and whether it is **Shipped**
+or a **Personal copy**. The setting is machine-wide, applies across repositories and is
+included in Skills settings snapshots. Only the operator can save it.
+
+Edit **Instruction Markdown** directly or use **Choose SKILL.md** to load a local file into
+the editor. The 16 KiB UTF-8 limit applies to the edited Markdown and to the entire
+selected file, including any frontmatter. The file may contain a Markdown body alone or
+supported native frontmatter such as `name` and `description`. In a Markdown-only file,
+put a blank line after a leading `---` rule to separate it from the Markdown that follows.
+This preserves consecutive horizontal rules. Adjacent `---` lines mark empty frontmatter.
+Use `***` when the text after the rule could also be read as YAML frontmatter, such as
+a dash-bulleted list or quoted string between two `---` lines.
+Mission Control uses the instruction body and supplies the
+Pull Request name, trigger and publication requirements.
+Execution directives and companion imports are rejected.
+
+**Preview** renders the instructions and any examples you wrote. Open **Fixed publication
+requirements** alongside the preview to see the rules that apply to every draft. Preview
+suppresses HTML and images and runs locally. The actual title and body are crafted and
+checked against the task and repository when the session drafts the PR.
+
+For example, you can save these instructions.
+
+```markdown
+Use `fix(api): preserve the response (MC-42)` as an example title.
+Use **Impact** and **Verification** as the body headings.
+Include a migration note under Impact, even when no migration is needed.
+Place required screenshots with alt text in a pull request comment.
+```
+
+**Save** activates the personal copy, and **Cancel** returns the editor to the saved
+revision. Mission Control leaves the selected file untouched. Choose it again to import
+later edits made outside Settings. **Restore shipped default** removes the override and
+loads the current shipped instructions. If another dashboard saves first, review the
+active revision. With a pending draft, choose **Keep edits against this revision** before
+retrying. If Restore was interrupted and there are no unsaved edits, review the newly
+loaded copy and click **Restore shipped default** again.
+
+The selected outline takes precedence over suggested repository templates. Explicit task
+requirements, mandatory repository fields, title checks, CI and evidence still apply.
+Mission Control's own PR title must be a Conventional Commit subject. Include a breaking
+`!` when appropriate under the [release rules](release-verification.md#choosing-the-release-version).
+Each changed repository gets its own draft, and reviewed workflows
+[keep their pinned instructions](workflows.md#pull-request-actions). The **Always create
+draft PRs** switch is read live before creation.
+
+New drafts read the saved Markdown at runtime. If a session still has an older Pull Request
+wrapper or MCP tool, refresh or restart that session and redraft. The Skills panel describes
+which managed sessions pick up wrapper changes while idle and which harnesses load the
+wrapper at launch or resume. Turning the preview off hides the editor and makes new drafts
+use the shipped text. Turning it back on restores access to the saved personal copy.
+
+For a standalone title or body edit under personal writing instructions, the native skill
+uses the digest from its scoped read on the `gh pr edit` command. Mission Control's shell
+hooks and SDK command gates stop cached or stale edits that reach them and explain how to
+refresh. An edit prepared under a previous revision needs the current scoped instructions
+before retrying, including after resetting the override or turning off the preview. Unversioned
+edits can still use the shipped format. A workflow edit uses its reviewed contract when the PR
+URL matches a PR whose GitHub-observed source repository, branch, and head match the reviewed
+work in that checkout's `origin`. A handoff with a pinned draft supplies the signed `publish`
+read instructions and asks for the PR URL when updating an existing PR. Mission Control verifies
+the source and intended base before recording the adoption. If the hook cannot determine the
+checkout for an edit, run it in a separate tool call from that checkout. Existing PRs keep their
+draft or ready status.
 The option is an agent instruction, not an interception of arbitrary GitHub commands outside
 the skill and workflow paths.
+
+The writing settings endpoint returns a conflict with the current revision if the saved
+override is invalid. The operator can send that revision with a replacement or with
+`markdown: null` to restore the shipped instructions when the other Skills settings validate.
+Scoped writing reads continue to report the error until the override is repaired.
 
 The **Retro** row carries the retrospective procedure: read a finished session back
 from its transcript, propose at most three durable memories, have each one approved, edited,
@@ -220,12 +304,55 @@ links it. The contract lives in
 
 The **Setup** row sets up or refines a repository for coding agents when someone asks for it.
 The session reads the repository first, without installing, building or running anything. It
-then asks only what the files cannot answer, in at most three short rounds. After that it
-creates or refines a short root `AGENTS.md` with commands, constraints and links. In a
-monorepo it does the same for the one package the person chooses, and never walks every
-package. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
+then asks only what the files cannot answer, one decision at a time, each with options and a
+recommended answer. After that it creates or refines a short root `AGENTS.md` with commands,
+constraints and links. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
 overwritten. When only `CLAUDE.md` exists, the person chooses between moving its content
 into `AGENTS.md` and keeping it with a short `AGENTS.md` that points at it.
+
+Setup covers every code package in the repository. From the tracked files and the
+manifests alone, it lists the directories that are declared workspace or build members or
+carry their own manifest, and that hold tracked source. It leaves out imported, vendored and
+generated code by evidence: submodules, directories marked vendored or generated in
+`.gitattributes`, tracked dependency directories such as `node_modules`, generated-only
+packages and fixtures. Directories whose evidence can mislead, such as a `third_party/` or
+`examples/` directory, a local copy of a published library, or a manifest with no source,
+are borderline. Before any discovery starts, one question shows the packages it found, what
+it leaves out and why, and how many sets of packages there are. The person ticks the
+borderline directories to cover, or narrows the run. Borderline directories left out that
+carry vendoring evidence are named as imported code in one line of the root `AGENTS.md`, so
+a later run does not ask again.
+
+Setup cuts the confirmed packages into sets of at most eight, grouped by ecosystem and
+parent directory. Where the session can start subagents, one run covers every set: setup
+starts read-only subagents, at most four at once, one per set, and the inventory question
+says how many it will start. Each subagent gets a fixed brief and nothing from the
+conversation, and returns one bounded report for its set, with the rules its packages agree
+on. The session keeps only the reports. It checks each one and opens one example of every
+conflict before asking about it. A set whose subagent fails or whose report does not check
+out gets one retry, and a package still not discovered after that is named in the summary,
+never guessed. Similar sets merge into groups only when their patterns match. The person
+answers one group at a time: one question with the group's shared rules, and one question
+for each conflict or for each package that differs from its group. Subagents never write:
+the session writes every file itself, and its final check undoes any change the run did not
+intend. A session that cannot start subagents discovers the packages itself and covers one
+set a run. Its summary lists the sets left, and the next run takes the next one. A package whose `AGENTS.md` holds a `## Patterns` section counts as
+covered, and setup keeps no other record and no state file. A run in a repository where a
+package is already covered is a re-run. It first asks whether to cover the new and uncovered packages
+only, to recheck every package, or to stop. When nothing is new, the default answer reads no
+package source, asks nothing more and writes nothing. A recheck counts the patterns again,
+and asks about a recorded rule that now holds in under half of the places it covers.
+
+For each package it covers, setup also finds the patterns the code already follows: how
+tests, errors, logging, data access and six other topics are written. It counts each from the tracked files, never from git history. The
+person ticks the consistent patterns they want agents to follow, and for each topic where
+the code disagrees with itself chooses one pattern, a rule by area, "match the file being
+edited", or to decide later. The chosen rules go word for word into a `## Patterns` section
+of that package's `AGENTS.md`, under a fixed line that tells agents to follow them in new
+and changed code and to leave existing code as it is. Nothing is written for a topic the
+person did not decide, and a topic already decided is not asked again. A package file stays
+within 100 lines and 6 KiB, and setup asks before passing that rather than trimming the
+file.
 
 Once the person confirms the facts, it writes `.agents/repo-facts.json`: one flat JSON object
 whose keys are `archetype`, `api_style`, `language`, `framework`, `domain` and `sub_domain`,
@@ -236,8 +363,11 @@ header-only index and the pointer line in the root doc. Setup never writes a les
 edits `CODEOWNERS`, and never commits, pushes or opens a pull request. It leaves its changes
 in the working tree and ends with a summary of what changed and what is still open.
 
-The skill text names no Mission Control tool, so the same text runs in any harness that
-loads skills. Mission Control does not start it by itself: noticing a repository that has
+One section of the skill text, on asking the user, names `request_input`: in Mission Control
+every question is a `request_input` card with options, never a question in prose. The rest
+of the text names no Mission Control tool, and another harness that loads skills uses the
+section's fallback: its own question tool with options, or numbered questions with lettered
+options in the conversation. Mission Control does not start it by itself: noticing a repository that has
 not been set up, and offering a setup task, is not part of this row. Its routing metadata
 (`metadata.routing` in the frontmatter) gives a lifecycle point of `on-request`. The route
 stage of [task shaping](task-shaping.md) records a skill routed with that point as
@@ -245,7 +375,9 @@ stage of [task shaping](task-shaping.md) records a skill routed with that point 
 
 How a running session picks up changes depends on its harness and runtime.
 
-- Claude Code gets `/reload-skills` when Mission Control can safely send it. Codex watches
+- Claude Code terminal sessions get `/reload-skills` when Mission Control can safely send
+  it; embedded Claude Code (Agent SDK) sessions pick up skill-folder changes automatically
+  through Claude Code's live watcher and do not wait on `/reload-skills`. Codex watches
   its skill roots and needs no reload command.
 - A Mission Control Pi terminal session gets `/reload` when its transcript confirms it is
   idle. Embedded Pi and hand-started Pi sessions read changes at their next launch.
@@ -259,10 +391,11 @@ How a running session picks up changes depends on its harness and runtime.
   are model-invoked, so each row carries an **enforcement badge** saying which rung it
   sits on. "When relevant" means exactly that.
 - **The "N sessions will pick this up" count is about the reload nudge, not about
-  reach.** It counts the sessions the daemon will type at, which is the ones whose harness
-  declares a reload command and whose per-session readiness source is currently available.
-  It excludes Codex sessions that watch automatically and operator-started Pi sessions that
-  require a restart, while counting identity-bound dispatched Pi sessions.
+  reach.** It counts the sessions the daemon will type at, which is the terminal sessions
+  whose harness declares a reload command for that runtime and whose per-session readiness
+  source is currently available. It excludes Codex and embedded Claude Code sessions that
+  watch automatically, plus embedded and operator-started Pi sessions that require a
+  restart, while counting identity-bound dispatched Pi terminal sessions.
 
 <a id="session-scoped-skills-preview"></a>
 
@@ -346,13 +479,14 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   `additionalDirectories`. Claude Code loads that folder's `.claude/skills` under the skills'
   own names, so `/<name>` and `/reload-skills` are unchanged. Measured against Claude Code
   2.1.341: a skill added to or removed from the folder is picked up live, and `/reload-skills`
-  re-reads it too.
+  re-reads it too. Terminal sessions still receive `/reload-skills` when idle; SDK sessions
+  rely on Claude Code's live watcher without `/reload-skills` being injected or required.
 - **How it reaches a Pi session.** Terminal launches and resumes add `--skill <folder>/pi`;
   Pi loads every skill beneath a folder named that way, as `/skill:<name>`, and `/reload`
   re-reads it. SDK launches, relaunches, clears and restores pass the same folder to Pi's
-  resource loader as `additionalSkillPaths`. The pinned SDK has a loader reload, but the
-  reload loop reaches an embedded session by sending `/reload` as a turn, which the SDK does not
-  run as a command, so an embedded Pi session reads its folder at its next launch.
+  resource loader as `additionalSkillPaths`. Because embedded Pi sessions do not take
+  `/reload` as a live reload command, an embedded Pi session reads its folder at its next
+  launch.
 - **How it reaches a Gemini session.** A launch with a folder starts agy from a private
   `--gemini-dir` (`agy-gemini-dir` in the launch's state home, `agy-home.ts`): links back to
   every entry of your `~/.gemini`, with `skills` a real folder holding a link to each entry of
@@ -389,8 +523,9 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   instead.
 - **Toggles.** A Skills change updates every live session's folder after the links are
   reconciled. A folder that
-  moved bumps the skills generation like a link change does, so the reload loop owes those
-  sessions their harness's reload (`/reload-skills`, `/reload`) exactly as before.
+  moved bumps the skills generation like a link change does, so the reload loop owes terminal
+  sessions of reload-capable harnesses their reload (`/reload-skills`, `/reload`), while
+  Claude SDK and Codex sessions pick up folder changes live without a reload command.
 - **Lifetime.** A terminal session's folder belongs to its launch's private state home and lives
   as long as that home, which the launch wrapper removes only after the agent exits, across
   daemon restarts. A Gemini session's private `--gemini-dir` lives in its state home and goes
@@ -404,7 +539,10 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   an instruction it cannot follow. A folder its launch did not carry is never left on disk, so
   discovery cannot tie a session to it. Before typing a skill invocation into a live session, the
   gate accepts a skill the session's folder holds **or** one a global link delivers to it, and
-  refuses only when neither does.
+  refuses only when neither does. If skills changed after the session started, terminal sessions
+  with a reload command wait for that reload, launch-only runtimes (embedded Pi and Gemini)
+  refuse with a restart-required message instead of sending an unloaded skill, and live-watching
+  runtimes (embedded Claude Code and Codex) proceed without waiting.
 
 #### Codex session skills
 
@@ -490,6 +628,8 @@ live from the moment it boots.
 
 ## Settings
 
+With **Voice form fill** enabled, you can [jump to a setting by voice](voice.md#navigating-by-voice).
+
 Settings is a **page**, not a modal: `#/settings/<category>` in the URL, reached from the ⚙
 gear in the top bar, from **Mission Control → Settings…** / <kbd>⌘</kbd><kbd>,</kbd> in the
 desktop app, or by opening the link directly. <kbd>Esc</kbd> returns you to the fleet, the
@@ -562,11 +702,14 @@ do not enable previews. See [Feature flags](feature-flags.md).
 **Task shaping** (`#/settings/task-shaping`) sits after Tasks and exists only while the
 `task-shaping` preview flag is on. It appears and disappears in the rail, the panel, settings
 search and the palette of every open window the moment the flag changes, with no reload. It
-lists the registered shapers by stage, imports a reviewed manifest switched off, switches each
-on or off, orders, dry-runs and removes them, and holds the caller identity and the two shaping
-budgets. Its settings are the `shaping` backup domain. See [Task shaping](task-shaping.md#settings).
+opens on **Is task shaping working?**, a checklist of the flags, the shapers found and switched
+on, sign-ins, unset environment variables, a **Run all** dry run of every switched-on shaper and
+the last shaped launch, each with its fix beside it. Below it, one compact line per shaper
+carries its on or off switch, and **Details** holds the rest of the row. It imports a reviewed
+manifest switched off, switches each shaper on or off, orders, dry-runs and removes them, and
+holds the caller identity and the two shaping budgets. Its settings are the `shaping` backup domain. See [Task shaping](task-shaping.md#settings).
 While the `shaper-sign-in` preview flag is also on, a shaper that signs in to an OAuth-protected
-server shows its sign-in in its row, with **Sign in** and **Sign out**, and the state follows a
+server shows its sign-in in its row's Details and in the checklist, with **Sign in** and **Sign out**, and the state follows a
 sign-in finished in another tab live. With the flag off the row says sign-in is switched off and
 offers no control. Tokens are never part of a settings backup. See
 [Signing in from Settings](task-shaping.md#signing-in-from-settings).
@@ -579,15 +722,15 @@ snapshot restored onto another installation would name agents that never ran the
 [When reports get chatty](attention-and-alerts.md#when-reports-get-chatty).
 
 **Inbox** (`#/settings/inbox`) sits after Reports and exists only while the `inbox-title-bar`
-preview is on. Under **Inbox categories** it has one checkbox per kind of inbox row, every one on
+flag is on, which it is by default. Under **Inbox categories** it has one checkbox per kind of inbox row, every one on
 by default, and each is searchable from the palette. A category that is off leaves the inbox list,
 its tabs and its counts without resolving anything. Its Reports checkbox starts from the alert
 popover's old **Agent reports are listed in the inbox** switch. The categories are part of the
-`ui` backup domain. See [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview).
+`ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
-(today's dark look), the light **Daylight** and **Paper** skins, and the dark **Blueprint**
-and **Neon Dusk** skins. A tile applies the moment it is picked,
+(today's dark look), the light **Daylight**, **Paper** and **Orca Light** skins, and the dark
+**Blueprint**, **Neon Dusk** and **Orca Dark** skins. A tile applies the moment it is picked,
 repainting the page behind the settings and persisting per machine in `app_config.ui.skin`,
 which settings backup carries with the rest of Display. See [Skins](ui.md#skins).
 
@@ -674,6 +817,8 @@ the one you are editing, instead of a drill-in that hid the other three while yo
 the one that failed. Adding a source is an inline form above that list; it still resolves the
 repo before the source exists, and the source still starts switched off.
 
+### Standing instructions
+
 **Standing instructions** is where an operator writes text that every session Mission
 Control opens into a given checkout receives. It fills the intersection nothing else covered:
 `AGENTS.md` is per-repository but committed, so it reaches every teammate on every machine,
@@ -690,6 +835,16 @@ Resolution selects the longest matching canonical repo-rooted path, so a package
 takes the place of its monorepo entry while still keeping the default. Clearing a package
 entry keeps only the default; removing it can reveal the monorepo's addition again.
 Subdirectories are legitimate keys.
+
+With the **Resident standing instructions** preview enabled, the **Every Resident** editor
+sits between **Every repository** and **Repositories**. It accepts up to 8,000 characters
+of Markdown and applies to new resident sessions, including residents without repositories.
+Mission Control sends repository instructions first, then this shared text, then the resident's
+role. Task sessions never receive the resident text. Save an empty box to clear it.
+Running residents keep the instructions shown in **See standing instructions**. To apply a
+save to a running resident, use **Restart resident** in its **Resident controls**, or
+**Restart on new profile** if a newer profile revision is available. The replacement receives
+the saved text and the previous session remains available to complete.
 
 Each card carries a **reach** block, and it is not decoration. It states, per harness *and*
 runtime, which sessions get the text and by which mechanism - a system-prompt append on
@@ -887,7 +1042,9 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   checkout the scan missed, and **Add** them in one batch. Each path is resolved and
   canonicalized first, so a typo is refused. **Trusted**, on the right, is the matrix with a
   filter of its own. Each pane scrolls inside itself, so the add controls never sit below a
-  long table.
+  long table. The add list reads the workspace when the page opens and rescans it whenever the
+  window regains focus or its tab becomes visible, so a repository you clone while Settings is
+  open appears, and the **available** count rises, when you come back to the window.
 - **New repositories start with three grants.** An added repo gets **Foreman sends live**,
   **Workflows act** and **GitHub Inspector posts reviews** straight away; **YOLO merges**
   stays off until you click its cell. Every default is one click to revoke. Because the
@@ -907,6 +1064,15 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   two repositories with the same directory name, it shows their full paths in the warning so
   the entries remain distinguishable. Repository inputs keep the full path because that is the
   value being edited.
+- **Trust a whole folder.** With the **Trusted folders** flag on (the default), the add pane groups
+  repositories under each indexed directory with a switch that trusts every repository in it,
+  and a typed folder path trusts and indexes that folder. The matrix draws each trusted folder
+  as one collapsible row, collapsed by default, with the repositories it covers nested under it
+  and a remove button that names the repositories that lose trust before anything changes. That
+  list comes from the pane's last view, so it says when it is unknown or may be incomplete.
+  A repository that arrives in a trusted folder later is tagged **new** until you press **Mark
+  seen**. See [Trusted folders](configuration.md#trusted-folders) and
+  [New arrivals](configuration.md#new-arrivals).
 - **Worktrees count too.** A grant names the **repo**, so a session in any worktree of a
   granted repo is covered, wherever that worktree lives on disk.
 - **Bare clones count too.** Add the bare repository or one of its linked worktrees. Trust
@@ -1019,7 +1185,7 @@ to edit the guidance given to future sessions.
 Contributors can follow the [setting onboarding guide](../CONTRIBUTING.md#onboard-a-setting).
 
 Specialized preferences use the same operations. Ask a session to find “Resident names on cards”
-and set `featureFlags.resident-card-names` to `true`. Open dashboards receive the
+and set `featureFlags.resident-card-names` to `false`. Open dashboards receive the
 same live update as a click in Feature flags. Use `repoIndex.directories` with a version from
 `get` to edit indexed roots, or find a task source by name to edit one of its supported fields.
 

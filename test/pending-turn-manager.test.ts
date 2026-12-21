@@ -1,14 +1,19 @@
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { InjectResult } from "../src/server/actions.ts";
-import type { PaneDialog, SessionState, TranscriptMessage } from "../src/shared/types.ts";
+import type { BoundPane } from "../src/server/terminal/registry.ts";
+import type { PasteResult } from "../src/server/terminal/types.ts";
+import type { PaneDialog, Session, SessionState, TranscriptMessage } from "../src/shared/types.ts";
 import type { TranscriptMessages } from "../src/server/harness/types.ts";
 import type { SessionMessages } from "../src/server/harness/index.ts";
+import type { AnnouncementJob } from "../src/server/voice/speech.ts";
+import type { VoiceConversationCoordinator } from "../src/server/voice/conversation.ts";
 import { activePaneDialog } from "../src/shared/session.ts";
+import { WORKFLOW_PUBLISH_TURN_PREFIX } from "../src/shared/workflow-recovery-moves.ts";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -24,6 +29,11 @@ const {
   markPendingTurnUncertain,
 } = await import("../src/server/db.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+// Every case here that turns spoken replies on has a session voice able to speak, the only time an
+// operator turn carries its request line (`operatorRequestsMarked`). The case without one says so.
+const { voiceStateStore } = await import("../src/server/voice/state.ts");
+let spokenAnswersUnavailable: string | null = null;
+voiceStateStore.spokenAnswersUnavailable = () => spokenAnswersUnavailable;
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -95,8 +105,10 @@ async function until(predicate: () => boolean, what: string, timeoutMs = 2_000):
 
 function sdkFixture(
   name: string,
-  send: (text: string) => Promise<"started" | null>,
-  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean; prefaceTurn?: (session: unknown, turnId: string) => string | null } = {},
+  send: (text: string, sessionId: string) => Promise<"started" | null>,
+  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean;
+    conversationDelivery?: () => VoiceConversationCoordinator | undefined;
+    beforeBoundary?: (text: string) => Promise<void>; prefaceTurn?: (session: unknown, turnId: string) => string | null } = {},
 ) {
   const registry = new Registry();
   const id = `sdk:${name}`;
@@ -113,14 +125,16 @@ function sdkFixture(
     registry,
     {
       ...unexpectedActiveSdkDelivery,
-      sendWhenIdle: async (_id, turn, beforeSend) => {
+      sendWhenIdle: async (sessionId, turn, beforeSend) => {
         calls.push(turn.text);
+        if (options.beforeBoundary) await options.beforeBoundary(turn.text);
         const blocker = beforeSend?.();
         if (blocker) throw new Error(blocker);
-        return send(turn.text);
+        return send(turn.text, sessionId);
       },
     },
-    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, ...(options.now && { now: options.now }), ...(options.prefaceTurn && { prefaceTurn: options.prefaceTurn }) },
+    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, conversationDelivery: options.conversationDelivery,
+      ...(options.now && { now: options.now }), ...(options.prefaceTurn && { prefaceTurn: options.prefaceTurn }) },
   );
   manager.start();
   return { registry, manager, id, key, calls };
@@ -149,22 +163,22 @@ function discovered(name: string): DiscoveredSession {
   } as DiscoveredSession;
 }
 
-function stopHook(registry: InstanceType<typeof Registry>, name: string): void {
+function stopHook(registry: InstanceType<typeof Registry>, name: string, sessionId = `agent:${name}`): void {
   registry.applyHook({
     agent: "claude",
     event: "Stop",
-    sessionId: `agent:${name}`,
+    sessionId,
     cwd: `/repo/${name}`,
     transcriptPath: null,
     env: { tmuxPane: `%${name}` },
   });
 }
 
-function userPromptHook(registry: InstanceType<typeof Registry>, name: string): void {
+function userPromptHook(registry: InstanceType<typeof Registry>, name: string, sessionId = `agent:${name}`): void {
   registry.applyHook({
     agent: "claude",
     event: "UserPromptSubmit",
-    sessionId: `agent:${name}`,
+    sessionId,
     cwd: `/repo/${name}`,
     transcriptPath: null,
     env: { tmuxPane: `%${name}` },
@@ -173,29 +187,39 @@ function userPromptHook(registry: InstanceType<typeof Registry>, name: string): 
 
 function terminalFixture(
   name: string,
-  inject: (text: string, beforeWrite: () => string | null) => Promise<InjectResult>,
+  inject: (text: string, beforeWrite: () => string | null, beforePaste?: (phase: "prepare" | "write") => void) => Promise<InjectResult>,
   pickupTimeoutMs = 15,
-  beforeBoundary: () => Promise<void> = async () => {},
+  beforeBoundary: (text: string) => Promise<void> = async () => {},
+  conversationDelivery?: () => VoiceConversationCoordinator | undefined,
 ) {
   const registry = new Registry();
   registry.applyDiscovery([discovered(name)]);
   stopHook(registry, name);
   const injected: string[] = [];
+  const sdkCalls: string[] = [];
   const manager = new PendingTurnManager(
     registry,
-    { ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => "started" },
+    {
+      ...unexpectedActiveSdkDelivery,
+      sendWhenIdle: async (_id, turn, beforeSend) => {
+        assert.equal(beforeSend?.(), null);
+        sdkCalls.push(turn.text);
+        return "started";
+      },
+    },
     {
       idleSettleMs: 0,
       pickupTimeoutMs,
-      inject: async (_session, text, _deps, beforeWrite) => {
-        await beforeBoundary();
+      conversationDelivery,
+      inject: async (_session, text, _deps, beforeWrite, beforePaste) => {
+        await beforeBoundary(text);
         const guard = beforeWrite ?? (() => null);
         const blocker = guard();
         if (blocker) {
           return { ok: false, error: blocker, pasted: false, submitVerified: false };
         }
         injected.push(text);
-        return inject(text, guard);
+        return inject(text, guard, beforePaste);
       },
     },
   );
@@ -206,11 +230,1240 @@ function terminalFixture(
     id: `terminal:${name}`,
     key: `agent:${name}`,
     injected,
+    sdkCalls,
   };
 }
 
+test("live expiry during terminal buffer preparation keeps the unsent outbox row queued", async (t) => {
+  const liveRun = await enableTerminalDrainHolds(t);
+  let admitting = true;
+  let pasted = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = terminalFixture("outbox-paste-drain", async (_text, _beforeWrite, beforePaste) => {
+    beforePaste?.("prepare");
+    assert.equal(f.manager.hasInFlightTerminalWork(), true, "the admitted attempt already holds drain");
+    admitting = false;
+    beforePaste?.("write");
+    pasted = true;
+    return { ok: true, pasted: true, submitVerified: true };
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  const queued = f.manager.submit(f.id, "keep this buffered prompt").pendingTurn!;
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key)[0]?.state === "queued", "the refused claim to return to its queue");
+  assert.equal(listPendingTurns(f.key)[0]?.id, queued.id);
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /draining/);
+  assert.equal(pasted, false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+async function enableTerminalDrainHolds(t: TestContext) {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
+  return liveRun;
+}
+
+test("an unconfirmed terminal display state does not hold drain without a work cycle", () => {
+  const registry = new Registry();
+  const name = "presumed-working-drain";
+  registry.applyDiscovery([discovered(name)]);
+  const session = registry.snapshot().sessions[0]!;
+  assert.equal(session.stateConfirmed, false);
+  assert.equal(session.state, "working");
+  assert.equal(registry.hasInFlightTerminalWork(), false);
+  userPromptHook(registry, name);
+  assert.equal(registry.hasInFlightTerminalWork(), true);
+  stopHook(registry, name);
+  assert.equal(registry.hasInFlightTerminalWork(), false);
+});
+
+for (const outcome of ["pickup timeout", "unknown paste"] as const) test(`timed ownership survives an outbox ${outcome}`, async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const name = `outbox-drain-${outcome}`;
+  const f = terminalFixture(name, async (_text, beforeWrite) => {
+    assert.equal(beforeWrite(), null, "the submission guard ignores only this delivery's own hold");
+    return outcome === "pickup timeout"
+      ? { ok: true, pasted: true, submitVerified: false }
+      : { ok: false, pasted: true, submitVerified: false, error: "write outcome unknown" };
+  }, 10_000);
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "keep the submitted prompt owned");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(f.injected.length, 1, "the pane write reached its scripted result");
+  if (outcome === "pickup timeout") t.mock.timers.tick(10_000);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain", "uncertain without replay");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain");
+  assert.equal(f.injected.length, 1);
+});
+
+for (const retryAccepted of [false, true]) test(`one completion cannot release both timed submissions after an uncertain retry (accepted=${retryAccepted})`, async t => {
+  const liveRun = await enableTerminalDrainHolds(t);
+  const { LiveRun, watchLiveRun } = await import("../src/server/live-run.ts");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 100_000 });
+  const run = new LiveRun(10, () => Date.now() - 100_000, 0);
+  t.mock.method(liveRun, "allowsStart", () => run.allowsStart());
+  const name = `two-submission-drain-${retryAccepted}`;
+  let writes = 0;
+  const f = terminalFixture(name, async () => ++writes === 2 && retryAccepted
+    ? { ok: true, pasted: true, submitVerified: true }
+    : { ok: false, pasted: true, submitVerified: false, error: "write outcome unknown" });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  const shutdown = t.mock.fn();
+  const stopWatching = watchLiveRun(run, () => f.manager.hasInFlightTerminalWork() || f.registry.hasInFlightTerminalWork(),
+    shutdown, () => {});
+  t.after(stopWatching);
+  f.manager.submit(f.id, "same prompt, separate submission");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const first = listPendingTurns(f.key)[0]!;
+  assert.equal(first.state, "uncertain");
+  assert.equal(f.injected.length, 1);
+  assert.ok(f.manager.retry(f.id, first.id, first.revision));
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(f.injected.length, 2, "both transport attempts reached the pane");
+  assert.equal(listPendingTurns(f.key)[0]?.state, retryAccepted ? undefined : "uncertain",
+    "a confirmed retry retires the row; an unknown retry cannot replay automatically");
+
+  t.mock.timers.tick(1);
+  userPromptHook(f.registry, name);
+  t.mock.timers.tick(1);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.generation, 1);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the second submission still owes its own completion");
+  t.mock.timers.tick(100);
+  assert.equal(run.state, "draining");
+  assert.equal(shutdown.mock.callCount(), 0, "timed shutdown cannot spend the first completion twice");
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "duplicate Stop is not another work cycle");
+  t.mock.timers.tick(100);
+  assert.equal(shutdown.mock.callCount(), 0);
+
+  t.mock.timers.tick(1);
+  userPromptHook(f.registry, name);
+  t.mock.timers.tick(1);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.generation, 2);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+  assert.equal(f.injected.length, 2);
+  t.mock.timers.tick(500);
+  assert.equal(shutdown.mock.callCount(), 1, "the existing watcher completes shutdown once both turns settle");
+});
+
+for (const action of ["retry", "resolve"] as const) test(`explicit ${action} preserves drain ownership of the earlier uncertain terminal attempt`, async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = terminalFixture(`uncertain-hold-${action}`, async () => ({
+    ok: false, pasted: true, submitVerified: false, error: "write outcome unknown",
+  }));
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "uncertain prompt");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const row = listPendingTurns(f.key)[0]!;
+  assert.equal(row.state, "uncertain");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  const releaseOther = f.manager.retainTerminalSubmission(f.id, Date.now());
+  assert.ok(releaseOther);
+  assert.ok(f.manager[action](f.id, row.id, row.revision));
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the unrelated submission still holds drain");
+  releaseOther();
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "operator resolution is not completion evidence");
+  assert.equal(listPendingTurns(f.key)[0]?.state, action === "retry" ? "queued" : undefined);
+  if (action === "retry") {
+    const scheduling = f.manager as unknown as { nextDelivery(session: Session): { turn: { id: string } } | null };
+    const current = f.registry.getSession(f.id)!;
+    const unrelated = { ...current.pendingTurns[0]!, id: "unrelated-older-row" };
+    assert.equal(scheduling.nextDelivery({ ...current, pendingTurns: [unrelated, ...current.pendingTurns] })?.turn.id,
+      row.id, "retry selects its authorized row without admitting the unrelated older row");
+    assert.equal(scheduling.nextDelivery(current)?.turn.id, row.id);
+    t.mock.timers.tick(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(f.injected.length, 2, "the explicit retry is not blocked by its earlier hold");
+    assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain");
+    assert.equal(f.manager.hasInFlightTerminalWork(), true, "both possible submissions remain owned");
+  }
+  userPromptHook(f.registry, `uncertain-hold-${action}`);
+  stopHook(f.registry, `uncertain-hold-${action}`);
+  if (action === "retry") {
+    assert.equal(f.manager.hasInFlightTerminalWork(), true, "the retry owes a second completion");
+    userPromptHook(f.registry, `uncertain-hold-${action}`);
+    stopHook(f.registry, `uncertain-hold-${action}`);
+  }
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "only observed completions release the submitted turns");
+});
+
+test("rekeying a terminal hold does not credit the destination's earlier completions", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  const owner = "rekey-generation-owner";
+  const sibling = "rekey-generation-sibling";
+  const destination = "agent:rekey-generation-destination";
+  const f = await directTimedTerminal(t, owner);
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  f.registry.applyDiscovery([discovered(owner), { ...discovered(sibling), agentSessionId: destination }]);
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(1);
+    userPromptHook(f.registry, sibling, destination);
+    t.mock.timers.tick(1);
+    stopHook(f.registry, sibling, destination);
+  }
+  const rebound = f.registry.bindLaunchedAgentSession(f.id, "claude", destination);
+  assert.equal(rebound?.agentSessionId, destination);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the physical owner's hold gets no destination credit");
+  t.mock.timers.tick(1);
+  userPromptHook(f.registry, owner, destination);
+  t.mock.timers.tick(1);
+  stopHook(f.registry, owner, destination);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "a fresh owner completion settles the moved hold");
+});
+
+test("a repeated passive completion cannot settle a second retained terminal write", async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const registry = new Registry();
+  const name = "passive-two-submission-drain";
+  const terminal = { ...discovered(name), agent: "codex" as const, agentSessionId: `agent:${name}` };
+  registry.applyDiscovery([terminal]);
+  const observe = (turnStartedAt: number, lastActivity: number) => {
+    registry.applyPassiveActivity(registry.getSession(terminal.syntheticId)!, { state: "idle", turnStartedAt, lastActivity });
+    registry.applyDiscovery([terminal]);
+  };
+  observe(99_000, 99_900);
+  const manager = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("no SDK delivery"),
+  }, { idleSettleMs: 0 });
+  t.after(() => manager.stop());
+  manager.start();
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_000));
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_001));
+  observe(100_010, 100_020);
+  assert.equal(manager.hasInFlightTerminalWork(), true);
+  observe(100_010, 100_020);
+  observe(100_010, 100_020);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "polling the same native turn supplies no second completion");
+  observe(100_030, 100_040);
+  assert.equal(manager.hasInFlightTerminalWork(), false);
+});
+
+test("a late hook does not spend a passive completion twice on retained writes", async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const registry = new Registry();
+  const name = "mixed-two-submission-drain";
+  const key = `agent:${name}`;
+  const terminal = { ...discovered(name), agent: "codex" as const, agentSessionId: key };
+  registry.applyDiscovery([terminal]);
+  const passive = (turnStartedAt: number, lastActivity: number) => {
+    registry.applyPassiveActivity(registry.getSession(terminal.syntheticId)!, { state: "idle", turnStartedAt, lastActivity });
+    registry.applyDiscovery([terminal]);
+  };
+  const hook = (event: "UserPromptSubmit" | "Stop") => registry.applyHook({
+    agent: "codex", event, sessionId: key, cwd: `/repo/${name}`, transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  passive(99_000, 99_900);
+  const manager = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("no SDK delivery"),
+  }, { idleSettleMs: 0 });
+  t.after(() => manager.stop());
+  manager.start();
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_000));
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_001));
+  passive(100_010, 100_020);
+  assert.equal(manager.hasInFlightTerminalWork(), true);
+  t.mock.timers.tick(50);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 1);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "the late hook describes the already-credited turn");
+  t.mock.timers.tick(1);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 2);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "the old passive start cannot identify a second submitted turn");
+  passive(100_052, 100_053);
+  // The hook already published this idle timestamp. A later observation makes the
+  // newly available native start visible without manufacturing another work cycle.
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 2);
+  assert.equal(manager.hasInFlightTerminalWork(), false, "the second native start and completion supply fresh evidence");
+});
+
+for (const initialPassive of [false, true]) test(`a late transcript cannot reuse a hook completion (prior passive=${initialPassive})`, async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const registry = new Registry();
+  const name = `hook-then-passive-drain-${initialPassive}`;
+  const key = `agent:${name}`;
+  const terminal = { ...discovered(name), agent: "codex" as const, agentSessionId: key };
+  registry.applyDiscovery([terminal]);
+  const passive = (turnStartedAt: number, lastActivity: number) => {
+    registry.applyPassiveActivity(registry.getSession(terminal.syntheticId)!, { state: "idle", turnStartedAt, lastActivity });
+    registry.applyDiscovery([terminal]);
+  };
+  const hook = (event: "UserPromptSubmit" | "Stop") => registry.applyHook({
+    agent: "codex", event, sessionId: key, cwd: `/repo/${name}`, transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  if (initialPassive) passive(99_000, 99_900);
+  else hook("Stop");
+  const manager = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("no SDK delivery"),
+  }, { idleSettleMs: 0 });
+  t.after(() => manager.stop());
+  manager.start();
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_000));
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_001));
+  t.mock.timers.tick(10);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(10);
+  hook("Stop");
+  assert.equal(manager.hasInFlightTerminalWork(), true);
+  passive(100_010, 100_020);
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 1);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "the late transcript describes the already-credited completion");
+  passive(100_030, 100_040);
+  t.mock.timers.tick(30);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 2);
+  assert.equal(manager.hasInFlightTerminalWork(), false);
+});
+
+test("a confirmed refusal leaves no phantom completion debt for the surviving write", async t => {
+  const name = "refused-first-submission-drain";
+  await enableTerminalDrainHolds(t);
+  const f = terminalFixture(name, async () => assert.fail("no outbox delivery"));
+  t.after(() => f.manager.stop());
+  const releaseFirst = f.manager.retainTerminalSubmission(f.id, Date.now());
+  assert.ok(releaseFirst);
+  assert.ok(f.manager.retainTerminalSubmission(f.id, Date.now()));
+  releaseFirst();
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a timed outbox hold settled during injection is not recreated at pickup", async t => {
+  const name = "outbox-fast-completion-drain";
+  await enableTerminalDrainHolds(t);
+  const f = terminalFixture(name, async () => {
+    userPromptHook(f.registry, name);
+    stopHook(f.registry, name);
+    return { ok: true, pasted: true, submitVerified: true };
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "finish during injection");
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key).length === 0, "fast submission to retire");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+async function directTimedTerminal(t: TestContext, name: string) {
+  const liveRun = await enableTerminalDrainHolds(t);
+  const { injectPromptForRuntime } = await import("../src/server/sdk/deliver.ts");
+  const f = terminalFixture(name, async () => assert.fail("no outbox delivery"));
+  t.after(() => f.manager.stop());
+  const inject = (paste: (text: string, beforePaste?: () => void) => Promise<PasteResult>) => {
+    const pane: BoundPane = {
+      kind: "multiplexer", backend: "tmux", label: "tmux", token: "direct-submit", capture: null, mode: null,
+      write: {
+        text: async () => assert.fail("direct inject uses paste"),
+        keys: async () => assert.fail("the paste already submitted"),
+        paste,
+      },
+    };
+    return injectPromptForRuntime(undefined, f.registry.getSession(f.id)!, "direct prompt", {
+      pane: () => pane, capture: async () => null, sleep: async () => {},
+    }, undefined, "human", (id, boundaryAt) => f.manager.retainTerminalSubmission(id, boundaryAt));
+  };
+  return { ...f, liveRun, inject };
+}
+
+const submitDirectPaste = async (_text: string, beforePaste?: () => void) => {
+  beforePaste?.();
+  return { ok: true, outcomeUnknown: false, submitted: true } as const;
+};
+
+test("a direct terminal submit holds timed drain open through pickup and completion", async (t) => {
+  const f = await directTimedTerminal(t, "direct-inject-drain");
+  assert.equal(f.registry.getSession(f.id)?.state, "idle");
+  const result = await f.inject(submitDirectPaste);
+  assert.equal(result.ok, true, result.error);
+  assert.equal(f.liveRun.inFlight, 0, "the transport has returned");
+  assert.equal(f.registry.getSession(f.id)?.state, "idle", "discovery has not observed pickup yet");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  userPromptHook(f.registry, "direct-inject-drain");
+  assert.equal(f.registry.getSession(f.id)?.state, "working");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, "direct-inject-drain");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a direct terminal turn can finish before paste returns", async (t) => {
+  const name = "direct-inject-fast-completion";
+  const f = await directTimedTerminal(t, name);
+  const result = await f.inject(async (text, beforePaste) => {
+    const submitted = await submitDirectPaste(text, beforePaste);
+    userPromptHook(f.registry, name);
+    assert.equal(f.registry.getSession(f.id)?.state, "working");
+    stopHook(f.registry, name);
+    assert.equal(f.registry.getSession(f.id)?.state, "idle");
+    assert.equal(f.liveRun.inFlight, 1, "transport still owns the operation");
+    return submitted;
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(f.liveRun.inFlight, 0);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "the already-completed turn cannot hold drain open");
+});
+
+test("a second terminal sharing the conversation cannot settle the submitting terminal's hold", async (t) => {
+  const owner = "direct-inject-shared-owner";
+  const other = "direct-inject-shared-other";
+  const f = await directTimedTerminal(t, owner);
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  f.registry.applyDiscovery([
+    { ...discovered(owner), agentSessionId: f.key },
+    { ...discovered(other), agentSessionId: f.key },
+  ]);
+  const siblingId = `terminal:${other}`;
+  assert.equal(f.registry.getSession(siblingId)?.agentSessionId, f.key);
+  userPromptHook(f.registry, other, f.key);
+  assert.equal(f.registry.getSession(siblingId)?.state, "working");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, other, f.key);
+  assert.equal(f.registry.getSession(siblingId)?.state, "idle");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  userPromptHook(f.registry, owner);
+  stopHook(f.registry, owner);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("pickup evidence still settles an outbox row with a retained terminal submission", async (t) => {
+  await enableTerminalDrainHolds(t);
+  const name = "pickup-with-retained-submit";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: false }), 10_000);
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "await terminal pickup");
+  await until(() => f.injected.length === 1, "the unverified paste");
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+
+  assert.ok(f.manager.retainTerminalSubmission(f.id, Date.now()));
+  userPromptHook(f.registry, name);
+  assert.equal(f.registry.getSession(f.id)?.state, "working");
+  assert.equal(listPendingTurns(f.key).length, 0, "the retained submission did not hide pickup");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the work is still active");
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the separately retained submission still owes a completion");
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a retained submission blocks dequeue onto a surviving terminal on the same key", async (t) => {
+  await enableTerminalDrainHolds(t);
+  const owner = "direct-inject-exited-owner";
+  const sibling = "direct-inject-surviving-sibling";
+  const f = terminalFixture(owner, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  const release = f.manager.retainTerminalSubmission(f.id, Date.now());
+  assert.ok(release);
+  f.registry.applyDiscovery([{ ...discovered(sibling), agentSessionId: f.key }]);
+  stopHook(f.registry, sibling, f.key);
+  const siblingId = `terminal:${sibling}`;
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.registry.sessionForNoteKey(f.key)?.id, siblingId);
+  assert.ok(f.manager.submit(siblingId, "wait for the retained submission").pendingTurn);
+  await tick();
+  assert.deepEqual(f.injected, []);
+  release();
+  await until(() => f.injected.length === 1, "delivery after the shared hold is released");
+});
+
+test("reset clears only the resetting terminal's hold on a shared conversation", async (t) => {
+  const owner = "direct-inject-reset-owner";
+  const other = "direct-inject-reset-other";
+  const f = await directTimedTerminal(t, owner);
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  f.registry.applyDiscovery([
+    { ...discovered(owner), agentSessionId: f.key },
+    { ...discovered(other), agentSessionId: f.key },
+  ]);
+  const otherId = `terminal:${other}`;
+  assert.ok(f.manager.retainTerminalSubmission(otherId, Date.now()));
+  await f.manager.invalidateForReset(otherId);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the submitting terminal still owns its hold");
+  userPromptHook(f.registry, owner);
+  stopHook(f.registry, owner);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "the reset terminal no longer owns a hold");
+});
+
+test("a failed queue rekey preserves the moving terminal's drain hold", async (t) => {
+  const name = "rekey-busy-terminal";
+  const f = await directTimedTerminal(t, name);
+  const target = "agent:rekey-busy-target";
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  for (const key of [f.key, target]) {
+    t.after(() => { clearPendingTurns(key); });
+    createPendingTurn({ id: key, noteKey: key, text: "sending", now: 1 });
+    assert.ok(claimNextPendingTurn(key, 2));
+  }
+  assert.equal(f.registry.bindLaunchedAgentSession(f.id, "claude", target)?.agentSessionId, target);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  f.registry.applyHook({
+    agent: "claude", event: "UserPromptSubmit", sessionId: target, cwd: `/repo/${name}`,
+    transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  f.registry.applyHook({
+    agent: "claude", event: "Stop", sessionId: target, cwd: `/repo/${name}`,
+    transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a rekeyed terminal can release its hold while another terminal owns pickup", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  const owner = "rekey-pickup-owner";
+  const other = "rekey-pickup-other";
+  let finishInjection!: () => void;
+  const injectionMayFinish = new Promise<void>(resolve => { finishInjection = resolve; });
+  let startInjection!: () => void;
+  const started = new Promise<void>(resolve => { startInjection = resolve; });
+  const f = terminalFixture(owner, async () => {
+    startInjection();
+    await injectionMayFinish;
+    return { ok: true, pasted: true, submitVerified: true };
+  });
+  t.after(() => {
+    finishInjection();
+    f.manager.stop();
+    clearPendingTurns(f.key);
+    Object.defineProperty(liveRun, "deadline", deadline);
+  });
+  f.manager.submit(f.id, "outbox pickup");
+  await started;
+  f.registry.applyDiscovery([
+    { ...discovered(owner), agentSessionId: f.key },
+    { ...discovered(other), agentSessionId: f.key },
+  ]);
+  const otherId = `terminal:${other}`;
+  assert.equal(f.registry.getSession(otherId)?.agentSessionId, f.key);
+  const release = f.manager.retainTerminalSubmission(otherId, Date.now());
+  assert.ok(release);
+  const rebound = f.registry.bindLaunchedAgentSession(otherId, "claude", `agent:${other}`);
+  assert.equal(rebound?.agentSessionId, `agent:${other}`);
+  release();
+
+  finishInjection();
+  await until(() => listPendingTurns(f.key)[0]?.state === "uncertain", "the original pickup to settle");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "releasing the sibling cannot remove the original write boundary");
+  userPromptHook(f.registry, owner);
+  stopHook(f.registry, owner);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a confirmed direct paste refusal removes only its own hold", async (t) => {
+  const name = "direct-inject-refused";
+  const f = await directTimedTerminal(t, name);
+  const refuse = async (_text: string, beforePaste?: () => void): Promise<PasteResult> => {
+    beforePaste?.();
+    return { ok: false, outcomeUnknown: false, submitted: false, error: "pane refused the write" };
+  };
+  assert.equal((await f.inject(refuse)).pasted, false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  assert.equal((await f.inject(refuse)).pasted, false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the first submission still awaits pickup");
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
 const { openDb } = await import("../src/server/db.ts");
 const { parseReviewEnvelope } = await import("../src/shared/review-message-envelope.ts");
+
+for (const runtime of ["sdk", "terminal"] as const) {
+  for (const rotateAt of ["queue", "write"] as const) {
+    test(`a queued conversation cannot reach a later ${runtime} episode at ${rotateAt} without a live grant`, async t => {
+      applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false }));
+      const name = "rotated-" + runtime + "-" + rotateAt;
+      let identity = "first";
+      let prepared = 0;
+      const beforeBoundary = async () => { prepared++; identity = "second"; };
+      const sent: string[] = [];
+      const f = runtime === "sdk" ? sdkFixture(name, async text => {
+        sent.push(text);
+        return "started";
+      }, { beforeBoundary }) : terminalFixture(name, async text => {
+        sent.push(text);
+        return { ok: true, pasted: true, submitVerified: true };
+      }, 15, beforeBoundary);
+      t.after(() => f.manager.stop());
+      t.mock.method(f.registry, "operatorReplyIdentity", () => identity);
+      if (runtime === "sdk") idle(f.registry, f.id);
+      const row = f.manager.submitSpoken(f.id, "Check the build", name, undefined, "conversation").pendingTurn;
+      assert.ok(row);
+      if (rotateAt === "queue") identity = "second";
+      await until(() => listPendingTurns(f.key).length === 0, "old episode row settled");
+      assert.deepEqual(sent, []);
+      assert.equal(prepared, rotateAt === "queue" ? 0 : 1);
+      assert.equal(openDb().prepare("SELECT 1 FROM operator_request_deliveries WHERE request_id = ?").get(row.id), undefined);
+    });
+  }
+
+  test(`Push-to-talk hangup after preparation blocks the stale ${runtime} write and delivers the original turn once`, async t => {
+    const { conversationRequest } = await import("./helpers/conversation-request.ts");
+    const { deferred } = await import("./helpers/deferred.ts");
+    const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+    for (const id of ["voice", "voice-spoken-replies", "voice-conversation"] as const) {
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+    }
+    const name = "prepared-hangup-" + runtime;
+    const resume = deferred();
+    const prepared: string[] = [];
+    const accepted: string[] = [];
+    const beforeBoundary = async (text: string) => {
+      prepared.push(text);
+      if (prepared.length === 1) await resume.promise;
+    };
+    let call: VoiceConversationCoordinator | undefined;
+    const conversationDelivery = () => call;
+    const f = runtime === "sdk" ? sdkFixture(name, async text => {
+      accepted.push(text);
+      return "started";
+    }, { beforeBoundary, conversationDelivery }) : terminalFixture(name, async text => {
+      accepted.push(text);
+      return { ok: true, pasted: true, submitVerified: true };
+    }, 15, beforeBoundary, conversationDelivery);
+    t.after(() => { resume.resolve(); f.manager.stop(); });
+    if (runtime === "sdk") idle(f.registry, f.id);
+    const delivered: string[] = [];
+    t.after(f.registry.onTurnDelivered(event => delivered.push(event.turnId)));
+    const words = "Check the build.";
+    call = conversationRequest(t, f.registry, f.id, name, words, (turn, queued) => {
+      const result = f.manager.submitSpoken(f.id, turn.utterance.text, turn.utterance.id, queued, "conversation");
+      return result.pendingTurn ? "accepted" : "failed";
+    });
+    await until(() => prepared.length === 1, "prepared conversation prompt");
+    const requestId = parseRequestLine(prepared[0]!)!.requestId;
+    assert.match(prepared[0]!, /Push-to-talk conversation\./);
+    assert.ok(call.hasGrant(f.id, requestId));
+    // Rebuilding guidance must not consume the last transcript verification attempt.
+    assert.equal(openDb().prepare("UPDATE pending_turns SET spoken_proof_failures = 2 WHERE id = ? AND state = 'sending'")
+      .run(requestId).changes, 1);
+    call.retire();
+    resume.resolve();
+    await until(() => delivered.length > 0, "delivery after hangup", 5_000);
+    assert.equal(prepared.length, 2);
+    assert.deepEqual(accepted, [prepared[1]]);
+    assert.doesNotMatch(accepted[0]!, /Push-to-talk conversation\./);
+    const deliveredPrompt = parseRequestLine(accepted[0]!);
+    assert.equal(deliveredPrompt?.words, words);
+    assert.equal(deliveredPrompt?.requestId, requestId);
+    assert.deepEqual(delivered, [requestId]);
+    assert.deepEqual(listPendingTurns(f.key), []);
+  });
+
+  test(`conversation mode: ${runtime} receives the saved name on activation and refreshes it only after exit`, async t => {
+    const { setUiConfig } = await import("../src/server/ui-config.ts");
+    const { routeUtterance, VoiceUtteranceSchema } = await import("../src/shared/voice-routing.ts");
+    const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+    for (const id of ["voice", "voice-spoken-replies"] as const) {
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+    }
+    const name = "conversation-name-" + runtime;
+    const f = runtime === "sdk" ? sdkFixture(name, async () => "started") :
+      terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));
+    t.after(() => f.manager.stop());
+    if (runtime === "sdk") idle(f.registry, f.id);
+    const prompts = "calls" in f ? f.calls : f.injected;
+    const delivered = new Map<string, string | undefined>();
+    t.after(f.registry.onTurnDelivered(event => delivered.set(event.turnId, event.humanText)));
+    const send = async (words: string, typed = false) => {
+      const id = name + "-" + prompts.length;
+      const decision = routeUtterance(VoiceUtteranceSchema.parse({ id, capturedAt: 1, text: "Steve, " + words, backend: "fluidaudio" }),
+        { roster: [{ name: "Steve", key: "resident:Steve", kind: "resident", taskId: null, sessionId: f.id,
+          role: "Review builds", colorId: null, agent: "claude", state: "running" }] });
+      assert.equal(decision.kind, "addressed");
+      const turn = typed ? f.manager.submit(f.id, words, true) : f.manager.submitSpoken(decision.target.sessionId!, decision.text, id);
+      assert.ok(turn.pendingTurn);
+      const requestId = turn.pendingTurn.id;
+      await until(() => delivered.has(requestId), "confirmed delivery of " + words);
+      assert.equal(delivered.get(requestId), words, "human attribution excludes runtime instructions");
+      const prompt = prompts.at(-1)!;
+      assert.equal(parseRequestLine(prompt)?.requestId, requestId);
+      if (!typed) assert.match(prompt, /mission-control:spoken-reply/);
+      if (runtime === "terminal") {
+        userPromptHook(f.registry, name);
+        stopHook(f.registry, name);
+      }
+      return prompt;
+    };
+    setUiConfig({ operatorName: "Commander" });
+    assert.doesNotMatch(await send("Can we start conversation mode later?"), /Commander/);
+    const activation = await send("Start conversation mode.");
+    assert.match(activation, /occasionally, not in every reply/);
+    assert.match(activation, /"Commander"/);
+    setUiConfig({ operatorName: 'Zoë "Z"' });
+    const repeatedStart = await send("Start conversation mode.");
+    assert.match(repeatedStart, /"Commander"/);
+    assert.doesNotMatch(repeatedStart, /Zoë/);
+    assert.doesNotMatch(await send("How are we doing?", true), /Commander|Zoë/);
+    const followup = await send("Did the build pass?");
+    assert.match(followup, /"Commander"/);
+    assert.doesNotMatch(followup, /Zoë/);
+    assert.doesNotMatch(await send("End conversation."), /Commander|Zoë/);
+    assert.doesNotMatch(await send("Anything else?"), /Commander|Zoë/);
+    const restarted = await send("start conversation mode");
+    assert.ok(restarted.includes(JSON.stringify('Zoë "Z"')));
+    assert.doesNotMatch(restarted, /Commander/);
+  });
+}
+
+async function startTerminalSwitch(t: TestContext, f: ReturnType<typeof terminalFixture>) {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  t.after(() => f.manager.stop());
+  const sdk = "sdk:" + f.key;
+  f.registry.registerSdkSession({ id: sdk, name: "first", agent: "claude", cwd: home, agentSessionId: "first-" + f.key });
+  idle(f.registry, sdk);
+  const delivered = new Set<string>();
+  t.after(f.registry.onTurnDelivered(event => delivered.add(event.turnId)));
+  const sendSdk = async (words: string) => {
+    const index = f.sdkCalls.length;
+    const turn = f.manager.submitSpoken(sdk, words, sdk + "-" + index).pendingTurn!;
+    await until(() => delivered.has(turn.id), "SDK delivery of " + words);
+    assert.match(f.sdkCalls[index]!, /mission-control:spoken-reply/);
+    return f.sdkCalls[index]!;
+  };
+
+  setUiConfig({ operatorName: "Avery" });
+  assert.match(await sendSdk("Start conversation mode"), /"Avery"/);
+  setUiConfig({ operatorName: "Sam" });
+  const start = f.manager.submitSpoken(f.id, "Start conversation mode", f.id + "-start").pendingTurn!;
+  await until(() => f.injected.length === 1, "terminal Start paste");
+  assert.match(f.injected[0]!, /"Sam"/);
+  return { start, delivered, sendSdk };
+}
+
+test("conversation mode: a pasted terminal Start switches guidance from the SDK only after pickup", async t => {
+  const name = "name-terminal-pickup";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: false }), 10_000);
+  const { start, delivered, sendSdk } = await startTerminalSwitch(t, f);
+  const pending = await sendSdk("Any updates?");
+  assert.match(pending, /"Avery"/);
+  assert.doesNotMatch(pending, /Sam/);
+  assert.equal(delivered.has(start.id), false);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+
+  userPromptHook(f.registry, name);
+  await until(() => delivered.has(start.id), "terminal Start pickup");
+  stopHook(f.registry, name);
+  const followup = f.manager.submitSpoken(f.id, "What changed?", "pickup-followup").pendingTurn!;
+  await until(() => f.injected.length === 2, "terminal follow-up paste");
+  assert.match(f.injected[1]!, /^What changed\?[\s\S]*"Sam"/);
+  assert.doesNotMatch(f.injected[1]!, /Avery/);
+  userPromptHook(f.registry, name);
+  await until(() => delivered.has(followup.id), "terminal follow-up pickup");
+  assert.doesNotMatch(await sendSdk("Anything else?"), /Conversation mode is on|Avery|Sam/);
+});
+
+test("conversation mode: a terminal Start pickup timeout leaves SDK guidance active and the terminal without guidance", async t => {
+  const f = terminalFixture("name-terminal-timeout", async text => ({
+    ok: true, pasted: true, submitVerified: text.startsWith("What changed?"),
+  }), 10);
+  const { start, delivered, sendSdk } = await startTerminalSwitch(t, f);
+  const startRow = () => listPendingTurns(f.key).find(row => row.id === start.id);
+  await until(() => startRow()?.state === "uncertain", "terminal Start pickup deadline");
+  const expired = startRow()!;
+  assert.match(expired.lastError ?? "", /could not confirm/);
+  assert.equal(delivered.has(start.id), false);
+  const continued = await sendSdk("Any updates?");
+  assert.match(continued, /"Avery"/);
+  assert.doesNotMatch(continued, /Sam/);
+
+  // Resolve the uncertain row without replaying Start so the next terminal turn can drain.
+  assert.ok(f.manager.resolve(f.id, expired.id, expired.revision));
+  const followup = f.manager.submitSpoken(f.id, "What changed?", "timeout-followup").pendingTurn!;
+  await until(() => delivered.has(followup.id), "ordinary terminal follow-up after timeout");
+  assert.match(f.injected[1]!, /^What changed\?[\s\S]*mission-control:spoken-reply/);
+  assert.doesNotMatch(f.injected[1]!, /Conversation mode is on|Avery|Sam/);
+});
+
+test("conversation mode: only a confirmed activation switches the name guidance to another session", async t => {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  let refuse = false;
+  const f = sdkFixture("name-first", async () => refuse ? null : "started");
+  t.after(() => f.manager.stop());
+  const second = "sdk:name-second";
+  f.registry.registerSdkSession({ id: second, name: "second", agent: "claude", cwd: home, agentSessionId: "second-native" });
+  idle(f.registry, f.id);
+  idle(f.registry, second);
+  const send = async (sessionId: string, words: string) => {
+    const count = f.calls.length;
+    const queued = f.manager.submitSpoken(sessionId, words, "switch-" + count).pendingTurn!;
+    await until(() => f.calls.length > count && !listPendingTurns(queued.noteKey).some(row => row.state === "sending"), words);
+    const row = listPendingTurns(queued.noteKey).find(row => row.id === queued.id);
+    if (refuse) {
+      assert.equal(row?.state, "queued");
+      assert.ok(f.manager.recall(sessionId, row.id, row.revision));
+    } else assert.equal(row, undefined);
+    return f.calls.at(-1)!;
+  };
+  setUiConfig({ operatorName: "Avery" });
+  assert.match(await send(f.id, "Start conversation mode"), /"Avery"/);
+  setUiConfig({ operatorName: "Sam" });
+  refuse = true;
+  await send(second, "Start conversation mode");
+  refuse = false;
+  assert.doesNotMatch(await send(second, "Any updates?"), /Avery|Sam/);
+  assert.match(await send(f.id, "Any updates?"), /"Avery"/);
+  assert.match(await send(second, "Start conversation mode"), /"Sam"/);
+  assert.doesNotMatch(await send(f.id, "How about now?"), /Avery|Sam/);
+});
+
+test("conversation mode: a refused SDK end preserves the captured name until an end is confirmed", async t => {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  let refuseEnd = true;
+  const { registry, manager, calls, id, key } = sdkFixture("name-refused-end", async text =>
+    refuseEnd && text.startsWith("End conversation") ? null : "started");
+  t.after(() => manager.stop());
+  const delivered = new Set<string>();
+  t.after(registry.onTurnDelivered(event => delivered.add(event.turnId)));
+  idle(registry, id);
+  const send = async (words: string) => {
+    const index = calls.length;
+    const turn = manager.submitSpoken(id, words, "end-confirmed-" + index).pendingTurn!;
+    await until(() => delivered.has(turn.id), "confirmed delivery of " + words);
+    assert.match(calls[index]!, /mission-control:spoken-reply/);
+    return calls[index]!;
+  };
+  setUiConfig({ operatorName: "Avery" });
+  assert.match(await send("Start conversation mode"), /"Avery"/);
+  setUiConfig({ operatorName: "Sam" });
+  const end = manager.submitSpoken(id, "End conversation", "end-refused").pendingTurn!;
+  await until(() => calls.length === 2 && listPendingTurns(key)[0]?.state === "queued", "refused end returned to the queue");
+  assert.equal(delivered.has(end.id), false);
+  // Recall the refused row so it cannot retry ahead of the next ordinary message.
+  assert.ok(manager.recall(id, end.id, listPendingTurns(key)[0]!.revision));
+  const continued = await send("Any updates?");
+  assert.match(continued, /"Avery"/);
+  assert.doesNotMatch(continued, /Sam/);
+
+  refuseEnd = false;
+  await send("End conversation");
+  assert.doesNotMatch(await send("Anything else?"), /Conversation mode is on|Avery|Sam/);
+});
+
+for (const event of ["voice-off", "voice", "voice-spoken-replies", "session-remove", "native-key-change"] as const) {
+  const change = event === "voice" || event === "voice-spoken-replies" ? `disabling the ${event} flag` : event;
+  test(`conversation mode: ${change} clears guidance until reactivation reads the new name`, async t => {
+    const { setUiConfig } = await import("../src/server/ui-config.ts");
+    const { voiceStateOff } = await import("../src/shared/voice.ts");
+    const { onFeatureFlagsChanged } = await import("../src/server/feature-flags/index.ts");
+    for (const id of ["voice", "voice-spoken-replies"] as const) {
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+    }
+    const name = "name-cleanup-" + event;
+    const { manager, registry, calls, id, key } = sdkFixture(name, async () => "started");
+    t.after(() => manager.stop());
+    idle(registry, id);
+    const send = async (words: string) => {
+      const index = calls.length;
+      const queued = manager.submitSpoken(id, words, name + "-" + index).pendingTurn;
+      assert.ok(queued);
+      await until(() => calls.length > index && !listPendingTurns(queued.noteKey).some(row => row.id === queued.id), words);
+      assert.match(calls[index]!, /mission-control:spoken-reply/);
+      return calls[index]!;
+    };
+    setUiConfig({ operatorName: "Avery" });
+    assert.match(await send("Start conversation mode"), /"Avery"/);
+    setUiConfig({ operatorName: "Sam" });
+    assert.match(await send("Any updates?"), /"Avery"/);
+
+    if (event === "voice-off") {
+      const listening = { ...voiceStateOff(), mode: "listening" as const };
+      registry.emitVoiceState(listening);
+      registry.emitVoiceState(voiceStateOff());
+      registry.emitVoiceState(listening);
+    } else if (event === "voice" || event === "voice-spoken-replies") {
+      const unsubscribe = onFeatureFlagsChanged(config => registry.emitFeatureFlags(config));
+      try {
+        assert.ok(applyFeatureFlagIntent({ kind: "flag", id: event, enabled: false }).ok);
+        assert.ok(applyFeatureFlagIntent({ kind: "flag", id: event, enabled: true }).ok);
+      } finally {
+        unsubscribe();
+      }
+    } else if (event === "session-remove") {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      registry.applyDriverEvent(id, { kind: "exited", reason: "closed", resumable: false });
+      t.mock.timers.tick(9_000);
+      t.mock.timers.reset();
+      assert.equal(registry.getSession(id), undefined);
+      // Reuse both identities so a stale conversation cannot hide behind a changed id.
+      registry.registerSdkSession({ id, name, agent: "claude", cwd: "/repo/" + name, agentSessionId: key });
+      idle(registry, id);
+    } else {
+      registry.applyDriverEvent(id, { kind: "bound", agentSessionId: key + "-new", transcriptPath: null, modelId: null, pid: null });
+      assert.equal(registry.getSession(id)?.agentSessionId, key + "-new");
+      idle(registry, id);
+    }
+
+    assert.doesNotMatch(await send("How about now?"), /Conversation mode is on|Avery|Sam/);
+    const restarted = await send("Start conversation mode");
+    assert.match(restarted, /"Sam"/);
+    assert.doesNotMatch(restarted, /Avery/);
+  });
+}
+
+test("conversation mode: the injected name reader runs only for a fresh activation", async () => {
+  const { ConversationMode } = await import("../src/server/voice/conversation-guidance.ts");
+  const names = ["Avery", "Sam"];
+  const mode = new ConversationMode(() => names.shift() ?? assert.fail("unexpected name read"));
+  const prepare = (words: string) => mode.prepare("session", words, words);
+  assert.equal(prepare("Updates?").text, "Updates?");
+  const first = prepare("Start conversation mode");
+  assert.match(first.text, /"Avery"/);
+  mode.delivered(first.transition!);
+  const repeat = prepare("Start conversation mode");
+  assert.match(repeat.text, /"Avery"/);
+  assert.equal(repeat.transition, undefined);
+  assert.match(prepare("Updates?").text, /"Avery"/);
+  mode.delivered(prepare("End conversation").transition!);
+  assert.match(prepare("Start conversation mode").text, /"Sam"/);
+  assert.deepEqual(names, []);
+});
+
+test("conversation mode: copied confirmation handles apply only to their original delivery attempt", async () => {
+  const { ConversationMode } = await import("../src/server/voice/conversation-guidance.ts");
+  let name = "Avery";
+  const mode = new ConversationMode(() => name);
+  const prepare = (words: string) => mode.prepare("session", words, words);
+  const stale = prepare("Start conversation mode").transition!;
+  mode.clear("session");
+  name = "Sam";
+  const current = prepare("Start conversation mode").transition!;
+  mode.delivered(structuredClone(stale));
+  assert.equal(prepare("Updates?").text, "Updates?");
+  mode.delivered(structuredClone(current));
+  assert.match(prepare("Updates?").text, /"Sam"/);
+  mode.delivered(structuredClone(prepare("End conversation").transition!));
+  mode.delivered(structuredClone(current));
+  assert.equal(prepare("Updates?").text, "Updates?");
+});
+
+function heldConversationSend(t: TestContext, name: string, command: string,
+  options: { unbound?: boolean; refuseSession?: string; skipFirst?: boolean } = {}) {
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let { refuseSession, skipFirst } = options;
+  const { registry, manager, calls, id, key } = sdkFixture(name, async (text, sessionId) => {
+    if (sessionId === refuseSession) {
+      refuseSession = undefined;
+      return null;
+    }
+    if (sessionId === id && text.startsWith(command)) {
+      if (skipFirst) skipFirst = false;
+      else await gate;
+    }
+    return "started";
+  }, options);
+  t.after(() => { release(); manager.stop(); });
+  const delivered = new Set<string>();
+  t.after(registry.onTurnDelivered(event => delivered.add(event.turnId)));
+  idle(registry, id);
+  return { registry, manager, calls, id, key, delivered, release };
+}
+
+for (const scenario of ["newer confirmed", "newer refused", "repeated Start"] as const) {
+  const expected = scenario === "newer refused" ? "first session" : "newer session";
+  test(`conversation mode: overlapping Starts (${scenario}) leave the ${expected} active`, async t => {
+    const { setUiConfig } = await import("../src/server/ui-config.ts");
+    const repeated = scenario === "repeated Start";
+    const refused = scenario === "newer refused";
+    const name = repeated ? "repeat" : refused ? "refusal" : "switch";
+    const second = "sdk:overlap-second-" + name;
+    const { registry, manager, calls, id, delivered, release } = heldConversationSend(
+      t, "overlap-first-" + name, "Start conversation mode", { refuseSession: refused ? second : undefined, skipFirst: repeated });
+    registry.registerSdkSession({ id: second, name: "second", agent: "claude", cwd: home, agentSessionId: "native-" + name });
+    idle(registry, second);
+    const submit = (target: string, words: string) =>
+      manager.submitSpoken(target, words, "overlap-" + name + "-" + calls.length).pendingTurn!;
+    const send = async (target: string, words: string) => {
+      const turn = submit(target, words);
+      await until(() => delivered.has(turn.id), "confirmed " + words);
+      return calls.at(-1)!;
+    };
+    setUiConfig({ operatorName: "Avery" });
+    if (repeated) {
+      assert.match(await send(id, "Start conversation mode"), /"Avery"/);
+      setUiConfig({ operatorName: "Jules" });
+    }
+    const index = calls.length;
+    const first = submit(id, "Start conversation mode");
+    await until(() => calls.length > index, "first Start at SDK boundary");
+    assert.match(calls.at(-1)!, /"Avery"/);
+    setUiConfig({ operatorName: "Sam" });
+    if (refused) {
+      const other = submit(second, "Start conversation mode");
+      await until(() => calls.length === 2 && listPendingTurns(other.noteKey)[0]?.state === "queued", "refused newer Start");
+      assert.ok(manager.recall(second, other.id, listPendingTurns(other.noteKey)[0]!.revision));
+    } else {
+      assert.match(await send(second, "Start conversation mode"), /"Sam"/);
+      assert.match(await send(second, "Any updates?"), /"Sam"/);
+    }
+    assert.equal(delivered.has(first.id), false);
+    release();
+    await until(() => delivered.has(first.id), "older Start confirmed last");
+    const active = await send(refused ? id : second, "What changed?");
+    assert.match(active, refused ? /"Avery"/ : /"Sam"/);
+    assert.doesNotMatch(active, refused ? /Sam|Jules/ : /Avery|Jules/);
+    assert.doesNotMatch(await send(refused ? second : id, "Anything else?"), /Conversation mode is on|Avery|Sam|Jules/);
+  });
+}
+
+test("conversation mode: a confirmed repeat in the active session cannot suppress a pending switch", async t => {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  const { registry, manager, calls, id: second, delivered, release } =
+    heldConversationSend(t, "pending-switch", "Start conversation mode");
+  const first = "sdk:active-during-switch";
+  registry.registerSdkSession({ id: first, name: "first", agent: "claude", cwd: home, agentSessionId: "active-native" });
+  idle(registry, first);
+  const send = async (target: string, words: string) => {
+    const index = calls.length;
+    const turn = manager.submitSpoken(target, words, "during-switch-" + index).pendingTurn!;
+    await until(() => delivered.has(turn.id), "confirmed " + words);
+    return calls[index]!;
+  };
+
+  setUiConfig({ operatorName: "Avery" });
+  assert.match(await send(first, "Start conversation mode"), /"Avery"/);
+  setUiConfig({ operatorName: "Sam" });
+  const pending = manager.submitSpoken(second, "Start conversation mode", "held-switch").pendingTurn!;
+  await until(() => calls.length === 2, "second session Start at the SDK boundary");
+  assert.match(calls[1]!, /"Sam"/);
+  setUiConfig({ operatorName: "Jules" });
+  assert.match(await send(first, "Start conversation mode"), /"Avery"/);
+  assert.equal(delivered.has(pending.id), false);
+
+  release();
+  await until(() => delivered.has(pending.id), "switch confirmed after the repeat");
+  const active = await send(second, "What changed?");
+  assert.match(active, /"Sam"/);
+  assert.doesNotMatch(active, /Avery|Jules/);
+  assert.doesNotMatch(await send(first, "Anything else?"), /Conversation mode is on|Avery|Sam|Jules/);
+});
+
+for (const runtime of ["sdk", "terminal"] as const) {
+  test(`conversation mode: ${runtime} speech queued behind a busy turn loses guidance when another session takes over`, async t => {
+    const { setUiConfig } = await import("../src/server/ui-config.ts");
+    for (const id of ["voice", "voice-spoken-replies"] as const) {
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+    }
+    const registry = new Registry();
+    const name = "voice-queued-" + runtime;
+    const first = runtime + ":" + name;
+    const second = "sdk:switch-" + name;
+    if (runtime === "terminal") {
+      registry.applyDiscovery([discovered(name)]);
+      stopHook(registry, name);
+    } else {
+      registry.registerSdkSession({ id: first, agent: "claude", name, cwd: home, agentSessionId: name });
+      idle(registry, first);
+    }
+    registry.registerSdkSession({ id: second, agent: "claude", name: "second", cwd: home, agentSessionId: "switch-" + name });
+    idle(registry, second);
+    const sent = new Map<string, string>();
+    const manager = new PendingTurnManager(registry, {
+      ...unexpectedActiveSdkDelivery,
+      sendWhenIdle: async (id, turn, guard) => {
+        assert.equal(guard?.(), null);
+        sent.set(id, turn.text);
+        return "started";
+      },
+    }, {
+      idleSettleMs: 0,
+      inject: async (session, text, _deps, guard) => {
+        assert.equal(guard?.(), null);
+        sent.set(session.id, text);
+        return { ok: true, pasted: true, submitVerified: true };
+      },
+    });
+    t.after(() => manager.stop());
+    const delivered = new Set<string>();
+    t.after(registry.onTurnDelivered(event => delivered.add(event.turnId)));
+    manager.start();
+    const send = async (target: string, words: string) => {
+      const turn = manager.submitSpoken(target, words, name + "-" + delivered.size).pendingTurn!;
+      await until(() => delivered.has(turn.id), "confirmed " + words);
+      return sent.get(target)!;
+    };
+    setUiConfig({ operatorName: "Avery" });
+    assert.match(await send(first, "Start conversation mode"), /"Avery"/);
+    if (runtime === "terminal") userPromptHook(registry, name);
+    else working(registry, first);
+
+    const waiting = manager.submitSpoken(first, "Any updates?", name + "-waiting").pendingTurn!;
+    setUiConfig({ operatorName: "Sam" });
+    assert.match(await send(second, "Start conversation mode"), /"Sam"/);
+    assert.equal(listPendingTurns(waiting.noteKey).find(row => row.id === waiting.id)?.state, "queued");
+    assert.equal(delivered.has(waiting.id), false);
+    if (runtime === "terminal") stopHook(registry, name);
+    else idle(registry, first);
+    await until(() => delivered.has(waiting.id), "first session delivery after returning to idle");
+    assert.match(sent.get(first)!, /^Any updates\?[\s\S]*mission-control:spoken-reply/);
+    assert.doesNotMatch(sent.get(first)!, /Conversation mode is on|Avery|Sam/);
+    assert.match(await send(second, "What changed?"), /"Sam"/);
+  });
+}
+
+test("conversation mode: turning Voice off invalidates an activation still awaiting SDK confirmation", async t => {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  const { voiceStateOff } = await import("../src/shared/voice.ts");
+  const { registry, manager, calls, id, key, delivered, release } =
+    heldConversationSend(t, "name-voice-off-pending", "Start conversation mode");
+  const listening = { ...voiceStateOff(), mode: "listening" as const };
+  registry.emitVoiceState(listening);
+  setUiConfig({ operatorName: "Avery" });
+  const activation = manager.submitSpoken(id, "Start conversation mode", "before-voice-off").pendingTurn!;
+  await until(() => calls.length === 1, "activation at the SDK boundary");
+  assert.match(calls[0]!, /"Avery"/);
+  assert.equal(listPendingTurns(key)[0]?.state, "sending");
+
+  registry.emitVoiceState(voiceStateOff());
+  setUiConfig({ operatorName: "Sam" });
+  registry.emitVoiceState(listening);
+  assert.equal(delivered.has(activation.id), false);
+  release();
+  await until(() => delivered.has(activation.id), "late activation confirmation after Voice resumed");
+
+  const ordinary = manager.submitSpoken(id, "Any updates?", "after-voice-off").pendingTurn!;
+  await until(() => delivered.has(ordinary.id), "ordinary spoken turn after Voice resumed");
+  assert.match(calls[1]!, /mission-control:spoken-reply/);
+  assert.doesNotMatch(calls[1]!, /Conversation mode is on|Avery|Sam/);
+  const restarted = manager.submitSpoken(id, "Start conversation mode", "restart-after-voice-off").pendingTurn!;
+  await until(() => delivered.has(restarted.id), "fresh activation after Voice resumed");
+  assert.match(calls[2]!, /"Sam"/);
+  assert.doesNotMatch(calls[2]!, /Avery/);
+});
+
+test("conversation mode: activation survives the first native binding and keeps the name captured before confirmation", async t => {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  const { registry, manager, calls, id, key, delivered, release } =
+    heldConversationSend(t, "name-first-binding", "Start conversation mode", { unbound: true });
+  setUiConfig({ operatorName: "Avery" });
+  const activation = manager.submitSpoken(id, "Start conversation mode", "before-first-bind").pendingTurn!;
+  await until(() => calls.length === 1, "unbound activation at the SDK boundary");
+  assert.equal(activation.noteKey, id);
+  assert.equal(listPendingTurns(id)[0]?.state, "sending");
+  assert.match(calls[0]!, /"Avery"/);
+
+  setUiConfig({ operatorName: "Sam" });
+  registry.applyDriverEvent(id, { kind: "bound", agentSessionId: key, transcriptPath: null, modelId: null, pid: null });
+  assert.equal(registry.getSession(id)?.agentSessionId, key);
+  assert.equal(delivered.has(activation.id), false);
+  release();
+  await until(() => delivered.has(activation.id), "activation confirmed after the first binding");
+  idle(registry, id);
+  const ordinary = manager.submitSpoken(id, "Any updates?", "after-first-bind").pendingTurn!;
+  assert.equal(ordinary.noteKey, key);
+  await until(() => delivered.has(ordinary.id), "ordinary message on the first native key");
+  assert.match(calls[1]!, /mission-control:spoken-reply/);
+  assert.match(calls[1]!, /"Avery"/);
+  assert.doesNotMatch(calls[1]!, /Sam/);
+});
+
+test("conversation mode: a late end confirmation preserves the newer session's name guidance", async t => {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  const { registry, manager, calls, id, key, delivered, release } =
+    heldConversationSend(t, "name-late-end", "End conversation");
+  const second = "sdk:name-newer";
+  registry.registerSdkSession({ id: second, name: "newer", agent: "claude", cwd: home, agentSessionId: "newer-native" });
+  idle(registry, second);
+  setUiConfig({ operatorName: "Avery" });
+  const first = manager.submitSpoken(id, "Start conversation mode", "late-end-first").pendingTurn!;
+  await until(() => delivered.has(first.id), "first session activation");
+  assert.match(calls[0]!, /"Avery"/);
+  const end = manager.submitSpoken(id, "End conversation", "late-end").pendingTurn!;
+  await until(() => calls.length === 2, "end command at the SDK boundary");
+  assert.equal(listPendingTurns(key)[0]?.state, "sending");
+  assert.match(calls[1]!, /^End conversation/);
+
+  setUiConfig({ operatorName: "Sam" });
+  const activation = manager.submitSpoken(second, "Start conversation mode", "late-end-second").pendingTurn!;
+  await until(() => delivered.has(activation.id), "second session activation while the first end is pending");
+  assert.match(calls[2]!, /"Sam"/);
+  assert.equal(delivered.has(end.id), false);
+  release();
+  await until(() => delivered.has(end.id), "late confirmation from the first session");
+  setUiConfig({ operatorName: "Jules" });
+  const ordinary = manager.submitSpoken(second, "Any updates?", "late-end-followup").pendingTurn!;
+  await until(() => delivered.has(ordinary.id), "ordinary message in the newer session");
+  assert.match(calls[3]!, /mission-control:spoken-reply/);
+  assert.match(calls[3]!, /"Sam"/);
+  assert.doesNotMatch(calls[3]!, /Avery|Jules/);
+});
+
+test("conversation mode: an activation confirmed after native rebinding cannot activate the replacement", async t => {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  const { registry, manager, calls, id, key, delivered, release } =
+    heldConversationSend(t, "name-in-flight", "Start conversation mode");
+  setUiConfig({ operatorName: "Avery" });
+  const activation = manager.submitSpoken(id, "Start conversation mode", "before-rebind").pendingTurn!;
+  await until(() => calls.length === 1, "activation at the SDK boundary");
+  assert.match(calls[0]!, /"Avery"/);
+  assert.equal(listPendingTurns(key)[0]?.state, "sending");
+  assert.equal(delivered.has(activation.id), false);
+
+  setUiConfig({ operatorName: "Sam" });
+  registry.applyDriverEvent(id, { kind: "bound", agentSessionId: key + "-new", transcriptPath: null, modelId: null, pid: null });
+  assert.equal(registry.getSession(id)?.agentSessionId, key + "-new");
+  release();
+  await until(() => delivered.has(activation.id), "confirmation of the original send after rebinding");
+  idle(registry, id);
+  const ordinary = manager.submitSpoken(id, "Any updates?", "after-rebind").pendingTurn!;
+  await until(() => delivered.has(ordinary.id), "ordinary message in the replacement conversation");
+  assert.match(calls[1]!, /mission-control:spoken-reply/);
+  assert.doesNotMatch(calls[1]!, /Conversation mode is on|Avery|Sam/);
+  const restarted = manager.submitSpoken(id, "Start conversation mode", "restart-rebound").pendingTurn!;
+  await until(() => delivered.has(restarted.id), "explicit activation in the replacement conversation");
+  assert.match(calls[2]!, /"Sam"/);
+  assert.doesNotMatch(calls[2]!, /Avery/);
+});
 
 test("busy SDK sessions retain editable text until confirmed idle", async () => {
   const f = sdkFixture("busy", async () => "started");
@@ -422,6 +1675,52 @@ test("an SDK error after the acceptance boundary remains uncertain", async () =>
   clearPendingTurns(f.key);
 });
 
+test("a typed SDK drain refusal with the same owner keeps the message queued for next startup", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const name = "sdk-definite-drain-refusal";
+  const f = sdkFixture(name, async () => {
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  const text = "send exactly once after restart";
+  const queued = f.manager.submit(f.id, text).pendingTurn!;
+  await until(() => f.calls.length === 1 && listPendingTurns(f.key)[0]?.state === "queued", "the drain refusal to be released");
+  assert.equal(listPendingTurns(f.key)[0]?.id, queued.id);
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /draining/);
+  assert.equal(f.registry.getGoal(f.id), null);
+
+  f.manager.stop();
+  admitting = true;
+  const restarted = sdkFixture(name, async () => "started");
+  t.after(() => restarted.manager.stop());
+  idle(restarted.registry, restarted.id);
+  await until(() => listPendingTurns(f.key).length === 0, "the restored conversation to accept the queued turn");
+  assert.deepEqual(restarted.calls, [text]);
+});
+
+test("a typed SDK drain refusal after a conversation-owner change remains uncertain", async (t) => {
+  const { LiveRunDraining } = await import("../src/server/live-run.ts");
+  const f = sdkFixture("sdk-drain-owner-race", async () => {
+    f.registry.registerSdkSession({
+      id: "sdk:other-drain-owner",
+      name: "Other owner",
+      agent: "claude",
+      cwd: "/repo/other-drain-owner",
+      agentSessionId: f.key,
+    });
+    throw new LiveRunDraining();
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  f.manager.submit(f.id, "this row's owner changed");
+  await until(() => listPendingTurns(f.key)[0]?.state === "uncertain", "the ownership race to be recorded");
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /ownership changed/);
+});
+
 test("an SDK failure before the acceptance boundary remains safely retryable", async () => {
   const registry = new Registry();
   const id = "sdk:pre-boundary-error";
@@ -453,6 +1752,32 @@ test("an SDK failure before the acceptance boundary remains safely retryable", a
   assert.equal(turn?.lastError, "supervisor refused before acceptance");
   manager.stop();
   clearPendingTurns(key);
+});
+
+test("a publication follows the first native binding but cannot cross a rebind at SDK acceptance", async t => {
+  const accepted: string[] = [];
+  const nextKey = "conversation:replacement-publication";
+  const { registry, manager, id, key } = sdkFixture("publish-before-acceptance", async text => {
+    accepted.push(text);
+    return "started";
+  }, {
+    unbound: true,
+    beforeBoundary: async () => {
+      registry.applyDriverEvent(id, { kind: "bound", agentSessionId: nextKey, transcriptPath: null, modelId: null, pid: null });
+    },
+  });
+  t.after(() => manager.stop());
+  working(registry, id);
+  const packet = manager.submitDaemonTurn(id, (noteKey, now) => createPendingTurn({
+    id: WORKFLOW_PUBLISH_TURN_PREFIX + "before-acceptance", noteKey, text: "publish", now,
+  })).pendingTurn!;
+  registry.applyDriverEvent(id, { kind: "bound", agentSessionId: key, transcriptPath: null, modelId: null, pid: null });
+  assert.equal(listPendingTurns(key)[0]?.id, packet.id);
+  idle(registry, id);
+  await until(() => registry.getSession(id)?.agentSessionId === nextKey, "rebind before SDK acceptance");
+  assert.deepEqual(accepted, []);
+  assert.deepEqual(listPendingTurns(nextKey), []);
+  assert.equal(listPendingTurns(key)[0]?.state, "uncertain");
 });
 
 test("SDK ownership changes before acceptance preserve uncertainty", async (t) => {
@@ -713,9 +2038,13 @@ test("terminal rows remain sending until a hook proves prompt pickup", async () 
   await tick();
   assert.deepEqual(f.injected, ["terminal follow up"]);
   assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.state, "sending");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
   userPromptHook(f.registry, "pickup");
   await tick();
   assert.deepEqual(f.registry.getSession(f.id)?.pendingTurns, []);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, "pickup");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
   f.manager.stop();
 });
 
@@ -762,6 +2091,44 @@ test("a verified terminal submit waits for fresh activity and idle before draini
   assert.deepEqual(f.injected, ["first terminal turn", "second terminal turn"]);
   assert.deepEqual(f.registry.getSession(f.id)?.pendingTurns, []);
   f.manager.stop();
+});
+
+test("a verified submission permits escalation only after its owner's pickup is observed", async t => {
+  const name = "pickup-before-escalation";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "first terminal turn");
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key).length === 0, "the first paste to settle");
+  const next = f.manager.submit(f.id, "interrupt the active terminal turn").pendingTurn!;
+  assert.equal(f.manager.expedite(f.id, next.id, next.revision, "interrupt"), false);
+  userPromptHook(f.registry, name);
+  assert.ok(f.manager.expedite(f.id, next.id, next.revision, "interrupt"));
+});
+
+test("terminal work keeps timed shutdown draining through a provisional discovery exit", async (t) => {
+  const name = "provisional-drain";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => f.manager.stop());
+  f.manager.submit(f.id, "terminal turn submitted before expiry");
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key).length === 0, "the verified submission to settle");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+
+  f.registry.applyDiscovery([]);
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the verified submission still awaits pickup");
+  f.registry.applyDiscovery([discovered(name)]);
+  userPromptHook(f.registry, name);
+
+  f.registry.applyDiscovery([]);
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.active, true);
+  assert.equal(f.registry.hasInFlightTerminalWork(), true);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+
+  f.registry.applyDiscovery([discovered(name)]);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.hasInFlightTerminalWork(), false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
 for (const runtime of ["sdk", "terminal"] as const) test(runtime + " refusal retries only the atomic spoken settlement after SQLite recovers", async t => {
@@ -976,6 +2343,7 @@ test("an unconfirmed terminal success becomes uncertain instead of duplicating",
   const turn = f.registry.getSession(f.id)?.pendingTurns[0];
   assert.equal(turn?.state, "uncertain");
   assert.match(turn?.lastError ?? "", /could not confirm/);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
   f.manager.stop();
   clearPendingTurns(f.key);
 });
@@ -1409,8 +2777,11 @@ for (const bindFirst of [false, true]) {
   test(`a pre-binding SDK send keeps its receipt through PID restore (binding ${bindFirst ? "before" : "after"} confirmation)`, async t => {
     const { closeDb, openDb } = await import("../src/server/db.ts");
     const { stageWrittenReply, scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
-    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
-    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
+    // A spoken answer needs Voice addressing as well as spoken replies.
+    for (const flag of ["voice", "voice-spoken-replies"] as const) {
+      applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: false }));
+    }
     const registry = new Registry();
     const id = "sdk:pre-bind-" + bindFirst;
     const native = "conversation-" + bindFirst;
@@ -2204,7 +3575,10 @@ test("a session running no scout journals nothing at all", async () => {
 });
 
 function steeringFixture(name: string, options: {
+  conversationDelivery?: () => VoiceConversationCoordinator | undefined;
+  steerResult?: "steered" | "queued";
   sendError?: boolean; interruptFails?: boolean; interruptTimeoutMs?: number;
+  afterSteerGuard?: () => Promise<void>;
   beforeSteer?: () => Promise<void>; beforeInterrupt?: () => Promise<void>;
   messagesFor?: () => SessionMessages | null;
   steerReceiptPollMs?: number;
@@ -2214,9 +3588,11 @@ function steeringFixture(name: string, options: {
   registry.registerSdkSession({ id, agent: "claude", name, cwd: `/repo/${name}`, agentSessionId: `steering:${name}` });
   working(registry, id);
   const sends: string[] = [];
+  let submissions = 0;
   let interrupts = 0;
   const manager = new PendingTurnManager(registry, {
     sendWhenIdle: async (_id, turn, guard) => {
+      submissions++;
       const blocked = guard?.();
       if (blocked) throw new Error(blocked);
       if (registry.getSession(id)?.state !== "idle") return null;
@@ -2225,12 +3601,14 @@ function steeringFixture(name: string, options: {
       return "started";
     },
     send: async (_id, turn, guard) => {
+      submissions++;
       await options.beforeSteer?.();
       const blocked = guard?.();
       if (blocked) throw new Error(blocked);
+      if (options.afterSteerGuard) await options.afterSteerGuard();
       if (options.sendError) throw new Error("receipt lost");
       sends.push(turn.text);
-      return "steered";
+      return options.steerResult ?? "steered";
     },
     interruptForDelivery: async (_id, guard) => {
       await options.beforeInterrupt?.();
@@ -2241,12 +3619,13 @@ function steeringFixture(name: string, options: {
     },
   }, {
     idleSettleMs: 0,
+    conversationDelivery: options.conversationDelivery,
     interruptTimeoutMs: options.interruptTimeoutMs ?? 100,
     messagesFor: options.messagesFor ?? (() => null),
     steerReceiptPollMs: options.steerReceiptPollMs ?? 5,
   });
   manager.start();
-  return { registry, id, manager, sends, interrupts: () => interrupts };
+  return { registry, id, manager, sends, submissions: () => submissions, interrupts: () => interrupts };
 }
 
 test("steering passes intentional next-turn work while preserving it and all input is claimed once", async () => {
@@ -2748,6 +4127,21 @@ test("a timed steer refused by a newly opened review resumes automatically after
   t.mock.timers.tick(120000);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(f.sends.length, 1, "accepted steering is never replayed");
+});
+
+test("a serialized interruption refused at live expiry leaves the replacement queued", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = steeringFixture("draining-interrupt", { beforeInterrupt: async () => { admitting = false; } });
+  t.after(() => f.manager.stop());
+  const row = f.manager.submit(f.id, "replacement").pendingTurn!;
+  assert.ok(f.manager.expedite(f.id, row.id, row.revision, "interrupt"));
+  await until(() => !admitting && f.registry.getSession(f.id)?.pendingTurns[0]?.state === "queued", "the replacement to be released");
+  assert.equal(f.interrupts(), 0);
+  assert.deepEqual(f.sends, []);
+  assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.id, row.id);
+  assert.equal(listPendingTurns(row.noteKey)[0]?.interruptAttemptedAt, null, "no interrupt was sent");
 });
 
 test("a serialized interruption that outlives its watchdog cannot stop a later turn", async () => {
@@ -4286,4 +5680,652 @@ test("a preface the daemon owes is put ahead of the operator's words at claim, a
   assert.equal(f.calls[1], "And the docs?", "a turn with nothing owed goes out as written");
   assert.equal(prefaced.length, 2, "asked once per claimed turn");
   f.manager.stop();
+});
+
+test("with spoken replies on but no voice able to speak, an operator turn is delivered with the operator's words alone", async t => {
+  const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  spokenAnswersUnavailable = "Mission Control voices are not downloaded.";
+  t.after(() => { spokenAnswersUnavailable = null; });
+  const f = sdkFixture("no-voice-to-speak", async () => "started");
+  t.after(() => f.manager.stop());
+  idle(f.registry, f.id);
+  const turn = f.manager.submit(f.id, "check the build", true);
+  assert.ok(turn.pendingTurn);
+  await until(() => f.calls.length > 0, "delivery of the typed turn");
+  assert.equal(f.calls.at(-1), "check the build", "no request line and no spoken_reply ask");
+  assert.equal(parseRequestLine(f.calls.at(-1)!), null);
+});
+
+async function attachCall(t: TestContext, name: string, f: Pick<ReturnType<typeof steeringFixture>, "id" | "manager" | "registry">,
+  holdQueue?: (job: AnnouncementJob) => boolean) {
+  const { VoiceConversationCoordinator } = await import("../src/server/voice/conversation.ts");
+  const { voiceStateOff } = await import("../src/shared/voice.ts");
+  const { VoiceUtteranceSchema } = await import("../src/shared/voice-routing.ts");
+  for (const id of ["voice", "voice-spoken-replies", "voice-conversation"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const lines: string[] = [];
+  const ids: string[] = [];
+  const call: VoiceConversationCoordinator = new VoiceConversationCoordinator({
+    registry: f.registry, listener: () => "fixture", hostNowUs: () => 1, unavailable: () => null, operatorName: () => "",
+    state: () => ({ ...voiceStateOff(), mode: "waiting-for-key", conversation: call.projection(null) }),
+    speech: () => ({ open: (_purpose, _text, _card, job?: AnnouncementJob) => {
+      if (!job || !job.valid() || job.checkHandoff?.() !== true) return null;
+      const text = job.render();
+      if (holdQueue && (text === "Your message is queued." || text === "Message queued. Check your inbox.")) {
+        return holdQueue(job) ? { id: job.eventKey, purpose: "announcement", state: "preparing", voice: job.voice,
+          text, cardId: null, durationMs: null, holder: null } : null;
+      }
+      lines.push(text);
+      job.handedOff?.();
+      return { id: job.eventKey, purpose: "announcement", state: "ready", voice: job.voice,
+        text, cardId: null, durationMs: 1, holder: "fixture" };
+    }, stopAll() {} }),
+    publish() {}, retract() {},
+    submit(turn, queued) {
+      const row = f.manager.submitSpoken(f.id, turn.utterance.text, turn.utterance.id, id => {
+        queued(id);
+        f.registry.voiceRouter?.trackConversation(f.registry.getSession(f.id)!, turn.utterance, id);
+      }, "conversation").pendingTurn!;
+      ids.push(row.id);
+      return "accepted";
+    },
+  });
+  t.after(() => { call.dispose(); f.manager.stop(); });
+  assert.equal(call.change({ action: "start", sessionId: f.id, generation: call.epoch }), null);
+  const say = (text: string) => {
+    const utterance = VoiceUtteranceSchema.parse({ id: name + ids.length, text, capturedAt: Date.now(), backend: "fluidaudio" });
+    const turn = call.input.complete(2 + ids.length, 2 + ids.length, utterance, "fixture", call.epoch, call.current);
+    assert.ok(turn && call.accept(turn, null));
+    return ids.at(-1)!;
+  };
+  return { call, lines, say };
+}
+
+async function workingConversation(t: TestContext, name: string, options: Parameters<typeof steeringFixture>[1] = {},
+  holdQueue?: (job: AnnouncementJob) => boolean) {
+  let current: VoiceConversationCoordinator | undefined;
+  const f = steeringFixture(name, { ...options, conversationDelivery: () => current });
+  const live = await attachCall(t, name, f, holdQueue);
+  current = live.call;
+  return { ...f, ...live, key: "steering:" + name };
+}
+
+test("conversation steers two rapid spoken turns once in order and waits for native read evidence", async t => {
+  const messages: TranscriptMessage[] = [];
+  const f = await workingConversation(t, "spoken-live", { messagesFor: () => fakeTranscript(messages) });
+  const delivered: string[] = [];
+  t.after(f.registry.onTurnDelivered(event => {
+    assert.equal(event.spoken?.awaitingRead, true);
+    delivered.push(event.turnId);
+  }));
+  const first = f.say("Compile first");
+  const second = f.say("Check the tests");
+  assert.equal(f.manager.expedite(f.id, first, 0, "steer"), false);
+  assert.equal(f.manager.expedite(f.id, second, 0, "interrupt"), false);
+  await until(() => delivered.length === 2, "two steering acknowledgments");
+  assert.deepEqual(delivered, [first, second]);
+  assert.deepEqual(f.sends.map(text => text.split("\n")[0]), ["Compile first", "Check the tests"]);
+  assert.ok(f.sends.every(text => text.includes("Push-to-talk conversation.")));
+  assert.equal(f.registry.steeredTurns(f.key).length, 2);
+  messages.push(...f.sends.map((text, i) => ({ text, role: "user" as const, id: "read-" + i, tools: [], ts: Date.now() })));
+  await until(() => !f.registry.hasSteeredTurns(f.key), "native steering receipts");
+  assert.deepEqual(f.registry.getSession(f.id)?.steerReceipts?.map(r => r.steerId), [first, second]);
+  assert.deepEqual(listPendingTurns(f.key), []);
+  assert.equal(f.interrupts(), 0);
+});
+
+test("conversation transcript preparation speaks one failure only after exhausting retries and never submits to the SDK", async t => {
+  const f = await workingConversation(t, "spoken-proof-exhaustion");
+  const path = join(home, "spoken-proof-exhaustion.jsonl");
+  writeFileSync(path, "{}\n");
+  t.mock.method(claudeTranscript, "locate", () => path);
+  // Steering needs boundary proof. After the claim is released, idle SDK delivery uses a snapshot.
+  const read = claudeTranscript.messages as Required<Pick<TranscriptMessages, "prepareHandoffBoundaries" | "snapshot">>;
+  let attempts = 0;
+  const unavailable = () => {
+    attempts++;
+    throw new Error("Transcript proof unavailable");
+  };
+  t.mock.method(read, "prepareHandoffBoundaries", async () => unavailable());
+  t.mock.method(read, "snapshot", unavailable);
+  const id = f.say("Check the build");
+  const failures = openDb().prepare("SELECT spoken_proof_failures AS count FROM pending_turns WHERE id = ?");
+  const failure = "I couldn’t send that message.";
+  for (const attempt of [1, 2]) {
+    await until(() => failures.get(id)?.count === attempt, "transcript preparation failure " + attempt, 5_000);
+    assert.ok(f.call.hasGrant(f.id, id));
+    assert.equal(f.lines.includes(failure), false);
+    assert.equal(f.submissions(), 0);
+    if (attempt === 1) idle(f.registry, f.id);
+  }
+  await until(() => listPendingTurns(f.key).length === 0, "transcript preparation exhaustion", 5_000);
+  assert.equal(attempts, 3);
+  assert.equal(f.call.current?.sessionId, f.id);
+  assert.equal(f.call.hasGrant(f.id, id), false);
+  f.registry.refreshPendingTurns(f.key);
+  await tick();
+  assert.deepEqual(f.lines.filter(line => line === failure), [failure]);
+  assert.equal(f.submissions(), 0);
+});
+
+async function trackSpokenReceipt(f: Awaited<ReturnType<typeof workingConversation>>) {
+  const { VoiceRouter } = await import("../src/server/voice/router.ts");
+  const cards: import("../src/shared/voice-routing.ts").VoiceCard[] = [];
+  const router = new VoiceRouter(() => ({ mode: "listening", backend: "fluidaudio", roster: [] }),
+    () => ({ enabled: false, seconds: 1 }), { deliver: async () => assert.fail("Unexpected second delivery") },
+    card => cards.push(card));
+  f.registry.voiceRouter = router;
+  return { router, cards };
+}
+
+async function queuedFollowUp(t: TestContext, timing: "before" | "after" | "start" | "milestone" | "final") {
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { admitWorkStart, admitWorkUpdate, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { stageWrittenReply, scanWrittenReplies, recordWorkStart } = await import("../src/server/voice/direct-answer-records.ts");
+  const path = join(home, "spoken-sdk-queued-" + timing + ".jsonl");
+  writeFileSync(path, "");
+  t.mock.method(claudeTranscript, "locate", () => path);
+  const transcript = { path, read: claudeTranscript.messages! };
+  const scan = t.mock.method(transcript.read, "appended");
+  const beforePoll = timing !== "before" && timing !== "after";
+  const f = await workingConversation(t, "spoken-sdk-queued-" + timing, {
+    steerResult: "queued", messagesFor: () => transcript, steerReceiptPollMs: beforePoll ? 60_000 : 5,
+  });
+  const previous = voiceStateStore.conversation;
+  voiceStateStore.conversation = f.call;
+  t.after(() => { voiceStateStore.conversation = previous; });
+  const { router } = await trackSpokenReceipt(f);
+  const delivered: string[] = [];
+  t.after(f.registry.onTurnDelivered(event => delivered.push(event.turnId)));
+  const cycle = () => f.registry.getSession(f.id)!.workCycle!.generation;
+  const first = cycle();
+  const id = f.say("Check the next build");
+  assert.deepEqual(f.lines.slice(1), [], "no queue notice before the SDK responds");
+  await until(() => delivered.length === 1, "SDK queue acceptance");
+  assert.deepEqual(f.lines.slice(1), ["Your message is queued."]);
+  assert.deepEqual(listPendingTurns(f.key), []);
+  assert.equal(f.registry.hasSteeredTurns(f.key), false);
+  assert.equal(router.heard.list()[0]?.outcome, "queued");
+  assert.deepEqual(f.call.replyEligibility(f.id, id), { status: "pending" });
+  const append = (record: object) => appendFileSync(path, JSON.stringify(record) + "\n");
+  const read = () => append({ type: "user", uuid: "next-input", parentUuid: null, message: { role: "user", content: f.sends[0] } });
+  if (timing === "before") {
+    read();
+    await until(() => scan.mock.calls.some(c => c.result?.messages.some(m => m.id === "next-input")), "early native read");
+    assert.deepEqual(f.call.replyEligibility(f.id, id), { status: "pending" });
+    assert.equal(router.heard.list()[0]?.outcome, "queued");
+  }
+  f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null });
+  await until(() => f.lines.includes("My turn has ended."), "previous turn outcome", 5_000);
+  assert.equal(router.heard.list()[0]?.outcome, "queued");
+  working(f.registry, f.id);
+  const next = cycle();
+  assert.notEqual(next, first);
+  if (timing === "after") {
+    assert.deepEqual(f.call.replyEligibility(f.id, id), { status: "pending" });
+    assert.equal(router.heard.list()[0]?.outcome, "queued");
+    read();
+  }
+  const identity = f.registry.operatorReplyIdentity(f.id)!;
+  const writtenAnswer = "<spoken>The build passed.</spoken>";
+  const propose = () => stageWrittenReply(f.id, identity, { requestId: id, kind: "work", final: true,
+    takeaway: "The build passed.", writtenAnswer }, transcript, f.key, f.call);
+  const progress = () => admitWorkUpdate(f.registry, f.id, identity, id, {
+    event: "progress", milestone: "compiled", spoken: "<spoken>The compiler checks passed.</spoken>",
+  });
+  if (beforePoll) {
+    if (timing === "start") assert.equal(admitWorkStart(f.registry, f.id, identity, id), "pending");
+    else if (timing === "milestone") assert.equal(progress(), "pending");
+    else assert.deepEqual(propose(), { pending: true });
+    read();
+    assert.equal(router.heard.list()[0]?.outcome, "queued");
+    if (timing === "start") {
+      assert.equal(admitWorkStart(f.registry, f.id, identity, id), true);
+      assert.deepEqual(f.call.replyEligibility(f.id, id), { status: "eligible", generation: next });
+      assert.equal(progress(), true);
+    } else if (timing === "milestone") {
+      // The native work receipt is already recorded, but the outbox has not polled.
+      assert.ok(recordWorkStart(f.registry.getSession(f.id)!, identity, id));
+      assert.equal(progress(), true);
+    }
+  } else {
+    await until(() => router.heard.list()[0]?.outcome === "sent", "native read receipt");
+    assert.equal(admitWorkStart(f.registry, f.id, identity, id), true);
+    assert.equal(progress(), true);
+  }
+  const proposal = propose();
+  assert.ok(proposal && !("pending" in proposal));
+  assert.equal(router.heard.list()[0]?.outcome, "sent");
+  assert.deepEqual(f.call.replyEligibility(f.id, id), { status: "eligible", generation: next });
+  append({ type: "assistant", uuid: "next-answer", parentUuid: "next-input",
+    message: { role: "assistant", stop_reason: "end_turn", content: writtenAnswer } });
+  scanWrittenReplies(f.registry, (owner, requestId, evidence, final) => {
+    assert.equal(evidence, "exact-prose");
+    admitWrittenAnswer(f.registry, owner, requestId, evidence, final, undefined, () => f.call);
+  });
+  f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null });
+  if (beforePoll) await tick(1300);
+  assert.deepEqual(f.lines.slice(1), ["Your message is queued.", "My turn has ended.",
+    ...(!beforePoll || timing === "start" ? ["I’m on it."] : []),
+    ...(timing !== "final" ? ["The compiler checks passed."] : []), "The build passed."]);
+  assert.deepEqual(delivered, [id]);
+  assert.equal(f.submissions(), 1);
+  assert.ok(f.sends[0]!.includes(id));
+  assert.equal(f.interrupts(), 0);
+}
+
+for (const timing of ["before", "after"] as const) {
+  test(`a follow-up queued by the SDK and read ${timing} the cycle update speaks progress and a final for the consuming cycle`,
+    t => queuedFollowUp(t, timing));
+}
+
+for (const reply of ["start", "milestone", "final"] as const) {
+  test(`an SDK-queued ${reply} before the receipt poll binds the consuming turn and speaks one outcome`,
+    t => queuedFollowUp(t, reply));
+}
+
+for (const retry of [false, true]) {
+  test(`an SDK queue notice admitted on ${retry ? "retry" : "first offer"} checks the native read at handoff before any poll or session event`, async t => {
+    const records: TranscriptMessage[] = [];
+    const jobs: AnnouncementJob[] = [];
+    const f = await workingConversation(t, "native-handoff-" + retry, {
+      steerResult: "queued", messagesFor: () => fakeTranscript(records), steerReceiptPollMs: 60_000,
+    }, job => {
+      jobs.push(job);
+      return !retry || jobs.length > 1;
+    });
+    const { router } = await trackSpokenReceipt(f);
+    const id = f.say("Check the build");
+    await until(() => jobs.length === (retry ? 2 : 1), "queue notice admission");
+    const job = jobs.at(-1)!;
+    assert.equal(job.checkHandoff?.(), true);
+    records.push({ text: f.sends[0]!, id: "read-between-polls", role: "user", tools: [], ts: Date.now() });
+    assert.equal(job.checkHandoff?.(), false);
+    assert.equal(job.checkHandoff?.(), false);
+    assert.equal(router.heard.list()[0]?.outcome, "queued", "cycle attribution still awaits the next turn");
+    assert.deepEqual(f.call.replyEligibility(f.id, id), { status: "pending" });
+    f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null });
+    working(f.registry, f.id);
+    assert.equal(router.heard.list()[0]?.outcome, "sent");
+    assert.deepEqual(f.call.replyEligibility(f.id, id), { status: "eligible", generation: f.registry.getSession(f.id)!.workCycle!.generation });
+    assert.equal(f.submissions(), 1);
+    assert.equal(jobs.length, retry ? 2 : 1);
+  });
+}
+
+for (const end of ["delivery", "removal", "native read"]) {
+  for (const retry of [false, true]) {
+    test(`a queue notice admitted on ${retry ? "retry" : "first offer"} expires at handoff after ${end}`, async t => {
+      const messages: TranscriptMessage[] = [];
+      const offers: AnnouncementJob[] = [];
+      const sdk = end === "native read";
+      const f = await workingConversation(t, "queue-handoff-" + end.replace(" ", "-") + retry, {
+        messagesFor: () => fakeTranscript(messages),
+        steerResult: sdk ? "queued" : "steered",
+        beforeSteer: async () => { if (!sdk) throw new Error("declined"); },
+      }, job => {
+        offers.push(job);
+        return !retry || offers.length > 1;
+      });
+      const id = f.say("Check the build");
+      await until(() => offers.length === (retry ? 2 : 1), "waiting speech admission");
+      const job = offers.at(-1)!;
+      assert.equal(job.checkHandoff?.(), true);
+      if (sdk) {
+        assert.equal(listPendingTurns(f.key).length, 0);
+        messages.push({ text: f.sends[0]!, id: "receipt", role: "user", tools: [], ts: Date.now() });
+        f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null });
+        assert.equal(job.checkHandoff?.(), false, "the read alone expires the notice even while attribution waits");
+        working(f.registry, f.id);
+        assert.deepEqual(f.call.replyEligibility(f.id, id), { status: "eligible", generation: f.registry.getSession(f.id)!.workCycle!.generation });
+      } else if (end === "delivery") {
+        idle(f.registry, f.id);
+        await until(() => f.sends.length === 1, "delivery");
+      } else {
+        clearPendingTurns(f.key);
+        f.registry.refreshPendingTurns(f.key);
+      }
+      assert.ok(f.call.hasGrant(f.id, id), "the same call remains live");
+      assert.equal(job.checkHandoff?.(), false);
+      assert.equal(offers.length, retry ? 2 : 1);
+    });
+  }
+}
+
+for (const result of ["steered", "queued"] as const) {
+  test(`a native ${result} read waits for durable retirement without a second submission`, async t => {
+    const messages: TranscriptMessage[] = [];
+    const f = await workingConversation(t, "retiring-" + result, { steerResult: result, messagesFor: () => fakeTranscript(messages) });
+    const { router } = await trackSpokenReceipt(f);
+    const db = openDb();
+    db.exec(`CREATE TEMP TRIGGER block_spoken_retirement BEFORE DELETE ON pending_turns
+      WHEN OLD.spoken_words IS NOT NULL BEGIN SELECT RAISE(ABORT, 'busy'); END`);
+    t.after(() => { db.exec("DROP TRIGGER IF EXISTS block_spoken_retirement"); });
+    const id = f.say("Check the build");
+    await until(() => f.sends.length === 1, "SDK acceptance");
+    if (result === "queued") {
+      f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null }, { deferIdle: true });
+      working(f.registry, f.id);
+    }
+    messages.push({ id: "read", role: "user", text: f.sends[0]!, tools: [], ts: Date.now() });
+    await until(() => result === "queued" ? f.call.replyEligibility(f.id, id)?.status === "eligible" :
+      !!f.registry.getSession(f.id)?.steerReceipts?.some(r => r.steerId === id), "native evidence");
+    assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+    assert.equal(router.heard.list()[0]?.outcome, "queued");
+    db.exec("DROP TRIGGER block_spoken_retirement");
+    await until(() => router.heard.list()[0]?.outcome === "sent", "retirement retry", 5000);
+    assert.deepEqual(listPendingTurns(f.key), []);
+    assert.equal(f.submissions(), 1);
+  });
+}
+
+for (const seenAtCompletion of [true, false]) {
+  test(`a queued native read ${seenAtCompletion ? "at deferred completion binds the ended turn" : "after a later start cannot claim that turn"}`, async t => {
+    const messages: TranscriptMessage[] = [];
+    const f = await workingConversation(t, "deferred-read-" + seenAtCompletion, {
+      steerResult: "queued", messagesFor: () => fakeTranscript(messages), steerReceiptPollMs: 60_000,
+    });
+    const { router } = await trackSpokenReceipt(f);
+    const id = f.say("Check the logs");
+    await until(() => f.sends.length === 1, "SDK acceptance");
+    const complete = () => f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null }, { deferIdle: true });
+    complete();
+    working(f.registry, f.id);
+    const generation = f.registry.getSession(f.id)!.workCycle!.generation;
+    const append = () => messages.push({ id: "read", role: "user" as const, text: f.sends[0]!, tools: [], ts: Date.now() });
+    if (seenAtCompletion) append();
+    complete();
+    if (!seenAtCompletion) append();
+    working(f.registry, f.id);
+    assert.equal(f.registry.getSession(f.id)!.workCycle!.generation, generation + 1);
+    assert.deepEqual(f.call.replyEligibility(f.id, id), seenAtCompletion ? { status: "eligible", generation } : { status: "unconfirmed" });
+    assert.equal(router.heard.list()[0]?.outcome, seenAtCompletion ? "sent" : "failed");
+    assert.equal(f.submissions(), 1);
+  });
+}
+
+test("two SDK-queued inputs read in the same observed cycle share that cycle regardless of queue position", async t => {
+  const messages: TranscriptMessage[] = [];
+  const f = await workingConversation(t, "queued-shared-cycle", { steerResult: "queued", messagesFor: () => fakeTranscript(messages) });
+  const { router } = await trackSpokenReceipt(f);
+  const ids = [f.say("Check the build"), f.say("Include the logs")];
+  await until(() => f.sends.length === 2, "two SDK acceptances");
+  f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null }, { deferIdle: true });
+  working(f.registry, f.id);
+  const cycle = f.registry.getSession(f.id)!.workCycle!;
+  assert.ok(cycle.active);
+  messages.push(...f.sends.map((text, i) => ({ text, role: "user" as const, id: "input-" + i, tools: [], ts: Date.now() })));
+  await until(() => router.heard.list().filter(entry => entry.outcome === "sent").length === 2, "native reads in the same turn");
+  for (const id of ids) assert.deepEqual(f.call.replyEligibility(f.id, id), { status: "eligible", generation: cycle.generation });
+  assert.equal(f.submissions(), 2);
+});
+
+for (const boundary of ["completion", "reset"]) {
+  test(`an SDK-queued spoken turn still unread at ${boundary} fails once without resubmission`, async t => {
+    const f = await workingConversation(t, "spoken-queued-" + boundary, { steerResult: "queued", messagesFor: () => fakeTranscript([]) });
+    const { router } = await trackSpokenReceipt(f);
+    f.say("Check the logs");
+    await until(() => f.sends.length === 1, "queued by SDK");
+    f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null }, { deferIdle: true });
+    assert.equal(router.heard.list()[0]?.outcome, "queued");
+    working(f.registry, f.id);
+    if (boundary === "reset") await f.manager.invalidateForReset(f.id);
+    else f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null });
+    idle(f.registry, f.id);
+    assert.equal(router.heard.list()[0]?.outcome, "failed");
+    assert.deepEqual(f.lines.slice(1), ["Your message is queued.", "I couldn’t confirm delivery. Check the session before sending again."]);
+    assert.equal(f.submissions(), 1);
+  });
+}
+
+test("conversation accepted steer without a native read never reports sent, speaks uncertainty once and never resends", async t => {
+  const f = await workingConversation(t, "spoken-unread", { messagesFor: () => fakeTranscript([]) });
+  const { router, cards } = await trackSpokenReceipt(f);
+  const id = f.say("Check the logs");
+  await until(() => f.registry.hasSteeredTurns(f.key), "transport acceptance");
+  assert.equal(router.heard.list()[0]?.outcome, "queued");
+  assert.deepEqual(listPendingTurns(f.key), []);
+  f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null });
+  assert.equal(f.registry.hasSteeredTurns(f.key), false);
+  working(f.registry, f.id);
+  idle(f.registry, f.id);
+  await tick(25);
+  assert.equal(f.registry.getSession(f.id)?.steerReceipts?.some(r => r.steerId === id) ?? false, false);
+  assert.deepEqual(cards.map(card => card.state), ["failed"]);
+  assert.equal(router.heard.list()[0]?.outcome, "failed");
+  assert.match(router.heard.list()[0]?.detail ?? "", /reading it could not be confirmed/);
+  assert.deepEqual(f.lines.slice(1), ["I couldn’t confirm delivery. Check the session before sending again."]);
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.interrupts(), 0);
+});
+
+test("conversation pre-acceptance refusal announces one wait, then the same row drains at idle", async t => {
+  let attempts = 0;
+  const f = await workingConversation(t, "spoken-declined", { beforeSteer: async () => { attempts++; throw new Error("refused"); } });
+  const id = f.say("Use staging");
+  await until(() => listPendingTurns(f.key)[0]?.revision === 2, "released spoken claim");
+  working(f.registry, f.id);
+  await tick(25);
+  assert.equal(attempts, 1);
+  assert.deepEqual(f.lines.slice(1), ["Your message is queued."]);
+  idle(f.registry, f.id);
+  await until(() => f.sends.length === 1, "idle redelivery");
+  assert.ok(f.sends[0]!.includes(id));
+  assert.equal(f.interrupts(), 0);
+});
+
+test("a delayed spoken steer release drains at idle without another session event", async t => {
+  const db = openDb();
+  const f = await workingConversation(t, "spoken-delayed-release", { beforeSteer: async () => {
+    db.exec(`CREATE TEMP TRIGGER block_steer_release BEFORE UPDATE OF state ON pending_turns
+      WHEN OLD.spoken_words IS NOT NULL AND NEW.state = 'queued' BEGIN SELECT RAISE(ABORT, 'busy'); END`);
+    idle(f.registry, f.id);
+  } });
+  t.after(() => { db.exec("DROP TRIGGER IF EXISTS block_steer_release"); });
+  const id = f.say("Check this");
+  await until(() => f.submissions() === 1, "guard refusal");
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+  db.exec("DROP TRIGGER block_steer_release");
+  await until(() => f.sends.length === 1, "idle drain after delayed release", 5000);
+  assert.ok(f.sends[0]!.includes(id));
+  assert.equal(f.submissions(), 2);
+  assert.deepEqual(listPendingTurns(f.key), []);
+});
+
+test("conversation busy-to-idle inside the steer guard wakes ordinary delivery without a false wait", async t => {
+  const f = await workingConversation(t, "spoken-race", { beforeSteer: async () => idle(f.registry, f.id) });
+  f.say("Check this");
+  await until(() => f.sends.length === 1, "idle drain after guard");
+  assert.equal(f.registry.hasSteeredTurns(f.key), false);
+  assert.deepEqual(f.lines.slice(1), []);
+});
+
+test("conversation indeterminate steer keeps its reservation through idle and restart recovery", async t => {
+  const f = await workingConversation(t, "spoken-ambiguous", { sendError: true });
+  const id = f.say("Keep going");
+  await until(() => listPendingTurns(f.key)[0]?.state === "uncertain", "ambiguous handoff");
+  const reservation = () => openDb().prepare("SELECT spoken_reservation_id AS id FROM pending_turns WHERE id = ?").get(id);
+  const before = reservation();
+  assert.ok(before?.id);
+  assert.deepEqual(f.lines.slice(1), ["I couldn’t confirm delivery. Check the session before sending again."]);
+  idle(f.registry, f.id);
+  f.manager.stop();
+  const { recoverSendingPendingTurns } = await import("../src/server/db.ts");
+  recoverSendingPendingTurns(Date.now());
+  assert.deepEqual(reservation(), before);
+  assert.equal(listPendingTurns(f.key)[0]!.state, "uncertain");
+  assert.deepEqual(f.sends, []);
+});
+
+test("conversation pending review holds the same row, speaks once and never interrupts", async t => {
+  const f = await workingConversation(t, "spoken-review");
+  const held = t.mock.method(f.registry, "hasPendingReviewCall", () => true);
+  const id = f.say("Run the tests");
+  working(f.registry, f.id);
+  await tick(30);
+  assert.deepEqual(f.sends, []);
+  assert.deepEqual(f.lines.slice(1), ["Message queued. Check your inbox."]);
+  assert.equal(listPendingTurns(f.key)[0]!.id, id);
+  held.mock.restore();
+  idle(f.registry, f.id);
+  await until(() => f.sends.length === 1, "held delivery");
+  assert.equal(f.interrupts(), 0);
+});
+
+for (const busy of [false, true]) {
+  test(`post-commit refresh failure recovers the durable row for a ${busy ? "busy" : "ready"} terminal`, async t => {
+    const name = "refresh-recovery-" + busy;
+    let current: VoiceConversationCoordinator | undefined;
+    const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }), 15, undefined, () => current);
+    if (busy) userPromptHook(f.registry, name);
+    const { call, say, lines } = await attachCall(t, name, f);
+    current = call;
+    t.mock.method(f.registry, "refreshPendingTurns").mock.mockImplementationOnce(() => { throw new Error("Projection failed"); });
+    say("Check the release");
+    const [row] = listPendingTurns(f.key);
+    assert.ok(row && call.hasGrant(f.id, row.id));
+    assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.id, row.id);
+    assert.deepEqual(lines.slice(1), busy ? ["Your message is queued."] : []);
+  });
+}
+
+for (const blocked of [false, true]) {
+  test(`post-commit observer failure uses the outbox's current ${blocked ? "blocked" : "queued"} notice`, async t => {
+    const name = "terminal-recovery-" + blocked;
+    let current: VoiceConversationCoordinator | undefined;
+    const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }), 15, undefined, () => current);
+    userPromptHook(f.registry, name);
+    if (blocked) f.registry.upsertReview({ id: name, sessionId: f.id, kind: "input", title: "Check?", body: "Check?",
+      status: "pending", response: null, createdAt: 1, resolvedAt: null });
+    const { call, say, lines } = await attachCall(t, name, f);
+    current = call;
+    const notice = t.mock.method(call, "queueNotice");
+    notice.mock.mockImplementationOnce(() => { throw new Error("Observer failed after commit"); });
+    say("Check the release");
+    const rows = listPendingTurns(f.key);
+    assert.equal(rows.length, 1);
+    assert.ok(call.hasGrant(f.id, rows[0]!.id));
+    assert.deepEqual(lines.slice(1), [blocked ? "Message queued. Check your inbox." : "Your message is queued."]);
+    assert.equal(f.injected.length, 0);
+  });
+}
+
+for (const initiallyBlocked of [false, true]) {
+  test(`a busy terminal replaces an unplayed ${initiallyBlocked ? "blocked" : "queued"} notice once when the review hold changes`, async t => {
+    const name = "terminal-hold-" + initiallyBlocked;
+    let current: VoiceConversationCoordinator | undefined;
+    const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }), 15, undefined, () => current);
+    userPromptHook(f.registry, name);
+    let blocked = initiallyBlocked;
+    const publishReview = () => f.registry.upsertReview({
+      id: "review-" + name, sessionId: f.id, kind: "input", title: "Continue?", body: "Continue?",
+      status: blocked ? "pending" : "answered", response: blocked ? null : "Yes",
+      createdAt: 1, resolvedAt: blocked ? null : 2,
+    });
+    if (blocked) publishReview();
+    const notices: AnnouncementJob[] = [];
+    const { call, say } = await attachCall(t, name, f, job => !!notices.push(job));
+    current = call;
+    const id = say("Check the release");
+    const expected = () => blocked ? "Message queued. Check your inbox." : "Your message is queued.";
+    assert.deepEqual(notices.map(job => job.render()), [expected()]);
+    assert.equal(notices[0]!.checkHandoff?.(), true);
+    blocked = !blocked;
+    publishReview();
+    publishReview();
+    assert.equal(notices[0]!.checkHandoff?.(), false);
+    assert.equal(notices.length, 2);
+    assert.equal(notices[1]!.render(), expected());
+    assert.notEqual(notices[0]!.eventKey, notices[1]!.eventKey);
+    assert.equal(notices[1]!.checkHandoff?.(), true);
+    notices[1]!.handedOff?.();
+    blocked = initiallyBlocked;
+    publishReview();
+    assert.equal(notices[0]!.checkHandoff?.(), false, "an obsolete offer cannot revive");
+    assert.equal(notices.length, 2, "no further notice after handoff");
+    assert.deepEqual(listPendingTurns(f.key).map(row => row.id), [id]);
+    assert.equal(f.injected.length, 0);
+  });
+}
+
+test("recalling one of two identical spoken follow-ups invalidates only its own queue notice at handoff", async t => {
+  const name = "terminal-identical-follow-ups";
+  let current: VoiceConversationCoordinator | undefined;
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }), 15, undefined, () => current);
+  userPromptHook(f.registry, name);
+  const notices: AnnouncementJob[] = [];
+  const { call, say } = await attachCall(t, name, f, job => !!notices.push(job));
+  current = call;
+  const text = "Check the build.";
+  const first = say(text);
+  const second = say(text);
+  const rows = listPendingTurns(f.key);
+  assert.deepEqual(rows.map(row => [row.id, row.spokenWords]), [[first, text], [second, text]]);
+  assert.deepEqual(notices.map(job => job.checkHandoff?.()), [true, true]);
+
+  assert.ok(f.manager.recall(f.id, second, rows[1]!.revision));
+  assert.deepEqual(listPendingTurns(f.key).map(row => row.id), [first]);
+  assert.deepEqual(notices.map(job => job.checkHandoff?.()), [true, false]);
+  assert.equal(f.injected.length, 0);
+});
+
+test("conversation unsupported busy terminal announces one wait and hands off once when idle", async t => {
+  const name = "conversation-terminal";
+  let current: VoiceConversationCoordinator | undefined;
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }), 15, undefined, () => current);
+  userPromptHook(f.registry, name);
+  const { call, say, lines } = await attachCall(t, name, f);
+  current = call;
+  say("Check the release");
+  f.registry.refreshPendingTurns(f.key);
+  assert.deepEqual(lines.slice(1), ["Your message is queued."]);
+  assert.equal(f.injected.length, 0);
+  assert.equal(listPendingTurns(f.key).length, 1);
+  stopHook(f.registry, name);
+  await until(() => f.injected.length === 1, "terminal drain");
+  assert.match(f.injected[0]!, /^Check the release.*Push-to-talk conversation\./s);
+  assert.deepEqual(listPendingTurns(f.key), []);
+  assert.deepEqual(f.sdkCalls, []);
+});
+
+test("conversation crash after steer reservation recovers uncertain and cannot replay on late acceptance", async t => {
+  const { deferred } = await import("./helpers/deferred.ts");
+  const { recoverSendingPendingTurns } = await import("../src/server/db.ts");
+  const release = deferred();
+  const f = await workingConversation(t, "spoken-crash", { afterSteerGuard: () => release.promise });
+  t.after(() => release.resolve());
+  const id = f.say("Hold deployment");
+  const reservation = () => openDb().prepare("SELECT spoken_reservation_id AS id FROM pending_turns WHERE id = ?").get(id)?.id;
+  await until(() => !!reservation(), "guarded reservation");
+  const reserved = reservation();
+  f.manager.stop();
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+  recoverSendingPendingTurns(Date.now());
+  assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain");
+  assert.equal(reservation(), reserved);
+  release.resolve();
+  await until(() => f.sends.length === 1, "late steer acknowledgment");
+  assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain");
+  assert.equal(reservation(), reserved);
+});
+
+test("conversation steer cannot cross a work cycle change at the serialized SDK guard", async t => {
+  const f = await workingConversation(t, "spoken-cycle", { beforeSteer: async () => {
+    f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null });
+    working(f.registry, f.id);
+  } });
+  const id = f.say("Do this next");
+  await until(() => listPendingTurns(f.key)[0]?.revision === 2, "stale steer released");
+  assert.equal(f.sends.length, 0);
+  assert.deepEqual(f.lines.slice(1), ["Your message is queued."]);
+  idle(f.registry, f.id);
+  await until(() => f.sends.length === 1, "delivery after the new cycle");
+  assert.ok(f.sends[0]!.includes(id));
+  assert.equal(f.interrupts(), 0);
 });

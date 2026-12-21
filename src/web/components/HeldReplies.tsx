@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { Play } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { VoiceMode } from "@shared/voice.ts";
 import { residentSpokenNameKey, type SpokenName } from "@shared/voice-names.ts";
 import { RESIDENT_MARKER_COLOR_IDS, type ResidentMarkerColorId } from "@shared/residents.ts";
 import { HELD_LINE_KIND_LABELS, playLength, type CallHoldList, type CallHoldSummary, type HeldLine } from "@shared/voice-call-holds.ts";
 import { api, fetchHeldReplies } from "../lib/api.ts";
-import { acceptHeldList } from "../lib/held-replies.ts";
+import { acceptHeldList, showHeldReplies } from "../lib/held-replies.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -47,7 +49,9 @@ function HeldRow({ line, roster, holding, playing, busy, play }: {
       <p>{line.text}</p>
     </div>
     <Tooltip label={holding ? "Play is paused during the call" : playing ? "Playing now" : `Play this ${kind.toLowerCase()} in ${line.name}'s voice`}>
-      <button type="button" className="held-play" aria-label={label} disabled={holding || busy || playing} onClick={play}>&#9654;</button>
+      <button type="button" className="held-play" aria-label={label} disabled={holding || busy || playing} onClick={play}>
+        <Icon icon={Play} size="xs" />
+      </button>
     </Tooltip>
   </li>;
 }
@@ -63,7 +67,7 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
    * `playError` takes its place. A transport failure has no revision and stays until the next action.
    */
   const [error, setError] = useState<{ message: string; revision: number | null; source: string | null } | null>(null);
-  const shown = !!summary && (summary.active || summary.total > 0);
+  const shown = showHeldReplies(summary);
   const revision = summary?.revision;
   // Only the daemon the voice state names is believed, newest revision first (`acceptHeldList`).
   // Read through a ref, so an answer that lands later is judged by the state at that moment.
@@ -79,21 +83,29 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
       if (read) accept(read);
     });
     return () => controller.abort();
-  }, [shown, revision, retry]);
-  if (!shown || !summary) return null;
+  }, [shown, summary?.source, revision, retry]);
+  if (!shown) return null;
 
-  const lines = list?.lines ?? [];
+  const currentList = list?.summary.source === summary.source ? list : null;
+  const lines = currentList?.lines ?? [];
   const holding = summary.active;
+  // A call that mutes without holding keeps nothing, but still refuses every Play until it ends.
+  const paused = holding || summary.muting === true;
   const unread = lines.filter(line => line.readAt === null);
   const unreadMs = unread.reduce((sum, line) => sum + line.estimatedMs, 0);
   const playing = summary.playing;
-  const state = holding ? "call" : summary.unread > 0 ? "ended" : "read";
+  const state = paused ? "call" : summary.unread > 0 ? "ended" : "read";
   const [title, subtitle] = holding
     ? ["Voice playback held", "Call detected. Agents will not speak; replies wait here."]
+    : paused ? ["Voice playback muted", "Call detected. Agents will not speak, and new replies are not kept."]
     : summary.unread > 0
-      ? ["Call ended", "Nothing played on its own. Play what you want, or clear the list."]
+      ? summary.call
+        ? ["Held replies", "Call detected, and replies play during calls. Play what you want, or clear the list."]
+        : ["Call ended", "Nothing played on its own. Play what you want, or clear the list."]
       : ["Held replies", "Every held reply was played or marked read."];
-  const banner = holding
+  const banner = paused && !holding
+    ? unread.length ? `${replies(unread.length)} held from before this call` : `${replies(lines.length)}, all played or read`
+    : holding
     ? `Held since ${summary.since === null ? "the call began" : clock(summary.since)} - ${unread.length ? `${replies(unread.length)}, about ${playLength(unreadMs)} to play` : "nothing held yet"}`
     : unread.length ? `${unread.length} held ${unread.length === 1 ? "reply" : "replies"}, about ${playLength(unreadMs)}` : `${replies(lines.length)}, all played or read`;
 
@@ -116,19 +128,19 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
       <div><strong>{title}</strong><span>{subtitle}</span></div>
     </header>
     <p className="held-banner"><span>{banner}</span>
-      {holding ? mode === "auto-muted" && <span>Auto-listening is also off</span> : lines.length > 0 && <span>Oldest first</span>}</p>
+      {paused ? mode === "auto-muted" && <span>Auto-listening is also off</span> : lines.length > 0 && <span>Oldest first</span>}</p>
     {summary.dropped > 0 && <p className="held-note" role="note">
       {summary.dropped === 1 ? "1 older reply was" : `${summary.dropped} older replies were`} dropped to keep the newest 50.</p>}
-    {lines.length > 0 ? <ul>{lines.map(line => <HeldRow key={line.id} line={line} roster={roster} holding={holding}
+    {lines.length > 0 ? <ul>{lines.map(line => <HeldRow key={line.id} line={line} roster={roster} holding={paused}
       playing={playing === line.id} busy={busy} play={() => void act(() => api.playHeldReplies([line.id]))} />)}</ul>
-      : list ? <p className="held-empty">Nothing held yet.</p>
+      : currentList ? <p className="held-empty">Nothing held yet.</p>
         : readFailed ? <p className="held-empty" role="alert">Could not read the held replies.{" "}
           <Tooltip label="Read the held replies again"><button type="button" className="btn rh-btn-sm"
             onClick={() => setRetry(count => count + 1)}>Retry</button></Tooltip></p>
           : <p className="held-empty">Loading…</p>}
     {message && <p role="alert" className="held-error">{message}</p>}
     <footer className="held-foot">
-      {holding ? <>
+      {paused ? <>
         <span className="held-foot-note">Play is paused during the call</span>
         <Tooltip label="Play is paused during the call"><button type="button" className="btn rh-btn-sm" disabled>Play all</button></Tooltip>
       </> : <>

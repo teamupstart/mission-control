@@ -8,12 +8,17 @@ import {
   SETUP_DEPENDENCY_DISPLAY_ORDER,
   SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
+  SETUP_FLAG_INPUTS,
+  GH_AUTH_SIGN_IN_REMEDY,
+  setupFlagsKey,
+  setupReadingFlags,
+  setupRemedyFor,
   TERMINAL_PAIR_INFO,
 } from "../src/shared/setup-catalog.ts";
 
 test("the setup catalog is exhaustive, append-only, and carries usable remedies", () => {
   assert.deepEqual(Object.keys(SETUP_DEPENDENCY_INFO), [...ACTIVE_SETUP_DEPENDENCY_IDS]);
-  assert.deepEqual(SETUP_DEPENDENCY_IDS.slice(-16), ["coderabbit-cli", "claude-mcp-trust", "codex-mcp-trust", "acli-cli", "acli-auth", "coderabbit-auth", "voice-previews", "voice-model", "voice-microphone", "macos-terminal", "factory-droid-cli", "factory-droid-key", "gemini-cli", "gemini-mcp-trust", "agy-cli", "agy-auth"], "new persisted ids append after existing entries");
+  assert.deepEqual(SETUP_DEPENDENCY_IDS.slice(-18), ["coderabbit-cli", "claude-mcp-trust", "codex-mcp-trust", "acli-cli", "acli-auth", "coderabbit-auth", "voice-previews", "voice-model", "voice-microphone", "macos-terminal", "factory-droid-cli", "factory-droid-key", "gemini-cli", "gemini-mcp-trust", "agy-cli", "agy-auth", "agy-mcp-trust", "herdr-app"], "new persisted ids append after existing entries");
   // The speech model and the microphone are optional Voice rows, with remedies the dashboard
   // runs itself rather than a command.
   for (const id of ["voice-model", "voice-microphone"] as const) {
@@ -64,6 +69,8 @@ test("a follow-up step renders directly beneath the row it follows, in its famil
   assert.deepEqual([...SETUP_DEPENDENCY_DISPLAY_ORDER].sort(), [...ACTIVE_SETUP_DEPENDENCY_IDS].sort());
   const at = SETUP_DEPENDENCY_DISPLAY_ORDER.indexOf("coderabbit-cli");
   assert.equal(SETUP_DEPENDENCY_DISPLAY_ORDER[at + 1], "coderabbit-auth");
+  const codexTrustAt = SETUP_DEPENDENCY_DISPLAY_ORDER.indexOf("codex-mcp-trust");
+  assert.equal(SETUP_DEPENDENCY_DISPLAY_ORDER[codexTrustAt + 1], "agy-mcp-trust");
   for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
     const after = SETUP_DEPENDENCY_INFO[id].after;
     if (after) assert.equal(SETUP_DEPENDENCY_INFO[after].family, SETUP_DEPENDENCY_INFO[id].family, id);
@@ -76,4 +83,25 @@ test("each source owns the requirement projected onto a row", () => {
   }
   assert.equal(ENVIRONMENT_ROW_METADATA["upstartclaw-core-setup"].requirement, "optional");
   assert.equal(TERMINAL_PAIR_INFO.requirement, "required");
+});
+
+test("the gh-auth remedy is the guide link until repository-clone is on, then a one-click sign-in", () => {
+  const off = setupRemedyFor("gh-auth", () => false);
+  assert.equal(off, SETUP_DEPENDENCY_INFO["gh-auth"].remedy);
+  assert.equal(off.kind, "link");
+  const on = setupRemedyFor("gh-auth", (flag) => flag === "repository-clone");
+  assert.equal(on, GH_AUTH_SIGN_IN_REMEDY);
+  assert.deepEqual(on.kind === "command" && [on.purpose, on.argv], ["sign-in", ["gh", "auth", "login", "--web", "--hostname", "github.com"]]);
+  // Only gh-auth follows the flag.
+  for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
+    if (id !== "gh-auth") assert.equal(setupRemedyFor(id, () => true), SETUP_DEPENDENCY_INFO[id].remedy, id);
+  }
+});
+
+test("a Setup reading is stamped with repository-clone, so a flag switch makes the dashboard re-read", () => {
+  assert.ok(SETUP_FLAG_INPUTS.includes("repository-clone"));
+  assert.equal(setupReadingFlags(() => false), undefined);
+  const on = setupReadingFlags((flag) => flag === "repository-clone");
+  assert.equal(on, setupFlagsKey((flag) => flag === "repository-clone"));
+  assert.notEqual(on, setupFlagsKey(() => false));
 });

@@ -17,6 +17,7 @@ import {
   RESIDENT_LIMITS,
   RESIDENT_MARKER_COLORS,
   RESIDENT_MARKER_LABEL_MAX,
+  RESIDENT_REMOTE_CONTROL_HARNESS_REFUSAL,
   defaultResidentMarkerLabel,
   newResidentMcpSettings,
   residentCadenceLabel,
@@ -24,6 +25,8 @@ import {
   residentLoops,
   residentMarkerColor,
   residentMcpRefKey,
+  residentRemoteControlOffered,
+  residentRemoteControlOn,
   type ResidentAgent,
   type ResidentMcpNativeSources,
   type ResidentMcpServerRef,
@@ -39,6 +42,7 @@ import { RepoCombobox } from "../components/RepoCombobox.tsx";
 import { fetchRepos } from "../lib/api.ts";
 import { ModelCatalogNotice, ModelCatalogOptions, useHarnessModelCatalogs } from "../model-catalog.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SpokenNameField } from "../components/SpokenNameField.tsx";
 import { rosterWithout, VoiceRosterContext } from "../lib/voice-roster.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -73,6 +77,8 @@ export interface ResidentEditorSectionProps {
   onCreatePersona?: () => void;
   /** The profile being edited, or null for a new one: its own roster entry is not a clash. */
   profileId?: string | null;
+  /** Copilot's editor: settings no system resident has (Remote Control, D27) are not drawn. */
+  systemResident?: boolean;
 }
 
 /**
@@ -529,7 +535,8 @@ function BoardSection({ draft, update, disabled }: ResidentEditorSectionProps): 
   );
 }
 
-function AuthoritySection({ draft, update, disabled }: ResidentEditorSectionProps): React.JSX.Element {
+function AuthoritySection({ draft, update, disabled, systemResident }: ResidentEditorSectionProps): React.JSX.Element {
+  const remoteControl = useFeatureFlag(REMOTE_CONTROL_FLAG_ID) && !systemResident;
   return (
     <div className="resident-fields">
       {draft.authority.inspectOtherSessions && (
@@ -552,7 +559,40 @@ function AuthoritySection({ draft, update, disabled }: ResidentEditorSectionProp
         from its session control menu. A launch from the browser, or from anywhere else, starts
         without session control and says so.
       </p>
+      {remoteControl && <ResidentRemoteControlField draft={draft} update={update} disabled={disabled} />}
     </div>
+  );
+}
+
+/**
+ * "Remote Control on while running" (`remote-control` preview; picked mock-up view 4): a checkbox
+ * after Control other sessions. Saving it newly on asks first (`ResidentRemoteControlConfirm`).
+ * Unavailable on a harness whose Agent SDK driver has no Remote Control.
+ */
+function ResidentRemoteControlField({ draft, update, disabled }: Pick<ResidentEditorSectionProps, "draft" | "update" | "disabled">): React.JSX.Element {
+  const offered = residentRemoteControlOffered(draft.execution.agent);
+  const on = offered && residentRemoteControlOn(draft);
+  return (
+    <>
+      <label className={`alert-row resident-authority resident-remote-control${offered ? "" : " is-unavailable"}`}>
+        <Tooltip label={offered
+          ? "Turn on Remote Control as each run starts, so you can reach it from claude.ai or the Claude app"
+          : RESIDENT_REMOTE_CONTROL_HARNESS_REFUSAL}>
+          <input
+            type="checkbox"
+            checked={on}
+            disabled={disabled || !offered}
+            onChange={(event) => update("remoteControl", { ...draft.remoteControl, onWhileRunning: event.target.checked })}
+          />
+        </Tooltip>
+        <span>Remote Control on while running</span>
+      </label>
+      <p className="field-hint">
+        {offered
+          ? "Each run turns on Remote Control when it starts, so you can steer it from claude.ai or the Claude app. Anyone signed in to your claude.ai account can open and steer each run of this resident. Turning it off on a running session lasts until that run ends."
+          : RESIDENT_REMOTE_CONTROL_HARNESS_REFUSAL}
+      </p>
+    </>
   );
 }
 
@@ -795,7 +835,7 @@ function ResidentLoopSection({ draft, update, disabled, spendUnavailable }: Resi
       <p id="resident-compaction-focus-hint" className="field-hint">{RESIDENT_COMPACTION_FOCUS_HINT}</p>
       <p className="field-hint">Compaction before wakes is active. Native backstop: {capabilitiesFor(draft.execution.agent).residentCompaction?.nativeBackstop ? "active" : "unavailable on this harness"}.</p>
       {loops
-        ? <p className="field-hint">Guardrails pause the resident. Clear a cap to disable it. Profile edits apply on the next launch.</p>
+        ? <p className="field-hint">Guardrails pause the resident. Clear a cap to disable it. Guardrail edits apply on the next launch.</p>
         : <p className="field-hint">On call, a turn that ends above the threshold is compacted while the resident stands by, and your next message restates its standing task. The loop's cadence and caps are kept for when you switch back to a loop.</p>}
     </div>
     <div className="resident-loop-limits">
@@ -1017,8 +1057,7 @@ function ActiveHoursSection({ draft, update, disabled }: ResidentEditorSectionPr
       <p className="field-hint resident-schedule-now" role="status">{scheduleNowLine(schedule, now)}</p>
       <p className="field-hint">
         While asleep the resident keeps running but gets no loop prompt and spends no tokens. A wake
-        that falls due waits for the next window. Your messages and Run now still reach it. Running
-        residents keep the hours they launched with.
+        that falls due waits for the next window. Your messages and Run now still reach it.
       </p>
     </div>
   );

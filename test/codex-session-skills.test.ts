@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { join, relative } from "node:path";
 import type { Catalog } from "../src/server/skills/catalog.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Codex session skills (`HARNESS_CAPABILITIES.codex.sessionSkills`): the terminal's private
@@ -70,7 +70,7 @@ function catalog(): Catalog {
 
 function cfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
   return {
-    enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
+    enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
     defaultSkillEnabled: true, globalInstall: false, skills: {}, generation: 4, generationAt: 0, ...over,
   };
 }

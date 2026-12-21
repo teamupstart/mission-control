@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { LineStrip } from "../src/web/components/LineStrip.tsx";
+import { LINE_STAGE_ICONS, LineStrip } from "../src/web/components/LineStrip.tsx";
+import { Icon } from "../src/web/components/Icon.tsx";
 import { LineDensityPanel } from "../src/web/components/LineDensityPanel.tsx";
 import { lineChoice, lineChoicePatch, nextLineDensity } from "../src/web/lib/line-density.ts";
 import type { LineDensity } from "../src/shared/protocol.ts";
@@ -239,11 +240,15 @@ test("each promoted sentence is attributed to its stage rather than joined into 
   // the same separator makes "4 working" and "Best of N" neighbours in one list and the
   // boundary between Working and Decide disappears.
   const html = renderCondensed(full);
-  const items = [...html.matchAll(/class="ls-urgent-item"><span class="ls-urgent-glyph">([^<]*)<\/span>([^<]*)</g)];
+  const items = [
+    ...html.matchAll(
+      /class="ls-urgent-item"><span class="ls-urgent-glyph" data-stage="([^"]+)"><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>([^<]*)</g,
+    ),
+  ];
   assert.equal(items.length, 2, "two amber stages should be two items");
-  // The glyph is the strip's own vocabulary for that stage, so the sentence points back at
+  // The icon carries the strip's own stage attribution, so the sentence points back at
   // the segment it came from.
-  assert.deepEqual(items.map((m) => m[1]), ["▶", "⧉"]);
+  assert.deepEqual(items.map((m) => m[1]), ["working", "decide"]);
   assert.deepEqual(items.map((m) => m[2]), ["1 needs you · 4 working", "Best of N · waiting on you"]);
 });
 
@@ -327,10 +332,55 @@ test("the settings panel offers all three choices over a live preview of the str
   for (const value of ["expanded", "condensed", "hidden"]) {
     assert.match(html, new RegExp(`name="line-density"( checked="")? value="${value}"`));
   }
+  assert.match(html, /name="line-density" checked="" value="hidden"/);
   assert.match(html, /<span class="layout-option-label">Disabled<\/span>/);
-  // The preview is the real strip, at the shipped default, carrying the fixture's stages -
-  // and kept out of the accessibility tree so the page does not grow a second Line.
+  // The preview is kept out of the accessibility tree so the page does not grow a second Line,
+  // and at the shipped default (Disabled) explains that no strip is drawn.
   assert.match(html, /class="line-preview-stage"[^>]*inert=""[^>]*aria-hidden="true"/);
-  assert.match(html, /<nav class="line is-condensed" aria-label="The Line">/);
-  assert.match(html, /aria-label="Backlog, 5 tasks waiting/);
+  assert.match(html, /class="line-preview-off">Nothing is drawn here\. The fleet starts directly under the top bar\.</);
+});
+
+test("LINE_STAGE_ICONS maps every stage to a distinct icon rendered in each stage button", () => {
+  assert.deepEqual(Object.keys(LINE_STAGE_ICONS).sort(), [...LINE_STAGES].sort());
+  assert.equal(
+    new Set(Object.values(LINE_STAGE_ICONS)).size,
+    LINE_STAGES.length,
+    "every Line stage must use its own distinct Lucide icon",
+  );
+  const html = render(full);
+  const glyphs = [
+    ...html.matchAll(/<span class="ls-glyph" aria-hidden="true">(<svg[\s\S]*?<\/svg>)<\/span>/g),
+  ].map((m) => m[1]);
+  assert.equal(glyphs.length, LINE_STAGES.length);
+  for (let i = 0; i < LINE_STAGES.length; i++) {
+    const stageId = LINE_STAGES[i]!;
+    const expected = renderToStaticMarkup(
+      createElement(Icon, { icon: LINE_STAGE_ICONS[stageId], size: "sm" }),
+    );
+    assert.equal(glyphs[i], expected, `stage ${stageId} must render LINE_STAGE_ICONS[${stageId}]`);
+  }
+});
+
+test("condensed urgent readouts carry data-stage and the stage's own icon across all six stages", () => {
+  const allUrgent: LineSummary = {
+    stages: LINE_STAGES.map((s) =>
+      stage({ stage: s, count: 1, sentence: `${s} needs review`, tone: "attention" }),
+    ),
+  };
+  const html = renderCondensed(allUrgent);
+  const items = [
+    ...html.matchAll(
+      /class="ls-urgent-item"><span class="ls-urgent-glyph" data-stage="([^"]+)">(<svg[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg>)<\/span>([^<]*)</g,
+    ),
+  ];
+  assert.equal(items.length, LINE_STAGES.length);
+  for (let i = 0; i < LINE_STAGES.length; i++) {
+    const stageId = LINE_STAGES[i]!;
+    const expectedSvg = renderToStaticMarkup(
+      createElement(Icon, { icon: LINE_STAGE_ICONS[stageId], size: "xs" }),
+    );
+    assert.equal(items[i]![1], stageId, `condensed urgent readout ${i} must carry data-stage=${stageId}`);
+    assert.equal(items[i]![2], expectedSvg, `condensed urgent readout ${stageId} must render its shared stage icon`);
+    assert.equal(items[i]![3], `${stageId} needs review`);
+  }
 });

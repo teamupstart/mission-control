@@ -6,6 +6,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { startOnHistory } from "../fixtures/achievements.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { countsFromTodayLine } from "../../src/shared/achievement-celebrations.ts";
 import type { AchievementsView } from "../../src/shared/achievements.ts";
@@ -35,7 +36,7 @@ import { voiceStateOff, type VoiceState } from "../../src/shared/voice.ts";
 test.describe.configure({ timeout: 150_000 });
 
 const EVIDENCE = artifactsDir("achievements-celebrations");
-const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk"] as const;
+const SKINS = ["default", "daylight", "paper", "blueprint", "neon-dusk", "orca-dark", "orca-light"] as const;
 
 async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
   const response = await fetch(`${daemon.baseURL}${path}`, {
@@ -60,10 +61,6 @@ async function capture(target: Page | Locator, name: string): Promise<void> {
 /** Wait for an element's own animations (a ribbon rising, a dialog opening) to settle. */
 async function settled(target: Locator): Promise<void> {
   await target.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
-}
-
-async function setFlag(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "achievements", enabled }, "PUT");
 }
 
 /**
@@ -168,10 +165,12 @@ const backOnSummary = (page: Page) => page.getByRole("dialog", { name: "Achievem
 const digestCard = (page: Page) => page.getByRole("dialog", { name: "While you were away" });
 const anyCelebration = (page: Page) => ribbon(page).or(levelUp(page)).or(backfillSummary(page)).or(backOnSummary(page));
 
-/** Seed, turn the preview on, and land on the fleet with the ✦ glyph drawn. */
+/**
+ * Start the tracker on `seed`'s history, as an installation that predates achievements
+ * (`startOnHistory`), and land on the fleet with the ✦ glyph drawn.
+ */
 async function open(page: Page, daemon: DaemonHandle, seed: () => void = () => undefined): Promise<void> {
-  seed();
-  await setFlag(daemon, true);
+  await startOnHistory(daemon, seed);
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expect(page.getByRole("banner").getByRole("button", { name: "Achievements", exact: true })).toBeVisible();
 }

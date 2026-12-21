@@ -8,6 +8,7 @@
 // It lives in its own table (`reports`) and outlives the session that posted it.
 
 import { spokenNameLabel, type SpokenNameIdentity } from "./voice-names.ts";
+import type { InboxWrittenDetail } from "./inbox/written-detail.ts";
 import { canMessage, type Messageable } from "./pane.ts";
 import { isShippingTaskKind } from "./task.ts";
 import type { ResidentRunSummary } from "./residents.ts";
@@ -45,6 +46,13 @@ export const REPORT_LIMITS = {
 /** How a report left to read. Null while it is unread. */
 export const REPORT_READ_BY = ["mark-read", "reply", "follow-up", "mark-all"] as const;
 export type ReportReadBy = (typeof REPORT_READ_BY)[number];
+
+/**
+ * How a report's originating operator request correlation was verified (`reports.request_link_source`).
+ * Append-only: pre-upgrade candidate rows have NULL and are never treated as verified proof.
+ */
+export const REPORT_REQUEST_LINK_SOURCES = ["explicit", "unique-open", "inherited"] as const;
+export type ReportRequestLinkSource = (typeof REPORT_REQUEST_LINK_SOURCES)[number];
 
 /** The operator's Mark read action, also available for a sole unread report without a drawn card. */
 export function markReportRead<T>(id: string, post: (path: string) => T): T {
@@ -156,6 +164,17 @@ export interface ReportItem {
   countedInDigestAt: number | null;
   /** The scout archive key it was published under (a later phase writes it). */
   publishedArchiveKey: string | null;
+  /**
+   * Verified originating operator request id (`focused-inbox` Phase 4). Present only when
+   * `focused-inbox` is active, correlation was verified (never pre-upgrade unverified candidates),
+   * and this is not a Mission Control notice. Never exposes raw binding identity.
+   */
+  linkedRequestId?: string;
+  /**
+   * Opaque conversation key (`conv:<hash>` or `req:<hash>`) verified for `linkedRequestId`.
+   * Present alongside `linkedRequestId` under `focused-inbox`; never exposes raw `caller_identity`.
+   */
+  linkedConversationKey?: string;
 }
 
 export const REPORT_ID_PATTERN = /^r-[1-9][0-9]*$/;
@@ -209,16 +228,15 @@ export function reportUpdatedNote(version: number): string | null {
  * Settings > Reports (`reports.guidance`), and what Reset to default puts back.
  */
 export const DEFAULT_REPORT_GUIDANCE =
-  "Post a report when your operator asked you for one, or when you have finished something they " +
-  "must read in order to act: a diagnosis, the result of an investigation, a summary of work to " +
-  "review.";
+  "Post a report when your operator asked you for one, or when they ask for a status update or " +
+  "an update of some sort. If they ask for a scout, the scout should be the report.";
 
 /**
- * The fixed half of the when-to-report paragraph, which no edit replaces: progress belongs on
- * `report_status`, and anything urgent or anything the operator must decide is a question.
+ * The fixed half of the when-to-report paragraph. Unsolicited progress goes to `report_status`,
+ * and anything urgent or anything the operator must decide is a question.
  */
 export const REPORT_GUIDANCE_RULES =
-  "Do not post progress here; use report_status for that. Anything urgent, or anything " +
+  "Use report_status for unsolicited progress updates. Anything urgent, or anything " +
   "that needs the operator's decision, is a question: use request_input instead.";
 
 /**
@@ -240,9 +258,51 @@ export function effectiveReportGuidance(stored: string | null | undefined): stri
   return text ? text : DEFAULT_REPORT_GUIDANCE;
 }
 
-/** The when-to-report paragraph `post_report`'s description carries, for a stored guidance. */
-export function postReportGuidance(stored: string | null | undefined): string {
-  return `${effectiveReportGuidance(stored)} ${REPORT_GUIDANCE_RULES}`;
+/**
+ * Effective Report writing style guidance appended under the `focused-inbox` preview, separate
+ * from the operator's editable when-to-post text (`DEFAULT_REPORT_GUIDANCE`) so the full
+ * 2,000-character custom budget and fixed progress/decision rules stay intact.
+ */
+const REPORT_STYLE_PREAMBLE =
+  "When posting a report under the guidance above (such as requested results or review-worthy findings), " +
+  "update the same unread result with replaces instead of posting a second one.";
+
+const REPORT_STYLE_PRECEDENCE =
+  "The operator's posting instructions above and any explicit request for more or less detail take priority.";
+
+const REPORT_STYLE_TARGETS: Record<InboxWrittenDetail, { label: string; target: string }> = {
+  concise: {
+    label: "Concise",
+    target:
+      "Lead with the outcome, consequence, and next action in up to two short sentences, plus only indispensable evidence such as links, paths, or caveats.",
+  },
+  detailed: {
+    label: "Detailed",
+    target:
+      "Lead with the outcome, consequence, and next action, then add methods, key findings, limits, and verification in around five sentences plus supporting evidence.",
+  },
+};
+
+function composeReportStyle(detail: InboxWrittenDetail): string {
+  const { label, target } = REPORT_STYLE_TARGETS[detail];
+  return `Writing style (${label}): ${REPORT_STYLE_PREAMBLE} ${target} ${REPORT_STYLE_PRECEDENCE}`;
+}
+
+export const REPORT_STYLE_GUIDANCE: Record<InboxWrittenDetail, string> = {
+  concise: composeReportStyle("concise"),
+  detailed: composeReportStyle("detailed"),
+};
+
+/** The Report writing style paragraph in force for a written detail preference. */
+export function effectiveReportStyle(detail: InboxWrittenDetail): string {
+  return REPORT_STYLE_GUIDANCE[detail];
+}
+
+/** The when-to-report paragraph `post_report`'s description carries, with optional style guidance. */
+export function postReportGuidance(stored: string | null | undefined, style?: string | null): string {
+  const base = `${effectiveReportGuidance(stored)} ${REPORT_GUIDANCE_RULES}`;
+  const trimmedStyle = style?.trim();
+  return trimmedStyle ? `${base} ${trimmedStyle}` : base;
 }
 
 /** The paragraph with the default guidance: what the tool says when the daemon does not answer. */

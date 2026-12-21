@@ -20,7 +20,7 @@ One pull request per phase, to `main`, behind the `headless-mode` flag. No stack
 | Phase | File | Minimum scope | Starts after | Merges after | Gate |
 |---|---|---|---|---|---|
 | P8 | `phase-8-mod-core-and-glance-layer.md` | mod adapter, host, client, flag following, inbox poll, toasts, band with its `1 Open` button, banner, the real `paneOpen` and `paneClose`, **opens the pane at session start**, `mod-calls` smoke check | P5 merged | P5 | none (S14, S18, S19 soft) |
-| P11 | `phase-11-mod-dispatch-flows-and-tool.md` | `/mission-dispatch` (fast path, description, confirm), `inbox`, `check` and `pane` arguments, `start_dispatch` tool, launcher part gated | P8 merged | P8 | S10 or S11 for the launcher part only |
+| P11 | `phase-11-mod-dispatch-flows-and-tool.md` | `/mission-control-dispatch` (fast path, description, confirm), `inbox`, `check` and `pane` arguments, `start_dispatch` tool, launcher part gated | P8 merged | P8 | S10 or S11 for the launcher part only |
 | P12 | `phase-12-mission-control-pane.md` | the pane: **Needs you** (`i`, first) and **Tasks** (`t`) always, and **Workflows** (`w`), **Residents** (`r`) and chat inside Needs you whenever `headless-mode` is on (spec v22 and v23, D63); answer in place, approve a plan with Enter on the focused button, and request changes in the pane; docked and inline forms | P8 merged | P8 | none (S21, S22 soft) |
 | P14 | `phase-14-setup-doctor-and-mod-install.md` | `mctl setup` and `mctl doctor` reduced to: find `claude`, stage and install the mod, version probe, daemon and flag check; plus the Claude-session loop proof | P8 merged | P11 and P12 | none (S17, S18 soft) |
 
@@ -43,7 +43,7 @@ P14 starts with P11 and P12 (staging and install need only P8) and merges last. 
 - After P5 (built, not visible): the daemon can build dialog pages, drafts and a banner.
 - After P8: with the mod loaded by hand (`claude --plugin-dir dist/mod/mission-control`, or the fake host), Claude launches with the banner and the pane open to a placeholder, and the mod follows the flag, polls the inbox, and shows toasts, the band with `1`, and the status entry.
 - After P12: the pane shows what is happening as Claude launches: Needs you (waiting, blocked) first, then Tasks (running, ready, queued, with the workflow stage line). They answer a question, approve a plan (two presses, with the revision on the button) or request changes, in the pane.
-- After P11: `/mission-dispatch` and the `start_dispatch` tool start a task; `/mission-dispatch inbox`, `check` and `pane` open the pane. The loop is complete for a hand-loaded mod.
+- After P11: `/mission-control-dispatch` and the `start_dispatch` tool start a task; `/mission-control-dispatch inbox`, `check` and `pane` open the pane. The loop is complete for a hand-loaded mod.
 - After P14: `mctl setup` installs the mod on a clean machine, `mctl doctor` names what is wrong, and the automated loop test runs. This is the real end-to-end state.
 
 ## 4. Rules for every phase
@@ -56,7 +56,7 @@ P14 starts with P11 and P12 (staging and install need only P8) and merges last. 
 6. No em dash in prose. No generated-file edits. No evidence artifacts committed.
 7. Open a reviewable pull request through the pull-request skill and follow it to green CI.
 8. A hard gate is satisfied only by the owner's answer posted to Commonroom. The only hard gate left is S10 or S11 for P11's launcher part: without it the launcher stays off and the rest of P11 merges. Soft spikes never block a merge; the pull request says which answers it used or that none was recorded.
-9. Design rules from the spike review: no Alt+I and no second overlay pane (neither works in Claude Code 2.1.329); one pane, with Needs you as its first tab; the band's digit `1` button, `/mission-dispatch inbox` and `ctrl+x tab` then a letter reach it; there is no status entry (spec v22); plan approval is a focused button confirmed with Enter showing the revision; a visible Back button beside Esc.
+9. Design rules from the spike review: no Alt+I and no second overlay pane (neither works in Claude Code 2.1.329); one pane, with Needs you as its first tab; the band's digit `1` button, `/mission-control-dispatch inbox` and `ctrl+x tab` then a letter reach it; there is no status entry (spec v22); plan approval is a focused button confirmed with Enter showing the revision; a visible Back button beside Esc.
 
 ## 5. Sizing
 

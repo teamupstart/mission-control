@@ -10,7 +10,7 @@ import {
   SETTINGS_BACKUP_DOMAINS,
   SETTINGS_BACKUP_DOMAIN_IDS,
 } from "../src/shared/settings-backup-domains.ts";
-import { SkillsConfigSchema } from "../src/shared/protocol.ts";
+import { SkillsConfigSchema } from "../src/shared/skills-config.ts";
 import { getAppConfig } from "../src/server/db.ts";
 import { SETTINGS_BACKUP_CATALOGS } from "../src/server/settings-backups/catalogs.ts";
 import {
@@ -24,6 +24,7 @@ import {
 } from "../src/web/lib/settings-search.ts";
 import { ACTIONS } from "../src/web/lib/keybindings.ts";
 import { AGENT_TYPES } from "../src/shared/types.ts";
+import { capabilitiesFor } from "../src/shared/harness-capabilities.ts";
 
 // Every preview on: a control behind a flag is a Settings control all the same.
 const SETTINGS_CONTROLS = settingsControls({ enableAll: true, overrides: {} });
@@ -36,7 +37,7 @@ test("every Settings control declares backup coverage or an explicit reason", ()
         assert.ok(SETTINGS_BACKUP_DOMAIN_IDS.includes(domain), `${control.id} names ${domain}`);
       }
     } else {
-      assert.match(control.backup.reason, /^(read-only|operational-action|derived-status)$/);
+      assert.match(control.backup.reason, /^(read-only|operational-action|derived-status|machine-local)$/);
     }
   }
 });
@@ -110,6 +111,10 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "cost",
       "costOtelLastSeen",
       "costTelemetryEnabledAt",
+      // The slugs `GET /dispatch/catalog/:name` has handed out (`mctl get`), by item identity.
+      // `operational` with NO backup domain: it names this install's ids and paths, so a restore
+      // never rebinds them.
+      "dispatch.catalog.slugs",
       // Headless mode's launcher prompt. `operational` with NO backup domain, so a restore never
       // changes it and the settings backup contract stays as it was.
       "dispatch.launcher.prompt",
@@ -119,6 +124,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "foreman.lease",
       "harnesses",
       "inspector",
+      "installation.predatesNamePrompt",
       "instructions.standing",
       // Whether this Mac should be kept awake. `operational` with NO backup domain: a snapshot
       // restored from another installation must not hold a laptop awake.
@@ -128,6 +134,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
       // restored: it names this machine's live processes.
       "pause.state",
       "pipelines",
+      "repoClone",
       "repoIndex",
       // Settings > Reports' guidance for when an agent posts a report (`inbox` flag).
       "reports",
@@ -162,11 +169,23 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "telemetry.organization",
       "telemetry.runtime",
       "terminals",
+      // The one-time Trusted folders offer has been answered, or never applies (a fresh install).
+      // `operational` with NO backup domain: a restore must neither hide nor bring back the offer.
+      "trustedFolders.offer",
       "ui",
       // Voice settings, edited in Settings > Voice. `muted` is operational and never restored.
       "voice",
+      // Durable content-free voice Reply rollback epoch, held-completion, and toggle fences.
+      // `operational` with NO backup domain: it tracks this daemon's local database rows.
+      "voice.replyFence",
       "workflows",
+      // Whether the operator has set Live delivery, so `mctl setup` turns it on only the first time.
+      // `operational` with NO backup domain: a restore must not make an opt-out look unset.
+      "workflows.liveDeliverySet",
       "worktrees",
+      // Automatic worktree cleanup's run history, last-day totals, restored paths and notice
+      // digest. `operational`, never restored: it records what happened to this machine's disk.
+      "worktrees.sweep",
     ],
   );
 
@@ -195,16 +214,20 @@ test("the initial app_config key and value-class partition is pinned", () => {
       assert.ok(Object.values(entry.classification.fields).every((value) => value === "setting"));
     }
   }
-  // Every UI field is a setting except the two achievements keys, which stay `operational` until
-  // Settings > Achievements gives them an owner (achievements Phase 4).
+  // Keep name prompt, card and achievement history local across restores.
   assert.equal(APP_CONFIG_ENTRIES.ui.classification.kind, "fields");
   if (APP_CONFIG_ENTRIES.ui.classification.kind === "fields") {
-    const { achievementsEnabled, achievementsChime, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    const { achievementsEnabled, achievementsChime, namePromptSeen, whatsNewSeen, shapingSignInReminders, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    assert.equal(namePromptSeen, "operational");
+    assert.equal(whatsNewSeen, "operational");
+    // Another machine's Remind me tomorrow must not silence this one's lapse banner.
+    assert.equal(shapingSignInReminders, "operational");
     assert.deepEqual({ achievementsEnabled, achievementsChime }, { achievementsEnabled: "operational", achievementsChime: "operational" });
     assert.ok(Object.values(uiSettings).every((value) => value === "setting"));
   }
   assert.deepEqual(APP_CONFIG_ENTRIES.skills.classification.fields, {
     alwaysDraftPr: "setting",
+    pullRequestSkillMarkdown: "setting",
     enabled: "setting",
     defaultSkillEnabled: "setting",
     globalInstall: "setting",
@@ -236,6 +259,10 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.equal(APP_CONFIG_ENTRIES.costOtelLastSeen.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.liveDeliverySet.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.liveDeliverySet.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.shapingSignIn.classification.valueClass, "operational");
@@ -282,6 +309,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     enabled: true,
     defaultSkillEnabled: true,
     alwaysDraftPr: true,
+    pullRequestSkillMarkdown: "## Impact",
     commitPlanHtml: true,
     planStorage: "local",
     grillFirstKinds: ["plan"],
@@ -293,6 +321,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     enabled: true,
     defaultSkillEnabled: true,
     alwaysDraftPr: true,
+    pullRequestSkillMarkdown: "## Impact",
     commitPlanHtml: true,
     planStorage: "local",
     grillFirstKinds: ["plan"],
@@ -319,8 +348,9 @@ test("generated Settings controls inherit backup coverage in their generators", 
     assert.deepEqual(control?.backup, { kind: "domain", domains: ["ui"] });
   }
   for (const agent of AGENT_TYPES) {
-    const control = SETTINGS_CONTROLS.find((candidate) => candidate.id === `harness-${agent}`);
-    assert.deepEqual(control?.backup, { kind: "domain", domains: ["harnesses"] });
+    const control = ALL_SETTINGS_CONTROLS.find((candidate) => candidate.id === `harness-${agent}`);
+    if (capabilitiesFor(agent).interactiveDispatchOnly) assert.equal(control, undefined);
+    else assert.deepEqual(control?.backup, { kind: "domain", domains: ["harnesses"] });
   }
 });
 
@@ -347,6 +377,15 @@ test("the Trust matrix declares every persisted grant source", () => {
     "inspector",
     "shipping",
   ));
+});
+
+test("Trusted folders declares the allowlists a folder is written to and the index it joins", () => {
+  // A trusted folder is one entry in the Foreman, Workflows and GitHub Inspector allowlists
+  // (never Shipping's), and a typed folder outside the index is indexed in the same write.
+  const folders = ALL_SETTINGS_CONTROLS.find((control) => control.id === "trusted-folders");
+  assert.deepEqual(folders?.backup, backupDomains("foreman", "workflow-policy", "inspector", "repo-index"));
+  assert.equal(folders?.featureFlag, "trusted-folders");
+  assert.equal(folders?.anchor, "trust/folders");
 });
 
 function compileTimeCoverageContracts(): void {

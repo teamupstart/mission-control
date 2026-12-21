@@ -1,7 +1,18 @@
+import type { SnoozedReminder } from "@shared/inbox/fold.ts";
+import { repoLeaf } from "./format.ts";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
+import { inboxListPreview } from "@shared/inbox/preview.ts";
+import {
+  buildReplyGroupLocalSummary,
+  replyBatchSnapshotToken,
+  voiceReplyGroupCardKey,
+  voiceReplyGroupKey,
+  type ReplyGroupLocalSummary,
+} from "@shared/inbox/reply-groups.ts";
+import { DEFAULT_INBOX_WRITTEN_DETAIL, type InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReportItem } from "@shared/reports.ts";
-import { replyTitle } from "@shared/voice-replies.ts";
-import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
+import { replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
+import type { AttentionFold, AttentionItem } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
 
@@ -43,21 +54,25 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "parked_finalization",
 ]);
 
-export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedStuck" | "pinned", string> = {
+export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedReminder" | "pinned", string> = {
   ensemble_decision: "Decision",
   session_reviews: "Question",
+  authoring_card: "Approval",
+  workflow_run: "Workflow run",
   session_control_request: "Permission",
   session_dialog: "Parked on a menu",
   pipeline_commission: "Pipeline",
   pipeline_halt: "Pipeline halt",
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
+  session_context: "Did not fit",
   parked_finalization: "Stuck finalization",
+  worktree_cleanup: "Worktree cleanup",
   launch_failure: "Did not start",
   voice_replies: "Reply",
   agent_reports: "Report",
   snoozed: "Snoozed",
-  snoozedStuck: "Snoozed",
+  snoozedReminder: "Snoozed",
   pinned: "Report",
 };
 
@@ -66,6 +81,8 @@ interface EntryBase {
   key: string;
   group: InboxSplitGroup;
   title: string;
+  /** Optional single-line preview under `focused-inbox` for Replies and Reports. */
+  preview?: string | null;
   /** When it arrived, for the age column; null when the row carries no time. */
   at: number | null;
 }
@@ -86,9 +103,7 @@ export type InboxSplitEntry =
       aliases: readonly string[];
     })
   | (EntryBase & { type: "snoozed"; group: "snoozed"; snoozed: SnoozedQuestion })
-  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` preview. The fold lists
-  // it (`snoozedStuck`) only while its stall persists and the Stuck category is on.
-  | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
+  | (EntryBase & { type: "snoozedReminder"; group: "snoozed"; reminder: SnoozedReminder })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
 
 /**
@@ -101,13 +116,14 @@ export function entrySubjectKey(entry: InboxSplitEntry): string | null {
       return entry.report.sessionId;
     case "snoozed":
       return entry.snoozed.session.id;
-    case "snoozedStuck":
-      return entry.stuck.session.id;
+    case "snoozedReminder":
+      return entry.reminder.session.id;
     case "item": {
       const { item } = entry;
       if ("session" in item) return item.session.id;
+      if (item.kind === "authoring_card") return item.review.sessionId;
       if (item.kind === "agent_reports") return item.reports[0]?.sessionId ?? null;
-      if (item.kind === "voice_replies") return item.replies[0]?.sessionId ?? null;
+      if (item.kind === "voice_replies") return item.replies.at(-1)?.sessionId ?? item.replies[0]?.sessionId ?? null;
       return null;
     }
   }
@@ -129,8 +145,12 @@ function itemTitle(item: AttentionItem): string {
   switch (item.kind) {
     case "ensemble_decision":
       return "Every candidate has settled";
+    case "workflow_run":
+      return [item.run.workflowName, item.run.repoRoot && repoLeaf(item.run.repoRoot), item.attention.cause].filter(Boolean).join(" · ");
     case "session_reviews":
       return item.reviews[0]?.title ?? "Question";
+    case "authoring_card":
+      return item.review.title;
     case "session_control_request":
       return "Asks to control your other sessions";
     case "session_dialog":
@@ -143,21 +163,92 @@ function itemTitle(item: AttentionItem): string {
       return item.activity ?? "Reported that it is waiting on you";
     case "session_stuck":
       return STUCK_RULE_LABELS[item.stall.kind];
+    case "session_context":
+      return "Its last turn did not fit the model's context window";
     case "parked_finalization":
       return item.error;
+    case "worktree_cleanup": {
+      const count = item.state.issues.length;
+      return `${count} ${count === 1 ? "worktree needs" : "worktrees need"} your decision`;
+    }
     case "launch_failure":
       return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
     case "voice_replies":
-      return item.replies[0] ? replyTitle(item.replies[0].text) : "Reply";
+      return item.replies.at(-1) ? replyTitle(item.replies.at(-1)!.text) : "Reply";
     case "agent_reports":
       return item.reports[0]?.title ?? "Report";
   }
 }
 
 function itemAt(item: AttentionItem): number | null {
+  if (item.kind === "workflow_run") return item.attention.since;
   if (item.kind === "session_stuck") return item.stall.since ?? null;
+  if (item.kind === "session_context") return item.notice.at;
+  if (item.kind === "worktree_cleanup") {
+    const earliestDetected = item.state.issues.reduce<number | null>(
+      (min, issue) => (min === null || issue.detectedAt < min ? issue.detectedAt : min),
+      null,
+    );
+    return item.state.qaHistory.at(-1)?.answeredAt ?? earliestDetected ?? item.state.lastSweepAt ?? null;
+  }
+  if (item.kind === "authoring_card") return item.review.createdAt;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
   return null;
+}
+
+interface CachedListPreview {
+  text: string;
+  title: string;
+  detail: InboxWrittenDetail;
+  preview: string | null;
+}
+
+// Reuse list-row previews across unrelated Inbox renders while keeping cache lifetimes bound to
+// the underlying Reply/Report objects.
+const listPreviewCache = new WeakMap<object, CachedListPreview>();
+
+function cachedListPreview(
+  owner: object,
+  text: string,
+  detail: InboxWrittenDetail,
+  title: string,
+): string | null {
+  const hit = listPreviewCache.get(owner);
+  if (hit && hit.text === text && hit.title === title && hit.detail === detail) return hit.preview;
+  const preview = inboxListPreview(text, detail, title);
+  listPreviewCache.set(owner, { text, title, detail, preview });
+  return preview;
+}
+
+const MAX_GROUP_SUMMARY_CACHE = 256;
+const groupSummaryCache = new Map<string, ReplyGroupLocalSummary>();
+
+/**
+ * Bounded cache for local conversation summaries, keyed strictly by opaque groupKey + snapshot
+ * token + writtenDetail so ANY membership change (arrival, removal during composition, follow-up
+ * stamp, truncation, or detail toggle) invalidates immediately.
+ */
+export function cachedReplyGroupSummary(
+  groupKey: string,
+  snapshotToken: string,
+  replies: readonly VoiceReplyItem[],
+  detail: InboxWrittenDetail,
+): ReplyGroupLocalSummary {
+  const cacheKey = `${groupKey}|${snapshotToken}|${detail}`;
+  const hit = groupSummaryCache.get(cacheKey);
+  if (hit) return hit;
+  const summary = buildReplyGroupLocalSummary(replies, detail);
+  if (groupSummaryCache.size >= MAX_GROUP_SUMMARY_CACHE) {
+    const oldest = groupSummaryCache.keys().next().value;
+    if (oldest !== undefined) groupSummaryCache.delete(oldest);
+  }
+  groupSummaryCache.set(cacheKey, summary);
+  return summary;
+}
+
+/** Clear cached group summaries (e.g. on preview shutdown or reconnect). */
+export function clearReplyGroupSummaryCache(): void {
+  groupSummaryCache.clear();
 }
 
 /**
@@ -168,7 +259,10 @@ export function inboxSplitEntries(
   fold: AttentionFold,
   snoozed: readonly SnoozedQuestion[],
   pinned: ReportItem | null,
+  options?: { focusedInbox?: boolean; writtenDetail?: InboxWrittenDetail },
 ): InboxSplitEntry[] {
+  const focusedInbox = options?.focusedInbox === true;
+  const writtenDetail = options?.writtenDetail ?? DEFAULT_INBOX_WRITTEN_DETAIL;
   const answer: InboxSplitEntry[] = [];
   const elsewhere: InboxSplitEntry[] = [];
   const notices: InboxSplitEntry[] = [];
@@ -192,14 +286,35 @@ export function inboxSplitEntries(
       continue;
     }
     if (item.kind === "voice_replies") {
-      // One entry per Reply, under the Replies heading, ahead of Reports as the fold orders them.
+      if (focusedInbox || item.conversationGrouped) {
+        if (item.replies.length === 0) continue;
+        const groupKey = item.groupKey ?? voiceReplyGroupKey(item.replies[0]!);
+        const cardKey = item.conversationGrouped ? item.id : voiceReplyGroupCardKey(groupKey);
+        const snapshotToken = item.snapshotToken ?? replyBatchSnapshotToken(groupKey, item.replies);
+        const summary = cachedReplyGroupSummary(groupKey, snapshotToken, item.replies, writtenDetail);
+        read.push({
+          type: "item",
+          key: cardKey,
+          group: "read",
+          item: { ...item, groupKey, conversationGrouped: true, snapshotToken },
+          title: summary.listTitle,
+          ...(summary.listPreview ? { preview: summary.listPreview } : {}),
+          at: summary.latest.reply.filedAt,
+          position: item.replies.length > 1 ? `${item.replies.length} unread replies` : null,
+          unread: true,
+          aliases: item.replies.map((reply) => "voice-reply:" + reply.id),
+        });
+        continue;
+      }
+      // Legacy mode (`focused-inbox` off): one entry per Reply, ahead of Reports.
       for (const reply of item.replies) {
+        const title = replyTitle(reply.text);
         read.push({
           type: "item",
           key: "voice-reply:" + reply.id,
           group: "read",
           item: { ...item, replies: [reply] },
-          title: replyTitle(reply.text),
+          title,
           at: reply.filedAt,
           position: null,
           unread: true,
@@ -210,17 +325,24 @@ export function inboxSplitEntries(
     }
     if (item.kind === "agent_reports") {
       for (const report of item.reports) {
+        const preview = focusedInbox ? cachedListPreview(report, report.body, writtenDetail, report.title) : undefined;
+        const pairedReply = focusedInbox ? item.pairedReplies?.[report.id] ?? null : null;
         // Keyed by chain, so a report replaced under the operator keeps its place and selection.
         read.push({
           type: "item",
           key: `report:${report.rootId}`,
           group: "read",
-          item: { ...item, reports: [report] },
+          item: {
+            ...item,
+            reports: [report],
+            pairedReplies: pairedReply ? { [report.id]: pairedReply } : undefined,
+          },
           title: report.title,
+          ...(preview ? { preview } : {}),
           at: report.createdAt,
-          position: null,
+          position: pairedReply ? "+ reply" : null,
           unread: report.readAt === null,
-          aliases: [],
+          aliases: pairedReply ? ["voice-reply:" + pairedReply.id] : [],
         });
       }
       continue;
@@ -246,14 +368,15 @@ export function inboxSplitEntries(
     title: entry.review.title,
     at: entry.review.createdAt,
   }));
-  for (const stuck of fold.snoozedStuck ?? []) {
+  const reminders = [...fold.snoozedStuck ?? [], ...fold.snoozedWorkflowRuns ?? []];
+  for (const reminder of reminders.sort((a, b) => a.until - b.until)) {
     later.push({
-      type: "snoozedStuck",
-      key: `snoozed:${stuck.id}`,
+      type: "snoozedReminder",
+      key: `snoozed:${reminder.id}`,
       group: "snoozed",
-      stuck,
-      title: STUCK_RULE_LABELS[stuck.stall.kind],
-      at: stuck.stall.since ?? null,
+      reminder,
+      title: reminder.kind === "workflow_run" ? reminder.run.workflowName : STUCK_RULE_LABELS[reminder.stall.kind],
+      at: reminder.kind === "workflow_run" ? reminder.attention.since : reminder.stall.since ?? null,
     });
   }
   // One row per report: a notification's report the Reports rows already hold (its chain is
@@ -266,8 +389,9 @@ export function inboxSplitEntries(
     const row = read[chainRow]!;
     if (row.type === "item" && entryReport(row)?.id !== pinned.id) read[chainRow] = { ...row, aliases: [...row.aliases, pinned.id] };
   }
+  const pinnedPreview = pinned && focusedInbox ? cachedListPreview(pinned, pinned.body, writtenDetail, pinned.title) : undefined;
   const top: InboxSplitEntry[] = pinned && chainRow < 0
-    ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, at: pinned.createdAt }]
+    ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, ...(pinnedPreview ? { preview: pinnedPreview } : {}), at: pinned.createdAt }]
     : [];
   return [...top, ...answer, ...elsewhere, ...notices, ...read, ...later];
 }
@@ -367,6 +491,17 @@ export function inboxStepDelta(
   return event.key === "ArrowDown" ? 1 : -1;
 }
 
+/** Snapshot of the split Inbox view so navigating to Inbox settings and returning preserves state. */
+export interface InboxViewBookmark {
+  tab: InboxSplitTab;
+  selected: string | null;
+  detail: boolean;
+  listScrollTop: number;
+  paneScrollTop: number;
+  /** The invoking control to re-focus when returning from Settings > Inbox, if still available. */
+  focusTarget?: "inbox-settings" | "selected-row";
+}
+
 /**
  * How the Inbox was asked to open: App's inbox state.
  *
@@ -382,6 +517,8 @@ export interface InboxOpen {
   sessionTargeted?: boolean;
   /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
   focusEntryKey?: string;
+  /** Restored split-view state when returning from Settings > Inbox. */
+  restoreView?: InboxViewBookmark;
 }
 
 /** Which order `initialSplitKey` picks by, and the review an Answer asked for. */
@@ -397,10 +534,12 @@ export interface InitialSplitOptions {
 /** The kinds of row that hold an action for one session (`item.session`). */
 const SESSION_ACTION_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "session_reviews",
+  "workflow_run",
   "session_control_request",
   "session_dialog",
   "session_blocked",
   "session_stuck",
+  "session_context",
 ]);
 
 /** Whether an entry is a listed row holding an action for `sessionId`. A report or a snoozed row never is. */
@@ -428,7 +567,12 @@ export function initialSplitKey(
   openReportId: string | null,
   options: InitialSplitOptions = {},
 ): string | null {
-  if (options.focusEntryKey && entries.some((entry) => entry.key === options.focusEntryKey)) return options.focusEntryKey;
+  if (options.focusEntryKey) {
+    const exact = entries.find((entry) =>
+      entry.key === options.focusEntryKey
+      || (entry.type === "item" && entry.aliases.includes(options.focusEntryKey!)));
+    if (exact) return exact.key;
+  }
   if (options.sessionTargeted) {
     const asked = options.focusReviewId ? `review:${options.focusReviewId}` : null;
     if (asked && entries.some((entry) => entry.key === asked)) return asked;
@@ -452,7 +596,7 @@ export function initialSplitKey(
 
 /**
  * The question whose heading takes focus when the Inbox opens: the focused session's first
- * question, as the Inbox has always done, only with the `inbox-title-bar` preview off. Under the
+ * question, as the Inbox has always done, only with the `inbox-title-bar` flag off. Under the
  * preview no heading takes focus; `InboxSplitView` focuses the selected row or the pane instead.
  */
 export function initialQuestionFocusId(
@@ -465,6 +609,120 @@ export function initialQuestionFocusId(
     if (item.kind === "session_reviews" && item.session.id === focusSessionId) return item.reviews[0]?.id;
   }
   return undefined;
+}
+
+/** The paired Reply attached to a Report entry, if any (`focused-inbox` Phase 4). */
+export function entryPairedReply(entry: InboxSplitEntry | undefined): VoiceReplyItem | null {
+  if (!entry || entry.type !== "item" || entry.item.kind !== "agent_reports") return null;
+  const report = entry.item.reports[0];
+  if (!report) return null;
+  return entry.item.pairedReplies?.[report.id] ?? null;
+}
+
+/** Whether an entry holds the voice Reply `replyId` (standalone, in a group, or paired with a Report). */
+export function entryHoldsReply(entry: InboxSplitEntry, replyId: string): boolean {
+  if (entry.type !== "item") return false;
+  if (entry.item.kind === "voice_replies") {
+    return entry.item.replies.some((reply) => reply.id === replyId);
+  }
+  if (entry.item.kind === "agent_reports") {
+    return entryPairedReply(entry)?.id === replyId;
+  }
+  return false;
+}
+
+/** Extract the original Reply ID from a deep-link entry key (`voice-reply:<id>`), or null. */
+export function extractReplyDeepLinkId(focusEntryKey: string | null | undefined): string | null {
+  if (!focusEntryKey?.startsWith("voice-reply:")) return null;
+  const id = focusEntryKey.slice("voice-reply:".length);
+  return id || null;
+}
+
+/** The Reply ids the selected card has held, kept for as long as that card stays selected. */
+export interface RetainedReplyIds {
+  readonly key: string | null;
+  readonly ids: readonly string[];
+}
+
+/**
+ * Remember every Reply a selected card has held while it stays selected, so a Reply that left the
+ * card (a peer window cleared it) still counts when the Inbox decides whether to close over its
+ * saved draft. Selecting another card starts over.
+ */
+export function retainSelectedReplyIds(
+  previous: RetainedReplyIds,
+  key: string,
+  current: readonly string[],
+): RetainedReplyIds {
+  if (previous.key !== key) return { key, ids: current };
+  const merged = new Set([...previous.ids, ...current]);
+  return merged.size === previous.ids.length ? previous : { key, ids: [...merged] };
+}
+
+/**
+ * Whether to tell the operator that a linked Reply is unavailable. Only a link that never resolved
+ * in this open: a Reply that was listed and then left (the operator cleared it, or it expired) is
+ * not an unavailable link, and saying so right after their own Mark read would be wrong.
+ *
+ * @param seen The Reply id this open has already seen listed, if any.
+ */
+export function deepLinkReplyUnavailable(input: {
+  deepLinkReplyId: string | null;
+  listed: boolean;
+  seen: string | null;
+}): boolean {
+  return input.deepLinkReplyId !== null && !input.listed && input.seen !== input.deepLinkReplyId;
+}
+
+/** What the Inbox decides when the selected entry settles away and leaves it with nothing to list. */
+export interface EmptyCloseStart {
+  /** Close now: nothing is left to read and no saved draft depends on this view. */
+  closeNow: boolean;
+  /** Hold the close until these Replies' saved drafts are cleared; null when not holding. */
+  hold: readonly string[] | null;
+}
+
+/**
+ * The decision made on the render where a Send reply or Follow-up settled the selected entry and
+ * emptied the Inbox. A vanished Reply (or group member) with a saved draft must never close the
+ * Inbox over that draft: when every matching draft is a send or follow-up that is still being
+ * cleared, hold the close until they clear. Any other saved draft keeps the Inbox open for good.
+ * Nothing happens unless the operator's own submit emptied a live (not held) fold.
+ */
+export function startEmptyCloseHold(input: {
+  /** The settle emptied the whole inbox. */
+  emptied: boolean;
+  /** The fold is held (dismissals unreadable), so an empty list is not a real empty. */
+  held: boolean;
+  /** The operator's last submit was on the entry that just left. */
+  submittedIsSelected: boolean;
+  /** Any saved draft exists for a Reply of the vanished entry, matched live or by id. */
+  preservedDraft: boolean;
+  /** The live saved drafts for the vanished entry's Replies, with why each was saved. */
+  matchedPreserved: readonly { replyId: string; reason: string | null }[];
+}): EmptyCloseStart {
+  if (!input.emptied || input.held || !input.submittedIsSelected) return { closeNow: false, hold: null };
+  if (!input.preservedDraft) return { closeNow: true, hold: null };
+  const matched = input.matchedPreserved;
+  if (matched.length > 0 && matched.every((draft) => draft.reason === "reply" || draft.reason === "follow-up")) {
+    return { closeNow: false, hold: matched.map((draft) => draft.replyId) };
+  }
+  return { closeNow: false, hold: null };
+}
+
+/**
+ * Re-checked on every render while a close is held. The hold is dropped without closing as soon
+ * as the list is no longer empty or the fold is held again, and the Inbox closes once every held
+ * Reply's saved draft is gone while the list is still empty.
+ */
+export function settleEmptyCloseHold(
+  hold: readonly string[] | null,
+  input: { entryCount: number; held: boolean; hasDraft: (replyId: string) => boolean },
+): { hold: readonly string[] | null; closeNow: boolean } {
+  if (hold === null) return { hold: null, closeNow: false };
+  if (input.entryCount > 0 || input.held) return { hold: null, closeNow: false };
+  if (hold.every((replyId) => !input.hasDraft(replyId))) return { hold: null, closeNow: true };
+  return { hold, closeNow: false };
 }
 
 /** Whether an entry shows the report `id`: the one it holds, or an earlier version it stands for. */

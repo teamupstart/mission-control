@@ -289,7 +289,8 @@ terminal standing: when a worker appeared is not evidence of whose it is, since 
 launch's agent can be discovered late. Prompt acceptance is read from the delivered session
 alone, for the same reason.
 
-An invalid stored runtime falls back to terminal and reports what was dropped. If SDK was requested but no supervisor exists, fail instead of silently changing runtime.
+A missing or unusable stored runtime falls back to the harness's first supported runtime.
+An unknown or unsupported stored choice is reported. A resolved SDK runtime requires a supervisor.
 
 A dispatch that declares required Mission MCP tools fails on both arms unless the launch carries the registration **and** the built bundle publishes those tools, established by one real `initialize` + `tools/list` handshake cached per build. Fail before the agent spawns: a scout that cannot call `submit_scout_artifacts`, or a member that cannot call `submit_ensemble_result`, cannot finish its task normally, and the existence check alone cannot see a stale `dist/`. A human may explicitly confirm closing a scout without its report after seeing the archive warning; automatic completion remains gated. An MCP-client dispatch declaring no tools never spawns that probe and is unaffected.
 
@@ -547,10 +548,18 @@ legacy intent/evidence columns as a fallback trigger.
 ### Task completion contract
 
 `src/shared/task-completion.ts` owns the browser-safe completion policy, with an exhaustive
-`Record<TaskKind, TaskCompletionContract | null>` describing what "complete" means for a task kind's initial
-delivered turn: what must be done, and what post-completion work is explicitly deferred to a
-later owner. `ship` and `bugfix` share the implementation handoff; `document` uses the same
-publication deferrals with documentation-specific completion requirements. The delivered handoff appendix
+`Record<TaskKind, TaskCompletionContract | null>` describing what "complete" means for a task kind's
+initial implementation handoff: what must be done, and what post-completion work is explicitly deferred
+to a later owner. That handoff is a completion boundary that can span turns rather than a single-turn
+rule - for example, a `bugfix` task ends its first turn when `request_input` returns an async receipt
+and completes the handoff only after the operator chooses a path and the chosen path is implemented and
+verified. `ship`, `bugfix`, and `document` share the publication deferrals, with kind-specific
+completion requirements (`bugfix` requires a deep root-cause investigation and reproduction where
+practical before framing options, presenting observed evidence, root cause or remaining uncertainty,
+and practical options with tradeoffs - including a remove, simplify, or avoid path when warranted
+alongside targeted fixes - asking via `request_input`, and waiting for the operator's answer before
+implementing and verifying the chosen path; `document` requires repository documentation and
+comparison checks). The delivered handoff appendix
 (`src/server/task-contract.ts`) and Foreman's verify prompt render from that one record, so the
 boundary an agent is told and the boundary it is judged against cannot drift apart.
 
@@ -667,12 +676,19 @@ The GitHub Inspector stays in the daemon so it is present in packaged Electron b
 
 The GitHub Inspector comment marker `mission-inspector:v1` is append-only because it already exists on GitHub. Parse a future version alongside it rather than replacing it.
 
-The GitHub Inspector owns recurring PR observation. Its tick writes `observed_head_sha`,
+The GitHub Inspector owns recurring observation of adopted PRs. Its tick writes `observed_head_sha`,
 `observed_state` and `head_ref_name` onto the adoption ledger beside `head_sha`, which records
 the last completed review. The `pull_request` session action uses the observed columns to check
-whether the branch reached the PR before downstream stages read fresh evidence.
+whether the branch reached the PR before downstream stages read fresh evidence. For a settled
+Pull Request action that still needs proof, `WorkflowManager` periodically retries discovery in the
+bound checkout's GitHub origin even when the branch poller has no candidate. A branch-poll hint or
+manual recheck can also prompt a lookup. The manager writes verified adoptions to the same ledger.
+A newer observation that contradicts an in-flight verification response keeps the original attempt
+waiting and preserves the reviewed submission. A closure confirmed by current read-back blocks
+the attempt. For candidate selection, blocking rules, and recheck eligibility, see the
+[Pull Request workflow guide](../workflows.md#pull-request-actions).
 
-The review allowance recovery preview does a narrow, read-only GitHub ref check when an
+The review allowance recovery flag (`inspector-review-recovery`, on by default) does a narrow, read-only GitHub ref check when an
 operator requests a grant. The transaction records the receipt and releases any backoff
 earned by the cap. The regular sweep still owns PR observations and completed reviews. Before
 applying a recovered review, it confirms GitHub still reports the head and base it reviewed.

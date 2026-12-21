@@ -1,9 +1,10 @@
 import { lstatSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { PersonaWorkloadResultSchema } from "@shared/repository-access.ts";
+import { PersonaWorkloadResultSchema, repositoryResultContract } from "@shared/repository-access.ts";
 import { WORKFLOW_EXECUTION_LIMITS } from "@shared/workflow.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
+import { liveRun, LiveRunDraining } from "../../live-run.ts";
 import { terminateCheckGroup, unwatchCheckGroup } from "../check-group.ts";
 import { spawnCheckProcess, TailRing } from "../check-spawn.ts";
 import type { CheckExecutionResult } from "../checks.ts";
@@ -92,12 +93,14 @@ export class LocalRepositoryWorkloadOwnership {
    * worker can drop them; the worker passes them on to the provider and its MCP child.
    */
   async runProvider(launch: RepositoryProviderLaunch, node: RepositoryNodeRuntime, bundle: string) {
+    liveRun.assertCanStart();
     const variables = Object.entries(node.env).map(([key, value]) => `${key}=${value}`);
     const command = variables.length ? [FIXED_OS_EXECUTABLES.env, ...variables, node.command, bundle] : [node.command, bundle];
     const id = launch.request.workloadId;
     const replyLimit = WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes + 64 * 1024;
     const reply = new TailRing(replyLimit);
     const errors = new TailRing(WORKER_STDERR_BYTES);
+    let drainRefusal: LiveRunDraining | undefined;
     const outcome = await spawnCheckProcess({
       attemptId: id, command, cwd: launch.cwd, env: launch.env, signal: launch.signal,
       interruptionReason: "Repository reviewer was cancelled",
@@ -105,6 +108,10 @@ export class LocalRepositoryWorkloadOwnership {
       input: JSON.stringify({ request: launch.request, binary: launch.binary, mcp: launch.mcp }),
       maxOutputBytes: 0, capture: { push: (kind, chunk) => (kind === "stdout" ? reply : errors).push(chunk) },
       onSupervisorReady: ({ pid, identity }) => {
+        if (!liveRun.allowsStart()) {
+          drainRefusal = new LiveRunDraining();
+          throw drainRefusal;
+        }
         this.store.transact(db => {
           if (!this.authorized(id) || Date.now() >= launch.request.deadline) throw new Error("Repository provider launch authorization expired");
           const changed = db.prepare(`UPDATE workflow_repository_local_owners SET group_pid=?, group_identity=?
@@ -115,6 +122,7 @@ export class LocalRepositoryWorkloadOwnership {
       },
     });
     if (outcome.emptiness !== "empty") throw new Error("Repository provider group cleanup is unconfirmed");
+    if (drainRefusal) throw drainRefusal;
     const supervisor = outcome.supervisor;
     if (supervisor) this.clearEmptyGroup(id, supervisor.pid, supervisor.identity);
     const replied = reply.read();
@@ -129,9 +137,12 @@ export class LocalRepositoryWorkloadOwnership {
     if (unreadable) fail(`Repository provider worker returned an unreadable result: ${unreadable}`);
     const result = PersonaWorkloadResultSchema.parse(JSON.parse(replied.text));
     const accounting = { usage: result.usage ?? {}, providerRunId: result.providerRunId };
-    if (result.status === "completed") return { verdict: result.result.verdict, ...accounting };
+    if (result.status === "completed") {
+      const expected = repositoryResultContract(launch.request).kind;
+      return { verdict: result.result.kind === expected ? result.result.verdict : null, ...accounting };
+    }
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };
-    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure);
+    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure, result.resetAt);
     if (result.capabilityReason) throw new RepositoryCapabilityError(result.capabilityReason);
     throw new Error(result.diagnostic ?? result.code);
   }

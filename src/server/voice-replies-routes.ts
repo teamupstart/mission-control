@@ -1,13 +1,15 @@
 import type { Hono, MiddlewareHandler } from "hono";
-import { ReportFollowUpSchema, ReportReplySchema } from "@shared/protocol.ts";
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ReportFollowUpSchema, VoiceReplyAnswerSchema } from "@shared/protocol.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
-import { ReplyMuteRequestSchema, VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
+import { ReplyMuteRequestSchema, VOICE_INBOX_REPLIES_FLAG, VoiceReplyReadBatchSchema } from "@shared/voice-replies.ts";
 import { disabledFeatureResponse } from "./feature-flags/index.ts";
 import { loopbackOriginOnly } from "./loopback.ts";
 import type { FollowUpTaskPort } from "./follow-ups.ts";
 import { parseBody } from "./http-body.ts";
-import { bodyRefusal, operatorRefusal } from "./report-routes.ts";
+import { operatorRefusal } from "./operator-policy.ts";
+import { bodyRefusal } from "./report-routes.ts";
 import type { SubmitOperatorTurn } from "./reports.ts";
 import { ReplyRefusal, type ReplyManager } from "./voice-replies.ts";
 
@@ -42,6 +44,7 @@ export function registerVoiceReplyRoutes(
   const gate: MiddlewareHandler = async (c, next) => disabledFeatureResponse(c, VOICE_FLAG)
     ?? disabledFeatureResponse(c, VOICE_SPOKEN_REPLIES_FLAG) ?? disabledFeatureResponse(c, VOICE_INBOX_REPLIES_FLAG)
     ?? (replies ? next() : c.json({ error: "Replies are unavailable." }, 503));
+  const focusedGate: MiddlewareHandler = async (c, next) => disabledFeatureResponse(c, FOCUSED_INBOX_FLAG_ID) ?? next();
   // Play, Mark read and the mutes change state: a page on another site cannot reach them.
   const write: MiddlewareHandler = async (c, next) => loopbackOriginOnly(c) ? next() : c.json({ error: "forbidden" }, 403);
   // Reply and follow-up speak for the operator: an agent or Foreman never sends one.
@@ -77,21 +80,43 @@ export function registerVoiceReplyRoutes(
     return result.ok ? c.json({ id: result.jobId }) : c.json({ error: result.reason, reason: result.reason }, result.status);
   });
 
+  app.post("/api/voice/replies/read-batch", gate, focusedGate, write, operator, async c => {
+    const parsed = await parseBody(c, VoiceReplyReadBatchSchema, { strict: true });
+    if (!parsed.ok) return bodyRefusal(c, parsed);
+    const outcome = replies!.markReadBatch(parsed.data);
+    if (outcome.ok) return c.json({ clearedIds: outcome.clearedIds, alreadyHandledIds: outcome.alreadyHandledIds });
+    return c.json({ error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) }, outcome.status);
+  });
+
   app.post("/api/voice/replies/:id/read", gate, write, c => {
     const reply = replies!.markRead(c.req.param("id"));
     return reply ? c.json({ reply }) : c.json({ error: "This reply is not in the inbox." }, 404);
+  });
+
+  app.delete("/api/voice/replies/failures/:id", gate, write, c => {
+    try {
+      const removed = replies!.dismissFailure(c.req.param("id"));
+      return removed ? c.json({ ok: true }) : c.json({ error: "That delivery failure notice is already gone." }, 404);
+    } catch (error) {
+      console.warn("[voice-replies] dismiss failure route failed:", error instanceof Error ? error.message : String(error));
+      return c.json({ error: "Could not save that dismissal. Try again." }, 503);
+    }
   });
 
   // Send reply. Delivered as the operator's own request, so it is echoed and captured exactly as a
   // typed message is, and it handles the Reply only once the outbox accepted it.
   app.post("/api/voice/replies/:id/reply", gate, write, operator, async c => {
     if (!answers.submit) return c.json(unavailable, 503);
-    const parsed = await parseBody(c, ReportReplySchema, { strict: true });
+    const parsed = await parseBody(c, VoiceReplyAnswerSchema, { strict: true });
     if (!parsed.ok) return bodyRefusal(c, parsed);
     try {
-      return c.json(replies!.reply(c.req.param("id"), parsed.data.text, answers.submit));
+      return c.json(replies!.reply(c.req.param("id"), parsed.data.text, answers.submit, {
+        confirmTargetSessionId: parsed.data.confirmTargetSessionId,
+      }));
     } catch (error) {
-      if (error instanceof ReplyRefusal) return c.json({ error: error.message }, error.status);
+      if (error instanceof ReplyRefusal) {
+        return c.json({ error: error.message, ...error.details }, error.status);
+      }
       throw error;
     }
   });

@@ -62,6 +62,36 @@ test("mapping retries transport and parse once, checkpoints consumption, preserv
   assert.equal(calls, 3);
 });
 
+test("the mapping prompt names its keys, and a retry after a parse miss says what was wrong", async () => {
+  // Gemini's headless transport cannot enforce a schema, and the identical retry drew the
+  // identical wrong-keyed reply: 83 of 83 live mappings failed this way.
+  const coverage = [{ ...claim("b", "B"), criterion: "Paraphrased" }];
+  const miss = "Workflow criterion reconciliation returned a reply that was valid JSON but did not match the required shape (criterionMappings.0.matchedClientCriterionIds: Expected array, received undefined).";
+  const prompts: string[] = [];
+  const corrected = await reconcileWorkflowCoverage(context(), coverage, { reconcile: async (prompt) => {
+    prompts.push(prompt);
+    return prompts.length === 1
+      ? { kind: "failed", cause: "parse", reason: miss }
+      : { kind: "ok", value: { criterionMappings: [{ canonicalCriterionOrdinal: 2, matchedClientCriterionIds: ["b"] }] } };
+  } });
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0]!, /"matchedClientCriterionIds": \[<string>, \.\.\.\]/, "the first prompt spells out the required keys");
+  assert.doesNotMatch(prompts[0]!, /previous reply/);
+  assert.ok(prompts[1]!.startsWith(prompts[0]!), "the retry keeps the whole request");
+  assert.ok(prompts[1]!.includes(`Your previous reply could not be used: ${miss}`), "and adds the bounded miss, never the reply");
+  assert.equal(corrected.reconciliation?.status, "complete");
+  assert.deepEqual(corrected.criterionMappings?.[1]?.matchedClientCriterionIds, ["b"]);
+
+  // A transport failure carries no correction: the model never answered, so there is nothing to correct.
+  const transportPrompts: string[] = [];
+  await reconcileWorkflowCoverage(context(), coverage, { reconcile: async (prompt) => {
+    transportPrompts.push(prompt);
+    return { kind: "failed", cause: "transport", reason: "agy exited 1 before it answered" };
+  } });
+  assert.equal(transportPrompts.length, 2);
+  assert.equal(transportPrompts[1], transportPrompts[0]);
+});
+
 test("cancellation stops reconciliation after its in-flight call without a second call", async () => {
   let active = true;
   let calls = 0;

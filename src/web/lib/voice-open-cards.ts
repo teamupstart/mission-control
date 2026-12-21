@@ -1,18 +1,91 @@
-import { createContext, useEffect, useRef } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { VOICE_CALIBRATING_HEADER, VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER, VOICE_CONFIRM_FOCUS_HEADER, VOICE_FOCUS_TIME_HEADER, VOICE_MONOTONIC_TIME_HEADER, VOICE_OBSERVATION_ID_HEADER, VOICE_REPORT_REVISION_HEADER, voiceFocusClockSkewMs, voiceReplyState, type OpenCardsReport, type VoiceInboxEvent, type VoiceTimeBounds } from "@shared/voice-answers.ts";
 
 import { newRequestId } from "./request-id.ts";
-import type { ServerEvent } from "@shared/types.ts";
+import type { ConversationCancellation, VoiceConversation } from "@shared/voice.ts";
+import type { ReviewItem, ServerEvent } from "@shared/types.ts";
 import { focusedDictationField, DictationEditor } from "./voice-dictation.ts";
 import { drawnVoiceCards, receiveInboxEvent } from "./voice-inbox.ts";
-import { fetchVoiceCardTime } from "./api.ts";
-import { refineVoiceCardClock, VoiceCardClock, type DashboardVoiceAnswer } from "./voice-card-clock.ts";
+import { api, fetchVoiceCardTime } from "./api.ts";
+import { probeVoiceCardClock, refineVoiceCardClock, VoiceCardClock, type DashboardVoiceAnswer } from "./voice-card-clock.ts";
 
-export const VoiceAnswersContext = createContext<{ planFormsByVoice?: boolean; answers: ReadonlyMap<string, DashboardVoiceAnswer>; windowId?: string } | null>(null);
+export const VoiceAnswersContext = createContext<{
+  conversation?: VoiceConversation;
+  questionFor?: ReturnType<typeof useConversationQuestions>;
+  planFormsByVoice?: boolean;
+  answers: ReadonlyMap<string, DashboardVoiceAnswer>;
+  windowId?: string;
+} | null>(null);
+
+interface CancellationAttempt {
+  generation: string;
+  exchangeId?: string;
+  request: ConversationCancellation;
+  status: "pending" | "failed" | "cancelled";
+}
+
+/** Inbox selection unmounts the previous card. Keep its cancellation result
+ * with the call, including when the queued question takes the floor. */
+export function useConversationQuestions(call: VoiceConversation | undefined, reviews: readonly ReviewItem[]) {
+  const [attempts, setAttempts] = useState(() => new Map<string, CancellationAttempt>());
+  const generation = call?.generation;
+  const active = call?.question;
+  const activeId = active?.id;
+  const activeReview = active?.reviewId;
+  useEffect(() => {
+    setAttempts(current => {
+      if (!current.size) return current;
+      let next: Map<string, CancellationAttempt> | undefined;
+      for (const [id, attempt] of current) {
+        const exchangeId = activeReview === id ? activeId : undefined;
+        if (generation !== attempt.generation || !reviews.some(r => r.id === id && r.status === "pending") ||
+            (attempt.exchangeId && attempt.exchangeId !== exchangeId)) {
+          (next ??= new Map(current)).delete(id);
+        } else if (exchangeId && !attempt.exchangeId) {
+          (next ??= new Map(current)).set(id, { ...attempt, exchangeId });
+        }
+      }
+      return next ?? current;
+    });
+  }, [generation, activeId, activeReview, reviews]);
+
+  return (review: ReviewItem) => {
+    const reviewId = review.id;
+    const exchange = active?.reviewId === reviewId ? active : undefined;
+    const attempt = attempts.get(reviewId);
+    const current = attempt && attempt.generation === generation &&
+      (!attempt.exchangeId || attempt.exchangeId === exchange?.id) ? attempt : undefined;
+    async function cancel() {
+      if (!call?.target || call.target.sessionId !== review.sessionId || review.kind !== "input" || !review.snoozable) return;
+      if (current?.status === "pending" || (current?.status === "cancelled" && !exchange)) return;
+      // A retry after promotion pins the visible exchange, even if the first
+      // request was sent before the dashboard received its snapshot.
+      const request: ConversationCancellation = exchange
+        ? { scope: "exchange", reviewId, exchangeId: exchange.id }
+        : { scope: "review", reviewId, generation: call.generation };
+      setAttempts(prev => new Map(prev).set(reviewId, {
+        generation: call.generation, exchangeId: exchange?.id, request, status: "pending",
+      }));
+      const result = await api.cancelConversationQuestion(request);
+      setAttempts(prev => {
+        const latest = prev.get(reviewId);
+        if (latest?.request !== request) return prev;
+        const withdrawn = result.ok || (request.scope === "review" && result.inactive === true);
+        return new Map(prev).set(reviewId, { ...latest, status: withdrawn ? "cancelled" : "failed" });
+      });
+    }
+    return { exchange, cancel, cancelFailed: current?.status === "failed" };
+  };
+}
 
 /** Read the drawn cards in the top overlay, including keyboard focus. Supersede stale requests;
  * per-window revisions also order writes that reach the daemon after a timeout. */
-export function useVoiceOpenCards(windowId: string | undefined, dashboard: boolean): void {
+export function useVoiceOpenCards(windowId: string | undefined, dashboard: boolean, targets?: () => Pick<OpenCardsReport, "formTargets" | "inboxGeneration">): void {
+  const forms = useRef(targets);
+  useLayoutEffect(() => {
+    forms.current = targets;
+    window.dispatchEvent(new Event("voice-targets"));
+  }, [targets]);
   // Hash navigation keeps the same SSE stream. Its report order must survive role changes.
   const stream = useRef<{ id: string; timeOrigin: number; focusAtUs: number; revision: number } | null>(null);
   useEffect(() => {
@@ -20,6 +93,8 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
     const controller = new AbortController();
     // Returning to a field in the same phrase can still replace its last preview.
     const editors = new WeakMap<HTMLElement, DictationEditor>();
+    // An empty final can arrive after focus moved. Never route it to the new field.
+    const previews = new Map<string, { target: string; field: WeakRef<HTMLElement> }>();
     let field: HTMLElement | null = null;
     let dictationTarget: string | undefined;
     let focused: boolean | undefined;
@@ -37,11 +112,7 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
     const cardClock = new VoiceCardClock();
     let calibration: Promise<void> | undefined;
     let refining: Promise<void> | undefined;
-    async function sampleOnce() {
-      const sent = performance.now();
-      const stamp = await fetchVoiceCardTime(AbortSignal.any([controller.signal, AbortSignal.timeout(500)]), VOICE_MONOTONIC_TIME_HEADER);
-      return stamp === null ? null : { sent, received: performance.now(), stamp };
-    }
+    const sampleOnce = () => probeVoiceCardClock(signal => fetchVoiceCardTime(signal, VOICE_MONOTONIC_TIME_HEADER), controller.signal);
     async function sampleClock() {
       // A slow outbound trip and a slow return trip have opposite clock errors.
       // Intersect an independent sample before relying on a wide interval.
@@ -71,7 +142,7 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
         focused = hasFocus;
         clock.focusAtUs = Math.max(clock.focusAtUs + 1, Math.round((clock.timeOrigin + performance.now()) * 1000));
       }
-      const payload: OpenCardsReport = { windowId, dictationTarget, focused: hasFocus, cards: dashboard ? drawnVoiceCards() : [] };
+      const payload: OpenCardsReport = { windowId, ...(dashboard && forms.current?.()), dictationTarget, focused: hasFocus, cards: dashboard ? drawnVoiceCards() : [] };
       const state = voiceReplyState(payload);
       if (state !== observed?.state) observed = state ? { state, at: performance.now(), id: ++clock.revision } : undefined;
       const body = JSON.stringify(payload);
@@ -126,7 +197,7 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
       }
     }, 60_000);
     const observer = new MutationObserver(() => void report());
-    const events = ["focus", "blur", "focusin", "focusout", "visibilitychange"];
+    const events = ["voice-targets", "focus", "blur", "focusin", "focusout", "visibilitychange"];
     observer.observe(document.body, { childList: true, subtree: true, attributes: true,
         attributeFilter: ["data-overlay-top", "data-voice-question", "data-voice-id", "data-voice-kind", "data-voice-key", "data-voice-action", "inert", "hidden", "disabled", "readonly", "type", "contenteditable"] });
     for (const event of events) window.addEventListener(event, report, true);
@@ -152,9 +223,25 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
     };
     const dictate = (event: Event) => {
       const message = (event as CustomEvent<Extract<ServerEvent, { type: "voice_dictation" }>>).detail;
+      if (!message.interim) {
+        const preview = previews.get(message.capture);
+        // A retraction for another target must leave the original preview available.
+        if (!message.text && preview?.target !== message.target) return;
+        previews.delete(message.capture);
+        if (!message.text) {
+          const owner = preview?.field.deref();
+          if (owner?.isConnected) editors.get(owner)?.retract(owner, message.capture);
+          return;
+        }
+      }
       if (!field || message.target !== dictationTarget || field !== focusedDictationField()) return;
       const editor = editors.get(field) ?? new DictationEditor();
       editors.set(field, editor);
+      if (message.interim) {
+        previews.set(message.capture, { target: message.target, field: new WeakRef(field) });
+        // A cancelled capture may never receive a final.
+        if (previews.size > 100) previews.delete(previews.keys().next().value!);
+      }
       editor.insert(field, message);
     };
     window.addEventListener("voice-dictation", dictate);

@@ -14,6 +14,23 @@ atomically emits the usual pass receipts without a model call. The original atte
 the authority, including after daemon recovery; no second pass ledger is stored. Runs resolves
 that reference to display the original round. Checks and Session actions continue through
 their existing execution paths.
+
+<a id="judge-policy-inheritance"></a>
+
+Ordinary new bindings capture the version's [per-judge repair limits](workflows.md#per-judge-repair-limits)
+policy (or the application default when an older authored version has none).
+Legacy bindings saved without a judge policy keep ordinary repair behavior.
+Reattached bindings and sibling repository bindings inherit the anchor binding's policy,
+including an absent policy.
+
+The engine counts distinct earlier rounds in which the same Persona node returned a failing
+verdict. The initial failure can request a repair. Failure after the configured number of
+repairs triggers the exhaustion action.
+A skip records the original verdict alongside an effective pass receipt and is carried through
+later rounds. A pause withholds the receipt until the operator disables that judge for this run
+or cancels it. The attempt record is the durable source of the skip or pause, including when
+the daemon restarts between finishing the attempt and advancing the graph.
+
 A Persona node with `recheckAfterRepair: true` bypasses pass reuse. The optional flag survives
 stage edits and publication beside the Persona snapshot; omission preserves legacy behavior.
 Documentation Review enables it for every judge.
@@ -109,6 +126,27 @@ the existing orphan policy applies. Unknown launch, ownership conflict or missin
 visible in Sitrep without manufacturing a replacement workflow or agent. Evidence registration
 returns a retryable `handoff_awaiting_discovery` refusal until the live successor is verified;
 then the existing active Persona binding and issued checkout-scope checks apply unchanged.
+
+### Persona infrastructure cool-offs
+
+The [infrastructure auto-retry preview](workflows.md#workflow-infrastructure-auto-retry-preview)
+classifies a timeout or connection error at the Persona call boundary. An exhausted submission
+parks with the failed attempt and deadline in the `infrastructure_error` lifecycle detail.
+The workflow maintenance sweep revisits due stops and rechecks the binding, submission, and
+attempt before reviving. The new attempt and its `infrastructure_auto_retry` event commit in
+one transaction. Each dispatch starts one fresh call on the frozen submission. Concurrent
+eligible failures share its two retry slots. Once a retry succeeds, an eligible sibling can
+use the remaining slot after the next cool-off. A sibling that requires manual recovery
+keeps the submission blocked and becomes the target of the recovery offer. Interrupted
+Persona siblings can recover their existing operations during the pause, and the submission
+stays blocked until the scheduled retry.
+Pending deadlines suppress the run's attention projection until it needs manual recovery.
+If a newer attempt supersedes the scheduled failure, the automatic claim is refused. The
+manual recovery offer names and targets a current failed attempt in the latest submission.
+An automatic call that ends in a provider refusal outside the eligible transport classes
+retains its failed attempt and diagnostic, including across a restart. Authentication failures
+keep the existing credential-repair path. Manual Retry opens a fresh operation with the
+ordinary call budget on the same submission.
 
 ## Per-Persona repository access
 

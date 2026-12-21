@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  boundedSpokenAnswer, boundedSpokenLine, normalizeSpokenSymbols, speakableAnswer, SPOKEN_LENGTH_BUDGETS, SPOKEN_LINE_LIMITS,
-  spokenSentenceList, spokenSentences,
+  boundedSpokenAnswer, boundedSpokenLine, normalizeSpokenSymbols, speakableAnswer,
+  SPEECH_PART_MAX_CHARS, SPEECH_PART_MAX_WORDS, SPOKEN_LENGTH_BUDGETS, SPOKEN_LINE_LIMITS,
+  spokenSentenceList, spokenSentences, spokenSpeechParts, spokenWords,
 } from "../src/shared/voice-announcements.ts";
 import {
   effectiveAnswerLevel, inDetailCommand, parseRequestLine, REQUEST_CANDIDATES, requestLine, SPOKEN_REPLY_ANSWER_CHARS,
@@ -41,6 +42,161 @@ test("the counter does not end a sentence at an abbreviation, an initial or a do
   // The Brief counter, used whenever the preview is off, is unchanged: "e.g. CI" is two there.
   assert.equal(spokenSentences("We kept the retry, e.g. CI."), 2);
   assert.equal(spokenSentenceList("We kept the retry, e.g. CI.").length, 1);
+});
+
+test("spokenSpeechParts leaves short sentences intact and splits overly long single sentences into balanced clause chunks", () => {
+  const short = "We kept the retry, e.g. CI. Then v2.3 shipped. Dr. Lee verified 1.5 seconds.";
+  assert.deepEqual(spokenSpeechParts(short), spokenSentenceList(short));
+
+  // Leading speaker call sign colon is never split off as a stub; prefers semicolon/comma clause boundaries.
+  const callSignLong =
+    "Finch: the release pipeline finished every build target cleanly after the cache warmed across all agents; " +
+    "the integration suite stayed green across every worker node, while the remaining verification checks completed smoothly in under two minutes.";
+  const callSignParts = spokenSpeechParts(callSignLong);
+  assert.equal(callSignParts.length, 2, JSON.stringify(callSignParts));
+  assert.ok(callSignParts[0]!.startsWith("Finch: ") && callSignParts[0]!.endsWith(";"), callSignParts[0]);
+  assert.equal(callSignParts.join(" "), callSignLong);
+  for (const part of callSignParts) {
+    assert.ok(spokenWords(part) <= SPEECH_PART_MAX_WORDS, part);
+    assert.ok(part.length <= SPEECH_PART_MAX_CHARS, part);
+  }
+
+  // Abbreviations like "e.g.," and numeric commas like "1,000" are never broken mid-expression.
+  const withAbbreviations =
+    "Dr. Lee verified the staging rollout with more than 1,000 live requests, e.g., replay checks for v2.3 across two clusters, " +
+    "and confirmed the worker queue drained cleanly while every alert remained quiet throughout the entire overnight soak window.";
+  const abbrParts = spokenSpeechParts(withAbbreviations);
+  assert.ok(abbrParts.length >= 2, JSON.stringify(abbrParts));
+  assert.ok(abbrParts.every(part => !/(?:^|\s)(?:e\.g|i\.e|dr)\.,?$/iu.test(part)), JSON.stringify(abbrParts));
+  assert.ok(abbrParts.some(part => part.includes("1,000")), JSON.stringify(abbrParts));
+  assert.equal(abbrParts.join(" "), withAbbreviations);
+
+  // Long single-sentence Detailed answer splits into 3 balanced chunks, while sentence budget still counts 1 sentence.
+  const long88 =
+    "The background worker finished processing the entire backlog across all twelve queues without hitting any memory pressure, " +
+    "and the database checkpoint completed in under two seconds after the lock cleared, " +
+    "while the retry loop recovered cleanly from two transient socket resets during peak traffic, " +
+    "because the new backoff window gave the upstream service enough room to drain its buffer, " +
+    "so every pending notification arrived in order and the audit trail confirmed zero lost messages across the entire run before shutdown.";
+  assert.equal(spokenSentenceList(long88).length, 1);
+  assert.ok(spokenWords(long88) <= SPOKEN_LENGTH_BUDGETS.detailed.words);
+  assert.equal(boundedSpokenAnswer(long88, "detailed"), long88, "sentence-count budget stays unaffected");
+  const long88Parts = spokenSpeechParts(long88);
+  assert.equal(long88Parts.length, 3, JSON.stringify(long88Parts));
+  assert.equal(long88Parts.join(" "), long88);
+  for (const part of long88Parts) {
+    assert.ok(spokenWords(part) <= SPEECH_PART_MAX_WORDS, `too many words (${spokenWords(part)}): ${part}`);
+    assert.ok(part.length <= SPEECH_PART_MAX_CHARS, `too many chars (${part.length}): ${part}`);
+    assert.ok(spokenWords(part) >= 10, `avoid tiny stub (${spokenWords(part)}): ${part}`);
+  }
+
+  // Conjunction fallback when no punctuation is present.
+  const conjunctionOnly =
+    "The build finished cleanly across every target platform and the test suite verified each module thoroughly " +
+    "because the worker cache stayed warm while the backup process synchronized all release artifacts to local disk without raising any errors.";
+  const conjParts = spokenSpeechParts(conjunctionOnly);
+  assert.equal(conjParts.length, 2, JSON.stringify(conjParts));
+  assert.match(conjParts[1]!, /^(?:and|because|while)\b/u, JSON.stringify(conjParts));
+  assert.equal(conjParts.join(" "), conjunctionOnly);
+
+  // Pure whitespace fallback when no punctuation or conjunctions exist, and char-threshold splitting for long words.
+  const plainWords = Array.from({ length: 40 }, (_, i) => `token${i + 1}`).join(" ") + ".";
+  const plainParts = spokenSpeechParts(plainWords);
+  assert.equal(plainParts.length, 2, JSON.stringify(plainParts));
+  assert.deepEqual(plainParts.map(spokenWords), [20, 20]);
+  assert.equal(plainParts.join(" "), plainWords);
+
+  const longCharWords = Array.from({ length: 18 }, (_, i) => `acknowledgement${i + 1}`).join(" ") + ".";
+  assert.ok(spokenWords(longCharWords) <= SPEECH_PART_MAX_WORDS && longCharWords.length > SPEECH_PART_MAX_CHARS);
+  const charParts = spokenSpeechParts(longCharWords);
+  assert.equal(charParts.length, 2, JSON.stringify(charParts));
+  assert.ok(charParts.every(part => part.length <= SPEECH_PART_MAX_CHARS), JSON.stringify(charParts));
+  assert.equal(charParts.join(" "), longCharWords);
+
+  // 5-sentence Detailed answer with one long sentence stays within the 5-sentence budget while splitting to 6 parts.
+  const fiveSentencesWithOneLong =
+    "First sentence passed. Second sentence passed. Third sentence passed. Fourth sentence passed. " +
+    "Fifth sentence ran through every integration check across the regional cluster after the backlog queue drained; " +
+    "it confirmed zero regressions across all worker suites, and every build artifact uploaded cleanly before the final release deadline elapsed.";
+  assert.equal(spokenSentenceList(fiveSentencesWithOneLong).length, 5);
+  assert.equal(boundedSpokenAnswer(fiveSentencesWithOneLong, "detailed"), fiveSentencesWithOneLong);
+  assert.equal(spokenSpeechParts(fiveSentencesWithOneLong).length, 6);
+});
+
+test("spokenSpeechParts enforces exact 35-word and 220-character split boundaries", () => {
+  const at35Words = Array.from({ length: SPEECH_PART_MAX_WORDS }, () => "word").join(" ") + ".";
+  assert.equal(spokenWords(at35Words), SPEECH_PART_MAX_WORDS);
+  assert.ok(at35Words.length <= SPEECH_PART_MAX_CHARS);
+  assert.deepEqual(spokenSpeechParts(at35Words), [at35Words], "exactly 35 words stays one part");
+
+  const at36Words = Array.from({ length: SPEECH_PART_MAX_WORDS + 1 }, () => "word").join(" ") + ".";
+  assert.equal(spokenWords(at36Words), SPEECH_PART_MAX_WORDS + 1);
+  assert.ok(at36Words.length <= SPEECH_PART_MAX_CHARS);
+  const split36 = spokenSpeechParts(at36Words);
+  assert.equal(split36.length, 2, "36 words must split");
+  assert.ok(split36.every(part => spokenWords(part) <= SPEECH_PART_MAX_WORDS), JSON.stringify(split36));
+  assert.equal(split36.join(" "), at36Words);
+
+  // 20 ten-letter words + 19 spaces + trailing period = 220 characters (<= 35 words).
+  const at220Chars = Array.from({ length: 20 }, () => "abcdefghij").join(" ") + ".";
+  assert.equal(at220Chars.length, SPEECH_PART_MAX_CHARS);
+  assert.ok(spokenWords(at220Chars) <= SPEECH_PART_MAX_WORDS);
+  assert.deepEqual(spokenSpeechParts(at220Chars), [at220Chars], "exactly 220 characters stays one part");
+
+  const at221Chars = [...Array.from({ length: 19 }, () => "abcdefghij"), "abcdefghijk"].join(" ") + ".";
+  assert.equal(at221Chars.length, SPEECH_PART_MAX_CHARS + 1);
+  assert.ok(spokenWords(at221Chars) <= SPEECH_PART_MAX_WORDS);
+  const split221 = spokenSpeechParts(at221Chars);
+  assert.equal(split221.length, 2, "221 characters must split");
+  assert.ok(split221.every(part => part.length <= SPEECH_PART_MAX_CHARS), JSON.stringify(split221));
+  assert.equal(split221.join(" "), at221Chars);
+});
+
+test("spokenSpeechParts enforces the character limit for overlong single tokens and oversized leading or middle tokens", () => {
+  const tokenAt220 = "a".repeat(SPEECH_PART_MAX_CHARS);
+  assert.equal(boundedSpokenAnswer(tokenAt220, "detailed"), tokenAt220);
+  assert.deepEqual(spokenSpeechParts(tokenAt220), [tokenAt220], "single 220-character token stays intact");
+
+  const tokenAt221 = "a".repeat(SPEECH_PART_MAX_CHARS + 1);
+  assert.equal(boundedSpokenAnswer(tokenAt221, "detailed"), tokenAt221);
+  const splitSingle = spokenSpeechParts(tokenAt221);
+  assert.equal(splitSingle.length, 2, JSON.stringify(splitSingle));
+  assert.ok(splitSingle.every(part => part.length > 0 && part.length <= SPEECH_PART_MAX_CHARS), JSON.stringify(splitSingle));
+  assert.equal(splitSingle.join(""), tokenAt221);
+
+  // Hyphenated overlong token prefers an internal delimiter near the midpoint rather than cutting mid-word.
+  const hyphenated = `${"token-".repeat(36)}final`;
+  assert.equal(hyphenated.length, SPEECH_PART_MAX_CHARS + 1);
+  const splitHyphenated = spokenSpeechParts(hyphenated);
+  assert.equal(splitHyphenated.length, 2, JSON.stringify(splitHyphenated));
+  assert.ok(splitHyphenated[0]!.endsWith("-"), splitHyphenated[0]);
+  assert.ok(splitHyphenated.every(part => part.length <= SPEECH_PART_MAX_CHARS), JSON.stringify(splitHyphenated));
+  assert.equal(splitHyphenated.join(""), hyphenated);
+
+  // Exact 220-character first token in a longer sentence stays whole as Part 1.
+  const exactLeading = `${tokenAt220} finished cleanly.`;
+  assert.deepEqual(spokenSpeechParts(exactLeading), [tokenAt220, "finished cleanly."]);
+
+  // Oversized first token in a longer sentence is split rather than admitted unchanged.
+  const oversizedLeading = `${tokenAt221} finished cleanly after replay.`;
+  const leadingParts = spokenSpeechParts(oversizedLeading);
+  assert.equal(leadingParts.length, 3, JSON.stringify(leadingParts));
+  assert.ok(leadingParts.every(part => part.length <= SPEECH_PART_MAX_CHARS && spokenWords(part) <= SPEECH_PART_MAX_WORDS), JSON.stringify(leadingParts));
+  assert.equal(`${leadingParts[0]!}${leadingParts[1]!} ${leadingParts[2]!}`, oversizedLeading);
+
+  // Oversized token in the middle of a longer sentence also obeys the character cap.
+  const oversizedMiddle = `Summary before ${"b".repeat(225)} and after.`;
+  const middleParts = spokenSpeechParts(oversizedMiddle);
+  assert.equal(middleParts.length, 4, JSON.stringify(middleParts));
+  assert.ok(middleParts.every(part => part.length <= SPEECH_PART_MAX_CHARS), JSON.stringify(middleParts));
+  assert.equal(`${middleParts[0]!} ${middleParts[1]!}${middleParts[2]!} ${middleParts[3]!}`, oversizedMiddle);
+
+  // Surrogate pairs are never split across character boundaries.
+  const astral = "😀".repeat(11);
+  const astralParts = spokenSpeechParts(astral, { maxChars: 21 });
+  assert.deepEqual(astralParts, ["😀".repeat(5), "😀".repeat(6)]);
+  assert.ok(astralParts.every(part => part.length <= 21), JSON.stringify(astralParts));
+  assert.equal(astralParts.join(""), astral);
 });
 
 test("each normalization row is spoken as words, and paths, links, code and credentials still fail", () => {
@@ -117,7 +273,7 @@ test("the request line asks for a spoken answer at Detailed and Extended, and ev
   assert.match(detailed, /spokenAnswer of up to five sentences and at most 90 words, written for listening/u);
   assert.match(detailed, /never say something succeeded unless it did/u);
   assert.match(requestLine("r-1", { explicit: false, level: "extended", covers: true }), /eight to ten sentences and at most 160 words/u);
-  assert.equal(REQUEST_CANDIDATES.length, 13, "none, and both explicit values across covers and three levels");
+  assert.equal(REQUEST_CANDIDATES.length, 19, "none, and both explicit values across covers (false, true, strict) and three levels");
   for (const candidate of REQUEST_CANDIDATES) {
     const delivered = withRequestLine("Finch, why did CI fail?", "r-9", candidate, true);
     assert.deepEqual(parseRequestLine(delivered)?.requestId, "r-9", JSON.stringify(candidate));

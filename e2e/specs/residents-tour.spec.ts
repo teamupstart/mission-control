@@ -167,9 +167,10 @@ test("the tour advertises Agent Shepherd, walks authoring, and hands over the op
   const writes = recordWrites(page);
   const before = await uiConfig(daemon);
 
-  // Discovery: the Settings rail's Help & tours footer draws a row for it from the registry.
-  await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await page.getByRole("button", { name: "Start Meet your residents tour" }).click();
+  // Discovery: Settings > Setup > Guided tours, on by default, draws a card for it from the registry.
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  await page.getByRole("tab", { name: "Guided tours" }).click();
+  await page.getByRole("tabpanel", { name: "Guided tours" }).getByRole("button", { name: "Start Meet your residents tour" }).click();
 
   let step = tourStep(page, "Agents that stay on the job");
   await expect(step).toBeVisible();
@@ -198,7 +199,7 @@ test("the tour advertises Agent Shepherd, walks authoring, and hands over the op
   await expect(step).toContainText("Keeps working on a loop, or Wakes only when I talk to it, which is on call.");
   const editor = page.getByRole("region", { name: "Resident profile Agent Shepherd" });
   await expectSpotlight(editor.locator(".resident-editor-head"));
-  await expect(editor).toContainText("ships with Mission Control and is read-only");
+  await expect(editor).toContainText("This editor is read-only.");
   await shoot(page, "residents-tour-profile");
 
   await step.getByRole("button", { name: "Next" }).click();
@@ -361,7 +362,7 @@ test("a profile that opted out before the tour shipped is shown it once in the p
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   const picker = page.getByRole("dialog", { name: PICKER });
   await page.goto(`${daemon.baseURL}/#/fleet`);
@@ -475,11 +476,20 @@ test("a refused announcement write leaves the tour owed, so the next window feat
   daemon,
 }) => {
   // The same pre-upgrade, opted-out record as above: owed the residents announcement.
+  // Keep the daemon's seeded whatsNewSeen so the What's New modal does not cover the topbar
+  // after the tour picker closes.
   withDaemonDb(daemon, (db) => {
+    const existing = db.prepare("SELECT value FROM app_config WHERE key = 'ui'").get() as { value?: string } | undefined;
+    const whatsNewSeen = existing?.value ? JSON.parse(existing.value).whatsNewSeen : undefined;
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({
+      showToursOnStartup: false,
+      namePromptSeen: true,
+      residentPlacement: "drawer",
+      ...(whatsNewSeen !== undefined ? { whatsNewSeen } : {}),
+    }));
   });
   const writes = await rejectAnnouncementWrites(page);
   const picker = page.getByRole("dialog", { name: PICKER });
@@ -584,7 +594,7 @@ test("a picker save still in flight cannot clear a midway dismissal made after i
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   // Hold that record write unanswered, as a slow daemon would.
   let release!: () => void;
@@ -689,7 +699,7 @@ test("a startup opening that waited behind a dialog re-reads an announcement ano
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   // Window A loads that record, but its settings arrive only once a dialog is open, so its
   // startup opening has to wait behind it.
@@ -736,10 +746,19 @@ test("a startup refresh the daemon cannot answer opens on the loaded record and 
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   // Hydration is answered; every later read of the settings - the refresh that confirms the
   // announcement just before the picker opens - fails as an unreachable daemon would.
+  // Let preferences arrive before the snapshot that carries this profile's explicit Voice off.
+  // The default alone would feature Practice voice and mark both announcements as seen.
+  let release!: () => void;
+  const snapshot = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/events", async route => {
+    await snapshot;
+    await route.continue();
+  }, { times: 1 });
+  const writes = recordAnnouncementWrites(page);
   let reads = 0;
   let refused = 0;
   await page.route("**/api/ui/config", async (route) => {
@@ -751,6 +770,14 @@ test("a startup refresh the daemon cannot answer opens on the loaded record and 
   const picker = page.getByRole("dialog", { name: PICKER });
   await page.goto(`${daemon.baseURL}/#/fleet`);
 
+  try {
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("mission-control.ui") ?? "{}").namePromptSeen === true);
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect(writes()).toEqual([]);
+    await expect(picker).toBeHidden();
+  } finally {
+    release();
+  }
   // The refresh was attempted and refused, so the record this window loaded stands: the tour is
   // still owed, and the picker opens once to feature it rather than not at all.
   await expect(picker).toBeVisible();
@@ -784,7 +811,7 @@ test("a re-check that was out while a dialog came and went is read again before 
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   // Window A's settings answer only once its first snapshot is in, so its reads come in a fixed
   // order: hydration, the preference refresh that snapshot deferred, then the pre-opening re-check.

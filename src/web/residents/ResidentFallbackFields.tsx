@@ -26,8 +26,8 @@ export function residentFallbackSummary(fallback: ResidentExecutionFallback | nu
 /**
  * The resident profile editor's model fallback: one collapsed "Advanced" row at the foot of the
  * Harness, model and effort card (layout B, chosen by the operator). Behind the
- * `resident-model-fallback` preview; with the flag off nothing is drawn and a saved fallback is
- * kept as it is. See `docs/residents.md#model-fallback-preview`.
+ * `resident-model-fallback` flag, on by default; with the flag off nothing is drawn and a saved fallback is
+ * kept as it is. See `docs/residents.md#model-fallback`.
  */
 export function ResidentFallbackFields({ draft, disabled, onChange }: {
   draft: ResidentProfileRevision;
@@ -64,7 +64,6 @@ export function ResidentFallbackFields({ draft, disabled, onChange }: {
       <Tooltip label={`Show the harness and model this resident runs on when ${primaryLabel} cannot`}>
         <summary>
           <span className="resident-fallback-title">Advanced: model fallback</span>
-          <span className="resident-mode-chip is-on-call">preview</span>
           <span className="resident-fallback-summary">· {residentFallbackSummary(fallback)}</span>
         </summary>
       </Tooltip>

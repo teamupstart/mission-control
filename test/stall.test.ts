@@ -5,6 +5,7 @@ import {
   detectStall,
   detectStalls,
   NO_UNPUSHED,
+  stallStillAppliesToSession,
   type StallThresholds,
   type UnpushedByRun,
 } from "../src/shared/stall.ts";
@@ -472,7 +473,7 @@ test("a workflow that owns the next move keeps open work from becoming a session
 test("a workflow that owns the next move suppresses silence and escalation stalls", () => {
   const run = mkRun({ status: "running" });
   const working = mkSession({ state: "working", lastActivity: 0 });
-  const escalated = mkSession({ note: mkNote({ disposition: "escalated", updatedAt: 0 }) });
+  const escalated = mkSession({ state: "idle", note: mkNote({ disposition: "escalated", updatedAt: 0 }) });
   const now = Math.max(TH.workingMs, TH.escalationMs);
   assert.equal(one(working, now)?.kind, "silent-working");
   assert.equal(one(escalated, now)?.kind, "escalated");
@@ -526,14 +527,24 @@ test("an ANSWERED note never stalls, however old", () => {
   assert.equal(one(s, 999 * MIN), null);
 });
 
-test("escalation age is measured from the note, not from session activity", () => {
-  // Session chattering away; the escalation is what is old.
-  const s = mkSession({
+test("an escalation does not fire while working and does not reappear on idle once activity moves past the note", () => {
+  // While working, Foreman's old escalation does not raise an escalated stall.
+  const working = mkSession({
     state: "working",
     lastActivity: 100 * MIN,
     note: mkNote({ disposition: "escalated", updatedAt: 90 * MIN }),
   });
-  assert.equal(one(s, 90 * MIN + TH.escalationMs)?.kind, "escalated");
+  assert.equal(one(working, 100 * MIN + TH.escalationMs), null);
+
+  // After finishing work and returning to idle, lastActivity is past note.updatedAt so the old
+  // escalation stays retired instead of immediately popping back up.
+  const backToIdle = { ...working, state: "idle" as const };
+  assert.equal(one(backToIdle, 120 * MIN), null);
+
+  // Only a newer escalation written after that activity fires again once escalationMs passes.
+  const freshEscalation = { ...backToIdle, note: mkNote({ disposition: "escalated", updatedAt: 105 * MIN }) };
+  assert.equal(one(freshEscalation, 105 * MIN + TH.escalationMs - 1), null);
+  assert.equal(one(freshEscalation, 105 * MIN + TH.escalationMs)?.kind, "escalated");
 });
 
 
@@ -580,7 +591,7 @@ test("the indexed fleet pass matches the individual rules using the full run lis
     mkSession({ id: "unfinished", state: "idle", task: mkTask({ status: "running" }) }),
     mkSession({ id: "parked", state: "idle" }),
     mkSession({ id: "owned", state: "idle", note: mkNote() }),
-    mkSession({ id: "escalated", note: mkNote() }),
+    mkSession({ id: "escalated", state: "idle", note: mkNote() }),
     mkSession({ id: "quiet", state: "idle" }),
   ];
   const runs = [
@@ -665,6 +676,12 @@ test("a parked run's facts say whether Resubmit can move it and how many commits
     externalSource: null,
   });
   assert.equal(manual.reason, "idle 20m - No-Mistakes Review repair round 2 never reopened");
+  const pinnedRecovery: WorkflowRunRecovery = {
+    ...resubmitRecovery,
+    resubmit: { ...resubmitRecovery.resubmit!, expectedSubmissionId: "submission-2" },
+  };
+  const pinned = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "manual", recovery: pinnedRecovery })])!;
+  assert.deepEqual(pinned.facts, { ...manual.facts, expectedSubmissionId: "submission-2" });
   const preview = one(s, TH.unfinishedMs, TH, [mkRun({ deliveryMode: "preview", recovery: resubmitRecovery })])!;
   assert.equal(preview.facts?.kind === "workflow-parked" && preview.facts.resubmittable, true);
   const auto = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "auto", deliveryMode: "live", recovery: resubmitRecovery })])!;
@@ -704,11 +721,11 @@ test("parked ensemble reviews offer Resubmit only when Workflow allows it and ke
 });
 
 test("an escalation carries what Foreman escalated", () => {
-  const s = mkSession({ note: mkNote({ brief: "Approve the migration?", updatedAt: 0 }) });
+  const s = mkSession({ state: "idle", note: mkNote({ brief: "Approve the migration?", updatedAt: 0 }) });
   const st = one(s, TH.escalationMs)!;
   assert.deepEqual(st.facts, { kind: "escalated", text: "Approve the migration?" });
   assert.equal(st.reason, "escalated to you 5m ago, still unanswered");
-  assert.deepEqual(one(mkSession({ note: mkNote() }), TH.escalationMs)!.facts, { kind: "escalated", text: null });
+  assert.deepEqual(one(mkSession({ state: "idle", note: mkNote() }), TH.escalationMs)!.facts, { kind: "escalated", text: null });
 });
 
 test("a fingerprint holds while minutes pass and changes when the round or the open work does", () => {
@@ -745,11 +762,56 @@ test("a session that moved and then stalled again is a new episode, with the sam
   assert.notEqual(idle(0).fingerprint, idle(60 * MIN).fingerprint);
   // Foreman escalates the same text again: a new note, a new row.
   const escalated = (at: number) =>
-    one(mkSession({ note: mkNote({ brief: "Approve the migration?", updatedAt: at }) }), at + TH.escalationMs)!;
+    one(mkSession({ state: "idle", note: mkNote({ brief: "Approve the migration?", updatedAt: at }) }), at + TH.escalationMs)!;
   assert.deepEqual(escalated(0).facts, escalated(30 * MIN).facts);
   assert.notEqual(escalated(0).fingerprint, escalated(30 * MIN).fingerprint);
   assert.equal(
-    one(mkSession({ note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), TH.escalationMs)!.fingerprint,
-    one(mkSession({ note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), 60 * MIN)!.fingerprint,
+    one(mkSession({ state: "idle", note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), TH.escalationMs)!.fingerprint,
+    one(mkSession({ state: "idle", note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), 60 * MIN)!.fingerprint,
   );
+});
+
+test("stallStillAppliesToSession shares detectStall's clearing rules across every stall kind", () => {
+  const idleBase = mkSession({ state: "idle", firstSeen: 1000, lastActivity: null, note: mkNote({ updatedAt: 100 }) });
+  const escalated = one(idleBase, 100 + TH.escalationMs)!;
+  assert.equal(escalated.kind, "escalated");
+
+  // Escalations stay valid while idle with null lastActivity (even when firstSeen > note.updatedAt).
+  assert.equal(stallStillAppliesToSession(escalated, idleBase), true);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, lastActivity: 100 }), true);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, lastActivity: 101 }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, state: "working" }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, state: "starting" }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, note: mkNote({ disposition: "answered", updatedAt: 100 }) }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, state: "exited" }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, state: "stopping" }), false);
+  assert.equal(stallStillAppliesToSession(escalated, {
+    ...idleBase,
+    pause: { reason: "operator", phase: "frozen", since: 200, interrupted: null, stopped: true },
+  }), false);
+
+  // Silent-working applies only while working/starting with no newer activity.
+  const workingBase = mkSession({ state: "working", lastActivity: 100, firstSeen: 100 });
+  const silent = one(workingBase, 100 + TH.workingMs)!;
+  assert.equal(silent.kind, "silent-working");
+  assert.equal(stallStillAppliesToSession(silent, workingBase), true);
+  assert.equal(stallStillAppliesToSession(silent, { ...workingBase, state: "starting" }), true);
+  assert.equal(stallStillAppliesToSession(silent, { ...workingBase, state: "idle" }), false);
+  assert.equal(stallStillAppliesToSession(silent, { ...workingBase, lastActivity: 101 }), false);
+
+  // Idle stalls clear on working, starting, or activity past `since`.
+  const taskIdle = mkSession({ state: "idle", lastActivity: 100, firstSeen: 100, task: mkTask({ id: "t1" }) });
+  const unfinished = one(taskIdle, 100 + TH.unfinishedMs)!;
+  assert.equal(unfinished.kind, "unfinished-work");
+  assert.equal(stallStillAppliesToSession(unfinished, taskIdle), true);
+  assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, state: "working" }), false);
+  assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, state: "starting" }), false);
+  assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, lastActivity: 101 }), false);
+});
+
+test("a parked run hands its own stall to workflow attention without hiding another run", () => {
+  const session = mkSession({ state: "idle", lastActivity: 0 });
+  const run = mkRun({ attention: { need: "owed", cause: "Resubmit", stopKey: "stop", since: 1 } });
+  assert.equal(one(session, TH.unfinishedMs, TH, [run]), null);
+  assert.equal(one(session, TH.unfinishedMs, TH, [run, mkRun({ id: "other" })])?.workflowRunId, "other");
 });

@@ -5,6 +5,7 @@ import type { SdkChildOwner } from "../types.ts";
 import { StringDecoder } from "node:string_decoder";
 import { locateExecutable } from "../../executables/locator.ts";
 import { sdkSubprocessEnv } from "../claude/sdk-deps.ts";
+import { readCodexAuthProblem } from "./auth.ts";
 import { withAgentTraceContext, type AgentTraceContext } from "../../agent-trace-context.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import type { AppServerTransport } from "./app-server/client.ts";
@@ -235,6 +236,12 @@ export interface CodexSdkDeps {
       workUnitId?: string | null;
     },
   ): Promise<AppServerTransport>;
+  /**
+   * Why Codex cannot authenticate right now, or null when it can or cannot tell
+   * (`readCodexAuthProblem`). Asked before a resident launch, as Claude's `authProblem` is.
+   * Absent, no check is made.
+   */
+  authProblem?(): Promise<string | null>;
 }
 
 /**
@@ -265,5 +272,11 @@ export const defaultCodexSdkDeps: CodexSdkDeps = {
     if (options?.residentStateDir) env.RESIDENT_STATE_DIR = options.residentStateDir;
     if (options?.codexHome) env.CODEX_HOME = options.codexHome;
     return spawnAppServer(await codexExecutable(), args, cwd, env, options?.childOwner);
+  },
+  async authProblem() {
+    let executable: string;
+    try { executable = await codexExecutable(); } catch { return null; }
+    // Read against the operator's own Codex home, where `codex login` keeps its credentials.
+    return readCodexAuthProblem(executable, sdkSubprocessEnv(process.env, process.cwd()));
   },
 };

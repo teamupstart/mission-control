@@ -411,6 +411,30 @@ test("hibernate is refused while a snoozed question filed without stopping is ou
   reviews.resolve(asked.id, "dismiss", null, "human");
 });
 
+test("hibernate is refused while a filed plan form the operator snoozed is outstanding", async (t) => {
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const f = fleet();
+  t.after(() => f.tasks.stopMissionSessionClosures());
+  const { sessionId } = await idleTask(f, handle, "snoozed-plan", checkout("snoozed-plan"));
+  const reviews = new ReviewManager(f.registry);
+  const plan = reviews.create(sessionId, "plan-decisions", "Linter rollout plan", "# Linter rollout", [
+    { id: "q", question: "Which linter?", options: [{ id: "o0", label: "biome" }, { id: "o1", label: "eslint" }] },
+  ], { waitMode: "message" });
+  reviews.snooze(plan.id, 60 * 60_000, { mode: "hold" });
+  // Parked: in neither session count, so the shared predicate alone would allow it.
+  assert.equal(f.registry.getSession(sessionId)?.pendingReviews, 0);
+  assert.equal(hibernateRefusal(f.registry.getSession(sessionId)!), null);
+
+  const refused = await f.hibernation.hibernate(sessionId);
+  assert.match(refused.ok ? "" : refused.error, /question waiting/);
+  assert.equal(f.registry.getTask("snoozed-plan")?.status, "running");
+  assert.ok(f.registry.getSession(sessionId), "the session is not closed");
+  assert.equal(f.registry.getReview(plan.id)?.status, "snoozed", "the plan is still unapproved and answerable");
+  reviews.resolve(plan.id, "dismiss", null, "human");
+});
+
 test("hibernation resume refuses a checkout reserved by cleanup", async (t) => {
   const f = fleet();
   t.after(() => f.tasks.stopMissionSessionClosures());

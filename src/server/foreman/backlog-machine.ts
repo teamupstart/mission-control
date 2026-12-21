@@ -2,6 +2,7 @@ import { isActiveTask } from "@shared/task-status.ts";
 import { isPaused } from "@shared/pause.ts";
 import type { AssignRefusalScope, BacklogPlan, Session, Task } from "@shared/types.ts";
 import { backlogTasks, reportBucket } from "@shared/session.ts";
+import { heldBySnoozedPlan } from "@shared/async-input.ts";
 import { backlogIndex, blockersIn, plannableBacklog, planStale, readyBacklog } from "@shared/backlog.ts";
 import { stackStartEdge } from "@shared/stacking.ts";
 import { foremanAllowlisted, taskReposAllowlisted } from "@shared/foreman.ts";
@@ -222,6 +223,8 @@ export function agentIsFree(
   if (hasBlocker(s)) return false;
   // Nor is one idle on purpose while its own background process finishes.
   if (isAwaiting(s, now)) return false;
+  // Nor is one stopped on a plan form the operator snoozed: not amber, but its plan is unapproved.
+  if (heldBySnoozedPlan(s)) return false;
   // A paused session is not free: nothing may be handed to it until the operator resumes it.
   if (isPaused(s)) return false;
   if (!settledIdle(s, now, cfg.settleMs)) return false;

@@ -1,5 +1,5 @@
 import { mkTask } from "./helpers/session-fixture.ts";
-import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
@@ -31,6 +31,7 @@ const { HARNESSES, resumeArgvFor } = await import("../src/server/harness/index.t
 const { piSdkSpec } = await import("../src/server/harness/pi/sdk.ts");
 const { FakePiSdk, FakePiSession, fakePiSdkDeps } = await import("./helpers/pi-sdk-fake.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
+const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { applyQueueAction, InjectError } = await import("../src/server/foreman/queue-apply.ts");
 const { decideQueueTick } = await import("../src/server/foreman/queue-machine.ts");
 const { ForemanConfigSchema, SetWorkItemStateSchema } = await import("../src/shared/protocol.ts");
@@ -126,6 +127,114 @@ test("a Pi SDK dispatch without standing instructions delivers both operator inp
   }
 });
 
+test("a Pi startup answer during drain returns the unstarted task to the durable backlog", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { Dispatcher } = await import("../src/server/dispatcher.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: 1 });
+  t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const repo = join(home, "pi-drain-startup");
+  seedGitRepo(repo, { branch: "main", files: { "file.txt": "base\n" } });
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry);
+  new TaskManager(registry, undefined, supervisor);
+  const sdk = new FakePiSdk();
+  sdk.trustRequiring = true;
+  const scripted = withScriptedPi(sdk);
+  const task = mkTask({ id: "pi-drain-startup", agent: "pi", repoRoot: repo, status: "dispatching" });
+  registry.upsertTask(task);
+  const returned: string[] = [];
+  const dispatch = new Dispatcher(registry, async (target) => {
+    assert.equal(sdk.runtime.disposals, 1, "checkout return follows runtime disposal");
+    if (target.worktreePath) returned.push(target.worktreePath);
+  }, {
+    supervisor,
+    resolveRuntime: () => "sdk",
+    piExtensionInstalled: async () => true,
+    standingInstructions: async () => ({ text: "", mechanism: "none", sources: [] }),
+  }).dispatch(task.id);
+  try {
+    await waitFor(() => registry.sessionList().some(session => session.paneDialog?.kind === "trust"));
+    const provisional = registry.sessionList().find(session => session.paneDialog?.kind === "trust")!;
+    assert.equal(registry.sdkLaunchTaskId(provisional.id), task.id);
+    assert.equal(registry.getTask(task.id)?.sessionId, null, "an unanswered startup question does not bind the task");
+    admitting = false;
+    assert.ok(liveRun.inFlight > 0, "drain keeps the outstanding launch alive for the reply");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await supervisor.answer(provisional.id, provisional.paneDialog!.requestId!, {
+      kind: "option", number: 1, label: "Trust project",
+    });
+    await dispatch;
+    assert.equal(sdk.trust, true);
+    assert.equal(sdk.runtime.session.deliveries.length, 0);
+    assert.equal(returned.length, 1);
+    assert.equal(getSdkSession(provisional.id)?.status, "exited");
+    t.mock.timers.tick(8_001);
+    await drain();
+    assert.equal(registry.getSession(provisional.id), undefined);
+    const restored = new Registry().getTask(task.id);
+    assert.equal(restored?.status, "backlog");
+    assert.equal(restored?.intent, task.intent);
+    assert.equal(restored?.sessionId, null);
+    assert.equal(restored?.worktreePath, null);
+    assert.equal(restored?.error, null);
+    assert.equal(restored?.completedAt, null);
+  } finally {
+    await supervisor.stopAll(50);
+    await dispatch;
+    scripted.restore();
+  }
+});
+
+test("cancelling a timed Pi dispatch stops its unanswered startup question", { timeout: 30_000 }, async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { Dispatcher } = await import("../src/server/dispatcher.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
+  const origin = join(home, "pi-cancel-origin");
+  const repo = join(home, "pi-cancel-startup");
+  const seed = { branch: "main", files: { "file.txt": "base\n" } };
+  seedGitRepo(origin, seed);
+  seedGitRepo(repo, seed);
+  gitIn(repo, "remote", "add", "origin", origin);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry);
+  const tasks = new TaskManager(registry, undefined, supervisor);
+  const sdk = new FakePiSdk();
+  sdk.trustRequiring = true;
+  const scripted = withScriptedPi(sdk);
+  const task = mkTask({ id: "pi-cancel-startup", agent: "pi", repoRoot: repo, status: "dispatching" });
+  registry.upsertTask(task);
+  const dispatch = new Dispatcher(registry, async () => {}, {
+    supervisor,
+    resolveRuntime: () => "sdk",
+    piExtensionInstalled: async () => true,
+    standingInstructions: async () => ({ text: "", mechanism: "none", sources: [] }),
+  }).dispatch(task.id);
+  try {
+    await waitFor(() => registry.sessionList().some(session => session.paneDialog?.kind === "trust"));
+    const provisional = registry.sessionList().find(session => session.paneDialog?.kind === "trust")!;
+    assert.equal(registry.getTask(task.id)?.sessionId, null);
+    assert.equal(registry.sdkLaunchTaskId(provisional.id), task.id);
+    const cancelled = await tasks.cancel(task.id);
+    assert.equal(cancelled.ok, true, cancelled.error);
+    await dispatch;
+    assert.equal(registry.getTask(task.id)?.status, "cancelled");
+    assert.equal(supervisor.handleFor(provisional.id), null, "Cancel stopped the provisional launch");
+    // Reclaim can take longer than the exited card's linger under load.
+    assert.equal(getSdkSession(provisional.id)?.status, "exited");
+    assert.equal(sdk.runtime.session.deliveries.length, 0);
+    assert.equal(supervisor.hasInFlightWork(), false);
+  } finally {
+    await supervisor.stopAll(50);
+    await dispatch;
+    scripted.restore();
+  }
+});
+
 /**
  * Let the detached pump run, without a clock.
  *
@@ -165,7 +274,7 @@ test("Pi queue acceptance survives a fast turn, refusal retries, questions block
     await waitFor(() => registry.getSession(started.id)?.agentSessionId === "pi-session-1");
     const current = () => registry.getSession(started.id)!;
     const tick = () => decideQueueTick({ session: current(), bucket: reportBucket(current()),
-      queue: queues.get(started.id)!, intent: null, cfg, mayActLive: true, now: Date.now() + 10 });
+      queue: queues.get(started.id)!, intent: null, cfg, mayActLive: true, now: Date.now() + 10, automaticBinding: false });
     let fast = false;
     const actions: import("../src/server/foreman/queue-apply.ts").QueueActions = {
       sessions: async () => [current()],
@@ -259,12 +368,14 @@ test("a managed Pi launch persists Pi's own session id as the thing a restart re
 
 for (const taskId of [null, "pi-task-tools"]) {
   test(`a daemon restart reopens the EXACT Pi conversation with ${taskId ? "required" : "optional"} Mission tools`, async () => {
+    // A previous restore can leave a managed episode under its session id.
+    const sessionId = `sdk:pi-restore-${taskId ?? "optional"}`;
     const sdk = new FakePiSdk();
     sdk.sessions.set("pi-session-1", "/fake/.pi/agent/sessions/--wt-pi--/ts_pi-session-1.jsonl");
     const scripted = withScriptedPi(sdk);
     try {
       upsertSdkSession({
-        id: "sdk:pi-restore",
+        id: sessionId,
         agent: "pi",
         agentSessionId: "pi-session-1",
         cwd: "/wt/pi",
@@ -289,9 +400,9 @@ for (const taskId of [null, "pi-task-tools"]) {
         "/fake/.pi/agent/sessions/--wt-pi--/ts_pi-session-1.jsonl",
       );
       assert.deepEqual(sdk.runtime.session.deliveries, [], "a resumed idle session gets no turn");
-      assert.equal(registry.getSession("sdk:pi-restore")?.agentSessionId, "pi-session-1");
+      assert.equal(registry.getSession(sessionId)?.agentSessionId, "pi-session-1");
       // The row keeps the id it is being picked up from rather than being blanked and relearned.
-      assert.equal(getSdkSession("sdk:pi-restore")?.agentSessionId, "pi-session-1");
+      assert.equal(getSdkSession(sessionId)?.agentSessionId, "pi-session-1");
       await supervisor.stopAll(50);
     } finally {
       scripted.restore();

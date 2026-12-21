@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import { probeFactorySession } from "../factory-sdk.ts";
 import { resolveBinPath } from "../util/exec.ts";
 import { readFactoryApiKey } from "./credentials.ts";
+import { FactoryDiagnostic } from "./diagnostics.ts";
 
 const STARTUP_ERRORS = {
   disabled: "Factory Droid preview is off.",
@@ -27,17 +28,23 @@ interface FactoryStartupOptions {
   binary?: string;
 }
 
-/** Internal package smoke seam; never called by Setup or dispatch. Sends no prompt. */
-export async function runFactoryStartupCheck({ enabled, stateDir, home, cwd, binary = "droid" }: FactoryStartupOptions): Promise<void> {
+export async function factoryConnection({ enabled, stateDir, binary = "droid" }: Pick<FactoryStartupOptions, "enabled" | "stateDir" | "binary">) {
   if (!enabled) throw new FactoryStartupError("disabled");
   const execPath = await resolveBinPath(binary);
   if (!execPath || !isAbsolute(execPath)) throw new FactoryStartupError("missing-cli");
   const apiKey = await readFactoryApiKey(stateDir);
   if (!apiKey) throw new FactoryStartupError("missing-key");
 
+  return { executable: execPath, apiKey };
+}
+
+/** Internal package smoke seam; never called by Setup or dispatch. Sends no prompt. */
+export async function runFactoryStartupCheck(options: FactoryStartupOptions): Promise<void> {
+  const connection = await factoryConnection(options);
   try {
-    await probeFactorySession({ executable: execPath, apiKey, home, cwd });
-  } catch {
+    await probeFactorySession({ ...connection, home: options.home, cwd: options.cwd });
+  } catch (error) {
+    if (error instanceof FactoryDiagnostic) throw error;
     throw new FactoryStartupError("startup");
   }
 }

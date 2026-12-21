@@ -11,6 +11,8 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-runtime-transfer-");
 process.env.MISSION_HOME = home;
+// The request-line cases below have a session voice able to speak (`operatorRequestsMarked`).
+await (await import("./helpers/spoken-answers.ts")).assumeSpokenAnswersPossible();
 process.env.MISSION_CLAUDE_BIN = process.execPath;
 await (await import("./helpers/managed-resume-fixture.ts")).managedResumeFixture(home);
 const { Registry } = await import("../src/server/registry.ts");
@@ -357,6 +359,14 @@ for (const observation of ["gone", "unavailable", "unreadable"] as const) {
     assert.equal(f.counts().launches, 0, "recovery observes the existing attempt without replay");
   });
 }
+
+test("Continue in terminal stops the embedded session as a session end, turning Remote Control off (D17)", async (t) => {
+  const f = transferFixture(t);
+  const stop = t.mock.method(f.supervisor, "stop");
+  const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps);
+  assert.ok(result.ok);
+  assert.deepEqual(stop.mock.calls.map((call) => call.arguments), [[f.source.id, { endRemoteControl: true }]]);
+});
 
 test("detachment preserves task edits made while terminal preparation is pending", async (t) => {
   const f = transferFixture(t);

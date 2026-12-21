@@ -18,11 +18,11 @@ Mission Control's product reference is organized by feature below.
 - [Recurring missions](recurring-missions.md)
 - [Multi-agent ensembles](ensembles.md)
 - [Residents](residents.md): long-running agents launched from resident profiles.
-- [Copilot](copilot.md): Mission Control's built-in guide, its generated knowledge digest, its docs lookup tools and the always-on system resident that runs it, behind the `copilot` preview.
+- [Copilot](copilot.md): Mission Control's built-in guide, its generated knowledge digest, its docs lookup tools and the always-on system resident that runs it, on by default behind the `copilot` flag.
 - [Pipelines (external SDLC engines)](pipelines.md)
 - [Archives](archives.md)
 - [Attention, alerts, and away mode](attention-and-alerts.md)
-- [Achievements](achievements.md): the built-in catalogue, levels, tracking and backfill, behind the `achievements` preview.
+- [Achievements](achievements.md): the built-in catalogue, levels, tracking and backfill, on by default behind the `achievements` flag.
 - [Outcome ledger](outcome-ledger.md): one recorded learning outcome per finished task, its read-only routes and the contract headless mode reads, behind the `outcome-ledger` preview.
 - [The Library and the Line](library-and-line.md)
 - [Workflows, Personas, and session actions](workflows.md)
@@ -38,6 +38,7 @@ Mission Control's product reference is organized by feature below.
 - [Managed repository plans](managed-plans.md)
 - [Automatic settings snapshots](configuration.md#automatic-settings-snapshots)
 - [Repository memory](repository-memory.md)
+- [Agent setup for a repository](repo-setup.md): the deterministic setup check, Not now and Never per repository, and the contract the setup nudges build on, behind the `repo-setup` preview.
 - [User interface](ui.md)
 - [GitHub Inspector and shipping](inspector-and-shipping.md)
 - [Worktrees and checks](worktrees-and-checks.md)
@@ -59,7 +60,9 @@ Mission Control's product reference is organized by feature below.
 - [Database and migrations](database-and-migrations.md)
 - [Event stream](event-stream.md)
 - [Feature flags](feature-flags.md): flag core, live gates and the three-release lifecycle.
-- [Claude-session control](headless-mode.md): setup, diagnostics and recovery for the headless preview, and the v2 mod that setup installs in place of v1.
+- [Background service](background-service.md): run the daemon and Foreman as per-user launchd jobs so headless mode works with the app closed.
+- [Claude-session control](headless-mode.md): setup, diagnostics and recovery for the headless preview, the v2 mod that setup installs in place of v1, the step launcher and Claude's guarded `mctl run`.
+- [mctl command line](cli.md): the reference for `mctl ls`, `mctl get`, `mctl resident create`, `mctl resident start` and `mctl resident ls`, `mctl open` (the hand-off to the dashboard), `mctl complete` and `mctl kill`, `mctl completion` (tab completion for zsh, bash and fish), how every command names options and targets, and the rules every `mctl` command follows.
 - [Desktop shell and packaging](desktop-and-packaging.md)
 - [Owned runtimes and integration repair](owned-runtimes.md)
 - [Signed release production and verification](release-verification.md)

@@ -6,6 +6,7 @@ import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { ReviewItem, Session } from "../src/shared/types.ts";
 import type { SessionIntentRead } from "../src/shared/intent.ts";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { INTENT_PROPOSAL_DECISION } from "../src/shared/intent.ts";
 import { INTENT_MAX } from "../src/shared/protocol.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -50,6 +51,8 @@ const app = buildApp({
 });
 const operator = { host: "127.0.0.1:7317", "content-type": "application/json" };
 const agent = { ...operator, "x-harness-token": ensureToken() };
+/** The operator's dashboard fetch, which the browser marks same-origin: the only `human` answerer. */
+const dashboard = { ...operator, "sec-fetch-site": "same-origin" };
 const cli = { ...agent, "x-harness-surface": "cli" };
 const sent: string[] = [];
 bindIntentNoticeOutbox({ submitIntentNotice: (_id, text) => (sent.push(text), { ok: true }) });
@@ -57,8 +60,9 @@ bindIntentNoticeOutbox({ submitIntentNotice: (_id, text) => (sent.push(text), { 
 const setFlag = (id: string, enabled: boolean) =>
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
 beforeEach(() => {
-  setFlag("editable-intent", true);
-  setFlag("headless-mode", true);
+  // Return to the shipped default after any test that disabled the flag.
+  db.setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: false, overrides: { "headless-mode": true } });
+  flags.reloadFeatureFlags();
   sent.length = 0;
 });
 
@@ -85,7 +89,7 @@ function card(session: Session, proposed = "Write the docs"): ReviewItem {
 
 const post = (path: string, body: unknown, headers: Record<string, string> = operator, method = "POST") =>
   app.request(path, { method, headers, body: JSON.stringify(body) });
-const resolve = (id: string, choice: "accept" | "keep", extra: Record<string, unknown> = {}, headers: Record<string, string> = operator) =>
+const resolve = (id: string, choice: "accept" | "keep", extra: Record<string, unknown> = {}, headers: Record<string, string> = dashboard) =>
   post(`/api/reviews/${id}/resolve`, {
     action: "answer", by: "human",
     selections: [{ decisionId: INTENT_PROPOSAL_DECISION, selected: [choice], other: null }], ...extra,
@@ -97,7 +101,7 @@ test("only the operator answers a card through the review route; an armed click 
   const review = card(session);
   const refused = await resolve(review.id, "accept", {}, agent);
   assert.equal(refused.status, 403);
-  const foreman = await resolve(review.id, "accept", {}, { ...operator, "x-mission-operation-actor": "foreman" });
+  const foreman = await resolve(review.id, "accept", {}, { ...dashboard, "x-mission-operation-actor": "foreman" });
   assert.equal(foreman.status, 403);
   assert.equal(registry.getReview(review.id)?.status, "pending");
 
@@ -184,6 +188,11 @@ test("the session tools read the intent and file a proposal for the calling sess
 
   const same = await post("/mcp/intent/propose", { ...caller, proposedIntent: "Ship the parser", reason: "no change" }, own);
   assert.equal(same.status, 409);
+  // Re-spacing the current wording changes nothing either: it is refused, and does not join the open card.
+  const respaced = await post("/mcp/intent/propose", { ...caller, proposedIntent: "  Ship  the parser\r\n", reason: "no change" }, own);
+  assert.equal(respaced.status, 409);
+  assert.match(((await respaced.json()) as { error: string }).error, /already the intent/);
+  assert.deepEqual(registry.getReview(open!.reviewId)?.intentProposal?.alternatives, []);
   setFlag("editable-intent", false);
   assert.equal((await post("/mcp/intent/read", caller, agent)).status, 404);
   assert.equal((await post("/mcp/intent/propose", { ...caller, proposedIntent: "Other", reason: "why" }, own)).status, 404);

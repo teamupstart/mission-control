@@ -1,10 +1,12 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { STACK_DEPTH_LIMITS } from "../src/shared/stacking.ts";
 import { cachedGitTree } from "./helpers/git-fixture.ts";
 import { mkSession, mkTask } from "./helpers/session-fixture.ts";
+import type { StackGitHub } from "../src/server/stacking/github.ts";
 import type { PrRefs } from "../src/server/inspector/github.ts";
 import type { WorkflowBinding } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -15,7 +17,7 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-stacking-git-");
 process.env.HARNESS_HOME = home;
-const { freshRemoteBranchSha } = await import("../src/server/git/remote-default.ts");
+const { advertisedRemoteBranchSha, freshRemoteBranchSha } = await import("../src/server/git/remote-default.ts");
 const { computeStackedDiff } = await import("../src/server/diff.ts");
 const { resolveStackDiffBase, StackDiffBaseError } = await import("../src/server/stacking/diff-base.ts");
 const { closeDb, openDb, adoptInspectorPr, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
@@ -61,6 +63,15 @@ function buildFixture(root: string): { origin: string; author: string; checkout:
   git(root, "clone", "-q", origin, checkout);
   return { origin, author, checkout };
 }
+
+test("an advertised suffix lookalike does not establish an exact remote branch", async () => {
+  const { author, checkout } = fixture();
+  git(author, "push", "-q", "origin", "HEAD:refs/heads/archive/refs/heads/release");
+  assert.match(git(checkout, "ls-remote", "origin", "refs/heads/release"), /archive\/refs\/heads\/release/);
+  assert.deepEqual(await advertisedRemoteBranchSha(checkout, "release"), {
+    ok: false, reason: "origin has no branch release", outcomeUnknown: false, code: "branch_missing",
+  });
+});
 
 function parentGitHub(over: Partial<PrRefs> = {}) {
   return {
@@ -135,6 +146,211 @@ for (const parentState of ["MERGED", "OPEN"] as const) {
   });
 }
 
+function linkParent(checkout: string, number: number, parent: number, taskId: string, parentRepo = "acme/repo") {
+  const key = `acme/repo#${number}`;
+  adoptInspectorPr({
+    key, url: `https://github.com/acme/repo/pull/${number}`, owner: "acme", repo: "repo", number, repoRoot: checkout,
+    cwd: checkout, sessionId: "s1", source: "hook", state: "open", headSha: null, reviewPosture: null, round: 0,
+    lastReviewedAt: null, lastError: null, failCount: 0, lastFailKind: null, nextAttemptAt: null, lastAttemptSha: null,
+    mergedAt: null, mergeBlock: null, observedHeadSha: null, observedState: null, observedAt: null, headRefName: null,
+    title: null, adoptedAt: 1, updatedAt: 1,
+  });
+  recordInspectorPrLineage(key, { taskId, episode: "ep", adoptedAt: 1,
+    parentPrUrl: `https://github.com/${parentRepo}/pull/${parent}`, baseSha: null, history: [] });
+}
+
+test("Phase 4 capture follows #2553 into open #2545 and through its squash onto main without touching detached work", async (t) => {
+  const { author, checkout } = fixture();
+  const head = git(checkout, "rev-parse", "origin/feat/parent");
+  const worktree = join(dirname(checkout), "phase4");
+  git(checkout, "worktree", "add", "-q", "--detach", worktree, head);
+  writeFileSync(join(worktree, "parent.txt"), "staged edit\n");
+  git(worktree, "add", "parent.txt");
+  writeFileSync(join(worktree, "parent.txt"), "working edit\n");
+  writeFileSync(join(worktree, "draft.txt"), "untracked draft\n");
+  const index = join(git(worktree, "rev-parse", "--git-dir"), "index");
+  const before = readFileSync(index);
+
+  git(author, "checkout", "-q", "-b", "phase2", "main");
+  git(author, "merge", "-q", "--squash", "feat/parent");
+  git(author, "commit", "-q", "-m", "Phase 3 (#2553)");
+  const merged = git(author, "rev-parse", "HEAD");
+  const carrierHead = commit(author, "repair.txt", "repair\n", "repair after #2553");
+  git(author, "push", "-q", "origin", "phase2");
+  linkParent(checkout, 2553, 2545, "phase3");
+  const task = mkTask({ id: "phase4", status: "running", repoRoot: checkout, stackParentTaskId: "phase3",
+    stackBaseBranch: "feat/parent", stackBaseSha: head, stackPrUrl: "https://github.com/acme/repo/pull/2553" });
+  const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
+  const { readWorkflowContextRaw, readWorkflowEvidenceProbe, probeMatchesEvidence, captureBoundaryChanged } =
+    await import("../src/server/workflows/context.ts");
+  const registry = new Registry();
+  const session = mkSession({ id: "phase4-session", cwd: worktree, repoRoot: checkout, gitBranch: null });
+  t.mock.method(registry, "getSession", () => session);
+  t.mock.method(registry, "taskForSession", () => task);
+  t.mock.method(registry, "workEpisodeForSession", () => null);
+  const binding = { id: "phase4-binding", sessionId: session.id, noteKey: noteKeyFor(session), repoRoot: checkout, sessionCwd: worktree } as WorkflowBinding;
+  const parent: PrRefs = { state: "MERGED", isDraft: false, headSha: head, headRefName: "feat/parent",
+    baseRefName: "phase2", defaultBranch: "main", mergeCommitSha: merged, mergedAt: 1 };
+  const carrier: PrRefs = { state: "OPEN", isDraft: false, headSha: carrierHead, headRefName: "phase2",
+    headRepository: "acme/repo", baseRefName: "main", defaultBranch: "main", mergeCommitSha: null };
+  t.mock.method(defaultStackGitHub, "primaryRepository", async () => ({ owner: "acme", repo: "repo" }));
+  t.mock.method(defaultStackGitHub, "prRefs", async (cwd: string, url: string) => {
+    assert.equal(cwd, checkout);
+    if (url === task.stackPrUrl) return { ok: true, value: parent };
+    assert.equal(url, "https://github.com/acme/repo/pull/2545");
+    return { ok: true, value: carrier };
+  });
+  t.mock.method(defaultStackGitHub, "isAncestor", async (_cwd: string, _owner: string, _repo: string, ancestor: string, tip: string) =>
+    ({ ok: true, value: git(author, "merge-base", ancestor, tip) === ancestor }));
+  assert.equal((await resolveStackDiffBase(registry, session, checkout))?.branch, "phase2");
+  const open = await readWorkflowContextRaw(registry, binding);
+  assert.match(open.raw.evidence.diff, /untracked draft/);
+
+  git(author, "checkout", "-q", "main");
+  git(author, "merge", "-q", "--squash", "phase2");
+  git(author, "commit", "-q", "-m", "Phase 2 (#2545)");
+  carrier.state = "MERGED";
+  carrier.mergedAt = 2;
+  carrier.mergeCommitSha = git(author, "rev-parse", "main");
+  carrier.defaultBranchSha = commit(author, "later.txt", "later\n", "main moves again");
+  git(author, "push", "-q", "origin", "main");
+  assert.notEqual(git(author, "merge-base", merged, "main"), merged, "first squash is absent from main");
+  const landed = await resolveStackDiffBase(registry, session, checkout);
+  assert.equal(landed?.branch, "main");
+  assert.equal(landed?.sha, carrier.defaultBranchSha);
+  assert.equal(landed?.headBranch, null);
+  git(author, "push", "-q", "origin", "--delete", "feat/parent", "phase2");
+  const captured = await readWorkflowContextRaw(registry, binding);
+  assert.match(captured.raw.evidence.diff, /working edit/);
+  assert.match(captured.raw.evidence.diff, /untracked draft/);
+  assert.equal(await captureBoundaryChanged(registry, binding, captured.boundary), false);
+  assert.equal(probeMatchesEvidence(await readWorkflowEvidenceProbe(registry, binding), captured.context.evidence), true);
+  assert.equal(git(worktree, "rev-parse", "HEAD"), head);
+  assert.deepEqual(readFileSync(index), before);
+  assert.equal(readFileSync(join(worktree, "parent.txt"), "utf8"), "working edit\n");
+  assert.equal(readFileSync(join(worktree, "draft.txt"), "utf8"), "untracked draft\n");
+});
+
+test("nested squashes require fresh proof at every link and at the fetched default tip", async (t) => {
+  const url = (id: number) => `https://github.com/acme/repo/pull/${id}`;
+  const sha = (id: number) => id.toString(16).repeat(40);
+  const root = join(home, "nested");
+  const checkout = join(root, "child");
+  linkParent(root, 81, 82, "parent");
+  linkParent(root, 82, 83, "middle");
+  const task = mkTask({ id: "nested", repoRoot: root, stackParentTaskId: "parent",
+    stackBaseBranch: "parent", stackPrUrl: url(81), stackBaseSha: sha(1) });
+  const registry = { taskForSession: () => task, workEpisodeForSession: () => null };
+  const first: PrRefs = { state: "MERGED", isDraft: false, headRefName: "parent", headSha: sha(1),
+    headRepository: "Acme/Repo", baseRefName: "middle", defaultBranch: "trunk", mergeCommitSha: sha(2), mergedAt: 10 };
+  const middle: PrRefs = { ...first, headRefName: "middle", headSha: sha(3), baseRefName: "root", mergeCommitSha: sha(4) };
+  const last: PrRefs = { ...middle, headRefName: "root", headSha: sha(5), baseRefName: "trunk",
+    defaultBranchSha: sha(7), mergeCommitSha: sha(6), mergedAt: 20 };
+  const comparisons: string[][] = [];
+  const github: StackGitHub = {
+    ...defaultStackGitHub,
+    primaryRepository: async () => ({ owner: "acme", repo: "repo" }),
+    prRefs: async (_, target) => ({ ok: true, value: target === url(81) ? first : target === url(82) ? middle : last }),
+    isAncestor: async (_, owner, repo, merge, head) => {
+      comparisons.push([owner, repo, merge, head]);
+      return { ok: true, value: true };
+    },
+    branchSha: async (_, branch) => {
+      assert.equal(branch, "trunk");
+      return { ok: true, value: sha(7) };
+    },
+    retarget: async () => assert.fail("capture cannot retarget"),
+  };
+  const resolve = (over: Partial<StackGitHub> = {}, bases = sha(8)) =>
+    resolveStackDiffBase(registry, { id: "session", cwd: checkout }, null, { ...github, ...over }, checkout,
+      async (_, args) => ({ ok: true, stdout: args[0] === "worktree" ? `worktree ${checkout}\nHEAD ${sha(1)}\ndetached\n` : bases }));
+  assert.equal((await resolve())?.branch, "trunk");
+  assert.deepEqual(comparisons, [2, 4, 6].map(n => ["acme", "repo", sha(n), sha(n + 1)]), "including a timestamp tie");
+  await t.test("rejects absent and malformed default branch tips", async () => {
+    delete last.defaultBranchSha;
+    await assert.rejects(resolve(), /missing default branch tip/);
+    last.defaultBranchSha = "abcdef1";
+    await assert.rejects(resolve(), /missing default branch tip/);
+    last.defaultBranchSha = sha(7);
+  });
+  await t.test("rejects lineage owned by a different first-link task", async () => {
+    task.stackParentTaskId = "another-task";
+    await assert.rejects(resolve(), /missing or mismatched stack lineage/);
+    task.stackParentTaskId = "parent";
+  });
+  await t.test("rejects a recorded parent URL in another repository before reading it", async () => {
+    linkParent(root, 84, 82, "parent", "acme/other");
+    task.stackPrUrl = url(84);
+    await assert.rejects(resolve({ prRefs: async (_, target) => {
+      assert.equal(target, url(84));
+      return { ok: true, value: first };
+    } }), /missing or mismatched stack lineage/);
+    task.stackPrUrl = url(81);
+  });
+  await t.test("accepts the maximum stack depth and refuses one more distinct PR", async () => {
+    // One acyclic chain. Starting at its second PR removes exactly one hop.
+    const start = 100;
+    const end = start + STACK_DEPTH_LIMITS.max;
+    for (let n = start; n < end; n++) linkParent(root, n, n + 1, `task-${n}`);
+    const reads: number[] = [];
+    const chain = (initial: number) => {
+      task.stackPrUrl = url(initial);
+      task.stackParentTaskId = `task-${initial}`;
+      task.stackBaseBranch = `branch-${initial}`;
+      return resolve({ prRefs: async (_, target) => {
+        const n = Number(target.split("/").at(-1));
+        reads.push(n);
+        return { ok: true, value: {
+          ...last, headRefName: `branch-${n}`, baseRefName: n === end ? "trunk" : `branch-${n + 1}`,
+          headSha: (2 * n).toString(16).padStart(40, "0"), mergeCommitSha: (2 * n + 1).toString(16).padStart(40, "0"),
+          mergedAt: n,
+        } };
+      } });
+    };
+    assert.equal((await chain(start + 1))?.sha, last.defaultBranchSha);
+    assert.equal(reads.length, STACK_DEPTH_LIMITS.max);
+    assert.equal(reads.at(-1), end);
+    reads.length = 0;
+    await assert.rejects(chain(start), /overlong stack/);
+    assert.equal(reads.at(-1), end - 1, "stop before querying the excess PR");
+    task.stackPrUrl = url(81);
+    task.stackParentTaskId = "parent";
+    task.stackBaseBranch = "parent";
+  });
+  for (const patch of [
+    { state: "CLOSED" }, { mergedAt: 9 }, { mergedAt: null }, { mergeCommitSha: null }, { headSha: "short" },
+    { headRefName: "unrelated" }, { defaultBranch: "renamed" }, { headRepository: "fork/repo" }, { baseRefName: "" },
+  ] as const) {
+    const saved = { ...middle };
+    Object.assign(middle, patch);
+    await assert.rejects(resolve(), StackDiffBaseError, JSON.stringify(patch));
+    Object.assign(middle, saved);
+  }
+  for (const n of [2, 4, 6]) {
+    for (const result of [{ ok: false, error: "compare timed out" }, { ok: true, value: false }]) {
+      await assert.rejects(resolve({ isAncestor: async (_, _owner, _repo, merge) =>
+        merge === sha(n) ? result : { ok: true, value: true } }), /compare timed out|cannot confirm/);
+    }
+  }
+  await assert.rejects(resolve({ primaryRepository: async () => null }), /primary repository/);
+  await assert.rejects(resolve({ prRefs: async (_, target) => target === url(81)
+    ? { ok: true, value: first } : { ok: false, error: "HTTP 403" } }), /HTTP 403/);
+  await assert.rejects(resolve({ branchSha: async () => ({ ok: true, value: sha(9) }) }), /differs/);
+  await assert.rejects(resolve({ branchSha: async () => ({ ok: false, outcomeUnknown: true, reason: "timeout" }) }), /timeout/);
+  await assert.rejects(resolve({}, sha(8) + "\n" + sha(9)), /no unique merge base/);
+  last.state = "OPEN";
+  await assert.rejects(resolve({ branchSha: async (_, branch) => {
+    assert.equal(branch, "root", "a missing carrier cannot fall back to default");
+    return { ok: false, code: "branch_missing", outcomeUnknown: false, reason: "deleted" };
+  } }), /deleted/);
+  last.state = "MERGED";
+  last.baseRefName = "parent";
+  last.mergedAt = 10;
+  await assert.rejects(resolve(), /lineage/);
+  linkParent(root, 83, 81, "root");
+  await assert.rejects(resolve(), /cyclic/);
+});
+
 test("freshRemoteBranchSha fetches one branch and returns the tip origin advertises", async () => {
   const { author, checkout } = fixture();
   const tip = git(author, "rev-parse", "feat/parent");
@@ -203,7 +419,9 @@ test("before a child PR exists, capture follows the current parent state and ref
     parentGitHub({ headRefName: "" })), StackDiffBaseError);
   await assert.rejects(resolveStackDiffBase(registry, session, checkout,
     parentGitHub({ state: "MERGED", baseRefName: "missing-default", defaultBranch: "missing-default" })), /stacked base could not be refreshed: missing-default/);
-  // A parent that merged into a branch other than the default branch leaves no base to follow.
+  // A missing merge target or an off-default merge without proof cannot select a base.
+  await assert.rejects(resolveStackDiffBase(registry, session, checkout,
+    parentGitHub({ state: "MERGED", baseRefName: "" })), StackDiffBaseError);
   await assert.rejects(resolveStackDiffBase(registry, session, checkout,
     parentGitHub({ state: "MERGED", baseRefName: "feat/grandparent", defaultBranch: "release/next" })), StackDiffBaseError);
 });
@@ -290,7 +508,7 @@ test("a stacked review diff refreshes a parent that moved after the child was cu
   // stacking git command runs inside the child's worktree.
   assert.deepEqual(calls.map((call) => call.args[0]), ["worktree", "merge-base"]);
   assert.ok(calls.every((call) => call.root === checkout), "every resolver git command runs at the repository root");
-  assert.deepEqual(calls[1]!.args, ["merge-base", childHead, repaired], "the merge base is computed from explicit commit ids");
+  assert.deepEqual(calls[1]!.args, ["merge-base", "--all", childHead, repaired], "the merge base is computed from explicit commit ids");
 
   const diff = await computeStackedDiff({
     repoRoot: base!.repoRoot, worktree, head: base!.head, branch: base!.headBranch, mergeBase: base!.mergeBase, label: base!.branch,

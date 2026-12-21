@@ -37,6 +37,63 @@ final class HeldMessageTests: XCTestCase {
         }
     }
 
+    func testFormCaptureSharesHeldTapWithOneReleasedMessage() async throws {
+        let form = FormAudioFeed(stream: UUID().uuidString, held: true)
+        var ordinaryOnsets: [Int64] = []
+        let mic = try microphone(held: true, onSpeechStart: { ordinaryOnsets.append($0) })
+        mic.installFormFeed(form)
+        let phrase = try speech()
+        let quiet = Array(repeating: Float.zero, count: 16_000)
+        let pcm = phrase + quiet + phrase + quiet + phrase
+        try feed(mic, pcm, at: 0)
+        let final = mic.stop(releasedAt: Int64(pcm.count / 16))
+        form.finish()
+        var activity: [FormAudioFeed.Sample] = []
+        for await boundary in form.samples { activity.append(boundary) }
+        XCTAssertEqual(final.count, 3)
+        XCTAssertEqual(ordinaryOnsets.count, 1)
+        XCTAssertEqual(Set(activity.map(\.onsetUs)), Set(ordinaryOnsets))
+        // The recording itself contains enough trailing quiet for the last pause.
+        XCTAssertEqual(activity.map(\.phase), ["start", "pause", "start", "pause", "start", "pause"])
+    }
+
+    func testTapGapBetweenHeldPhrasesRetiresPrivateCaptureWithoutChangingOrdinaryRelease() async throws {
+        let form = FormAudioFeed(stream: UUID().uuidString, held: true)
+        var onsets: [Int64] = []
+        let mic = try microphone(held: true, onSpeechStart: { onsets.append($0) })
+        mic.installFormFeed(form)
+        let phrase = try speech() + Array(repeating: Float.zero, count: 16_000)
+        let secondStart = phrase.count + 1600
+        try feed(mic, phrase, at: 0)
+        try feed(mic, phrase, at: secondStart)
+        let final = mic.stop(releasedAt: Int64((secondStart + phrase.count) / 16))
+        form.finish()
+        var activity: [FormAudioFeed.Sample] = []
+        for await sample in form.samples { activity.append(sample) }
+        XCTAssertEqual(final.count, 2)
+        XCTAssertEqual(onsets.count, 1)
+        XCTAssertEqual(final.first?.speechStartHostUs, onsets.first)
+        XCTAssertEqual(Set(activity.map(\.onsetUs)), Set(onsets))
+        XCTAssertEqual(activity.map(\.phase), ["start", "pause", "invalidated"])
+        XCTAssertEqual(activity.map(\.sequence), [1, 2, 3])
+    }
+
+    func testFormStreamAttachedBetweenHeldPhrasesWaitsForNextHold() async throws {
+        let form = FormAudioFeed(stream: UUID().uuidString, held: true)
+        var onsets: [Int64] = []
+        let mic = try microphone(held: true, onSpeechStart: { onsets.append($0) })
+        let phrase = try speech() + Array(repeating: Float.zero, count: 16_000)
+        try feed(mic, phrase, at: 0)
+        mic.installFormFeed(form)
+        try feed(mic, phrase, at: phrase.count)
+        let final = mic.stop(releasedAt: Int64(2 * phrase.count / 16))
+        form.finish()
+        for await sample in form.samples { XCTFail("A stream attached mid-hold reported \(sample.phase)") }
+        XCTAssertEqual(final.count, 2)
+        XCTAssertEqual(onsets.count, 1)
+        XCTAssertEqual(final.first?.speechStartHostUs, onsets.first)
+    }
+
     func testTapKeepsExactFiveMinuteSpanWhenFinalActiveFrameEndsInQuiet() async throws {
         // Offset onset within the VAD frame so the frame crossing the limit contains both
         // strong speech and quiet. The last audible sample is exactly 300 seconds from onset.
@@ -129,6 +186,141 @@ final class HeldMessageTests: XCTestCase {
         XCTAssertEqual(hold.drop(), 10, "The first loss settles the hold's one reservation")
         XCTAssertNil(hold.drop(), "Later losses report nothing more")
         XCTAssertNil(hold.finish(at: 100), "A hold missing speech is never delivered in part")
+    }
+
+    @MainActor func testCancelledPhraseDecodePropagatesWithoutLoggingOrContinuing() async throws {
+        let phrases = (0..<3).map {
+            Segment(samples: Array(repeating: 0, count: 8000), startNs: Int64($0) * 1_000_000_000,
+                    capturedAt: Int64($0) * 1000, firstVoicedSample: 0)
+        }
+        let suspended = expectation(description: "second phrase is decoding")
+        var resume: CheckedContinuation<Void, Never>?
+        var calls: [Int] = []
+        var logs: [String] = []
+        let hold = Task { @MainActor in
+            var cache = PhraseDecodes<Utterance>()
+            return try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, phrase in
+                calls.append(i)
+                if i == 1 {
+                    await withCheckedContinuation {
+                        resume = $0
+                        suspended.fulfill()
+                    }
+                    throw CaptureError.format
+                }
+                return Utterance(text: "first", words: [], capturedAt: phrase.capturedAt)
+            }
+        }
+        await fulfillment(of: [suspended], timeout: 2)
+        hold.cancel()
+        resume?.resume()
+        do {
+            _ = try await hold.value
+            XCTFail("Cancelled hold returned a transcript")
+        } catch is CancellationError {}
+        XCTAssertEqual(calls, [0, 1])
+        XCTAssertTrue(logs.isEmpty)
+    }
+
+    @MainActor func testPhraseFailuresPreserveOrderOffsetsAndRedactUnsafeDomains() async throws {
+        let phrases = (0..<4).map {
+            Segment(samples: Array(repeating: 0, count: $0 == 3 ? 80 : 8000), startNs: Int64($0) * 1_000_000_000,
+                    capturedAt: 1234 + Int64($0) * 1000, firstVoicedSample: 0)
+        }
+        for failed in [[1, 3], [0], [0, 1, 2, 3]] {
+            var cache = PhraseDecodes<Utterance>()
+            var logs: [String] = []
+            let message = try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, phrase in
+                if failed.contains(i) {
+                    let domain = i == 3 ? "private-marker words" : "Decoder.Test"
+                    throw NSError(domain: domain, code: -3, userInfo: [NSLocalizedDescriptionKey: "private words"])
+                }
+                let word = TimedWord(text: "private\(i)", startMs: 1, endMs: 4)
+                return Utterance(text: word.text, words: [word], capturedAt: phrase.capturedAt)
+            }
+            XCTAssertTrue(cache.hadFailure)
+            XCTAssertEqual(logs, failed.map { i in
+                "Voice listener dictation event=phrase-failed reason=decode-failed revision=hold" +
+                " phraseIndex=\(i + 1) phrases=4 audioMs=\(i == 3 ? 5 : 500)" +
+                " errorDomain=\(i == 3 ? "unknown" : "Decoder.Test") errorCode=-3 errorType=NSError"
+            })
+            XCTAssertFalse(logs.joined().contains("private-marker"))
+            let kept = phrases.indices.filter { !failed.contains($0) }
+            if kept.isEmpty { XCTAssertNil(message); continue }
+            XCTAssertEqual(message?.capturedAt, phrases[0].capturedAt)
+            XCTAssertEqual(message?.text, kept.map { "private\($0)" }.joined(separator: " "))
+            XCTAssertEqual(message?.words.map(\.startMs), kept.map { Double($0 * 1000 + 1) })
+        }
+    }
+
+    @MainActor func testClippingKeepsAnUnchangedFailedPhraseCached() async throws {
+        let phrases = (0..<3).map {
+            Segment(samples: Array(repeating: 0, count: 8000), startNs: Int64($0) * 1_000_000_000,
+                    capturedAt: Int64($0) * 1000, firstVoicedSample: 0)
+        }
+        var cache = PhraseDecodes<Utterance>()
+        var logs: [String] = []
+        var calls: [Int] = []
+        let first = try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, phrase in
+            calls.append(i)
+            if i == 1 { throw CaptureError.format }
+            return Utterance(text: i == 0 ? "first" : "full tail", words: [], capturedAt: phrase.capturedAt)
+        }
+        XCTAssertEqual(first?.text, "first full tail")
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(cache.hadFailure)
+        let clipped = try await cache.message(phrases.compactMap { $0.through(2200) }, revision: "hold",
+                                              log: { logs.append($0) }) { i, phrase in
+            calls.append(i)
+            XCTAssertEqual(phrase.endedAt, 2200)
+            return Utterance(text: "short tail", words: [], capturedAt: phrase.capturedAt)
+        }
+        XCTAssertEqual(calls, [0, 1, 2, 2])
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(cache.hadFailure)
+        XCTAssertEqual(clipped?.text, "first short tail")
+    }
+
+    @MainActor func testClippingRemovesFailedTailAndReusesEmptyPrefix() async throws {
+        let phrases = [0, 1].map { Segment(samples: Array(repeating: 0, count: 8000),
+                                          startNs: Int64($0) * 1_000_000_000, capturedAt: 0, firstVoicedSample: 0) }
+        var cache = PhraseDecodes<Utterance>()
+        var logs: [String] = []
+        let first = try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, _ in
+            if i == 1 { throw CaptureError.format }
+            return nil
+        }
+        XCTAssertNil(first)
+        XCTAssertTrue(cache.hadFailure)
+        XCTAssertEqual(logs.count, 1)
+
+        let prefix = phrases.compactMap { $0.through(1000) }
+        XCTAssertEqual(prefix.count, 1)
+        let clipped = try await cache.message(prefix, revision: "hold", log: { logs.append($0) }) { _, _ in
+            XCTFail("The unchanged empty prefix was already decoded")
+            return nil
+        }
+        XCTAssertNil(clipped)
+        XCTAssertFalse(cache.hadFailure)
+        XCTAssertEqual(logs.count, 1)
+    }
+
+    @MainActor func testClippingReplacesOnlyTheFailedTailAndClearsItsFailure() async throws {
+        let phrases = [0, 1].map { Segment(samples: Array(repeating: 0, count: 8000),
+                                          startNs: Int64($0) * 1_000_000_000, capturedAt: 0, firstVoicedSample: 0) }
+        var cache = PhraseDecodes<Utterance>()
+        let first = try await cache.message(phrases, revision: "hold", log: { _ in }) { i, _ in
+            if i == 1 { throw CaptureError.format }
+            return Utterance(text: "kept", words: [], capturedAt: 0)
+        }
+        XCTAssertEqual(first?.text, "kept")
+        let clipped = try await cache.message(phrases.compactMap { $0.through(1200) }, revision: "hold") { i, phrase in
+            XCTAssertEqual(i, 1)
+            XCTAssertEqual(phrase.endedAt, 1200)
+            return Utterance(text: "tail", words: [], capturedAt: 0)
+        }
+        XCTAssertEqual(clipped?.text, "kept tail")
+        XCTAssertFalse(cache.hadFailure)
     }
 
     func testHeldMessageJoinsPhrasesInSpokenOrderWithTimingsFromTheFirstPhrase() throws {
@@ -388,23 +580,39 @@ final class HeldMessageTests: XCTestCase {
         XCTAssertEqual(drops, [.captureLimit])
     }
 
-    func testSpeechLostToAnInputGapDiscardsTheWholeHoldAndSettlesItsOnsetOnce() throws {
+    func testSpeechLostToAnInputGapDiscardsTheWholeHoldAndSettlesItsOnsetOnce() async throws {
         let speech = try speech()
         let quiet = Array(repeating: Float(0), count: 16_000)
         var onsets: [Int64] = []
         var dropped: [(Int64, SpeechDrop)] = []
         let mic = try microphone(held: true, onSpeechStart: { onsets.append($0) }, onSegmentDropped: { dropped.append(($0, $1)) })
+        let form = FormAudioFeed(stream: UUID().uuidString, held: true)
+        mic.installFormFeed(form)
         try feed(mic, speech + quiet, at: 0)
         // The second phrase is interrupted by a jump in the input timeline, and speech continues after it.
         let split = speech.count / 2
         try feed(mic, Array(speech.prefix(split)), at: speech.count + quiet.count)
         let resumed = speech.count + quiet.count + split + 3200
         try feed(mic, Array(speech.dropFirst(split)), at: resumed)
+        form.finish()
         XCTAssertEqual(onsets.count, 1)
         // Key-up after the gap cannot recover the interrupted speech, so nothing of the hold is delivered.
         let phrases = mic.stop(releasedAt: Int64((resumed + speech.count - split) / 16))
         XCTAssertEqual(phrases.count, 0)
         XCTAssertEqual(dropped.map(\.0), onsets, "The hold's reservation is settled once, under its own onset")
         XCTAssertEqual(dropped.map(\.1), [.interrupted])
+
+        var activity: [FormAudioFeed.Sample] = []
+        for await sample in form.samples { activity.append(sample) }
+        let start = try XCTUnwrap(activity.first)
+        XCTAssertEqual(start.phase, "start")
+        XCTAssertEqual(start.onsetUs, try XCTUnwrap(onsets.first))
+        let invalidations = activity.filter { $0.phase == "invalidated" }
+        XCTAssertEqual(invalidations.count, 1)
+        let invalidation = try XCTUnwrap(invalidations.first)
+        XCTAssertEqual(invalidation.onsetUs, start.onsetUs)
+        XCTAssertEqual(invalidation.stream, start.stream)
+        XCTAssertEqual(activity.map(\.sequence), Array(1...activity.count))
+        XCTAssertEqual(activity.last?.phase, "invalidated", "The gap retires the open capture with the next sequence")
     }
 }

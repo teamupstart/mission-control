@@ -11,12 +11,14 @@ import type {
 type WorkflowEvidenceToolInput = {
   images?: Array<{
     clientItemId: string;
+    replacesClientItemId?: string;
     path: string;
     caption: string;
     repositoryScope: string;
   }>;
   artifacts?: Array<{
     clientItemId: string;
+    replacesClientItemId?: string;
     path: string;
     caption: string;
     repositoryScope: string;
@@ -29,6 +31,7 @@ type WorkflowEvidenceToolInput = {
     caption: string;
     repositoryScope: string;
   }>;
+  withdrawClientItemIds?: string[];
   withdrawClientCriterionIds?: string[];
   coverage?: Array<{
     clientCriterionId: string;
@@ -70,18 +73,31 @@ export async function submitWorkflowEvidenceToDaemon(
   identity: WorkflowEvidenceIdentity,
   request: WorkflowEvidenceRequest,
 ): Promise<WorkflowEvidenceToolResult> {
-  const { images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds } = input;
+  const { images, artifacts, commandOutputs, coverage, withdrawClientCriterionIds, withdrawClientItemIds } = input;
   const needsMutations = Boolean(withdrawClientCriterionIds?.length
     || coverage?.some((claim) => claim.criterionId || claim.supersedes?.length));
   try {
-    if (needsMutations || workflowEvidenceNeedsCriterionMappedCapability({ coverage, commandOutputs })) {
+    const needsReplacement = [...images ?? [], ...artifacts ?? []].some(item => item.replacesClientItemId !== undefined);
+    const needsCoverage = needsMutations || workflowEvidenceNeedsCriterionMappedCapability({ coverage, commandOutputs });
+    if (needsReplacement || needsCoverage || withdrawClientItemIds?.length) {
       const health = await request("/api/health", "GET");
-      const supported = health.ok && daemonHealthSupports(
-        await health.json() as unknown,
+      const status: unknown = health.ok ? await health.json() : null;
+      if (withdrawClientItemIds?.length && !daemonHealthSupports(status, DAEMON_PROTOCOL_CAPABILITIES.workflowTextWithdrawals)) {
+        return {
+          text: "The running daemon cannot withdraw staged text. Restart Mission Control before replacing evidence.",
+          isError: true,
+        };
+      }
+      if (needsReplacement && !daemonHealthSupports(status, DAEMON_PROTOCOL_CAPABILITIES.workflowEvidenceReplacements)) {
+        return {
+          text: "The running daemon cannot preserve evidence replacement links. Restart Mission Control before registering proof at a new path.",
+          isError: true,
+        };
+      }
+      if (needsCoverage && !daemonHealthSupports(status,
         needsMutations ? DAEMON_PROTOCOL_CAPABILITIES.workflowCoverageMutations
           : DAEMON_PROTOCOL_CAPABILITIES.criterionMappedWorkflowEvidence,
-      );
-      if (!supported) {
+      )) {
         return {
           text: "Mission Control's running daemon does not support criterion-mapped workflow evidence. "
             + "Restart Mission Control so the daemon and agent evidence tool use the same build.",
@@ -99,6 +115,7 @@ export async function submitWorkflowEvidenceToDaemon(
         ...artifact,
       })),
       coverage: coverage ?? [],
+      ...(withdrawClientItemIds?.length ? { withdrawClientItemIds } : {}),
       ...(withdrawClientCriterionIds ? { withdrawClientCriterionIds } : {}),
     });
     if (!res.ok) {
@@ -123,6 +140,7 @@ export async function submitWorkflowEvidenceToDaemon(
       text: `Registered ${images?.length ?? 0} image(s), `
         + `${(artifacts?.length ?? 0) + (commandOutputs?.length ?? 0)} text artifact(s), `
         + `and ${coverage?.length ?? 0} coverage claim(s) at generation ${body.generation ?? 0}.`
+        + (withdrawClientItemIds?.length ? ` Requested withdrawal of ${withdrawClientItemIds.length} staged text item(s).` : "")
         + (withdrawClientCriterionIds?.length ? ` Requested withdrawal of ${withdrawClientCriterionIds.length} id(s); unknown ids are ignored.` : ""),
       isError: false,
     };

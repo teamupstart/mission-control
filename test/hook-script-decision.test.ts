@@ -7,15 +7,14 @@ import { fileURLToPath } from "node:url";
 import { tempDir } from "./temp-root.mjs";
 
 /**
- * The one place this bridge is allowed to write to an agent's stdout, exercised as the agent
- * runs it: a real `node hooks/harness-hook.mjs <event>` against a real HTTP daemon.
+ * The terminal hooks exercised as the agents run them, with a subprocess and a local stub
+ * daemon. The stub lets the tests check both the forwarded event and the vendor's stdout shape.
  *
  * Why this is worth a subprocess. Everything a hook prints on `UserPromptSubmit` is read by
  * Claude, and anything that is not a decision it understands lands in the model's context - so
  * the failure mode of a stray byte here is not a broken feature, it is every prompt on the
- * machine carrying a line of our JSON. The bridge's own contract said "write NOTHING to
- * stdout" for exactly that reason, and this change carves one exception out of it. These pin
- * the shape of the exception rather than trusting it.
+ * machine carrying a line of our JSON. These tests pin the shape and scope of the hook
+ * decisions for prompts and edits.
  *
  * The daemon is a stub because the subject is the SCRIPT: what it sends, what it prints, and
  * that it always exits 0. `test/mission-session-closure.test.ts` owns the real route's
@@ -29,13 +28,15 @@ const HOOK = fileURLToPath(new URL("../hooks/harness-hook.mjs", import.meta.url)
 async function runHook(
   event: string,
   reply: { status: number; body?: string },
-): Promise<{ stdout: string; stderr: string; code: number; hit: boolean }> {
-  let hit = false;
+  { hook = HOOK, payload = { prompt: "keep going" } }: { hook?: string; payload?: Record<string, unknown> } = {},
+): Promise<{ stdout: string; stderr: string; code: number; hit: boolean; received: { path?: string; method?: string; body: unknown }[] }> {
+  const received: { path?: string; method?: string; body: unknown }[] = [];
   const server = createServer((req, res) => {
-    hit = true;
-    // Drain the request so the client's POST completes before the answer.
-    req.on("data", () => {});
+    let raw = "";
+    req.setEncoding("utf8");
+    req.on("data", chunk => { raw += chunk; });
     req.on("end", () => {
+      received.push({ path: req.url, method: req.method, body: JSON.parse(raw) });
       res.writeHead(reply.status, reply.body ? { "content-type": "application/json" } : undefined);
       res.end(reply.body ?? "");
     });
@@ -46,8 +47,9 @@ async function runHook(
     return await new Promise((resolve) => {
       const child = execFile(
         process.execPath,
-        [HOOK, event],
+        [hook, event],
         {
+          timeout: 5_000,
           env: {
             ...process.env,
             MISSION_PORT: String(port),
@@ -60,12 +62,13 @@ async function runHook(
           resolve({
             stdout,
             stderr,
-            code: error && typeof error.code === "number" ? error.code : 0,
-            hit,
+            code: error ? (typeof error.code === "number" ? error.code : -1) : 0,
+            hit: received.length > 0,
+            received,
           });
         },
       );
-      child.stdin?.end(JSON.stringify({ session_id: "agent-1", cwd: "/repo", prompt: "keep going" }));
+      child.stdin?.end(JSON.stringify({ session_id: "agent-1", cwd: "/repo", hook_event_name: event, ...payload }));
     });
   } finally {
     server.close();
@@ -88,12 +91,55 @@ test("an ordinary prompt prints NOTHING, which is the property the contract rest
   assert.equal(run.code, 0);
 });
 
-test("no other event can be refused, whatever the daemon answers", async () => {
-  // The blast radius of a decision channel is every event it can reach. This one reaches one.
+test("Claude ignores block replies for unrelated events and pre-tool payloads", async () => {
   for (const event of ["Stop", "PreToolUse", "SessionStart", "Notification"]) {
     const run = await runHook(event, { status: 200, body: BLOCK });
-    assert.equal(run.stdout, "", `${event} must never be refused through this bridge`);
+    assert.equal(run.stdout, "", `${event} without an applicable request must not produce a denial`);
     assert.equal(run.code, 0);
+  }
+});
+
+const refreshReason = "Refresh the Pull Request skill and prepare the edit again.";
+const staleEditReply = { status: 200, body: JSON.stringify({ decision: "block", reason: refreshReason }) };
+test("Codex terminal hook forwards PR edit digests and refuses stale edits in its native format", async () => {
+  const hook = fileURLToPath(new URL("../hooks/codex-hook.mjs", import.meta.url));
+  const stale = "a".repeat(64);
+  const current = "b".repeat(64);
+  const denied = { hookSpecificOutput: {
+    hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refreshReason,
+  } };
+  const send = (event: string, digest: string | null, reply: { status: number; body?: string }) => runHook(event, reply, {
+    hook,
+    payload: {
+      tool_name: "Bash",
+      tool_input: {
+        command: digest === null
+          ? "gh pr view https://github.com/owner/repo/pull/12"
+          : `MISSION_PR_WRITING_DIGEST=${digest} gh pr edit https://github.com/owner/repo/pull/12 --body-file description.md`,
+      },
+    },
+  });
+  for (const [event, digest, reply, stdout] of [
+    ["PreToolUse", stale, staleEditReply, `${JSON.stringify(denied)}\n`],
+    ["PreToolUse", current, { status: 204 }, ""],
+    ["PostToolUse", stale, staleEditReply, ""],
+    ["PreToolUse", null, staleEditReply, ""],
+  ] as const) {
+    const result = await send(event, digest, reply);
+    assert.equal(result.code, 0);
+    assert.equal(result.stderr, "");
+    assert.equal(result.stdout, stdout);
+    assert.equal(result.received.length, 1);
+    const { method, path, body } = result.received[0]!;
+    assert.equal(method, "POST");
+    assert.equal(path, `/hooks/${event}`);
+    const isEdit = event === "PreToolUse" && digest !== null;
+    assert.partialDeepStrictEqual(body, {
+      agent: "codex", event, sessionId: "agent-1", cwd: "/repo", toolName: "Bash",
+      ...(isEdit ? { pullRequestEdit: { writingDigest: digest, targetPullRequest: { repository: "owner/repo", number: 12 } } } : {}),
+    });
+    assert.equal("pullRequestEdit" in (body as Record<string, unknown>), isEdit);
+    assert.equal(JSON.stringify(body).includes("description.md"), false);
   }
 });
 

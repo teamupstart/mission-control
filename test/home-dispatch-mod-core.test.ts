@@ -90,7 +90,7 @@ test("daemon down: one visible line per outage, cleared when the daemon starts",
   await core.tick();
   await core.tick();
   assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
-  assert.match(fake.hints[0]!, /^◆ Mission Control isn't running\. Open the app, then run \/mission-dispatch\.$/);
+  assert.match(fake.hints[0]!, /^◆ Mission Control isn't running\. Open the app, then run \/mission-control-dispatch\.$/);
   assert.deepEqual(fake.notices, []);
   assert.equal(fake.paneOpens.length, 0);
   daemon.setDown(false);
@@ -281,7 +281,7 @@ test("banner: with no lines from the daemon the mod builds the same one line fro
   // No launcher: the command hint is added, and dropped first when 72 columns cannot hold it (it cannot beside two counts).
   assert.deepEqual(bannerLines({ ...answer, offerLauncher: false }), ["◆ Mission Control  1 running · 1 waiting · ctrl+x tab 1 pane"]);
   const quiet = { running: 0, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 0, ceiling: 20 } };
-  assert.deepEqual(bannerLines({ ...answer, offerLauncher: false, global: quiet }), ["◆ Mission Control  idle · ctrl+x tab 1 pane · /mission-dispatch"]);
+  assert.deepEqual(bannerLines({ ...answer, offerLauncher: false, global: quiet }), ["◆ Mission Control  idle · ctrl+x tab 1 pane · /mission-control-dispatch"]);
   assert.deepEqual(bannerLines({ ...answer, global: { running: 3, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 4, ceiling: 20 } } }), ["◆ Mission Control  3 running · 0 waiting · ctrl+x tab 1 pane"]);
   assert.deepEqual(bannerLines({ ...answer, daemonVersion: "9.9.9" }), ["◆ mod and daemon versions differ | run mctl doctor"]);
 });

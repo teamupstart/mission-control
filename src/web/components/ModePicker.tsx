@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Check, ChevronDown } from "lucide-react";
 import type { PermissionMode, Session } from "@shared/types.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { canMessage } from "@shared/pane.ts";
 import { api } from "../lib/api.ts";
 import { permissionModeDisplay, pickableModes } from "../lib/format.ts";
+import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -139,8 +141,8 @@ export function ModePicker({ session }: { session: Session }): React.JSX.Element
           }}
         >
           {current.label}
-          <span className="mode-caret" aria-hidden>
-            ⌄
+          <span className="mode-caret" aria-hidden="true">
+            <Icon icon={ChevronDown} size="xs" />
           </span>
         </button>
       </Tooltip>
@@ -179,8 +181,8 @@ export function ModePicker({ session }: { session: Session }): React.JSX.Element
                   </span>
                   {busy === m && <span className="mode-opt-spin" aria-label="changing" />}
                   {active && busy === null && (
-                    <span className="mode-opt-check" aria-hidden>
-                      ✓
+                    <span className="mode-opt-check" aria-hidden="true">
+                      <Icon icon={Check} size="sm" />
                     </span>
                   )}
                 </button>

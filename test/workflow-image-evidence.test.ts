@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import {
+  Dir,
   existsSync,
   mkdirSync,
   realpathSync,
@@ -178,6 +179,147 @@ function context(images: WorkflowContextSnapshot["evidence"]["images"] = []): Wo
     compaction: { status: "fallback", runner: null, model: null, error: null },
   };
 }
+
+test("a failed image temporary removal logs only the code, drains trash and retries later", async t => {
+  const db = openDb();
+  const store = new WorkflowStore(db);
+  const temporary = resolveEvidenceStoragePath(".tmp/failed-entry");
+  const retained = resolveEvidenceStoragePath("retained/queued-entry");
+  await reconcileWorkflowEvidenceFiles(store);
+  writeFileSync(temporary, PNG);
+  writeFileSync(retained, PNG);
+  db.exec(`INSERT INTO workflow_image_cleanup VALUES ('retry-trash','retained/queued-entry',NULL,'pending',1,1)`);
+  const fs = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const remove = fs.rm;
+  const warn = t.mock.method(console, "warn", () => {});
+  const mock = t.mock.method(fs, "rm", async (...args: Parameters<typeof remove>) => {
+    if (args[0] === temporary) throw Object.assign(new Error(temporary), { code: "EACCES" });
+    await remove(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await reconcileWorkflowEvidenceFiles(store);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]), ["[workflow] event=cleanup_entry_removal_failed error=EACCES"]);
+  assert.ok(existsSync(temporary));
+  assert.equal(existsSync(retained), false);
+  assert.equal(db.prepare("SELECT 1 FROM workflow_image_cleanup WHERE id='retry-trash'").get(), undefined);
+  await reconcileWorkflowEvidenceFiles(store);
+  assert.equal(existsSync(temporary), false);
+});
+
+test("temporary-file sweep interleaving with image capture removes stale entries without harming the captured body", async t => {
+  const db = openDb();
+  const store = new WorkflowStore(db);
+  const checkout = realpathSync(tempDir("mission-workflow-temp-race-"));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const uniqueBytes = Buffer.concat([PNG, Buffer.from("temp-race-unique", "utf8")]);
+  const { createHash } = await import("node:crypto");
+  const sha256 = createHash("sha256").update(uniqueBytes).digest("hex");
+  writeFileSync(join(checkout, "fresh.png"), uniqueBytes);
+
+  const binding = store.insertBinding({
+    id: "temp-race-binding",
+    workflowVersionId: IMAGE_WORKFLOW_VERSION_ID,
+    noteKey: "temp-race-note",
+    sessionId: "temp-race-session",
+    sessionAgent: "codex",
+    sessionName: "temp-race",
+    sessionCwd: checkout,
+    sessionRepoRoot: checkout,
+    triggerMode: "manual",
+    deliveryMode: "preview",
+    maxRepairRounds: 5,
+    now: 1,
+  });
+  store.stageWorkflowEvidence("temp-race-note", [{
+    id: "temp-race-stage",
+    clientItemId: "temp-race-image",
+    sourceKind: "agent",
+    sourceRoot: checkout,
+    sourceLocator: "fresh.png",
+    displayName: "fresh.png",
+    caption: "Captured during temp sweep",
+    repositoryScope: "all",
+    mimeType: "image/png",
+    bytes: uniqueBytes.byteLength,
+    sha256,
+  }], 2);
+  const created = store.createInitialSubmission(
+    { id: "temp-race-run", binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: "temp-race", now: 3 },
+    { id: "temp-race-sub", triggerSource: "manual", triggerKey: "temp-race", context: {}, evidence: {}, now: 3 },
+  );
+
+  await reconcileWorkflowEvidenceFiles(store);
+  const stale = resolveEvidenceStoragePath(".tmp/stale-crash.part");
+  const tempRoot = resolveEvidenceStoragePath(".tmp");
+  writeFileSync(stale, PNG);
+
+  const iterate = Dir.prototype[Symbol.asyncIterator];
+  const capture: { promise: Promise<Awaited<ReturnType<typeof captureSubmissionImages>>> | null } = { promise: null };
+  const warn = t.mock.method(console, "warn", () => {});
+  t.after(() => { Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: iterate }); });
+  Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: async function* (this: Dir) {
+    for await (const entry of iterate.call(this)) {
+      if (this.path === tempRoot && !capture.promise) {
+        capture.promise = captureSubmissionImages(store, created.submission.id, 4);
+        await capture.promise;
+        // Simulate libuv readdir observing a transient .part entry that writeImmutableCopy already renamed away.
+        yield { name: "already-renamed.part", isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false } as unknown as typeof entry;
+      }
+      yield entry;
+    }
+  } });
+
+  await reconcileWorkflowEvidenceFiles(store);
+  assert.ok(capture.promise, "capture interleaved with the temporary-file sweep");
+  const capturedImages = await capture.promise;
+  assert.equal(capturedImages.length, 1);
+  assert.equal(existsSync(stale), false, "stale temp entry is removed");
+  assert.deepEqual(warn.mock.calls, [], "observing an already-renamed .part file logs no warning");
+  const records = store.submissionImageStorageRecords(created.submission.id);
+  assert.equal(records.length, 1);
+  assert.equal(existsSync(resolveEvidenceStoragePath(records[0]!.storageRelativePath)), true);
+  assert.equal(readSubmissionImageBody(store, created.run.id, records[0]!.id).data.equals(uniqueBytes), true);
+});
+
+test("orphan counting crosses filesystem batches, honors the limit and preserves the files", async t => {
+  const db = openDb();
+  const store = new WorkflowStore(db);
+  const directory = resolveEvidenceStoragePath("retained/count-batches");
+  mkdirSync(directory, { recursive: true });
+  t.after(() => {
+    db.exec("DELETE FROM workflow_submission_images WHERE submission_id='count-batches'");
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const insert = db.prepare(`INSERT INTO workflow_submission_images (id, submission_id, staging_id, ordinal,
+    display_name, caption, repository_scope, mime_type, bytes, sha256, storage_relative_path, availability, created_at)
+    VALUES (?, 'count-batches', ?, ?, 'image', 'caption', 'repo-01', 'image/png', 1, 'sha', ?, 'retained', 1)`);
+  for (let i = 0; i < 225; i++) {
+    const name = `image-${i}.png`;
+    writeFileSync(join(directory, name), PNG);
+    if (i % 3 === 0) insert.run(name, name, i, `retained/count-batches/${name}`);
+  }
+  assert.equal(await workflowEvidenceOrphanCount(store), 150);
+  assert.equal(await workflowEvidenceOrphanCount(store, 117), 117);
+  const iterate = Dir.prototype[Symbol.asyncIterator];
+  let visited = 0;
+  // Node's method mock does not restore this symbol-keyed iterator.
+  t.after(() => { Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: iterate }); });
+  Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: async function* (this: Dir) {
+    for await (const entry of iterate.call(this)) {
+      if (this.path === directory) visited++;
+      yield entry;
+    }
+  } });
+  assert.equal(await workflowEvidenceOrphanCount(store, 1), 1);
+  assert.equal(visited, 100, "stop reading the directory as soon as the first batch reaches the limit");
+  assert.ok(existsSync(join(directory, "image-224.png")));
+  assert.ok(existsSync(join(directory, "image-0.png")));
+});
 
 /*
  * `inspectReservedSource` and `inspectReservedTextSource` both wrap a whole reserved row and
@@ -490,6 +632,7 @@ test("workflow evidence HTTP sizing reserves metadata for every command item", (
     + (WORKFLOW_IMAGE_LIMITS.locatorJsonBytes + WORKFLOW_TEXT_EVIDENCE_LIMITS.locatorJsonBytes)
       * JSON_UTF8_MAX_BYTES_PER_CHAR
     + WORKFLOW_EVIDENCE_COVERAGE_LIMITS.aggregateJsonBytes * JSON_UTF8_MAX_BYTES_PER_CHAR
+    + WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount * (WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars * JSON_UTF8_MAX_BYTES_PER_CHAR + 3)
     + 32 * 1024;
   const everyCommandItemMetadata =
     WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount
@@ -1352,12 +1495,12 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
     // share one body. Pruning the lead run must not queue it while the sibling run's retained
     // rows still read it, which is why nothing is pending here.
     assert.equal(store.workflowStatusCounts().pendingEvidenceImageCleanup, 0);
-    assert.equal(workflowEvidenceOrphanCount(store), 0, "a shared body is referenced, not orphaned");
+    assert.equal(await workflowEvidenceOrphanCount(store), 0, "a shared body is referenced, not orphaned");
     const retainedPath = inputs[0]!.path;
-    reconcileWorkflowEvidenceFiles(store);
+    await reconcileWorkflowEvidenceFiles(store);
     assert.equal(existsSync(retainedPath), true, "the sibling run still reads these bytes");
     assert.equal(store.workflowStatusCounts().pendingEvidenceImageCleanup, 0);
-    assert.equal(workflowEvidenceOrphanCount(store), 0);
+    assert.equal(await workflowEvidenceOrphanCount(store), 0);
     // The lead's own rows are pruned regardless: availability is per row, and a Persona of
     // this run can no longer read bodies this run gave up.
     assert.equal(
@@ -1388,7 +1531,7 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
       now: 12,
     });
     assert.equal(store.workflowStatusCounts().pendingEvidenceImageCleanup, 1);
-    reconcileWorkflowEvidenceFiles(store);
+    await reconcileWorkflowEvidenceFiles(store);
     assert.equal(existsSync(retainedPath), false, "the last reference released deletes it once");
     assert.equal(store.workflowStatusCounts().pendingEvidenceImageCleanup, 0);
   } finally {

@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { installService, launchd } from "../scripts/launchd-service.mjs";
 import test from "node:test";
 import { Hono } from "hono";
 import { runChecks } from "../src/cli/setup-steps/checks.ts";
@@ -259,10 +260,11 @@ test("the installer's flag predicate reads the daemon, and answers every flag un
     (async () => new Response(JSON.stringify(body), { status })) as typeof fetch;
   const on = await featureFlagsAt("http://daemon", reply({ config: { overrides: { "gemini-integration": true } } }));
   assert.equal(on("gemini-integration"), true);
-  const off = await featureFlagsAt("http://daemon", reply({ config: { overrides: {} } }));
+  const off = await featureFlagsAt("http://daemon", reply({ config: { overrides: { "gemini-integration": false } } }));
   assert.equal(off("gemini-integration"), false);
   const empty = await featureFlagsAt("http://daemon", reply({ config: {} }));
-  assert.equal(empty("gemini-integration"), false, "an empty configuration is an answer: every flag at its default");
+  assert.equal(empty("gemini-integration"), true, "an empty configuration resolves default-on flags on");
+  assert.equal(empty("task-shaping"), false, "an empty configuration resolves preview flags off");
   for (const failing of [
     reply({ error: "no" }, 500),
     reply({ config: "not a config" }),
@@ -275,14 +277,14 @@ test("the installer's flag predicate reads the daemon, and answers every flag un
   }
 });
 
-async function machine(version = "2.2.0") {
+async function machine(version = "2.2.0", skills?: { enabled: boolean; rows: Record<string, boolean> }) {
   const home = tempDir("mission-app-setup-");
   const state = join(home, "state");
   const source = join(home, "built-mod");
   mkdirSync(state, { recursive: true });
   writeModBuild(source, version);
   const claude = createFakeClaude({ stagedVersion: version });
-  const daemon = createFakeDaemon({ flag: true });
+  const daemon = createFakeDaemon({ flag: true, ...(skills ? { skills } : {}) });
   const { port } = await daemon.listen();
   const env: Record<string, string> = {
     HOME: home, PATH: "", MISSION_HOME: state, MISSION_PORT: String(port),
@@ -324,7 +326,7 @@ test("the readiness rows are the doctor's own results for the same machine, in m
       assert.deepEqual(readiness.display, headlessSetupDisplay({ rows: readiness.rows }));
       assert.deepEqual(readiness.rows.map((r) => r.id), [
         "mctl", "claude", ...MODS_CHECK_NAMES,
-        "mod-enabled", "mod-current", "mod-calls", "keys", "foreman-launch-agent",
+        "mod-enabled", "mod-current", "mod-calls", "keys", "run-permission", "retro-skill", "foreman-launch-agent",
       ]);
       // Every doctor check but the ones the app answers by being the daemon is a row: none is left out.
       assert.deepEqual(readiness.rows.slice(1).map((r) => r.id), doctor.map((c) => c.name).filter((n) => !APP_KNOWN_CHECKS.has(n)));
@@ -342,7 +344,7 @@ test("the readiness rows are the doctor's own results for the same machine, in m
     const foreman = rows.find((r) => r.id === "foreman-launch-agent")!;
     // Not installed is a settled fact about an optional service, so the row is missing (amber), though doctor only warns.
     assert.equal(foreman.state, "missing");
-    assert.equal(foreman.detail, checkForemanLaunchAgent(resolveDeps(m.deps.setup())).message);
+    assert.equal(foreman.detail, (await checkForemanLaunchAgent(resolveDeps(m.deps.setup()))).message);
   } finally { await m.cleanup(); }
 });
 
@@ -388,17 +390,17 @@ test("full setup runs the mctl setup steps in order with the same skip rules", a
     run: async () => { seen.push(real.id); return { id: real.id, status: real.id === "mod" ? "failed" : "ok", message: real.id + " done" }; },
   });
   const steps = SETUP_STEPS.map(fake);
-  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
+  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "trust", "repositories", "skills", "mod", "keys", "permission", "agents", "codex", "doctor"]);
   const lines: string[] = [];
   const result = await runSetup({ live: false }, (line) => lines.push(line.id + ":" + line.status), steps);
   // List order, a failed step not stopping the rest, and a stub reported and never run.
-  assert.deepEqual(seen, ["daemon", "flag", "trust", "mod", "keys", "doctor"]);
-  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "trust:ok", "mod:failed", "keys:ok", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
+  assert.deepEqual(seen, ["daemon", "flag", "trust", "repositories", "skills", "mod", "keys", "permission", "doctor"]);
+  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "trust:ok", "repositories:ok", "skills:ok", "mod:failed", "keys:ok", "permission:ok", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
   assert.equal(result.failed, 1);
   seen.length = 0;
   const off = await runSetup({ live: false, off: true }, undefined, steps);
-  assert.deepEqual(seen, ["daemon", "flag", "keys"]);
-  assert.deepEqual(off.lines.map((l) => l.id), ["daemon", "flag", "keys"]);
+  assert.deepEqual(seen, ["daemon", "flag", "keys", "permission"]);
+  assert.deepEqual(off.lines.map((l) => l.id), ["daemon", "flag", "keys", "permission"]);
 });
 
 test("the setup actions install the shim, run one step and run the whole setup", async () => {
@@ -426,7 +428,8 @@ test("the setup actions install the shim, run one step and run the whole setup",
     assert.match(step.line.message, /installed the mod mission-controller@mission-control 2\.2\.0/);
 
     const full = await (await post("/api/headless/setup/run", {})).json() as { ok: boolean; lines: { id: string; status: string }[] };
-    assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
+    // The repositories step belongs to the clone preview: with it off it leaves no line, so the app sees the steps it always did.
+    assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "trust", "skills", "mod", "keys", "permission", "agents", "codex", "doctor"]);
     assert.equal(full.ok, true, JSON.stringify(full));
 
     assert.ok(HeadlessReadinessSchema.safeParse(await (await app.request("/api/headless/setup")).json()).success);
@@ -516,7 +519,7 @@ test("a mod install that fails twice through the run route reports a failed line
     assert.match(mod.message, /plugin install mission-controller@mission-control --scope user/);
     // Retried once, then stopped: two install attempts, and the other steps still ran.
     assert.equal(m.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "install").length, 2);
-    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
+    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "trust", "skills", "mod", "keys", "permission", "agents", "codex", "doctor"]);
   } finally { await m.cleanup(); }
 });
 
@@ -642,7 +645,7 @@ test("mods-can-load warns when the mod is absent, disabled, erroring or unlistab
   } finally { await m.cleanup(); }
 });
 
-test("a warning mods-can-load never fails the doctor run, and an installed Foreman LaunchAgent reads ok", async () => {
+test("a warning mods-can-load never fails the doctor run, and the background service reads ok only when loaded and answering", async () => {
   const m = await machine();
   try {
     installModAt(m, {});
@@ -656,17 +659,33 @@ test("a warning mods-can-load never fails the doctor run, and an installed Forem
     // The probe is a warning: it never fails the doctor run.
     assert.ok(!doctor.some((c) => c.name === "mods-can-load" && c.status === "fail"));
 
-    // No LaunchAgent: warn. With the plist in place: ok, and readiness says ready.
+    // No service: warn. Installed and loaded in launchd with a daemon that answers: ok. Loaded but not answering: warn.
     assert.equal(doctor.find((c) => c.name === "foreman-launch-agent")!.status, "warn");
-    const agents = join(m.home, "Library", "LaunchAgents");
-    mkdirSync(agents, { recursive: true });
-    const plist = join(agents, "com.mission-control.foreman.plist");
-    writeFileSync(plist, "<plist/>");
-    const after = (await runChecks(resolveDeps(m.deps.setup()))).find((c) => c.name === "foreman-launch-agent")!;
-    assert.equal(after.status, "ok");
-    assert.equal(after.message, "the Foreman LaunchAgent is installed at " + plist);
-    const foreman = (await headlessReadiness(m.deps)).rows.find((r) => r.id === "foreman-launch-agent")!;
+    const loaded = new Set<string>();
+    const ld = launchd({ uid: 501, run: async (args) => {
+      const label = args[0] === "bootstrap" ? /([^/]+)\.plist$/.exec(args[2]!)![1]! : args[1]!.split("/").pop()!;
+      if (args[0] === "bootstrap") loaded.add(label);
+      if (args[0] === "bootout") loaded.delete(label);
+      return args[0] === "print" && !loaded.has(label) ? { code: 113, stdout: "", stderr: "" } : { code: 0, stdout: "pid = 77\n", stderr: "" };
+    } });
+    const exe = join(m.home, "Mission Control.app", "Contents", "MacOS", "Mission Control");
+    mkdirSync(dirname(exe), { recursive: true });
+    writeFileSync(exe, "x");
+    await installService({ home: m.home, executable: exe, appRoot: join(m.home, "app"), stateDir: join(m.home, "state"), ld, sleep: async () => {} });
+    let answers = true;
+    const withService = { ...m.deps, setup: () => ({ ...m.deps.setup(), serviceLaunchd: ld, serviceHealth: async () => answers }) };
+    const after = (await runChecks(resolveDeps(withService.setup()))).find((c) => c.name === "foreman-launch-agent")!;
+    assert.equal(after.status, "ok", after.message);
+    assert.match(after.message, /loaded and healthy \(daemon pid 77, Foreman pid 77\)/);
+    const foreman = (await headlessReadiness(withService)).rows.find((r) => r.id === "foreman-launch-agent")!;
     assert.deepEqual([foreman.state, foreman.detail, foreman.fix.kind], ["ok", after.message, "none"]);
+    answers = false;
+    const down = (await runChecks(resolveDeps(withService.setup()))).find((c) => c.name === "foreman-launch-agent")!;
+    assert.equal(down.status, "warn");
+    assert.match(down.message, /does not answer/);
+    loaded.clear();
+    const idle = (await runChecks(resolveDeps(withService.setup()))).find((c) => c.name === "foreman-launch-agent")!;
+    assert.match(idle.message, /installed but .* not all loaded/);
   } finally { await m.cleanup(); }
 });
 
@@ -677,7 +696,7 @@ test("the run route honors off: only the daemon, flag and keys steps run and the
     registerHeadlessSetupRoutes(app, m.deps, async (_c, next) => next());
     const res = await app.request("/api/headless/setup/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ off: true }) });
     const body = await res.json() as { ok: boolean; lines: { id: string }[] };
-    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "keys"]);
+    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "keys", "permission"]);
     assert.equal(m.claude.invocations().length, 0, "claude was never run, so the mod step did not run");
     assert.equal(existsSync(join(m.state, "mod")), false, "nothing was staged");
   } finally { await m.cleanup(); }
@@ -1559,5 +1578,42 @@ test("a read the person asked for (?fresh=1) forgets the kept Mods can load answ
     assert.equal(resets, 0);
     assert.equal((await app.request(HEADLESS_SETUP_ROUTES.readiness + "?fresh=1")).status, 200);
     assert.equal(resets, 1);
+  } finally { await m.cleanup(); }
+});
+
+test("the app runs the skills step through the single-step route, and the retro-skill row offers it as its fix", async () => {
+  const m = await machine("2.2.0", { enabled: false, rows: { retro: false, grill: true } });
+  try {
+    const app = new Hono();
+    registerHeadlessSetupRoutes(app, m.deps, async (_c, next) => next());
+    const post = (body: unknown) =>
+      app.request("/api/headless/setup/step", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const read = async () => HeadlessSetupReadSchema.parse(await (await app.request("/api/headless/setup")).json());
+
+    const before = (await read()).rows.find((r) => r.id === "retro-skill")!;
+    assert.equal(before.state, "missing");
+    assert.deepEqual(before.fix, { kind: "step", step: "skills" });
+
+    const ran = await (await post({ id: "skills" })).json() as { ok: boolean; line: { id: string; status: string; message: string } };
+    assert.equal(ran.ok, true);
+    assert.equal(ran.line.id, "skills");
+    assert.match(ran.line.message, /turned on Skills and the retro skill; the master switch now delivers grill/);
+
+    const after = await read();
+    assert.equal(after.rows.find((r) => r.id === "retro-skill")!.state, "ok");
+    // The sub-menu draws only its six lines, so the row adds nothing to what the dashboard shows.
+    assert.deepEqual(after.display.rows.map((r) => r.id), (await headlessReadiness(m.deps)).display.rows.map((r) => r.id));
+    assert.ok(!after.display.rows.some((r) => r.id.includes("retro")));
+  } finally { await m.cleanup(); }
+});
+
+test("a catalog without the retro skill keeps the update guidance and offers no setup step", async () => {
+  const m = await machine("2.2.0", { enabled: true, rows: { grill: true } });
+  try {
+    const readiness = await headlessReadiness(m.deps);
+    const row = readiness.rows.find((r) => r.id === "retro-skill")!;
+    assert.equal(row.state, "missing");
+    assert.equal(row.fix.kind, "manual");
+    assert.match(row.fix.kind === "manual" ? row.fix.text : "", /Update Mission Control/);
   } finally { await m.cleanup(); }
 });

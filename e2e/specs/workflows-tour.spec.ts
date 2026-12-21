@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { pinSidebarTourLinks } from "../fixtures/tours.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -52,6 +53,45 @@ function step(page: Page, title: string): Locator {
 }
 
 const hash = (page: Page): Promise<string> => page.evaluate(() => location.hash);
+
+/**
+ * A stop's target is framed: Driver's active-element rule draws its two-pixel outline.
+ *
+ * The assertion is the plain one. When it misses, the tour's own state is printed first, because
+ * the miss has one shape CI could not explain (run 50219765166, shard 90): the run page fully
+ * drawn, its strip present, and the stop still on its "The run is opening" copy for the whole
+ * wait. What decides that is not in the failure message - whether the popover is on its fallback,
+ * which element Driver holds as active, whether the registered target is the one on screen.
+ */
+async function expectSpotlight(page: Page, target: Locator): Promise<void> {
+  try {
+    await expect(target).toHaveCSS("outline-width", "2px");
+  } catch (error) {
+    const state = await page.evaluate(() => {
+      const describe = (element: Element | null) => element && {
+        tag: element.tagName.toLowerCase(),
+        class: element.getAttribute("class"),
+        label: element.getAttribute("aria-label"),
+        connected: element.isConnected,
+        outline: getComputedStyle(element).outlineWidth,
+      };
+      const popover = document.querySelector<HTMLElement>(".driver-popover");
+      return {
+        hash: location.hash,
+        popoverFallback: popover?.dataset.tourFallback ?? null,
+        popoverText: popover?.innerText.slice(0, 240) ?? null,
+        activeElements: [...document.querySelectorAll(".driver-active-element")].map(describe),
+        popoverOwners: [...document.querySelectorAll('[aria-controls="driver-popover-content"]')].map(describe),
+        strips: [...document.querySelectorAll(".wf-pipeline-strip")].map(describe),
+        dummyElement: Boolean(document.getElementById("driver-dummy-element")),
+        bodyClass: document.body.className,
+        tourFlags: Object.keys(document.documentElement.dataset).filter((key) => key.startsWith("mcTour")),
+      };
+    }).catch((evaluateError: unknown) => ({ unreadable: String(evaluateError) }));
+    console.log(`SPOTLIGHT MISS\n${JSON.stringify(state, null, 2)}`);
+    throw error;
+  }
+}
 
 async function startFromPalette(page: Page): Promise<void> {
   const palette = page.getByRole("dialog", { name: "Search everything" });
@@ -156,7 +196,7 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   dialog = step(dashboard, "Dispatch picks the workflow");
   await expect(dialog).toContainText("Step 2 of 13");
   await expect(dashboard.getByRole("dialog", { name: "Dispatch an agent" })).toBeVisible();
-  await expect(dashboard.locator(".dispatch-workflow")).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, dashboard.locator(".dispatch-workflow"));
   await expect(dialog).toContainText("No-Mistakes Review out of the box");
   await expect(dialog).toContainText("Bug Fix Review");
   await expect(dialog.getByText("Document", { exact: true })).toBeVisible();
@@ -171,7 +211,7 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   const chip = dashboard.locator(".workflow-bind-chip");
   await expect(chip).toHaveClass(/armed/);
   await expect(chip).toContainText("No-Mistakes Review");
-  await expect(chip).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, chip);
   await dialog.getByRole("button", { name: "Open Bind workflow" }).click();
 
   // 4. The real Bind workflow dialog, read-only: Trigger, Delivery, and the rounds budget.
@@ -191,7 +231,7 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   await expect.poll(() => hash(dashboard)).toContain("tour-demo");
   await expect(dashboard.locator(".wf-run-reader")).toContainText("Tour demo");
   const strip = dashboard.getByRole("group", { name: "Workflow run pipeline" });
-  await expect(strip).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, strip);
   await shoot(dashboard, "05-run-pipeline");
   await dialog.getByRole("button", { name: "Next" }).click();
 
@@ -200,14 +240,14 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   await expect(dialog).toContainText("Step 6 of 13");
   await expect(dashboard.getByRole("tab", { name: /^Evidence/ }))
     .toHaveAttribute("aria-selected", "true");
-  await expect(dashboard.getByRole("tabpanel")).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, dashboard.getByRole("tabpanel"));
   await dialog.getByRole("button", { name: "Next" }).click();
 
   dialog = step(dashboard, "Readiness comes before judges");
   await expect(dialog).toContainText("Step 7 of 13");
   const readiness = dashboard.locator(".wf-run-strip");
   await expect(readiness).toContainText("Readiness");
-  await expect(readiness).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, readiness);
   await dialog.getByRole("button", { name: "Next" }).click();
 
   // 8-9. Stage 1's command gate, then the first reviewer wave, resolved inside the strip.
@@ -215,7 +255,7 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   await expect(dialog).toContainText("Step 8 of 13");
   const firstStage = dashboard.locator(".wf-pipeline-slot").first();
   await expect(firstStage).toContainText("typecheck");
-  await expect(firstStage).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, firstStage);
   await dialog.getByRole("button", { name: "Next" }).click();
 
   dialog = step(dashboard, "Personas judge the work");
@@ -223,7 +263,7 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   const judgeStage = dashboard.locator(".wf-pipeline-slot")
     .filter({ has: dashboard.locator(".wf-pipeline-reviewer.is-persona") }).first();
   await expect(judgeStage).toContainText("Intent Conformance");
-  await expect(judgeStage).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, judgeStage);
   await shoot(dashboard, "09-first-persona-stage");
   await dialog.getByRole("button", { name: "Next" }).click();
 
@@ -232,7 +272,7 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   await expect(dialog).toContainText("Step 10 of 13");
   const rounds = dashboard.getByRole("region", { name: "Rounds" });
   await expect(rounds).toContainText("Round 1");
-  await expect(rounds).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, rounds);
   await dialog.getByRole("button", { name: "Next" }).click();
 
   // 11. The stage holding the Pull Request action, found by its member kind.
@@ -241,7 +281,7 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   const actionStage = dashboard
     .locator(".wf-pipeline-slot")
     .filter({ has: dashboard.locator(".is-session_action") });
-  await expect(actionStage).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, actionStage);
   await dialog.getByRole("button", { name: "Open the final gate" }).click();
 
   // 12. Two beats of one gate: the fixed footer after End, then the Completion record -
@@ -251,7 +291,7 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   await expect(dialog).toContainText("Step 12 of 13");
   const footer = dashboard.locator(".wf-pipeline-inspector");
   await expect(footer).toContainText("GitHub Inspector");
-  await expect(footer).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, footer);
   await shoot(dashboard, "12-inspector-footer");
   await dialog.getByRole("button", { name: "Next" }).click();
   dialog = step(dashboard, "GitHub Inspector holds the door");
@@ -265,7 +305,7 @@ test("the palette starts the tour, and it walks the demonstration run even over 
   await expect(dialog).toContainText("Step 13 of 13");
   const chips = dashboard.getByRole("group", { name: "Filter runs by state" });
   await expect(chips.getByRole("button", { name: "Needs you" })).toBeVisible();
-  await expect(chips).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, chips);
   await shoot(dashboard, "13-where-to-watch");
   await dialog.getByRole("button", { name: "Finish tour" }).click();
 
@@ -296,6 +336,8 @@ test("an empty machine seeds the demonstration run, once, and walks it whole", a
 }) => {
   await dashboard.emulateMedia({ reducedMotion: "reduce" });
   await dashboard.setViewportSize({ width: 1440, height: 900 });
+  // From the sidebar's Help & tours links, so Guided tours in Setup (on by default) is switched off.
+  await pinSidebarTourLinks(daemon);
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
   await dashboard.getByRole("button", { name: "Start Follow the review tour" }).click();
 
@@ -316,7 +358,7 @@ test("an empty machine seeds the demonstration run, once, and walks it whole", a
   const chip = dashboard.locator(".workflow-bind-chip");
   await expect(chip).toBeVisible({ timeout: 60_000 });
   await expect(chip).toContainText("workflow");
-  await expect(chip).toHaveCSS("outline-width", "2px");
+  await expectSpotlight(dashboard, chip);
   await shoot(dashboard, "22-preview-binding-chip");
   await dialog.getByRole("button", { name: "Open Bind workflow" }).click();
 
@@ -417,4 +459,81 @@ test("an empty machine seeds the demonstration run, once, and walks it whole", a
     (await api<Array<{ state: string }>>(daemon, "/api/sessions"))
       .filter((session) => session.state !== "exited").length
   ), { timeout: 30_000 }).toBe(0);
+});
+
+/**
+ * Walk to stop 5 while the demonstration run's detail is held well past the tour's own wait
+ * for a target. That is what a loaded machine did to CI: the run's stage strip renders only once
+ * the detail lands, and the stop showed "The run is opening" over it for good.
+ */
+async function openRunStopWithLateDetail(
+  page: Page,
+  daemon: DaemonHandle,
+  brief: string,
+): Promise<Locator> {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await dispatchSession(page, daemon, brief);
+  await page.route(
+    (url) => decodeURIComponent(url.pathname) === "/api/workflow-runs/tour-demo:workflows:run",
+    async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 3_500));
+      await route.continue();
+    },
+  );
+
+  await startFromPalette(page);
+  let dialog = step(page, "Work gets reviewed");
+  await dialog.getByRole("button", { name: "Open Dispatch" }).click();
+  dialog = step(page, "Dispatch picks the workflow");
+  await dialog.getByRole("button", { name: "Open a session" }).click();
+  dialog = step(page, "A binding pins the version");
+  await expect(dialog).toContainText("Step 3 of 13");
+  await dialog.getByRole("button", { name: "Open Bind workflow" }).click();
+  dialog = step(page, "Bind one yourself");
+  await expect(page.getByRole("dialog", { name: "Bind workflow" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Open a run" }).click();
+
+  // While the detail is held, the stop says so instead of pointing at nothing.
+  dialog = step(page, "A run walks its stages");
+  await expect(dialog).toContainText("Step 5 of 13");
+  await expect(dialog).toContainText("The run is opening.");
+  return dialog;
+}
+
+test("a run that opens after the tour stops waiting still gets its frame", async ({
+  dashboard,
+  daemon,
+}) => {
+  const dialog = await openRunStopWithLateDetail(dashboard, daemon, "Sit for a slow run");
+
+  // Once the strip mounts, the open stop frames it and swaps the waiting copy for its own,
+  // with no operator action.
+  const strip = dashboard.getByRole("group", { name: "Workflow run pipeline" });
+  await expect(strip).toBeVisible({ timeout: 30_000 });
+  await expectSpotlight(dashboard, strip);
+  await expect(dialog).not.toContainText("The run is opening.");
+  await expect(dialog).toContainText("The strip draws its five stages in order");
+  await shoot(dashboard, "30-late-run-pipeline");
+});
+
+test("a tour exited while its run is opening stays closed when the run arrives", async ({
+  dashboard,
+  daemon,
+}) => {
+  const dialog = await openRunStopWithLateDetail(dashboard, daemon, "Sit for an exited tour");
+  await dialog.getByRole("button", { name: "Exit tour" }).click();
+  await expect(dialog).toBeHidden();
+
+  // The exit hands over the Runs page, which reads the same held run; its strip mounts AFTER
+  // the tour ended. A late registration must not bring the spotlight or the stop back.
+  const strip = dashboard.getByRole("group", { name: "Workflow run pipeline" });
+  await expect(strip).toBeVisible({ timeout: 30_000 });
+  await expect(dashboard.locator(".wf-run-reader")).toContainText("Tour demo");
+  await expect(step(dashboard, "A run walks its stages")).toBeHidden();
+  await expect(dashboard.locator(".driver-popover")).toHaveCount(0);
+  await expect(strip).not.toHaveClass(/driver-active-element/);
+  await expect(strip).not.toHaveAttribute("aria-controls", "driver-popover-content");
+  await shoot(dashboard, "31-exited-tour-late-run");
 });

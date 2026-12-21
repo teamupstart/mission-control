@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { MoreHorizontal, Sparkles, X } from "lucide-react";
 import {
   COPILOT_GREETING,
   COPILOT_HEIGHT_MAX_PERCENT,
   COPILOT_HEIGHT_MIN_PERCENT,
   COPILOT_LEFT_WIDTH_MAX,
   COPILOT_LEFT_WIDTH_MIN,
-  COPILOT_PRIVACY_NOTE,
   COPILOT_STARTERS,
+  copilotPrivacyNote,
   type CopilotConsoleSize,
 } from "@shared/copilot-console.ts";
 import {
@@ -21,12 +22,14 @@ import { canMessage } from "@shared/pane.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { modelLabel } from "@shared/model.ts";
 import { RESIDENT_OPENING_TURN, type ResidentRunSummary } from "@shared/residents.ts";
-import type { Session, TranscriptMessage } from "@shared/types.ts";
+import { operatorOrigin, type Session, type SessionContextNotice, type TranscriptMessage } from "@shared/types.ts";
 import { api, fetchTranscriptTail } from "../lib/api.ts";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { TranscriptPanel, type TranscriptHandle } from "../components/TranscriptPanel.tsx";
 import { fetchCopilotStatus, restartCopilot, updateCopilotSettings } from "../residents/api.ts";
+import { CONTEXT_NOTICE_LABELS } from "@shared/context-fit.ts";
 import { CopilotMemoryView, CopilotTipCard, useCopilotLearner } from "./CopilotMemory.tsx";
 import {
   COPILOT_LEFT_DOCK_MIN_WIDTH,
@@ -79,7 +82,7 @@ const STATIC_WINDOW_WIDTH = 1400;
 
 /** A user turn a person typed: not the opening turn, not a wake, not another agent's. */
 export function humanTurn(message: Pick<TranscriptMessage, "role" | "text" | "origin">): boolean {
-  if (message.role !== "user" || message.origin !== undefined) return false;
+  if (message.role !== "user" || !operatorOrigin(message.origin)) return false;
   const text = message.text.trim();
   return text.length > 0 && !text.startsWith("[mission-resident:") && !text.includes(RESIDENT_OPENING_TURN);
 }
@@ -296,6 +299,17 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
   }, [layout.open]);
 
   const firstRun = session !== null && conversed === false;
+  // Dropped connectors show for the whole start, whatever its turns do; a refused turn shows here
+  // only while no conversation is drawn, since the conversation draws it beside its message box.
+  const connectorsNotice = session?.connectorsNotice ?? null;
+  const turnNotice = session?.contextNotice ?? null;
+  const consoleNotices = [connectorsNotice, firstRun ? turnNotice : null].filter((notice): notice is SessionContextNotice => !!notice);
+  // One chip where the conversation draws both notices in full below the header. Peek and the
+  // memory pane draw neither, so they show a chip for each: a refused turn is never hidden
+  // behind Connectors off.
+  const drawsNotices = effective.size !== "peek" && pane === "conversation";
+  const chipNotices = (drawsNotices ? [connectorsNotice ?? turnNotice] : [connectorsNotice, turnNotice])
+    .filter((notice): notice is SessionContextNotice => !!notice);
   /** Put the caret in whichever box the body shows now; false while none is mounted. */
   const peek = effective.size === "peek";
   const lastReply = useLastReply(session?.id ?? null, completedAt, layout.open);
@@ -416,7 +430,7 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
           tip={local.pendingTip !== null}
           dock={effective.dock}
           fallback={run?.fallback ? copilotModelChip(run, null)!.text : null}
-          paused={session === null && status?.stoppedReason ? status.stoppedReason : null}
+          paused={session === null ? status?.stoppedReason ?? status?.unavailableReason ?? null : null}
         />
         <div id={announceId} className="sr-only" aria-live="polite">{announcement}</div>
       </>
@@ -449,12 +463,20 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
     >
       <ResizeHandle effective={effective} />
       <header className="copilot-head">
-        <h2 id={titleId} className="copilot-title">Copilot</h2>
+        <h2 id={titleId} className="copilot-title">
+          <Icon icon={Sparkles} size="sm" className="copilot-title-icon" />
+          Copilot
+        </h2>
         {!effective.sheet && chip && (
           <Tooltip label={chip.tooltip}>
             <span className={`copilot-chip${chip.fallback ? " copilot-chip-fallback" : ""}`}>{chip.text}</span>
           </Tooltip>
         )}
+        {chipNotices.map((notice) => (
+          <Tooltip key={notice.kind} label={notice.message}>
+            <span className="copilot-chip copilot-chip-context">{CONTEXT_NOTICE_LABELS[notice.kind]}</span>
+          </Tooltip>
+        ))}
         {!effective.sheet && spend && (
           <Tooltip label="What Copilot has spent this run, of its cap"><span className="copilot-chip">{spend}</span></Tooltip>
         )}
@@ -517,7 +539,7 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
         />
         <Tooltip label="Close Copilot (Esc). It keeps the conversation.">
           <button type="button" className="copilot-icon-btn copilot-close" aria-label="Close Copilot" onClick={close}>
-            ×
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>
@@ -539,8 +561,32 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
           </Tooltip>
         </p>
       )}
-      {effective.size !== "peek" && pane === "conversation" && local.pendingTip && (
-        <CopilotTipCard tip={local.pendingTip} canAsk={session !== null && canMessage(session)} onAsk={send} />
+      {/* Why Copilot is running without its connectors, and the fix: as long as this run lasts,
+          so it is a banner rather than a notice a click hides. A refused turn's explanation is
+          drawn beside the message box once the conversation shows; before that, here. */}
+      {/* The bands above the conversation share one capped, scrollable strip, so however many
+          stand at once the conversation and its message box keep the rest of the console. */}
+      {effective.size !== "peek" && pane === "conversation" && (consoleNotices.length > 0 || local.pendingTip) && (
+        <div className="copilot-bands">
+          {consoleNotices.map((notice) => (
+            <section key={notice.kind} className="copilot-context" role="status" aria-label={CONTEXT_NOTICE_LABELS[notice.kind]}>
+              <p className="copilot-context-text">
+                <span className="copilot-context-kind">{CONTEXT_NOTICE_LABELS[notice.kind]}</span>
+                {notice.message}
+              </p>
+              {notice.kind === "connectors_dropped" && (
+                <div className="copilot-context-actions">
+                  <Tooltip label="Open Copilot's Residents page section, with its MCP servers card">
+                    <button type="button" className="btn btn-ghost" onClick={onOpenSettings}>Open Copilot settings</button>
+                  </Tooltip>
+                </div>
+              )}
+            </section>
+          ))}
+          {local.pendingTip && (
+            <CopilotTipCard tip={local.pendingTip} canAsk={session !== null && canMessage(session)} onAsk={send} />
+          )}
+        </div>
       )}
       {effective.size !== "peek" && (
         <div className="copilot-body">
@@ -552,6 +598,7 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
             <CopilotGreeting
               boxRef={starterBoxRef}
               disabled={!canMessage(session)}
+              note={copilotPrivacyNote({ dailyWake: learner?.dailyWakeOn ?? null, spendCapUsd: cap })}
               onSend={send}
             />
           ) : (
@@ -776,7 +823,7 @@ function CopilotMenu({ sheet, model, spend, learner, onOpenSettings, onOpenMemor
           aria-controls={open ? menuId : undefined}
           onClick={() => setOpen((value) => !value)}
         >
-          ⋯
+          <Icon icon={MoreHorizontal} size="md" />
         </button>
       </Tooltip>
       {open && (
@@ -867,6 +914,24 @@ function SupervisorState({ status, onTryAgain }: { status: CopilotStatus | null;
   if (status && !status.enabled) {
     return <div className="copilot-state" role="status"><p className="copilot-state-title">Copilot is turned off</p></div>;
   }
+  if (status?.unavailableReason) {
+    return (
+      <div className="copilot-state" role="status">
+        <p className="copilot-state-title">Copilot is paused</p>
+        <p className="copilot-state-detail">It cannot start: {status.unavailableReason}.</p>
+        <p className="copilot-state-detail">
+          Set up what it needs in{" "}
+          <Tooltip label="Open Settings > Setup to check Claude Code and Codex">
+            <a href="#/settings/setup">Settings &gt; Setup</a>
+          </Tooltip>
+          . Copilot checks again on its own every 15 minutes and whenever Setup checks this machine.
+        </p>
+        <Tooltip label="Check again and start Copilot">
+          <button type="button" className="btn" onClick={onTryAgain}>Try again</button>
+        </Tooltip>
+      </div>
+    );
+  }
   const restarting = status !== null && (status.waitingForIdle === "restart" || status.failures > 0 || status.runId !== null);
   return (
     <div className="copilot-state" role="status">
@@ -903,9 +968,11 @@ function restoreOnFailure(sent: Promise<boolean> | void, text: string, setDraft:
  * greeting, the privacy line and three starters, with a plain box to ask in. Nothing here calls
  * a model; the first chip or message is the first turn the person pays for.
  */
-export function CopilotGreeting({ boxRef, disabled, onSend }: {
+export function CopilotGreeting({ boxRef, disabled, note, onSend }: {
   boxRef?: React.Ref<HTMLTextAreaElement>;
   disabled: boolean;
+  /** The privacy and spend line, from the live run's values (`copilotPrivacyNote`). */
+  note: string;
   onSend: CopilotSend;
 }): React.JSX.Element {
   const [draft, setDraft] = useState("");
@@ -918,7 +985,7 @@ export function CopilotGreeting({ boxRef, disabled, onSend }: {
   return (
     <div className="copilot-greeting">
       <p className="copilot-greeting-text">{COPILOT_GREETING}</p>
-      <p className="copilot-privacy">{COPILOT_PRIVACY_NOTE}</p>
+      <p className="copilot-privacy">{note}</p>
       <p className="copilot-privacy">{COPILOT_MEMORY_PRIVACY_NOTE}</p>
       <div className="copilot-starters" role="group" aria-label="Starter questions">
         {COPILOT_STARTERS.map((starter) => (
@@ -952,7 +1019,7 @@ export function CopilotGreeting({ boxRef, disabled, onSend }: {
           }}
         />
         <Tooltip label="Send to Copilot (Enter)">
-          <button type="submit" className="btn" disabled={disabled || !draft.trim()}>Send</button>
+          <button type="submit" className="btn btn-primary" disabled={disabled || !draft.trim()}>Send</button>
         </Tooltip>
       </form>
     </div>

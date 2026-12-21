@@ -4,21 +4,36 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { parse as parseToml } from "smol-toml";
 import { parse as parseJson } from "jsonc-parser";
-import { CLAUDE_MCP_ALLOW, CODEX_MCP_NOT_REGISTERED, CODEX_MCP_UNUSABLE, MCP_TRUST_COLLECTION_MAX, enableMcpTrust, hasMcpTrust, mcpTrustPath, mcpTrustStatus, withMcpTrust } from "../src/server/setup/mcp-trust.ts";
+import { CLAUDE_MCP_ALLOW, CODEX_MCP_NOT_REGISTERED, CODEX_MCP_UNUSABLE, GEMINI_MCP_ALLOW, MCP_TRUST_COLLECTION_MAX, enableMcpTrust, hasMcpTrust, mcpTrustPath, mcpTrustStatus, withMcpTrust } from "../src/server/setup/mcp-trust.ts";
 
 import { withProcessEnv } from "./helpers/process-env.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { RETIRED_SETUP_DEPENDENCY_IDS, SETUP_DEPENDENCY_INFO } from "../src/shared/setup-catalog.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const codex = '# keep this\napproval_policy = "on-request"\n[mcp_servers.mission-control]\ncommand = "node"\nargs = ["server.mjs"]\n[mcp_servers.other]\nurl = "https://example.invalid"\n';
 
 test("MCP settings collections are bounded and trust edits cannot exceed the bound", () => {
-  for (const field of ["allow", "ask", "deny"] as const) {
-    const values = Array.from({ length: MCP_TRUST_COLLECTION_MAX }, () => "Read");
-    const atLimit = JSON.stringify({ permissions: { [field]: values } });
-    assert.equal(hasMcpTrust("claude", atLimit), false);
-    assert.throws(() => hasMcpTrust("claude", JSON.stringify({ permissions: { [field]: [...values, null] } })), /settings/);
-    if (field === "allow") assert.throws(() => withMcpTrust("claude", atLimit), /settings/);
+  for (const agent of ["claude", "gemini"] as const) {
+    const allowRule = agent === "claude" ? CLAUDE_MCP_ALLOW : GEMINI_MCP_ALLOW;
+    for (const field of ["allow", "ask", "deny"] as const) {
+      const values = Array.from({ length: MCP_TRUST_COLLECTION_MAX }, (_, i) => `Read-${i}`);
+      const atLimit = JSON.stringify({ permissions: { [field]: values } });
+      assert.equal(hasMcpTrust(agent, atLimit), false);
+      // Use valid string entries throughout so overflow tests the collection max rather than element typing.
+      assert.throws(() => hasMcpTrust(agent, JSON.stringify({ permissions: { [field]: [...values, "Read-overflow"] } })), /settings/);
+      if (field === "allow") {
+        assert.throws(() => withMcpTrust(agent, atLimit), /settings/);
+        const oneBelowValues = values.slice(0, MCP_TRUST_COLLECTION_MAX - 1);
+        const oneBelow = JSON.stringify({ permissions: { allow: oneBelowValues } });
+        const appended = withMcpTrust(agent, oneBelow);
+        assert.equal(hasMcpTrust(agent, appended), true);
+        const parsed = agent === "claude" ? parseJson(appended) : JSON.parse(appended);
+        assert.equal(parsed.permissions.allow.length, MCP_TRUST_COLLECTION_MAX);
+        assert.deepEqual(parsed.permissions.allow.slice(0, -1), oneBelowValues);
+        assert.equal(parsed.permissions.allow.at(-1), allowRule);
+      }
+    }
   }
   const servers = Array.from({ length: MCP_TRUST_COLLECTION_MAX }, (_, i) => `[mcp_servers.s${i}]\ncommand = "node"\n`).join("");
   assert.equal(hasMcpTrust("codex", servers), false);
@@ -50,15 +65,38 @@ test("Claude appends to an existing allow array without removing its comments", 
   }
 });
 
+test("Gemini merges its scoped Antigravity allow rule as strict JSON, preserves restrictions and is idempotent", () => {
+  const original = JSON.stringify({
+    modelProvider: "gemini",
+    agentMode: "auto",
+    permissions: {
+      allow: ["command(git status)"],
+      ask: ["mcp(mission-control/delete_task)"],
+      deny: ["mcp(other-server/*)"],
+    },
+  }, null, 2);
+  const result = withMcpTrust("gemini", original);
+  const expected = JSON.parse(original);
+  expected.permissions.allow.push(GEMINI_MCP_ALLOW);
+  assert.deepEqual(JSON.parse(result), expected);
+  assert.equal(withMcpTrust("gemini", result), result);
+  assert.equal(hasMcpTrust("gemini", result), true);
+  assert.deepEqual(JSON.parse(withMcpTrust("gemini", "")).permissions.allow, [GEMINI_MCP_ALLOW]);
+  // Broad wildcard or unrelated server rules do not masquerade as the scoped Mission Control entry.
+  assert.equal(hasMcpTrust("gemini", JSON.stringify({ permissions: { allow: ["mcp(*)"] } })), false);
+  assert.equal(hasMcpTrust("gemini", JSON.stringify({ permissions: { allow: ["mcp(other-server/*)"] } })), false);
+  assert.equal(hasMcpTrust("gemini", JSON.stringify({ permissions: { allow: ["mcp(mission-control:*)"] } })), false);
+});
+
 test("symlinked settings refuse repair without recovery files and allow satisfied no-ops", (t) => {
   const root = tempDir("mcp-trust-symlink-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const agent of ["claude", "codex"] as const) {
+  for (const agent of ["claude", "codex", "gemini"] as const) {
     const dir = join(root, agent);
     mkdirSync(dir);
     const path = join(dir, "settings");
     const target = join(dir, "target");
-    const original = agent === "claude" ? "{}" : codex;
+    const original = agent === "codex" ? codex : "{}";
     writeFileSync(target, original);
     symlinkSync("target", path);
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -101,6 +139,8 @@ test("malformed and unsupported configs are refused without modifying the file",
   for (const [agent, inputs] of [
     ["claude", ['{broken', '[]', 'null', '{"permissions": []}', '{"permissions":{"allow":"all"}}']],
     ["codex", ['[broken', '', 'mcp_servers.mission-control = { command = "node" }', '[mcp_servers.mission-control]\ncommand = "node"\ndefault_tools_approval_mode = false']],
+    // agy 1.5.30 parses settings.json as strict JSON; comments and trailing commas break startup.
+    ["gemini", ['{broken', '[]', 'null', '{"permissions": []}', '{"permissions":{"allow":"all"}}', '{\n// comment\n"permissions":{}}', '{"permissions":{"allow":["Read",]}}']],
   ] as const) {
     for (const input of inputs) {
       const path = join(home, "settings");
@@ -162,9 +202,9 @@ test("a disabled Codex server is not a registration trust can satisfy", (t) => {
 test("publication retains the original and recheck becomes satisfied without a second write", (t) => {
   const home = tempDir("mcp-trust-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  for (const agent of ["claude", "codex"] as const) {
+  for (const agent of ["claude", "codex", "gemini"] as const) {
     const path = join(home, agent);
-    const original = agent === "claude" ? "{}" : codex;
+    const original = agent === "codex" ? codex : "{}";
     writeFileSync(path, original);
     assert.equal(mcpTrustStatus(agent, path).state, "needs-setup");
     assert.equal(enableMcpTrust(agent, path).ok, true);
@@ -195,6 +235,7 @@ for (const scenario of [
   { name: "Claude falls back to its home settings without either override", agent: "claude", selected: "claude-default", explicit: false, configDir: false, codexHome: true },
   { name: "Codex home override wins over the default home and ignores Claude overrides", agent: "codex", selected: "codex-override", explicit: true, configDir: true, codexHome: true },
   { name: "Codex falls back to its home config without CODEX_HOME", agent: "codex", selected: "codex-default", explicit: true, configDir: true, codexHome: false },
+  { name: "Gemini uses ~/.gemini/antigravity-cli/settings.json under HOME and ignores Claude/Codex overrides", agent: "gemini", selected: "gemini-default", explicit: true, configDir: true, codexHome: true },
 ] as const) {
   test(scenario.name, async (t) => {
     const root = tempDir("mcp-trust-paths-");
@@ -208,12 +249,13 @@ for (const scenario of [
       "claude-default": join(fixtureHome, ".claude", "settings.json"),
       "codex-override": join(root, "codex-config", "config.toml"),
       "codex-default": join(fixtureHome, ".codex", "config.toml"),
+      "gemini-default": join(fixtureHome, ".gemini", "antigravity-cli", "settings.json"),
     };
     const originals = new Map<string, string>();
     for (const [key, path] of Object.entries(paths)) {
-      const original = key.startsWith("claude")
-        ? JSON.stringify({ permissions: { allow: ["Read"] }, candidate: key })
-        : `# candidate: ${key}\n${codex}`;
+      const original = key.startsWith("codex")
+        ? `# candidate: ${key}\n${codex}`
+        : JSON.stringify({ permissions: { allow: ["Read"] }, candidate: key });
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, original);
       originals.set(path, original);
@@ -259,8 +301,29 @@ test("Claude repair creates an absent settings file and reports Ready", async (t
   });
 });
 
-test("Gemini has no Mission Control MCP trust row: agy takes Mission's server per session", () => {
-  // `gemini-mcp-trust` is retired (append-only id): Mission Control never writes agy's config.
+test("Gemini repair creates an absent Antigravity settings file and reports Ready", async (t) => {
+  const root = tempDir("mcp-trust-gemini-first-setup-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, ".gemini", "antigravity-cli", "settings.json");
+  await withProcessEnv({ HOME: root }, () => {
+    assert.equal(existsSync(dirname(path)), false);
+    assert.equal(mcpTrustStatus("gemini").state, "needs-setup");
+    assert.equal(existsSync(path), false, "checking readiness must not create the file");
+    assert.deepEqual(enableMcpTrust("gemini"), { ok: true, outcomeUnknown: false });
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { permissions: { allow: [GEMINI_MCP_ALLOW] } });
+    assert.equal(mcpTrustStatus("gemini").state, "satisfied");
+    assert.equal(existsSync(join(root, ".gemini", "settings.json")), false, "legacy Gemini CLI settings.json is never created");
+  });
+});
+
+test("Gemini uses the new agy-mcp-trust row under Agent extensions while legacy gemini-mcp-trust stays retired", () => {
   assert.equal(Object.hasOwn(SETUP_DEPENDENCY_INFO, "gemini-mcp-trust"), false);
   assert.ok((RETIRED_SETUP_DEPENDENCY_IDS as readonly string[]).includes("gemini-mcp-trust"));
+  const row = SETUP_DEPENDENCY_INFO["agy-mcp-trust"];
+  assert.equal(row.family, "extensions");
+  assert.equal(row.requirement, "recommended");
+  assert.equal(row.flag, GEMINI_INTEGRATION_FLAG_ID);
+  assert.equal(row.after, "codex-mcp-trust");
+  assert.equal(row.remedy.kind, "service");
+  assert.equal(row.remedy.kind === "service" && row.remedy.service, "agy-mcp-trust");
 });

@@ -8,12 +8,16 @@ import {
 } from "@shared/home-dispatch.ts";
 import {
   approvalSent,
+  HOME_DISPATCH_ALREADY_SETTLED,
   HOME_DISPATCH_CHAT_FIRST_SENT,
   HOME_DISPATCH_CHAT_FIRST_TEXT,
 } from "@shared/home-dispatch-inbox.ts";
+import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { restoreRequestInputText } from "@shared/request-input.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import type { PlanDecision, PlanDecisionAnswer, ReviewActor, ReviewItem } from "@shared/types.ts";
+import type { PlanDecision, PlanDecisionAnswer, ReviewActor, ReviewItem, Task } from "@shared/types.ts";
 import { loadIntentProposal, openDb } from "../db.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { INTENT_PROPOSAL_ACCEPT, INTENT_PROPOSAL_DECISION, isIntentProposalReview } from "@shared/intent.ts";
 import { ResolveReviewSchema } from "@shared/protocol.ts";
 import { resolveIntentProposal } from "../intent/proposals.ts";
@@ -23,14 +27,15 @@ import {
   ANSWER_IN_DASHBOARD,
   APPROVE_BUNDLE_SELECTION,
   NEEDS_REVISION_OPTION,
+  decisionFormOf,
   reviewShapeOf,
   revisionHashFor,
   taskOwningSession,
   type ReviewShape,
 } from "./approval.ts";
 import { resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
-import { UNATTRIBUTED_ITEM_PREFIX, visibleResidents } from "./inbox.ts";
-import { canAnswerTask, canMessageTask, canReadTask } from "./sessions.ts";
+import { SESSION_ASK_PREFIX, UNATTRIBUTED_ITEM_PREFIX } from "./inbox.ts";
+import { canAnswerTask, canMessageTask, canReadTask, taskCanMessage } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P4. `POST /dispatch/answers` (spec 7.8, 7.9): `answer`, `approve_plan`, `request_changes`,
@@ -86,7 +91,7 @@ function actorFor(resolved: ResolvedCaller, approving: boolean): ReviewActor {
 
 /** What settling a review takes: the resolve action, the flattened response and the structured selections. */
 interface Settlement {
-  action: "approve" | "reject" | "answer";
+  action: "approve" | "reject" | "answer" | "dismiss";
   response: string | null;
   selections: PlanDecisionAnswer[] | null;
   approving: boolean;
@@ -101,28 +106,105 @@ function questionSettlement(
   const text = body.text?.trim() ? body.text : undefined;
   if (decision === null) {
     // A question with no options refuses an option and takes the text as the answer.
-    if (body.option !== undefined) return { status: 400, error: "this question takes text, not an option" };
+    if (body.option !== undefined || body.options !== undefined) return { status: 400, error: "this question takes text, not an option" };
     if (text === undefined) return { status: 400, error: "an answer needs text" };
     return { action: "answer", response: text, selections: null, approving: false, sent: text };
   }
   const labels = decision.options.map((o) => o.label);
-  const option = body.option === undefined ? undefined : decision.options.find((o) => o.label === body.option);
-  if (body.option !== undefined && !option) {
-    return { status: 400, error: `"${body.option}" is not one of the options: ${labels.join(", ")}` };
+  // Several options only for a question that takes several, and never beside a single `option`.
+  if (body.options !== undefined && decision.multiSelect !== true) {
+    return { status: 400, error: "this question takes one option, not several" };
   }
-  if (!option && text === undefined) return { status: 400, error: "an answer needs one of the options or text" };
+  if (body.options !== undefined && body.option !== undefined) {
+    return { status: 400, error: "an answer names one option or several, not both" };
+  }
+  const named = body.options ?? (body.option === undefined ? [] : [body.option]);
+  const unknown = named.find((label) => !decision.options.some((o) => o.label === label));
+  if (unknown !== undefined) {
+    return { status: 400, error: `"${unknown}" is not one of the options: ${labels.join(", ")}` };
+  }
+  // A label two options share cannot say which one was meant; the dashboard answers by option id.
+  const shared = named.find((label) => decision.options.filter((o) => o.label === label).length > 1);
+  if (shared !== undefined) {
+    return { status: 400, error: `"${shared}" names more than one option, so answer this in the dashboard` };
+  }
+  // In the question's own order, each once: picks gathered over several pages arrive in any order.
+  const chosen = decision.options.filter((o) => named.includes(o.label));
+  if (chosen.length === 0 && text === undefined) return { status: 400, error: "an answer needs one of the options or text" };
   // A question with options and no free-text field refuses text alone, and text beside an option.
   if (text !== undefined && decision.allowOther !== true) {
-    return { status: 400, error: option ? "this question takes an option, not text" : `this question takes one of its options: ${labels.join(", ")}` };
+    return { status: 400, error: chosen.length > 0 ? "this question takes an option, not text" : `this question takes one of its options: ${labels.join(", ")}` };
   }
-  const selection: PlanDecisionAnswer = { decisionId: decision.id, selected: option ? [option.id] : [], other: text ?? null };
-  const sent = option ? (text !== undefined ? `${option.label}: ${text}` : option.label) : text!;
+  const selection: PlanDecisionAnswer = { decisionId: decision.id, selected: chosen.map((o) => o.id), other: text ?? null };
+  const picked = chosen.map((o) => o.label).join(", ");
+  const sent = chosen.length > 0 ? (text !== undefined ? `${picked}: ${text}` : picked) : text!;
   return {
     action: "answer",
-    response: formatResponse(review.decisions ?? [decision], [selection], decisionLead(review.kind)),
+    response: formatResponse([decision], [selection], decisionLead(review.kind)),
     selections: [selection],
     approving: false,
     sent,
+  };
+}
+
+const FORM_CHANGED = "the review changed since you read it; read it again before answering. Nothing was sent.";
+
+/**
+ * Every decision of a form answered at once, or the whole form dismissed. The reply is checked
+ * against the form's current version, every decision must be answered exactly once from its own
+ * options or, where it takes text, the person's words as typed, and the response is the one the
+ * dashboard's form would have sent, so the agent reads the same message either way. The actor is
+ * `home-approval:`: the person at the pane approved this text, which is what the outcome ledger
+ * asks of a retro's review.
+ */
+function decisionsSettlement(
+  review: ReviewItem,
+  body: Extract<HomeDispatchAnswerRequest, { action: "answer_decisions" | "dismiss_decisions" }>,
+): Settlement | Refusal {
+  const form = decisionFormOf(review);
+  if (!form) return { status: 400, error: `${body.action} does not fit this review` };
+  if (body.revisionHash !== form.revisionHash) return { status: 409, error: FORM_CHANGED };
+  if (body.action === "dismiss_decisions") {
+    return { action: "dismiss", response: null, selections: null, approving: true, sent: "Dismissed" };
+  }
+  const decisions = restoreRequestInputText(
+    review.kind,
+    review.decisions ?? null,
+    featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
+  ) ?? [];
+  const seen = new Set<string>();
+  // Each selection travels with the receipt text for it, so sorting keeps them paired.
+  const entries: { selection: PlanDecisionAnswer; sent: string }[] = [];
+  for (const given of body.answers) {
+    const decision = decisions.find((d) => d.id === given.decisionId);
+    if (!decision) return { status: 400, error: `"${given.decisionId}" is not one of this review's decisions` };
+    if (seen.has(decision.id)) return { status: 400, error: `"${decision.id}" is answered twice` };
+    seen.add(decision.id);
+    const option = given.option === undefined ? undefined : decision.options.find((o) => o.id === given.option);
+    if (given.option !== undefined && !option) {
+      return { status: 400, error: `"${given.option}" is not an option of "${decision.id}": ${decision.options.map((o) => o.id).join(", ")}` };
+    }
+    // Kept as typed: the agent commits the person's wording, so nothing is trimmed or rewrapped here.
+    const text = given.text?.trim() ? given.text : undefined;
+    if (text !== undefined && decision.allowOther !== true) return { status: 400, error: `"${decision.id}" takes one of its options, not text` };
+    if (!option && text === undefined) return { status: 400, error: `"${decision.id}" needs one of its options or text` };
+    entries.push({
+      selection: { decisionId: decision.id, selected: option ? [option.id] : [], other: text ?? null },
+      sent: text !== undefined ? (option ? `${option.label}: ${text}` : text) : option!.label,
+    });
+  }
+  const missing = decisions.filter((d) => !seen.has(d.id));
+  if (missing.length > 0) return { status: 400, error: `answer every decision first; missing: ${missing.map((d) => d.id).join(", ")}` };
+  // In the review's own order, whatever order the answers arrived in.
+  const position = (id: string) => decisions.findIndex((d) => d.id === id);
+  entries.sort((a, b) => position(a.selection.decisionId) - position(b.selection.decisionId));
+  const selections = entries.map((entry) => entry.selection);
+  return {
+    action: "answer",
+    response: formatResponse(decisions, selections, decisionLead(review.kind)),
+    selections,
+    approving: true,
+    sent: entries.length > 1 ? entries.map((entry, i) => `${i + 1}. ${entry.sent}`).join(" | ") : entries[0]!.sent,
   };
 }
 
@@ -132,6 +214,9 @@ function settlementFor(review: ReviewItem, shape: ReviewShape, body: HomeDispatc
   switch (body.action) {
     case "answer":
       return shape.type === "question" ? questionSettlement(review, shape.decision, body) : doesNotFit;
+    case "answer_decisions":
+    case "dismiss_decisions":
+      return doesNotFit;
     case "chat_first":
       return shape.type === "question"
         ? { action: "answer", response: HOME_DISPATCH_CHAT_FIRST_TEXT, selections: null, approving: false, sent: HOME_DISPATCH_CHAT_FIRST_SENT }
@@ -193,7 +278,11 @@ function callerIdentity(resolved: ResolvedCaller, body: HomeDispatchAnswerReques
   if (resolved.sessionId !== null) return resolved.sessionId;
   const asked = body as Record<string, unknown>;
   const text = typeof asked.text === "string" ? asked.text.trim() : null;
-  const canonical = JSON.stringify([body.action, body.taskId, body.reviewId, asked.option ?? null, text, asked.revisionHash ?? null]);
+  // `options` joins the key only when sent, so a key recorded before it existed still matches its retry.
+  const canonical = JSON.stringify([
+    body.action, body.taskId, body.reviewId, asked.option ?? null, text, asked.revisionHash ?? null,
+    ...(Array.isArray(asked.options) ? [asked.options] : []),
+  ]);
   return "mctl:" + createHash("sha256").update(canonical).digest("hex");
 }
 
@@ -221,6 +310,10 @@ function answer(
     if (body.action === "chat_first") return refuse(403, "mctl never starts a chat; chat_first is for the home session only");
   }
 
+  // A session-derived ask (a permission prompt on a pane, a state that needs input) has no review
+  // behind it: it is the dashboard's, and nothing is delivered for it from here.
+  if (body.reviewId.startsWith(SESSION_ASK_PREFIX)) return refuse(409, ANSWER_IN_DASHBOARD);
+
   const review = deps.registry.getReview(body.reviewId);
   const prior = receiptRow(body.reviewId);
   const identity = callerIdentity(resolved, body);
@@ -243,8 +336,7 @@ function answer(
   } else if (body.action === "chat_first") {
     // `chat_first` ends the worker's wait with a promise that the person's next messages reach it, so
     // it is refused unless the send route would let this session send them (7.23).
-    const residentVisible = visibleResidents(deps, caller).has(task.id);
-    const denied = canMessageTask(caller, taskOriginOf(task.id), { residentVisible });
+    const denied = canMessageTask(caller, taskOriginOf(task.id));
     if (denied) return refuse(403, `${denied.reason}; chat first would leave the worker waiting for messages this session cannot send`);
   }
 
@@ -266,7 +358,18 @@ function answer(
         return refuse(409, "this review was already answered by an earlier mctl command, with a different answer; nothing was sent");
       }
     }
-    return refuse(409, "this review was already settled");
+    return refuse(409, HOME_DISPATCH_ALREADY_SETTLED);
+  }
+
+  // Checked after the settled-review replay above, so a retry of a `chat_first` that was already
+  // answered returns its receipt even if the worker's session has ended since. The send route also
+  // needs a session that can take a message now, so an unsettled `chat_first` is refused where those
+  // messages would be refused, and the review stays pending.
+  if (surface !== "cli" && body.action === "chat_first") {
+    const live = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
+    if (!taskCanMessage(caller, taskOriginOf(task.id), live)) {
+      return refuse(409, "chat first would leave the worker waiting for messages that cannot be sent, because it has no session that can take a message now");
+    }
   }
 
   // An intent card (docs/plans/editable-intent): `mctl` answers it through the same function the
@@ -279,9 +382,28 @@ function answer(
   }
 
   const shape = reviewShapeOf(review);
+  if (body.action === "answer_decisions" || body.action === "dismiss_decisions") {
+    const settled = decisionsSettlement(review, body);
+    return settle(deps, resolved, review, task, identity, settled);
+  }
   if (shape.type === "dashboard-only") return refuse(400, ANSWER_IN_DASHBOARD);
 
-  const settlement = settlementFor(review, shape, body);
+  return settle(deps, resolved, review, task, identity, settlementFor(review, shape, body));
+}
+
+/**
+ * Settles the review with the settlement, its receipt committed in the same transaction, or returns
+ * the refusal.
+ */
+function settle(
+  deps: HomeDispatchDeps,
+  resolved: ResolvedCaller,
+  review: ReviewItem,
+  task: Task,
+  identity: string,
+  settlement: Settlement | Refusal,
+): { receipt: HomeDispatchReceipt } | { refusal: Refusal } {
+  const surface = resolved.caller.surface;
   if (isRefusal(settlement)) return { refusal: settlement };
 
   // The receipt is written in the SAME transaction as the settle (`persistWith`), so the two commit

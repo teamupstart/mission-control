@@ -83,6 +83,35 @@ older build with no precomputed run identity can still bind once when a child in
 inside a projected provider worktree. A discovered child can confirm a matching prebound identity,
 but cannot replace it with a different run.
 
+## Filling Dispatch by voice
+
+With [Voice form fill](voice.md#voice-form-fill-preview) enabled, say “Dispatch” outside
+an editor. You can continue with the task in the same breath. Dispatch identifies a resumed
+draft and fills **Repo**, **Task**, **Kind** (also called “ship type”) and explicitly spoken
+**Labels**. Say “label it auth” to add a new label. Only indexed primary repositories are
+offered. Additional repositories, attachments and advanced controls stay manual.
+
+A request like “Dispatch fix login in demo repo using GPT Sol 6.2 at high effort” also
+sets **Model** and **Effort**. Dispatch looks up the spoken name in the same catalog as
+the Model picker and selects the compatible agent when the match is unique. Include
+the harness in the request if it offers a model also available on another harness,
+for example “GPT 5.6 Sol on Codex”. Effort must be available for the model that will
+launch. Follow up with “actually use medium effort” to change only **Effort**. Say
+“clear the model override” or “clear the effort override” to restore that field's default.
+
+**Check Model** or **Check Effort** means Dispatch needs clarification. A rejected
+model-and-effort pair leaves both selections in place and marks both for clarification.
+Repeat the pair to correct both together. If a highlighted field blocks a voice send,
+say the correction or edit the field in the retained draft, then send again. Manual
+changes take precedence over a reply already in flight.
+See [Sending Dispatch by voice](voice.md#sending-dispatch-by-voice) for the spoken commands
+and countdown.
+
+If Dispatch attempts a task write and cannot confirm its outcome, it keeps the draft and
+disables resubmission. Check Fleet and the backlog for the original task before clearing
+the draft. A confirmed refusal leaves the draft available to retry.
+Voice fill remains scoped to the ordinary single-task draft.
+
 ## The guided pass
 
 The form has eight controls, and for most dispatches five of them are already right. Guided
@@ -200,7 +229,7 @@ A [resident](residents.md) takes its Persona from its profile and never from thi
 
 ## A call sign for the task
 
-With the **Voice addressing** preview on, **Advanced** also offers a **Call sign**: a short name
+With the **Voice addressing** flag on (the default), **Advanced** also offers a **Call sign**: a short name
 you can say to address the task's session by [voice](voice.md#spoken-names). It is optional, 1 to
 40 characters, and every kind offers it. Under the field, the sentence you would say ("**Alice,**
 check the build") sits above a four-step meter that loses a step for each warning: an everyday
@@ -425,8 +454,9 @@ Choosing a kind in the dispatch form preselects that kind's row. Returning to **
 restores the selection a switch put aside, without waiting for the settings fetch. A manual
 after-work choice clears that restoration, so returning to ship does not overwrite it. Rows
 are defaults, not locks: choose **None** to opt out, or select another published
-workflow. Bugfix and Document behave like Ship for dispatch, backlog scheduling, implementation
-handoff, PR follow-through, and recovery; their default workflows are the difference.
+workflow. Bugfix and Document share Ship's dispatch, backlog scheduling, deferred PR
+handoff, PR follow-through, and recovery, while adding their own task guidance and default
+workflows.
 
 In a Recurring Mission, choosing **bugfix**, **document** or **plan** also preselects its row,
 while a saved mission retains its explicit workflow or None. Returning from a kind default
@@ -438,6 +468,17 @@ restoration. Ship keeps the mission's own choice, which starts on None (see
 
 The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
 other kinds change what the agent is told and what counts as finished.
+
+**bugfix** performs a deep root-cause investigation and reproduces a reported issue where
+practical before framing options, then produces a reviewable diff. Before proposing approaches
+through `request_input`, it evaluates whether the bug belongs to an unnecessary edge case,
+behavior, or feature that could be removed, simplified, or avoided (including that path with
+tradeoffs when warranted alongside targeted fixes), and pauses for the operator's chosen path
+before implementing and verifying the change; see
+[Task completion contract](agent-guides/architecture.md#task-completion-contract) for the full
+sequence and multi-turn handoff boundary. Its default
+[Bug Fix Review](workflows.md#built-in-workflows) workflow checks root cause, regression proof,
+and code risk before the pull request; explicit workflows and None still win.
 
 **document** writes or maintains repository documentation and produces a reviewable diff.
 It is available in Dispatch, backlog, Recurring Missions, and task sources, with per-kind
@@ -576,9 +617,46 @@ on screen, and a window that was disconnected at the time, which catches up when
 so no picker offers a repository from a directory you just removed. The field reads **indexing workspace…** only when the window holds
 no list and no scan has answered yet.
 
+When the index has answered and holds no repository - a new install with nothing cloned into an
+indexed directory - the field reads **0 repos found** and the form shows the **Clone your first
+repository** card under it (see [Clone repositories from GitHub](configuration.md#clone-repositories-from-github)
+and [Your first repository](setup.md#your-first-repository)). With cloning switched off under
+**Settings > Feature flags > Advanced**, it says **No repositories on this machine
+yet.** under the field instead, with **Set up repositories**, which closes the form (the draft survives) and opens
+the Repositories family at its add-directory control. A GitHub repository typed or pasted where a
+checkout goes - `owner/name`, a `github.com` address (a copied `/tree/main/...` link included) or
+a `git@github.com:` clone address - is explained before submit with cloning switched off, even while the picker lists checkouts it matches:
+**That is a GitHub repository. Mission Control dispatches into a checkout on this machine.**, with
+the same door (with cloning on, the clone row below replaces the note). The one exception is text that is exactly an indexed checkout, surrounding spaces
+aside: that is a checkout, so it gets no note. Taking a checkout from the list ends the note the
+same way. Nothing changes on submit, so the daemon still refuses a path that is not a
+checkout. A disabled **Dispatch now** or **Add to backlog** says what it is waiting for on hover
+and focus: **Choose a repository first**, then **Describe the task first**. The empty fleet,
+while Setup reports no repository, offers **Dispatch your first agent** and **Set up
+repositories** under its usual sentences. With cloning on (the default) both lead to the first-run card; with
+cloning switched off, **Dispatch your first agent** opens the form with the empty-index note and
+**Set up repositories** opens the add-directory control.
+
+[Cloning from GitHub](configuration.md#clone-repositories-from-github) is on by default, which
+adds three things to the Repo field. On a first run, the **Clone your first repository** card
+shows in the Repo step instead of the note: a GitHub name or address is cloned into a clone folder
+you confirm, trusted in the same click if you tick it, and the checkout then fills the Repo field
+with the clone's done row, and the agent configuration it carries, still under it (Guided resumes
+at Kind). On any install, a first run included, a GitHub name or address typed into the field gets
+a clone row under it in place of the GitHub-name note, and **Dispatch now** becomes **Clone and
+dispatch**: the repository is cloned first and the task is filed against the checkout it lands in;
+see [Clone from the Repo field](configuration.md#clone-repositories-from-github). And the list
+opens with **On this machine** first and **On GitHub** under it: your 30 most recently pushed
+repositories with nothing typed, a search of your account and organizations from two characters, a
+row already on disk marked **already on disk** and taking its checkout; see
+[The GitHub group in the picker](configuration.md#clone-repositories-from-github). Switching cloning
+off restores the flat local list, the notes and the plain button labels.
+
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,
-**Settings → Trust**, **Standing instructions**, and **Task sources**.
+**Standing instructions**, and **Task sources**. **Settings → Trust** has its own list, with the
+picker's name matching and labels; when that list refreshes is described under
+[Trust](skills-and-settings.md#trust-who-may-act-in-which-repository).
 
 Each row is the checkout's **directory name**, not its path: every repo under one workspace
 root shares a long leading prefix, and a list of paths as narrow as the field ellipsizes away
@@ -971,36 +1049,47 @@ and timeout, unknown-outcome, and output-overflow flags. A killed child has a nu
 rather than the executor's synthetic exit 1. If an attached repository fails, the record names
 that repository. These local diagnostics do not require telemetry to be enabled.
 
-The fetch budget remains 30 seconds. Timeouts, signals, and ordinary remote refusals are not
-automatically retried; only the existing bounded retry for a remote-tracking ref update race
-applies. A failed base freeze still provisions nothing and can be retried manually.
+If the default branch advances between a successful fetch and the remote HEAD check,
+dispatch fetches and checks that repository again, up to two more times. It proceeds only
+when the advertised commit matches the fetched branch. After three mismatches, the card
+shows the last pair of commit IDs. Nothing was provisioned. Once the branch settles,
+select **launch new agent** on the Backlog card to retry.
+
+Each fetch still has a 30-second limit and its own bounded retry for a concurrent
+remote-tracking ref update. Timeouts, signals, and ordinary remote refusals stop immediately.
 
 ### Hibernated tasks wait at the top of the backlog
 
 A task whose agent you [hibernated](sessions.md#hibernate-a-task-and-resume-it-later) leaves the
 board and waits in a **Hibernated** section above the queued cards, in the Board's Backlog column
-and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not backlog work:
-they are never ordered, selected, filtered by the column's own search or taken by the backlog
-autopilot. The column's count includes them, and the fleet filter narrows them like any card.
+and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not queued work:
+they are never ordered, selected, or taken by the backlog autopilot. The column's count includes
+them, and both the fleet filter and the backlog's own search narrow them like any card.
 
 ### Search and filter the backlog
 
 The Board's Backlog column and the Line's **Backlog** drawer both carry a search button and a
 **Filter** menu in their header.
 
-- **Search** opens a field that matches every word you type against a task's title, task text,
-  labels, and repository name, ignoring case. Matching words are highlighted in each title.
-  A task whose title lacks a word the search found in its task text shows that text around the
-  match, under **Task text**. A match in another field, such as a label past the card's third,
-  shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and age
-  line.
+- **Search** opens a field that matches every word or quoted phrase you type against a task's
+  title, task text, labels, and repository name (plus branch, blocker, and resume-failure details
+  on hibernated tasks), ignoring case. Unquoted words match independently across any field; wrap
+  words in double quotes (for example `"auth refresh"`) to require that exact phrase within a
+  single field, and combine quoted phrases with unquoted keywords in the same query. Both queued
+  and hibernated tasks are narrowed by the search, and matching words and phrases are highlighted
+  in each title.
+  A task whose title lacks a word or phrase the search found in its task text shows that text
+  around the match, under **Task text**. A match in another field, such as a label past the card's
+  third, shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and
+  age line on queued rows.
   `Esc` in the field, or the search button again, clears the search and hides the field.
 - **Filter** opens a menu with two groups. **Dependencies** offers **Ready to start** (no unmet
   dependency) and **Blocked** (at least one). **Autopilot** offers **Autopilot on** and
   **Autopilot off**, read from each task's own [autopilot switch](#hold-a-backlog-item-back).
   Values in one group widen the view, the two groups narrow each other, and each row's count is
-  how many tasks it would show with the search and the other group applied. **Ready to start**
-  with **Autopilot on** is the list autopilot schedules from.
+  how many queued tasks it would show with the search and the other group applied. **Ready to start**
+  with **Autopilot on** is the list autopilot schedules from; selecting either group hides
+  hibernated tasks because those facets apply only to queued items.
 
 While anything is filtered, the header count reads `3 of 23`, each active filter shows as a chip
 you can click to remove, and a line says how many tasks are hidden with a **Clear** link. The
@@ -1085,9 +1174,9 @@ dispatches a Backlog kind, or a chat a Recurring Mission filed, again as the sam
 failure, and **Report bug** on every failure except a report session's own (see below). The
 top bar counts open failures as **N did not start**, and a toast appears the moment one
 happens; it goes away as soon as its failure is dismissed or answered. With the
-`inbox-launch-failures` preview on, each open failure is also a row in the attention inbox that
+`inbox-launch-failures` flag on (the default), each open failure is also a row in the attention inbox that
 says what Mission Control will do next, and **N did not start** opens the inbox on it (see
-[Did not start (preview)](attention-and-alerts.md#did-not-start-preview)). Dismissing answers the
+[Did not start](attention-and-alerts.md#did-not-start)). Dismissing answers the
 failure without erasing it: the task keeps its reason. A failure also clears itself when the
 same work later starts - for a resident, a launch of the same profile, whatever it is named now
 and however many other profiles share its name; for anything else, the same kind, repository
@@ -1110,6 +1199,10 @@ Only a launch failure carries this state. The dispatcher records it at the momen
 dispatch fails, in `tasks.launch_failure`; a session that ran and was later lost to a restart
 or an exit is described in the next section and is never drawn as **Did not start**. Failures
 recorded before this existed are not shown.
+
+An agent setup task asks more at every launch: whether another setup task for its repository is
+open, whether an earlier setup run's pull request is still open on GitHub, and whether its setup
+skill is still enabled. See [The setup task](repo-setup.md#the-setup-task).
 
 ### When a task's agent goes away
 
@@ -1223,6 +1316,8 @@ see one. The daemon then refuses `POST /api/tasks/:id/dispatch` and `/assign` fo
 item **unless the request explicitly claims an override** - which the dashboard's own
 buttons do, and Foreman never does.
 
+`run_task` is the operator door for free text: it previews, then starts a task through the same planner as the command line. See [the `run_task` MCP tool](headless-mode.md#the-run_task-mcp-tool).
+
 An agent calling Mission MCP's `dispatch_task` can also explicitly set `overrideDisabled: true`
 to launch a parked task. Chat pre-approves this tool, including that option: the disabled switch
 is an autopilot hold, not a human approval or permission boundary against the calling agent.
@@ -1275,8 +1370,14 @@ poll can change several rows together, and announcing every affected row would c
 Only the persisted launch-error recovery message retains the notification position's
 `role="status"`; **Manage trust** stays outside any live region.
 
-**Every repository needs its own grant.** A multi-repo task stays withheld until its primary
-and every attached repository are covered by the allowlist. A task waiting on a prerequisite
+**Every repository needs to be covered.** A multi-repo task stays withheld until its primary
+and every attached repository are covered by the allowlist. A repository's own grant covers it,
+and so does a [trusted folder](configuration.md#trusted-folders) that holds it. A new install
+usually trusts its existing default indexed directories, so a task in a repository under `~/code`
+is not withheld there once `~/code` is trusted. That holds only when the folder was seeded or you
+trusted it yourself: no folder is seeded when `MISSION_WORKSPACE_DIRS` sets the index, when a
+first-run flag seed switches Trusted folders off, or for a default the trusted-folder checks
+refuse (see [the defaults](configuration.md#defaults-on-a-new-install-and-on-an-upgrade)). A task waiting on a prerequisite
 still shows the trust warning beside `after X`, because finishing that prerequisite cannot
 grant repository access. A parked task keeps `autopilot will skip this`, and a backlog task
 carrying a launch error keeps its retry reason; those more specific task-local explanations
@@ -1285,9 +1386,15 @@ queue-level condition explained by Foreman's controls rather than repeated on ev
 
 The notice changes no launch policy. **Manual launch still works**, using the same existing
 button or task editor path, and the notice itself grants nothing. **Manage trust** closes the
-open backlog surface and deep-links to **Settings → Trust**, which remains the only editor and
-confirmation surface for repository grants. Once every missing Foreman cell is granted, the
-normal config update removes all affected notices without a page reload.
+open backlog surface and deep-links to **Settings → Trust**, the full editor for repository
+grants, where every grant can be reviewed, changed or removed. Once every missing Foreman cell is
+granted, the normal config update removes all affected notices without a page reload. With
+[Trusted folders](configuration.md#trusted-folders) on (the default), two shortcuts grant trust
+without leaving the surface you are on: when you dispatch a task that autopilot would hold for
+this reason, the Dispatch form's [trust card](configuration.md#fixing-trust-from-dispatch) offers
+**Trust ~/x (N repositories)** and **Trust only this repository** in place before you file it,
+and an upgraded install's one-time Setup card offers its default folders. Both write the same
+allowlist entries Trust shows, and Trust is where they are changed or removed later.
 
 ### Resolve a stopped dependency
 
@@ -1437,9 +1544,13 @@ with no layout change and no stylesheet edit. The master toggle sits above them 
 each supported harness's declared auto-mode posture. Claude's terminal launch carries
 `--permission-mode auto`, while its embedded driver applies the same mode directly. Codex's
 embedded driver applies **Approve for me** through app-server; a terminal launch uses
-Codex's own widened-sandbox launch treatment instead. Claude's terminal mode is on the
-launch argv, not typed in afterwards, so it holds even when a fresh worktree's folder-trust
-dialog is still covering the session's mode-line footer.
+Codex's own widened-sandbox launch treatment instead. Gemini's embedded driver requests
+Antigravity's **Auto** approval mode before sending the first prompt. If Antigravity
+doesn't offer Auto or refuses it, Mission Control can continue in the existing, more
+restrictive mode and reports the reason when the first turn settles. With the toggle off,
+Gemini keeps Antigravity's own starting mode. Bypass permissions is a separate launch option.
+Claude's terminal launch sets the mode in its arguments, so it applies even when a fresh
+worktree's folder-trust dialog covers the session's mode-line footer.
 
 ### Default model
 
@@ -1741,6 +1852,33 @@ works in that checkout, the source works.
 | **Issues per sweep** | how many `gh` is asked for |
 | **Copy labels** | put the issue's GitHub labels on the task, case intact |
 | **Priority from a label** | map a GitHub label to a [priority](#priority-and-labels), e.g. `P0` → Blocker. The first mapped label the issue carries wins |
+
+#### Task kind from a GitHub label
+
+Label mapping starts enabled for GitHub Issues sources. Rules run in the order shown below.
+
+| GitHub label | Task kind |
+|---|---|
+| `bug` | `bugfix` |
+| `feature` | `ship` |
+| `enhancement` | `ship` |
+| `documentation` | `document` |
+
+The first matching rule wins regardless of the label order GitHub returns. Full names match
+case-insensitively, so `BUG` matches `bug`. A label such as `Type: Bug` needs its own rule.
+Classification reads the issue's GitHub labels even with **Copy labels** off. The source's
+**Kind** supplies the fallback for issues with no matching rule. A label added locally or set
+as a source default has no effect on classification.
+
+Enable the **GitHub task kind mapping editor** preview to use **Advanced** on a GitHub Issues
+source. Add, edit, reorder, or remove rules, or reset the list to the starter rules. Each label
+can appear once regardless of case. Turning mapping off gives new imports the source kind
+and pauses kind refresh for existing tasks. The source keeps using its saved mapping when
+the preview editor is hidden.
+
+New imports use the selected kind's [After work workflow](workflows.md#built-in-workflows) and the kind's
+agent unless the source names an agent. [Model and effort defaults](models.md#task-kinds)
+resolve at launch from the task's kind and harness, with the usual task and launch overrides.
 
 #### Which repository a source names
 
@@ -2277,6 +2415,59 @@ The way back is deliberate: **Forget seen items** on that source clears its ledg
 next sweep files everything again. Removing a source clears it too, so re-adding one
 doesn't leave it permanently silent.
 
+### Close a source item when deleting a backlog task
+
+Turn on the **Close source item when deleting backlog tasks** preview flag (`backlog-delete-close-source`)
+in **Settings > Feature flags** to offer an optional upstream close/resolve step whenever you
+delete a single source-linked backlog task from the Backlog editor or Sitrep.
+
+- **Local-only by default.** The confirmation dialog identifies the local task, its configured
+  task source, the upstream destination, and the consequence. The option to close the upstream
+  item always starts unchecked, even if source-wide automatic completion write-back is enabled.
+  Deleting without checking that option deletes only the local backlog task and never contacts
+  the upstream tracker. Bulk delete in the Backlog column also stays local-only and leaves
+  linked source items open.
+- **Explicit one-time authorization.** Checking the option authorizes one close/resolve action
+  for that task only. The upstream item is closed or resolved, never deleted. Source-wide
+  automatic write-back settings neither silently opt a task in nor block an explicitly chosen
+  one-time close when the provider and credentials support it.
+- **Optional free-text reason.** Entering a reason posts it as a comment on the upstream item
+  without leaking internal Mission Control task IDs or local paths. Leaving the reason blank
+  closes or resolves the item without posting any comment. Completed operation records scrub
+  the free-text reason after deletion.
+- **Provider-native transitions and read-only sources.**
+  - **GitHub Issues** closes the issue first (as *Not planned* by default, or *Completed*), then
+    posts the optional comment. Already-closed issues preserve their existing upstream closure,
+    still post an operator-supplied reason once (with recoverable status if posting fails or its
+    outcome is unknown), and post no comment when the reason is left blank.
+  - **Jira** inspects the live issue status and available workflow transitions instead of
+    assuming every project has a universal `Done` transition. Already-closed issues keep their
+    current Jira status while still recording an operator-supplied reason comment when one is
+    entered. For Atlassian CLI (`acli`) sources
+    whose version does not enumerate transitions, Mission Control asks for the exact target
+    status rather than guessing. Read-only UpstartClaw Jira sources, removed sources, and
+    unsupported providers explain why upstream closure is unavailable while still allowing local
+    backlog deletion.
+- **Failure, unknown outcome, and retry safety.** If closing or commenting fails with a known
+  provider refusal, Mission Control keeps the local task in the backlog with a recoverable
+  status notice and holds it out of backlog autopilot. Reopening recovery lets you retry only
+  the failed step without duplicating an already-posted comment or repeating an
+  already-completed close, choose **Delete local task only**, or choose **Keep task** to
+  dismiss the recovery notice.
+  - **When the outcome is unknown** (the provider timed out or terminated without answering,
+    returning HTTP 504), Mission Control cannot confirm whether the upstream write landed.
+    Check the upstream item in GitHub or Jira first before retrying:
+    - If the write is already visible upstream, use the recovery action that skips repeating
+      it: **Delete local task only** when no remaining upstream step is needed, **Post reason &
+      delete** when the issue is already closed and only the comment remains, or **Close
+      without re-commenting** when the comment already landed and only the close or transition
+      remains.
+    - If the write did not happen upstream, click **Retry after checking** to run the pending
+      step, or **Keep task** to leave the task in your backlog.
+  Deduplication (`task_source_seen`) is recorded before deleting the local task so subsequent
+  sweeps do not re-import the deleted item, and repeat HTTP requests with the same
+  `operationKey` replay idempotently without contacting the provider again.
+
 ### Keeping imported backlog tasks updated
 
 Turn **Keep imported backlog tasks updated** on for a source to refresh the tasks it already
@@ -2292,9 +2483,9 @@ and a `source` edge otherwise, exactly as on import. Every other edge (a session
 link to this source, another source's item) is local and never touched. A synced edge that a hand
 edit would refuse, most often one that would close a cycle, is refused the same way: the whole
 update is held, the task is kept as it is, and the reason is shown beside it until a later sweep
-no longer meets it. Agent, model, task
-kind, workflow, repositories, backlog position and autopilot eligibility remain local. Source defaults are captured when an item is imported; changing those defaults
-does not rewrite previously imported tasks. The item's **parent** (a GitHub sub-issue's parent
+no longer meets it. Repositories, backlog position, and autopilot eligibility remain local.
+Source defaults are captured when an item is imported. Editing those defaults applies to
+future imports. The item's **parent** (a GitHub sub-issue's parent
 issue) is source-owned display data outside every group: each refresh overwrites it from the
 source, with no baseline and no review, and it never becomes a dependency. The existing description limit still applies:
 GitHub and Jira carry at most 4,000 characters of the issue description into the intent.
@@ -2306,11 +2497,26 @@ acknowledges that source revision. Another remote edit to those fields can requi
 Independent, nonconflicting fields can still update. A review that changed while it was open is
 refused so an old click cannot overwrite newer work.
 
+For GitHub Issues, the task kind is also eligible for refresh when mapping is on. A label or
+rule change can move the task to another kind. If the winning label is removed, the next
+matching rule wins, or the task returns to its captured fallback kind. Local kind edits take
+the same three-way review path as other synced fields. A rule edit or pause retires existing
+kind proposals. Sweep again to review the current kind. Tasks imported before kind mapping
+use the source fallback from their first mapping refresh. When a rule then proposes a
+different kind and the saved baseline lacks kind, review the proposal before applying it.
+
+A kind change refreshes the workflow when it still matches what import or an earlier kind
+update applied. An edited workflow, including **None**, stays in place. The agent follows the
+new kind's default only if it still matches the last inherited agent and the task has no model,
+effort, or advisor model override. Any of those overrides preserves the current agent, as does a
+source-selected or locally changed agent. Older tasks with unknown workflow or agent provenance
+retain those selections. The new kind's launch defaults apply to fields that still inherit.
+
 Tasks imported before this feature have no baseline or reliable import-versus-push provenance.
 Sweep once, then review each older task before adopting it. A task imported before dependencies
 joined the sync has no dependencies baseline: when its local and source blockers already agree
 they become the baseline, and otherwise that group alone is flagged for review and never applied.
-Newly pushed tasks take only the dependencies group: their title, intent, priority and labels
+Newly pushed tasks take only the dependencies group: their title, intent, priority, labels, and kind
 were written here and stay local. A push writes no blocking links, so it records an empty
 dependencies baseline, in the same transaction as the ledger row and the link, and a blocker added
 upstream later is applied without review. A blocker the task already had locally never went out:

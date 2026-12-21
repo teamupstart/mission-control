@@ -14,7 +14,7 @@ const unused = async () => {
 };
 
 function starters(result: Awaited<ReturnType<SetupServiceStarters["herdr-server"]>>): SetupServiceStarters {
-  return { "claude-mcp-trust": unused, "codex-mcp-trust": unused, "herdr-server": async () => result, "cmux-app": unused, "cmux-socket-control": unused };
+  return { "claude-mcp-trust": unused, "codex-mcp-trust": unused, "agy-mcp-trust": unused, "herdr-server": async () => result, "cmux-app": unused, "cmux-socket-control": unused, "herdr-app-open": unused };
 }
 
 test("every service id has exactly one daemon-owned starter", () => {
@@ -65,10 +65,11 @@ test("a repair that starts no process never reports one running", async () => {
   const response = await startSetupService("cmux-socket-control", {
     "claude-mcp-trust": unused,
     "codex-mcp-trust": unused,
-
+    "agy-mcp-trust": unused,
     "herdr-server": unused,
     "cmux-app": unused,
     "cmux-socket-control": async () => ({ ok: true, outcomeUnknown: false }),
+    "herdr-app-open": unused,
   });
   assert.equal(response.status, 200);
   assert.equal(
@@ -85,10 +86,11 @@ test("a failure with nothing to say falls back to the service's own refusal", as
   const response = await startSetupService("cmux-app", {
     "claude-mcp-trust": unused,
     "codex-mcp-trust": unused,
-
+    "agy-mcp-trust": unused,
     "herdr-server": unused,
     "cmux-app": async () => ({ ok: false, outcomeUnknown: false }),
     "cmux-socket-control": unused,
+    "herdr-app-open": unused,
   });
   assert.equal(response.status, 409);
   assert.equal(response.body.detail, "cmux could not be opened.");
@@ -98,22 +100,79 @@ test("a refusal carries any prerequisite its starter named", async () => {
   const response = await startSetupService("codex-mcp-trust", {
     "claude-mcp-trust": unused,
     "codex-mcp-trust": async () => ({ ok: false, outcomeUnknown: false, error: "not registered", prerequisite: "mission-integrations" }),
-
+    "agy-mcp-trust": unused,
     "herdr-server": unused,
     "cmux-app": unused,
     "cmux-socket-control": unused,
+    "herdr-app-open": unused,
   });
   assert.equal(response.status, 409);
   assert.equal(response.body.prerequisite, "mission-integrations");
   const herdr = await startSetupService("herdr-server", {
     "claude-mcp-trust": unused,
     "codex-mcp-trust": unused,
-
+    "agy-mcp-trust": unused,
     "herdr-server": async () => ({ ok: false, outcomeUnknown: false }),
     "cmux-app": unused,
     "cmux-socket-control": unused,
+    "herdr-app-open": unused,
   });
   assert.equal("prerequisite" in herdr.body, false);
+});
+
+test("agy-mcp-trust is refused with 404 while gemini-integration is off and runs when on", async () => {
+  let called = 0;
+  const fixtureStarters: SetupServiceStarters = {
+    "claude-mcp-trust": unused,
+    "codex-mcp-trust": unused,
+    "agy-mcp-trust": async () => {
+      called += 1;
+      return { ok: true, outcomeUnknown: false };
+    },
+    "herdr-server": unused,
+    "cmux-app": unused,
+    "cmux-socket-control": unused,
+    "herdr-app-open": unused,
+  };
+  const off = await startSetupService("agy-mcp-trust", fixtureStarters, () => false);
+  assert.equal(off.status, 404);
+  assert.equal(off.body.ok, false);
+  assert.equal(off.body.outcome, "refused");
+  assert.equal(called, 0);
+
+  const on = await startSetupService("agy-mcp-trust", fixtureStarters, () => true);
+  assert.equal(on.status, 200);
+  assert.equal(on.body.ok, true);
+  assert.equal(on.body.outcome, "started");
+  assert.match(on.body.detail, /Restart Gemini sessions to apply/);
+  assert.equal(called, 1);
+});
+
+test("herdr-app-open is refused with 404 while herdr-desktop is off and runs when on", async () => {
+  let called = 0;
+  const fixtureStarters: SetupServiceStarters = {
+    "claude-mcp-trust": unused,
+    "codex-mcp-trust": unused,
+    "agy-mcp-trust": unused,
+    "herdr-server": unused,
+    "cmux-app": unused,
+    "cmux-socket-control": unused,
+    "herdr-app-open": async () => {
+      called += 1;
+      return { ok: true, outcomeUnknown: false };
+    },
+  };
+  const off = await startSetupService("herdr-app-open", fixtureStarters, () => false);
+  assert.equal(off.status, 404);
+  assert.equal(off.body.ok, false);
+  assert.equal(off.body.outcome, "refused");
+  assert.equal(called, 0);
+
+  const on = await startSetupService("herdr-app-open", fixtureStarters, () => true);
+  assert.equal(on.status, 200);
+  assert.equal(on.body.ok, true);
+  assert.equal(on.body.outcome, "started");
+  assert.equal(called, 1);
 });
 
 test("the wire schema admits only a known service id and no second field", () => {

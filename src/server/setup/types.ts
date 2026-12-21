@@ -11,8 +11,10 @@ import type { VoiceMicrophoneReading } from "@shared/voice-models.ts";
 import type { EnvironmentDeps } from "../environment/types.ts";
 import type { CmuxControl } from "../terminal/cmux.ts";
 import type { HerdrProbe } from "../terminal/herdr-client.ts";
+import type { HerdrDesktopProbe } from "../terminal/herdr-desktop.ts";
 import type { InstalledPluginsRead } from "../plugins/installed-plugins.ts";
 import type { RunResult } from "../util/exec.ts";
+import type { SetupShaperSignIns } from "./shaper-sign-ins.ts";
 
 /**
  * What one probe established, and the repair that reading specifically needs.
@@ -43,7 +45,7 @@ export interface SetupSkillsRead {
 
 /** Read-only seams used by the uncached Setup snapshot. */
 export interface SetupDeps {
-  mcpTrust?(agent: "claude" | "codex"): SetupStatus;
+  mcpTrust?(agent: "claude" | "codex" | "gemini"): SetupStatus;
   runtime?(): SetupRuntimeView;
   canInstallPiExtension?(): boolean;
   /** One fresh login-shell PATH snapshot for this explicit machine inspection. */
@@ -60,6 +62,8 @@ export interface SetupDeps {
   herdrServer(): Promise<HerdrProbe>;
   /** Whether the cmux app is open AND admitting the daemon, neither of which installation answers. */
   cmuxControl(): Promise<CmuxControl>;
+  /** Whether Herdr Desktop's core answers and its window is open. Absent reads as unknown. */
+  herdrDesktop?(): Promise<HerdrDesktopProbe>;
   ghBin(): string;
   /** The daemon's own environment. Absent reads as empty. */
   processEnv?(): NodeJS.ProcessEnv;
@@ -98,6 +102,11 @@ export interface SetupDeps {
   /** The repository index this daemon walks: how many checkouts it found, and where it looked. */
   repositoryIndex(): Promise<SetupRepositoryIndexRead>;
   environmentChecks(deps: EnvironmentDeps): Promise<EnvironmentCheckView[]>;
+  /**
+   * Shaper sign-in's state, for the `shaper-sign-ins` row. Absent in a fixture, which then has no
+   * Sign-ins row; the daemon's defaults read the live service and the shapers folder.
+   */
+  shaperSignIns?: SetupShaperSignIns;
   readBannerDismissal(): SetupBannerDismissal;
   writeBannerDismissal(dismissal: SetupBannerDismissal): void;
 }

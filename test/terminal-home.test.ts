@@ -1,6 +1,12 @@
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { executableLocator } from "../src/server/executables/locator.ts";
+import { LiveRun, LiveRunDraining } from "../src/server/live-run.ts";
+import { tmuxMultiplexer } from "../src/server/terminal/tmux.ts";
+import { tempDir } from "./temp-root.mjs";
 import {
   REAL_BACKEND_UNDER_TEST_RUNNER,
   heldHomeNames,
@@ -131,6 +137,29 @@ test("losing dispatch ownership during one backend's refusal prevents opening a 
   assert.deepEqual(attempts, ["tmux"]);
 });
 
+test("a tmux launch expires after executable lookup without spawning or trying a fallback", async (t) => {
+  const bin = join(tempDir("timed-tmux-launch-"), "tmux");
+  writeFileSync(bin, '#!/bin/sh\n: > "$0-ran"\nexit 1\n', { mode: 0o700 });
+  let now = 0;
+  const window = new LiveRun(5, () => now);
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  const lookup = t.mock.method(executableLocator, "resolveCommand", async () => {
+    const executable = await resolve(bin);
+    assert.ok(executable);
+    now = 5;
+    return executable;
+  });
+  const fallback = fakeMultiplexer({ id: "cmux", sessions: sessions({
+    spawnDetached: async () => assert.fail("a drain refusal must not start a fallback"),
+  }) });
+  await assert.rejects(launchHome(SPEC, deps(tmuxMultiplexer(), fakeEmulator(), () => true, fallback), null, () => {
+    window.assertCanStart();
+    return true;
+  }), LiveRunDraining);
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(existsSync(`${bin}-ran`), false);
+});
+
 test("an unsupported multiplexer is excluded before installation or home operations", () => {
   const herdr = fakeMultiplexer({
     id: "herdr",
@@ -203,6 +232,16 @@ test("an explicit emulator choice bypasses installed multiplexers", async () => 
   assert.deepEqual(opened, ["wezterm"]);
 });
 
+test("an opt-in multiplexer is never Automatic's pick, and is the whole answer when chosen", async () => {
+  const machine = deps(fakeMultiplexer({ sessions: sessions() }), fakeEmulator());
+  machine.multiplexers["herdr-app"] = fakeMultiplexer({
+    id: "herdr-app", label: "Herdr Desktop", optIn: true, sessions: sessions(),
+  });
+
+  assert.equal(homeBackends(machine).some((backend) => backend.id === "herdr-app"), false);
+  assert.deepEqual(homeBackends(machine, "herdr-app").map((backend) => backend.id), ["herdr-app"]);
+});
+
 test("an unavailable explicit choice fails instead of silently choosing another terminal", async () => {
   const machine = deps(
     fakeMultiplexer({ sessions: sessions() }),
@@ -273,13 +312,18 @@ test("a dispatch that skipped the spawn seam cannot reach a real backend either"
 });
 
 test("a machine with nothing installed is told what would fix it", async () => {
-  const r = await launchHome(SPEC, deps(fakeMultiplexer(), fakeEmulator(), () => false));
+  const machine = deps(fakeMultiplexer(), fakeEmulator(), () => false);
+  machine.multiplexers["herdr-app"] = fakeMultiplexer({
+    id: "herdr-app", label: "Herdr Desktop", optIn: true, sessions: sessions(),
+  });
+  const r = await launchHome(SPEC, machine);
 
   assert.equal(r.ok, false);
   assert.match(r.error ?? "", /no terminal backend can host a dispatched agent/);
   // Names the backends rather than leaving the operator to guess which of the two axes.
   assert.match(r.error ?? "", /tmux/);
   assert.match(r.error ?? "", /wezterm/);
+  assert.doesNotMatch(r.error ?? "", /herdr-app/, "opt-in and preview-off backends are never suggested for Automatic");
 });
 
 test("a launch that fails reports the backend's own words, not ours", async () => {

@@ -86,6 +86,13 @@ test("parseRolloutMeta derives model, effort, and context% from the newest recor
   });
 });
 
+test("Terra's reported Codex window overrides the 1M family estimate", () => {
+  const meta = parseRolloutMeta([turnContext("gpt-6.1-terra", "high"), tokenCount(125_000, 500_000)]);
+  assert.equal(meta?.contextWindow, 500_000);
+  assert.equal(meta?.contextPct, 25);
+  assert.equal(meta?.longContext, false);
+});
+
 test("parseRolloutMeta uses the newest turn_context + token_count", () => {
   const m = parseRolloutMeta([
     turnContext("gpt-5", "low", "turn-1"),

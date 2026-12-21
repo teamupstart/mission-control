@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { enableVoice } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
@@ -19,10 +20,12 @@ const rail = (page: Page) => page.getByRole("tablist", { name: "Settings categor
 
 test("settings toggles are named by their label and described by their paragraph", async ({ dashboard, daemon }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Conversation");
   const format = dashboard.getByRole("checkbox", { name: "Format messages", exact: true });
   await expect(format).toBeVisible();
   await expect(format).toHaveAccessibleDescription(/headings, lists, tables, and code blocks/);
 
+  await openDisplaySection(dashboard, "Theme & layout");
   const layouts = dashboard.getByRole("radiogroup", { name: "Dashboard layout" });
   const board = layouts.getByRole("radio", { name: "Board", exact: true });
   await expect(board).toBeVisible();
@@ -78,8 +81,10 @@ test("the Voice On screen rows are reachable by their printed labels", async ({ 
   await openVoiceTab(dashboard, "On screen", daemon.baseURL);
   const transcript = dashboard.getByRole("group", { name: "Live transcript" });
   await expect(transcript.getByRole("checkbox", { name: "Show live transcript" })).toBeVisible();
-  await expect(transcript.getByRole("combobox", { name: "Transcript style" })).toBeVisible();
+  const style = transcript.getByRole("combobox", { name: "Transcript style" });
+  await expect(style).toBeVisible();
   await expect(transcript.getByRole("spinbutton", { name: "Maximum transcript words" })).toBeVisible();
+  await style.selectOption("card");
   await expect(transcript.getByRole("combobox", { name: "Corner card placement" })).toBeVisible();
 });
 

@@ -1,5 +1,5 @@
-import { taskGrillsFirst, taskHasRepository } from "@shared/task.ts";
-import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { isShippingTaskKind, taskGrillsFirst, taskHasRepository } from "@shared/task.ts";
+import { EDITABLE_INTENT_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { INTENT_PROPOSAL_GUIDANCE } from "@shared/intent.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { KIND_CAN_BE_JUDGED } from "./mission-mcp.ts";
@@ -13,10 +13,11 @@ import { planContractAppendix, planWorkflowEvidenceAppendix, type PlanSkillInvoc
 import { scoutReportAppendix } from "./scouts/prompt.ts";
 import { scoutRepoSlots } from "./scouts/repos.ts";
 import { executionAuthorizationContract } from "./execution-authorization.ts";
+import { bugfixTaskAppendix } from "./bugfix/prompt.ts";
 import { documentTaskAppendix } from "./documentation/prompt.ts";
 import { grillFirstAppendix, type GrillFirstDelivery } from "./grill-first.ts";
 import {
-  workflowEvidenceContractAppendix,
+  pullRequestWritingDraftInstructions, workflowEvidenceContractAppendix,
 } from "./workflows/agent-contract.ts";
 
 /**
@@ -51,6 +52,11 @@ import {
  */
 export interface TaskContractInputs {
   /**
+   * An agent setup task's turn-one previous-run check (`repoSetupFirstStepBlock`), built by the
+   * launch recheck from its own answer. Absent for every other task and on an assignment.
+   */
+  repoSetupFirstStep?: string | null;
+  /**
    * The checkout to resolve repository slots against when the task has no worktree of its own.
    *
    * The assignment seam's case: a backlog task handed to a live agent is standing in that
@@ -71,11 +77,12 @@ export interface TaskContractInputs {
   grillFirst?: GrillFirstDelivery | null;
   /** The server resolved a Persona node in the selected immutable workflow graph. */
   workflowEvidence?: boolean;
+  /** The selected immutable workflow version prepares a pull request draft. */
+  workflowPullRequestDraft?: boolean;
   planDiscovery?: string;
   /**
-   * Stacked pull requests: which base the task's pull request belongs on, computed by the
-   * caller when the text is composed (`stackPrInstruction`). Null for every task that was
-   * not cut on a parent.
+   * The task's requested or stacked pull request base, resolved by the caller with
+   * `taskPullRequestInstruction`. Null when publication uses the repository default.
    */
   stackInstruction?: string | null;
   /**
@@ -122,7 +129,7 @@ function requireCompletionContract(kind: TaskKind): TaskCompletionContract {
 const KIND_CONTRACT: Record<TaskKind, (task: Task, inputs: TaskContractInputs) => string | null> = {
   document: (_task, inputs) => documentTaskAppendix(inputs.workflowEvidence === true),
   ship: () => SHIP_COMPLETION_HANDOFF,
-  bugfix: () => SHIP_COMPLETION_HANDOFF,
+  bugfix: () => bugfixTaskAppendix(),
   scout: (task, inputs) => scoutReportAppendix(scoutRepoSlots(task, inputs.fallbackRoot ?? null)),
   plan: (task, inputs) => [
     planContractAppendix(requirePlanSkills(task, inputs), task.workflowId !== null, task.planPolicy?.storage),
@@ -183,6 +190,8 @@ export function withTaskKindContract(
       workflowContinuation: false,
     }) : null,
     inputs.planDiscovery ?? null,
+    // An agent setup task's first step, written by its launch recheck from that recheck's answer.
+    inputs.repoSetupFirstStep ?? null,
     // Ahead of the kind's contract, which follows it unchanged: the interview comes first.
     taskGrillsFirst(task) ? grillFirstAppendix(requireGrillFirst(task, inputs)) : null,
     KIND_CONTRACT[task.kind](task, inputs),
@@ -193,6 +202,9 @@ export function withTaskKindContract(
     // order: handing over the report is what its kind means, and registering proof is what
     // the workflow waiting behind it needs.
     inputs.workflowEvidence ? workflowEvidenceContractAppendix() : null,
+    (inputs.workflowPullRequestDraft ?? Boolean(task.workflowId && isShippingTaskKind(task.kind)))
+      && featureEnabled(PULL_REQUEST_WRITING_FLAG_ID)
+      ? pullRequestWritingDraftInstructions() : null,
     // A session something can judge is told when to propose an intent change itself, only while
     // `editable-intent` is on at launch, so every prompt is unchanged with the preview off.
     (inputs.editableIntent ?? featureEnabled(EDITABLE_INTENT_FLAG_ID)) && KIND_CAN_BE_JUDGED[task.kind] ? INTENT_PROPOSAL_GUIDANCE : null,

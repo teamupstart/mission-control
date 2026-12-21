@@ -134,7 +134,7 @@ export interface SessionViewProps {
   askShares?: ReadonlyMap<string, SessionAsks> | null;
   onOpenResident?: (sessionId: string) => void;
   /**
-   * Answer a session's asks: its review modal, or under the `inbox-title-bar` preview the Inbox
+   * Answer a session's asks: its review modal, or under the `inbox-title-bar` flag the Inbox
    * opened on that session, on the question `reviewId` names when an Answer passes one.
    */
   onOpenReviews: (id: string, reviewId?: string) => void;
@@ -368,6 +368,9 @@ export interface SessionViewProps {
    * Stalled section in the order the arrow keys walk. Absent or empty means nothing is stalled.
    */
   stalledById?: ReadonlyMap<string, Stall>;
+  /** Session to visible parked-run card, independent of any genuine idle stall. */
+  workflowInboxLinks?: ReadonlyMap<string, string>;
+  onOpenInboxItem?: (key: string) => void;
   /** Dismiss one Stalled card's stall: the card returns to free or held until its facts change. */
   onDismissStall?: (sessionId: string, stall: Stall) => void;
   /**

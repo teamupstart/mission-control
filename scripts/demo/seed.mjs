@@ -779,7 +779,7 @@ function client(baseURL, root) {
   const tokenPath = join(root, "token");
   const token = () => (existsSync(tokenPath) ? readFileSync(tokenPath, "utf8").trim() : "");
 
-  async function call(method, path, body, { auth = false } = {}) {
+  async function call(method, path, body, { auth = false, dashboard = false } = {}) {
     const res = await fetch(`${baseURL}${path}`, {
       method,
       headers: {
@@ -787,6 +787,9 @@ function client(baseURL, root) {
         // `/api/*` is loopback-authenticated and takes no token; `/mcp/*`, `/statusline` and
         // `/v1/metrics` are reachable by every process on the machine and require one.
         ...(auth ? { "x-harness-token": token() } : {}),
+        // The seed plays the operator answering cards, which only the dashboard may do:
+        // `POST /api/reviews/:id/resolve` records `human` only for a same-origin browser request.
+        ...(dashboard ? { "sec-fetch-site": "same-origin" } : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -861,6 +864,7 @@ export async function seedDemoFleet({
   readme = false,
   capture = false,
   keepDaemonAlive = false,
+  daemonEnv = {},
   log = console.log,
 }) {
   assertDemoRoot(root);
@@ -873,7 +877,7 @@ export async function seedDemoFleet({
     pi: join(root, "bin", "pi"),
   };
 
-  const daemon = await bootDaemon(root, port, buildDaemonEnv(root, port, bins));
+  const daemon = await bootDaemon(root, port, buildDaemonEnv(root, port, bins, daemonEnv));
   const api = client(daemon.baseURL, root);
   const seeded = {
     tasks: [],
@@ -1052,7 +1056,7 @@ export async function seedDemoFleet({
       );
       return created.id;
     };
-    const resolve = (reviewId, body) => api.post(`/api/reviews/${reviewId}/resolve`, body);
+    const resolve = (reviewId, body) => api.post(`/api/reviews/${reviewId}/resolve`, body, { dashboard: true });
 
     const pendingHost = sessionFor("scan") ?? seeded.sessions[0];
     if (pendingHost) {

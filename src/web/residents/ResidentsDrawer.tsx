@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, type CSSProperties } from "react";
+import { ArrowRight, Home, X } from "lucide-react";
 import { withoutSystemResidents, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
 import { activePaneDialog } from "@shared/session.ts";
 import { openQuestionCount } from "@shared/async-input.ts";
 import { questionAgentStatus } from "../lib/async-questions.ts";
 import type { PaneDialog, ReviewItem, Session } from "@shared/types.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Keycap } from "../components/Keycap.tsx";
 import { RepoGroupCaret } from "../components/session-bits.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
@@ -347,7 +349,7 @@ export function ResidentsDrawer(props: ResidentsDrawerProps): React.JSX.Element 
         </Tooltip>
         <Tooltip label={`Close the drawer (${closeChord})`}>
           <button type="button" className="icon-btn" aria-label="Close" onClick={props.onClose}>
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>
@@ -356,7 +358,7 @@ export function ResidentsDrawer(props: ResidentsDrawerProps): React.JSX.Element 
       <div className="residents-drawer-bar">
         <Tooltip label="Author, edit and archive resident profiles on the Residents page">
           <button type="button" className="btn residents-drawer-manage" onClick={props.onManage}>
-            Manage residents <span aria-hidden>→</span>
+            Manage residents <Icon icon={ArrowRight} size="sm" />
           </button>
         </Tooltip>
       </div>
@@ -484,7 +486,10 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
           {session && <RepoGroupCaret />}
         </button>
       </Tooltip>
-      <ResidentFallbackChip fallback={run.fallback} />
+      <ResidentFallbackChip fallback={run.fallback} problem={run.fallbackProblem} />
+      {!collapsed && run.fallbackProblem && (
+        <p className="residents-drawer-fallback-problem">{run.fallbackProblem}</p>
+      )}
       {session ? (
         <ResidentDrawerCardBody
           session={session}
@@ -670,7 +675,7 @@ function ResidentAskRow({ kind, title, detail, tooltip, onClick }: {
           <span className="residents-drawer-ask-title">{title}</span>
           {detail && <span className="residents-drawer-ask-detail">{detail}</span>}
         </span>
-        <span className="residents-drawer-ask-go" aria-hidden>→</span>
+        <span className="residents-drawer-ask-go" aria-hidden="true"><Icon icon={ArrowRight} size="sm" /></span>
       </button>
     </Tooltip>
   );
@@ -698,7 +703,7 @@ export function ResidentsEdgeTab({ live, needsYou, working, onOpen }: {
         aria-label={label}
         onClick={onOpen}
       >
-        <span aria-hidden>⌂</span>
+        <span className="residents-edge-glyph" aria-hidden="true"><Icon icon={Home} size="md" /></span>
         {live > 0 && <span className="residents-edge-count" aria-hidden>{live}</span>}
       </button>
     </Tooltip>

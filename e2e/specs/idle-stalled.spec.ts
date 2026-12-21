@@ -103,6 +103,7 @@ test.describe("Away stall clock", () => {
 test("an active workflow moves an idle task from Stalled to Held until the run ends", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-inbox-cards", enabled: true }, "PUT");
   const { session } = await dispatch(daemon, "Task under review");
   await useBoardLayout(page, daemon);
 
@@ -165,9 +166,12 @@ test("an active workflow moves an idle task from Stalled to Held until the run e
     writeFileSync(release, "");
   }
 
-  await expect.poll(runStatus).toBe("completed");
+  // The shell check must exit and its checkout cleanup finish before the run can complete.
+  await expect.poll(runStatus, { timeout: 60_000 }).toBe("completed");
   await expect(heldSection).toHaveCount(0);
   await expect(stalledSection.locator(".fleet-section-n")).toHaveText("1");
+  await expect(facts(page, session)).toBeVisible();
+  await expect(stalledSection.getByRole("button", { name: "In your Inbox" })).toHaveCount(0);
 });
 
 test("an idle stall sits in Idle's Stalled section with what is open and the fix in place", async ({ dashboard: page, daemon }) => {

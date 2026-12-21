@@ -272,6 +272,21 @@ test("refusals leave nothing written", async (t) => {
   assert.equal((await report(f, caller, { result: "committed", reviewId: good, commits: [memory] })).status, 200);
 });
 
+test("a review answered or dismissed in the headless pane by the person is accepted; a plain home answer is not", async (t) => {
+  const f = setup(t);
+  const caller = runningTask(f, "pane-answer");
+  const memory = caller.repo.commit("docs(memory): ok", { [`${MEMORY}/ok.md`]: "ok\n" });
+  const answered = review("rv-pane", "sdk:pane-answer", { resolvedBy: "home-approval:home-1", approve: ["ok"] });
+  const plainHome = review("rv-plain-home", "sdk:pane-answer", { resolvedBy: "home:home-1" });
+  const refused = await report(f, caller, { result: "none-approved", reviewId: plainHome });
+  assert.equal(refused.status, 409);
+  assert.match(String(refused.body.error), /not answered by a human/);
+  assert.equal((await report(f, caller, { result: "committed", reviewId: answered, commits: [memory] })).status, 200);
+  const other = runningTask(f, "pane-dismiss");
+  const dismissed = review("rv-pane-dismissed", "sdk:pane-dismiss", { status: "dismissed", resolvedBy: "home-approval:home-1" });
+  assert.equal((await report(f, other, { result: "dismissed", reviewId: dismissed })).status, 200);
+});
+
 test("residents and tour demo tasks are refused; a done task with no row is refused", async (t) => {
   const f = setup(t);
   const resident = runningTask(f, "resident", { kind: "resident" });

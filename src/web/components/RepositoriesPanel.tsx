@@ -1,7 +1,16 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { REPOSITORY_CLONE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { IndexedDirectoryView } from "@shared/repo-index.ts";
 import { SETUP_REPOSITORY_ANCHORS } from "@shared/setup-catalog.ts";
+import { firstRunCardVisible } from "../lib/first-run-clone.ts";
+import { openSetupFor } from "../lib/clone-setup-link.ts";
+import { CLONE_COPY } from "../lib/repo-clone-copy.ts";
+import { useCloneConfig } from "../useCloneConfig.ts";
+import { useCloneJobs, withoutSupersededAttempts } from "../useCloneJobs.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { RepoIndexState } from "../useRepoIndex.ts";
+import { CloneJobRow } from "./CloneJobRow.tsx";
+import { FirstRunCloneCard } from "./FirstRunCloneCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 
@@ -76,6 +85,97 @@ function scanAge(scannedAt: number): string {
 }
 
 /**
+ * The Clone folder row (`repository-clone` flag): where repositories cloned from GitHub land.
+ * Drawn whatever the index holds, because this is where the folder is changed after the first
+ * run (D3). Until the operator confirms one it shows the suggestion, marked as not saved.
+ */
+function CloneFolderRow(): React.JSX.Element {
+  const { config, error: readError, save, reload } = useCloneConfig(true);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const saved = config?.source === "saved";
+  const managed = config?.indexManagedBy === "environment";
+  /** Which opening of the editor is current, so a save finishing late closes only its own. */
+  const edit = useRef(0);
+
+  async function submit(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!draft.trim()) return;
+    const mine = edit.current;
+    setSaving(true);
+    setError(null);
+    const refusal = await save(draft.trim());
+    setSaving(false);
+    if (edit.current !== mine) return;
+    if (refusal) setError(refusal);
+    else setEditing(false);
+  }
+
+  return (
+    <div className="ri-clone-folder" data-anchor={SETUP_REPOSITORY_ANCHORS.cloneFolder}>
+      <div className="settings-section-head">
+        <h3>{CLONE_COPY.cloneFolderHeading}</h3>
+        <p className="settings-hint">{CLONE_COPY.cloneFolderHint}</p>
+      </div>
+      {editing ? (
+        <form className="ri-add" onSubmit={(event) => void submit(event)}>
+          <input
+            className="field-input"
+            type="text"
+            value={draft}
+            aria-label={CLONE_COPY.folderInput}
+            spellCheck={false}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <Tooltip label="Save this folder as where clones go">
+            <button className="btn btn-primary" type="submit" disabled={saving || !draft.trim()}>
+              {CLONE_COPY.folderSave}
+            </button>
+          </Tooltip>
+          <Tooltip label="Close this editor without saving">
+            <button className="btn btn-ghost" type="button" onClick={() => { edit.current += 1; setEditing(false); setError(null); }}>
+              {CLONE_COPY.folderCancel}
+            </button>
+          </Tooltip>
+        </form>
+      ) : (
+        <p className="ri-clone-folder-line">
+          <code>{config?.directory ?? "..."}</code>
+          {config && !saved && <span className="frc-folder-note"> {CLONE_COPY.folderSuggestedNote}</span>}
+          {config && (
+            <>
+              {" "}
+              <Tooltip label="Choose a different folder for clones">
+                <button
+                  className="settings-link"
+                  type="button"
+                  aria-label="Change clone folder"
+                  onClick={() => { edit.current += 1; setDraft(config.directory); setError(null); setEditing(true); }}
+                >
+                  {CLONE_COPY.folderChange}
+                </button>
+              </Tooltip>
+            </>
+          )}
+        </p>
+      )}
+      {config === null && readError !== null && (
+        <p className="settings-error" role="alert">
+          {CLONE_COPY.folderReadFailed(readError)}{" "}
+          <Tooltip label="Read the clone folder from Mission Control again">
+            <button className="settings-link" type="button" onClick={reload}>{CLONE_COPY.retry}</button>
+          </Tooltip>
+        </p>
+      )}
+      {managed && <p className="settings-hint">{CLONE_COPY.folderManagedByEnvironment}</p>}
+      {error && <p className="settings-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+/**
  * Which directories the daemon walks for repository pickers and name resolution.
  *
  * Rendered inside Setup's Repositories family, under the row that requires at least one
@@ -91,6 +191,13 @@ export function RepositoriesPanel({
 }): React.JSX.Element {
   const { view, error, writing } = state;
   const [path, setPath] = useState("");
+  const cloneOn = useFeatureFlag(REPOSITORY_CLONE_FLAG_ID);
+  const [holdingClone, setHoldingClone] = useState(false);
+  const [doneDismissed, setDoneDismissed] = useState(false);
+  const cloneJobs = useCloneJobs(cloneOn);
+  // The index answered with nothing, or this card holds a clone that has since filled it.
+  const firstRun = firstRunCardVisible({ flagOn: cloneOn, repoCount: view?.repoCount ?? null, holdsClone: holdingClone })
+    && !(doneDismissed && holdingClone);
   const environment = view?.managedBy === "environment";
   const editable = view !== null && !environment;
 
@@ -177,25 +284,48 @@ export function RepositoriesPanel({
         </div>
       )}
 
-      {!environment && (
-        <form className="ri-add" onSubmit={(event) => void add(event)}>
-          <input
-            className="field-input"
-            type="text"
-            value={path}
-            placeholder="~/another-directory"
-            aria-label="Directory to index"
-            data-anchor={SETUP_REPOSITORY_ANCHORS.add}
-            disabled={!editable || writing}
-            onChange={(event) => setPath(event.target.value)}
+      {/* The add slot holds the anchor itself, drawn from the first render and kept while the
+          index loads, so a jump that lands before the answer keeps its flash whichever way the
+          answer goes: the form for a saved index, how to add a directory for one the
+          environment owns. */}
+      <div className="ri-add-slot" data-anchor={SETUP_REPOSITORY_ANCHORS.add}>
+        {/* The first-run card leads this slot, above the add-directory form, so the jump the
+            empty Repo field, the fleet and the setup banner make lands on it. The anchor never
+            moves with the index read, so a jump that arrives before the answer still flashes. */}
+        {firstRun && (
+          <FirstRunCloneCard
+            index={state}
+            onHolding={setHoldingClone}
+            onOpenSetup={openSetupFor}
+            onDismissDone={() => setDoneDismissed(true)}
+            // Setup's checks (the "At least one detected repository" row and the banner) re-read.
+            onRepositoriesChanged={onChanged}
           />
-          <Tooltip label="Add this directory to repository discovery">
-            <button className="btn btn-primary" type="submit" disabled={!editable || writing || !path.trim()}>
-              Add directory
-            </button>
-          </Tooltip>
-        </form>
-      )}
+        )}
+        {environment ? (
+          <p className="settings-warn ri-add-env">
+            To index another directory, add it to <code>{view.environmentVariable}</code> and
+            restart the daemon.
+          </p>
+        ) : (
+          <form className="ri-add" onSubmit={(event) => void add(event)}>
+            <input
+              className="field-input"
+              type="text"
+              value={path}
+              placeholder="~/another-directory"
+              aria-label="Directory to index"
+              disabled={!editable || writing}
+              onChange={(event) => setPath(event.target.value)}
+            />
+            <Tooltip label="Add this directory to repository discovery">
+              <button className="btn btn-primary" type="submit" disabled={!editable || writing || !path.trim()}>
+                Add directory
+              </button>
+            </Tooltip>
+          </form>
+        )}
+      </div>
 
       {!environment && (
         <p className="settings-hint ri-add-hint">
@@ -205,6 +335,28 @@ export function RepositoriesPanel({
       )}
 
       {error && <p className="settings-error">{error}</p>}
+
+      {cloneOn && <CloneFolderRow />}
+      {cloneOn && cloneJobs.jobs.length > 0 && !(firstRun && holdingClone) && (
+        <div className="ri-clones">
+          <div className="settings-section-head">
+            <h3>{CLONE_COPY.clonesHeading}</h3>
+          </div>
+          <ul className="ri-rows">
+            {withoutSupersededAttempts(cloneJobs.jobs).map((job) => (
+              <li key={job.id} className="ri-clone-item">
+                <CloneJobRow
+                  subject={{ kind: "job", job }}
+                  // The action's own answer is kept until the list catches up, so a cancel that
+                  // succeeded reads as cancelled and a retry's new job appears, even if a refresh fails.
+                  onChanged={(next) => (next ? cloneJobs.record(next) : cloneJobs.refresh())}
+                  onOpenSetup={openSetupFor}
+                />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="ri-actions">
         <Tooltip label="Drop the discovery cache and walk every indexed directory now">

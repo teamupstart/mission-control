@@ -1,3 +1,5 @@
+import type { WorkflowAttention } from "./workflow-attention.ts";
+import type { PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
@@ -181,8 +183,16 @@ export const WORKFLOW_LIMITS = {
  */
 export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
 
+/**
+ * The largest workflow write a request may carry: a whole graph at its byte ceiling with every
+ * character escaped, plus room for the fields beside it. Shared so the Library's routes, the
+ * `workflow_library` MCP route and the MCP client refuse the same size.
+ */
+export const WORKFLOW_BODY_MAX_BYTES = WORKFLOW_LIMITS.graphJsonBytes * JSON_UTF8_MAX_BYTES_PER_CHAR + 32 * 1024;
+
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
+  transcriptTurns: 100,
   verdictJsonBytes: 12_000,
   personaRejectionBytes: 64_000,
   verdictSummary: 2_000,
@@ -833,6 +843,8 @@ export interface WorkflowStagedEvidenceList {
 export interface WorkflowSessionEvidenceList extends WorkflowStagedEvidenceList {
   /** Resolved from the current active binding's pinned Persona graph, never task selection. */
   registrationEligible: boolean;
+  /** Daemon-observed refusal for this binding and resolved intent episode only. */
+  artifactAggregateBlocked?: boolean;
   /** Read-only Foreman assessment of the entire staged packet, bound to both intent revisions. */
   continuation?: {
     episodeKey: string;
@@ -845,6 +857,7 @@ export interface WorkflowSessionEvidenceList extends WorkflowStagedEvidenceList 
 export interface WorkflowAgentEvidenceLocator {
   kind: "agent";
   clientItemId: string;
+  replacesClientItemId?: string;
   path: string;
   caption: string;
   repositoryScope: WorkflowEvidenceRepositoryScope;
@@ -853,6 +866,7 @@ export interface WorkflowAgentEvidenceLocator {
 export interface WorkflowAgentTextEvidenceLocator {
   kind: "text";
   clientItemId: string;
+  replacesClientItemId?: string;
   path: string;
   caption: string;
   repositoryScope: WorkflowEvidenceRepositoryScope;
@@ -1725,77 +1739,53 @@ export function sessionActionWaitsOnOperator(
   return reason != null && SESSION_ACTION_OPERATOR_WAIT_REASONS.includes(reason);
 }
 
+type AttentionRun = Pick<WorkflowRunSummary,
+  "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention" | "infrastructureFailure">;
+
 /**
- * True when this RUN is stopped on something only a person can clear.
- *
- * The Line's Review fold and the Review drawer both count these, and the drawer marks
- * exactly these rows. Stated once, here, because the two are the same claim rendered at two
- * grains: a strip that says one run needs you, above a drawer that marks none, is the
- * surface arguing with itself - and both readings would be defensible if each carried its
- * own copy of the rule.
- *
- * `blocked`, an operator-only action wait, and a parked repair round that will not resume
- * itself.
- *
- * That third arm used to be absent, on the stated grounds that `waiting_for_session` is the
- * workflow's ordinary repair loop and "the session will resubmit on its own". That is true
- * under `auto` resumption AND `live` delivery, and false under every other posture - so the
- * runs it excluded were not the ones the daemon was about to resume, they were precisely the
- * ones nothing would ever resume. A manual version or a Preview binding parks a round that
- * only a human Resubmit can clear, and this predicate is what puts it on screen; see
- * `workflowRunResumesItself` for why an ABSENT policy still reads as self-resuming.
- *
- * `waiting_for_new_head` is deliberately still absent, and it is not an oversight: that run
- * waits on a PUSHED head, which is the bound session's job and not the operator's. Nothing a
- * person can click moves it. It is not silent, though - the stall detector counts it as
- * outstanding work against the session (`workOutstanding` in `stall.ts`), which is the
- * clock-based signal a status this inert actually needs.
- *
- * This predicate is the WHOLE of "does a person owe this run anything". How that total is
- * SAID - one number, or the two `workflowRunAttentionSplit` reports - is presentation, and
- * splitting the sentence must never narrow the predicate.
+ * Immediate operator waits shared by the daemon and the legacy fallback.
+ * The bound session pushes the head, so `waiting_for_new_head` alone needs no operator
+ * action. The daemon can still flag an overdue push after the stall interval.
  */
-export function workflowRunWaitsOnOperator(
-  run: Pick<
-    WorkflowRunSummary,
-    "status" | "actionWait" | "resumptionPolicy" | "deliveryMode"
-  >,
-): boolean {
-  if (run.status === "blocked") return true;
-  if (sessionActionWaitsOnOperator(run.actionWait)) return true;
-  return run.status === "waiting_for_session" && !workflowRunResumesItself(run);
+export function workflowRunOwesAction(run: AttentionRun): boolean {
+  return sessionActionWaitsOnOperator(run.actionWait)
+    || (run.status === "waiting_for_session" && !workflowRunResumesItself(run));
 }
 
-/** The two halves of `workflowRunWaitsOnOperator`, counted so they cannot overlap. */
+/** An explicit null clears even a blocked run. Older daemons omit the verdict entirely. */
+export function workflowRunWaitsOnOperator(run: AttentionRun): boolean {
+  if (run.infrastructureFailure?.retryAt != null) return false;
+  if (run.attention !== undefined) return run.attention !== null;
+  return run.status === "blocked" || workflowRunOwesAction(run);
+}
+
+/** A failure still owed to a person belongs on the Line alongside open runs. */
+export function workflowRunInReview(run: AttentionRun): boolean {
+  return workflowRunIsOpen(run.status) || run.attention?.need === "failed";
+}
+
+/**
+ * The Line's "stalled" column holds blocks with no attention, including every legacy block.
+ * A `need: "stall"` verdict means an overdue open run and belongs under "Needs you".
+ */
+export function workflowRunBlockedWithoutAttention(run: AttentionRun): boolean {
+  return run.status === "blocked" && run.attention == null;
+}
+
 export interface WorkflowRunAttentionSplit {
-  /** Waiting on a person, and a person's answer still moves it. */
   needsYou: number;
-  /** Stopped. No answer restarts it from here; it is dismissed, reattached, or it stays. */
   stalled: number;
 }
 
-/**
- * "1 needs you · 31 stalled" - one number for what you owe, one for what is simply dead.
- *
- * `workflowRunWaitsOnOperator` is a UNION, and a run can satisfy both of its arms at once:
- * `orphanBinding` blocks a run whose session action was already parked on `needs_operator`.
- * So the split is defined by SUBTRACTION rather than by two independent filters -
- * `needsYou + stalled` is exactly the old single total, and a run counted twice would have
- * the strip claiming more attention than the fleet owes.
- *
- * Blocked wins the overlap, and that is the truer reading rather than a tie-break: a blocked
- * run cannot act on an action wait at all, because `orphanBinding` cancelled its attempts on
- * the way past. Answering its question would move nothing.
- */
-export function workflowRunAttentionSplit(
-  runs: readonly Pick<
-    WorkflowRunSummary,
-    "status" | "actionWait" | "resumptionPolicy" | "deliveryMode"
-  >[],
-): WorkflowRunAttentionSplit {
-  const stalled = runs.filter((run) => run.status === "blocked").length;
-  const waiting = runs.filter(workflowRunWaitsOnOperator).length;
-  return { needsYou: waiting - stalled, stalled };
+export function workflowRunAttentionSplit(runs: readonly AttentionRun[]): WorkflowRunAttentionSplit {
+  let needsYou = 0;
+  let stalled = 0;
+  for (const run of runs) {
+    // A block takes precedence over a leftover action wait because answering it cannot unblock the run.
+    if (workflowRunBlockedWithoutAttention(run)) stalled++;
+    else if (workflowRunWaitsOnOperator(run)) needsYou++;
+  }
+  return { needsYou, stalled };
 }
 
 /**
@@ -1902,6 +1892,8 @@ export type SessionActionContinuationExpectation =
       acceptedContentTreeOid?: string | null;
       /** Historical merge satisfaction requires this tree at continuation capture too. */
       mergedContentTreeOid?: string | null;
+      /** Base commit OID pinned at publication handoff (for both unchanged and repaired heads) so the final gate can detect base drift. */
+      verifiedBaseSha?: string | null;
       /** When that observation was made, so provenance can say how fresh the proof was. */
       observedAt: number;
     };
@@ -1960,6 +1952,12 @@ export interface SessionActionAttemptState {
    * live. Missing on rows from older builds. See `SessionActionAttemptStateSchema`.
    */
   sessionMissingSince?: number | null;
+  /**
+   * An agent setup task's Pull Request action only: the push its packet asks for, recorded when it
+   * is prepared, which the send-time pre-push check validates. Missing on every other action and
+   * on rows from older builds. See `SessionActionAttemptStateSchema`.
+   */
+  setupPush?: { branch: string | null } | null;
 }
 
 /**
@@ -2409,6 +2407,13 @@ export const WORKFLOW_DIAGNOSTIC_CODES = [
   "evidence_readiness_not_enforced",
   "unsupported_effort",
   "session_action_not_a_stage",
+  // The three non-blocking warnings (C5 in `docs/plans/mcp-workflow-authoring/phased-plan.md`).
+  // Severity `warning`, so a draft that has only these is still valid and still publishes.
+  "check_command_unconfigured",
+  "check_slot_not_offered",
+  "published_snapshot_outdated",
+  // APPEND-ONLY: a code reaches stored summaries, MCP results and bug reports. Add new codes
+  // here, at the end, and never rename or reorder one.
 ] as const;
 export type WorkflowDiagnosticCode = (typeof WORKFLOW_DIAGNOSTIC_CODES)[number];
 
@@ -2492,10 +2497,23 @@ export function externalWorkflowModeIssue(
   return "Choose a published workflow with Preview and Manual, or Live with Manual or Foreman Complete.";
 }
 
+export const WORKFLOW_JUDGE_EXHAUSTION_ACTIONS = ["skip", "pause"] as const;
+
+export interface WorkflowJudgeRepairPolicy {
+  maxRounds: number;
+  exhaustion: (typeof WORKFLOW_JUDGE_EXHAUSTION_ACTIONS)[number];
+}
+
+export const DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY: WorkflowJudgeRepairPolicy = {
+  maxRounds: 5,
+  exhaustion: "skip",
+};
+
 export interface WorkflowBindingDefaults {
   triggerMode: WorkflowTriggerMode;
   deliveryMode: WorkflowDeliveryMode;
   maxRepairRounds: number;
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
 }
 
 /**
@@ -2506,7 +2524,8 @@ export interface WorkflowBindingDefaults {
 export const DEFAULT_WORKFLOW_BINDING_DEFAULTS: WorkflowBindingDefaults = {
   triggerMode: "foreman_complete",
   deliveryMode: "live",
-  maxRepairRounds: 5,
+  maxRepairRounds: 15,
+  judgeRepairPolicy: DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
 };
 
 export const WORKFLOW_BINDING_STATES = ["active", "paused", "orphaned", "archived"] as const;
@@ -2522,6 +2541,29 @@ export type WorkflowBindingState = (typeof WORKFLOW_BINDING_STATES)[number];
  * action's downstream route, on fresh evidence, without spending a repair round - so sharing
  * the status would hand every action turn to the resumption observer to resubmit.
  */
+export const WORKFLOW_RUN_ENDED_REASONS = ["replaced", "operator_cancel_and_publish", "operator_cancel"] as const;
+/**
+ * A rebind records `replaced`. Detaching on cancellation records `operator_cancel` or
+ * `operator_cancel_and_publish` when a PR packet was prepared. Delivery has its own outcome.
+ * Older runs without a recorded reason keep none.
+ */
+export type WorkflowRunEndedReason = (typeof WORKFLOW_RUN_ENDED_REASONS)[number];
+
+export const WORKFLOW_PUBLISH_OUTCOMES = ["none", "pending", "queued", "abandoned"] as const;
+export const WORKFLOW_PUBLISH_REASONS = [
+  "opted_out", "cannot_message", "checkout_unavailable", "nothing_to_publish",
+  "pending", "queued", "conversation_changed", "session_removed", "outbox_unavailable",
+  "outbox_error", "retry_exhausted",
+] as const;
+
+export interface WorkflowPublishResult {
+  runId: string;
+  outcome: (typeof WORKFLOW_PUBLISH_OUTCOMES)[number];
+  reason: (typeof WORKFLOW_PUBLISH_REASONS)[number];
+  /** The outbox accepted the packet. GitHub publication is a separate step. */
+  published: boolean;
+}
+
 export const WORKFLOW_RUN_STATUSES = [
   "capturing",
   "running",
@@ -2726,6 +2768,38 @@ export function workflowRunHasNoRepairsLeft(run: {
   return run.round > run.maxRepairRounds;
 }
 
+/**
+ * A run's repair rounds as one set of figures, counted the way the dashboard's round meter counts
+ * them (`R{round} / {maxRepairRounds}`), so a surface that draws them never does arithmetic of its own.
+ *
+ * `used` is the run's round, unclamped: round 16 of 15 is the spent run, and reading it as 15 would
+ * leave it one short. `left` is the repairs still affordable after this round, and `spent` is
+ * `workflowRunHasNoRepairsLeft`. `actionable` is the caller's fact that the operator has a fix to run.
+ */
+export interface WorkflowRoundFigures {
+  used: number;
+  allowed: number;
+  left: number;
+  spent: boolean;
+  actionable: boolean;
+}
+
+export function workflowRoundFigures(
+  run: { round: number; maxRepairRounds: number },
+  actionable: boolean,
+): WorkflowRoundFigures {
+  const used = Math.max(0, run.round);
+  const spent = workflowRunHasNoRepairsLeft(run);
+  return {
+    used,
+    allowed: run.maxRepairRounds,
+    // Round 0 is before the initial review, which is not a repair: the whole allowance is left.
+    left: spent ? 0 : used === 0 ? run.maxRepairRounds : Math.max(0, run.maxRepairRounds + 1 - used),
+    spent,
+    actionable: spent && actionable,
+  };
+}
+
 /*
  * `workflowRoundLimitParkedPhase` used to live here, reading `gate_state_json` on its own.
  * It now lives in `workflow-lifecycle.ts`, beside the decoder that tells a round-limit budget
@@ -2876,6 +2950,27 @@ export interface WorkflowInspectorGateState {
     treeOid: string;
     publishedTreeOid: string;
   };
+  /**
+   * Present once attribution proof has verified that the first PR push matched the
+   * Persona-reviewed tree and every subsequent push up to `verifiedHeadSha` was an attributable
+   * CI or GitHub Inspector repair. Establishes repair attribution and preserves Persona review
+   * provenance strictly on `reviewedSubmissionId` / `reviewedTreeOid` (never claiming later edits
+   * received Persona review). This record can exist while `ciChecks` is `failing`, `pending`, or
+   * `none` and before GitHub Inspector is clean; see `docs/inspector-and-shipping.md` (Completion
+   * and status) for final gate completion requirements.
+   */
+  postReviewRepair?: {
+    reviewedSubmissionId: string;
+    reviewedHeadSha: string | null;
+    reviewedTreeOid: string;
+    initialPushHeadSha: string;
+    publishedTreeOid: string;
+    verifiedHeadSha: string;
+    verifiedBaseRef: string | null;
+    verifiedBaseSha?: string | null;
+    verifiedAt: number;
+    ciChecks: "passing" | "failing" | "pending" | "none";
+  };
   prKey: string | null;
   prUrl: string | null;
   targetHeadSha: string | null;
@@ -2918,6 +3013,8 @@ export const WORKFLOW_SUBMISSION_REFINEMENT_REASONS = [
   "evidence_preflight",
   "evidence_recovery",
   "evidence_capture_repair",
+  "pull_request_draft_preflight",
+  "pull_request_draft_capture",
 ] as const;
 export type WorkflowSubmissionRefinementReason =
   (typeof WORKFLOW_SUBMISSION_REFINEMENT_REASONS)[number];
@@ -2975,6 +3072,8 @@ export const WORKFLOW_DELIVERY_KINDS = [
   "parked_repair_reminder",
   "evidence_readiness",
   "evidence_capture_repair",
+  "pull_request_draft_preflight",
+  "pull_request_draft_capture_repair",
 ] as const;
 export type WorkflowDeliveryKind = (typeof WORKFLOW_DELIVERY_KINDS)[number];
 
@@ -2997,6 +3096,7 @@ export const WORKFLOW_LLM_PURPOSES = [
   "context_reconciliation",
   "criterion_fulfillment",
   "inspector_review",
+  "pull_request_draft_preflight",
 ] as const;
 export type WorkflowLlmPurpose = (typeof WORKFLOW_LLM_PURPOSES)[number];
 
@@ -3159,12 +3259,48 @@ export interface CodeRabbitComparison {
   maxRuns: number;
   error: string | null;
 }
+/** What every surface calls a finding CodeRabbit reported but could not verify. */
+export const CODERABBIT_UNVERIFIED_LABEL = "unverified, may be wrong";
+
+/** Verified findings at or above the threshold. The only count that can fail a review. */
+export function codeRabbitBlockingCount(counts: Readonly<Record<CodeRabbitSeverity | "none", number>>, threshold: CodeRabbitSeverity): number {
+  return CODERABBIT_SEVERITIES.slice(0, CODERABBIT_SEVERITIES.indexOf(threshold) + 1).reduce((n, severity) => n + counts[severity], 0);
+}
+
+/**
+ * The warning a review that finished with unverified findings carries. Stronger wording when
+ * the review verified nothing at all, because a pass then rests on no verified result.
+ */
+export function codeRabbitUnverifiedWarning(unverified: number, verified: number): string {
+  const noun = unverified === 1 ? "finding" : "findings";
+  return verified === 0
+    ? `CodeRabbit could not verify any of its ${unverified} ${noun}, so nothing in this review was verified. Treat this as an unreviewed pass and read the ${CODERABBIT_UNVERIFIED_LABEL} notes`
+    : `${unverified} ${noun} could not be verified by CodeRabbit and ${unverified === 1 ? "was" : "were"} not counted toward the gate (${CODERABBIT_UNVERIFIED_LABEL})`;
+}
+
+/**
+ * Whether a recorded review is a clean, unqualified pass that a later unchanged head may reuse:
+ * complete, nothing verified found, and nothing unverified either. A pass that carries unverified
+ * findings is a warning, so reusing it would silently drop the warning on the next round.
+ */
+export function codeRabbitReviewIsClean(review: Pick<CodeRabbitReviewSummary, "status" | "counts" | "unverified">): boolean {
+  return review.status === "complete" && Object.values(review.counts).every((count) => count === 0) && !review.unverified;
+}
+
 export interface CodeRabbitReviewSummary {
   comparison: CodeRabbitComparison;
   status: "complete" | "incomplete" | "skipped";
+  /** Verified findings only. Unverified findings never enter these counts or the gate. */
   counts: Record<CodeRabbitSeverity | "none", number>;
   diagnostic: string;
   titles: string[];
+  /**
+   * Findings CodeRabbit reported but could not verify. Advisory: never counted toward the gate
+   * and never the reason for a fix round. Absent when there were none and on older rows.
+   */
+  unverified?: number;
+  /** Up to 8 one-line renderings of the unverified findings, each labelled by the reader. */
+  unverifiedTitles?: string[];
   remainingRuns?: number;
   retryableConnection?: true;
   retryAt?: number;
@@ -4203,6 +4339,52 @@ export interface WorkflowDefinition {
    * built-in) already carries the operator's value; this is what Reset returns to.
    */
   shippedMaxRepairRounds?: number;
+  /** Shipped judge policy, present while an installation override is in effect. */
+  shippedJudgeRepairPolicy?: WorkflowJudgeRepairPolicy;
+}
+
+/** The create body a duplicate sends: every field `POST /api/workflows` takes. */
+export interface WorkflowDuplicateBody {
+  name: string;
+  description: string;
+  draft: WorkflowDraftGraph;
+  completionPolicy: WorkflowCompletionPolicy;
+  resumptionPolicy: WorkflowResumptionPolicy;
+  evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
+  bindingDefaults: WorkflowBindingDefaults;
+}
+
+/**
+ * The one definition of Duplicate: the create body that copies `source` under `name`, for a
+ * custom workflow and a built-in alike. The builder's Duplicate button sends it, and so will the
+ * library tool, so a copy made either way is the same copy.
+ *
+ * `evidenceReadinessReset` says the copy starts with evidence preflight off although the source
+ * had it on, so a caller can tell whoever asked.
+ */
+export function workflowDuplicateInput(
+  source: Pick<
+    WorkflowDefinition,
+    "description" | "draft" | "completionPolicy" | "resumptionPolicy" | "evidenceReadinessPolicy" | "bindingDefaults"
+  >,
+  name: string,
+): { input: WorkflowDuplicateBody; evidenceReadinessReset: boolean } {
+  return {
+    input: {
+      name,
+      description: source.description,
+      draft: source.draft,
+      completionPolicy: source.completionPolicy,
+      // Carried explicitly, because the create schema's default is `auto` and Duplicate means
+      // "a copy of this one". Omitting it would silently turn a duplicate of a `manual` workflow
+      // (every shipped built-in before version 7) into one that resubmits its own repair rounds.
+      resumptionPolicy: source.resumptionPolicy,
+      // Copies start advisory. Their owners can opt in on the new draft.
+      evidenceReadinessPolicy: "off",
+      bindingDefaults: source.bindingDefaults,
+    },
+    evidenceReadinessReset: source.evidenceReadinessPolicy !== "off",
+  };
 }
 
 export interface WorkflowVersion {
@@ -4221,6 +4403,30 @@ export interface WorkflowVersion {
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
   bindingDefaults: WorkflowBindingDefaults;
   publishedAt: number;
+  /**
+   * Who published this version: the Library, or a session's request a person approved. Absent on
+   * a version published before attribution was recorded, and on a built-in's shipped versions.
+   */
+  publishedBy?: WorkflowPublishedBy;
+}
+
+/**
+ * Who published a workflow version (`workflow_versions.published_by_json`): the Library's
+ * Publish, or a session's `request_publish` that a person approved on its card.
+ */
+export type WorkflowPublishedBy =
+  | { source: "library" }
+  | { source: "session"; sessionId: string; sessionName: string; reviewId: string; approvedBy: "human" };
+
+/**
+ * A version's attribution as the Library's version history shows it, or null for a version
+ * published before attribution was recorded, which shows nothing.
+ */
+export function workflowPublishedByLabel(publishedBy: WorkflowPublishedBy | undefined): string | null {
+  if (!publishedBy) return null;
+  if (publishedBy.source === "library") return "Published from the Library";
+  const name = publishedBy.sessionName.replace(/\s+/g, " ").trim() || "a session";
+  return `Requested by ${name} · approved by you`;
 }
 
 export type WorkflowVersionMetadata = Omit<WorkflowVersion, "graph"> & { readPersonaIds?: string[] };
@@ -4374,6 +4580,8 @@ export interface WorkflowBinding {
   deliveryMode: WorkflowDeliveryMode;
   state: WorkflowBindingState;
   maxRepairRounds: number;
+  /** Captured at binding creation. Older bindings do not have a per-judge limit. */
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
   createdAt: number;
   updatedAt: number;
 }
@@ -4641,6 +4849,8 @@ export interface WorkflowRunRecovery {
     refusal: string | null;
     unchanged: "repository" | "snapshot" | null;
     requestId: string | null;
+    /** The submission a fresh review action was offered for. */
+    expectedSubmissionId?: WorkflowSubmissionId;
     /** Explicit retry of this submission's reserved repository capture. */
     captureSubmissionId?: WorkflowSubmissionId;
     /** A fresh round with new evidence is also available beside this reserved capture. */
@@ -4851,6 +5061,7 @@ export function manualWorkflowTriggerRequestId(
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
   fallbackRunner?: "codex";
+  autoInfrastructureRetry?: true;
   version: 1;
   /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
   citationManifest?: { images: string[]; artifacts: string[] };
@@ -5017,6 +5228,8 @@ export interface WorkflowHumanDecision {
     kind: "transcript" | "review" | "foreman_episode";
     id: string;
   };
+  /** Explicit desktop verification status for review-sourced decisions; false excludes from rejection attribution. */
+  verified?: boolean;
 }
 
 /** Complete decisions must fit in one review prompt section. */
@@ -5072,6 +5285,8 @@ export interface WorkflowTranscriptMessage {
   timestamp?: number;
   /** Present when one oversized turn retains an explicit head and tail around an omission. */
   omittedMiddleBytes?: number;
+  /** True when a user turn carries a non-operator origin or unresolved origin and must not count as an operator answer. */
+  nonOperator?: true;
 }
 
 /** Immutable output from one completed Check attempt that is upstream of a Persona. */
@@ -5091,6 +5306,12 @@ export interface WorkflowCheckEvidence {
 }
 
 export type WorkflowContextSnapshot = WorkflowSteeringContext & {
+  /** Operator's publication destination at capture. Stacked parent state is resolved live. */
+  pullRequestBase?: PullRequestReviewBase;
+  /** Null records a positively verified no-change review. Absence is the legacy format. */
+  pullRequestDraft?: PullRequestDraft | null;
+  /** Author contestations of unsupported PR draft preflight findings, review-only. */
+  pullRequestDraftContestations?: PullRequestDraftContestation[];
   primaryGoal: {
     rawPrompt: string;
     openingAsk?: string | null;
@@ -5148,6 +5369,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     diffTruncated: boolean;
     coderabbit?: CodeRabbitConfigSnapshot;
     localInspectorEnabled?: boolean;
+    localInspectorPolicy?: "automatic-v1";
     workingTreeDirty: boolean;
     workingTreeStatus: string[];
     workingTreeStatusTruncated: boolean;
@@ -5336,6 +5558,15 @@ export interface WorkflowRunSummary {
    * intent rereads when it moves.
    */
   intentAdoptionSequence?: number;
+  bindingState?: WorkflowBindingState;
+  /** Latest scheduled retry, in epoch milliseconds. */
+  wakeAt?: number | null;
+  /** A classified Persona infrastructure pause and its pending automatic retry, if any. */
+  infrastructureFailure?: { cause: string; retryAt: number | null };
+  /** Absent outside the preview. Null is a daemon verdict that no person is needed. */
+  attention?: WorkflowAttention | null;
+  /** Cached checkout fact for the attention label. A mutation always probes again. */
+  publishable?: boolean | null;
   status: WorkflowRunStatus;
   phase: string;
   /** Computed alongside every summary, including pages and SSE updates. Never persisted. */
@@ -5446,7 +5677,25 @@ export interface WorkflowInspectorGateDetail {
   };
 }
 
+export interface InspectorProgress {
+  total: number;
+  reviewed: number;
+  calls: number;
+  retries: number;
+  synthesis: number;
+  gaps: number;
+  bytes: number;
+  tokenBound: number;
+  costUsd: number | null;
+  retryAt: number | null;
+  deadline: number;
+  elapsedMs: number;
+  stop: string | null;
+  complete: boolean;
+}
+
 export interface WorkflowRunDetail {
+  inspectorProgress?: InspectorProgress;
   repositoryReview?: {
     queries: number;
     bytes: number;

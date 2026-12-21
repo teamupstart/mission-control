@@ -130,6 +130,13 @@ the list it already has. When the daemon cannot read its index config, the snaps
 carries `REPO_INDEX_IDENTITY_UNKNOWN` instead of omitting the field: the window drops its list,
 since nothing vouches for it, and takes the next real answer.
 
+A repository clone (`/api/repos/clones`, behind the `repository-clone` flag, on by default) emits the
+content-free `repo_clone_changed`, carrying only the job's id, each time a job starts, moves, ends
+or is swept after a restart. The hook's `repoCloneRevision` counter, bumped on that event and on
+every reconnect (jobs ride no snapshot), makes the hook that holds the list re-read the route. A
+clone that lands also moves the index, which `repo_index_changed` announces as for a save in
+Settings. See [Clone repositories from GitHub](configuration.md#clone-repositories-from-github).
+
 The backup config is not part of that aggregate. Saving it through
 `PUT /api/storage/backups/config` emits the content-free `storage_config_changed`, and the
 hook's `storageConfigRevision` counter, bumped on that event and on every reconnect, makes each
@@ -147,6 +154,30 @@ when serialized even at the maximum. Identical frames are suppressed by comparin
 and every override, independent of key order. It is not a `LINE_INPUT_EVENTS` member: no Line
 stage consumes flags. Writes and settings restores publish after persistence, without polling.
 See [Feature flags](feature-flags.md).
+
+### Card acknowledgments
+
+The snapshot and each `feature_flags` frame replace the optional `whatsNew` list.
+An absent list clears the Fleet stack. The daemon sends only released, enabled and
+unseen cards, bounded by the shipped registry's 64 KiB budget.
+
+`POST /api/whats-new/:id/ack` accepts any registered card id released in or before
+the installed version, even if its feature flag has since turned off. Unknown and
+unreleased ids return HTTP 404. The daemon records the id once in
+`app_config.ui.whatsNewSeen` alongside other one-time UI acknowledgments. Repeated
+requests succeed without duplicating the id. Settings restores preserve this history.
+
+On success the daemon returns `{ ok: true, availableCategory }`. The value of
+`availableCategory` is the registered Settings category id if the card has a shortcut
+and the current flags allow both the card and its destination. Otherwise it is `null`.
+Fleet opens a requested shortcut only if the category matches and the latest confirmed
+flags still allow it. While waiting for a fresh snapshot after a disconnect, Fleet
+disables shortcuts and skips navigation for replies already in flight.
+
+The initiating window removes the card on HTTP success even while reconnecting.
+The daemon also emits `whats_new_seen` with the card id so other windows remove it.
+Each window filters confirmed ids out of incoming snapshots and flag updates, even
+if an older frame arrives late. Neither event affects the Line.
 
 ## Achievements
 

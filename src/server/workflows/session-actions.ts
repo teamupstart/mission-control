@@ -5,6 +5,8 @@ import type { SessionAction } from "@shared/workflow.ts";
 import type { Registry } from "../registry.ts";
 import { WorkflowStore } from "./store.ts";
 import type { SessionActionStoreWrite } from "./store.ts";
+import type { CatalogChangeListener } from "./personas.ts";
+import { afterCommit } from "./post-commit.ts";
 
 export type SessionActionMutation =
   | { ok: true; action: SessionAction }
@@ -24,11 +26,23 @@ export type SessionActionMutation =
  * Phase 2 delivery path against a published snapshot, never against this live row.
  */
 export class SessionActionManager {
+  private catalogChanged: CatalogChangeListener | null = null;
+
   constructor(
     private readonly registry: Registry,
     readonly store = new WorkflowStore(),
   ) {
     registry.initializeSessionActions(this.store.sessionActionCatalog());
+  }
+
+  /**
+   * What runs once after every Session Action write has published its upserts, as
+   * `PersonaManager.setCatalogChangeListener` does for Personas: the daemon refreshes workflow
+   * summaries, because creating, editing or archiving an action can add or clear a draft's
+   * diagnostics.
+   */
+  setCatalogChangeListener(listener: CatalogChangeListener | null): void {
+    this.catalogChanged = listener;
   }
 
   list(includeArchived = false): SessionAction[] {
@@ -72,16 +86,33 @@ export class SessionActionManager {
     return this.publish(this.store.resetBuiltinSessionActionCas(id, expectedRevision, now));
   }
 
+  /**
+   * Publish an action whose write has already committed elsewhere, such as an approved change
+   * applied inside a review's transaction, with the same post-write effects as a write here.
+   */
+  announce(action: SessionAction): void {
+    this.upsert(action);
+  }
+
   private publish(result: SessionActionStoreWrite): SessionActionMutation {
     if (!result.ok) return result;
-    // Archive is an upsert: the row remains addressable and its archived state is live data.
-    this.registry.upsertSessionAction(result.action);
-    // A write can change which built-ins are SHADOWED - creating an action under a shipped
-    // name is refused, but archiving one un-shadows it - and the browser's catalog has to
-    // reflect that without a reconnect. Re-publishing the built-ins is how Personas do it.
-    for (const action of this.store.sessionActionCatalog()) {
-      if (action.builtin) this.registry.upsertSessionAction(action);
-    }
+    this.upsert(result.action);
     return { ok: true, action: result.action };
+  }
+
+  /** The one publish path: the action, the built-ins it may shadow, then the listener. */
+  private upsert(action: SessionAction): void {
+    // After the commit when the write joined a caller's transaction (`post-commit.ts`).
+    afterCommit(() => {
+      // Archive is an upsert: the row remains addressable and its archived state is live data.
+      this.registry.upsertSessionAction(action);
+      // A write can change which built-ins are SHADOWED - creating an action under a shipped
+      // name is refused, but archiving one un-shadows it - and the browser's catalog has to
+      // reflect that without a reconnect. Re-publishing the built-ins is how Personas do it.
+      for (const current of this.store.sessionActionCatalog()) {
+        if (current.builtin) this.registry.upsertSessionAction(current);
+      }
+      this.catalogChanged?.();
+    });
   }
 }

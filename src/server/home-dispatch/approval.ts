@@ -1,10 +1,14 @@
+import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isGoalAmendmentReview } from "@shared/goal.ts";
+import { isWorkflowAuthoringCard } from "@shared/workflow-authoring-cards.ts";
 import { createHash } from "node:crypto";
 import { managedPlanPreview, PLAN_APPROVAL_DECISION, PLAN_APPROVAL_OPTION } from "@shared/managed-plans.ts";
-import type { HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
+import type { HomeDispatchDecisionForm, HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import type { PlanDecision, ReviewItem, Task } from "@shared/types.ts";
 import { isStoredIntentCard, openDb } from "../db.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // Owner: P4. What a pending review looks like to a home session (spec 7.7), and the revision hash
@@ -52,12 +56,16 @@ export type ReviewShape =
 /**
  * Sorts a review into the one shape the answers route and the inbox both read, so the two cannot
  * disagree about what a review accepts. A form that asks more than a home session can show, an
- * unmanaged plan-decisions form, a managed plan that asks more than its final bundle, and a
- * resident's instruction proposal are `dashboard-only` (`{n} decisions; answer this in the
+ * unmanaged plan-decisions form, a managed plan that asks more than its final bundle, a
+ * resident's instruction proposal and a workflow authoring card are `dashboard-only` (`{n} decisions; answer this in the
  * dashboard`).
  */
 export function reviewShapeOf(review: ReviewItem): ReviewShape {
-  const decisions = review.decisions ?? [];
+  const decisions = restoreRequestInputText(
+    review.kind,
+    review.decisions ?? null,
+    featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
+  ) ?? [];
   if (review.kind === "diff") return { type: "diff" };
   if (review.kind === "plan") return { type: "plan-review" };
   if (review.kind === "plan-decisions") {
@@ -69,13 +77,58 @@ export function reviewShapeOf(review: ReviewItem): ReviewShape {
   }
   // An `input` review: a free-text question, or one with a single set of discrete options.
   // An intent card is answered with text in a box: the dashboard's, or `mctl`'s own path in `answers.ts`.
-  if (isGoalAmendmentReview(review) || isInstructionProposal(review.id) || isStoredIntentCard(review)) {
+  // A workflow authoring card applies its proposal only through the review resolver's hook, which
+  // a home answer (`answers.ts`) does not run: the operator settles it in the dashboard.
+  if (
+    isGoalAmendmentReview(review) ||
+    isInstructionProposal(review.id) ||
+    isStoredIntentCard(review) ||
+    isWorkflowAuthoringCard(review)
+  ) {
     return { type: "dashboard-only", decisions: Math.max(decisions.length, 1) };
   }
-  if (decisions.length > 1 || decisions[0]?.multiSelect) {
+  // One decision, single or multiple choice, is a question. A multi-select one is answered with
+  // `options` (`questionSettlement`), and its inbox item keeps `dashboardOnly` for an older mod.
+  if (decisions.length > 1) {
     return { type: "dashboard-only", decisions: decisions.length };
   }
   return { type: "question", decision: decisions[0] ?? null };
+}
+
+/**
+ * A form's text is shown whole in the pane, never cut, so one too long to draw is the dashboard's.
+ * A retro's three memories with their evidence are a few thousand characters.
+ */
+export const DECISION_FORM_BODY_LIMIT = 60_000;
+
+/**
+ * The decisions form the pane can answer in place: an unmanaged `plan-decisions` review of two or
+ * more decisions, every one single-choice, with a body short enough to show whole. A retro's memory
+ * review is one. A single decision, a multi-select decision, a managed plan and anything a home
+ * session cannot read stay the dashboard's. The hash names this version of what the person is
+ * shown (title, body and decisions), so a form revised or edited since it was read is refused.
+ */
+export function decisionFormOf(review: ReviewItem): HomeDispatchDecisionForm | null {
+  const decisions = restoreRequestInputText(
+    review.kind,
+    review.decisions ?? null,
+    featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
+  ) ?? [];
+  if (review.kind !== "plan-decisions" || decisions.length < 2) return null;
+  if (decisions.some((d) => d.multiSelect || d.id === PLAN_APPROVAL_DECISION)) return null;
+  // Two decisions with one id could not be told apart in an answer, so one reply would settle both.
+  if (new Set(decisions.map((d) => d.id)).size !== decisions.length) return null;
+  if (review.body.length > DECISION_FORM_BODY_LIMIT || managedPlanFor(review.id)) return null;
+  return {
+    revisionHash: sha256(["decisions", review.title, review.body, JSON.stringify(decisions)].join("\u0000")),
+    body: review.body,
+    decisions: decisions.map((d) => ({
+      id: d.id,
+      question: d.question,
+      options: d.options.map((o) => ({ id: o.id, label: o.label, ...(o.detail ? { detail: o.detail } : {}) })),
+      allowsText: d.allowOther === true,
+    })),
+  };
 }
 
 /**
@@ -119,14 +172,19 @@ export function pendingFor(review: ReviewItem, resident: boolean): InboxPending 
     case "question": {
       const decision = shape.decision;
       const question = decision?.question ?? (review.body.trim() || review.title);
+      const recommended = decision?.options.find((o) => o.recommended)?.label;
+      const multiSelect = decision?.multiSelect === true;
       return {
         ...base,
         kind: resident ? "resident-request" : "question",
         question,
         ...(decision ? { options: decision.options.map((o) => o.label) } : {}),
+        ...(recommended !== undefined ? { recommended } : {}),
+        ...(multiSelect ? { multiSelect: true as const } : {}),
         // A question with options and no free-text field refuses text alone; one with no options is text.
         allowsText: decision ? decision.allowOther === true : true,
-        dashboardOnly: false,
+        // A mod that predates `multiSelect` would offer one pick of several, so it keeps the dashboard's link.
+        dashboardOnly: multiSelect,
       };
     }
     case "plan":
@@ -149,15 +207,19 @@ export function pendingFor(review: ReviewItem, resident: boolean): InboxPending 
         ...(summaryOf(review.body) ? { summary: summaryOf(review.body) } : {}),
         dashboardOnly: false,
       };
-    case "dashboard-only":
+    case "dashboard-only": {
+      const form = decisionFormOf(review);
       return {
         ...base,
         kind: review.kind === "plan-decisions" ? "plan-decisions" : resident ? "resident-request" : "question",
         question: review.title,
         allowsText: false,
+        // Still true beside a form: a mod that predates `form` keeps showing the link.
         dashboardOnly: true,
         decisions: shape.decisions,
+        ...(form ? { form } : {}),
       };
+    }
   }
 }
 

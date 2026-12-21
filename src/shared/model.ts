@@ -9,11 +9,11 @@
 // stays free of behaviour at import time. `llm.ts` does not import back; the pairing guard
 // below needs to enumerate the providers whose catalogs it compares.
 
-import type { AgentType } from "./types.ts";
+import type { AgentType, ThinkingLevel } from "./types.ts";
 import { LLM_RUNNER_IDS } from "./llm.ts";
 import type { LlmRunnerId } from "./llm.ts";
 
-/** The context-window budget for a model with no size hint (standard Claude). */
+/** Conservative context budget for an unknown model with no size hint. */
 export const DEFAULT_CONTEXT_WINDOW = 200_000;
 /** At or above this, a model is a "long context" (1M) variant. */
 export const LONG_CONTEXT_THRESHOLD = 1_000_000;
@@ -192,6 +192,7 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
     { id: "openai/gpt-6-sol", label: "GPT-6 Sol", hint: "strong everyday workhorse", provider: "openai", contextWindow: null, reasoning: null, inputModes: [] },
     { id: "openai/gpt-6-luna", label: "GPT-6 Luna", hint: "fastest", provider: "openai", contextWindow: null, reasoning: null, inputModes: [] },
   ],
+  factory: [],
   gemini: [
     { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview", hint: "most capable preview", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
     { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", hint: "strong all-rounder", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
@@ -201,28 +202,49 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
   ],
 };
 
+const AGY_EFFORT_ID_SUFFIX = /^(.+)-(low|medium|high|xhigh|max)$/i;
+const AGY_EFFORT_LABEL_SUFFIX = /\s*\((?:low|medium|high|xhigh|extra(?:\s+high)?|max)\)\s*$/i;
+
+/**
+ * Split an Antigravity CLI effort-suffixed model id (`gemini-4-neon-high`) into its base model id
+ * (`gemini-4-neon`) and embedded effort (`high`). Base ids without an effort suffix
+ * (`gemini-4-neon`, `gemini-pro-orchestrator-neon`) return `{ baseId, effort: null }`.
+ */
+export function splitAgyModelId(id: string): { baseId: string; effort: ThinkingLevel | null } {
+  const trimmed = id.trim();
+  const match = AGY_EFFORT_ID_SUFFIX.exec(trimmed);
+  if (!match) return { baseId: trimmed, effort: null };
+  return { baseId: match[1]!, effort: match[2]!.toLowerCase() as ThinkingLevel };
+}
+
+/**
+ * Remove a trailing parenthetical effort suffix (`Gemini 4 Neon (High)` -> `Gemini 4 Neon`)
+ * when its model id carried an effort suffix, leaving non-effort qualifiers such as
+ * `Orchestrator (Neon)` untouched.
+ */
+export function stripAgyEffortLabel(label: string, effort: ThinkingLevel | null): string {
+  const trimmed = label.trim();
+  if (!effort) return trimmed;
+  return trimmed.replace(AGY_EFFORT_LABEL_SUFFIX, "").trim() || trimmed;
+}
+
 /** One agy model as a shipped choice: Gemini 4 models take 1,048,576 tokens, Claude 1,000,000. */
 function agyModel(id: string, label: string, hint: string): ShippedHarnessModelChoice {
   return { id, label, hint, provider: null, contextWindow: id.startsWith("claude-") ? 1_000_000 : 1_048_576, reasoning: true, inputModes: ["text", "image"] };
 }
 
 /**
- * The Gemini harness's shipped models: the Antigravity CLI's own effort-suffixed ids, as agy
- * 1.5.28 listed them for a Google AI Pro account (`spike-findings.md` answer 7). A Gemini
- * session runs on `agy acp`, whose `session/set_model` takes only these, so the session pickers
- * offer them until `agy models` answers. `MODEL_CATALOG.gemini` above stays the Gemini CLI's
- * list for the offline runner, which still runs `gemini -p` until it moves to agy.
+ * The Gemini harness's shipped models: the Antigravity CLI's base model ids without effort
+ * suffixes, matching agy's own ACP `configOptions.model` selector. Effort is chosen separately
+ * and sent via ACP `thought_level`, just like Claude and Codex. `MODEL_CATALOG.gemini` above
+ * stays the Gemini CLI's list for the offline runner.
  */
 export const AGY_MODEL_CATALOG: readonly ShippedHarnessModelChoice[] = [
-  agyModel("gemini-4-neon-high", "Gemini 4 Neon (High)", "most capable"),
-  agyModel("gemini-4-neon-medium", "Gemini 4 Neon (Medium)", "strong all-rounder"),
-  agyModel("gemini-4-neon-low", "Gemini 4 Neon (Low)", "faster Neon"),
-  agyModel("gemini-4-carbon-high", "Gemini 4 Carbon (High)", "balanced, deeper thinking"),
-  agyModel("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)", "balanced everyday work"),
-  agyModel("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)", "fast"),
-  agyModel("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)", "fastest"),
-  agyModel("claude-opus-5-5-high", "Claude Opus 5.5 (High)", "Claude through Antigravity"),
-  agyModel("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)", "Claude through Antigravity"),
+  agyModel("gemini-4-neon", "Gemini 4 Neon", "most capable"),
+  agyModel("gemini-4-carbon", "Gemini 4 Carbon", "balanced everyday work"),
+  agyModel("gemini-4-hydrogen", "Gemini 4 Hydrogen", "fast, lightweight"),
+  agyModel("claude-opus-5-5", "Claude Opus 5.5", "Claude through Antigravity"),
+  agyModel("claude-sonnet-5-5", "Claude Sonnet 5.5", "Claude through Antigravity"),
 ];
 
 /**
@@ -402,34 +424,30 @@ export function parseContextWindowSize(id: string | null | undefined): {
   size: number;
   longContext: boolean;
 } {
-  const size = windowFromId(id) ?? defaultWindowForModel(id);
-  return { size, longContext: size >= LONG_CONTEXT_THRESHOLD };
+  const size = defaultWindowForModel(id);
+  return { size, longContext: isLongContext(size) };
 }
 
 /**
- * The context window a model runs at when its id carries no explicit size marker.
- * Claude Code enables 1M by default for Fable 5+, Opus 4.6+, and Sonnet 4.6+,
- * but the transcript records the bare id with any context marker stripped. Those
- * models would otherwise read as the 200k default and their context% would be
- * ~5x too high. Keep the version boundary explicit: Opus/Sonnet 4.5 and Haiku
- * 4.5 are 200k models, while a delimited `[1m]` marker above still wins for any
- * model that was launched on an explicit long-context variant.
+ * Fallback when only a model id is available, as in Inspector. A family default
+ * estimates context capacity. A provider's actual runtime window takes precedence,
+ * even when smaller (for example, a Codex rollout for Terra).
  */
 export function defaultWindowForModel(id: string | null | undefined): number {
   if (!id) return DEFAULT_CONTEXT_WINDOW;
-  const lower = coreModelId(id).toLowerCase();
-  if (/^gemini-(?:2\.5|3(?:\.\d+)?|4(?:\.\d+)?)\b/.test(lower)) {
-    return 1_048_576;
-  }
-  const m = /^claude-(fable|opus|sonnet)-(\d+)(?:-(\d+))?/i.exec(lower);
-  if (!m) return DEFAULT_CONTEXT_WINDOW;
-  const family = m[1]!.toLowerCase();
-  const major = Number(m[2]);
-  const minor = Number(m[3] ?? 0);
-  if (family === "fable" && major >= 5) return LONG_CONTEXT_THRESHOLD;
-  if ((family === "opus" || family === "sonnet") && (major > 4 || (major === 4 && minor >= 6))) {
+  const explicit = windowFromId(id);
+  if (explicit !== null) return explicit;
+
+  const core = coreModelId(id.trim()).toLowerCase();
+  // Match the family immediately after the version, never a substring like "solar".
+  if (/^gpt-(?:\d+(?:\.\d+)*-)?(?:terra|sol|astra)(?:-|$)/.test(core)) return LONG_CONTEXT_THRESHOLD;
+  if (/^(?:anthropic\.)?claude(?:-|$)/.test(core) || /^(?:opus|sonnet|haiku|fable)$/.test(core)) {
     return LONG_CONTEXT_THRESHOLD;
   }
+
+  // The boundary after 2.5 admits patch versions such as 2.5.1 but excludes 2.50.
+  const geminiMajor = /^gemini-(\d+)\b/.exec(core)?.[1];
+  if (/^gemini-2\.5\b/.test(core) || Number(geminiMajor) >= 3) return 1_048_576;
   return DEFAULT_CONTEXT_WINDOW;
 }
 
@@ -449,15 +467,9 @@ export function isLongContext(size: number | null | undefined): boolean {
 }
 
 /**
- * The real context window for a session, reconciling an id-inferred size with the
- * tokens actually observed in context. Claude's transcript records the bare model
- * id (`claude-opus-4-8`) with the `[1m]` long-context marker stripped, so a 1M
- * session would otherwise read as the 200k default and its context% would be
- * ~5x too high (and clamped to 100% once usage passes 200k). But you can't fit
- * more tokens than the window holds: an observed count above a tier is proof the
- * real window is at least the next tier up. Returns the smallest standard tier
- * that both covers `observedTokens` and is at least `idSize` - never an
- * underestimate. Falls back to the raw count if usage somehow exceeds every tier.
+ * Raise an inferred window when observed usage proves it too small. For example,
+ * an unknown model starts at 200k, but a transcript with 490k tokens in context
+ * puts it in the 1M tier. Use the raw count if usage exceeds every tier.
  */
 export function effectiveContextWindow(
   idSize: number,

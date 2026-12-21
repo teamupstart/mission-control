@@ -45,6 +45,9 @@ test("an inbox item may name its model and its run's stages, and an older daemon
   const stages = [{ name: "Checks", tone: "passed" }, { name: "Review", tone: "running" }, { name: "Ship", tone: "waiting" }];
   assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, model: "Opus 4.8", run: { ...run, stages, stageIndex: 1 } }).success, true);
   assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, run: { ...run, stages, stageIndex: null } }).success, true, "every stage settled");
+  const withMembers = [{ name: "Checks", tone: "skipped", members: [{ name: "Command · Typecheck", kind: "check", tone: "skipped" }, { name: "Style", kind: "reviewer", tone: "passed" }, { name: "Open PR", kind: "action", tone: "waiting" }] }];
+  assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, run: { ...run, stages: withMembers, stageIndex: 0 } }).success, true, "members and the skipped tone");
+  assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, run: { ...run, stages: [{ name: "A", tone: "passed", members: [{ name: "x", kind: "other", tone: "passed" }] }] } }).success, false, "an unknown member kind");
   assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, run }).success, true, "no stage list");
   assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, run: { ...run, stages: [{ name: "Review", tone: "blocked" }] } }).success, false, "a tone the meter does not draw");
 });
@@ -185,6 +188,9 @@ test("confirm and send results need every field", () => {
   assert.ok(!ok(HomeDispatchConfirmResultSchema, { choice: "start", started: true }), "taskId is required, null or a string");
   assert.ok(!ok(HomeDispatchConfirmResultSchema, { choice: "start", taskId: "t1" }));
   assert.ok(!ok(HomeDispatchConfirmResultSchema, { ...confirmed, choice: "maybe" }));
+  assert.ok(ok(HomeDispatchConfirmResultSchema, { ...confirmed, workerSessionId: "w1" }), "the worker session id is optional");
+  assert.ok(!ok(HomeDispatchConfirmResultSchema, { ...confirmed, workerSessionId: "" }), "but never empty");
+  assert.ok(!ok(HomeDispatchConfirmResultSchema, { ...confirmed, workerSessionId: 5 }));
   assert.ok(ok(HomeDispatchSendResultSchema, { ok: true, at: 5 }));
   assert.ok(!ok(HomeDispatchSendResultSchema, { ok: true }));
   assert.ok(!ok(HomeDispatchSendResultSchema, { ok: false, at: 5 }));

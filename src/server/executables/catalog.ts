@@ -5,6 +5,7 @@ import {
   EXECUTABLE_IDS,
   type ExecutableId,
 } from "@shared/executables.ts";
+import { MACOS_TASKPOLICY_PATH } from "../platform/background-qos.ts";
 import { executableEnvironmentFor } from "../platform/executable-environment.ts";
 
 export interface ExecutableCandidateContext {
@@ -103,6 +104,23 @@ export const EXECUTABLE_SPECS = {
       "HERDR_PANE_ID",
     ],
   }),
+  // Herdr Desktop's window CLI. The app links it into ~/.local/bin, which a daemon launched
+  // from the Dock does not have on PATH. A daemon started inside one of its terminals inherits
+  // that terminal's identity, and keeping it would make every request on that terminal's behalf.
+  "herdr-app": spec("herdr-app", "Herdr Desktop", "herdr-app", "HERDR_APP_BIN", {
+    candidates: (context) => [
+      join(context.home, ".local/bin/herdr-app"),
+      ...appCandidates("Herdr.app", "Contents/MacOS/Herdr")(context),
+    ],
+    dropEnv: ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"],
+  }),
+  "herdr-core": spec("herdr-core", "herdr-core", "hc", "HERDR_CORE_BIN", {
+    candidates: ({ home }) => [
+      join(home, ".local/bin/hc"),
+      join(home, ".local/share/herdr-core/current/Contents/MacOS/herdr-core"),
+    ],
+    dropEnv: ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"],
+  }),
   cmux: spec("cmux", "cmux", "cmux", "CMUX_BIN", {
     legacyEnv: ["CMUX_BIN"],
     candidates: appCandidates("cmux.app", "Contents/Resources/bin/cmux"),
@@ -185,6 +203,14 @@ export const FIXED_OS_EXECUTABLES = {
   // Spotlight, asked once where a moved app is (`main/mctl-shim.ts`). Pinned because it is the OS's own
   // tool and there is nothing to select between; its absence just means no extra place is tried.
   mdfind: "/usr/bin/mdfind",
+  // `mctl open` asks whether the desktop app is running, and hands a link to the default browser
+  // on Linux. Both are the OS's own tools at their fixed paths; a missing one means "not running"
+  // or "no way to open", and the link is printed instead.
+  pgrep: "/usr/bin/pgrep",
+  xdgOpen: "/usr/bin/xdg-open",
+  // macOS background QoS launcher (`taskpolicy -b` / `PRIO_DARWIN_BG`), keeping heavy background
+  // agent/check/git subprocesses on E-cores so CPU-bound voice inference retains P-core headroom.
+  taskpolicy: MACOS_TASKPOLICY_PATH,
 } as const;
 
 export type FixedOsExecutableId = keyof typeof FIXED_OS_EXECUTABLES;

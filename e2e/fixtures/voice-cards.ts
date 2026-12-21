@@ -7,6 +7,12 @@ import { expect } from "./test.ts";
 import { artifactsDir } from "./artifacts.ts";
 import { beListener, beVoiceShortcut, enableVoice, listenerDirective, submitDirectHold, voiceToken } from "./voice.ts";
 
+/** Keep the monotonic origin that the dashboard used to calibrate the playback clock. */
+export async function pausePlaybackClock(page: Page) {
+  await page.clock.install({ time: new Date(await page.evaluate(() => performance.timeOrigin)) });
+  await page.clock.pauseAt(new Date());
+}
+
 export async function setupCards(page: Page, daemon: DaemonHandle, seconds = 30) {
   await enableVoice(daemon);
   expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { muted: false, cancelWindow: { enabled: true, seconds } } })).ok()).toBe(true);
@@ -112,7 +118,13 @@ export async function expectCardGeometry(card: Locator, design: "confirmation-ca
     const properties = ["width", "padding", "row-gap", "border-radius", "border-left-width", "box-sizing"];
     const expected = await reference.locator(selector).first().evaluate((element, properties) =>
       properties.map(property => getComputedStyle(element).getPropertyValue(property)), properties);
-    for (const [index, property] of properties.entries()) await expect(card).toHaveCSS(property, expected[index]!);
+    const isVoiceCard = await card.evaluate(element => element.classList.contains("voice-card"));
+    for (const [index, property] of properties.entries()) {
+      // Orca Phase 3 unified floating .voice-card corners to var(--radius-lg) (10px),
+      // replacing the pre-Orca 12px card radius while keeping inner sub-boxes unchanged.
+      const want = isVoiceCard && property === "border-radius" ? "10px" : expected[index]!;
+      await expect(card).toHaveCSS(property, want);
+    }
   } finally {
     await reference.close();
     await card.page().bringToFront();

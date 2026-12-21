@@ -20,7 +20,7 @@ const home = tempDir("mission-ui-cfg-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const { closeDb, getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
-const { getUiConfig, setUiConfig, uiConfigView } = await import("../src/server/ui-config.ts");
+const { answerNamePrompt, getUiConfig, setUiConfig, uiConfigView } = await import("../src/server/ui-config.ts");
 const { ANNOUNCED_TOURS, DISPLAY_ITEM_SEEDS, UI_CONFIG_DEFAULTS } = await import(
   "../src/shared/protocol.ts",
 );
@@ -38,6 +38,9 @@ test("an unset key reads as the shipped defaults", () => {
   const config = getUiConfig();
   assert.equal(config.layout, "board");
   assert.equal(config.conversationView, "terminal");
+  assert.equal(config.lineDensity, "condensed");
+  assert.equal(config.lineHidden, true);
+  assert.equal(config.lineHiddenDefaultApplied, true);
   assert.equal(config.richText, true);
   assert.deepEqual(config.alerts, {
     notifications: false,
@@ -67,6 +70,97 @@ test("an existing profile before guided-tour onboarding remains off after upgrad
   assert.equal(config.guidedDispatch, false);
   assert.equal(config.guidedTour, false);
   assert.equal(config.layout, "board", "an unrelated patch cleared the layout");
+});
+
+test("an upgrade without UI preferences owes the name prompt across restarts until dismissed", () => {
+  // This installation last ran the schema before the name setting, without saving UI preferences.
+  openDb().exec("PRAGMA user_version = 143");
+  closeDb();
+  assert.equal(getUiConfig(false).namePromptSeen, false);
+  closeDb();
+  const view = uiConfigView();
+  assert.equal(view.configured, false, "legacy preferences must still be eligible for adoption");
+  assert.equal(view.config.namePromptSeen, false);
+  assert.equal(getAppConfig(APP_CONFIG_ENTRIES.ui), undefined);
+  setUiConfig({ whatsNewSeen: ["board"] });
+  closeDb();
+  assert.equal(uiConfigView().configured, false);
+  assert.equal(getUiConfig().namePromptSeen, false);
+  assert.equal(setUiConfig({ richText: false }).namePromptSeen, false);
+  assert.equal(uiConfigView().configured, true);
+  assert.deepEqual(getUiConfig().whatsNewSeen, ["board"]);
+  assert.equal(answerNamePrompt({ namePromptSeen: true }), true);
+  closeDb();
+  assert.equal(getUiConfig().namePromptSeen, true);
+  assert.deepEqual(getUiConfig().whatsNewSeen, ["board"]);
+  assert.equal(getUiConfig().operatorName, "Commander");
+});
+
+test("only an upgrade owes a name prompt, and dismissing it preserves Commander across restarts", () => {
+  assert.equal(getUiConfig().operatorName, "Commander");
+  assert.equal(getUiConfig().namePromptSeen, true);
+  setAppConfig(APP_CONFIG_ENTRIES.ui, { layout: "console", announcedTours: ["residents"] });
+  assert.equal(getUiConfig().namePromptSeen, false);
+  setUiConfig({ richText: false });
+  assert.equal(getUiConfig().namePromptSeen, false);
+  assert.equal(answerNamePrompt({ namePromptSeen: true }), true);
+  closeDb();
+  const config = getUiConfig();
+  assert.equal(config.namePromptSeen, true);
+  assert.equal(config.operatorName, "Commander");
+  assert.deepEqual(config.announcedTours, ["residents"]);
+  assert.equal(answerNamePrompt({ namePromptSeen: true }), false);
+});
+
+test("ordinary preference writes cannot acknowledge or reopen the name prompt", () => {
+  for (const seen of [false, true]) {
+    setAppConfig(APP_CONFIG_ENTRIES.ui, { namePromptSeen: seen, operatorName: "Avery" });
+    const snapshot = { ...getUiConfig(), namePromptSeen: !seen, operatorName: "Commander" };
+    assert.throws(() => setUiConfig(snapshot), /namePromptSeen/);
+    closeDb();
+    assert.equal(getUiConfig().namePromptSeen, seen);
+    assert.equal(getUiConfig().operatorName, "Avery");
+  }
+});
+
+test("a late prompt answer cannot overwrite Settings, a prior answer, or a dismissal", () => {
+  for (const first of ["settings", "prompt", "dismiss"]) {
+    setAppConfig(APP_CONFIG_ENTRIES.ui, { namePromptSeen: false });
+    if (first === "settings") setUiConfig({ operatorName: "Sam" });
+    else assert.equal(answerNamePrompt(first === "prompt" ? { operatorName: "Sam" } : { namePromptSeen: true }), true);
+    closeDb();
+    assert.equal(answerNamePrompt({ operatorName: "Stale" }), false);
+    assert.equal(getUiConfig().operatorName, first === "dismiss" ? "Commander" : "Sam");
+    assert.equal(getUiConfig().namePromptSeen, true);
+    assert.equal(setUiConfig({ operatorName: "Avery" }).operatorName, "Avery");
+  }
+});
+
+test("saving a name trims whitespace, preserves quotes and accents, and settles the prompt across restart", () => {
+  setAppConfig(APP_CONFIG_ENTRIES.ui, { layout: "console" });
+  assert.equal(getUiConfig().namePromptSeen, false);
+  setUiConfig({ operatorName: '  Zoë "Z"  ' });
+  closeDb();
+  assert.equal(getUiConfig().namePromptSeen, true);
+  assert.equal(getUiConfig().operatorName, 'Zoë "Z"');
+});
+
+for (const length of [1, 80]) {
+  test(`${length}-character names persist after reopening the store`, () => {
+    const operatorName = "A".repeat(length);
+    setUiConfig({ operatorName });
+    closeDb();
+    assert.equal(getUiConfig().operatorName, operatorName);
+  });
+}
+
+test("invalid names leave the prompt pending and preserve Commander", () => {
+  setAppConfig(APP_CONFIG_ENTRIES.ui, { layout: "console" });
+  for (const operatorName of ["   ", "a".repeat(81), "a\nb", "<spoken>"]) {
+    assert.throws(() => setUiConfig({ operatorName }));
+    assert.equal(getUiConfig().namePromptSeen, false);
+    assert.equal(getUiConfig().operatorName, "Commander");
+  }
 });
 
 test("the conversation rendering round-trips, and an unknown one is refused", () => {
@@ -275,6 +369,7 @@ test("a stored Cards preference is rewritten to the shipped default", () => {
   assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.ui), {
     ...UI_CONFIG_DEFAULTS,
     richText: false,
+    namePromptSeen: false,
     guidedTour: false,
     // A record an older build wrote predates every announced tour.
     announcedTours: [],
@@ -304,9 +399,7 @@ test("saving the defaults on purpose still counts as configured", () => {
   // Board has configured this, and adoption must not fire over the top of that choice.
   setUiConfig({ layout: "board" });
   assert.equal(uiConfigView().configured, true);
-  // The `voice` flag is off here, so the view withholds `ui.voice`; the stored record keeps it.
-  const { voice: _withheld, ...withoutVoice } = UI_CONFIG_DEFAULTS;
-  assert.deepEqual(uiConfigView().config, withoutVoice);
+  assert.deepEqual(uiConfigView().config, UI_CONFIG_DEFAULTS);
   assert.deepEqual(getUiConfig(), UI_CONFIG_DEFAULTS);
 });
 
@@ -345,9 +438,63 @@ test("Disabled Line is stored as its own key, so a daemon from before it still o
 
   // What this build wrote, read by the schema of a build that never had `lineHidden`.
   const written = getAppConfig(APP_CONFIG_ENTRIES.ui);
-  const older = UiConfigSchema.omit({ lineHidden: true }).parse(written);
+  const older = UiConfigSchema.omit({ lineHidden: true, lineHiddenDefaultApplied: true }).parse(written);
   assert.equal(older.lineDensity, "expanded");
   assert.equal("lineHidden" in older, false);
+});
+
+test("an existing profile with the Line enabled is switched to Disabled once on upgrade, preserving lineDensity", () => {
+  // Pre-upgrade profile with explicit `lineHidden: false` and `lineDensity: "expanded"`, no marker.
+  setAppConfig(APP_CONFIG_ENTRIES.ui, {
+    layout: "board",
+    lineHidden: false,
+    lineDensity: "expanded",
+  });
+  const upgraded = getUiConfig();
+  assert.equal(upgraded.lineHidden, true);
+  assert.equal(upgraded.lineDensity, "expanded", "one-time disable reset must preserve lineDensity");
+  assert.equal(upgraded.lineHiddenDefaultApplied, true);
+
+  // Persisted to app_config so the reset never runs a second time.
+  const stored = getAppConfig(APP_CONFIG_ENTRIES.ui) as Record<string, unknown>;
+  assert.equal(stored.lineHidden, true);
+  assert.equal(stored.lineDensity, "expanded");
+  assert.equal(stored.lineHiddenDefaultApplied, true);
+
+  // Re-enabling after the migration restores the preserved density and sticks across restarts.
+  setUiConfig({ lineHidden: false });
+  closeDb();
+  const reenabled = getUiConfig();
+  assert.equal(reenabled.lineHidden, false, "re-enabling after migration must not be overridden");
+  assert.equal(reenabled.lineDensity, "expanded", "re-enabling restored the previous density");
+  assert.equal(reenabled.lineHiddenDefaultApplied, true);
+});
+
+test("an existing profile with lineHidden unset is also switched to Disabled once, and re-enabling sticks", () => {
+  setAppConfig(APP_CONFIG_ENTRIES.ui, {
+    layout: "console",
+    lineDensity: "expanded",
+  });
+  const upgraded = getUiConfig();
+  assert.equal(upgraded.lineHidden, true);
+  assert.equal(upgraded.lineDensity, "expanded");
+  assert.equal(upgraded.lineHiddenDefaultApplied, true);
+
+  setUiConfig({ lineHidden: false, lineDensity: "condensed" });
+  closeDb();
+  const after = getUiConfig();
+  assert.equal(after.lineHidden, false);
+  assert.equal(after.lineDensity, "condensed");
+  assert.equal(after.lineHiddenDefaultApplied, true);
+});
+
+test("UiConfigPatchSchema does not let external callers reset lineHiddenDefaultApplied", async () => {
+  const { UiConfigPatchSchema } = await import("../src/shared/protocol.ts");
+  assert.equal(UiConfigPatchSchema.safeParse({ lineHiddenDefaultApplied: false }).success, false);
+  assert.deepEqual(
+    UiConfigPatchSchema.parse({ lineHidden: false, lineHiddenDefaultApplied: false }),
+    { lineHidden: false },
+  );
 });
 
 test("a Disabled Line stored as lineDensity \"hidden\" by #1399 is moved to lineHidden, not refused", () => {
@@ -512,6 +659,9 @@ test("a fresh profile is born fully seeded and never migrates", () => {
   const fresh = getUiConfig();
   assert.deepEqual(fresh.hiddenDisplayItems, ["worktree", "workflowDetails"]);
   assert.equal(fresh.hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
+  assert.equal(fresh.lineHidden, true);
+  assert.equal(fresh.lineDensity, "condensed");
+  assert.equal(fresh.lineHiddenDefaultApplied, true);
   assert.equal(
     getAppConfig(APP_CONFIG_ENTRIES.ui),
     undefined,

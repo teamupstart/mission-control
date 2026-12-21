@@ -25,46 +25,154 @@ test("O1: complete only when covers is attested, the longest version played and 
   assert.equal(replyComplete({ covers: true, takeaway: null, spokenAnswer: null }, "takeaway", "CI passed."), false);
 });
 
-test("O1: the daemon vetoes covers for every kind of content a spoken version cannot carry", () => {
+test("O1: the daemon vetoes covers only for non-speakable visual blocks, allowing formatted prose and links", () => {
   const vetoed = {
-    "a link with a scheme": "See https://ci.example.com/runs/1 for the log.",
-    "a link without a scheme": "The log is at ci.example.com now.",
-    "a Markdown link": "See [the run](runs/1).",
-    "a link with balanced parentheses": "Read [details](#result(ok)).",
-    "an image with balanced parentheses": "![chart](#a(b))",
-    "an indented table": "  | a | b |\n  | --- | --- |",
-    "a path": "I changed src/server/db.ts and nothing else.",
-    "a home path": "It lives in ~/notes.",
-    "a lone absolute path": "Read /etc for details.",
-    "inline code": "Run `npm test` again.",
     "a fenced block": "Here it is:\n```\nnpm test\n```",
+    "a tilde fenced block": "Output:\n~~~\nok\n~~~",
+    "a blockquote-nested fenced block": "> ```sh\n> npm test\n> ```",
+    "a list-nested fenced block": "- Run:\n  ```sh\n  npm test\n  ```",
+    "an ordered-list-nested tilde fence": "1. Run:\n   ~~~ts\n   const ok = true;\n   ~~~",
     "a Markdown table": "| Check | Result |\n| --- | --- |\n| lint | pass |",
+    "a single-hyphen GFM table": "Name | Status\n- | -\nBuild | Passed",
+    "a blockquote-nested single-hyphen GFM table": "> Name | Status\n> - | -\n> Build | Passed",
+    "a compact aligned GFM table": "Name | Status\n:-|-:\nBuild | Passed",
+    "a GFM table with escaped pipe in two-cell header": "A \\| B | Status\n- | -\n1 | ok",
+    "an indented table": "  | a | b |\n  | --- | --- |",
+    "a blockquote-nested table": "> | Check | Result |\n> | --- | --- |\n> | lint | pass |",
     "an image": "![chart](chart.png)",
+    "an image with balanced parentheses": "![chart](#a(b))",
+    "an image with angle-bracket destination holding unmatched paren": "![chart](<chart(1.png>)",
+    "an image with angle-bracket destination holding closing paren": "![chart](<a)b.png>)",
+    "an image with unmatched paren inside quoted title": "![chart](chart.png \"Latency (draft\")",
+    "an image with unmatched paren inside single-quoted title": "![chart](chart.png 'Latency (draft')",
+    "an image with backtick in quoted title followed by backtick": "![chart](chart.png \"Draft `\") and `follow-up",
+    "an image with nested brackets in alt": "![Chart for [build 42]](chart.png)",
+    "a reference-style image with nested brackets in alt": "![Chart for [build 42]][plot]\n\n[plot]: https://example.com/chart.png",
+    "a reference-style image with backticked label": "See ![chart][`plot`].\n\n[`plot`]: chart.png",
+    "a shortcut reference-style image with backticked label": "See ![`plot`].\n\n[`plot`]: chart.png",
+    "a 998-char reference-style image label": `See ![chart][${"a".repeat(998)}].\n\n[${"a".repeat(998)}]: chart.png`,
+    "a 999-char reference-style image label": `See ![chart][${"b".repeat(999)}].\n\n[${"b".repeat(999)}]: chart.png`,
+    "a 999-char shortcut reference-style image label": `See ![${"c".repeat(999)}].\n\n[${"c".repeat(999)}]: chart.png`,
+    "an image between paragraphs with unmatched backticks": "First paragraph with unmatched ` backtick.\n\n![diagram](diagram.png)\n\nSecond paragraph with unmatched ` backtick.",
+    "an image between list items with unmatched backticks": "- Note with ` unmatched.\n- ![diagram](diagram.png)\n- Another ` unmatched.",
+    "an image after heading with unmatched backtick": "# Heading with `\n![diagram](diagram.png)\nTrailing `",
+    "an image after list-nested heading with unmatched backtick": "- # Heading with `\n  ![diagram](diagram.png)\n  Closing `",
+    "an image after Setext heading with unmatched backtick": "Heading with `\n===\n![diagram](diagram.png)\nClosing `",
+    "an HTML image tag": "See <img src=\"chart.png\" alt=\"chart\">.",
+    "a full reference-style image": "See ![chart][plot].\n\n[plot]: https://example.com/chart.png",
+    "a relative reference-style image": "See ![chart][latency].\n\n[latency]: chart.png",
+    "a collapsed reference-style image": "See ![chart][].\n\n[chart]: chart.png",
+    "a shortcut reference-style image": "See ![chart].\n\n[chart]: chart.png",
+    "a next-line reference-style image definition": "See ![chart][plot].\n\n[plot]:\n  https://example.com/chart.png",
+    "a next-line reference-style image definition with title": "See ![chart][plot].\n\n[plot]:\n  https://example.com/chart.png\n  \"Chart\"",
+    "a quoted multiline image": "> ![chart](chart.png\n> \"Latency\")",
+    "a table delimiter with trailing spaces": "| Name | Status |\n| --- | --- |   \n| CI | Pass |",
+    "a table delimiter with trailing tab": "Name | Status\n- | -\t\nCI | Pass",
+    "a table inside one list item": "- Name | Status\n  --- | ---",
+    "a single-hyphen table inside one list item": "- Name | Status\n  - | -",
+    "a table inside a quoted list item": "> - Name | Status\n>   --- | ---",
+    "a malformed same-line ref def with strikethrough": "[note]: keep ~~old~~ replaced",
+    "a malformed next-line ref def with strikethrough": "[note]:\nkeep ~~old~~ replaced",
+    "a ref def with trailing prose after title": "[note]: https://example.com/page \"title\" ~~old~~",
+    "strikethrough on line after valid ref def": "[note]: https://example.com/page\n~~old~~",
+    "strikethrough": "~~Deploy to production.~~ Deploy to staging.",
+    "inline strikethrough": "The ~~old~~ new setting is live.",
+    "strikethrough across lazy blockquote continuation": "> ~~old\nsetting~~",
+    "strikethrough inside link label": "See [~~old~~](https://example.com/report).",
+    "strikethrough around inline code": "Replaced ~~`old`~~ with `new`.",
+    "strikethrough around inline code identifier": "~~`old_setting`~~ is removed.",
   };
   for (const [kind, text] of Object.entries(vetoed)) {
     assert.equal(replyHoldsUnspokenContent(text), true, kind);
     assert.equal(replyComplete(covering, "takeaway", text), false, kind);
   }
-  for (const plain of ["CI passed on the branch.", "Version 2.3 shipped, e.g. today.", "Three checks ran. All passed!"]) {
-    assert.equal(replyHoldsUnspokenContent(plain), false, plain);
+  const allowed = [
+    "CI passed on the branch.",
+    "Version 2.3 shipped, e.g. today.",
+    "Three checks ran. All passed!",
+    "Tests and/or lint passed.",
+    "Opened the archived Investigate recent Local Inspector failures scout report (report.html) in your default browser.",
+    "See https://ci.example.com/runs/1 for the log.",
+    "The log is at ci.example.com now.",
+    "See [the run](runs/1) and [PR #42](https://github.com/org/repo/pull/42).",
+    "See [report](https://example.com/~~draft~~).",
+    "See [report](report.html \"![chart](chart.png)\").",
+    "See [report](report.html \"<img src='chart.png'>\").",
+    "See <https://example.com/~~draft~~>.",
+    "See [report][r].\n\n[r]: https://example.com/~~draft~~",
+    "See [report][r].\n\n[r]: https://example.com/page\n\"~~draft~~\"",
+    "See [PR #42][pr].\n\n[pr]: https://github.com/org/repo/pull/42",
+    "> ![chart](chart.png\n>\n> \"Latency\")",
+    "- Name | Status\n- - | -",
+    "- Name | Status\n- | -",
+    "> - Name | Status\n> - - | -",
+    "- Name | Status\n  - - | -",
+    `See ![chart][${"d".repeat(1000)}].\n\n[${"d".repeat(1000)}]: chart.png`,
+    `See ![${"e".repeat(1000)}].\n\n[${"e".repeat(1000)}]: chart.png`,
+    "Read [details](#result(ok)).",
+    "I changed src/server/db.ts and nothing else.",
+    "It lives in ~/notes and /etc.",
+    "Run `npm test` again.",
+    "Run ```npm test``` inline.",
+    "```npm test``` passed.",
+    "```npm test```",
+    "Escaped \\`` backticks beside ~~mask.",
+    "Escaped \\``~~removed~~` inline span.",
+    "Updated `~~mask` and `~~removed~~` in inline code.",
+    "Use ~~mask for bit inversion.",
+    "Saved backup to /tmp/~~backup.",
+    "Use ~~mask and /tmp/~~backup together.",
+    "- ~~draft\n- released~~",
+    "Escaped \\~~not struck\\~~ text.",
+    "Use `![chart][plot]` in Markdown.\n\n[plot]: chart.png",
+    "Name | Status | Extra\n- | -\nBuild | Passed",
+    "A \\| B\n- | -\n1 | ok",
+    "Just prose with no pipes\n- | -",
+    "## Summary\n- Build passed\n1. Lint passed",
+  ];
+  for (const text of allowed) {
+    assert.equal(replyHoldsUnspokenContent(text), false, text);
+    assert.equal(replyComplete(covering, "takeaway", text), true, text);
   }
 });
 
 test("O1: the veto takes linear time on adversarial 64 KiB finals", () => {
   const size = 64 * 1024;
-  for (const [name, text] of Object.entries({
-    letters: "A".repeat(size), dots: "a.".repeat(size / 2), brackets: "[".repeat(size), openLinks: "[a](".repeat(size / 4),
-    newlines: "\n".repeat(size), pipes: "| ".repeat(size / 2), backticks: "`a".repeat(size / 2), slashes: "a/".repeat(size / 2),
-    paddedProse: " ".repeat(size) + "CI passed.", tabs: "\t".repeat(size) + "x", nestedOpens: "[a](b(".repeat(size / 6),
-    imageOpens: "![a](".repeat(size / 5),
-  })) {
+  let growingTicks = "";
+  for (let n = 1; growingTicks.length < size; n++) growingTicks += "`".repeat(n) + "a";
+  const adversarial: Record<string, { text: string; expected: boolean }> = {
+    letters: { text: "A".repeat(size), expected: false },
+    dots: { text: "a.".repeat(size / 2), expected: false },
+    brackets: { text: "[".repeat(size), expected: false },
+    openLinks: { text: "[a](".repeat(size / 4), expected: false },
+    newlines: { text: "\n".repeat(size), expected: false },
+    pipes: { text: "| ".repeat(size / 2), expected: false },
+    backticks: { text: "`a".repeat(size / 2), expected: false },
+    slashes: { text: "a/".repeat(size / 2), expected: false },
+    paddedProse: { text: " ".repeat(size) + "CI passed.", expected: false },
+    tabs: { text: "\t".repeat(size) + "x", expected: false },
+    nestedOpens: { text: "[a](b(".repeat(size / 6), expected: false },
+    imageOpens: { text: "![a](".repeat(size / 5), expected: false },
+    imageOpensClosed: { text: "![a](".repeat(size / 5) + ")", expected: true },
+    refOpens: { text: "[x]: x.png\n\n" + "![a][".repeat(size / 5), expected: false },
+    nestedImageBrackets: { text: "![".repeat(size / 2), expected: false },
+    nestedBalancedImageRef: { text: "[x]: x.png\n\n" + "![".repeat(16_000) + "]".repeat(16_000), expected: false },
+    angleOpens: { text: "![a](<".repeat(Math.floor(size / 6)), expected: false },
+    angleOpensClosed: { text: "![a](<".repeat(Math.floor(size / 6)) + ">)", expected: true },
+    quotedTitleOpens: { text: "![a](x \"".repeat(Math.floor(size / 8)), expected: false },
+    tildes: { text: "~~a ".repeat(size / 4), expected: false },
+    growingTicks: { text: growingTicks + " ~~mask", expected: false },
+    repeatedListMarkers: { text: "- ".repeat(size / 2) + "done", expected: false },
+    repeatedListMarkersWithTailBreak: { text: "* ".repeat(size / 4) + "- - -", expected: false },
+    repeatedListMarkersWithStrikeCandidate: { text: "- ".repeat(size / 4) + "~~mask", expected: false },
+  };
+  for (const [name, { text, expected }] of Object.entries(adversarial)) {
     const started = performance.now();
-    replyHoldsUnspokenContent(text);
-    assert.ok(performance.now() - started < 250, name + " took " + Math.round(performance.now() - started) + " ms");
+    const verdict = replyHoldsUnspokenContent(text);
+    const elapsed = performance.now() - started;
+    assert.equal(verdict, expected, name + " verdict");
+    assert.ok(elapsed < 250, name + " took " + Math.round(elapsed) + " ms");
   }
-  // The linear bare-link scan still finds what the regex did.
-  for (const linked of ["See docs.example.com now", "Edit README.md", "(at ci.example.io)"]) assert.equal(replyHoldsUnspokenContent(linked), true, linked);
-  for (const plain of ["e.g. this", "Version 2.3 and v10.4.1", "It ended.", "Mr. Smith left"]) assert.equal(replyHoldsUnspokenContent(plain), false, plain);
 });
 
 test("Play speaks the stored takeaway through the spoken-line filter, or nothing", () => {
@@ -103,12 +211,16 @@ test("the covers request line is written and read back only as a candidate varia
     assert.equal(parseRequestLine(withRequestLine("Did CI pass?", "req-1", { explicit }))?.requestId, "req-1");
   }
   // Every shape requestLine can write is read back, from the one generated candidate list.
-  // None, and both explicit values across covers (two values) and the answer level (three, `voice-answer-length`).
-  assert.equal(REQUEST_CANDIDATES.length, 13);
+  // None, and both explicit values across covers (three values: absent, legacy, strict) and the answer level (three, `voice-answer-length`).
+  assert.equal(REQUEST_CANDIDATES.length, 19);
   assert.equal(new Set(REQUEST_CANDIDATES.map(candidate => requestLine("req-1", candidate))).size, REQUEST_CANDIDATES.length);
   for (const candidate of REQUEST_CANDIDATES) {
     assert.equal(parseRequestLine(withRequestLine("Did CI pass?", "req-1", candidate))?.requestId, "req-1", JSON.stringify(candidate));
   }
+  const strictLine = requestLine("req-1", { explicit: true, covers: "strict" });
+  assert.match(strictLine, /carries every result, exception, remaining action and verification detail/u);
+  assert.deepEqual(parseRequestLine(withRequestLine("Did CI pass?", "req-1", { explicit: true, covers: "strict" })),
+    { requestId: "req-1", words: "Did CI pass?", suffix: strictLine });
   assert.equal(SpokenReplyInputSchema.parse({ requestId: "req-1", kind: "information", covers: true }).covers, true);
   assert.equal(SpokenReplyInputSchema.safeParse({ requestId: "req-1", kind: "information", covers: "yes" }).success, false);
 });

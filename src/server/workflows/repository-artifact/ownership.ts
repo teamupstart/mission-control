@@ -278,7 +278,9 @@ export class RepositoryOwnership {
     });
   }
   /** Transfer a reservation to the verified publication in the claim transaction.
-   * Keep the allocation marker so its pending slot is still protected on replay. */
+   * Keep the allocation marker so its pending slot is still protected on replay.
+   * A confirmed removal leaves the old manifest identity until cleanup finishes
+   * or a new publication supersedes it. The filesystem can reuse that inode first. */
   adoptAbandonedPublication(digest: string, published: DirectoryIdentity) {
     return this.store.transact(db => db.prepare(`UPDATE workflow_repository_digest_removals
       SET rollback_phase='adopted', byte_count=0, cleanup_error=NULL, cleanup_attempted_at=NULL
@@ -286,7 +288,12 @@ export class RepositoryOwnership {
         AND rollback_phase='reserved' AND transit_guard IS NULL AND directory_removed=0 AND EXISTS (
           SELECT 1 FROM workflow_repository_manifest_objects m JOIN workflow_repository_artifacts a ON a.digest=m.digest
           WHERE m.digest=workflow_repository_digest_removals.digest AND m.published_device=workflow_repository_digest_removals.device
-            AND m.published_inode=workflow_repository_digest_removals.inode)`)
+            AND m.published_inode=workflow_repository_digest_removals.inode
+            AND NOT EXISTS (
+              SELECT 1 FROM workflow_repository_digest_removals retired
+              WHERE retired.digest=m.digest AND retired.superseded=0 AND retired.directory_removed=1
+                AND retired.device=m.published_device AND retired.inode=m.published_inode
+            ))`)
       .run(digest, String(published.dev), String(published.ino)).changes > 0);
   }
   private recordManifestObjects(digest: string, manifest: Manifest, published?: DirectoryIdentity) {

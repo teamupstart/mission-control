@@ -501,6 +501,8 @@ export interface PrSnapshot {
   mergedCiWitness?: MergedCiWitness;
   state: "OPEN" | "CLOSED" | "MERGED";
   headSha: string;
+  /** The root tree when GitHub returned the commit identified by headRefOid. */
+  headTreeOid?: string;
   /**
    * The branch the pull request is opened FROM, or "" when GitHub did not report one.
    *
@@ -510,6 +512,8 @@ export interface PrSnapshot {
    * lets downstream stages run.
    */
   headRefName: string;
+  /** Owner and repository of the source branch when GitHub reports one. */
+  headRepository?: string | null;
   /**
    * The branch the pull request targets, the repository's default branch, and the merge
    * commit once it merged. Read for stacked pull requests: the merge gate's base checks, the
@@ -613,6 +617,7 @@ export type IssueCommentSnapshot = z.infer<typeof IssueCommentSchema>;
 export interface IssueCommentPage {
   comments: IssueCommentSnapshot[];
   pageInfo: ThreadPageInfo;
+  publication?: { headSha: string; state: PrSnapshot["state"] };
   error?: string | null;
   responseBytes?: number;
 }
@@ -622,9 +627,9 @@ const ISSUE_COMMENT_FIELDS = `nodes{ id url body updatedAt author{ __typename lo
 const PR_QUERY = (includeCodeRabbitComments: boolean) => `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      state headRefOid headRefName isDraft title body createdAt mergeable reviewDecision
+      state headRefOid headRefName headRepository{nameWithOwner} isDraft title body createdAt mergeable reviewDecision
       baseRefName baseRefOid mergeCommit{ oid } mergedAt repository{ defaultBranchRef{ name } }
-      commits(last:1){ nodes{ commit{ oid statusCheckRollup{ state ${CHECK_CONTEXTS} } } } }
+      commits(last:1){ nodes{ commit{ oid tree{ oid } statusCheckRollup{ state ${CHECK_CONTEXTS} } } } }
       reviewThreads(first:${GITHUB_PAGE_SIZE}){
         nodes{
           id isResolved path
@@ -667,6 +672,7 @@ const THREAD_PAGE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$afte
 
 const ISSUE_COMMENT_PAGE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String!){
   repository(owner:$owner,name:$name){ pullRequest(number:$number){
+    headRefOid state
     comments(first:${GITHUB_PAGE_SIZE},after:$after){ ${ISSUE_COMMENT_FIELDS} }
   } }
 }`;
@@ -789,15 +795,20 @@ function toSnapshot(pr: Record<string, unknown>, state: PrSnapshot["state"]): Pr
   const firstThreads = threadPage(pr.reviewThreads);
   const headCommit = (
     ((pr.commits as { nodes?: unknown[] } | undefined)?.nodes ?? []) as {
-      commit?: { statusCheckRollup?: { state?: unknown; contexts?: unknown } | null };
+      commit?: { oid?: unknown; tree?: { oid?: unknown } | null; statusCheckRollup?: { state?: unknown; contexts?: unknown } | null };
     }[]
   )[0]?.commit;
   const createdAt = Date.parse(String(pr.createdAt ?? ""));
+  const headRepository = (pr.headRepository as { nameWithOwner?: unknown } | null)?.nameWithOwner;
+  const headSha = typeof pr.headRefOid === "string" ? pr.headRefOid : "";
+  const headTreeOid = headCommit?.oid === headSha ? headCommit.tree?.oid : undefined;
   return {
     state,
     ...(ci ? { mergedCiWitness: ci } : {}),
-    headSha: typeof pr.headRefOid === "string" ? pr.headRefOid : "",
+    headSha,
+    ...(typeof headTreeOid === "string" ? { headTreeOid } : {}),
     headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
+    headRepository: typeof headRepository === "string" ? headRepository : null,
     ...refFields(pr),
     title: typeof pr.title === "string" ? pr.title : "",
     body: typeof pr.body === "string" ? pr.body : "",
@@ -829,16 +840,15 @@ function toSnapshot(pr: Record<string, unknown>, state: PrSnapshot["state"]): Pr
 /** The base, default branch and merge commit of one GraphQL pull request node. */
 function refFields(
   pr: Record<string, unknown>,
-): { baseRefName: string; baseSha: string; defaultBranch: string; mergeCommitSha: string | null; mergedAt: number | null } {
+): { baseRefName: string; baseSha: string; defaultBranch: string; defaultBranchSha?: string; mergeCommitSha: string | null; mergedAt: number | null } {
   const mergeCommit = (pr.mergeCommit as { oid?: unknown } | null | undefined)?.oid;
-  const defaultBranch = (
-    (pr.repository as { defaultBranchRef?: { name?: unknown } | null } | null | undefined)?.defaultBranchRef
-  )?.name;
+  const ref = (pr.repository as { defaultBranchRef?: { name?: unknown; target?: { oid?: unknown } } } | null)?.defaultBranchRef;
   const mergedAt = typeof pr.mergedAt === "string" ? Date.parse(pr.mergedAt) : Number.NaN;
   return {
     baseRefName: typeof pr.baseRefName === "string" ? pr.baseRefName : "",
     baseSha: typeof pr.baseRefOid === "string" ? pr.baseRefOid : "",
-    defaultBranch: typeof defaultBranch === "string" ? defaultBranch : "",
+    defaultBranch: typeof ref?.name === "string" ? ref.name : "",
+    ...(typeof ref?.target?.oid === "string" ? { defaultBranchSha: ref.target.oid } : {}),
     mergeCommitSha: typeof mergeCommit === "string" && mergeCommit ? mergeCommit : null,
     mergedAt: Number.isFinite(mergedAt) ? mergedAt : null,
   };
@@ -856,10 +866,13 @@ export interface PrRefs {
   isDraft: boolean;
   headSha: string;
   headRefName: string;
+  headRepository?: string | null;
   baseRefName: string;
   /** The base branch's tip. Optional only so hand-built fixtures stay valid. */
   baseSha?: string;
   defaultBranch: string;
+  /** Current repository default tip, distinct from a merged PR's historical baseSha. */
+  defaultBranchSha?: string;
   mergeCommitSha: string | null;
   /** When it merged (epoch ms). Optional only so hand-built fixtures stay valid. */
   mergedAt?: number | null;
@@ -868,8 +881,8 @@ export interface PrRefs {
 const PR_REFS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      state isDraft headRefOid headRefName baseRefName baseRefOid mergeCommit{ oid } mergedAt
-      repository{ defaultBranchRef{ name } }
+      state isDraft headRefOid headRefName headRepository{ nameWithOwner } baseRefName baseRefOid mergeCommit{ oid } mergedAt
+      repository{ defaultBranchRef{ name target{ oid } } }
     }
   }
 }`;
@@ -901,11 +914,13 @@ export async function fetchPrRefs(
     if (typeof pr.headRefOid !== "string" || !pr.headRefOid || typeof pr.isDraft !== "boolean") {
       return { ok: false, error: "the pull request head was not reported" };
     }
+    const headRepository = (pr.headRepository as { nameWithOwner?: unknown } | null)?.nameWithOwner;
     return {
       ok: true,
       value: {
         state,
         isDraft: pr.isDraft,
+        headRepository: typeof headRepository === "string" ? headRepository : null,
         headSha: pr.headRefOid,
         headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
         ...refFields(pr),
@@ -1216,7 +1231,10 @@ export async function fetchIssueCommentPage(
     if (json.errors?.length) return { ok: false, error: "graphql: could not read issue comments" };
     const pr = json.data?.repository?.pullRequest;
     if (!pr) return { ok: false, error: "no such pull request" };
-    return { ok: true, value: { ...issueCommentPage(pr.comments), responseBytes: utf8Bytes(res.stdout) } };
+    const publication = typeof pr.headRefOid === "string"
+      && (pr.state === "OPEN" || pr.state === "CLOSED" || pr.state === "MERGED")
+      ? { headSha: pr.headRefOid, state: pr.state } as IssueCommentPage["publication"] : undefined;
+    return { ok: true, value: { ...issueCommentPage(pr.comments), publication, responseBytes: utf8Bytes(res.stdout) } };
   } catch {
     return { ok: false, error: "could not parse gh issue-comment output" };
   }
@@ -1381,6 +1399,7 @@ export function ourThreads(snapshot: PrSnapshot, login: string | null): Map<stri
       fingerprint: marker.fingerprint,
       threadId: t.id,
       isResolved: t.isResolved,
+      ...(first.url ? { rootCommentUrl: first.url } : {}),
     });
   }
   return out;

@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
-import { claimNextPendingTurn, createPendingTurn, openDb, retireDeliveredPendingTurnKey } from "../src/server/db.ts";
-import type { AnnouncementJob } from "../src/server/voice/speech.ts";
+import { claimNextPendingTurn, createPendingTurn, getAppConfig, openDb, retireDeliveredPendingTurnKey, setAppConfig } from "../src/server/db.ts";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
+import type { AnnouncementJob, VoiceSynthesizer } from "../src/server/voice/speech.ts";
 import { REPLY_DAY_MS, REPLY_IN_CONVERSATION, REPLY_IN_INBOX, REPLY_MORE_IN_INBOX } from "../src/shared/voice-replies.ts";
-import { announcementKey } from "../src/shared/voice-announcements.ts";
+import { ANNOUNCEMENT_FRESH_MS, announcementKey } from "../src/shared/voice-announcements.ts";
+import { deferred } from "./helpers/deferred.ts";
+import { fixtureVoiceSupervisor } from "./helpers/voice-supervisor.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Voice replies in the inbox, Phase 2 (`voice-inbox-replies`): every row of the plan's filing
 // table, driven through the real confirmation point (`admitWrittenAnswer`) with the speech
@@ -37,12 +43,19 @@ test("always files even a complete reply; unspoken files an incomplete one with 
   request(f, "incomplete", { takeaway: "CI passed on the branch." });
   assert.equal(play(f.jobs[0]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX);
   assert.equal(state("incomplete"), "filed", "covers absent");
-  request(f, "vetoed", { takeaway: "CI passed on the branch.", covers: true, written: "CI passed. The log is at https://ci.example.com/1." });
+  request(f, "vetoed", { takeaway: "CI passed on the branch.", covers: true, written: "CI passed.\n```\nnpm test\n```" });
   assert.equal(play(f.jobs[1]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX);
-  assert.equal(state("vetoed"), "filed", "covers vetoed by a link");
+  assert.equal(state("vetoed"), "filed", "covers vetoed by a fenced code block");
+  request(f, "formatted-complete", {
+    takeaway: "Done. I opened the archived scout report in your default browser.",
+    covers: true,
+    written: "Opened the archived scout report (report.html) in your default browser via [the link](https://ci.example.com/1).",
+  });
+  assert.equal(play(f.jobs[2]!, "finished"), "Done. I opened the archived scout report in your default browser.");
+  assert.equal(state("formatted-complete"), undefined, "formatted written reply with covers suppresses under unspoken");
   setVoiceConfig({ spokenReplies: { replyFiling: "always" } });
   request(f, "always", { takeaway: "CI passed on the branch.", covers: true });
-  assert.equal(play(f.jobs[2]!, "finished"), "CI passed on the branch.");
+  assert.equal(play(f.jobs[3]!, "finished"), "CI passed on the branch.");
   assert.equal(state("always"), "filed");
 });
 
@@ -61,13 +74,13 @@ test("the generic cue names the inbox and files; covers cannot make a cue comple
 
 test("completeness is judged on the whole written final, not the stored 64 KiB", async t => {
   const f = await fixture(t);
-  const long = "CI passed on the branch. ".repeat(3000) + "The log is at https://ci.example.com/1.";
+  const long = "CI passed on the branch. ".repeat(3000) + "\n```\nnpm test\n```";
   request(f, "long", { takeaway: "CI passed on the branch.", covers: true, written: long });
-  assert.equal(play(f.jobs[0]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX, "the link past the cut still vetoes covers");
+  assert.equal(play(f.jobs[0]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX, "a fenced block past the cut still vetoes covers");
   assert.equal(state("long"), "filed");
   const stored = f.replies.get("long")!;
   assert.equal(stored.truncated, true);
-  assert.ok(!stored.text.includes("https://"), "the stored text keeps only its first 64 KiB");
+  assert.ok(!stored.text.includes("```"), "the stored text keeps only its first 64 KiB");
 });
 
 test("a Replies mute made while a line waits changes where the line points, and the Reply still files", async t => {
@@ -135,6 +148,22 @@ test("covers attests only the takeaway the line plays: an earlier one Phase 1 ke
 test("deleted Reply text leaves the write-ahead log: one checkpoint follows deletes close together", async t => {
   const f = await fixture(t);
   const checkpoint = () => f.timers.filter(timer => timer.ms === 1_000 && !timer.cleared);
+  // Fire the startup timer first so it cannot stand in for the one the deletes schedule.
+  const [startup] = checkpoint();
+  assert.ok(startup);
+  startup.cleared = true;
+  startup.fn();
+  // Under load that checkpoint can come back busy (the database's checkpoint worker holds a read),
+  // and its 30 s retry would then rightly absorb the deletes below instead of a fresh 1 s timer.
+  // Settle it first, so the deletes are what schedule the checkpoint this test counts.
+  const retries = () => f.timers.filter(timer => timer.ms === 30_000 && !timer.cleared);
+  for (let attempt = 0; retries().length > 0 && attempt < 50; attempt++) {
+    const retry = retries()[0]!;
+    retry.cleared = true;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    retry.fn();
+  }
+  assert.equal(retries().length, 0, "the startup checkpoint ran before the deletes");
   request(f, "spoken-1", { takeaway: "CI passed on the branch.", covers: true });
   request(f, "spoken-2", { takeaway: "CI passed on the branch.", covers: true });
   play(f.jobs[0]!, "finished");
@@ -143,8 +172,20 @@ test("deleted Reply text leaves the write-ahead log: one checkpoint follows dele
   assert.equal(state("spoken-2"), undefined);
   assert.equal(checkpoint().length, 1, "two discards share one scheduled checkpoint");
   const wal = openDb().location() + "-wal";
+  assert.ok(statSync(wal).size > 0, "the deletes have written frames");
   checkpoint()[0]!.fn();
-  assert.equal((await import("node:fs")).statSync(wal).size, 0, "the log holding the deleted frames is truncated");
+  // The database's own checkpoint worker reads the log on a second connection, so under load
+  // TRUNCATE can come back busy; the manager then schedules its 30 s retry. Run that retry once the
+  // worker lets go. Each size check follows a checkpoint with no yield in between, so unrelated
+  // writes cannot refill the log first.
+  for (let attempt = 0; retries().length > 0 && attempt < 50; attempt++) {
+    const retry = retries()[0]!;
+    retry.cleared = true;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    retry.fn();
+  }
+  assert.equal(retries().length, 0, "a busy checkpoint is retried until it runs");
+  assert.equal(statSync(wal).size, 0, "the log holding the deleted frames is truncated");
 
   // A checkpoint still pending when the daemon stopped is lost with it: the next start schedules one
   // even when its sweep deletes nothing.
@@ -206,8 +247,27 @@ test("the outcome deadline files a line that never settles, and a restart files 
   assert.equal(state("restart"), "filed");
 });
 
-test("scope: each value admits exactly its requests (R8)", async t => {
+test("an unset scope reads as spoken requests only: a typed request whose line was handed off files nothing, a spoken one files", async t => {
   const f = await fixture(t);
+  // Nothing stored for the scope, as on an install that never chose one.
+  const stored = getVoiceConfig();
+  const { replyScope: _unset, ...unset } = stored.spokenReplies;
+  setAppConfig(APP_CONFIG_ENTRIES.voice, { ...stored, spokenReplies: unset });
+  assert.equal("replyScope" in (getAppConfig(APP_CONFIG_ENTRIES.voice) as { spokenReplies: object }).spokenReplies, false);
+  assert.equal(getVoiceConfig().spokenReplies.replyScope, "voice");
+  request(f, "typed-cued-default", { kind: "work", channel: "typed" });
+  openDb().prepare("INSERT INTO voice_announcements (event_key, claimed_at, handed_at) VALUES (?, 1, 2)")
+    .run(announcementKey.final("session:" + f.sessionId, "typed-cued-default"));
+  assert.equal(play(f.jobs.at(-1)!, "finished"), REPLY_IN_CONVERSATION, "out of scope: the cue says the conversation");
+  assert.equal(state("typed-cued-default"), undefined, "handed off, but typed: no Reply");
+  request(f, "spoken-default", { kind: "work", channel: "voice" });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), REPLY_IN_INBOX);
+  assert.equal(state("spoken-default"), "filed");
+  assert.deepEqual(listed(f), ["spoken-default"]);
+});
+
+test("scope: each value admits exactly its requests (R8)", async t => {
+  const f = await fixture(t, { replyScope: "voice-and-cued" });
   const typedCue = (id: string) => {
     request(f, id, { kind: "work", channel: "typed" });
     return f.jobs.at(-1)!;
@@ -242,6 +302,313 @@ test("one row per request: a retried notification or staging call keeps the firs
   assert.equal(f.replies.get("once")?.text, "CI passed on the branch.");
   assert.equal(f.events.filter(event => event.type === "voice_reply_upsert").length, 1);
 });
+
+async function deliveredConversation(t: test.TestContext, requestId: string) {
+  const { conversationRequest } = await import("./helpers/conversation-request.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const f = await fixture(t, { replyScope: "voice" });
+  const text = "Did CI pass?";
+  const call = conversationRequest(t, f.registry, f.sessionId, requestId, text, (turn, queued) => {
+    queued(turn.utterance.id);
+    return "sent";
+  }, () => voiceStateStore.speech);
+  deliverConversationRow(f, requestId, text);
+  return { f, call };
+}
+
+function deliverConversationRow(f: Awaited<ReturnType<typeof fixture>>, requestId: string, text: string) {
+  const queued = createPendingTurn({ noteKey: f.sessionId, id: requestId, text, spokenWords: text, now: Date.now(),
+    operatorTarget: { sessionId: f.sessionId, answerPolicy: "conversation" } });
+  const turn = claimNextPendingTurn(f.sessionId, Date.now(), queued, words => words)!;
+  retireDeliveredPendingTurnKey(requestId, turn.revision, Date.now(), null, f.sessionId, f.identity);
+}
+
+for (const [evidence, label] of [
+  ["unstaged-single-input", "an unstaged single-input"],
+  ["turn-only", "a freshly staged turn-only"],
+] as const) {
+  test(`${label} final in a live conversation files once and offers only the failure cue`, async t => {
+    const { stageWrittenReply, verifiedAnswerDelivery } = await import("../src/server/voice/direct-answer-records.ts");
+    const requestId = "conversation-" + evidence;
+    const { f, call } = await deliveredConversation(t, requestId);
+    const final = { recordId: requestId + "-final", text: "All four checks passed on the branch.\n\n<spoken>CI passed.</spoken>" };
+    if (evidence === "turn-only") {
+      const proposal = { requestId, kind: "information", final: true, writtenAnswer: final.text, takeaway: "CI passed." } as const;
+      assert.ok(stageWrittenReply(f.sessionId, f.identity, proposal, null, null, call)?.receipt);
+      f.replies.stage(f.sessionId, requestId, proposal);
+      assert.equal(state(requestId), "staged");
+    }
+    // The transcript supplies only turn evidence, even if the proposed prose matches.
+    openDb().prepare(`UPDATE operator_request_deliveries SET final_record_id = ?, final_evidence = ?, receipt = NULL
+      WHERE request_id = ?`).run(final.recordId, evidence, requestId);
+    const row = verifiedAnswerDelivery(f.sessionId, requestId)!;
+    if (evidence === "turn-only") assert.ok(row.staged_at !== null && Date.now() - row.staged_at < ANNOUNCEMENT_FRESH_MS);
+    else assert.equal(row.staged_at, null);
+    assert.ok(call.guidance(f.sessionId, requestId));
+    const before = f.jobs.length;
+    const admit = () => admitWrittenAnswer(f.registry, f.sessionId, requestId, evidence, final, f.replies, () => call);
+    admit();
+    assert.equal(state(requestId), "filed");
+    admit();
+    assert.deepEqual(listed(f), [requestId]);
+    assert.equal(f.replies.get(requestId)?.text, final.text);
+    assert.equal(f.events.filter(event => event.type === "voice_reply_upsert" && event.reply.id === requestId).length, 1);
+    assert.deepEqual(f.jobs.slice(before).map(job => job.render()), ["I couldn’t get a spoken answer."]);
+    assert.equal(call.current?.sessionId, f.sessionId);
+  });
+}
+
+async function verifiedConversation(t: test.TestContext, requestId: string, coordinator: "live" | "retired" | "absent", covers = true) {
+  const { f, call } = await deliveredConversation(t, requestId);
+  return verifyConversationReply({ f, call }, requestId, coordinator, covers, "CI passed.");
+}
+
+async function verifyConversationReply({ f, call }: Awaited<ReturnType<typeof deliveredConversation>>, requestId: string,
+  coordinator: "live" | "retired" | "absent", covers: boolean, takeaway: string) {
+  const { bindWrittenReply, stageWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
+  const { toMessage } = await import("../src/server/harness/claude/transcript.ts");
+  const { parseWrittenReply } = await import("../src/shared/voice-direct-answers.ts");
+  const writtenAnswer = "All four checks passed on the branch.\n\n<spoken>" + takeaway + "</spoken>";
+  const proposal = { requestId, kind: "information", final: true, writtenAnswer, takeaway, covers } as const;
+  const receipt = stageWrittenReply(f.sessionId, f.identity, proposal, null, null, call)?.receipt;
+  assert.ok(receipt);
+  f.replies.stage(f.sessionId, requestId, proposal);
+  assert.equal(state(requestId), "staged");
+  if (coordinator !== "live") {
+    assert.equal(call.change({ action: "end", sessionId: f.sessionId, generation: call.epoch }), null);
+    assert.equal(call.current, null);
+  }
+
+  const recordId = requestId + "-final";
+  const native = toMessage({ type: "assistant", uuid: recordId, message: {
+    role: "assistant", stop_reason: "end_turn", content: writtenAnswer + "\n\n[mission-control:final receipt=" + receipt + "]",
+  } })!;
+  assert.equal(bindWrittenReply(f.identity, native), requestId);
+  const final = { recordId: native.id, text: parseWrittenReply(native.text)!.answer };
+  const admit = () => admitWrittenAnswer(f.registry, f.sessionId, requestId, "receipt", final, f.replies,
+    () => coordinator === "absent" ? undefined : call);
+  return { f, call, writtenAnswer, final, admit };
+}
+
+test("two verified finals in one work cycle speak once and preserve both written replies", async t => {
+  const { VoiceUtteranceSchema } = await import("../src/shared/voice-routing.ts");
+  const ids = ["shared-cycle-first", "shared-cycle-second"] as const;
+  const { f, call } = await deliveredConversation(t, ids[0]);
+  setVoiceConfig({ spokenReplies: { replyFiling: "always" } });
+  const input = VoiceUtteranceSchema.parse({ id: ids[1], text: "Check the logs.", backend: "sherpa-onnx", capturedAt: 20 });
+  const turn = call.input.complete(4, 5, input, "fixture", call.epoch, call.current);
+  assert.ok(turn && call.accept(turn, null));
+  deliverConversationRow(f, input.id, input.text);
+  for (const id of ids) call.delivered(f.sessionId, id, 7);
+  const first = await verifyConversationReply({ f, call }, ids[0], "live", true, "CI passed.");
+  const second = await verifyConversationReply({ f, call }, ids[1], "live", true, "The logs are clean.");
+  const before = f.jobs.length;
+  first.admit();
+  second.admit();
+  assert.equal(f.jobs.length, before + 1);
+  assert.equal(play(f.jobs[before]!, "finished"), "CI passed.");
+  assert.equal(f.replies.get(ids[0])?.text, first.writtenAnswer);
+  assert.equal(f.replies.get(ids[1])?.text, second.writtenAnswer);
+  assert.deepEqual(listed(f).sort(), ids);
+  assert.ok(ids.every(id => !call.hasGrant(f.sessionId, id)));
+});
+
+test("a verified final from the wrong work episode files in full without speaking or consuming the current grant", async t => {
+  const requestId = "conversation-wrong-episode";
+  const { f, call, writtenAnswer, final, admit } = await verifiedConversation(t, requestId, "live");
+  const generation = call.epoch;
+  const guidance = call.guidance(f.sessionId, requestId);
+  assert.ok(guidance);
+  assert.equal(call.current?.identity, f.identity);
+  const before = f.jobs.length;
+  const filing = f.replies.confirm(f.sessionId, requestId, final, "receipt", "CI passed.");
+  assert.ok(filing);
+
+  call.final(f.sessionId, requestId, f.identity + "-previous", final.text, filing);
+  assert.equal(state(requestId), "filed");
+  assert.equal(f.replies.get(requestId)?.text, writtenAnswer);
+  assert.equal(f.jobs.length, before);
+  assert.equal(call.current?.sessionId, f.sessionId);
+  assert.equal(call.epoch, generation);
+  assert.equal(call.guidance(f.sessionId, requestId), guidance);
+
+  // Admit the same native final with the caller identity from the original delivery.
+  admit();
+  assert.deepEqual(f.jobs.slice(before).map(job => job.render()), ["CI passed."]);
+  assert.equal(call.guidance(f.sessionId, requestId), null);
+  assert.equal(f.events.filter(event => event.type === "voice_reply_upsert" && event.reply.id === requestId).length, 1);
+});
+
+for (const { replyFiling, outcome, covers, files } of [
+  { replyFiling: "unspoken", outcome: "finished", covers: true, files: false },
+  { replyFiling: "unspoken", outcome: "finished", covers: false, files: true },
+  { replyFiling: "unspoken", outcome: "stopped", covers: true, files: true },
+  { replyFiling: "always", outcome: "finished", covers: true, files: true },
+  { replyFiling: "always", outcome: "stopped", covers: true, files: true },
+] as const) {
+  const result = files ? "files the full reply once" : "leaves no inbox reply";
+  test(`verified conversation playback ${outcome} with ${replyFiling} filing and covers=${covers} ${result}`, async t => {
+    const requestId = `conversation-${replyFiling}-${outcome}-${covers}`;
+    const { f, call, writtenAnswer, admit } = await verifiedConversation(t, requestId, "live", covers);
+    setVoiceConfig({ spokenReplies: { replyFiling } });
+    const updates = () => f.events.filter(event => event.type === "voice_reply_upsert" && event.reply.id === requestId);
+    const before = f.jobs.length;
+    admit();
+    assert.equal(state(requestId), "awaiting-outcome");
+    assert.equal(f.jobs.length, before + 1);
+    const job = f.jobs[before]!;
+    assert.equal(job.conversation, call.epoch);
+    assert.equal(job.render(), "CI passed.");
+    assert.equal(job.checkHandoff?.(), true);
+    job.handedOff!();
+    job.playbackStarted!(`job-${f.jobs.length}`);
+    assert.equal(state(requestId), "awaiting-outcome");
+    assert.deepEqual(listed(f), []);
+    assert.equal(updates().length, 0);
+
+    job.settled!(outcome);
+    assert.equal(state(requestId), files ? "filed" : undefined);
+    assert.deepEqual(listed(f), files ? [requestId] : []);
+    assert.equal(f.replies.get(requestId)?.text, files ? writtenAnswer : undefined);
+    assert.equal(updates().length, files ? 1 : 0);
+  });
+}
+
+async function conversationPlayback(t: test.TestContext, requestId: string, synthesize: VoiceSynthesizer["synthesize"]) {
+  const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+  const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { f, call, writtenAnswer, admit } = await verifiedConversation(t, requestId, "live");
+  const { instance } = fixtureVoiceSupervisor("dev");
+  const manager = new VoiceSpeechManager({
+    directory: join(tempDir("conversation-synthesis-"), "voice"), now: Date.now, changed() {}, claims: announcementClaims,
+    conversation: () => call.current?.generation,
+    target: (_purpose, voice) => voice ? { instance, voice } : null,
+    synthesizer: { warm() {}, stop() {}, synthesize },
+  });
+  manager.announced.add(instance);
+  t.after(() => manager.dispose());
+  t.mock.getter(voiceStateStore, "speech", () => manager);
+  const observations: string[][] = [];
+  call.observe(({ jobId, outcome }) => observations.push([jobId, outcome]));
+  const updates = () => f.events.filter(event => event.type === "voice_reply_upsert" && event.reply.id === requestId);
+  return { f, call, writtenAnswer, admit, instance, manager, observations, updates, announcementClaims };
+}
+
+async function readyReplyBeforeExpiry(t: test.TestContext, requestId: string) {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const playback = await conversationPlayback(t, requestId, async () => ({ wav: new Uint8Array([1]), durationMs: 30 }));
+  const { f, call, admit, instance, manager, updates } = playback;
+  const connected = call.current;
+  assert.equal(connected?.sessionId, f.sessionId);
+  // Reach the last fresh millisecond before the listener's playback timeout starts.
+  now += ANNOUNCEMENT_FRESH_MS - 1;
+  admit();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const job = manager.live;
+  assert.ok(job);
+  assert.equal(job.text, "CI passed.");
+  assert.equal(job.state, "ready");
+  assert.deepEqual(manager.speak(instance), { id: job.id, kind: "audio", durationMs: 30 });
+  assert.equal(state(requestId), "awaiting-outcome");
+  assert.equal(updates().length, 0);
+  return { ...playback, connected, job, expire() { now++; } };
+}
+
+test("a verified conversation reply started one millisecond before its freshness deadline survives audio and start retries at expiry", async t => {
+  const { manager, job, instance, observations, expire } = await readyReplyBeforeExpiry(t, "conversation-last-fresh-start");
+  assert.deepEqual(manager.audio(job.id, instance), new Uint8Array([1]));
+  assert.deepEqual(observations, []);
+  assert.equal(manager.event(job.id, instance, "started"), "accepted");
+  assert.deepEqual(observations, [[job.id, "started"]]);
+  expire();
+  assert.deepEqual(manager.audio(job.id, instance), new Uint8Array([1]));
+  assert.deepEqual(manager.speak(instance), { id: job.id, kind: "audio", durationMs: 30 });
+  assert.equal(manager.event(job.id, instance, "started"), "accepted");
+  assert.equal(manager.live?.id, job.id);
+  assert.equal(manager.live?.state, "speaking");
+  assert.deepEqual(observations, [[job.id, "started"]]);
+  assert.equal(manager.event(job.id, instance, "ended", "finished"), "accepted");
+  assert.deepEqual(observations, [[job.id, "started"], [job.id, "finished"]]);
+});
+
+for (const boundary of ["audio fetch", "audio retry before start", "playback start"] as const) {
+  test(`a verified conversation reply reaching its freshness deadline before ${boundary} stops and files the full answer once`, async t => {
+    const requestId = "conversation-expired-before-" + boundary.replaceAll(" ", "-");
+    const { f, call, writtenAnswer, instance, manager, observations, updates, connected, job, expire } =
+      await readyReplyBeforeExpiry(t, requestId);
+
+    if (boundary !== "audio fetch") assert.deepEqual(manager.audio(job.id, instance), new Uint8Array([1]));
+    expire();
+    if (boundary === "playback start") {
+      assert.equal(manager.event(job.id, instance, "started"), "stopping");
+    } else {
+      assert.equal(manager.audio(job.id, instance), undefined);
+    }
+    assert.deepEqual(manager.speak(instance), { id: job.id, stop: true });
+    assert.deepEqual(observations, []);
+    assert.equal(state(requestId), "awaiting-outcome");
+    assert.equal(updates().length, 0);
+    assert.equal(manager.event(job.id, instance, "ended", "stopped"), "accepted");
+    assert.deepEqual(observations, [[job.id, "stopped"]]);
+    assert.equal(call.current, connected);
+    assert.equal(state(requestId), "filed");
+    assert.deepEqual(listed(f), [requestId]);
+    assert.equal(f.replies.get(requestId)?.text, writtenAnswer);
+    assert.equal(updates().length, 1);
+  });
+}
+
+test("synthesis failure after conversation reply admission files the full answer once without starting playback", async t => {
+  const requestId = "conversation-synthesis-failure";
+  const failure = deferred();
+  const attempts: string[] = [];
+  const { f, writtenAnswer, admit, manager, observations, updates, announcementClaims } =
+    await conversationPlayback(t, requestId, async text => {
+      attempts.push(text);
+      await failure.promise;
+      throw new Error("Fixture synthesis failure");
+    });
+
+  admit();
+  const job = manager.live;
+  assert.ok(job);
+  assert.equal(job.state, "preparing");
+  assert.deepEqual(attempts, ["CI passed."]);
+  assert.equal(state(requestId), "awaiting-outcome");
+  assert.equal(updates().length, 0);
+
+  failure.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(attempts, ["CI passed.", "CI passed."]);
+  assert.deepEqual(observations, [[job.id, "failed"]]);
+  assert.equal(announcementClaims.handedOff(announcementKey.final("session:" + f.sessionId, requestId)), false);
+  assert.equal(manager.live, null);
+  assert.equal(state(requestId), "filed");
+  assert.deepEqual(listed(f), [requestId]);
+  assert.equal(f.replies.get(requestId)?.text, writtenAnswer);
+  assert.equal(updates().length, 1);
+});
+
+async function verifyFilingAfterHangup(t: test.TestContext, coordinator: "retired" | "absent") {
+  const requestId = "conversation-after-hangup-" + coordinator;
+  const { f, writtenAnswer, admit } = await verifiedConversation(t, requestId, coordinator);
+  const before = f.jobs.length;
+  admit();
+  assert.equal(state(requestId), "filed");
+  admit();
+  assert.deepEqual(listed(f), [requestId]);
+  assert.equal(f.replies.get(requestId)?.text, writtenAnswer);
+  assert.equal(f.events.filter(event => event.type === "voice_reply_upsert" && event.reply.id === requestId).length, 1);
+  assert.equal(f.jobs.length, before);
+}
+
+test("a verified conversation final after ordinary hangup files the full reply once and opens no playback",
+  t => verifyFilingAfterHangup(t, "retired"));
+
+test("a verified conversation final without its coordinator files the full reply once and opens no playback",
+  t => verifyFilingAfterHangup(t, "absent"));
 
 test("an unstaged single-input final files with no spoken version (R7)", async t => {
   const f = await fixture(t);

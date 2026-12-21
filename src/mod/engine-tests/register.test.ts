@@ -11,7 +11,7 @@ const HEALTH = (on) => JSON.stringify({ ok: true, service: 'mission-control', ve
 const registration = (minModApi, n = 0) => JSON.stringify({
   sessionId: 's1', repoRoot: '/repo' + n, created: true, offerLauncher: false,
   counts: { running: 0, waiting: 1 }, daemonVersion: '2.3.0', minModApi, dashboardUrl: 'http://127.0.0.1:7317/',
-  banner: ['◆ Mission Control   ● Claude Code', 'Dispatch, check on and answer tasks without leaving this session', '0 running | 1 waiting on you | /mission-dispatch opens the menu'],
+  banner: ['◆ Mission Control   ● Claude Code', 'Dispatch, check on and answer tasks without leaving this session', '0 running | 1 waiting on you | /mission-control-dispatch opens the menu'],
 })
 const INBOX = JSON.stringify({
   items: [{ taskId: 'mc-1', title: 'logging cleanup', kind: 'ship', state: 'waiting', origin: 'home-session', changedAt: 1, canMessage: true, agent: 'claude', runtime: 'sdk',
@@ -304,260 +304,21 @@ test('the glance layer as drawn: banner, band with its 1 button, pane, and a toa
   expect(frame.bannerAfter.join(' ')).toMatch(/2 waiting/)
 })
 
-// ---------------------------------------------------------------- P11: the command, the tool, the nudge
-// The command, the tool and the intent nudge reach the flows through the real hooks module. Dialogs
-// (`$.ui.ask`) ride the engine's AskUserQuestion tool call, which this kit answers through a `tool.call`
-// hook; the tests near the end of this file complete a dispatch that way (a pick, and text typed under
-// Other) through the registered command. Tool execution on a post-permission host and the flows are
-// covered with the fake host in `test/home-dispatch-mod-flows.test.ts`.
+// ---------------------------------------------------------------- the draft marker
+// The flows are covered with the fake host in `test/home-dispatch-mod-flows.test.ts`.
 
 function dispatchWorld(on) {
   const seen = world(on, { flag: true })
-  seen.registered = []
-  seen.tools = []
-  on('command.register', (_, e) => { seen.registered.push(e.name); return { value: { command: e.name } } })
-  on('tool.register', (_, e) => {
-    const tool = `mcp__mission-control__${e.name}`
-    seen.tools.push({ name: e.name, tool })
-    return { value: { tool } }
-  })
   return seen
 }
 
-const COMMAND = (args) => ({ command: 'mission-dispatch', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 180 } })
-
-test('the command and the tool are registered, and the inbox argument opens the pane on Needs you', async ($, on) => {
+test('no slash command is registered', async ($, on) => {
+  const registered = []
   const seen = dispatchWorld(on)
+  on('command.register', (_, e) => { registered.push(e.name); return { value: { command: e.name } } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await settle(() => Boolean(seen.state.inbox))
-  expect(seen.registered).toEqual(['mission-dispatch'])
-  expect(seen.tools.map(({ name }) => name)).toEqual(['start_dispatch'])
-
-  const before = seen.openArgs.length
-  await $.command.run(COMMAND('inbox'))
-  await settle(() => seen.openArgs.length > before)
-  expect(seen.openArgs.at(-1).focus).toBe(true)
-})
-
-test('a denied start_dispatch sends no draft or context to the daemon', async ($, on) => {
-  const seen = dispatchWorld(on)
-  const tool = 'mcp__mission-control__start_dispatch'
-  on('tool.check', { tool }, () => ({ decision: 'deny', reason: 'Dispatch is blocked by policy' }))
-  // The test host supplies the permission stage that follows the mod's tool.call hook.
-  on('tool.call', { tool }, async ($, e) => {
-    const { tool: name, ...input } = e
-    const decision = await $.tool.check({ tool: name, input })
-    return { deny: decision.reason }
-  })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const outcome = await $.tool.call({ tool: seen.tools[0].tool, brief: 'a private brief', context: 'private conversation context' })
-  expect(seen.urls.some(url => url.includes('/dispatch/drafts'))).toBe(false)
-  expect(JSON.stringify(outcome)).toMatch(/blocked by policy/)
-})
-
-test('a host without tool.run directs the person to the slash command without creating a draft', async ($, on) => {
-  const seen = dispatchWorld(on)
-  const tool = 'mcp__mission-control__start_dispatch'
-  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
-  const text = 'mission-control registered the tool start_dispatch but no tool.call hook answered this call'
-  on('tool.call', { tool }, () => ({ isError: true, text, result: text }))
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const outcome = await $.tool.call({ tool: seen.tools[0].tool, brief: 'private brief', context: 'private context' })
-  expect(JSON.stringify(outcome)).toMatch(/person to run \/mission-dispatch/)
-  const nextPrompt = await $.prompt.submit({ text: 'run this in mission control', origin: { kind: 'composer' } })
-  expect(nextPrompt.context.join(' ')).toContain('/mission-dispatch')
-  expect(nextPrompt.context.join(' ')).not.toContain('start_dispatch')
-  expect(seen.urls.some(url => url.includes('/dispatch/drafts'))).toBe(false)
-})
-
-test('the intent nudge is attached only when the prompt names Mission Control with a verb', async ($, on) => {
-  const seen = dispatchWorld(on)
-  // The engine's own end of the prompt: it echoes what entered, as core does.
-  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const nudged = await $.prompt.submit({ text: 'run this in mission control', origin: { kind: 'composer' } })
-  expect(JSON.stringify(nudged)).toContain('Call start_dispatch with intent now')
-  const plain = await $.prompt.submit({ text: 'rename the helper', origin: { kind: 'composer' } })
-  expect(JSON.stringify(plain)).not.toContain('start_dispatch')
-})
-
-test('when the engine refuses prompt.fill, the description is asked in a dialog, not left to a log line (S12)', async ($, on) => {
-  const seen = dispatchWorld(on)
-  const asks = []
-  const fills = []
-  on('prompt.fill', (_, e) => { fills.push(e.text); return { isFilled: false } })
-  // `$.ui.ask` rides AskUserQuestion; dismissing it ends the flow, and the call itself is the proof.
-  on('tool.call', (_, e) => { if (e.tool === 'AskUserQuestion') asks.push(e); return { isError: true, result: 'dismissed', text: 'dismissed' } })
-  const draft = JSON.stringify({ draftId: 'd1', repoRoot: '/repo', kind: 'ship', kindLabel: 'ship', afterWork: 'None', afterWorkApplies: true, words: '', context: null, needs: ['description'], brief: '', text: 'Repo: /repo' })
-  seen.reply = (url) => url.endsWith('/dispatch/dispatch-options') ? JSON.stringify({ questions: [] })
-    : url.endsWith('/dispatch/drafts') ? draft
-    : url.endsWith('/confirm') ? JSON.stringify({ choice: 'cancel', taskId: null, started: false })
-    : undefined
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  await $.command.run(COMMAND('ship tidy logging'))
-  await settle(() => asks.length > 0)
-  expect(fills).toEqual(['/mission-dispatch '])
-  expect(JSON.stringify(asks[0])).toMatch(/What should this task do/)
-})
-
-test('the command stores the pane target before it opens the pane (tab, task row, or as it was)', async ($, on) => {
-  const seen = dispatchWorld(on)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const run = async (args) => {
-    const before = seen.openArgs.length
-    await $.command.run(COMMAND(args))
-    await settle(() => seen.openArgs.length > before)
-  }
-  await run('check')
-  expect(seen.state.paneTab).toBe('tasks')
-  expect(seen.state.selectedTaskId).toBe(null)
-  await run('mc-1')
-  expect(seen.state.paneTab).toBe('tasks')
-  expect(seen.state.selectedTaskId).toBe('mc-1')
-  expect(seen.state.paneView).toBe('item')
-  await run('inbox')
-  expect(seen.state.paneTab).toBe('needs-you')
-  expect(seen.state.selectedTaskId).toBe(null)
-  expect(seen.state.paneView).toBe('list')
-})
-
-test('a request held by the token read is not sent when the session ends meanwhile', async ($, on) => {
-  const seen = dispatchWorld(on)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  let release
-  const entered = new Promise((resolve) => { seen.onReadHeld = resolve })
-  seen.holdRead = new Promise((resolve) => { release = resolve })
-  const before = seen.urls.length
-  await $.command.run(COMMAND('ship add retries'))
-  // The command's request is inside the held token read: only now does ending the session exercise the guard.
-  await entered
-  await $.session.end({ reason: 'other', sessionId: 's1' })
-  release()
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  expect(seen.urls.slice(before).some((u) => u.includes('/dispatch/dispatch-options'))).toBe(false)
-})
-
-test('a pane open that finishes after its session ended is taken back, and writes no target', async ($, on) => {
-  const seen = dispatchWorld(on)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  let release
-  seen.holdOpen = new Promise((resolve) => { release = resolve })
-  const openedBefore = seen.opened.length
-  await $.command.run(COMMAND('inbox'))
-  await settle(() => seen.opened.length > openedBefore)
-  await $.session.end({ reason: 'other', sessionId: 's1' })
-  const closedBefore = seen.closed.length
-  release()
-  await settle(() => seen.closed.length > closedBefore)
-  // The late open is closed again: no pane stays visible for an ended session.
-  expect(seen.closed.length).toBe(closedBefore + 1)
-  expect(seen.order.at(-1)).toBe('close:end')
-})
-
-test('a stale pane open does not close the pane a replacement session opened, and does not retarget it', async ($, on) => {
-  const seen = dispatchWorld(on)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  let release
-  seen.holdOpen = new Promise((resolve) => { release = resolve })
-  const openedBefore = seen.opened.length
-  await $.command.run(COMMAND('check'))
-  await settle(() => seen.opened.length > openedBefore)
-  // The session is replaced while the open is pending; the replacement opens its own pane on Needs you.
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.opened.length >= openedBefore + 2)
-  const closedBefore = seen.closed.length
-  release()
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  expect(seen.closed.length).toBe(closedBefore)
-  expect(seen.state.paneTab).toBe('needs-you')
-})
-
-test('a pane target write in flight across a session replacement does not change the replacement\'s tab', async ($, on) => {
-  const seen = dispatchWorld(on)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  let release
-  seen.holdSet = new Promise((resolve) => { release = resolve })
-  seen.holdSetKey = 'paneTab'
-  // The task-row shortcut writes paneTab first; that write is held in flight.
-  await $.command.run(COMMAND('mc-1'))
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  seen.state.selectedTaskId = null
-  seen.state.paneView = 'list'
-  // The session is replaced while it is held. Its writes queue behind the one in flight.
-  const replacing = $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  release()
-  await replacing
-  await settle(() => seen.opened.length >= 2)
-  await new Promise((resolve) => setTimeout(resolve, 250))
-  // The old write lands first and the replacement's Needs you lands after it; nothing else of the old command's does.
-  expect(seen.state.paneTab).toBe('needs-you')
-  expect(seen.state.selectedTaskId).toBe(null)
-  expect(seen.state.paneView).toBe('list')
-})
-
-test('a stale pane open that finishes first does not close a replacement open still pending', async ($, on) => {
-  const seen = dispatchWorld(on)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  let releaseStale
-  let releaseReplacement
-  seen.holdOpens = [new Promise((resolve) => { releaseStale = resolve }), new Promise((resolve) => { releaseReplacement = resolve })]
-  const openedBefore = seen.opened.length
-  await $.command.run(COMMAND('inbox'))
-  await settle(() => seen.opened.length > openedBefore)
-  // The replacement starts and its own open is pending too.
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.opened.length >= openedBefore + 2)
-  const closedBefore = seen.closed.length
-  releaseStale()
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  releaseReplacement()
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  // No close came after the stale open finished: the replacement's pane stays.
-  expect(seen.closed.length).toBe(closedBefore)
-})
-
-test('a second dispatch while one is open is refused, so only one draft is made', async ($, on) => {
-  const seen = dispatchWorld(on)
-  const draft = JSON.stringify({ draftId: 'd1', repoRoot: '/repo', kind: 'ship', kindLabel: 'ship', afterWork: 'None', afterWorkApplies: true, words: 'x', context: null, needs: [], brief: 'x', text: 'Repo: /repo' })
-  seen.reply = (url) => url.endsWith('/dispatch/dispatch-options') ? JSON.stringify({ questions: [] })
-    : url.endsWith('/dispatch/drafts') ? draft
-    : url.endsWith('/confirm') ? JSON.stringify({ choice: 'cancel', taskId: null, started: false })
-    : undefined
-  let release
-  const held = new Promise((resolve) => { release = resolve })
-  // The confirm dialog (AskUserQuestion) stays open until released.
-  on('tool.call', async (_, e) => { if (e.tool === 'AskUserQuestion') await held; return { isError: true, result: 'dismissed', text: 'dismissed' } })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const drafts = () => seen.urls.filter((u) => u.endsWith('/dispatch/drafts')).length
-  await $.command.run(COMMAND('ship add retries'))
-  await settle(() => drafts() >= 1)
-  await $.command.run(COMMAND('ship a third'))
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  expect(drafts()).toBe(1)
-  release()
-})
-
-test('a command or tool the engine refuses to register is logged on the debug channel', async ($, on) => {
-  const seen = world(on, { flag: true })
-  const logs = []
-  // No command.register or tool.register implementation: the engine refuses both, as it would a bad schema.
-  on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  expect(logs.some((t) => /could not register the mission-dispatch command: /.test(t))).toBe(true)
-  expect(logs.some((t) => /could not register the start_dispatch tool: /.test(t))).toBe(true)
+  expect(registered).toEqual([])
 })
 
 test('a draft left waiting for its description does not outlive its session', async ($, on) => {
@@ -643,136 +404,6 @@ test('a session that ends while its pane open waits for the previous close never
   expect(seen.opened).toEqual(['mission'])
 })
 
-test('a session end whose draftId clear is overtaken by a replacement start does not clear the replacement\'s draft marker', async ($, on) => {
-  const seen = dispatchWorld(on)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  let release
-  // An earlier shared write is held in flight, so the clears below wait their turn behind it.
-  seen.holdSet = new Promise((resolve) => { release = resolve })
-  seen.holdSetKey = 'paneTab'
-  await $.command.run(COMMAND('mc-1'))
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  seen.setKeys = []
-  const ending = $.session.end({ reason: 'other', sessionId: 's1' })
-  const starting = $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  release()
-  await Promise.all([ending, starting])
-  // Only the replacement's own start cleared the marker; the end that it overtook stood down.
-  expect(seen.setKeys.filter((k) => k === 'draftId').length).toBe(1)
-})
-
-test('a command whose pane open is refused tells the person, and the next command opens the pane', async ($, on) => {
-  const seen = dispatchWorld(on)
-  // A notice reaches the person through `$.ui.log` (the host's notice), and the debug channel
-  // through the same call with `{ to: 'debug' }`; both are recorded here.
-  const logs = []
-  on('ui.log', (_, e) => { logs.push({ text: e.text, to: e.to }); return { value: undefined } })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const before = seen.opened.length
-  const told = () => logs.filter((l) => l.to !== 'debug' && l.text === 'Mission Control could not finish that dispatch. Run /mission-dispatch again.')
-  seen.failOpen = true
-  await $.command.run(COMMAND('inbox'))
-  await settle(() => told().length > 0)
-  // The person is told, once, in the words the flow uses; the cause goes on the debug channel.
-  expect(told().length).toBe(1)
-  expect(logs.some((l) => l.to === 'debug' && /the dispatch flow threw: /.test(l.text))).toBe(true)
-  expect(seen.opened.length).toBe(before)
-  seen.failOpen = false
-  await $.command.run(COMMAND('inbox'))
-  await settle(() => seen.opened.length > before)
-  expect(seen.opened.length).toBe(before + 1)
-  // The retry that works says nothing more.
-  expect(told().length).toBe(1)
-})
-
-// ------------------------------------------------ a dispatch completed through the registered hooks
-// The engine's own dialog (`$.ui.ask`) is a `tool.call` of AskUserQuestion: the test answers it there,
-// with a label for a pick and with any other text for the dialog's Other field.
-
-const SUMMARY = (words, needs = []) => JSON.stringify({ draftId: 'd1', repoRoot: '/repo', kind: 'ship', kindLabel: 'ship', afterWork: 'None', afterWorkApplies: true, words, context: null, needs, brief: words, text: 'Repo: /repo\nKind: ship\n\nDescription:\n' + words })
-const STARTED = JSON.stringify({ choice: 'start', taskId: 'mc-9', started: true })
-
-function dispatchRoutes(seen, { needsDescription = false } = {}) {
-  seen.reply = (url, body) => url.endsWith('/dispatch/dispatch-options') ? JSON.stringify({ questions: [] })
-    : url.endsWith('/dispatch/drafts') ? SUMMARY(body.words ?? '', needsDescription ? ['description'] : [])
-    : url.endsWith('/dispatch/drafts/d1') ? SUMMARY(body.words ?? '')
-    : url.endsWith('/confirm') ? STARTED
-    : undefined
-}
-
-function answerDialogs(on, seen, answerFor) {
-  seen.asked = []
-  on('tool.call', (_, e) => {
-    if (e.tool !== 'AskUserQuestion') return undefined
-    const q = e.questions[0]
-    seen.asked.push(q.header === 'Plugin' ? q.question : q.header)
-    const answer = answerFor(q)
-    // The engine reads the answer from the tool result's `answers`, keyed by the question's text.
-    return { result: { questions: e.questions, answers: { [q.question]: answer } }, text: 'answered' }
-  })
-}
-
-test('the registered command completes a dispatch: the dialog answer is a pick, a draft and a confirm are sent, and the receipt is shown', async ($, on) => {
-  const seen = dispatchWorld(on)
-  dispatchRoutes(seen)
-  const logs = []
-  on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
-  answerDialogs(on, seen, (q) => q.header === 'Confirm' ? 'Start now' : q.options[0].label)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  await $.command.run(COMMAND('ship add retries'))
-  await settle(() => logs.some((t) => t.startsWith('Started mc-9: ')))
-  const draft = seen.bodies.find((b) => b.url.endsWith('/dispatch/drafts'))
-  expect(draft.body.words).toBe('add retries')
-  expect(draft.body.kind).toBe('ship')
-  expect(seen.asked).toEqual(['Confirm'])
-  // The summary is one line: the engine draws a newline in a notice as a replacement character.
-  const summaryNotice = logs.find((t) => t.startsWith('Repo: /repo'))
-  expect(summaryNotice).toBe('Repo: /repo · Kind: ship · Description: add retries')
-  expect(logs.some((t) => t.includes('\n'))).toBe(false)
-  expect(seen.bodies.find((b) => b.url.endsWith('/confirm')).body.choice).toBe('start')
-  expect(logs.some((t) => t.startsWith('Started mc-9: '))).toBe(true)
-  expect(seen.toasts.some((t) => t.startsWith('Started mc-9: '))).toBe(true)
-})
-
-test('text typed under Other reaches the draft as the description, through the real dialog adapter', async ($, on) => {
-  const seen = dispatchWorld(on)
-  dispatchRoutes(seen, { needsDescription: true })
-  // The prompt box cannot be filled, so the description is asked in a dialog; the person types it under Other.
-  on('prompt.fill', () => ({ isFilled: false }))
-  answerDialogs(on, seen, (q) => q.header === 'Task' ? 'tidy the logging module' : q.header === 'Confirm' ? 'Start now' : q.options[0].label)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  await $.command.run(COMMAND('ship x'))
-  await settle(() => seen.bodies?.some((b) => b.url.endsWith('/confirm')))
-  expect(seen.asked).toContain('Task')
-  const update = seen.bodies.find((b) => b.url.endsWith('/dispatch/drafts/d1'))
-  expect(update.body.words).toBe('tidy the logging module')
-  expect(seen.bodies.find((b) => b.url.endsWith('/confirm')).body.choice).toBe('start')
-})
-
-test('picking "Type it under Other" through the real dialog adapter asks again instead of cancelling', async ($, on) => {
-  const seen = dispatchWorld(on)
-  dispatchRoutes(seen, { needsDescription: true })
-  on('prompt.fill', () => ({ isFilled: false }))
-  const logs = []
-  on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
-  // The person clicks the pointer option first (a pick of its label), then types under Other.
-  let taskAsks = 0
-  answerDialogs(on, seen, (q) => q.header === 'Task' ? (taskAsks++ === 0 ? 'Type it under Other' : 'tidy the logging module') : q.header === 'Confirm' ? 'Start now' : q.options[0].label)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  await $.command.run(COMMAND('ship x'))
-  await settle(() => seen.bodies?.some((b) => b.url.endsWith('/confirm')))
-  expect(seen.asked.filter((h) => h === 'Task').length).toBe(2)
-  expect(seen.bodies.find((b) => b.url.endsWith('/dispatch/drafts/d1')).body.words).toBe('tidy the logging module')
-  expect(seen.bodies.find((b) => b.url.endsWith('/confirm')).body.choice).toBe('start')
-  expect(logs.some((t) => t.startsWith('Cancelled.'))).toBe(false)
-})
-
 test('a prompt submitted while the session is still starting is not lost: no banner appears after it', async ($, on) => {
   const seen = dispatchWorld(on)
   on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
@@ -794,33 +425,6 @@ test('a prompt submitted while the session is still starting is not lost: no ban
   await ui.unmount()
 })
 
-test('a refused retry does not give back the pane its session still holds, so a late stale open cannot close it', async ($, on) => {
-  const seen = dispatchWorld(on)
-  const logs = []
-  on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  // The first session's next open is held in flight.
-  let releaseStale
-  seen.holdOpens = [new Promise((resolve) => { releaseStale = resolve })]
-  const openedBefore = seen.opened.length
-  await $.command.run(COMMAND('inbox'))
-  await settle(() => seen.opened.length > openedBefore)
-  // Its replacement starts and opens its own pane, which succeeds.
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.opened.length >= openedBefore + 2)
-  // The replacement retries an open and the engine refuses it.
-  seen.failOpen = true
-  await $.command.run(COMMAND('inbox'))
-  await settle(() => logs.some((t) => /could not finish that dispatch/.test(t)))
-  seen.failOpen = false
-  // The stale open now finishes: the replacement still holds the pane, so nothing is closed.
-  const closedBefore = seen.closed.length
-  releaseStale()
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  expect(seen.closed.length).toBe(closedBefore)
-})
-
 test('a daemon request that never settles is given up after the deadline, so polling resumes', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
@@ -837,36 +441,6 @@ test('a daemon request that never settles is given up after the deadline, so pol
   await seen.clock.advance(5000)
   await settle(() => seen.urls.length > atHang)
   expect(seen.urls.length).toBeGreaterThan(atHang)
-})
-
-test('the pane commands drive the drawn pane: check shows Tasks, inbox shows Needs you again', async ($, on) => {
-  const seen = dispatchWorld(on)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const drawn = async () => {
-    const pane = await $.ui.mount(PANE)
-    const lines = texts(await pane.drawn())
-    await pane.unmount()
-    return lines
-  }
-  const waiting = (lines) => lines.some((line) => line.trim() === 'Keep?')
-  expect(waiting(await drawn())).toBe(true)
-
-  const open = async (args) => {
-    const before = seen.openArgs.length
-    await $.command.run(COMMAND(args))
-    await settle(() => seen.openArgs.length > before)
-  }
-  await open('check')
-  const onTasks = await drawn()
-  expect(waiting(onTasks)).toBe(false)
-  await open('inbox')
-  expect(waiting(await drawn())).toBe(true)
-  // A task id that needs the person opens that item.
-  await open('check')
-  expect(waiting(await drawn())).toBe(false)
-  await open('mc-1')
-  expect(waiting(await drawn())).toBe(true)
 })
 
 // ------------------------------------------------------------------ the launcher (spec 7.4, spike S10)
@@ -927,7 +501,7 @@ test('the launcher: Just chat leaves the first prompt exactly as typed, and no s
   expect(seen.asked).toEqual(['Mission Control: What do you want to do?'])
   const sent = await $.prompt.submit({ text: 'fix the flaky logging test', origin: { kind: 'composer' } })
   expect(sent.text).toBe('fix the flaky logging test')
-  expect(JSON.stringify(sent.context ?? [])).not.toMatch(/start_dispatch/)
+  expect(sent.context ?? []).toEqual([])
   expect(seen.asked).toEqual(['Mission Control: What do you want to do?'])
 })
 
@@ -969,9 +543,9 @@ test('the launcher: a turn count that cannot be read registers as a resume and o
 // ------------------------------------------------------------------ reason lines (spec 7.21)
 // The adapter stores the line a controller sets, draws it in the AbovePrompt row, and takes it away.
 
-const DOWN_LINE = "◆ Mission Control isn't running. Open the app, then run /mission-dispatch."
+const DOWN_LINE = "◆ Mission Control isn't running. Open the app, then run /mission-control-dispatch."
 const OFF_LINE = '◆ Headless mode is off. Turn it on in Settings › Feature flags.'
-const LAUNCHER_LINE = '◆ The Mission Control start menu could not open. Run /mission-dispatch.'
+const LAUNCHER_LINE = '◆ The Mission Control start menu could not open. Run /mission-control-dispatch.'
 const reasonText = async (ui) => (await ui.find({ type: 'Text', text: /◆ (Mission Control isn't|Headless mode is off|The Mission Control start menu)/ }))?.text
 
 test('reason line: a daemon that is not running draws one line above the prompt, and recovery removes it', async ($, on) => {
@@ -1029,7 +603,7 @@ test('reason line: registration answering that headless mode is off draws its li
   await ui.unmount()
 })
 
-test('reason line: a launcher that throws logs to debug and draws the line pointing to /mission-dispatch', async ($, on) => {
+test('reason line: a launcher that throws logs to debug and draws the line pointing to /mission-control-dispatch', async ($, on) => {
   const seen = dispatchWorld(on)
   seen.reply = (url) => { if (url.endsWith('/dispatch/sessions')) return OFFERED(1); if (url.endsWith('/dispatch/dispatch-options')) return JSON.stringify({ questions: [{ id: 'start', header: 'Mission Control', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a Mission Control task' }, { value: 'chat', label: 'Just chat' }] }, { id: 'kind', header: 'Kind', question: 'What kind of task?', options: [{ value: 'ship', label: 'Ship: build it' }, { value: 'check-in', label: 'Check in on my tasks' }] }] }); return undefined }
   on('session.turns', () => ({ value: 0 }))
@@ -1047,7 +621,7 @@ test('reason line: a launcher that throws logs to debug and draws the line point
   await ui.unmount()
 })
 
-test('reason line: a start dialog the engine refuses is a failure, not a dismissal, and draws the line pointing to /mission-dispatch', async ($, on) => {
+test('reason line: a start dialog the engine refuses is a failure, not a dismissal, and draws the line pointing to /mission-control-dispatch', async ($, on) => {
   const seen = dispatchWorld(on)
   seen.reply = (url) => url.endsWith('/dispatch/sessions') ? OFFERED(1) : url.endsWith('/dispatch/dispatch-options') ? START_PAGE : undefined
   on('session.turns', () => ({ value: 0 }))
@@ -1077,32 +651,4 @@ test('reason line: a person who dismisses the start dialog gets no reason line a
   const ui = await $.ui.mount(ABOVE)
   expect(await reasonText(ui)).not.toBe(LAUNCHER_LINE)
   await ui.unmount()
-})
-
-test('a dialog the engine refuses in a command flow tells the person once, files nothing, and a dismissal stays a cancel', async ($, on) => {
-  const seen = dispatchWorld(on)
-  const AFTER_WORK = JSON.stringify({ questions: [{ id: 'after-work', header: 'After work', question: 'What runs after the work?', options: [{ value: 'none', label: 'None' }, { value: 'wf', label: 'Review' }] }] })
-  seen.reply = (url, body) => url.endsWith('/dispatch/dispatch-options') ? AFTER_WORK : url.endsWith('/dispatch/drafts') ? SUMMARY(body.words ?? '', []) : undefined
-  const logs = []
-  on('ui.log', (_, e) => { logs.push({ text: e.text, to: e.to }); return { value: undefined } })
-  let mode = 'refuse'
-  on('tool.call', (_, e) => {
-    if (e.tool !== 'AskUserQuestion') return undefined
-    if (mode === 'refuse') throw new Error('engine refused')
-    return { deny: 'dismissed' }
-  })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const told = () => logs.filter((l) => l.to !== 'debug' && l.text === 'Mission Control could not finish that dispatch. Run /mission-dispatch again.')
-  await $.command.run(COMMAND('ship tidy the logging module'))
-  await settle(() => told().length > 0)
-  expect(told().length).toBe(1)
-  expect(logs.some((l) => l.to === 'debug' && /the After work dialog was refused: /.test(l.text))).toBe(true)
-  expect((seen.bodies ?? []).some((b) => b.url.endsWith('/dispatch/drafts'))).toBe(false)
-  // An Esc at the same dialog is a cancel, never the failure line.
-  mode = 'dismiss'
-  await $.command.run(COMMAND('ship tidy the logging module'))
-  await settle(() => logs.some((l) => l.to !== 'debug' && l.text === 'Cancelled. Nothing was created.'))
-  expect(logs.some((l) => l.to !== 'debug' && l.text === 'Cancelled. Nothing was created.')).toBe(true)
-  expect(told().length).toBe(1)
 })

@@ -25,6 +25,21 @@ export function plain(text: string): string {
     .trim();
 }
 
+/**
+ * Multi-line text with escape sequences and control characters removed, keeping its line breaks and
+ * indentation: what a Markdown element is given, where `plain` would flatten a list or a code block.
+ */
+export function plainBlock(text: string): string {
+  return text
+    .replace(OSC, "")
+    .replace(CSI, "")
+    .replace(OTHER_ESC, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\t/g, "  ")
+    .replace(CONTROL, "")
+    .trim();
+}
+
 export function plainLines(text: string): string[] {
   return text
     .split(/\r?\n/)
@@ -74,4 +89,9 @@ export function formatAge(ms: number): string {
   const h = Math.floor(m / 60);
   if (h < 48) return `${h}h`;
   return `${Math.floor(h / 24)}d`;
+}
+
+/** Joins non-empty parts with ` · `, the separator every card line uses. */
+export function dotted(parts: readonly (string | null | undefined | false)[]): string {
+  return parts.filter((part): part is string => typeof part === "string" && part !== "").join(" · ");
 }

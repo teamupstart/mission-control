@@ -1,26 +1,43 @@
+import type { SessionRemoteControl } from "@shared/remote-control.ts";
 import { managedTransferSource, managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
 import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
+import { whatsNewSnapshot } from "./whats-new.ts";
+import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
-import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
+import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, VOICE_FORM_FILL_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
 import { voiceStateStore } from "./voice/state.ts";
-import { getUiConfig, onUiConfigChanged, storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
-import { computeInboxFigures, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
+import { getUiConfig, onUiConfigChanged, publicVoiceUi, storedVoiceUi, voiceIndicatorVersion, voiceSurfacePlacementActive } from "./ui-config.ts";
+import { computeInboxFigures, sessionsHoldingAsks, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
 import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
-import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
-import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
+import {
+  INBOX_SUMMARY_MAX_CACHED_GROUPS,
+  INBOX_SUMMARY_MAX_RESULT_BYTES,
+  type InboxReplyGroupSummary,
+  type InboxReplySummarySnapshot,
+  type InboxSummaryFallbackReason,
+} from "@shared/inbox/automatic-summaries.ts";
+import {
+  MAX_REPLY_DELIVERY_FAILURES,
+  type ReplyMute,
+  type ReplyRemovalReason,
+  type VoiceReplyDeliveryFailure,
+  type VoiceReplyItem,
+} from "@shared/voice-replies.ts";
+import { agentKeepsWorking, heldBySnoozedPlan, isFiledGate, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
 import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals.ts";
 import { waitingHandoffChange, waitingInstructions } from "./goal/waiting.ts";
@@ -72,6 +89,7 @@ import type {
   RestoringSession,
   ServerEvent,
   Session,
+  SessionContextNotice,
   SessionControlRequestView,
   SessionCost,
   SessionMeta,
@@ -140,7 +158,8 @@ import type {
 } from "@shared/protocol.ts";
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
-import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
+import { agentActive, hasBlocker, isAwaiting, lastCompletedWorkGeneration, reportBucket } from "@shared/session.ts";
+import { isReviewDismissed as isReviewDismissedByMap } from "@shared/inbox/index.ts";
 import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalDetails, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
 import { sendIntentNotice } from "./intent/notice.ts";
 import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
@@ -166,6 +185,7 @@ import {
   parseContextWindowSize,
 } from "@shared/model.ts";
 import type { DiscoveredSession, DiscoveryAdmission, DiscoveryAdmit } from "./discovery/correlate.ts";
+import { originatingAgent } from "./discovery/hook-origin.ts";
 import { getTerminalsConfig } from "./terminals-config.ts";
 import type { TerminalEnumeration } from "./terminal/enumerate.ts";
 import type { SpawnedHome } from "./terminal/home.ts";
@@ -173,6 +193,7 @@ import { launchedSessionMatcher, spawnHasLaunchIdentity, verifiesEmulatorLaunch 
 import type {
   RuntimeMetaRead,
   SdkEvent,
+  SdkRemoteTurn,
   SdkUsage,
   SessionActivityRead,
   WorkCycleSignal,
@@ -233,6 +254,7 @@ import {
   clearQueue as clearQueueDb,
   deleteQueueItem,
   deleteTask as dbDeleteTask,
+  reconcileInterruptedTaskSourceDeleteCloses,
   getQueueItem,
   getQueueRow,
   getSessionGoal,
@@ -319,6 +341,8 @@ import {
   retireTaskSessionClosure,
   taskHasPrCarryingBinding,
   updateWorkEpisodePr,
+  syncTaskWorkEpisodeBranch,
+  adoptMergedCreatedPrimaryPr,
   updateHistoricalTaskWorkEpisodePr,
   primaryRepoPrForTask,
   recordWorkEpisodeRepoPr,
@@ -330,6 +354,8 @@ import {
   recordManagedPrObservation,
   recordWorkEpisodeCreatedPr,
   unresolvedSiblingPrsForTask,
+  unadoptedCreatedPrsForTask,
+  createdPrOwnedByEpisode,
   stackHoldsTaskCompletion,
   stackDecisionPrsForTask,
   workEpisodeSiblingPrsForTask,
@@ -403,6 +429,11 @@ import {
   readCarriedMergeLanding,
   loadIntentStopAsking,
   loadIntentStopAskingTaskIds,
+  recordRetroStarted,
+  loadRetroStartedSessionIds,
+  forgetRetroStarted,
+  retroTaskIdForSession,
+  retroStartSessionsLinkedTo,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -473,7 +504,7 @@ export interface TurnDelivered {
   humanText?: string;
   deliveredAt: number;
   /** For a spoken message, the work-cycle generation observed at handoff. */
-  spoken?: { generation: number };
+  spoken?: { generation: number; awaitingRead?: boolean };
 }
 
 /** Daemon-minted authority for the interval before a managed Pipeline host is registered. */
@@ -666,6 +697,27 @@ interface LivePrObservation {
   checkDetails?: import("@shared/pr-check-details.ts").PrCheckDetails | null;
 }
 
+/** Why a hook found no session; see `Registry.noteUnmatchedHook`. */
+export type UnmatchedHookReason = "hidden_by_admission" | "ambiguous_cwd" | "no_match";
+/** Out-parameter `findSessionByEnv` fills when its cwd fallback is what found no session. */
+export interface HookMiss {
+  reason?: Exclude<UnmatchedHookReason, "no_match">;
+  /** The lookup refused on purpose (a tracked transfer): not a binding failure, so not recorded. */
+  expected?: true;
+}
+export interface UnmatchedHookRecord {
+  agent: string;
+  agentSessionId: string;
+  reason: UnmatchedHookReason;
+  cwd: string | null;
+  /** The first event seen from this agent session, which fixed the reason. */
+  event: string;
+  firstAt: number;
+  lastAt: number;
+  events: number;
+}
+/** Most agent session ids `unmatchedHooks` remembers before the oldest leaves. */
+const MAX_UNMATCHED_HOOKS = 256;
 /** How many finished tasks to rehydrate on start, so "recent outcomes" survives a restart. */
 const RECENT_TERMINAL_TASKS = 50;
 const DEFAULT_WORK_BRANCHES = new Set(["main", "master"]);
@@ -752,7 +804,7 @@ const LINE_IDLE_INTERVAL_MS = 30 * 1000;
  * `settings_restored` is deliberately absent: it invalidates browser configuration and
  * catalogs, none of which is a Line fold input.
  */
-// feature_flags is not a Line input: flags gate surfaces, and supply no stage data.
+// Neither whats_new_seen nor feature_flags is a Line input: flags gate surfaces, and supply no stage data.
 // shaping_config is not one either: shapers are authoring state, read at dispatch, never folded.
 // Nor is shaping_sign_ins: whether a shaper is signed in is no stage figure.
 // voice_state is not one: whether voice is listening is no stage figure. Nor is voice_roster:
@@ -785,6 +837,9 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // fold. Its content-free event only tells an open Settings panel to re-observe.
   // `storage_config_changed` is absent for the same reason: backup counts are no Line input.
   // `repo_index_changed` too: which directories are indexed feeds the Dispatch picker only.
+  // `repo_clone_changed` likewise: a clone job's progress is no stage figure, and a clone that
+  // lands reaches the Line through its own index and task frames.
+  // `repo_setup_changed` too: a repository's agent setup choices feed the new-task form's note only.
   // `pipeline_upsert` / `pipeline_remove` are DELIBERATELY absent, and the question was
   // asked rather than skipped. The Line folds Mission Control's own execution - its
   // sessions, tasks, runs and ensembles - and a pipeline run is a second engine's, which
@@ -813,6 +868,8 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // `restoring_session_upsert` / `restoring_session_remove` are DELIBERATELY absent. A
   // provisional row has no driver and is excluded from every fleet execution count; these
   // frames move only its inert Board presentation, so a Line refold could not change.
+  // `voice_reply_delivery_failure_upsert` / `voice_reply_delivery_failure_remove` are DELIBERATELY
+  // absent: content-free storage failures do not alter fleet execution counts or attention totals.
 ]);
 /** Hook overlays older than this are ignored/pruned (a session went quiet). */
 const OVERLAY_TTL_MS = 30 * 60 * 1000;
@@ -1009,6 +1066,8 @@ export interface InboxFiguresSources {
   readDismissals: InboxFiguresInputs["readDismissals"];
   readSnoozes: InboxFiguresInputs["readSnoozes"];
   now: () => number;
+  /** Initial retry delay (ms) after a failed review-dismissal cache read; defaults to 250ms with exponential backoff. */
+  reviewDismissalsRetryMs?: number;
 }
 
 
@@ -1176,7 +1235,7 @@ function composeGoal(
 
 /**
  * Whether an event changes what `reportCountsNow` returns. The session, task and pipeline events
- * move the fleet counts. Under the `inbox-title-bar` preview, every other input of the Inbox fold
+ * move the fleet counts. Under the `inbox-title-bar` flag, every other input of the Inbox fold
  * does too: reviews (a snoozed question the sweep wakes comes back as `review_upsert`), ensemble
  * decisions and stuck finalizations, resident runs, workflow runs (which hold sessions in Idle),
  * reports, dismissals and Stuck snoozes (an expired snooze the sweep clears comes back as
@@ -1210,22 +1269,60 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "reply_mutes":
     case "attention_dismissals_changed":
     case "settings_restored":
-      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+    case "worktree_cleanup_changed":
+      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
     case "settings_config_changed":
-      return event.domain === "ui" && featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+      return event.domain === "ui" && (featureEnabled(INBOX_TITLE_BAR_FLAG_ID) || featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID));
     default:
       return false;
   }
 }
 
+/** Registry values are replaced on update. Track Shipping inputs at the
+ * mutation boundary, including negative polls that emit no session event. */
+class ObservationMap<T> extends Map<string, T> {
+  revision = 0;
+
+  constructor(private readonly changed: (prior: T | undefined, next: T) => boolean) {
+    super();
+  }
+
+  override set(id: string, value: T): this {
+    if (this.changed(this.get(id), value)) this.revision++;
+    return super.set(id, value);
+  }
+
+  override delete(id: string): boolean {
+    if (!super.delete(id)) return false;
+    this.revision++;
+    return true;
+  }
+
+  override clear(): void {
+    if (this.size) this.revision++;
+    super.clear();
+  }
+}
+
 export class Registry extends EventEmitter {
-  private sessions = new Map<string, Session>();
+  private readonly sessions = new ObservationMap<Session>((prior, next) =>
+    prior?.prUrl !== next.prUrl || prior?.prState !== next.prState ||
+    (prior?.state === "exited") !== (next.state === "exited"));
   /** A successful partial lookup (null) is checked again when the wrapper home appears. */
   private readonly checkedWarningHomes = new Map<string, string | null>();
   /** Accepted steers the agent has not read yet, by note key. See `recordSteeredTurn`. */
   private readonly steered = new Map<string, SteeredTurn[]>();
   /** The last few receipts per note key, for the conversation's "received" label. */
   private readonly steerReceipts = new Map<string, SteerReceipt[]>();
+  /** The Remote Control turn each driver-run session is running now (`currentRemoteTurn`). */
+  private readonly remoteTurns = new Map<string, SdkRemoteTurn>();
+  /**
+   * The last few `prompt_id`s each session's Remote Control turns carried, and the ones the
+   * operator's own prompt hook already captured into Goal: one phone prompt reaches both the
+   * driver and the settings hook, and is captured once (`captureRemoteTurnPrompt`).
+   */
+  private readonly remotePromptIds = new Map<string, string[]>();
+  private readonly hookCapturedPromptIds = new Map<string, string[]>();
   /**
    * Driverless startup views, kept apart from `sessions` so no live-session consumer can
    * mistake a persisted row for an adopted driver. Bounded by the one startup restore read.
@@ -1235,7 +1332,12 @@ export class Registry extends EventEmitter {
   private managedPipelineCallers = new Map<string, ManagedPipelineCaller>();
   /** Transient provider reservations that cancellation may need to name before host launch. */
   private pipelineEngineerReservations = new Map<string, PipelineEngineerReservationBoundary>();
-  private prObservations = new Map<string, PrObservation | null>();
+  private readonly prObservations = new ObservationMap<PrObservation | null>((prior, next) => prior !== next);
+
+  get shippingObservationRevision(): number {
+    return this.sessions.revision + this.prObservations.revision;
+  }
+
   /**
    * Pull requests each session has already been announced as the author of.
    *
@@ -1277,6 +1379,18 @@ export class Registry extends EventEmitter {
   private voiceReplies = new Map<string, VoiceReplyItem>();
   /** Muted Reply speakers: a cache and a notifier for `ReplyManager`, which owns `reply_mutes`. */
   private replyMutes: ReplyMute[] = [];
+  /**
+   * Bounded content-free storage failures (`MAX_REPLY_DELIVERY_FAILURES` = 32), owned by
+   * `ReplyManager`. Never carries written or spoken text.
+   */
+  private voiceReplyDeliveryFailures = new Map<string, VoiceReplyDeliveryFailure>();
+  /**
+   * Bounded in-memory validated automatic Inbox Reply summaries (`focused-inbox` Phase 5), owned
+   * by `InboxSummaryScheduler`. Strictly cosmetic: excluded from Line placement and Inbox counts.
+   */
+  private inboxReplySummaries = new Map<string, InboxReplyGroupSummary>();
+  private inboxReplySummaryReasons = new Map<string, InboxSummaryFallbackReason>();
+  private inboxReplySummaryGeneration = 0;
   private tasks = new Map<string, Task>();
   /** Reusable workflow Personas, including archived rows for durable history links. */
   private personas = new Map<string, PersonaView>();
@@ -1426,6 +1540,14 @@ export class Registry extends EventEmitter {
    * The sweep hands its own set to `applyDiscovery`, which commits it.
    */
   private hiddenCwds: ReadonlySet<string> = new Set<string>();
+  /**
+   * Hooks that reached `applyHook` and matched no session, one entry per agent session id
+   * (`agent:sessionId`), not per event. Insertion-ordered and capped at
+   * `MAX_UNMATCHED_HOOKS`: the oldest entry leaves first, so a long-lived daemon that sees
+   * many hidden sessions holds a bounded amount. An evicted id that hooks again is recorded
+   * (and warned about) afresh, which is the price of the bound.
+   */
+  private unmatchedHooks = new Map<string, UnmatchedHookRecord>();
   /**
    * Launch presentation markers, keyed by the SAME note key. In memory like notes, goals
    * and invites because `launchTurnFor` is consulted once per transcript frame - every SSE
@@ -1618,6 +1740,17 @@ export class Registry extends EventEmitter {
    * durable rows, by `seedRetroFromReviews` when a session is first introduced.
    */
   private retroCorrections = new Set<string>();
+  /**
+   * Sessions a memory retro has been started for. Loaded from the database on first read and
+   * written through, because "a retro already started" must survive a restart: an offer that came
+   * back after one would send a second retro. Held until the session ROW goes, like
+   * `retroCorrections`. While a session is here `Session.retro` is absent, so the dashboard and
+   * the headless inbox both stop offering - there is one place that decides it.
+   */
+  private retroStarted: Set<string> | null = null;
+  private retroStartedLoadFailed = false;
+  /** Started retros whose database write failed and is being retried. */
+  private retroStartUnwritten = new Set<string>();
   private lastQueuePrune = 0;
   private pruningUsageLedger = false;
   /**
@@ -1703,6 +1836,12 @@ export class Registry extends EventEmitter {
    * and no problems" and hide the real answer the Storage panel reads from its route.
    */
   private storageHealth: StorageHealth | null = null;
+  /**
+   * Reads what automatic worktree cleanup flagged for the operator, live from its sweep. The
+   * sweep holds the one copy; the registry never keeps a second one.
+   */
+  private worktreeCleanupSequence = 0;
+  private worktreeCleanupAttentionReader: (() => WorktreeCleanupAttentionState) | null = null;
   /** Last Line fold emitted, for the same reason as the two above. */
   private lastLineSummary: LineSummary | null = null;
   private lastLineSummaryAt = 0;
@@ -1722,6 +1861,11 @@ export class Registry extends EventEmitter {
    */
   private lineRecomputeHandle: ReturnType<typeof setImmediate> | null = null;
 
+  /** Cached `review:*` rows from `attention_dismissals`, mapping item id to dismissed occurrence. */
+  private reviewDismissals = new Map<string, string>();
+  /** Unreffed backoff retry scheduled when reading `attention_dismissals` fails transiently. */
+  private reviewDismissalsRetry: ReturnType<typeof setTimeout> | null = null;
+  private reviewDismissalsRetryFailures = 0;
   /** The Inbox figures' inputs held outside the registry (`configureInboxFigures`). */
   private inboxFiguresSources: InboxFiguresSources = {
     readDismissals: listAttentionDismissals,
@@ -1741,6 +1885,7 @@ export class Registry extends EventEmitter {
     this.setMaxListeners(REGISTRY_SUBSCRIBER_LIMIT);
     this.latestRateLimits = loadClaudeRateLimits();
     for (const r of loadPendingReviews()) this.reviews.set(r.id, r);
+    this.reloadReviewDismissals();
     for (const n of loadSessionNotes()) this.notes.set(n.noteKey, n);
     for (const g of loadSessionGoals()) this.goals.set(g.noteKey, g);
     for (const i of loadForemanInvites()) this.invites.set(i.noteKey, i);
@@ -1749,6 +1894,9 @@ export class Registry extends EventEmitter {
     for (const r of loadLaunchWorkUnits()) this.launchWorkUnits.set(r.noteKey, r);
     for (const b of loadSessionBlockers()) this.blockers.set(b.noteKey, b);
     for (const a of loadSessionAwaitings()) this.awaitings.set(a.noteKey, a);
+    // Reconcile any source-close checkpoints interrupted by a previous daemon stop BEFORE loading
+    // backlog tasks, so interrupted tasks stay held out of autopilot and expose recovery state.
+    reconcileInterruptedTaskSourceDeleteCloses();
     for (const t of loadActiveTasks()) this.tasks.set(t.id, t);
     for (const t of loadRecentTerminalTasks(RECENT_TERMINAL_TASKS)) this.tasks.set(t.id, t);
     // Always load terminal tasks that still hold resources so they get reconciled, even if newer
@@ -1817,7 +1965,8 @@ export class Registry extends EventEmitter {
       pipelineCommissions: this.listPipelineCommissions(),
       pipelineRuns: this.listPipelineRuns(),
     });
-    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID)) return counts;
+    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID) &&
+        !(featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) && this.workflowRunSummaries().some(run => run.attention))) return counts;
     const inbox = this.inboxFiguresNow();
     return inbox ? { ...counts, inbox } : counts;
   }
@@ -1839,6 +1988,17 @@ export class Registry extends EventEmitter {
     return figures;
   }
 
+  /** The sessions holding an open attention-inbox item right now: what `mctl ls` marks as needing the operator. */
+  sessionsNeedingYou(): ReadonlySet<string> {
+    // Like the counts, a fold that fails must not take every reader down: rows still list, unmarked.
+    try {
+      return sessionsHoldingAsks(this.inboxFiguresInputs());
+    } catch (err) {
+      console.error("[registry] could not work out which sessions need the operator:", err);
+      return new Set();
+    }
+  }
+
   private inboxFiguresInputs(): InboxFiguresInputs {
     const sources = this.inboxFiguresSources;
     const stalls = sources.stalls?.();
@@ -1854,7 +2014,9 @@ export class Registry extends EventEmitter {
       reports: this.reportsToRead(),
       voiceReplies: this.voiceRepliesNow(),
       replyMutes: this.listReplyMutes(),
+      focusedInbox: featureEnabled(FOCUSED_INBOX_FLAG_ID),
       ...(stalls ? { stalls } : {}),
+      worktreeCleanupAttention: this.worktreeCleanupAttention(),
       ui: getUiConfig(false),
       readDismissals: sources.readDismissals,
       readSnoozes: sources.readSnoozes,
@@ -1868,6 +2030,10 @@ export class Registry extends EventEmitter {
    */
   configureInboxFigures(sources: Partial<InboxFiguresSources>): void {
     this.inboxFiguresSources = { ...this.inboxFiguresSources, ...sources };
+    if ("readDismissals" in sources) {
+      this.reloadReviewDismissals();
+      this.refreshAllPendingCounts();
+    }
     this.invalidateReportCounts();
   }
 
@@ -1943,6 +2109,8 @@ export class Registry extends EventEmitter {
     reportMutes?: ReportMute[];
     voiceReplies?: VoiceReplyItem[];
     replyMutes?: ReplyMute[];
+    voiceReplyDeliveryFailures?: VoiceReplyDeliveryFailure[];
+    inboxReplySummaries?: InboxReplySummarySnapshot;
     tasks: Task[];
     personas: PersonaView[];
     sessionActions: SessionAction[];
@@ -1961,10 +2129,12 @@ export class Registry extends EventEmitter {
     fleetCost: FleetCost | null;
     lineSummary: LineSummary;
     featureFlags: FeatureFlagsConfig;
+    whatsNew?: WhatsNewCard[];
     shaping?: ShapingConfigView;
     shapingSignIns?: ShapingSignInView[];
     voice?: VoiceState;
     voiceConfirmation?: import("@shared/voice.ts").VoiceConfirmationPlacement;
+    voicePlacements?: import("@shared/voice.ts").VoiceSurfacePlacements;
     voiceIndicators?: string[];
     voiceIndicatorVersion?: ReturnType<typeof voiceIndicatorVersion>;
     voiceCards?: VoiceCard[];
@@ -1973,8 +2143,11 @@ export class Registry extends EventEmitter {
     keepAwake: KeepAwakeStatus;
     pause: PauseState;
     storageHealth: StorageHealth | null;
+    worktreeCleanupSequence: number;
+    worktreeCleanupAttention: WorktreeCleanupAttentionState;
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
+    const featureFlags = getFeatureFlagsConfig();
     const voiceUi = featureEnabled(VOICE_FLAG) ? storedVoiceUi() : undefined;
     return {
       sessionTransfers: sessionTransferPage(),
@@ -1985,6 +2158,8 @@ export class Registry extends EventEmitter {
       reportMutes: this.listReportMutes(),
       voiceReplies: this.voiceRepliesNow(),
       replyMutes: this.listReplyMutes(),
+      voiceReplyDeliveryFailures: this.voiceReplyDeliveryFailuresNow(),
+      ...(featureEnabled(FOCUSED_INBOX_FLAG_ID) ? { inboxReplySummaries: this.inboxReplySummarySnapshot() } : {}),
       tasks: this.taskListForReads(),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
@@ -2009,18 +2184,24 @@ export class Registry extends EventEmitter {
       // first mutation: the strip is permanent chrome, so a dashboard opened onto a quiet
       // fleet must read "nothing waiting · no sessions open" rather than six blanks.
       lineSummary: this.lineSummaryNow(now, fleetCost),
-      featureFlags: getFeatureFlagsConfig(),
+      featureFlags,
+      ...whatsNewSnapshot(featureFlags),
       // Behind its flag, like the routes: with it off nothing reads the stored shapers, and no
       // window is handed them. The view, never raw envelopes.
       ...(featureEnabled("task-shaping") ? { shaping: daemonShapingView(getShapingConfig()) } : {}),
       // Behind both flags, like the sign-in routes. The list never holds a token or a link.
       ...(shaperSignInEnabled() ? { shapingSignIns: shaperSignIns.view() } : {}),
       // Behind its flag, like the routes: computed now, so lapsed readings are already dropped.
-      ...(voiceUi ? {
-        voice: this.voiceStateForSnapshot(), voiceCards: this.voiceRouter?.activeCards() ?? [],
-        voiceAnswers: this.voiceRouter?.activeAnswers() ?? [],
-        voiceConfirmation: voiceUi.confirmation, voiceIndicators: voiceUi.indicators, voiceIndicatorVersion: voiceIndicatorVersion(voiceUi),
-      } : {}),
+      ...(voiceUi ? (() => {
+        const publicVoice = publicVoiceUi(voiceUi);
+        return {
+          voice: this.voiceStateForSnapshot(), voiceCards: this.voiceRouter?.activeCards() ?? [],
+          voiceAnswers: this.voiceRouter?.activeAnswers() ?? [],
+          voiceConfirmation: publicVoice.confirmation, voiceIndicators: publicVoice.indicators,
+          ...(publicVoice.placements ? { voicePlacements: publicVoice.placements } : {}),
+          voiceIndicatorVersion: voiceIndicatorVersion(voiceUi),
+        };
+      })() : {}),
       // Composed fresh for the same reason: the rail dots and gear must be right on the
       // first render, not blank until the next config write happens to change something.
       settingsStatus: settingsStatus(),
@@ -2031,8 +2212,37 @@ export class Registry extends EventEmitter {
       // The held state, pushed by `PauseManager` on every change - two nullable singletons.
       pause: this.pauseState,
       storageHealth: this.storageHealth,
+      worktreeCleanupSequence: this.worktreeCleanupSequence,
+      worktreeCleanupAttention: this.worktreeCleanupAttention(),
       latestSettingsRestore: this.latestSettingsRestore,
     };
+  }
+
+  /** Register the live reader of automatic worktree cleanup's attention state. */
+  setWorktreeCleanupAttentionReader(read: () => WorktreeCleanupAttentionState): void {
+    this.worktreeCleanupAttentionReader = read;
+  }
+
+  /** What automatic worktree cleanup flagged for the operator: the empty state while its flag is off. */
+  worktreeCleanupAttention(): WorktreeCleanupAttentionState {
+    if (!this.worktreeCleanupAttentionReader || !featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)) {
+      return EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE;
+    }
+    try {
+      return this.worktreeCleanupAttentionReader();
+    } catch (error) {
+      console.error("[worktrees] cleanup attention could not be read:", error);
+      return EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE;
+    }
+  }
+
+  /** Broadcast a changed attention state to every open dashboard. Never stored here. */
+  emitWorktreeCleanupChanged(state: WorktreeCleanupAttentionState): void {
+    this.emitEvent({
+      type: "worktree_cleanup_changed",
+      sequence: ++this.worktreeCleanupSequence,
+      state: featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID) ? state : EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE,
+    });
   }
 
   /** Adopt a recomputed storage aggregate. The service already dropped unchanged ones. */
@@ -2116,15 +2326,26 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "keep_awake_status", status });
   }
 
+  emitWhatsNewSeen(id: string): void {
+    this.emitEvent({ type: "whats_new_seen", id });
+  }
+
   /** Publish the full bounded config, suppressing identical writes. */
   emitFeatureFlags(config: FeatureFlagsConfig): void {
     if (this.lastFeatureFlags && sameFeatureFlagsConfig(this.lastFeatureFlags, config)) return;
     const shapingWasOn = this.lastFeatureFlags ? resolveFeatureFlag("task-shaping", this.lastFeatureFlags) : null;
     const voiceWasOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_FLAG, this.lastFeatureFlags);
+    const placementsWereOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, this.lastFeatureFlags);
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
     const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
-    this.emitEvent({ type: "feature_flags", config });
+    const placementsWereActive = Boolean(voiceWasOn && placementsWereOn);
+    const placementsAreActive = resolveFeatureFlag(VOICE_FLAG, config) && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, config);
+    if (!placementsWereActive && placementsAreActive) {
+      // Persist any migrated map or reconciled legacy fallback before exposing the newly active preview.
+      storedVoiceUi();
+    }
+    this.emitEvent({ type: "feature_flags", config, ...whatsNewSnapshot(config) });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
@@ -2134,7 +2355,12 @@ export class Registry extends EventEmitter {
       const sessions = new Set(this.pendingReviews().filter(isIntentProposalReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
     }
-    if (!voiceWasOn && resolveFeatureFlag(VOICE_FLAG, config)) this.emitVoiceIndicators(storedVoiceUi().indicators);
+    if (
+      resolveFeatureFlag(VOICE_FLAG, config)
+      && (!voiceWasOn || placementsWereActive !== placementsAreActive)
+    ) {
+      this.emitVoiceIndicators(storedVoiceUi().indicators);
+    }
     if (shapingWasOn === false && resolveFeatureFlag("task-shaping", config)) this.republishShaping();
   }
 
@@ -2200,10 +2426,25 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "session_settings_access_changed" });
   }
 
-  emitVoiceIndicators(indicators: string[]): void {
+  emitVoiceIndicators(indicators: string[], writeId?: string): void {
     if (!featureEnabled(VOICE_FLAG)) return;
-    const selection = { confirmation: storedVoiceUi().confirmation, indicators };
-    this.emitEvent({ type: "voice_indicators", ...selection, voiceIndicatorVersion: voiceIndicatorVersion(selection) });
+    const selection = { ...storedVoiceUi(), indicators };
+    const publicSelection = publicVoiceUi(selection);
+    this.emitEvent({
+      type: "voice_indicators",
+      confirmation: publicSelection.confirmation,
+      indicators: publicSelection.indicators,
+      ...(publicSelection.placements ? { placements: publicSelection.placements } : {}),
+      voiceIndicatorVersion: voiceIndicatorVersion(selection),
+      ...(voiceSurfacePlacementActive() && writeId ? { writeId } : {}),
+    });
+  }
+
+  // Single-use reference only. Neither the Line nor reconnect snapshots consume draft events.
+  emitVoiceFormRequest(windowId: string, reference: string, channel?: import("@shared/voice-form-targets.ts").FormRequestChannel): void {
+    if (featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_FORM_FILL_FLAG)) {
+      this.emitEvent({ type: "voice_form_request", windowId, reference, channel });
+    }
   }
 
   emitQuestionEvent(event: Extract<ServerEvent, { type: "voice_dictation_probe" | "voice_dictation" | "voice_focus_session" | "voice_form_fill" | "voice_form_submit" | "voice_inbox_action" | "voice_answer" | "voice_open_question" | "voice_open_inbox" | "voice_confirm_focus" | "voice_card_remove" }>): void {
@@ -2318,13 +2559,23 @@ export class Registry extends EventEmitter {
   }
 
   /** Announce that the bounded Worktrees route should be re-observed. */
-  emitWorktreesChanged(): void {
-    this.emitEvent({ type: "worktrees_changed" });
+  emitWorktreesChanged(source?: "automatic_cleanup"): void {
+    this.emitEvent(source ? { type: "worktrees_changed", source } : { type: "worktrees_changed" });
   }
 
   /** Announce saved indexed directories, so every open window drops a list that no longer applies. */
   emitRepoIndexChanged(identity: string): void {
     this.emitEvent({ type: "repo_index_changed", identity });
+  }
+
+  /** Announce a clone job's change, so every open window re-reads the clone list. Carries the job id only. */
+  emitRepoCloneChanged(id: string): void {
+    this.emitEvent({ type: "repo_clone_changed", id });
+  }
+
+  /** Announce a repository's changed agent setup state, so an open new-task form re-reads its view. */
+  emitRepoSetupChanged(repoRoot: string): void {
+    this.emitEvent({ type: "repo_setup_changed", repoRoot });
   }
 
   /** Announce a saved database backup config, so every open Storage panel re-reads it. */
@@ -2342,7 +2593,45 @@ export class Registry extends EventEmitter {
 
   /** Announce that the attention-inbox dismissals changed, so every dashboard re-reads them. */
   emitAttentionDismissalsChanged(): void {
+    this.reloadReviewDismissals();
+    this.refreshAllPendingCounts();
     this.emitEvent({ type: "attention_dismissals_changed" });
+  }
+
+  private reloadReviewDismissals(): boolean {
+    try {
+      const next = new Map<string, string>();
+      for (const entry of this.inboxFiguresSources.readDismissals()) {
+        if (entry.itemId.startsWith("review:")) next.set(entry.itemId, entry.occurrence);
+      }
+      this.reviewDismissals = next;
+      if (this.reviewDismissalsRetry) {
+        clearTimeout(this.reviewDismissalsRetry);
+        this.reviewDismissalsRetry = null;
+      }
+      this.reviewDismissalsRetryFailures = 0;
+      return true;
+    } catch {
+      // Retain the last known dismissals and retry with backoff so a transient read error
+      // after a saved dismissal reconciles session counts automatically once reads recover.
+      this.scheduleReviewDismissalsRetry();
+      return false;
+    }
+  }
+
+  private scheduleReviewDismissalsRetry(): void {
+    if (this.reviewDismissalsRetry) return;
+    const baseMs = Math.max(1, this.inboxFiguresSources.reviewDismissalsRetryMs ?? 250);
+    const delayMs = Math.min(5_000, baseMs * 2 ** Math.min(this.reviewDismissalsRetryFailures, 5));
+    this.reviewDismissalsRetryFailures += 1;
+    const timer = setTimeout(() => {
+      this.reviewDismissalsRetry = null;
+      if (!this.reloadReviewDismissals()) return;
+      this.refreshAllPendingCounts();
+      this.invalidateReportCounts();
+    }, delayMs);
+    timer.unref();
+    this.reviewDismissalsRetry = timer;
   }
 
   /**
@@ -2891,8 +3180,15 @@ export class Registry extends EventEmitter {
 
   /** Announce a confirmed delivery. `PendingTurnManager.journalDelivered` is the only caller. */
   turnDelivered(e: TurnDelivered): void {
-    if (e.spoken) this.voiceRouter?.settleSpoken(e.turnId, "sent");
+    if (e.spoken) this.confirmSpokenDelivery(e.turnId, e.spoken);
     this.emit("turn_delivered", e);
+  }
+
+  /** A transport acceptance can require a later read. Neither native evidence
+   * nor the operator marking an uncertain send should emit a second delivery. */
+  confirmSpokenDelivery(id: string, evidence: NonNullable<TurnDelivered["spoken"]> | "native-read" | "marked-sent") {
+    if (typeof evidence !== "string" && evidence.awaitingRead) return;
+    this.voiceRouter?.settleSpoken(id, "sent");
   }
 
   /**
@@ -3899,6 +4195,7 @@ export class Registry extends EventEmitter {
       workCycle: undefined,
       pendingReviews: prev?.pendingReviews ?? 0,
       openQuestions: this.countOpenQuestions(d.syntheticId),
+      snoozedPlanForms: this.countSnoozedPlanForms(d.syntheticId),
       // Resolved below after `pipeline` is known. A first-seen provider worker is not in
       // `this.sessions` yet, so resolving here cannot follow its commission-to-task join.
       task: null,
@@ -4199,6 +4496,7 @@ export class Registry extends EventEmitter {
       workCycle: undefined,
       pendingReviews: 0,
       openQuestions: this.countOpenQuestions(input.id),
+      snoozedPlanForms: this.countSnoozedPlanForms(input.id),
       task: null,
       prUrl: null,
       prNumber: null,
@@ -4266,6 +4564,25 @@ export class Registry extends EventEmitter {
     return null;
   }
 
+  /** A native read can precede the SDK's start event. Multiple inputs can
+   * belong to one observed turn. An inactive generation during deferred
+   * idle is the gap before another start, not proof of consumption. */
+  queuedSpokenRead(session: Session, acceptedGeneration: number, matched: boolean): number | "pending" | "unconfirmed" {
+    const cycle = session.workCycle;
+    if (!cycle || session.state === "exited" || session.state === "stopping" || session.state === "starting") {
+      return "unconfirmed";
+    }
+    const completed = lastCompletedWorkGeneration(cycle);
+    if (completed !== null && completed > acceptedGeneration) {
+      // The completion scan can prove a read even during deferred idle.
+      // Once another turn starts, an unmatched read is ambiguous.
+      if (cycle.active || completed !== acceptedGeneration + 1) return "unconfirmed";
+      if (matched) return completed;
+      return session.state === "working" ? "pending" : "unconfirmed";
+    }
+    return matched && cycle.active && cycle.generation > acceptedGeneration ? cycle.generation : "pending";
+  }
+
   /**
    * Persist one normalized lifecycle signal, then return the matching session projection.
    *
@@ -4308,6 +4625,17 @@ export class Registry extends EventEmitter {
     if (!sessionEqual(s, next)) this.emitSession(next);
   }
 
+  /** Set or clear a session's turn notice after a turn ends (`turnContextNotice`). */
+  private applyTurnContextNotice(id: string, failure: SdkTurnFailure | null, now: number): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const notice = turnContextNotice(failure, now, s.contextNotice);
+    if (!notice && !s.contextNotice) return;
+    const next: Session = { ...s, contextNotice: notice };
+    this.sessions.set(id, next);
+    this.emitSession(next);
+  }
+
   /**
    * Ingest one event from a session's driver - the first-class sibling of `applyHook`.
    *
@@ -4332,6 +4660,34 @@ export class Registry extends EventEmitter {
     switch (evt.kind) {
       case "bound":
         this.applyDriverBinding(s, evt, now);
+        return;
+      case "permission_mode_fallback": {
+        const next: Session = { ...s, permissionModeNotice: evt.message };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
+      case "context_notice": {
+        // A turn's refusal is the turn notice; anything else is what the start reported about
+        // its connectors, null when it started whole, and turns never touch that one.
+        const next: Session = evt.notice?.kind === "turn_overflow"
+          ? { ...s, contextNotice: evt.notice }
+          : { ...s, connectorsNotice: evt.notice ?? undefined };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
+      case "permission_mode":
+        this.applyObservedPermissionMode(s, evt.mode);
+        return;
+      case "remote_control": {
+        const next: Session = { ...s, remoteControl: nextRemoteControl(s.remoteControl, evt, now) };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
+      case "remote_turn":
+        this.applyRemoteTurn(s, evt, now);
         return;
       case "state":
         this.applyDriverState(
@@ -4388,6 +4744,9 @@ export class Registry extends EventEmitter {
           this.applyWorkCycleOnly(s, "turn_completed", now, now);
         }
         this.recordDriverTurnUsage(s, evt.usage, now, evt.usageSnapshot);
+        // After the idle transition, which rebuilds the session from `s`: a refused turn's plain
+        // explanation replaces the last one, and a turn that fits clears it.
+        this.applyTurnContextNotice(id, evt.failure ?? null, now);
         // After the idle transition above, so a listener that relaunches the session's work
         // elsewhere reads it idle. Nothing else changes: an exhausted turn ends like any other.
         this.emit("driver_turn_done", { sessionId: id, failure: evt.failure ?? null } satisfies DriverTurnDone);
@@ -4430,6 +4789,8 @@ export class Registry extends EventEmitter {
         // The same exited-then-linger-then-`session_remove` sequence a vanished pane gets.
         // `reason` and `resumable` are the supervisor's to act on (a resumable exit is what
         // a restart relaunches from); the card only ever needed to know it is over.
+        // The running remote turn ends with the session; its prompt ids go with the row (`remove`).
+        this.remoteTurns.delete(id);
         this.beginEviction(s, "runtime_departed");
         return;
     }
@@ -4479,6 +4840,8 @@ export class Registry extends EventEmitter {
     const next: Session = {
       ...s,
       agentSessionId,
+      permissionMode: evt.permissionMode ?? s.permissionMode,
+      permissionModeNotice: undefined,
       transcriptPath,
       // A bound driver knows the actual model before the passive file reader does. Seed
       // the confirmed level too when the driver owns the live effort setting.
@@ -4623,10 +4986,14 @@ export class Registry extends EventEmitter {
     // read the branch from the checkout now and adopt it in place before the poller confirms
     // the PR. The ordinary discovery refresh remains authoritative for later branch moves.
     const gitBranch = s.gitBranch ?? (s.cwd ? gitInfo(s.cwd).branch : null);
-    const next: Session = { ...s, gitBranch };
+    const createdAt = Date.now();
+    const next: Session = {
+      ...s,
+      gitBranch,
+      ...(gitBranch !== null && s.gitBranch === null ? { lastSeen: Math.max(s.lastSeen, createdAt) } : {}),
+    };
     const episode = sessionWorkEpisodeFor(s.id);
     const recorded = this.applyCreatedPrimaryPr(next, episode, url);
-    const createdAt = Date.now();
     this.recordCreatedPrs(next, episode, urls, createdAt);
     this.resolveInspectionSummaries(next);
     this.sessions.set(next.id, next);
@@ -4710,7 +5077,9 @@ export class Registry extends EventEmitter {
         repoRoot: transfer.facts.repoRoot })) {
       updateSessionTransfer(transfer, { facts: { ...transfer.facts, resumeHookAt: ts } });
     }
-    const target = this.findSessionForHook(evt, key);
+    const miss: HookMiss = {};
+    const target = this.findSessionForHook(evt, key, { miss });
+    if (!target && !miss.expected) this.noteUnmatchedHook(evt, ts, miss.reason ?? "no_match");
     if (target && taskSessionClosureForSession(target.id)?.retiredAt != null) return;
     // A hook process starts and POSTs on its own schedule, so one stamped before its
     // conversation's last completion can land after it - an SDK driver's `turn_done` most
@@ -4832,6 +5201,7 @@ export class Registry extends EventEmitter {
         agentSessionId,
         transcriptPath,
         gitBranch,
+        ...(gitBranch !== null && target.gitBranch === null ? { lastSeen: Math.max(target.lastSeen, now) } : {}),
       };
       if (noteKeyFor(next) !== noteKeyFor(target)) {
         next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
@@ -4963,6 +5333,56 @@ export class Registry extends EventEmitter {
   }
 
   /**
+   * Record that a hook found no session, once per agent session id. Why it found none is
+   * told apart only where the lookup can say (`findSessionByEnv` reports it through `HookMiss`, so
+   * the candidate rule lives in one place): the cwd belongs to a session discovery hid
+   * (expected while `terminals.externalSessions` is off, so counted but never warned), the
+   * cwd fallback met several candidates and refused to guess, or nothing matched. The last
+   * two are the silent-binding-breakage shapes, so they log one warning to `daemon.log`.
+   * The reason is fixed by an id's first miss; repeated hooks only bump its count.
+   */
+  private noteUnmatchedHook(evt: HookIngest, ts: number, reason: UnmatchedHookReason): void {
+    if (!evt.sessionId) return;
+    const key = `${evt.agent}:${evt.sessionId}`;
+    const seen = this.unmatchedHooks.get(key);
+    if (seen) {
+      seen.events += 1;
+      seen.lastAt = ts;
+      return;
+    }
+    this.unmatchedHooks.set(key, {
+      agent: evt.agent,
+      agentSessionId: evt.sessionId,
+      reason,
+      cwd: evt.cwd ?? null,
+      event: evt.event,
+      firstAt: ts,
+      lastAt: ts,
+      events: 1,
+    });
+    while (this.unmatchedHooks.size > MAX_UNMATCHED_HOOKS) {
+      // Non-empty here (size > cap), so there is always an oldest key.
+      this.unmatchedHooks.delete(this.unmatchedHooks.keys().next().value!);
+    }
+    if (reason !== "hidden_by_admission") {
+      console.warn(
+        `[registry] hook ${evt.event} from ${evt.agent} session ${evt.sessionId} matched no session (${reason}` +
+          `${evt.cwd ? `, cwd ${evt.cwd}` : ""}); further hooks from it are counted, not logged`,
+      );
+    }
+  }
+
+  /** Hooks that matched no session: totals by reason (distinct agent sessions) and the capped records. */
+  unmatchedHookSummary(): {
+    byReason: Record<UnmatchedHookReason, number>;
+    records: readonly UnmatchedHookRecord[];
+  } {
+    const byReason: Record<UnmatchedHookReason, number> = { hidden_by_admission: 0, ambiguous_cwd: 0, no_match: 0 };
+    for (const r of this.unmatchedHooks.values()) byReason[r.reason] += 1;
+    return { byReason, records: [...this.unmatchedHooks.values()].map((r) => ({ ...r })) };
+  }
+
+  /**
    * A terminal session's background sub-agents, from this hook. An SDK session's sub-agents
    * belong to its driver (`SdkEvent` kind `subagents`), so its hooks' sub-agent signals - the
    * machine-wide bridge fires for it too - are ignored rather than allowed to race the driver.
@@ -5046,11 +5466,11 @@ export class Registry extends EventEmitter {
     this.applyObservedPermissionMode(s, mode);
   }
 
-  private applyObservedPermissionMode(s: Session, mode: PermissionMode): void {
+  private applyObservedPermissionMode(s: Session, mode: PermissionMode | null): void {
     if (s.permissionMode === mode) return;
     const overlay = this.overlayFor(s);
     if (overlay) overlay.permissionMode = mode;
-    const updated: Session = { ...s, permissionMode: mode };
+    const updated: Session = { ...s, permissionMode: mode, permissionModeNotice: undefined };
     this.sessions.set(s.id, updated);
     this.emitSession(updated);
   }
@@ -5424,16 +5844,17 @@ export class Registry extends EventEmitter {
   private findSessionForHook(
     evt: HookIngest,
     key: string | null,
-    options: { includeRetiredMissionTargets?: boolean } = {},
+    options: { includeRetiredMissionTargets?: boolean; miss?: HookMiss } = {},
   ): Session | undefined {
-    const s = this.findSessionByEnv(evt.env, evt.sessionId, evt.cwd, key, options);
+    const s = this.findSessionByEnv(evt.env, evt.sessionId, evt.cwd, key, { ...options, agent: evt.agent });
     return s?.agent === evt.agent ? s : undefined;
   }
 
   /**
    * Resolve which live session a hook / MCP call belongs to, using the terminal
    * pane it captured (preferred), then its registered or linked agent session id,
-   * then a unique cwd match. Shared by hook ingest and the MCP review channel. Only prompt
+   * then the agent process the hook came from (exact against a discovered root pid, and
+   * the only exact key a host with no pane env offers), then a unique cwd match. Shared by hook ingest and the MCP review channel. Only prompt
    * refusal opts into retired cleanup targets, using these same identity rules.
    */
   findSessionByEnv(
@@ -5441,9 +5862,12 @@ export class Registry extends EventEmitter {
     agentSessionId?: string | null,
     cwd?: string | null,
     key: string | null = overlayKeyFromEnv(env),
-    options: { includeRetiredMissionTargets?: boolean } = {},
+    options: { includeRetiredMissionTargets?: boolean; agent?: AgentType; miss?: HookMiss } = {},
   ): Session | undefined {
-    if (agentSessionId && (transferForNote(agentSessionId) || transferForSource(agentSessionId))) return undefined;
+    if (agentSessionId && (transferForNote(agentSessionId) || transferForSource(agentSessionId))) {
+      if (options.miss) options.miss.expected = true;
+      return undefined;
+    }
     let candidates = new Map([...this.sessions].filter(([id]) => !transferRetiredSource(id)));
     if (options.includeRetiredMissionTargets) {
       candidates = new Map(candidates);
@@ -5462,6 +5886,24 @@ export class Registry extends EventEmitter {
       for (const s of candidates.values())
         if (s.agentSessionId === agentSessionId) return s;
     }
+    // The agent process the hook came from, found by walking up from the pid it reported.
+    // Looked up only now, after the pane key and conversation id found nothing. A discovered
+    // session binds when its root pid IS that process. The conversation id is not compared:
+    // a reset (`/clear`) changes it while the process stays, and it is this process identity
+    // that says the new id is the same card's. An origin that is not a session's root (an
+    // undiscovered `claude -p` child under a discovered parent) binds nothing, and a
+    // different agent's process never binds.
+    const origin = env.agentPid ? originatingAgent(env.agentPid) : null;
+    if (origin) {
+      if (options.agent && origin.agent !== options.agent) return undefined;
+      for (const s of candidates.values()) if (s.pid === origin.pid && !transferHold(s)) return s;
+    } else if (env.agentPid) {
+      // No agent found above the reported pid (the Pi extension's own process, a title the
+      // detector does not know): the reported pid itself may still be a session's root.
+      for (const s of candidates.values()) {
+        if (s.pid === env.agentPid && (!options.agent || s.agent === options.agent) && !transferHold(s)) return s;
+      }
+    }
     if (cwd) {
       // Every candidate in that cwd, whatever it runs. The agent was pinned to
       // "claude" here, which was an accident rather than a capability: the caller is a
@@ -5474,9 +5916,21 @@ export class Registry extends EventEmitter {
       // A session discovery hid (outside sessions off) counts toward that uniqueness too.
       // It has no card but still runs hooks, and it would otherwise be bound to the one
       // visible card that shares its directory. With the setting on, nothing is hidden.
-      if (this.hiddenCwds.has(cwd)) return undefined;
       const matches = [...candidates.values()].filter((s) => s.cwd === cwd && !transferHold(s));
-      if (matches.length === 1) return matches[0];
+      if (this.hiddenCwds.has(cwd)) {
+        // A visible session sharing the directory with a hidden one may be the caller: that
+        // hook failed to bind and is as ambiguous as any shared cwd, so it must still warn.
+        if (options.miss) options.miss.reason = matches.length > 0 ? "ambiguous_cwd" : "hidden_by_admission";
+        return undefined;
+      }
+      // Uniqueness is judged over every card in the directory, exactly as before: a PID-less
+      // card (an SDK session) beside a terminal parent is still two cards, and the caller
+      // cannot be told apart from either. Only then is the one match vetoed when its root pid
+      // is known and is NOT the originating agent, so a parent sharing the cwd cannot be
+      // mistaken for its own undiscovered child.
+      const only = matches.length === 1 ? matches[0]! : undefined;
+      if (only && !(origin && only.pid > 0 && only.pid !== origin.pid)) return only;
+      if (matches.length > 1 && options.miss) options.miss.reason = "ambiguous_cwd";
     }
     return undefined;
   }
@@ -5797,6 +6251,7 @@ export class Registry extends EventEmitter {
       // write through `upsertTask` does: a reset that cancels the task leaves nothing to wait for.
       if (isTerminalTask(task.status) && previous && !isTerminalTask(previous.status)) {
         this.clearAwaitingsForTask(task, previous, at);
+        this.releaseRetroStarts(task.id);
       }
     }
     this.resyncSessionTask(sessionId);
@@ -6104,10 +6559,7 @@ export class Registry extends EventEmitter {
         null,
         evidence.kind === "new_work" ? now : null,
       );
-      const taskId = dbTaskIdForSession(session.id);
-      if (episode && taskId && !taskWorkEpisodeForTask(taskId)) {
-        this.bindTaskToWorkEpisode(taskId, session.id, episode, now);
-      }
+      if (episode) this.bindActiveSessionTaskToEpisode(session.id, episode, now);
       return episode;
     }
     if (existing.agentSessionId !== session.agentSessionId) {
@@ -6253,13 +6705,37 @@ export class Registry extends EventEmitter {
     ) {
       const next = { ...existing, branch: session.gitBranch, updatedAt: now };
       replaceSessionWorkEpisode(next);
+      syncTaskWorkEpisodeBranch(session.id, existing.episodeId, existing.branch, session.gitBranch, now);
+      this.bindActiveSessionTaskToEpisode(session.id, next, now);
       return next;
     }
-    const taskId = dbTaskIdForSession(session.id);
-    if (taskId && !taskWorkEpisodeForTask(taskId)) {
-      this.bindTaskToWorkEpisode(taskId, session.id, existing, now);
-    }
+    this.bindActiveSessionTaskToEpisode(session.id, existing, now);
     return existing;
+  }
+
+  /**
+   * Bind a task whose `session_id` names `sessionId` to `episode` when no binding exists yet, or
+   * when an active task still carries an earlier session's binding (for example after retry or
+   * re-dispatch whose new session emitted its native identity after launch binding ran).
+   */
+  private bindActiveSessionTaskToEpisode(
+    sessionId: string,
+    episode: SessionWorkEpisode,
+    now: number,
+  ): void {
+    const taskId = dbTaskIdForSession(sessionId);
+    if (!taskId) return;
+    const existingBinding = taskWorkEpisodeForTask(taskId);
+    if (!existingBinding) {
+      this.bindTaskToWorkEpisode(taskId, sessionId, episode, now);
+      return;
+    }
+    if (existingBinding.sessionId !== sessionId) {
+      const owner = this.tasks.get(taskId) ?? getDurableTask(taskId);
+      if (owner && isActiveTask(owner.status)) {
+        this.bindTaskToWorkEpisode(taskId, sessionId, episode, now);
+      }
+    }
   }
 
   /**
@@ -7075,13 +7551,21 @@ export class Registry extends EventEmitter {
   applyDriverGit(
     snapshots: Map<string, { cwd: string; branch: string | null }>,
   ): void {
+    const now = Date.now();
     for (const [id, snapshot] of snapshots) {
       const s = this.sessions.get(id);
       if (!s || s.cwd !== snapshot.cwd || s.runtime !== "sdk" || s.state === "exited" || !taskHasRepository(s.task ?? {})) continue;
-      if (s.gitBranch === snapshot.branch) continue;
+      // Every refresh is also the session's heartbeat, branch change or not. A driver session has
+      // no other event that moves `lastSeen` while it sits on one branch, and `ensureWorkEpisode`
+      // refuses to adopt a branch into an episode that started after `lastSeen`. The write is the
+      // usual copy, set and gated emit. The gate sends nothing for a heartbeat alone because
+      // `lastSeen` is `alwaysEqual` in `SESSION_FIELD_COMPARATORS`: the discovery sweep moves it
+      // on every tick by definition, and no client renders it (the card's "last seen" reads
+      // `lastActivity`), so an unchanged branch must not churn SSE.
       const next: Session = {
         ...s,
         gitBranch: snapshot.branch,
+        lastSeen: Math.max(s.lastSeen, now),
       };
       this.sessions.set(next.id, next);
       if (!sessionEqual(s, next)) this.emitSession(next);
@@ -7119,6 +7603,20 @@ export class Registry extends EventEmitter {
       if (!taskHasRepository(s.task ?? {})) continue;
       let match = found.get(id) ?? null;
       const currentEpisode = sessionWorkEpisodeFor(id);
+      // A detached checkout has no branch for the branch poller to query. Preserve a link
+      // that this session's current episode itself created or owns while by-URL polling tracks it.
+      if (
+        match === null &&
+        s.gitBranch === null &&
+        s.prUrl !== null &&
+        currentEpisode !== null &&
+        !currentEpisode.awaitingAgentRebind &&
+        currentEpisode.agentSessionId === s.agentSessionId &&
+        ((currentEpisode.prUrl !== null && pullRequestKey(currentEpisode.prUrl) === pullRequestKey(s.prUrl)) ||
+          createdPrOwnedByEpisode(currentEpisode.episodeId, s.prUrl))
+      ) {
+        continue;
+      }
       if (
         match &&
         (match.branch !== s.gitBranch ||
@@ -7465,6 +7963,9 @@ export class Registry extends EventEmitter {
       // And the same-session stacked siblings, so their merge or close is observed after the
       // session has moved off their branches - or gone away entirely.
       for (const sibling of unresolvedSiblingPrsForTask(task.id)) urls.add(sibling.prUrl);
+      // And proof-grade created pull requests for episodes with no branch-polled primary yet
+      // (for example detached checkouts or sessions that left their branch before the first poll).
+      for (const created of unadoptedCreatedPrsForTask(task.id)) urls.add(created.prUrl);
     }
     for (const url of this.closedStackedPrUrls()) urls.add(url);
     return [...urls];
@@ -7625,14 +8126,28 @@ export class Registry extends EventEmitter {
     // `complete(..., satisfyDependents)` finishes once `TaskManager` acts on this record.
     // Widening either here would satisfy an edge from a merge that has completed nothing
     // yet, and would delete the very evidence the completion is about to read.
+    const now = Date.now();
+    const mergedByKey = new Map<string, { url: string; mergedAt: number }>();
+    for (const [url, mergedAt] of mergedUrls) {
+      const key = pullRequestKey(url);
+      if (!mergedByKey.has(key)) mergedByKey.set(key, { url, mergedAt });
+    }
+    const mergedAtFor = (prUrl: string): number | undefined =>
+      mergedUrls.get(prUrl) ?? mergedByKey.get(pullRequestKey(prUrl))?.mergedAt;
+    const mergeCommitFor = (prUrl: string): string | null => {
+      const direct = mergeCommits.get(prUrl);
+      if (direct) return direct;
+      const canonical = mergedByKey.get(pullRequestKey(prUrl))?.url;
+      return canonical ? (mergeCommits.get(canonical) ?? null) : null;
+    };
     for (const task of this.mergeObservationTasks()) {
-      let binding = bindings.get(task.id);
-      if (binding === undefined) {
+      let binding: TaskWorkEpisodeBinding | null = bindings.get(task.id) ?? null;
+      if (!bindings.has(task.id)) {
         binding = taskWorkEpisodeForTask(task.id);
         bindings.set(task.id, binding);
       }
       for (const candidate of [binding, ...(historical.get(task.id) ?? [])]) {
-        if (!candidate?.prUrl || !mergedUrls.has(candidate.prUrl)) continue;
+        if (!candidate?.prUrl || mergedAtFor(candidate.prUrl) === undefined) continue;
         addTarget({
           sessionId: candidate.sessionId,
           episodeId: candidate.episodeId,
@@ -7641,14 +8156,73 @@ export class Registry extends EventEmitter {
           prUrl: candidate.prUrl,
         });
       }
+      // Proof-grade created pull requests whose episode had no branch-polled primary (for example
+      // detached checkouts or sessions that left their branch before the first branch poll).
+      // Once one merges, promote it as the episode's primary so merge reconciliation and
+      // completion run through the one path. Only a stacked pull request's merge is held back
+      // until it reaches the default branch (`StackMergeWatch`, upstream of `mergedUrls`); any
+      // other merge counts here exactly as it does for an ordinary named-branch pull request.
+      for (const created of unadoptedCreatedPrsForTask(task.id)) {
+        if (mergedAtFor(created.prUrl) === undefined) continue;
+        const isCurrent: boolean = binding !== null && binding.episodeId === created.episodeId && binding.prUrl === null;
+        const matched: TaskWorkEpisodeBinding | null = isCurrent
+          ? binding
+          : (historical.get(task.id) ?? []).find((prior) => prior.episodeId === created.episodeId && prior.prUrl === null) ?? null;
+        if (!matched) continue;
+        if (!adoptMergedCreatedPrimaryPr(matched, created.prUrl, created.branch, !isCurrent, now)) continue;
+        const adoptedBranch: string | null = matched.branch ?? created.branch;
+        if (isCurrent && binding) {
+          binding = { ...binding, branch: adoptedBranch, prUrl: created.prUrl, updatedAt: now };
+          bindings.set(task.id, binding);
+        }
+        if (task.repoRoot) {
+          this.emit("task_pr_linked", {
+            taskId: task.id,
+            repoRoot: task.repoRoot,
+            prUrl: created.prUrl,
+            observedAt: now,
+          } satisfies TaskPrLinked);
+        }
+        addTarget({
+          sessionId: matched.sessionId,
+          episodeId: matched.episodeId,
+          agentSessionId: matched.agentSessionId,
+          branch: adoptedBranch,
+          prUrl: created.prUrl,
+        });
+      }
     }
     for (const target of targets.values()) {
+      const mergedAt = mergedAtFor(target.episode.prUrl);
+      if (mergedAt === undefined) continue;
       this.reconcileWorkEpisodeMerge(
         target.episode,
-        mergedUrls.get(target.episode.prUrl)!,
+        mergedAt,
         target.taskIds,
-        mergeCommits.get(target.episode.prUrl) ?? null,
+        mergeCommitFor(target.episode.prUrl),
       );
+      // Keep a live detached session's card chip in step when the by-URL path lands its merge.
+      const live = this.sessions.get(target.episode.sessionId);
+      const liveEpisode = live ? sessionWorkEpisodeFor(live.id) : null;
+      if (
+        live &&
+        live.gitBranch === null &&
+        liveEpisode?.episodeId === target.episode.episodeId &&
+        liveEpisode.agentSessionId === target.episode.agentSessionId &&
+        (live.prUrl !== target.episode.prUrl || live.prState !== "merged")
+      ) {
+        const updatedTask = this.repoPrSummaryFor({ ...live, prUrl: target.episode.prUrl, prState: "merged" });
+        const next: Session = {
+          ...live,
+          prUrl: target.episode.prUrl,
+          prNumber: prNumberFromUrl(target.episode.prUrl),
+          prState: "merged",
+          task: updatedTask,
+        };
+        this.resolveInspectionSummaries(next);
+        this.sessions.set(live.id, next);
+        this.emitSession(next);
+      }
       for (const binding of target.historical) {
         // This cleanup ran unconditionally before durable completion. Now the same
         // historical binding is also this task's merge evidence: `reconcileWorkEpisodeMerge`
@@ -7675,9 +8249,9 @@ export class Registry extends EventEmitter {
       let stamped = false;
       for (const repoPr of workEpisodeRepoPrsForTask(task.id)) {
         if (repoPr.mergedAt !== null) continue;
-        const mergedAt = mergedUrls.get(repoPr.prUrl);
+        const mergedAt = mergedAtFor(repoPr.prUrl);
         if (mergedAt === undefined) continue;
-        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommits.get(repoPr.prUrl) ?? null)) {
+        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommitFor(repoPr.prUrl))) {
           repoMerges += 1;
           stamped = true;
         }
@@ -7688,7 +8262,6 @@ export class Registry extends EventEmitter {
     // is finished, exactly like a secondary repository's merge, and for the same reasons none
     // of `reconcileWorkEpisodeMerge` applies: a sibling's merge alone completes nothing.
     const siblingTasks = new Set<string>();
-    const now = Date.now();
     for (const [url, mergedAt] of mergedUrls) {
       for (const taskId of markWorkEpisodeSiblingPrMerged(url, mergedAt, now)) siblingTasks.add(taskId);
     }
@@ -7779,6 +8352,16 @@ export class Registry extends EventEmitter {
   /** Non-exited sessions, for the runtime-meta poller to read model/context from. */
   liveSessions(): Session[] {
     return [...this.sessions.values()].filter((s) => s.state !== "exited");
+  }
+
+  /** A missed discovery sweep can mark a terminal exited before its active turn has settled. */
+  hasInFlightTerminalWork(): boolean {
+    for (const session of this.sessions.values()) {
+      if (session.runtime === "terminal" &&
+        ((session.stateConfirmed && (session.state === "working" || session.state === "starting"))
+          || session.workCycle?.active === true)) return true;
+    }
+    return false;
   }
 
   /**
@@ -8591,6 +9174,7 @@ export class Registry extends EventEmitter {
       if (key.startsWith(repoPrTargetKey(id, ""))) this.livePrs.delete(key);
     }
     this.announcedPrs.delete(id);
+    this.forgetRemoteTurns(id);
     this.hookSubagents.delete(id);
     this.discoveredIdentity.delete(id);
     this.checkedWarningHomes.delete(id);
@@ -8606,6 +9190,16 @@ export class Registry extends EventEmitter {
     // Held until the ROW goes, not until the agent stopped - see `retroCorrections`. This is
     // where "the row goes", so this is where it is forgotten.
     this.retroCorrections.delete(id);
+    this.retroStartedIds().delete(id);
+    this.retroStartUnwritten.delete(id);
+    try {
+      // A retro task that is still going keeps its start: its review waits on the person, and the band finds the
+      // retro through this row when the worker's own row is gone. A finished one is forgotten with the worker.
+      const linked = retroTaskIdForSession(id);
+      if (!linked || isTerminalTask(this.tasks.get(linked)?.status ?? "done")) forgetRetroStarted(id);
+    } catch (err) {
+      console.error("[retro] could not forget a started retro for", id, err);
+    }
     this.sdkLaunchTasks.delete(id);
     this.promptReporters.delete(id);
     const leaving = this.sessions.get(id);
@@ -8801,8 +9395,19 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && this.reviewStillApplies(r)) n++;
+      if (
+        r.sessionId === sessionId
+        && r.status === "pending"
+        && !agentKeepsWorking(r)
+        && this.reviewStillApplies(r)
+        && !this.isReviewDismissed(r)
+      ) n++;
     return n;
+  }
+
+  /** Whether this review is currently dismissed in `attention_dismissals` at its active occurrence. */
+  private isReviewDismissed(review: ReviewItem): boolean {
+    return isReviewDismissedByMap(review, this.reviewDismissals);
   }
 
   /**
@@ -8831,14 +9436,32 @@ export class Registry extends EventEmitter {
    * because it is still a real question (`countOpenQuestions` counts it the same way).
    */
   actionablePendingReviews(sessionId?: string): ReviewItem[] {
-    return this.pendingReviews(sessionId).filter((review) => this.reviewStillApplies(review));
+    return this.pendingReviews(sessionId).filter(
+      (review) => this.reviewStillApplies(review) && !this.isReviewDismissed(review),
+    );
   }
 
-  /** Pending questions filed by an agent that kept working (`agentKeepsWorking`). Snoozed ones excluded. */
+  /** Pending questions filed by an agent that kept working (`agentKeepsWorking`). Snoozed and dismissed ones excluded. */
   private countOpenQuestions(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && agentKeepsWorking(r)) n++;
+      if (
+        r.sessionId === sessionId
+        && r.status === "pending"
+        && agentKeepsWorking(r)
+        && !this.isReviewDismissed(r)
+      ) n++;
+    return n;
+  }
+
+  /**
+   * Filed plan forms the operator snoozed (`Session.snoozedPlanForms`): its agent is still stopped
+   * on each, though none is amber or counted in "to answer".
+   */
+  private countSnoozedPlanForms(sessionId: string): number {
+    let n = 0;
+    for (const r of this.reviews.values())
+      if (r.sessionId === sessionId && r.status === "snoozed" && isFiledGate(r)) n++;
     return n;
   }
 
@@ -8916,7 +9539,19 @@ export class Registry extends EventEmitter {
   }
 
   private publishReview(review: ReviewItem): void {
-    if (review.status !== "pending") this.voiceRouter?.reviewSettled(review.id);
+    // Keep the question visible until its session stops counting it. Otherwise a window
+    // rendering between events substitutes a "Waiting on you" row for the last answer
+    // and the inbox moves to that row instead of closing. Filing uses the reverse order.
+    if (review.status !== "pending") {
+      this.voiceRouter?.reviewSettled(review.id);
+      try {
+        this.refreshPendingCount(review.sessionId);
+      } finally {
+        // A synchronous session subscriber may already have published a newer revision.
+        if (this.reviews.get(review.id) === review) this.emitEvent({ type: "review_upsert", review });
+      }
+      return;
+    }
     try {
       this.emitEvent({ type: "review_upsert", review });
     } finally {
@@ -8926,7 +9561,7 @@ export class Registry extends EventEmitter {
     // is asking now, so the wait ends and the question reads as what it is.
     // Never able to stop the question being published: a failed clear is logged, and the wait is
     // left to its own deadline.
-    if (review.kind === "input" && review.status === "pending" && review.sessionId) {
+    if (review.kind === "input" && review.sessionId) {
       try {
         this.clearAwaiting(review.sessionId, "input");
       } catch (err) {
@@ -8969,15 +9604,43 @@ export class Registry extends EventEmitter {
   }
 
   /** A Reply left the inbox (handled or expired): tell every window. Only `ReplyManager` calls it. */
-  removeVoiceReply(id: string): void {
+  removeVoiceReply(id: string, reason?: ReplyRemovalReason): void {
     this.voiceReplies.delete(id);
-    this.emitEvent({ type: "voice_reply_remove", id });
+    this.emitEvent(reason ? { type: "voice_reply_remove", id, reason } : { type: "voice_reply_remove", id });
+  }
+
+  /** Publish a bounded content-free Reply storage failure. Only `ReplyManager` calls it. */
+  upsertVoiceReplyFailure(failure: VoiceReplyDeliveryFailure): void {
+    if (!this.voiceReplyDeliveryFailures.has(failure.id) && this.voiceReplyDeliveryFailures.size >= MAX_REPLY_DELIVERY_FAILURES) {
+      const oldest = this.voiceReplyDeliveryFailures.keys().next().value;
+      if (oldest !== undefined) this.removeVoiceReplyFailure(oldest);
+    }
+    this.voiceReplyDeliveryFailures.set(failure.id, failure);
+    this.emitEvent({ type: "voice_reply_delivery_failure_upsert", failure });
+  }
+
+  /** Clear one Reply storage failure notice. Only `ReplyManager` calls it. */
+  removeVoiceReplyFailure(id: string): boolean {
+    if (!this.voiceReplyDeliveryFailures.delete(id)) return false;
+    this.emitEvent({ type: "voice_reply_delivery_failure_remove", id });
+    return true;
+  }
+
+  /** Clear every Reply storage failure notice. Only `ReplyManager` calls it. */
+  clearVoiceReplyFailures(): void {
+    for (const id of this.voiceReplyDeliveryFailures.keys()) this.removeVoiceReplyFailure(id);
+  }
+
+  /** Current content-free Reply storage failures, oldest first. */
+  voiceReplyDeliveryFailuresNow(): VoiceReplyDeliveryFailure[] {
+    return [...this.voiceReplyDeliveryFailures.values()];
   }
 
   /** The feature turned off: every listed Reply leaves every window, and the mutes with them. */
   clearVoiceReplies(): void {
     // Deleting the entry being visited is safe while iterating a Map.
-    for (const id of this.voiceReplies.keys()) this.removeVoiceReply(id);
+    for (const id of this.voiceReplies.keys()) this.removeVoiceReply(id, "disabled");
+    this.clearVoiceReplyFailures();
     if (this.replyMutes.length) this.setReplyMutes([]);
   }
 
@@ -8995,6 +9658,76 @@ export class Registry extends EventEmitter {
   /** The muted Reply speakers, as the snapshot carries them. */
   listReplyMutes(): ReplyMute[] {
     return [...this.replyMutes];
+  }
+
+  /** Publish a validated automatic Inbox Reply summary (`InboxSummaryScheduler` only). */
+  upsertInboxReplySummary(summary: InboxReplyGroupSummary): boolean {
+    if (summary.generation < this.inboxReplySummaryGeneration) return false;
+    const bytes = new TextEncoder().encode(JSON.stringify(summary)).byteLength;
+    if (bytes > INBOX_SUMMARY_MAX_RESULT_BYTES) return false;
+    if (summary.generation > this.inboxReplySummaryGeneration) {
+      this.inboxReplySummaryGeneration = summary.generation;
+    }
+    if (!this.inboxReplySummaries.has(summary.groupKey) && this.inboxReplySummaries.size >= INBOX_SUMMARY_MAX_CACHED_GROUPS) {
+      const oldest = this.inboxReplySummaries.keys().next().value;
+      if (oldest !== undefined) this.inboxReplySummaries.delete(oldest);
+    }
+    this.inboxReplySummaries.set(summary.groupKey, summary);
+    this.inboxReplySummaryReasons.delete(summary.groupKey);
+    this.emitEvent({ type: "inbox_reply_summary_upsert", summary });
+    return true;
+  }
+
+  /** Invalidate one group's derived AI summary and optionally record a safe local fallback reason. */
+  removeInboxReplySummary(groupKey: string, generation: number, reason?: InboxSummaryFallbackReason): boolean {
+    if (generation < this.inboxReplySummaryGeneration) return false;
+    if (generation > this.inboxReplySummaryGeneration) {
+      this.inboxReplySummaryGeneration = generation;
+    }
+    const hadSummary = this.inboxReplySummaries.delete(groupKey);
+    const prevReason = this.inboxReplySummaryReasons.get(groupKey);
+    if (reason) {
+      if (!this.inboxReplySummaryReasons.has(groupKey) && this.inboxReplySummaryReasons.size >= INBOX_SUMMARY_MAX_CACHED_GROUPS) {
+        const oldest = this.inboxReplySummaryReasons.keys().next().value;
+        if (oldest !== undefined) this.inboxReplySummaryReasons.delete(oldest);
+      }
+      this.inboxReplySummaryReasons.set(groupKey, reason);
+    } else {
+      this.inboxReplySummaryReasons.delete(groupKey);
+    }
+    if (!hadSummary && prevReason === reason) return false;
+    this.emitEvent(
+      reason
+        ? { type: "inbox_reply_summary_remove", groupKey, generation, reason }
+        : { type: "inbox_reply_summary_remove", groupKey, generation },
+    );
+    return true;
+  }
+
+  /** Clear all derived Inbox Reply summaries and advance the generation fence. */
+  clearInboxReplySummaries(generation: number): void {
+    const nextGen = Math.max(this.inboxReplySummaryGeneration, generation);
+    const hadAny = this.inboxReplySummaries.size > 0 || this.inboxReplySummaryReasons.size > 0 || nextGen !== this.inboxReplySummaryGeneration;
+    this.inboxReplySummaryGeneration = nextGen;
+    this.inboxReplySummaries.clear();
+    this.inboxReplySummaryReasons.clear();
+    if (hadAny) {
+      this.emitEvent({ type: "inbox_reply_summaries_clear", generation: nextGen });
+    }
+  }
+
+  /** Bounded snapshot of current derived Inbox Reply summaries and safe fallback reason codes. */
+  inboxReplySummarySnapshot(): InboxReplySummarySnapshot {
+    return {
+      generation: this.inboxReplySummaryGeneration,
+      summaries: [...this.inboxReplySummaries.values()],
+      reasons: Object.fromEntries(this.inboxReplySummaryReasons.entries()),
+    };
+  }
+
+  /** Notify in-process listeners (e.g. `InboxSummaryScheduler`) that a session was reset via `resetSession`. */
+  noteSessionReset(sessionId: string): void {
+    this.emit("session_reset", sessionId);
   }
 
   getReview(id: string): ReviewItem | undefined {
@@ -9022,10 +9755,12 @@ export class Registry extends EventEmitter {
 
   /** A filed plan still gates completion, but its agent can receive an addressed message. */
   hasPendingReviewCall(sessionId: string): boolean {
-    if (!this.sessions.get(sessionId)?.pendingReviews) return false;
+    if (!this.sessions.has(sessionId)) return false;
     // A daemon-filed card (a Goal amendment or an intent card) waits in no call: its session keeps working.
+    // Reads `pendingReviews` directly rather than `Session.pendingReviews` so an Inbox-dismissed
+    // call-mode review is still recognized as holding an active tool call.
     return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment
-      && !isIntentProposalReview(review));
+      && !isIntentProposalReview(review) && this.reviewStillApplies(review));
   }
 
   /**
@@ -9062,14 +9797,20 @@ export class Registry extends EventEmitter {
     return out;
   }
 
+  private refreshAllPendingCounts(): void {
+    for (const id of this.sessions.keys()) this.refreshPendingCount(id);
+  }
+
   private refreshPendingCount(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     const n = this.countPending(sessionId);
     const open = this.countOpenQuestions(sessionId);
-    // Both counts in one `session_upsert`, so no frame shows a question counted twice or not at all.
-    if (s.pendingReviews !== n || s.openQuestions !== open) {
-      const next = { ...s, pendingReviews: n, openQuestions: open };
+    const snoozedPlans = this.countSnoozedPlanForms(sessionId);
+    // Every count in one `session_upsert`, so no frame shows a question counted twice or not at
+    // all, and a plan form snoozed or brought back never leaves its session unheld for a frame.
+    if (s.pendingReviews !== n || s.openQuestions !== open || (s.snoozedPlanForms ?? 0) !== snoozedPlans) {
+      const next = { ...s, pendingReviews: n, openQuestions: open, snoozedPlanForms: snoozedPlans };
       this.sessions.set(sessionId, next);
       this.emitSession(next);
     }
@@ -9551,6 +10292,7 @@ export class Registry extends EventEmitter {
     if (task.sessionId) this.resyncSessionTask(task.sessionId);
     if (isTerminalTask(task.status)) this.clearBlockersForTask(task, previous);
     if (isTerminalTask(task.status)) this.clearAwaitingsForTask(task, previous);
+    if (isTerminalTask(task.status)) this.releaseRetroStarts(task.id);
     if (isTerminalTask(task.status)) this.pruneTerminalTasks();
     if (dependenciesChanged && !deferDependencyCleanup) this.cleanupDependencyProvenance();
   }
@@ -9604,15 +10346,31 @@ export class Registry extends EventEmitter {
     if (removed) this.cleanupDependencyProvenance();
   }
 
-  removeTask(id: string): void {
+  /**
+   * A retro task that finished or was deleted no longer needs its start record to find it: the record stays
+   * only for a worker that still has its row (the band lists that retro as history until the worker goes,
+   * and `remove` forgets it then). The other half of `remove`'s rule, so a record is never left behind.
+   */
+  private releaseRetroStarts(retroTaskId: string): void {
+    try {
+      for (const sessionId of retroStartSessionsLinkedTo(retroTaskId)) {
+        if (!this.sessions.has(sessionId)) forgetRetroStarted(sessionId);
+      }
+    } catch (err) {
+      console.error("[retro] could not release the starts of retro task", retroTaskId, err);
+    }
+  }
+
+  removeTask(id: string, opts?: { beforeCommit?: () => void }): void {
     const t = this.tasks.get(id);
     const commission = this.pipelineCommissionForTask(id);
-    const stored = dbDeleteTask(id);
+    const stored = dbDeleteTask(id, opts);
     if (commission) this.removePipelineCommission(commission.id);
     this.dropTaskDependencyProvenance(id, Date.now());
     // Published for a stored task too, not only a cached one: a task already evicted from
     // memory can still be held by a subscriber, such as the voice roster keeping its name.
     const cached = this.tasks.delete(id);
+    this.releaseRetroStarts(id);
     if (cached || stored) this.emitEvent({ type: "task_remove", id });
     if (t) this.syncSessionsForWorktree(t.worktreePath);
     if (t?.sessionId) this.resyncSessionTask(t.sessionId);
@@ -9756,11 +10514,14 @@ export class Registry extends EventEmitter {
    */
   waitForPromptAcceptedAtCwd(
     cwd: string,
-    timeoutMs: number,
+    timeoutMs: number | null,
     signal?: AbortSignal,
     sessionId?: string,
+    taskId?: string,
   ): Promise<boolean> {
-    if (signal?.aborted) return Promise.resolve(false);
+    if (signal?.aborted || (taskId !== undefined && this.getTask(taskId)?.status !== "dispatching")) {
+      return Promise.resolve(false);
+    }
     return new Promise<boolean>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -9775,8 +10536,14 @@ export class Registry extends EventEmitter {
       };
       const onAbort = (): void => finish(false);
 
-      timer = unref(setTimeout(() => finish(false), timeoutMs));
+      if (timeoutMs !== null) timer = unref(setTimeout(() => finish(false), timeoutMs));
       unsub = this.subscribe((e) => {
+        if ((e.type === "session_remove" && e.id === sessionId)
+          || (e.type === "task_remove" && e.id === taskId)
+          || (e.type === "task_upsert" && e.task.id === taskId && e.task.status !== "dispatching")) {
+          finish(false);
+          return;
+        }
         if (e.type === "session_upsert" && e.session.cwd === cwd && e.session.state === "working" &&
           (sessionId === undefined || e.session.id === sessionId)) {
           finish(true);
@@ -10211,11 +10978,12 @@ export class Registry extends EventEmitter {
         && parent.repo.toLowerCase() === parsed.repo.toLowerCase());
     };
     if (taskId !== null) return sameRepo(this.tasks.get(taskId) ?? getDurableTask(taskId) ?? undefined);
-    const wanted = url.toLowerCase();
+    const wantedKey = pullRequestKey(url);
     for (const task of this.tasks.values()) {
       if (!sameRepo(task)) continue;
       const bindings = [taskWorkEpisodeForTask(task.id), ...historicalTaskWorkEpisodeBindingsForTask(task.id)];
-      if (bindings.some((binding) => binding?.prUrl?.toLowerCase() === wanted)) return true;
+      if (bindings.some((binding) => binding?.prUrl && pullRequestKey(binding.prUrl) === wantedKey)) return true;
+      if (unadoptedCreatedPrsForTask(task.id).some((created) => pullRequestKey(created.prUrl) === wantedKey)) return true;
     }
     return false;
   }
@@ -10528,9 +11296,11 @@ export class Registry extends EventEmitter {
   recordEpisode(id: string, e: RecordEpisode, now = Date.now()): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
+    const owningTaskId = this.taskForSession(s.id, s.cwd)?.id ?? null;
     dbRecordEpisode({
       noteKey: noteKeyFor(s),
       sessionId: s.id,
+      taskId: owningTaskId,
       marker: e.marker,
       situation: e.situation,
       surface: e.surface,
@@ -11953,6 +12723,10 @@ export class Registry extends EventEmitter {
     if (reviewEcho || daemonEcho) return;
     const claim = this.claimHumanFollowUpEcho(s, spec, evt, prompt, now);
     if (claim.kind === "skip") return;
+    // A prompt the operator typed through Remote Control reaches this hook too. Its Remote Control
+    // turn captures it, with the words Claude Code recorded, so it is not captured twice.
+    if (claim.kind !== "capture" && this.isRemoteTurnPrompt(s, evt.promptId, prompt)) return;
+    if (evt.promptId) rememberPromptId(this.hookCapturedPromptIds, s.id, evt.promptId);
     if (claim.kind === "capture") {
       // Claim, capture and mark are one synchronous stretch. The acknowledging door resumes
       // on a later tick, so it sees either the untouched entry or the captured one, and a
@@ -12154,6 +12928,61 @@ export class Registry extends EventEmitter {
   }
 
   /**
+   * The Remote Control turn a driver-run session is running right now (plan section 4): from the
+   * driver's `started` emission until its `endedAt` one, null otherwise. `text` is the prompt
+   * hook's, null until the hook fires, and is never replaced by the transcript's while the turn
+   * runs.
+   */
+  currentRemoteTurn(sessionId: string): SdkRemoteTurn | null {
+    const turn = this.remoteTurns.get(sessionId);
+    return turn ? { ...turn } : null;
+  }
+
+  /**
+   * One `remote_turn` from a session's driver. The turn's working state and `turn_in_progress`
+   * travel on the driver's own `state` and `turn_done` events like any other turn's; this keeps the
+   * current remote turn, and on its ending captures the prompt as the operator's steering.
+   */
+  private applyRemoteTurn(s: Session, evt: Extract<SdkEvent, { kind: "remote_turn" }>, now: number): void {
+    const { kind: _kind, endedAt, ...turn } = evt;
+    if (turn.promptId) rememberPromptId(this.remotePromptIds, s.id, turn.promptId);
+    if (endedAt === undefined) {
+      this.remoteTurns.set(s.id, turn);
+      return;
+    }
+    // Only its own ending clears it: a later phone message may already have started a new turn
+    // while this one's transcript row was being read.
+    if (this.remoteTurns.get(s.id)?.commandUuid === turn.commandUuid) this.remoteTurns.delete(s.id);
+    // The phone inbox completes the answers this turn gave with the device its row named.
+    this.emit("remote_turn_ended", { sessionId: s.id, turn } satisfies RemoteTurnEnded);
+    if (!turn.text) return;
+    // The operator's own prompt hook may have captured these words first (an older bridge, or a
+    // hook that beat the driver's pairing); then they are in Goal already.
+    if (turn.promptId && this.hookCapturedPromptIds.get(s.id)?.includes(turn.promptId)) return;
+    // Accepted when it started, not when it ended: the agent reply it answers sits before the
+    // phone's row, which is written at submission. Endings arrive in start order (the driver's
+    // tracker), so an earlier phone message never lands after a later one.
+    this.captureAcceptedPrompt(s.id, turn.text, noteKeyFor(s), now, turn.startedAt);
+  }
+
+  /**
+   * Whether a prompt the operator's settings hook reported belongs to a Remote Control turn,
+   * which captures it itself. By `prompt_id` when the hook sent one; from a bridge too old to send
+   * it, by the running remote turn whose text it is (or whose text is not known yet).
+   */
+  private isRemoteTurnPrompt(s: Session, promptId: string | undefined, prompt: string): boolean {
+    if (promptId) return this.remotePromptIds.get(s.id)?.includes(promptId) ?? false;
+    const turn = this.remoteTurns.get(s.id);
+    return turn !== undefined && (turn.text === null || turn.text.trim() === prompt.trim());
+  }
+
+  private forgetRemoteTurns(id: string): void {
+    this.remoteTurns.delete(id);
+    this.remotePromptIds.delete(id);
+    this.hookCapturedPromptIds.delete(id);
+  }
+
+  /**
    * Put one accepted human instruction into the runtime-neutral Goal pipeline.
    *
    * Hook adapters decide which hook payload contains a human prompt and SDK callers decide
@@ -12167,6 +12996,11 @@ export class Registry extends EventEmitter {
     prompt: string,
     expectedNoteKey: string,
     now = Date.now(),
+    /**
+     * When the instruction was submitted, if earlier than its capture: a Remote Control turn is
+     * captured when it ends, but its reply context and order are those of its submission.
+     */
+    acceptedAt = now,
   ): SessionGoal | null {
     const s = this.sessions.get(id);
     if (!s || noteKeyFor(s) !== expectedNoteKey) return null;
@@ -12192,8 +13026,8 @@ export class Registry extends EventEmitter {
       : null;
     const patch: GoalPatch = {
       ...(releasesHandoff ? { handoffReleasedAt: now } : {}),
-      latestPromptAcceptedAt: now,
-      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt: now }),
+      latestPromptAcceptedAt: acceptedAt,
+      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt }),
       prompt: raw,
       focus: goalLine(raw),
       relationship: null,
@@ -12205,7 +13039,7 @@ export class Registry extends EventEmitter {
       ...(unclearHead ? { resolvedPromptRevision: unclearHead.revision - 1 } : {}),
       pendingPrompts: [
         ...(unclearHead ? [unclearHead] : prev?.pendingPrompts ?? []),
-        { revision, prompt: raw, acceptedAt: now },
+        { revision, prompt: raw, acceptedAt },
       ],
       ...(firstObjective
         ? {
@@ -13123,6 +13957,8 @@ export class Registry extends EventEmitter {
    * from the JSON a browser receives - see `Session.retro`.
    */
   private retroSummaryFor(s: Session): RetroSummary | undefined {
+    // A retro that has started is not offered again, whatever else holds.
+    if (this.retroStartedIds().has(s.id) || this.retroStartUnwritten.has(s.id)) return undefined;
     const parsed = s.prUrl ? parsePrUrl(s.prUrl) : null;
     const row = parsed ? this.inspections.get(parsed.key) : undefined;
     return retroSummary({
@@ -13171,6 +14007,67 @@ export class Registry extends EventEmitter {
     }
     const s = this.sessions.get(sessionId);
     if (!s) return;
+    const next: Session = { ...s, retro: this.retroSummaryFor(s) };
+    if (sessionEqual(s, next)) return;
+    this.sessions.set(sessionId, next);
+    this.emitSession(next);
+  }
+
+  private retroStartedIds(): Set<string> {
+    if (!this.retroStarted) {
+      try {
+        this.retroStarted = loadRetroStartedSessionIds();
+        if (this.retroStartedLoadFailed) {
+          // The first read failed, so sessions that had started a retro were offered one again.
+          // Recovered: withdraw those offers (deferred, since this runs inside a summary).
+          this.retroStartedLoadFailed = false;
+          queueMicrotask(() => this.withdrawStartedRetroOffers());
+        }
+      } catch (err) {
+        // Not cached: the next read tries again. Offering meanwhile is the visible, recoverable
+        // side to err on.
+        console.error("[retro] could not read the started retros", err);
+        this.retroStartedLoadFailed = true;
+        return new Set();
+      }
+    }
+    if (this.retroStartUnwritten.size > 0) this.persistRetroStarts();
+    return this.retroStarted;
+  }
+
+  /** Write the starts whose write failed earlier; a start that still fails stays queued. */
+  private persistRetroStarts(): void {
+    for (const id of this.retroStartUnwritten) {
+      try {
+        recordRetroStarted(id, Date.now());
+        this.retroStartUnwritten.delete(id);
+      } catch (err) {
+        console.error("[retro] could not record a started retro for", id, err);
+        return;
+      }
+    }
+  }
+
+  private withdrawStartedRetroOffers(): void {
+    for (const id of this.retroStarted ?? []) this.markRetroStarted(id);
+  }
+
+  /**
+   * A memory retro has started for this session (typed into it, filed as a task, or followed up
+   * after a merge), so it is no longer offered one. Written through to the database so the offer
+   * stays withdrawn after a restart; a write that fails is kept and retried, never forgotten. A
+   * session with no row is ignored, like `recordRetroHumanReview`: an id kept for a row that will
+   * never return is a leak.
+   */
+  markRetroStarted(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    const started = this.retroStartedIds();
+    if (!started.has(sessionId)) {
+      started.add(sessionId);
+      this.retroStartUnwritten.add(sessionId);
+    }
+    if (this.retroStartUnwritten.size > 0) this.persistRetroStarts();
     const next: Session = { ...s, retro: this.retroSummaryFor(s) };
     if (sessionEqual(s, next)) return;
     this.sessions.set(sessionId, next);
@@ -13612,9 +14509,10 @@ export class Registry extends EventEmitter {
     const session = this.sessions.get(id);
     if (!session || noteKeyFor(session) !== input.logicalKey) return null;
     if (session.task?.id !== input.taskId) return null;
-    // Read off the LIVE session at the write, so a blocker reported while the route awaited
-    // the checkout diff still refuses the claim; the route's decision used an earlier object.
-    if (hasBlocker(session) || isAwaiting(session, now)) return null;
+    // Read off the LIVE session at the write, so a blocker reported (or a plan form the operator
+    // snoozed) while the route awaited the checkout diff still refuses the claim; the route's
+    // decision used an earlier object.
+    if (hasBlocker(session) || isAwaiting(session, now) || heldBySnoozedPlan(session)) return null;
     const claimed = dbClaimPromptedRecovery(input, now);
     if (!claimed) return null;
     this.syncSessionsForQueue(input.logicalKey);
@@ -14171,6 +15069,27 @@ const byValue = <T>(a: T, b: T): boolean => a === b;
 const byJson = <T>(a: T, b: T): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /**
+ * A session's turn notice after a turn ends (`Session.contextNotice`), from the one it had.
+ *
+ * - A turn the provider refused as too long replaces it with its own plain explanation, on every
+ *   such turn.
+ * - A turn that ended cleanly clears it: the request fits again.
+ * - A turn that failed for another reason, capacity, usage or any other error (`failed`), keeps
+ *   it. Nothing showed the request fits, and a resident paused for it stays paused until a clean
+ *   turn (`ResidentLoop`), so its explanation stays with it.
+ *
+ * The start's `connectorsNotice` is a separate field no turn changes.
+ */
+export function turnContextNotice(
+  failure: SdkTurnFailure | null,
+  now: number,
+  current: SessionContextNotice | undefined,
+): SessionContextNotice | undefined {
+  if (failure?.kind === "context_overflow") return { kind: "turn_overflow", message: failure.message, at: now };
+  return failure ? current : undefined;
+}
+
+/**
  * Never triggers an emit on its own. Only valid with a reason at the use site -
  * "I did not think about this one" is exactly what the record exists to prevent.
  */
@@ -14210,6 +15129,37 @@ const AWAITING_CONTEST_WINDOW_MS = 2 * 60_000;
 
 /** Receipts kept per conversation: enough for a burst of steers, never an unbounded log. */
 const STEER_RECEIPTS_KEPT = 5;
+
+/**
+ * `Session.remoteControl` after one driver report. The bridge id is the supervisor's alone and
+ * never copied here. `since` survives a reconnect; `movedAt` survives until Remote Control is off,
+ * so the dashboard shows the new-link notice once per move (D16).
+ */
+export function nextRemoteControl(
+  prev: SessionRemoteControl | undefined,
+  evt: Extract<SdkEvent, { kind: "remote_control" }>,
+  now: number,
+): SessionRemoteControl {
+  const at = new Date(now).toISOString();
+  const movedAt = evt.moved ? at : prev?.movedAt;
+  const moved = movedAt ? { movedAt } : {};
+  switch (evt.state) {
+    case "off":
+      return { state: "off" };
+    case "connecting": {
+      // A relaunch reconnecting to the same remote session keeps its link and the time it came on.
+      const kept = prev?.state === "on" || prev?.state === "connecting" ? prev : undefined;
+      return { state: "connecting", ...(kept?.url ? { url: kept.url } : {}), ...(kept?.since ? { since: kept.since } : {}), ...moved };
+    }
+    case "on": {
+      const url = evt.url ?? (prev?.state === "on" || prev?.state === "connecting" ? prev.url : undefined);
+      const since = (prev?.state === "on" || prev?.state === "connecting") && prev.since && !evt.moved ? prev.since : at;
+      return { state: "on", ...(url ? { url } : {}), since, ...moved };
+    }
+    case "error":
+      return { state: "error", error: evt.error ?? "Remote Control could not start.", ...moved };
+  }
+}
 
 /**
  * The identity fields (`id`, `agent`, `tty`, `startedAt`, `firstSeen`) are grouped
@@ -14268,6 +15218,10 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   repoRoot: byValue,
   pid: byValue,
   permissionMode: byValue,
+  permissionModeNotice: byValue,
+  contextNotice: byJson,
+  connectorsNotice: byJson,
+  remoteControl: byJson,
   terminals: terminalsEqual,
   agentSessionId: byValue,
   transcriptPath: byValue,
@@ -14287,6 +15241,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   workCycle: byJson,
   pendingReviews: byValue,
   openQuestions: byValue,
+  snoozedPlanForms: byValue,
   task: byJson,
   prUrl: byValue,
   prNumber: byValue,
@@ -14530,4 +15485,20 @@ function metaFromStatusLine(ingest: StatusLineIngest, now: number): SessionMeta 
 export function prNumberFromUrl(url: string): number | null {
   const m = /\/pull\/(\d+)/.exec(url);
   return m ? Number(m[1]) : null;
+}
+
+/** `remote_turn_ended`: a Remote Control turn's last `remote_turn`, after its transcript row was read. */
+export interface RemoteTurnEnded {
+  sessionId: string;
+  turn: SdkRemoteTurn;
+}
+
+/** How many `prompt_id`s per session `rememberPromptId` keeps: a phone prompt pairs within seconds. */
+const REMEMBERED_PROMPT_IDS = 32;
+
+/** Remember one `prompt_id` for a session, forgetting its oldest past `REMEMBERED_PROMPT_IDS`. */
+function rememberPromptId(map: Map<string, string[]>, sessionId: string, promptId: string): void {
+  const ids = (map.get(sessionId) ?? []).filter((id) => id !== promptId);
+  ids.push(promptId);
+  map.set(sessionId, ids.slice(-REMEMBERED_PROMPT_IDS));
 }

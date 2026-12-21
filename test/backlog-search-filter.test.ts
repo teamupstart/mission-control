@@ -7,6 +7,7 @@ import {
   backlogFilterActive,
   matchesBacklogFilter,
   matchesBacklogSearch,
+  matchesHibernatedBacklogFilter,
   searchHighlights,
   taskTextExcerpt,
   EXCERPT_LEAD_ONE_LINE,
@@ -18,6 +19,7 @@ import {
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TaskTextExcerpt } from "../src/web/components/BacklogFilterControls.tsx";
+import { parseSearchTerms } from "../src/web/lib/search-text.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 
 const subject = (title: string, over: Partial<ReturnType<typeof mkTask>> = {}, blocked = false): BacklogFilterSubject => ({
@@ -186,4 +188,283 @@ test("the excerpt renders the matched words marked, under a Task text label", ()
     createElement(TaskTextExcerpt, { task, query: "guidance", className: "bl-excerpt" }),
   );
   assert.equal(none, "");
+});
+
+test("hibernated tasks match backlog search fields and are hidden by queued-only facets", () => {
+  const hibernated = mkTask({
+    title: "Migrate billing webhooks",
+    intent: "Move webhook verification to the new signing secret",
+    status: "hibernated",
+    branch: "billing-v2",
+    labels: ["payments"],
+    enabled: true,
+    hibernation: {
+      sessionId: "sdk:h",
+      runtime: "sdk",
+      agentSessionId: "conv",
+      permissionMode: null,
+      checkout: null,
+      noteKey: "conv",
+      hibernatedAt: Date.now() - 3 * 86_400_000,
+      blocker: {
+        kind: "dependency",
+        reason: "Needs the staging Stripe key",
+        waitingOn: "Priya",
+        startedAt: 1,
+      },
+      failure: { reason: "checkout missing", at: 2, launch: null },
+    },
+  });
+
+  for (const query of [
+    "billing",
+    "signing secret",
+    "payments",
+    "hibernated",
+    "billing-v2",
+    "dependency",
+    "Stripe",
+    "Priya",
+    "checkout missing",
+    "3d ago",
+  ]) {
+    assert.equal(matchesBacklogSearch(hibernated, query), true, query);
+    assert.equal(
+      matchesHibernatedBacklogFilter(hibernated, { ...EMPTY_BACKLOG_FILTER, query }),
+      true,
+      `filter keeps hibernated task for "${query}"`,
+    );
+  }
+
+  assert.equal(matchesBacklogSearch(hibernated, "unrelated"), false);
+  assert.equal(
+    matchesHibernatedBacklogFilter(hibernated, { ...EMPTY_BACKLOG_FILTER, query: "unrelated" }),
+    false,
+  );
+  // Hibernated tasks have no autopilot switch and are never scheduled by autopilot.
+  assert.equal(matchesBacklogSearch(hibernated, "autopilot-on"), false);
+  assert.equal(matchesBacklogSearch(hibernated, "autopilot-off"), false);
+  // Queued-only facets hide hibernated tasks so the visible list matches the menu counts.
+  assert.equal(
+    matchesHibernatedBacklogFilter(hibernated, { ...EMPTY_BACKLOG_FILTER, deps: ["ready"] }),
+    false,
+  );
+  assert.equal(
+    matchesHibernatedBacklogFilter(hibernated, { ...EMPTY_BACKLOG_FILTER, autopilot: ["on"] }),
+    false,
+  );
+});
+
+test("hibernated search falls back to updatedAt age rather than createdAt when hibernation record is absent", () => {
+  const withoutRecord = mkTask({
+    title: "Migrate billing webhooks",
+    status: "hibernated",
+    hibernation: null,
+    createdAt: Date.now() - 5 * 86_400_000,
+    updatedAt: Date.now() - 2 * 3_600_000,
+  });
+
+  assert.equal(matchesBacklogSearch(withoutRecord, "2h ago"), true, "falls back to updatedAt age");
+  assert.equal(matchesBacklogSearch(withoutRecord, "5d ago"), false, "does not use queued createdAt age");
+});
+
+test("queued backlog search matches a term unique to the task's branch", () => {
+  const queued = subject("Refresh session cache", {
+    status: "backlog",
+    branch: "feat/queued-branch-only",
+  });
+
+  assert.equal(matchesBacklogSearch(queued.task, "queued-branch-only"), true);
+  assert.equal(
+    matchesBacklogFilter(queued, { ...EMPTY_BACKLOG_FILTER, query: "queued-branch-only" }),
+    true,
+  );
+  assert.equal(
+    matchesBacklogFilter(queued, { ...EMPTY_BACKLOG_FILTER, query: "other-branch" }),
+    false,
+  );
+});
+
+test("parseSearchTerms splits unquoted words and preserves double-quoted phrases", () => {
+  assert.deepEqual(parseSearchTerms(""), []);
+  assert.deepEqual(parseSearchTerms("   "), []);
+  assert.deepEqual(parseSearchTerms("ROTATE codex"), ["rotate", "codex"]);
+  assert.deepEqual(parseSearchTerms('"Multiple words"'), ["multiple words"]);
+  assert.deepEqual(parseSearchTerms('codex "Multiple words" security'), ["codex", "multiple words", "security"]);
+  assert.deepEqual(parseSearchTerms('"first phrase" "second phrase"'), ["first phrase", "second phrase"]);
+  // Unclosed quotes yield what has been typed so far so live filtering never drops everything on `"`.
+  assert.deepEqual(parseSearchTerms('"'), []);
+  assert.deepEqual(parseSearchTerms('"   '), []);
+  assert.deepEqual(parseSearchTerms('"Multiple'), ["multiple"]);
+  assert.deepEqual(parseSearchTerms('"Multiple words'), ["multiple words"]);
+  assert.deepEqual(parseSearchTerms('codex "auth token'), ["codex", "auth token"]);
+  // Empty and whitespace-only quotes are ignored.
+  assert.deepEqual(parseSearchTerms('""'), []);
+  assert.deepEqual(parseSearchTerms('"   "'), []);
+  assert.deepEqual(parseSearchTerms('"" auth'), ["auth"]);
+  // Quotes without surrounding spaces flush cleanly on boundaries.
+  assert.deepEqual(parseSearchTerms('auth"Multiple words"codex'), ["auth", "multiple words", "codex"]);
+  // Whitespace inside quotes collapses to single spaces and trims outer spaces.
+  assert.deepEqual(parseSearchTerms('"  Multiple   words  "'), ["multiple words"]);
+  assert.deepEqual(parseSearchTerms('"auth\nrefresh"'), ["auth refresh"]);
+  // Curly double quotes work the same as straight double quotes.
+  assert.deepEqual(parseSearchTerms("\u201cMultiple words\u201d"), ["multiple words"]);
+  // Single quotes stay ordinary characters so apostrophes keep working.
+  assert.deepEqual(parseSearchTerms("don't break user's flow"), ["don't", "break", "user's", "flow"]);
+});
+
+test("quoted phrases in backlog search require exact contiguous matches within one field", () => {
+  const exactTitle = mkTask({ title: "Fix Multiple words handling", intent: "Routine work.", enabled: true });
+  const splitWords = mkTask({ title: "Multiple changes to words parser", intent: "Routine work.", enabled: true });
+  const reversed = mkTask({ title: "Words in multiple places", intent: "Routine work.", enabled: true });
+  const acrossFields = mkTask({ title: "Multiple", intent: "Handle words separately.", enabled: true });
+  const wrappedIntent = mkTask({ title: "Search tweak", intent: "Keep exact\nMultiple   words\nmatching.", enabled: true });
+
+  // Unquoted keywords still match per word across any field.
+  for (const task of [exactTitle, splitWords, reversed, acrossFields, wrappedIntent]) {
+    assert.equal(matchesBacklogSearch(task, "Multiple words"), true, `unquoted matches ${task.title}`);
+  }
+
+  // Quoted phrase matches only contiguous occurrences within a single field (case-insensitively).
+  assert.equal(matchesBacklogSearch(exactTitle, '"Multiple words"'), true);
+  assert.equal(matchesBacklogSearch(exactTitle, '"multiple WORDS"'), true);
+  assert.equal(matchesBacklogSearch(wrappedIntent, '"Multiple words"'), true, "matches line-wrapped intent");
+  assert.equal(matchesBacklogSearch(splitWords, '"Multiple words"'), false, "words separated in title");
+  assert.equal(matchesBacklogSearch(reversed, '"Multiple words"'), false, "words reversed");
+  assert.equal(matchesBacklogSearch(acrossFields, '"Multiple words"'), false, "words split across fields");
+
+  // Quoted phrases combine with unquoted keywords and other quoted phrases.
+  const codexExact = mkTask({ title: "Fix Multiple words handling", agent: "codex", labels: ["search"] });
+  assert.equal(matchesBacklogSearch(codexExact, '"Multiple words" codex'), true);
+  assert.equal(matchesBacklogSearch(codexExact, '"Multiple words" claude'), false);
+  assert.equal(matchesBacklogSearch(codexExact, '"Fix Multiple" "words handling"'), true);
+  assert.equal(matchesBacklogSearch(codexExact, '"Fix Multiple" "missing phrase"'), false);
+
+  // Synthetic autopilot tokens stay separate fields and cannot form a quoted phrase across them.
+  assert.equal(matchesBacklogSearch(exactTitle, '"on autopilot-on"'), false);
+
+  // Empty quotes do not activate filtering or hide tasks.
+  for (const empty of ['"', '""', '"   "']) {
+    assert.equal(backlogFilterActive({ ...EMPTY_BACKLOG_FILTER, query: empty }), false, empty);
+    assert.equal(matchesBacklogSearch(exactTitle, empty), true, empty);
+  }
+});
+
+test("searchHighlights and taskTextExcerpt treat quoted phrases as single terms", () => {
+  // Only the exact quoted phrase is highlighted, not an earlier standalone occurrence of one word.
+  assert.deepEqual(searchHighlights("Multiple changes for Multiple words", '"Multiple words"'), [
+    { text: "Multiple changes for ", hit: false },
+    { text: "Multiple words", hit: true },
+  ]);
+  // Extra whitespace between words in text still highlights as the phrase.
+  assert.deepEqual(searchHighlights("Fix Multiple  words", '"Multiple words"'), [
+    { text: "Fix ", hit: false },
+    { text: "Multiple  words", hit: true },
+  ]);
+  // Mixed quoted phrase and unquoted keyword highlight both.
+  assert.deepEqual(searchHighlights("Fix auth refresh for codex", '"auth refresh" codex'), [
+    { text: "Fix ", hit: false },
+    { text: "auth refresh", hit: true },
+    { text: " for ", hit: false },
+    { text: "codex", hit: true },
+  ]);
+  // Regex metacharacters inside quoted phrases are escaped safely.
+  assert.deepEqual(searchHighlights("Fix (a+b) [c]?", '"(a+b) [c]?"'), [
+    { text: "Fix ", hit: false },
+    { text: "(a+b) [c]?", hit: true },
+  ]);
+  // Overlapping occurrences of a quoted phrase are both highlighted instead of skipping the second match.
+  assert.deepEqual(searchHighlights("a a a", '"a a"'), [{ text: "a a a", hit: true }]);
+  // Empty quotes produce no highlight spans.
+  assert.deepEqual(searchHighlights("Plain", '""'), [{ text: "Plain", hit: false }]);
+
+  // Title has both words separately, but only intent has the quoted phrase -> excerpt explains why.
+  const intentOnlyPhrase = mkTask({
+    title: "Multiple changes to words",
+    intent: "Ensure the exact Multiple words match is shown in the excerpt.",
+  });
+  const excerpt = taskTextExcerpt(intentOnlyPhrase, '"Multiple words"');
+  assert.ok(excerpt, "title lacks the exact phrase, so intent excerpt is shown");
+  assert.match(excerpt, /Multiple words/);
+  const html = renderToStaticMarkup(
+    createElement(TaskTextExcerpt, { task: intentOnlyPhrase, query: '"Multiple words"', className: "bl-excerpt" }),
+  );
+  assert.match(html, /<mark class="bl-hit">Multiple words<\/mark>/);
+
+  // Title already contains the exact phrase -> no redundant excerpt.
+  const titledPhrase = mkTask({
+    title: "Fix Multiple words handling",
+    intent: "Ensure the exact Multiple words match is shown.",
+  });
+  assert.equal(taskTextExcerpt(titledPhrase, '"Multiple words"'), null);
+});
+
+test("excerpt truncation preserves a long matched quoted phrase", () => {
+  const longPhrase =
+    "exact multi word quoted phrase spanning well beyond the ordinary excerpt window";
+  const task = mkTask({
+    title: "Investigate search truncation",
+    intent:
+      "Before matching anything here we include plenty of introductory background context so the leading side must truncate before reaching the " +
+      `${longPhrase} ` +
+      "and after the phrase ends we include plenty of trailing rollout notes and verification details so the trailing side must also truncate cleanly.",
+  });
+
+  const excerpt = taskTextExcerpt(task, `"${longPhrase}"`);
+  assert.ok(excerpt, "title lacks the phrase, so an excerpt is produced");
+  assert.ok(excerpt.startsWith("…") && excerpt.endsWith("…"), `truncated on both sides: ${excerpt}`);
+  assert.ok(excerpt.includes(longPhrase), `full quoted phrase survives truncation: ${excerpt}`);
+  const html = renderToStaticMarkup(
+    createElement(TaskTextExcerpt, { task, query: `"${longPhrase}"`, className: "bl-excerpt" }),
+  );
+  assert.ok(html.includes(`<mark class="bl-hit">${longPhrase}</mark>`));
+});
+
+test("Unicode case-folding matches, highlights, and excerpts consistently with exact source offsets", () => {
+  const istanbulTask = mkTask({
+    title: "Ship İstanbul project soon",
+    intent: "Coordinate İstanbul   task rollout across regions.",
+  });
+
+  // Turkish capital dotted İ expands to two UTF-16 code units on lowercase (`i\u0307`).
+  assert.equal(matchesBacklogSearch(istanbulTask, '"İstanbul project"'), true);
+  assert.equal(matchesBacklogSearch(istanbulTask, '"İstanbul task"'), true);
+  assert.equal(matchesBacklogSearch(istanbulTask, '"İstanbul soon"'), false);
+
+  // Quoted-phrase highlight matches at exact original UTF-16 offsets despite the length expansion.
+  assert.deepEqual(searchHighlights("Ship İstanbul project soon", '"İstanbul project"'), [
+    { text: "Ship ", hit: false },
+    { text: "İstanbul project", hit: true },
+    { text: " soon", hit: false },
+  ]);
+  // Multi-space runs inside Unicode phrases also preserve exact original spans.
+  assert.deepEqual(searchHighlights("Coordinate İstanbul   task rollout", '"İstanbul task"'), [
+    { text: "Coordinate ", hit: false },
+    { text: "İstanbul   task", hit: true },
+    { text: " rollout", hit: false },
+  ]);
+  // A single-word match AFTER an expanding Unicode character is not shifted off by +1.
+  assert.deepEqual(searchHighlights("İstanbul task", "task"), [
+    { text: "İstanbul ", hit: false },
+    { text: "task", hit: true },
+  ]);
+  // Intent excerpt finds and highlights a Unicode quoted phrase absent from the title.
+  const excerpt = taskTextExcerpt(istanbulTask, '"İstanbul task"');
+  assert.ok(excerpt, "title lacks the quoted phrase, so intent excerpt is shown");
+  assert.match(excerpt, /İstanbul task/);
+  const html = renderToStaticMarkup(
+    createElement(TaskTextExcerpt, { task: istanbulTask, query: '"İstanbul task"', className: "bl-excerpt" }),
+  );
+  assert.match(html, /<mark class="bl-hit">İstanbul task<\/mark>/);
+
+  // Context-sensitive Unicode case folding (Greek final sigma) and surrogate pairs keep exact offsets.
+  assert.deepEqual(searchHighlights("Review ΟΣ release", '"ος release"'), [
+    { text: "Review ", hit: false },
+    { text: "ΟΣ release", hit: true },
+  ]);
+  assert.deepEqual(searchHighlights("Ship 🚀 launch now", '"🚀 launch"'), [
+    { text: "Ship ", hit: false },
+    { text: "🚀 launch", hit: true },
+    { text: " now", hit: false },
+  ]);
 });

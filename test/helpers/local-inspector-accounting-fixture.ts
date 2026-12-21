@@ -5,9 +5,10 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { LocalPersonaWorkloadExecutorOptions } from "../../src/server/workflows/persona-workload/executor.ts";
 import type { PublishedWorkflowGraph, WorkflowContextSnapshot } from "../../src/shared/workflow.ts";
 import { FIXTURE_RUN_INTENT } from "./workflow-run-intent.ts";
 import { tempDir } from "../temp-root.mjs";
@@ -107,9 +108,9 @@ export function repository(baseFiles: Record<string, string> = {}) {
 }
 
 /** Capture the submitted checkout as the submission's active repository artifact. */
-export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true) {
+export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true, automatic = false) {
   const evidence = { ...context.evidence, headSha: source.head, reviewCommit: source.head,
-    localInspectorEnabled, contentTreeOid: source.tree };
+    localInspectorEnabled, ...(automatic && { localInspectorPolicy: "automatic-v1" }), contentTreeOid: source.tree };
   const artifacts = WorkflowRepositoryArtifactService.forRoot(store);
   store.setSubmissionState(submissionId, "capturing");
   const candidate = await artifacts.prepare({ checkout: source.repo, sourceBase: source.base }, new AbortController().signal);
@@ -148,18 +149,30 @@ export async function audit(launch: ProviderLaunch, { query = true, seal = true,
 
 export type Source = ReturnType<typeof repository>;
 
+// Apple's `/usr/bin/git` is an `xcrun` shim that re-runs developer-dir discovery on every
+// invocation under `withRepositoryGit`'s confined temp `HOME` (taking several seconds per call).
+// Prefer the underlying git binary directly when present on macOS.
+const DEFAULT_GIT_BINARY =
+  (process.platform === "darwin"
+    ? [
+        "/Library/Developer/CommandLineTools/usr/bin/git",
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+      ].find((candidate) => existsSync(candidate))
+    : undefined) ?? "/usr/bin/git";
+
 /** The real in-process executor over the captured artifact, with only the provider faked. */
 export function localExecutor(
   store: Store, codex: RepositoryProvider, providerBinary: () => Promise<string> = async () => "/fixture/codex",
   mcp?: { bundle: string; gitBinary: string },
+  providerEnvironment: LocalPersonaWorkloadExecutorOptions["providerEnvironment"] = async () => ({}),
 ) {
   return new LocalPersonaWorkloadExecutor({
     materializer: WorkflowRepositoryArtifactService.forRoot(store),
     repositoryMcpBundle: mcp?.bundle ?? "/fixture/repository-mcp.mjs",
     nodeBinary: process.execPath,
-    gitBinary: mcp?.gitBinary ?? "/usr/bin/git",
+    gitBinary: mcp?.gitBinary ?? DEFAULT_GIT_BINARY,
     providerBinary,
-    providerEnvironment: async () => ({}),
+    providerEnvironment,
     providers: {
       claude: async () => { throw new Error("Local Inspector is configured for Codex"); },
       codex,

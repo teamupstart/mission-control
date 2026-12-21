@@ -190,6 +190,7 @@ function tick(over: {
   cfg?: Partial<QueueConfig>;
   mayActLive?: boolean;
   now?: number;
+  automaticBinding?: boolean;
 } = {}) {
   return decideQueueTick({
     session: mkSession(over.session),
@@ -199,6 +200,7 @@ function tick(over: {
     cfg: { ...CFG, ...over.cfg },
     mayActLive: over.mayActLive ?? true,
     now: over.now ?? NOW,
+    automaticBinding: over.automaticBinding ?? false,
   });
 }
 
@@ -576,6 +578,7 @@ function exitedTick(items: WorkItem[]) {
     cfg: CFG,
     mayActLive: true,
     now: NOW,
+    automaticBinding: false,
   });
 }
 
@@ -777,6 +780,26 @@ test("5. a chat drain stays human-ended unless the task selected a Workflow", ()
     cfg: { wrapup: "pr" },
   });
   assert.equal(withWorkflow.kind, "auto-wrapup");
+});
+
+test("5. a chat drain bound from the chip follows the configured action, not human-ended", () => {
+  // The bind chip attaches a Foreman Complete binding without writing `task.workflowId`.
+  const bound = tick({
+    session: { task: mkTaskSummary({ kind: "chat", workflowId: null }) },
+    items: DRAINED(),
+    cfg: { wrapup: "pr" },
+    automaticBinding: true,
+  });
+  assert.equal(bound.kind, "auto-wrapup");
+
+  const unbound = tick({
+    session: { task: mkTaskSummary({ kind: "chat", workflowId: null }) },
+    items: DRAINED(),
+    cfg: { wrapup: "pr" },
+    automaticBinding: false,
+  });
+  assert.equal(unbound.kind, "skip-wrapup");
+  assert.equal(unbound.kind === "skip-wrapup" ? unbound.reason : "", "the linked chat task has no explicit Workflow");
 });
 
 test("5. disabled completion safeguards restore the configured queue action", () => {
@@ -1711,6 +1734,18 @@ test("a blocked session holds its queue whole: no wrap-up ask until the blocker 
   const blocker = { id: "blk-fixture", kind: "dependency" as const, reason: "Needs #1402", waitingOn: "Platform", resumeWhen: "#1402 merges", details: null, referenceUrl: null, startedAt: 1, updatedAt: 1, checkedAt: null, reply: null };
   assert.deepEqual(tick({ session: { blocker }, items: [mkItem({ state: "verified" })] }), { kind: "none" });
   assert.equal(tick({ session: { blocker: null }, items: [mkItem({ state: "verified" })] }).kind, "ask-wrapup");
+});
+
+test("a session holding on a plan form the operator snoozed holds its queue whole, though its bucket reads idle", () => {
+  // A snoozed plan form is in neither count, so the bucket is idle; its plan is unapproved, so no
+  // next item is sent and no wrap-up is asked for.
+  const held = { pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 1 };
+  assert.deepEqual(tick({ session: held, bucket: "idle", mayActLive: true, items: [mkItem({ state: "queued" })] }), { kind: "none" });
+  assert.deepEqual(tick({ session: held, bucket: "idle", items: [mkItem({ state: "verified" })] }), { kind: "none" });
+  // Control: the same session with nothing snoozed sends the next item and asks to wrap up.
+  const unheld = { ...held, snoozedPlanForms: 0 };
+  assert.equal(tick({ session: unheld, bucket: "idle", mayActLive: true, items: [mkItem({ state: "queued" })] }).kind, "send");
+  assert.equal(tick({ session: unheld, bucket: "idle", items: [mkItem({ state: "verified" })] }).kind, "ask-wrapup");
 });
 
 test("a session awaiting its own background process holds its queue until its deadline", () => {

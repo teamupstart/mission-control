@@ -5,6 +5,10 @@ import {
   MAX_REPOSITORY_VIEW_ENTRIES,
   RepositoryViewDescriptorSchema,
   RepositoryOperationSchemas,
+  InspectorUnitDescriptorSchema,
+  INSPECTOR_UNIT_CAPABILITY,
+  repositoryReadSchema,
+  repositoryAuditPolicy,
   RepositoryRangeSchema,
   RepositoryQueryAuditMetadataSchema,
   PERSONA_WORKLOAD_RESULT_KINDS,
@@ -21,7 +25,7 @@ import {
 
 test("closed access, result kind and history policy remain the Phase 2/4 contracts", () => {
   assert.equal(PersonaRepositoryAccessSchema.parse(undefined), "none");
-  assert.deepEqual(PERSONA_WORKLOAD_RESULT_KINDS, ["persona_verdict", "inspector_verdict"]);
+  assert.deepEqual(PERSONA_WORKLOAD_RESULT_KINDS, ["persona_verdict", "inspector_verdict", "inspector_unit_v1"]);
   assert.equal(REPOSITORY_HISTORY_POLICY_V1.maxCommits, 2048);
   assert.equal(
     REPOSITORY_HISTORY_POLICY_V1.maxUniqueBlobBytes,
@@ -140,6 +144,40 @@ test("ranges are canonical half-open intervals including empty diff sides", () =
     false,
   );
 });
+test("serial refusal allowance admits one empty failure for searches, worktree reads or assigned base reads", () => {
+  const normal = repositoryAuditPolicy(2, false);
+  const serial = repositoryAuditPolicy(2, true);
+  assert.equal(normal.limit, 2);
+  assert.equal(serial.limit, 3);
+  const refusal = RepositoryQueryAuditMetadataSchema.parse({
+    operationId: "90d7de2f-f72b-41ad-a17a-b4453366dd16", workloadId: "workload", attemptId: "attempt",
+    snapshotDigest: "a".repeat(64), inputHash: "b".repeat(64), operation: "search",
+    ...serial.refusal(2, "search"), bytes: 0, items: 0, durationMs: 0, truncated: false, handles: [],
+  });
+  assert.equal(normal.accepts(2, refusal), false);
+  assert.equal(serial.accepts(2, refusal), true);
+  assert.equal(serial.accepts(3, refusal), false);
+  assert.equal(serial.accepts(2, { ...refusal, code: "timeout" }), false);
+  assert.equal(serial.accepts(2, { ...refusal, items: 1 }), false);
+  assert.equal(serial.accepts(2, { ...refusal, operation: "read", readLayer: "worktree" }), true);
+  assert.equal(serial.accepts(2, { ...refusal, operation: "read", readLayer: "index" }), false);
+  assert.equal(serial.accepts(2, { ...refusal, operation: "read", readLayer: "base" }), true);
+});
+
+test("only a synthesis Inspector descriptor with assigned old ranges enables base reads", () => {
+  const read = { layer: "base", unit: "byte", path: "deleted.ts", start: 0, length: 4 };
+  const unit = InspectorUnitDescriptorSchema.parse({
+    capability: INSPECTOR_UNIT_CAPABILITY, role: "content", operation: "a".repeat(64), unitId: "b".repeat(64), generation: 1,
+  });
+  const oldRanges = [{ path: read.path, start: 0, end: 4, digest: "c".repeat(64) }];
+  assert.equal(InspectorUnitDescriptorSchema.safeParse({ ...unit, role: "follow_up" }).success, false);
+  assert.equal(InspectorUnitDescriptorSchema.safeParse({ ...unit, oldRanges }).success, false);
+  assert.equal(repositoryReadSchema().safeParse(read).success, false);
+  assert.equal(repositoryReadSchema(unit).safeParse(read).success, false);
+  const group = InspectorUnitDescriptorSchema.parse({ ...unit, role: "group", oldRanges });
+  assert.equal(repositoryReadSchema(group).safeParse(read).success, true);
+});
+
 test("audit metadata accepts a valid query record and rejects an added quote", () => {
   const audit = RepositoryQueryAuditMetadataSchema.parse({
     operationId: "90d7de2f-f72b-41ad-a17a-b4453366dd16",

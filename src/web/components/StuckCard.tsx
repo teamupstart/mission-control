@@ -17,6 +17,14 @@ import { AgentDot } from "./session-bits.tsx";
 import { REVIEW_SNOOZE_DELAYS, type ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
 import { reminderClock } from "../lib/review-snooze.ts";
 import type { HintName } from "@shared/inbox.ts";
+import {
+  UNSTARTED_HELD_TEXT,
+  unstartedCountdownText,
+  unstartedCountingDown,
+  unstartedExpected,
+  type UnstartedStallFacts,
+} from "../lib/workflow-unstarted.ts";
+import { useNow } from "../useNow.ts";
 
 /**
  * One Stuck row: a session the daemon's stall rules flagged, with the rule that
@@ -28,7 +36,7 @@ import type { HintName } from "@shared/inbox.ts";
  * a parked run only when neither of those applies and the session's next turn is the step,
  * Interrupt
  * only on a session that can be interrupted, and the message controls only on a session that
- * can receive messages. There is no Cancel, on this card or any other inbox card.
+ * can receive messages. Only the Workflow runs card can cancel a run.
  *
  * Nothing here removes the row. It leaves when the daemon stops reporting the stall, which is
  * when the session has moved, or when the operator dismisses it.
@@ -80,12 +88,12 @@ export function StuckCard({
    */
   onReplyBox?: (present: boolean) => void;
   /**
-   * Under the `inbox-title-bar` preview, Dismiss sets aside this rule for this session for good,
+   * Under the `inbox-title-bar` flag, Dismiss sets aside this rule for this session for good,
    * rather than until the row reports something new, and its tooltip says so.
    */
   dismissForRule?: boolean;
   /**
-   * Remind me later, under the `inbox-title-bar` preview: hide the row for this rule until the
+   * Remind me later, under the `inbox-title-bar` flag: hide the row for this rule until the
    * chosen preset has passed. Resolves to why the daemon refused, or null. Absent draws nothing.
    */
   onRemindLater?: (delay: ReviewSnoozeDelayId) => Promise<string | null>;
@@ -159,9 +167,12 @@ export function StuckCard({
         <InboxActionButton
           action="dismiss"
           name={subject}
-          tooltip={dismissForRule
+          tooltip={(dismissForRule
             ? `Remove this from the inbox without resolving it. It does not come back for this session under the ${STUCK_RULE_LABELS[stall.kind]} rule`
-            : "Remove this from the inbox without resolving it. It stays dismissed until it reports something new"}
+            : "Remove this from the inbox without resolving it. It stays dismissed until it reports something new")
+            + (facts?.kind === "workflow-unstarted" && unstartedCountingDown(facts)
+              ? ". Dismissing does not stop the automatic start: Hold does"
+              : "")}
           ariaLabel={`Dismiss ${name} from the inbox`}
           onClick={onDismiss}
         />
@@ -174,6 +185,7 @@ export function StuckCard({
       {laterError && <p className="inbox-line inbox-error" role="alert">{laterError}</p>}
       <p className="inbox-line inbox-stuck-reason">{stall.reason}</p>
       {facts && <p className="inbox-line">{stuckDetail(facts)}</p>}
+      {facts?.kind === "workflow-unstarted" && <UnstartedLines facts={facts} />}
       <div className="inbox-actions">
         {facts?.kind === "silent-working" && messageable && (
           <InboxActionButton
@@ -220,7 +232,7 @@ export function StuckCard({
             className="btn btn-primary"
             tooltip="Open the run's next repair round from the session's current work"
             disabled={disabled}
-            onClick={run("resubmit", () => api.resubmitWorkflowRun(facts.runId))}
+            onClick={run("resubmit", () => api.resubmitWorkflowRun(facts.runId, facts.expectedSubmissionId))}
           />
         )}
         {facts?.kind === "workflow-parked" && parkedStep(facts) === "push" && messageable && (
@@ -252,6 +264,36 @@ export function StuckCard({
             name={subject}
             tooltip="Open this workflow run on the Runs page"
             onClick={() => onOpenRun(facts.runId)}
+          />
+        )}
+        {facts?.kind === "workflow-unstarted" && facts.cause !== "unresolved_intent" && (
+          <InboxActionButton
+            action="submit-unstarted"
+            name={subject}
+            className="btn btn-primary"
+            tooltip={`Start ${facts.workflowName} v${facts.workflowVersion} now on this session's current objective. The workflow's reviewers judge whether the work meets it`}
+            disabled={disabled}
+            onClick={run("submit-unstarted", () => api.submitUnstartedWorkflow(session.id, unstartedExpected(facts)))}
+          />
+        )}
+        {facts?.kind === "workflow-unstarted" && unstartedCountingDown(facts) && (
+          <InboxActionButton
+            action="hold-unstarted"
+            name={subject}
+            className="btn"
+            tooltip={`Stop Foreman from starting ${facts.workflowName} v${facts.workflowVersion} on its own for this instruction. Submit now stays, and a new instruction starts a new countdown`}
+            disabled={disabled}
+            onClick={run("hold-unstarted", () => api.holdUnstartedWorkflow(session.id, unstartedExpected(facts)))}
+          />
+        )}
+        {facts?.kind === "workflow-unstarted" && facts.cause === "unresolved_intent" && (
+          <InboxActionButton
+            action="accept-and-start"
+            name={subject}
+            className="btn btn-primary"
+            tooltip={`Accept the objective quoted above as this session's intent, then start ${facts.workflowName} v${facts.workflowVersion} on it`}
+            disabled={disabled}
+            onClick={run("accept-and-start", () => api.acceptAndStartUnstartedWorkflow(session.id, unstartedExpected(facts)))}
           />
         )}
       </div>
@@ -315,14 +357,53 @@ export function stuckDetail(facts: StallFacts): string {
       return `Missing step: ${parkedMissingStep(facts)}`;
     case "escalated":
       return facts.text ? `Foreman escalated: ${facts.text}` : "Foreman escalated a decision to you.";
+    case "workflow-unstarted":
+      return `Missing step: starting ${facts.workflowName} v${facts.workflowVersion}, which waits on this session's finished work.`;
   }
+}
+
+/**
+ * The unstarted-workflow row's own lines under its reason: the objective an Accept would freeze,
+ * the last refusal, and whether anything else will start it. In notice mode nothing will: the
+ * row says so, so a reader does not wait for Foreman.
+ */
+function UnstartedLines({ facts }: { facts: UnstartedStallFacts }): React.JSX.Element {
+  const countingDown = unstartedCountingDown(facts);
+  // Minutes are all the line shows, so a slow tick keeps it current without re-rendering the row.
+  const now = useNow(countingDown, 15_000);
+  return (
+    <>
+      {facts.cause === "unresolved_intent" && (
+        <p className="inbox-line inbox-unstarted-objective">
+          {facts.objective
+            ? <>Accepting freezes this objective for the run: <q>{facts.objective}</q></>
+            : "This session has no objective to accept yet. Give it one from its Intent tab first."}
+        </p>
+      )}
+      {facts.refusal && (
+        <p className="inbox-line inbox-error">
+          The last start was refused: {facts.refusal}
+          {facts.refusalCode === "intent_proposal_open" ? " Answer the intent card in the inbox, then try again." : ""}
+        </p>
+      )}
+      <p className="inbox-line inbox-unstarted-auto">
+        {!facts.foremanRunning
+          ? "Foreman is not running; submit manually."
+          : facts.heldAt !== null
+            ? `${UNSTARTED_HELD_TEXT}. Submit now still starts it.`
+            : countingDown && facts.dueAt !== null
+              ? `${unstartedCountdownText(facts.dueAt, now)}. Dismiss hides this row without stopping it; Hold stops it for this instruction.`
+              : "Nothing starts it automatically. Start it here when the work is ready for review."}
+      </p>
+    </>
+  );
 }
 
 /**
  * The presets a Stuck row's Remind me later offers: the shared `REVIEW_SNOOZE_DELAYS`, each
  * saying when the row would come back. The daemon sets the actual return time from its own clock.
  */
-function RemindLaterPicker({
+export function RemindLaterPicker({
   id,
   name,
   onPick,

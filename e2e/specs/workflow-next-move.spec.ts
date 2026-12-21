@@ -6,6 +6,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import { mkdirSync } from "node:fs";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { routeSwitchable } from "../fixtures/switchable-route.ts";
 
 /**
  * The one derived next move, driven the way an operator drives it.
@@ -14,8 +15,8 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
  * weight - including `Submit unchanged`, which only ever answers a `workflow_unchanged_evidence`
  * refusal and was rendered as a co-equal twin before any refusal had happened. `runNextMove`
  * replaces the row with one primary, and this spec walks the sequence that proves it is derived
- * rather than assembled: a waiting run offers the fresh resubmission alone, the daemon refuses it
- * because the snapshot has not moved, and the SAME single primary becomes the recovery for that
+ * rather than assembled: a waiting run offers the fresh resubmission alone, a freshness-dependent
+ * API request is refused on the same checkout, and the primary becomes the recovery for that
  * exact refusal.
  *
  * The second half is also the only place the cost of that refusal is observable. The daemon now
@@ -139,8 +140,13 @@ test("recovery controls follow daemon capabilities and fail closed for an unknow
   await expect(header.getByRole("button", { name: "Preview fresh evidence" })).toBeVisible();
   await expect(header.getByRole("button", { name: "Cancel run" })).toBeVisible();
 
+  // One route for the run's detail, switched between answers rather than unrouted: a stream event
+  // can read the detail again while the reload's read is still open, and unrouting with two reads
+  // in flight hands the second to the network mid-handler (see `fixtures/switchable-route.ts`).
+  const detail = await routeSwitchable(dashboard, url);
+
   // Simulate a newer daemon withdrawing permissions without changing its explanatory phase.
-  await dashboard.route(url, async (route) => {
+  await detail.use(async (route) => {
     const response = await route.fetch();
     const data = await response.json() as WorkflowRunDetail;
     data.summary.recovery = { ...data.summary.recovery!, operations: [], primary: null, triage: null };
@@ -152,9 +158,8 @@ test("recovery controls follow daemon capabilities and fail closed for an unknow
   await expect(header.locator("button.btn-primary")).toHaveCount(0);
   await expect(header.getByRole("button", { name: "Cancel run" })).toHaveCount(0);
 
-  await dashboard.unrouteAll({ behavior: "wait" });
   // A new explanatory phase must not withdraw an operation explicitly offered by that daemon.
-  await dashboard.route(url, async (route) => {
+  await detail.use(async (route) => {
     const response = await route.fetch();
     const data = await response.json() as WorkflowRunDetail;
     data.run.currentPhase = data.summary.phase = "a_new_daemon_phase";
@@ -162,8 +167,9 @@ test("recovery controls follow daemon capabilities and fail closed for an unknow
   });
   await dashboard.reload();
   await expect(header.getByRole("button", { name: "Preview fresh evidence" })).toBeVisible();
-  // SSE can request another detail while an assertion passes. Drain its handler before reload.
-  await dashboard.unrouteAll({ behavior: "wait" });
+  // Back to the daemon's own answer. Every read already being rewritten finishes before the
+  // database write and reload below.
+  await detail.use(null);
 
   // Now the stored phase itself is unknown to the daemon. Its projection permits cancellation only.
   withDaemonDb(daemon, (db) => db.prepare(
@@ -189,7 +195,7 @@ test("recovery controls follow daemon capabilities and fail closed for an unknow
   }
 });
 
-test("the header offers one derived move, and it becomes the recovery for its own refusal", async ({
+test("the header offers the recovery for a freshness-dependent API refusal", async ({
   dashboard,
   daemon,
 }) => {
@@ -208,17 +214,11 @@ test("the header offers one derived move, and it becomes the recovery for its ow
 
   expect((await probe(daemon, runId)).summary.round).toBe(1);
 
-  /*
-   * Clicking it advances the run, and the advance the daemon actually makes is a refusal: two
-   * git reads say the repository is byte-identical to the one round 1 already reviewed, because
-   * nothing was ever delivered to the session. That parks the run in `unchanged_repository` - a
-   * phase, persisted, which is why the affordance below survives a reload rather than living in
-   * component state.
-  */
-  await primary.click();
-  await dashboard.getByRole("dialog", { name: "Preview fresh evidence" })
-    .getByRole("button", { name: "Preview fresh evidence" })
-    .click();
+  // A caller requiring fresh work still receives a refusal before capture.
+  const refusal = await dashboard.request.post(`${daemon.baseURL}/api/workflow-runs/${runId}/resubmit`, {
+    data: { requestId: "requires-fresh-work" },
+  });
+  expect(refusal.status()).toBe(409);
   await expect
     .poll(async () => (await probe(daemon, runId)).run.currentPhase, {
       message: "the fresh resubmission should be refused for an unmoved repository",

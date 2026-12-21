@@ -14,11 +14,19 @@ import {
   type HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
 import { dispatchBannerPlain } from "@shared/home-dispatch-banner.ts";
+import { canMessage } from "@shared/pane.ts";
+import type { Session } from "@shared/types.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { MODV2_KEYS_FLAG_ID, MODV2_LAUNCHER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { REPO_SETUP_FLAG_ID, type RepoSetupRegistrationBlock } from "@shared/repo-setup.ts";
+import {
+  REPO_SETUP_REGISTRATION_BUDGET_MS,
+  repoSetupRegistrationBlock,
+} from "../repo-setup/state.ts";
+import { repoSetupViewOrPending, type RegistrationViewOptions } from "../repo-setup/pending-view.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P3. `POST /dispatch/sessions` registers a home session (spec 7.2), and this file holds
@@ -242,14 +250,31 @@ export function canAnswerTask(
   return null;
 }
 
-/** Whether a caller may message a task's worker: home sessions only, as they read; never the `cli`. */
-export function canMessageTask(
-  caller: HomeDispatchCaller,
-  task: TaskOrigin,
-  options: TaskRuleOptions = {},
-): HomeSessionRefusal | null {
+/**
+ * The follow rule (7.7, 7.23): what a caller may read and message in the inbox pane. The inbox is
+ * global, so a registered home session follows and messages any task it lists, whatever the task's
+ * repository or origin (home-session, mctl, dashboard or resident): the daemon is loopback only and
+ * token authenticated, and the person at the pane is the local operator. The `cli` keeps the
+ * narrower repository-scoped read rule of `canReadTask` and never messages. `requireHomeSession`
+ * already refused a worker before a caller reaches this.
+ */
+export function canFollowTask(caller: HomeDispatchCaller, task: TaskOrigin): HomeSessionRefusal | null {
+  if (caller.surface === "home-session") return null;
+  return canReadTask(caller, task);
+}
+
+/** Whether a caller may message a task's worker: home sessions only, never the `cli`. */
+export function canMessageTask(caller: HomeDispatchCaller, task: TaskOrigin): HomeSessionRefusal | null {
   if (caller.surface === "cli") return deny("the command line never messages a session");
-  return canReadTask(caller, task, options);
+  return canFollowTask(caller, task);
+}
+
+/**
+ * The one answer to "can this home session send to this task now?", shared by the inbox item, the
+ * transcript response and the send route: the task rule plus the session's own state.
+ */
+export function taskCanMessage(caller: HomeDispatchCaller, task: TaskOrigin, session: Session | undefined): boolean {
+  return session !== undefined && canMessage(session) && canMessageTask(caller, task) === null;
 }
 
 /** `counts` for the banner, read from the inbox (7.2): running tasks, and what needs the person. */
@@ -285,7 +310,7 @@ function upsertHomeSession(
       alreadyOffered: existing?.launcherOfferedAt != null,
       promptSetting: launcherPromptSetting(),
       registeredHomeSession: true,
-      menuEnabled: featureEnabled(MODV2_LAUNCHER_FLAG_ID),
+      menuEnabled: featureEnabled(HEADLESS_MODE_FLAG_ID),
     });
     if (!existing) {
       db.prepare(
@@ -324,13 +349,14 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
   const trust = autoTrustRepository(repoRoot, undefined, created);
   const counts = sessionCounts(deps, repoRoot, body.sessionId);
   const global = registrationGlobal(deps, repoRoot, body.sessionId);
+  const setup = await registrationRepoSetup(body, repoRoot, created);
   const answer: HomeSessionRegistrationAnswer = {
     sessionId: body.sessionId,
     repoRoot,
     created,
     offerLauncher: offered,
-    launcherMenu: featureEnabled(MODV2_LAUNCHER_FLAG_ID),
-    keyboardShortcuts: featureEnabled(MODV2_KEYS_FLAG_ID),
+    launcherMenu: featureEnabled(HEADLESS_MODE_FLAG_ID),
+    keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
     counts,
     global,
     daemonVersion: SERVICE_VERSION,
@@ -348,6 +374,55 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
         }
       : {}),
     ...(trust ? { trust } : {}),
+    ...(setup?.block ? { repoSetup: setup.block } : {}),
+    ...(setup?.pending ? { repoSetupPending: true as const } : {}),
   };
   return c.json(answer);
 };
+
+/**
+ * What a registration says about the agent setup row (`docs/repo-setup.md`), or null. Only while
+ * the `repo-setup` flag is on, for the registration that created the session's row from an
+ * interactive `startup` before its first prompt. The view has `REPO_SETUP_REGISTRATION_BUDGET_MS`
+ * because the launcher waits for this answer: within it the answer carries the `block` (when the
+ * view says `show`) or nothing, and a view still running at the deadline is not aborted but left
+ * to finish under this session's id, with `pending: true` in its place
+ * (`POST /dispatch/repo-setup/pending` reads it). A failed check omits the block and never fails
+ * registration.
+ */
+let registrationBudgetMs = REPO_SETUP_REGISTRATION_BUDGET_MS;
+
+/**
+ * Replace the registration's setup-check budget, or restore it with null. A test that asserts the
+ * block is present uses a long budget so a loaded machine cannot turn it into a pending answer;
+ * the test of the deadline itself keeps the real one.
+ */
+export function setRepoSetupRegistrationBudgetForTesting(ms: number | null): void {
+  registrationBudgetMs = ms ?? REPO_SETUP_REGISTRATION_BUDGET_MS;
+}
+
+let registrationViewOptions: RegistrationViewOptions = {};
+
+/**
+ * Replace how the registration computes its setup view (a test controls when it finishes), or
+ * restore the real one with null. The budget is separate and stays the real 500 ms.
+ */
+export function setRepoSetupRegistrationViewForTesting(options: RegistrationViewOptions | null): void {
+  registrationViewOptions = options ?? {};
+}
+
+async function registrationRepoSetup(
+  body: HomeSessionRegistration,
+  repoRoot: string | null,
+  created: boolean,
+): Promise<{ block: RepoSetupRegistrationBlock | null; pending: boolean } | null> {
+  if (!repoRoot || !created || body.source !== "startup" || !body.interactive || !body.beforeFirstPrompt) return null;
+  if (!featureEnabled(REPO_SETUP_FLAG_ID)) return null;
+  try {
+    const result = await repoSetupViewOrPending(body.sessionId, repoRoot, registrationBudgetMs, registrationViewOptions);
+    if (result.pending) return { block: null, pending: true };
+    return { block: result.view ? repoSetupRegistrationBlock(result.view) : null, pending: false };
+  } catch {
+    return null;
+  }
+}

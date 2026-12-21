@@ -13,6 +13,8 @@ export interface ReviewComparison {
 interface ReviewComparisonInput {
   repoRoot: string;
   headSha: string | null;
+  /** The inventory planner streams its own raw listing after the comparison is frozen. */
+  streamingInventory?: boolean;
   /** A verified stacked base takes precedence over a configured base ref. */
   stackBase?: () => Promise<{ branch: string; sha: string; repoRoot: string } | null>;
 }
@@ -30,28 +32,46 @@ export async function resolveReviewComparison(
   baseRef: string | null = null,
 ): Promise<ReviewComparison> {
   const result: ReviewComparison = { baseRef, baseTip: null, mergeBase: null, head: null, empty: false, error: null };
+  const resolve = (root: string, args: string[]) => run("git", ["-C", root, ...args], {
+    timeoutMs: 5000, maxBuffer: 64 * 1024,
+    ...(input.streamingInventory ? { env: {
+      GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1",
+      GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_0: "protocol.allow", GIT_CONFIG_VALUE_0: "never",
+      GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "/dev/null",
+      GIT_CONFIG_KEY_2: "core.fsmonitor", GIT_CONFIG_VALUE_2: "false",
+      GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0",
+    } } : {}),
+  });
   const git = async (args: string[]) => {
-    const r = await run("git", ["-C", input.repoRoot, ...args], { timeoutMs: 5000, maxBuffer: 64 * 1024 });
+    const r = await resolve(input.repoRoot, args);
     if (r.code !== 0 || r.outcomeUnknown || r.overflowed || r.stderr.trim()) throw new Error("Git comparison could not be resolved unambiguously. Correct local refs or set an explicit baseRef in Library > Commands, then retry");
     return r.stdout.trim();
   };
+  const empty = async (read: typeof git, base: string, head: string) => {
+    if (!input.streamingInventory) return (await read(["diff", "--name-only", base, head, "--"])) === "";
+    const trees = (await read(["--no-replace-objects", "rev-parse", base + "^{tree}", head + "^{tree}"])).split("\n");
+    if (trees.length !== 2 || trees.some(id => !FULL_SHA.test(id))) throw new Error("Invalid review trees");
+    return trees[0] === trees[1];
+  };
   try {
     if (!input.headSha) throw new Error("No captured committed head. Commit and submit again");
-    result.head = await resolveCapturedCommit(input.repoRoot, input.headSha);
+    if (input.streamingInventory && !FULL_SHA.test(input.headSha)) throw new Error("Expected a full review commit");
+    result.head = input.streamingInventory ? input.headSha : await resolveCapturedCommit(input.repoRoot, input.headSha);
     const stacked = input.stackBase ? await input.stackBase() : null;
     if (stacked) {
       // At the task's repository root, from explicit commit ids: both commits are in its
       // object store (linked worktrees share it), so nothing here runs in the checkout.
       const atRoot = async (args: string[]) => {
-        const r = await run("git", ["-C", stacked.repoRoot, ...args], { timeoutMs: 5000, maxBuffer: 64 * 1024 });
+        const r = await resolve(stacked.repoRoot, args);
         if (r.code !== 0 || r.outcomeUnknown || r.overflowed || r.stderr.trim()) throw new Error("The stacked comparison could not be resolved at the repository root");
         return r.stdout.trim();
       };
       result.baseRef = `refs/remotes/origin/${stacked.branch}`;
       result.baseTip = stacked.sha;
+      if (input.streamingInventory && !FULL_SHA.test(stacked.sha)) throw new Error("Expected a full stacked base");
       result.mergeBase = await atRoot(["merge-base", "--all", result.baseTip, result.head]);
       if (!FULL_SHA.test(result.mergeBase)) throw new Error("The stacked comparison has no unique merge base");
-      result.empty = (await atRoot(["diff", "--name-only", result.mergeBase, result.head, "--"])) === "";
+      result.empty = await empty(atRoot, result.mergeBase, result.head);
       return result;
     }
     if (!result.baseRef) {
@@ -63,7 +83,7 @@ export async function resolveReviewComparison(
     if (!FULL_SHA.test(result.baseTip)) throw new Error("The configured base did not resolve to one commit");
     result.mergeBase = await git(["merge-base", "--all", result.baseTip, result.head]);
     if (!FULL_SHA.test(result.mergeBase)) throw new Error("The comparison has no unique merge base");
-    result.empty = (await git(["diff", "--name-only", result.mergeBase, result.head, "--"])) === "";
+    result.empty = await empty(git, result.mergeBase, result.head);
   } catch (error) { result.error = error instanceof Error ? error.message : "Git comparison is unavailable"; }
   return result;
 }

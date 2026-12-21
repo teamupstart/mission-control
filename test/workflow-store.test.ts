@@ -211,6 +211,21 @@ test("Publish snapshots exact Persona bytes, is idempotent per draft, and never 
   }
 });
 
+test("a new binding to an older authored version captures the default judge policy", () => {
+  assert.ok(seed().ok);
+  const published = store.publishWorkflow("w1", 1, "legacy-version", 3);
+  assert.ok(published.ok);
+  assert.equal(published.version.bindingDefaults.judgeRepairPolicy, undefined);
+
+  const binding = store.insertBinding({
+    id: "new-binding", workflowVersionId: published.version.id, noteKey: "legacy-workflow-note",
+    sessionId: "session-1", sessionAgent: "claude", sessionName: "Review",
+    sessionCwd: "/repo", sessionRepoRoot: "/repo", ...published.version.bindingDefaults, now: 4,
+  });
+  assert.deepEqual(store.getBinding(binding.id)?.judgeRepairPolicy, { maxRounds: 5, exhaustion: "skip" });
+  assert.equal(store.getWorkflowVersionById(published.version.id)?.bindingDefaults.judgeRepairPolicy, undefined);
+});
+
 // A node's own provider/model choice is frozen BESIDE the Persona snapshot, never inside it,
 // and publication has to keep both facts separable forever: the snapshot says what the Persona
 // recommended when the version was cut, and the override says what this workflow chose. What is

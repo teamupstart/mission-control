@@ -5,7 +5,7 @@ import { test, expect } from "../fixtures/test.ts";
 import { enableVoice, say, sayAccepted } from "../fixtures/voice.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openNamesAndRoutingSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 import type { HeardLogPage } from "../../src/shared/voice-heard-log.ts";
 
 // The heard log under Settings > Voice > Recently heard: on by default, kept across a daemon
@@ -34,7 +34,9 @@ function evidence(page: Page) {
 }
 
 /** The "Heard" cell of each older row, top to bottom. */
-const heardIn = (rows: Locator) => rows.locator("tr:not(.rh-older-head) td:nth-child(2)").allTextContents();
+// The words of each row's Heard cell, without the Fix a word button custom words (on by default) adds.
+const heardIn = async (rows: Locator) => (await rows.locator("tr:not(.rh-older-head) td:nth-child(2)").allTextContents())
+  .map(text => text.replace(/Fix a word$/u, ""));
 
 test("the heard log keeps what voice heard across a restart, shows it with Show older, turns off and clears", async ({ dashboard: page, daemon }) => {
   const shoot = evidence(page);
@@ -74,7 +76,7 @@ test("the heard log keeps what voice heard across a restart, shows it with Show 
     await expect.poll(async () => (await readLog()).enabled).toBe(false);
     await expect(history).toContainText("New speech stays in memory only. Saved text stays on this Mac for up to 7 days. Audio is never stored.");
     for (const phrase of MEMORY_ONLY) await sayAccepted(daemon, phrase);
-    for (const phrase of MEMORY_ONLY) await expect(history.getByRole("cell", { name: phrase, exact: true })).toBeVisible();
+    for (const phrase of MEMORY_ONLY) await expect(history.getByRole("cell", { name: heardCellName(phrase) })).toBeVisible();
     await expect(history).toContainText("4 recent · 3 in the heard log");
     expect((await readLog()).entries.map(row => row.text)).toEqual([...DROPPED].reverse());
     const showOlder = history.getByRole("button", { name: "Show older" });
@@ -94,7 +96,7 @@ test("the heard log keeps what voice heard across a restart, shows it with Show 
     await settings.getByRole("button", { name: "Clear log" }).click();
     expect((await deletion).status()).toBe(204);
     await expect(history.getByRole("rowgroup", { name: "Older, from the heard log" })).toHaveCount(0);
-    for (const phrase of MEMORY_ONLY) await expect(history.getByRole("cell", { name: phrase, exact: true })).toBeVisible();
+    for (const phrase of MEMORY_ONLY) await expect(history.getByRole("cell", { name: heardCellName(phrase) })).toBeVisible();
     await expect(history).toContainText("4 recent");
     await expect(history).not.toContainText("in the heard log");
     await expect(history.getByRole("button", { name: "Show older" })).toHaveCount(0);
@@ -139,14 +141,14 @@ test("Show older pages the log by its cursor and hides what the live list shows:
   await expect.poll(() => heardIn(older)).toEqual(expected);
   // The one page held the whole log, the live 50 hidden by id: nothing more to read.
   await expect(showOlder).toHaveCount(0);
-  for (const phrase of [later[0]!, later[49]!]) await expect(history.getByRole("cell", { name: phrase, exact: true })).toHaveCount(1);
+  for (const phrase of [later[0]!, later[49]!]) await expect(history.getByRole("cell", { name: heardCellName(phrase) })).toHaveCount(1);
 
   await test.step("new speech while the panel is open joins the live list, and the row it pushes out moves into the older rows", async () => {
     await sayAccepted(daemon, "New while the panel is open");
     await expect(history).toContainText("50 recent · 56 in the heard log");
-    await expect(history.getByRole("cell", { name: "New while the panel is open", exact: true })).toHaveCount(1);
+    await expect(history.getByRole("cell", { name: heardCellName("New while the panel is open") })).toHaveCount(1);
     await expect.poll(() => heardIn(older)).toEqual([later[0]!, ...expected]);
-    await expect(history.getByRole("cell", { name: later[0]!, exact: true })).toHaveCount(1);
+    await expect(history.getByRole("cell", { name: heardCellName(later[0]!) })).toHaveCount(1);
     await expect(showOlder).toHaveCount(0);
     await shoot(older, "recently-heard-older-after-new-speech.png");
   });
@@ -161,7 +163,7 @@ test("Show older pages the log by its cursor and hides what the live list shows:
     const all = [burst[0]!, "New while the panel is open", ...later, ...expected];
     await expect.poll(async () => (await heardIn(older)).toSorted()).toEqual(all.toSorted());
     expect((await heardIn(older))[0]).toBe(burst[0]);
-    for (const phrase of burst.slice(1)) await expect(history.getByRole("cell", { name: phrase, exact: true })).toHaveCount(1);
+    for (const phrase of burst.slice(1)) await expect(history.getByRole("cell", { name: heardCellName(phrase) })).toHaveCount(1);
     await expect(showOlder).toHaveCount(0);
     await shoot(history, "recently-heard-older-after-burst.png");
   });
@@ -203,14 +205,14 @@ test("a message queued behind a busy agent reads Routed among the older rows onc
     { data: { text: "E2E_HOLD_TURN_UNTIL_RELEASED", submit: true, origin: "human" } });
   expect(held.ok(), await held.text()).toBe(true);
   expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: false, seconds: 30 } } })).ok()).toBe(true);
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   await expect(page.getByRole("table", { name: "Agents that answer to a spoken name" }).getByRole("row").filter({ hasText: "Will" }))
     .toContainText("Running");
   await openVoiceTab(page, "Recently heard");
   const history = page.getByRole("region", { name: "Recently heard" });
   const phrase = "Will, check the queued build";
   expect(await (await say(daemon, phrase)).json()).toEqual({ accepted: true });
-  const queued = history.getByRole("row").filter({ has: page.getByRole("cell", { name: phrase, exact: true }) });
+  const queued = history.getByRole("row").filter({ has: page.getByRole("cell", { name: heardCellName(phrase) }) });
   await expect(queued.getByRole("cell", { name: "Queued", exact: true })).toBeVisible();
   await history.getByRole("button", { name: "Show older" }).click();
   await expect(history.getByRole("button", { name: "Show older" })).toHaveCount(0);
@@ -222,7 +224,7 @@ test("a message queued behind a busy agent reads Routed among the older rows onc
   for (const [i, text] of burst.entries()) await sayAccepted(daemon, text, { capturedAt: base + i });
   const older = history.getByRole("rowgroup", { name: "Older, from the heard log" });
   await expect.poll(() => heardIn(older)).toEqual([burst[0]!, phrase]);
-  const settling = older.getByRole("row").filter({ has: page.getByRole("cell", { name: phrase, exact: true }) });
+  const settling = older.getByRole("row").filter({ has: page.getByRole("cell", { name: heardCellName(phrase) }) });
   await expect(settling.getByRole("cell", { name: "Queued", exact: true })).toBeVisible();
 
   writeFileSync(join(daemon.recordDir, "e2e-release-held-turn"), "");

@@ -1,0 +1,260 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "@playwright/test";
+import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
+import { artifactsDir } from "../fixtures/artifacts.ts";
+import { expect, test } from "../fixtures/test.ts";
+
+/**
+ * Settings > Worktrees > Automatic cleanup, against the isolated daemon and real directories:
+ * Dry run reports what a sweep would reclaim and moves nothing, On moves the leftovers into the
+ * holding area, a held checkout restores intact, a folder changed in the last ten minutes is
+ * skipped with its reason, and turning the preview off hides the group in an open window. No
+ * agent is launched, so no model tokens are spent.
+ */
+
+const EVIDENCE = artifactsDir("automatic-worktree-cleanup");
+/**
+ * A sweep is real work: every automatic removal re-reads owners, Git state and process occupancy
+ * (a full process scan) before, during and after its move, exactly as an operator's removal does.
+ */
+const SWEEP_MS = 150_000;
+
+async function shoot(page: Page, name: string): Promise<void> {
+  if (process.env.MC_E2E_EVIDENCE !== "1") return;
+  mkdirSync(EVIDENCE, { recursive: true });
+  await page.mouse.move(0, 0);
+  await page.getByRole("region", { name: "Automatic cleanup" }).screenshot({ path: `${EVIDENCE}${name}.png`, animations: "disabled" });
+  console.log(`CAPTURED e2e/.artifacts/automatic-worktree-cleanup/${name}.png`);
+}
+
+/** The viewport around `target`: for a region taller than the window, where a region shot would stitch. */
+async function shootAround(page: Page, target: import("@playwright/test").Locator, name: string): Promise<void> {
+  if (process.env.MC_E2E_EVIDENCE !== "1") return;
+  mkdirSync(EVIDENCE, { recursive: true });
+  await target.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: `${EVIDENCE}${name}.png`, animations: "disabled" });
+  console.log(`CAPTURED e2e/.artifacts/automatic-worktree-cleanup/${name}.png`);
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe" }).toString().trim();
+}
+
+function settle(path: string): void {
+  const hourAgo = Date.now() / 1000 - 3600;
+  utimesSync(path, hourAgo, hourAgo);
+}
+
+test("automatic cleanup reports in Dry run, holds leftovers when On, restores one, and hides when disabled", async ({ dashboard, daemon }) => {
+  test.setTimeout(6 * 60_000);
+  // A native pool makes the seeded repository one Mission Control knows about.
+  const acquired = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
+    data: { repositoryPath: daemon.repo, label: "sweep fixture pool" },
+  });
+  expect(acquired.status()).toBe(201);
+  const lease = await acquired.json() as { leaseId: string };
+  expect((await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/return`, { data: { leaseId: lease.leaseId } })).ok()).toBe(true);
+  const inventory = await (await dashboard.request.get(`${daemon.baseURL}/api/worktrees`)).json() as WorktreeInventory;
+  const pool = inventory.repositories.find((repo) => repo.root === daemon.repo || repo.name === "demo-repo")!;
+
+  // What a crashed check, a re-clone and a hand-deleted checkout leave behind.
+  const tasksRoot = join(daemon.home, "worktrees");
+  mkdirSync(tasksRoot, { recursive: true });
+  const orphanOf = (name: string): string => {
+    const path = join(tasksRoot, name);
+    git(daemon.repo, "worktree", "add", "--detach", path);
+    rmSync(join(git(daemon.repo, "rev-parse", "--absolute-git-dir"), "worktrees", name), { recursive: true });
+    return path;
+  };
+  // A clean orphan is reclaimed; one holding a file no commit has is uncommitted work, left alone.
+  const orphan = orphanOf("task-reclone");
+  settle(orphan);
+  const unfinished = orphanOf("task-unfinished");
+  writeFileSync(join(unfinished, "notes.md"), "unfinished thoughts\n");
+  settle(unfinished);
+  const residue = join(daemon.home, "check-worktrees", "attempt-crashed");
+  mkdirSync(join(residue, "observability"), { recursive: true });
+  settle(residue);
+  // A finished check's worktree Git still registers, clean and at a commit main already has.
+  const registeredCheck = join(daemon.home, "check-worktrees", "attempt-registered");
+  git(daemon.repo, "worktree", "add", "--detach", registeredCheck);
+  settle(registeredCheck);
+  const fresh = join(daemon.home, "check-worktrees", "attempt-running");
+  mkdirSync(fresh, { recursive: true });
+  const gone = join(daemon.home, "elsewhere", "deleted-by-hand");
+  git(daemon.repo, "worktree", "add", "--detach", gone);
+  rmSync(join(daemon.home, "elsewhere"), { recursive: true });
+  const emptyOrdinal = join(pool.poolPath, "99");
+  mkdirSync(emptyOrdinal);
+  const before = [orphan, unfinished, residue, registeredCheck, fresh, emptyOrdinal].map(existsSync);
+
+  // Tall enough that the whole group fits the settings pane, so each frame shows every row.
+  await dashboard.setViewportSize({ width: 1280, height: 2000 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const group = dashboard.getByRole("region", { name: "Automatic cleanup" });
+  await expect(group.getByRole("heading", { name: "Automatic cleanup" })).toBeVisible();
+  // The one removal that bypasses the holding area is named where the panel promises the rest.
+  await expect(group.getByText(/What is removed is held below first, except an empty pool folder, which holds nothing to restore\./)).toBeVisible();
+  const mode = group.getByLabel("Mode");
+  await expect(mode).toHaveValue("on");
+
+  // Dry run: every proof runs, nothing moves.
+  // Whether Dry run and Off also pause task worktree retention is the operator's question: it
+  // starts unanswered, and Dry run is not saved until it is answered.
+  const pause = group.getByLabel("Dry run and Off also pause task worktree retention");
+  await expect(pause).toHaveValue("");
+  await expect(group.getByText(/Not answered yet\. You are asked when you first choose Dry run or Off/)).toBeVisible();
+  const config = async () => ((await (await dashboard.request.get(`${daemon.baseURL}/api/worktrees/config`)).json()) as
+    { config: WorktreeInventory["config"] }).config;
+  await mode.selectOption("dry-run");
+  const ask = group.getByRole("group", { name: "Should Dry run and Off also pause task worktree retention?" });
+  await expect(ask).toContainText("Your answer covers both Dry run and Off");
+  await expect(ask).toContainText("Dry run is not saved until you make it");
+  expect((await config()).automaticCleanup.mode).toBe("on");
+  await shoot(dashboard, "00-retention-question");
+  await ask.getByRole("button", { name: "Leave retention running" }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(pause).toHaveValue("no");
+  await expect(mode).toHaveValue("dry-run");
+  await expect(group.getByText(/moving and settling nothing\./)).toBeVisible();
+  expect((await config()).automaticCleanup).toMatchObject({ mode: "dry-run", pauseRetention: false });
+  await group.getByRole("button", { name: "Run now" }).click();
+  const status = group.getByRole("status");
+  await expect(status).toContainText("Dry run: nothing was removed", { timeout: SWEEP_MS });
+  await expect(status).toContainText("would reclaim 5");
+  const tally = group.getByLabel("What the last sweep would reclaim");
+  await expect(tally).toContainText(/Leftover folders and registrations\s*3 ·/);
+  await expect(tally).toContainText(/Check worktrees\s*2 ·/);
+  await expect(tally).toContainText(/Finished task checkouts\s*0 · 0 B/);
+  await expect(status).toContainText(/would reclaim 5 \(\d+(\.\d)? KiB\)/);
+  const skipped = group.getByRole("list", { name: "Skipped by the last sweep" });
+  await expect(skipped).toContainText(/changed in the last ten minutes/i);
+  const unfinishedSkip = skipped.getByRole("listitem").filter({ hasText: "files no commit holds" });
+  await expect(unfinishedSkip).toContainText("needs you");
+  await expect(group.getByText(/Holding area: 0 held/)).toBeVisible();
+  expect([orphan, unfinished, residue, registeredCheck, fresh, emptyOrdinal].map(existsSync)).toEqual(before);
+  await shoot(dashboard, "01-dry-run");
+
+  // On: the same four are reclaimed, the folders into the holding area.
+  await mode.selectOption("on");
+  await group.getByRole("button", { name: "Run now" }).click();
+  await expect(status).toContainText("reclaimed 5", { timeout: SWEEP_MS });
+  await expect(status).not.toContainText("Dry run");
+  const held = group.getByRole("list", { name: "Held checkouts and leftovers" });
+  await expect(held.getByRole("listitem", { name: `Held ${orphan}` })).toContainText("Leftover folders and registrations");
+  await expect(held.getByRole("listitem", { name: `Held ${orphan}` })).toContainText("purged in 3 days");
+  await expect(group.getByText(/Holding area: 4 held/)).toBeVisible();
+  await expect(held.getByRole("listitem", { name: `Held ${registeredCheck}` })).toContainText("checkout");
+  expect(existsSync(registeredCheck)).toBe(false);
+  expect(git(daemon.repo, "worktree", "list", "--porcelain")).toMatch(/worktree-holding\/[^/\n]+\/content/);
+  expect(existsSync(orphan)).toBe(false);
+  expect(readFileSync(join(unfinished, "notes.md"), "utf8")).toBe("unfinished thoughts\n");
+  expect(existsSync(residue)).toBe(false);
+  expect(existsSync(emptyOrdinal)).toBe(false);
+  expect(existsSync(fresh)).toBe(true);
+  expect(readdirSync(join(daemon.home, "worktree-holding")).length).toBe(4);
+  const after = [orphan, unfinished, residue, registeredCheck, fresh, emptyOrdinal].map(existsSync);
+  console.log(`COUNTS leftovers on disk before=${before.filter(Boolean).length} after=${after.filter(Boolean).length} held=4 (clean orphan, residue, registered check worktree, dead registration) removed=1 (empty pool folder) skipped=2 (uncommitted work, changed in the last ten minutes)`);
+  await shoot(dashboard, "02-on");
+
+  // A wrong decision is recoverable: Restore puts the checkout back whole.
+  await held.getByRole("button", { name: `Restore ${orphan}` }).click();
+  await expect(held.getByRole("listitem", { name: `Held ${orphan}` })).toHaveCount(0, { timeout: SWEEP_MS });
+  await expect(group.getByText(/Holding area: 3 held/)).toBeVisible();
+  expect(existsSync(join(orphan, ".git"))).toBe(true);
+  await shoot(dashboard, "03-restored");
+
+  // A sweep's own summary never schedules another: the count holds still while nothing happens.
+  const sweeps = async () => ((await (await dashboard.request.get(`${daemon.baseURL}/api/worktrees`)).json()) as WorktreeInventory)
+    .automaticCleanup!.day.sweeps;
+  const settled = await sweeps();
+  await dashboard.waitForTimeout(8_000);
+  expect(await sweeps()).toBe(settled);
+
+  // The holding period is a setting, saved like the retention window.
+  const hold = group.getByLabel("Keep removed leftovers (days)");
+  await hold.fill("7");
+  await group.getByRole("button", { name: "Save holding period" }).click();
+  await expect(hold).toHaveValue("7");
+  await expect(group.getByText(/each purged 7 days after/)).toBeVisible();
+
+  // A save the daemon refuses is reported in this section, not only in the page's error line.
+  await dashboard.route("**/api/worktrees/config", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "the holding period was refused" }) });
+  }, { times: 1 });
+  await hold.fill("9");
+  await group.getByRole("button", { name: "Save holding period" }).click();
+  await expect(group.getByRole("alert")).toContainText("the holding period was refused");
+  await expect(group.getByText(/each purged 7 days after/)).toBeVisible();
+
+  // Off the preview, the group leaves the open window and its routes answer 404.
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "automatic-worktree-cleanup", enabled: false },
+  })).ok()).toBe(true);
+  await expect(group).toHaveCount(0);
+  expect((await dashboard.request.post(`${daemon.baseURL}/api/worktrees/automatic-cleanup/run`, { data: {} })).status()).toBe(404);
+  expect(existsSync(join(orphan, ".git"))).toBe(true);
+});
+
+test("a holding area larger than one page shows the rest on request, and its oldest entry restores", async ({ dashboard, daemon }) => {
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "automatic-worktree-cleanup", enabled: true },
+  })).ok()).toBe(true);
+  // 53 held folders, more than the 50 the view carries, written as the holding area writes them.
+  const holdingRoot = join(daemon.home, "worktree-holding");
+  const leftRoot = join(daemon.home, "worktrees");
+  mkdirSync(leftRoot, { recursive: true });
+  const now = Date.now();
+  const total = 53;
+  const originals: string[] = [];
+  for (let i = 0; i < total; i += 1) {
+    const heldAt = now - (total - i) * 60_000;
+    const id = `${heldAt}-${(0xa0000000 + i).toString(16)}`;
+    const originalPath = join(leftRoot, `held-${String(i).padStart(2, "0")}`);
+    originals.push(originalPath);
+    mkdirSync(join(holdingRoot, id, "content"), { recursive: true });
+    writeFileSync(join(holdingRoot, id, "content", "notes.md"), `held ${i}\n`);
+    writeFileSync(join(holdingRoot, id, "manifest.json"), JSON.stringify({
+      version: 1, id, kind: "folder", class: "leftover", originalPath, source: originalPath, repoRoot: null,
+      heldAt, purgeAt: heldAt + 3 * 86_400_000, bytes: 4096, state: "held",
+    }));
+  }
+  const oldest = originals[0]!;
+
+  await dashboard.setViewportSize({ width: 1280, height: 2000 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const group = dashboard.getByRole("region", { name: "Automatic cleanup" });
+  await expect(group.getByText(/Holding area: 53 held/)).toBeVisible();
+  const held = group.getByRole("list", { name: "Held checkouts and leftovers" });
+  await expect(held.getByRole("listitem")).toHaveCount(50);
+  await expect(group.getByText("Showing 50 of 53, newest first.")).toBeVisible();
+  await expect(held.getByRole("listitem", { name: `Held ${oldest}` })).toHaveCount(0);
+  const more = group.getByRole("button", { name: "Show 3 more" });
+  await dashboard.setViewportSize({ width: 1280, height: 900 });
+  await shootAround(dashboard, more, "04-show-more-offered");
+
+  await more.click();
+  await expect(held.getByRole("listitem")).toHaveCount(53);
+  await expect(group.getByRole("button", { name: /Show \d+ more/ })).toHaveCount(0);
+  await expect(held.getByRole("listitem").last()).toHaveAccessibleName(`Held ${oldest}`);
+
+  // The oldest entry restores, and the older entries stay shown after the refresh.
+  await held.getByRole("button", { name: `Restore ${oldest}` }).click();
+  await expect(held.getByRole("listitem", { name: `Held ${oldest}` })).toHaveCount(0);
+  await expect(group.getByText(/Holding area: 52 held/)).toBeVisible();
+  await expect(held.getByRole("listitem")).toHaveCount(52);
+  await expect(held.getByRole("listitem", { name: `Held ${originals[1]}` })).toBeVisible();
+  expect(readFileSync(join(oldest, "notes.md"), "utf8")).toBe("held 0\n");
+  await shootAround(dashboard, held.getByRole("listitem").last(), "05-oldest-restored");
+
+  // The route pages past the view too, and refuses an offset that is not a whole number.
+  const page = await (await dashboard.request.get(`${daemon.baseURL}/api/worktrees/automatic-cleanup/held?offset=50`)).json() as
+    { items: Array<{ originalPath: string }>; offset: number; total: number };
+  expect(page).toMatchObject({ offset: 50, total: 52 });
+  expect(page.items.map((item) => item.originalPath)).toEqual([originals[2], originals[1]]);
+  expect((await dashboard.request.get(`${daemon.baseURL}/api/worktrees/automatic-cleanup/held?offset=-1`)).status()).toBe(400);
+});

@@ -21,7 +21,7 @@ const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
-const { HomeDispatchLaunchContextSchema, HomeDispatchResidentsSchema, HomeDispatchTranscriptSchema } = await import("../src/shared/home-dispatch.ts");
+const { HomeDispatchInboxSchema, HomeDispatchLaunchContextSchema, HomeDispatchResidentsSchema, HomeDispatchTranscriptSchema } = await import("../src/shared/home-dispatch.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
@@ -30,7 +30,7 @@ const registry = new Registry();
 const reviews = new ReviewManager(registry);
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
@@ -73,12 +73,12 @@ function addTask(over: Parameters<typeof mkTask>[0] & { id: string }, origin: { 
 
 const QUESTION = { id: "q", question: "Rotate keys?", options: [{ id: "y", label: "Yes" }] };
 
-function resident(id: string, repoRoot: string, over: object = {}, ask = false): void {
+function resident(id: string, repoRoot: string, over: object = {}, ask = false, run: { profileId?: string; settings?: object } = {}): void {
   addTask({ id, status: "running", kind: "resident", repoRoot, sessionId: liveSession("w-" + id), ...over }, null);
   registry.upsertResidentRun({
-    id: "run-" + id, profileId: "p", profileRevision: 1, taskId: id, launchState: "launched", personaName: "Res " + id,
+    id: "run-" + id, profileId: run.profileId ?? "p", profileRevision: 1, taskId: id, launchState: "launched", personaName: "Res " + id,
     loopState: "waiting", iteration: 2, lastSeq: 0, nextWakeAt: null, consumedGeneration: 0, pauseReason: null, wakeReason: null,
-    runRequestedAt: null, createdAt: 1, compaction: { betweenIterations: true, nativeBackstop: false }, settings: {} as never,
+    runRequestedAt: null, createdAt: 1, compaction: { betweenIterations: true, nativeBackstop: false }, settings: (run.settings ?? {}) as never,
   } as never);
   if (ask) reviews.create("w-" + id, "input", "Res " + id, "Rotate keys?", [QUESTION]);
 }
@@ -93,6 +93,9 @@ test("residents: the list is every resident, flagged inThisRepo for the caller, 
   resident("rl-mine", h.repo, {}, true);
   resident("rl-none", join(home, "workspaces", "rl-none"), { workspaceKind: "resident-workspace", extraRepos: [] });
   resident("rl-other", other.repo);
+  // Copilot, the system resident, is never listed: the dashboard keeps it out of sight too.
+  resident("rl-copilot", join(home, "workspaces", "rl-copilot"), { workspaceKind: "resident-workspace", extraRepos: [] }, false,
+    { profileId: "builtin:copilot", settings: { identity: { system: true } } });
   const res = await get("/dispatch/residents?session=" + h.sessionId + "&repo=" + encodeURIComponent(h.repo));
   assert.equal(res.status, 200, await res.clone().text());
   const list = HomeDispatchResidentsSchema.parse(await res.json()).residents;
@@ -138,6 +141,8 @@ test("transcript: a home session reads its repository's worker, in the documente
   addTask({ id: "tr-mine", status: "running", kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-tr-mine") }, { surface: "home-session", repo: h.repo });
   addTask({ id: "tr-theirs", status: "running", kind: "ship", repoRoot: other.repo, sessionId: liveSession("w-tr-theirs") }, { surface: "home-session", repo: other.repo });
   addTask({ id: "tr-dash", status: "running", kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-tr-dash") }, null);
+  // A finished task past the pane's window is hidden from it, so the wider access does not reach it.
+  addTask({ id: "tr-old", status: "done", kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-tr-old"), completedAt: 1_000, updatedAt: 1_000 }, null);
   addTask({ id: "tr-gone", status: "running", kind: "ship", repoRoot: h.repo, sessionId: null as never }, { surface: "home-session", repo: h.repo });
 
   const res = await get("/dispatch/tasks/tr-mine/transcript?session=" + h.sessionId + "&since=0");
@@ -147,8 +152,16 @@ test("transcript: a home session reads its repository's worker, in the documente
   assert.equal(t.canMessage, true);
   assert.deepEqual(t.messages, []);
 
-  assert.equal((await get("/dispatch/tasks/tr-theirs/transcript?session=" + h.sessionId)).status, 403);
-  assert.equal((await get("/dispatch/tasks/tr-dash/transcript?session=" + h.sessionId)).status, 403);
+  // The inbox is global: a home session follows another repository's task and a dashboard task.
+  for (const id of ["tr-theirs", "tr-dash"]) {
+    const followed = await get("/dispatch/tasks/" + id + "/transcript?session=" + h.sessionId);
+    assert.equal(followed.status, 200, id + " " + (await followed.clone().text()));
+    assert.equal(HomeDispatchTranscriptSchema.parse(await followed.json()).canMessage, true, id);
+  }
+  const hidden = await get("/dispatch/tasks/tr-old/transcript?session=" + h.sessionId);
+  assert.equal(hidden.status, 403);
+  assert.equal(await errorOf(hidden), "this task is not listed in the inbox pane");
+  assert.equal((await post("/dispatch/tasks/tr-old/send", { sessionId: h.sessionId, text: "hi" })).status, 403);
   assert.equal((await get("/dispatch/tasks/tr-nope/transcript?session=" + h.sessionId)).status, 404);
   const none = await get("/dispatch/tasks/tr-gone/transcript?session=" + h.sessionId);
   assert.equal(none.status, 409);
@@ -158,6 +171,9 @@ test("transcript: a home session reads its repository's worker, in the documente
   const cli = await get("/dispatch/tasks/tr-mine/transcript?repo=" + encodeURIComponent(h.repo), cliHeaders);
   assert.equal(cli.status, 200, await cli.clone().text());
   assert.equal(HomeDispatchTranscriptSchema.parse(await cli.json()).canMessage, false);
+  // The command line keeps its narrow rule: no dashboard task, nothing outside its repository.
+  assert.equal((await get("/dispatch/tasks/tr-dash/transcript?repo=" + encodeURIComponent(h.repo), cliHeaders)).status, 403);
+  assert.equal((await get("/dispatch/tasks/tr-theirs/transcript?repo=" + encodeURIComponent(h.repo), cliHeaders)).status, 403);
 });
 
 test("launch context: read under the transcript's rule, standing instructions from the launch snapshot even when turn one is unreadable", async () => {
@@ -185,7 +201,12 @@ test("launch context: read under the transcript's rule, standing instructions fr
   assert.equal(byId.contract!.text, null);
   assert.equal(byId.contract!.note, "Turn one could not be read.");
 
-  assert.equal((await get("/dispatch/tasks/lc-theirs/launch-context?session=" + h.sessionId)).status, 403);
+  // The task-id route follows the global inbox too; the worker-id route below keeps its narrow rule.
+  assert.equal((await get("/dispatch/tasks/lc-theirs/launch-context?session=" + h.sessionId)).status, 200);
+  // The paired assertion: the same cross-repository task is 200 by task id and 403 by worker id (the narrow rule).
+  const narrow = await get("/dispatch/workers/w-lc-theirs/launch-context?session=" + h.sessionId);
+  assert.equal(narrow.status, 403);
+  assert.equal(((await narrow.json()) as { code: string }).code, "not_dispatched_by_caller");
   assert.equal((await get("/dispatch/tasks/lc-nope/launch-context?session=" + h.sessionId)).status, 404);
   assert.equal((await get("/dispatch/tasks/lc-gone/launch-context?session=" + h.sessionId)).status, 409);
   assert.equal((await get("/dispatch/tasks/lc-mine/launch-context")).status, 400);
@@ -217,6 +238,50 @@ test("launch context: a recorded launch turn is found among later turns and cut 
   assert.doesNotMatch(byId.contract!.text!, /Also check the docs/);
 });
 
+test("worker launch context: a home session reads the sections of a worker it dispatched, by session id, with a code for each refusal", async () => {
+  const h = await homeIn("wlc");
+  const other = await homeIn("wlc-other");
+  const worker = liveSession("w-wlc-mine");
+  addTask({ id: "wlc-mine", status: "running", kind: "bugfix", repoRoot: h.repo, sessionId: worker }, { surface: "home-session", repo: h.repo });
+  addTask({ id: "wlc-theirs", status: "running", kind: "bugfix", repoRoot: other.repo, sessionId: liveSession("w-wlc-theirs") }, { surface: "home-session", repo: other.repo });
+  addTask({ id: "wlc-dash", status: "running", kind: "bugfix", repoRoot: h.repo, sessionId: liveSession("w-wlc-dash") }, null);
+  addTask({ id: "wlc-done", status: "done", kind: "bugfix", repoRoot: h.repo, sessionId: "w-wlc-done" }, { surface: "home-session", repo: h.repo });
+  registry.recordStandingInstructions(worker, { text: "Never use an em dash.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: h.repo, matchedKey: h.repo }] }, {
+    included: [], skipped: [{ repo: h.repo, kind: "bugfix", path: ".claude/skills/bugfix/SKILL.md", reason: "too-large" }],
+  });
+  const url = (id: string) => "/dispatch/workers/" + id + "/launch-context?session=" + h.sessionId;
+
+  const res = await get(url("w-wlc-mine"));
+  assert.equal(res.status, 200, await res.clone().text());
+  const byWorker = HomeDispatchLaunchContextSchema.parse(await res.json());
+  // Same sections, same skipped/degraded states and reasons as the task-id route.
+  const byTask = HomeDispatchLaunchContextSchema.parse(await (await get("/dispatch/tasks/wlc-mine/launch-context?session=" + h.sessionId)).json());
+  assert.deepEqual(byWorker, byTask);
+  assert.equal(byWorker.sessionId, worker);
+  const skill = byWorker.sections.find((s) => s.id === "skill")!;
+  assert.equal(skill.state, "skipped");
+  assert.equal(skill.detail, "skipped · the file is too large");
+
+  const unknown = await get(url("w-wlc-nope"));
+  assert.equal(unknown.status, 404);
+  assert.equal(((await unknown.json()) as { code: string }).code, "unknown_session");
+  for (const id of ["w-wlc-theirs", "w-wlc-dash"]) {
+    const denied = await get(url(id));
+    assert.equal(denied.status, 403, id);
+    assert.equal(((await denied.json()) as { code: string }).code, "not_dispatched_by_caller");
+  }
+  const finished = await get(url("w-wlc-done"));
+  assert.equal(finished.status, 409);
+  assert.equal(((await finished.json()) as { code: string }).code, "session_not_live");
+  assert.equal((await get("/dispatch/workers/w-wlc-mine/launch-context")).status, 400);
+  // `session` is required even for a repository-scoped command-line caller.
+  assert.equal((await get("/dispatch/workers/w-wlc-mine/launch-context?repo=" + encodeURIComponent(h.repo), cliHeaders)).status, 400);
+  // A worker is never a home session: it cannot read through this route either, and says why.
+  const asWorker = await get("/dispatch/workers/w-wlc-mine/launch-context?session=" + worker);
+  assert.equal(asWorker.status, 403);
+  assert.equal(((await asWorker.json()) as { code: string }).code, "caller_refused");
+});
+
 test("send: only a home session, only its own tasks, only a worker that can take a message, and never over 8,000 characters", async () => {
   const h = await homeIn("send");
   const other = await homeIn("send-other");
@@ -228,7 +293,8 @@ test("send: only a home session, only its own tasks, only a worker that can take
   const cli = await post("/dispatch/tasks/sn-mine/send", body("hi"), cliHeaders);
   assert.equal(cli.status, 403);
   assert.equal(await errorOf(cli), "mctl does not message sessions");
-  assert.equal((await post("/dispatch/tasks/sn-theirs/send", body("hi"))).status, 403);
+  // Past the follow rule (a terminal fixture cannot take the text, so 409 and not 403).
+  assert.equal((await post("/dispatch/tasks/sn-theirs/send", body("hi"))).status, 409, "another repository's task is not refused by the rule");
   assert.equal((await post("/dispatch/tasks/sn-nope/send", body("hi"))).status, 404);
   const none = await post("/dispatch/tasks/sn-gone/send", body("hi"));
   assert.equal(none.status, 409);
@@ -243,7 +309,7 @@ test("all of it is gated by headless mode: with it off every route answers 404 n
   for (const [method, path] of [
     ["GET", "/dispatch/residents"], ["POST", "/dispatch/residents/r/pause"], ["GET", "/dispatch/tasks/t/transcript"],
     ["GET", "/dispatch/tasks/t/transcript/stream"], ["POST", "/dispatch/tasks/t/send"],
-    ["GET", "/dispatch/tasks/t/launch-context"],
+    ["GET", "/dispatch/tasks/t/launch-context"], ["GET", "/dispatch/workers/w/launch-context"],
   ] as const) {
     const res = await app.request(path, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) });
     assert.equal(res.status, 404, method + " " + path);
@@ -263,7 +329,7 @@ const supervisor = {
 } as unknown as SdkSupervisor;
 const sdkApp = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
   sdkSessions: supervisor,
 });
 const sdkPost = (path: string, body: unknown, h: Record<string, string> = headers) => sdkApp.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
@@ -291,12 +357,96 @@ test("send: a message to a reachable worker is delivered word for word, and the 
   assert.equal(HomeDispatchTranscriptSchema.parse(await read.json()).canMessage, true);
 });
 
+test("send: a home session messages a dashboard task and another repository's mctl task, and the inbox agrees", async () => {
+  const h = await homeIn("send-any");
+  const other = await homeIn("send-any-other");
+  sdkWorker("sa-theirs", other.repo, "sdk:sa-theirs");
+  sdkWorker("sa-dash", h.repo, "sdk:sa-dash");
+  openDb().prepare(`UPDATE tasks SET origin_surface = NULL, origin_repo = NULL, origin_session_id = NULL WHERE id = ?`).run("sa-dash");
+  sdkWorker("sa-mctl", other.repo, "sdk:sa-mctl");
+  openDb().prepare(`UPDATE tasks SET origin_surface = 'mctl' WHERE id = ?`).run("sa-mctl");
+  addTask({ id: "sa-ended", status: "running", kind: "ship", repoRoot: other.repo, sessionId: null as never }, { surface: "home-session", repo: other.repo });
+  delivered.length = 0;
+  const inbox = HomeDispatchInboxSchema.parse(await (await sdkApp.request("/dispatch/inbox?session=" + h.sessionId, { headers })).json());
+  for (const id of ["sa-theirs", "sa-dash", "sa-mctl"]) {
+    const item = inbox.items.find((i) => i.taskId === id);
+    assert.equal(item?.canMessage, true, id + " inbox");
+    const read = await sdkApp.request("/dispatch/tasks/" + id + "/transcript?session=" + h.sessionId, { headers });
+    assert.equal(read.status, 200, id);
+    assert.equal(HomeDispatchTranscriptSchema.parse(await read.json()).canMessage, true, id + " transcript");
+    assert.equal((await sdkPost("/dispatch/tasks/" + id + "/send", { sessionId: h.sessionId, text: "hi " + id })).status, 200, id + " send");
+  }
+  assert.deepEqual(delivered.map((d) => d.text).sort(), ["hi sa-dash", "hi sa-mctl", "hi sa-theirs"]);
+  // A task with no live session stays unmessageable, in the inbox and on the send route.
+  const gone = inbox.items.find((i) => i.taskId === "sa-ended");
+  assert.equal(gone?.canMessage ?? false, false);
+  assert.equal((await sdkPost("/dispatch/tasks/sa-ended/send", { sessionId: h.sessionId, text: "x" })).status, 409);
+  // The invariant, over the SDK workers this test made (terminal fixtures cannot deliver): every item the inbox shows a home session is followable, and every item that
+  // offers the message box is sendable.
+  for (const item of inbox.items.filter((i) => i.taskId.startsWith("sa-"))) {
+    if (!registry.getTask(item.taskId)?.sessionId) continue;
+    const followed = await sdkApp.request("/dispatch/tasks/" + item.taskId + "/transcript?session=" + h.sessionId, { headers });
+    assert.notEqual(followed.status, 403, item.taskId + " is followable");
+    if (!item.canMessage) continue;
+    const sent = await sdkPost("/dispatch/tasks/" + item.taskId + "/send", { sessionId: h.sessionId, text: "again" });
+    assert.equal(sent.status, 200, item.taskId + " is sendable");
+  }
+  // A worker is still refused as a home session.
+  assert.equal((await sdkPost("/dispatch/tasks/sa-theirs/send", { sessionId: "sdk:sa-theirs", text: "x" })).status, 403);
+});
+
+test("canMessage is false in the transcript and the inbox when the session cannot take a message, and send answers 409", async () => {
+  const h = await homeIn("mute");
+  const other = await homeIn("mute-other");
+  addTask({ id: "mu-theirs", status: "running", kind: "ship", repoRoot: other.repo, sessionId: liveSession("w-mu-theirs") }, { surface: "home-session", repo: other.repo });
+  const inboxItem = async () => HomeDispatchInboxSchema.parse(await (await get("/dispatch/inbox?session=" + h.sessionId)).json()).items.find((i) => i.taskId === "mu-theirs");
+  const transcript = async () => HomeDispatchTranscriptSchema.parse(await (await get("/dispatch/tasks/mu-theirs/transcript?session=" + h.sessionId)).json());
+  assert.equal((await inboxItem())?.canMessage, true);
+  assert.equal((await transcript()).canMessage, true);
+  // Its terminal goes away: the session still exists and is followable, but cannot take a message.
+  discovered.find((d) => d.syntheticId === "w-mu-theirs")!.terminals = [];
+  registry.applyDiscovery(discovered);
+  const read = await get("/dispatch/tasks/mu-theirs/transcript?session=" + h.sessionId);
+  assert.equal(read.status, 200, "still followable");
+  assert.equal(HomeDispatchTranscriptSchema.parse(await read.json()).canMessage, false);
+  assert.equal((await inboxItem())?.canMessage, false, "the inbox agrees");
+  assert.equal((await post("/dispatch/tasks/mu-theirs/send", { sessionId: h.sessionId, text: "hi" })).status, 409);
+});
+
+test("the pane's visibility window decides what a home session may follow, on every task-id route", async () => {
+  const h = await homeIn("window");
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const task = (id: string, status: "done" | "failed", ageMs: number) =>
+    addTask({ id, status, kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-" + id), completedAt: now - ageMs, updatedAt: now - ageMs }, null);
+  task("win-done-in", "done", 7 * day - 60 * 60 * 1000);
+  task("win-done-out", "done", 7 * day + 60 * 60 * 1000);
+  task("win-failed-in", "failed", day - 60 * 60 * 1000);
+  task("win-failed-out", "failed", day + 60 * 60 * 1000);
+  const route = (id: string, tail: string) => get("/dispatch/tasks/" + id + "/" + tail + "?session=" + h.sessionId);
+  for (const id of ["win-done-in", "win-failed-in"]) {
+    assert.equal((await route(id, "transcript")).status, 200, id + " transcript");
+    assert.equal((await route(id, "launch-context")).status, 200, id + " launch-context");
+    const stream = await route(id, "transcript/stream");
+    assert.equal(stream.status, 200, id + " stream");
+    await stream.body?.cancel();
+  }
+  for (const id of ["win-done-out", "win-failed-out"]) {
+    for (const tail of ["transcript", "transcript/stream", "launch-context"]) {
+      const res = await route(id, tail);
+      assert.equal(res.status, 403, id + " " + tail);
+      assert.equal(await errorOf(res), "this task is not listed in the inbox pane");
+    }
+    assert.equal((await post("/dispatch/tasks/" + id + "/send", { sessionId: h.sessionId, text: "hi" })).status, 403, id + " send");
+  }
+});
+
 test("send: a driver that refuses is a 409 with its words, and nothing is claimed delivered", async () => {
   const h = await homeIn("send-refused");
   sdkWorker("sr-mine", h.repo, "sdk:sr-mine");
   const refusing = buildApp({
     registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-    workflows: { runs: () => [], localPlanPublication: () => null } as never,
+    workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
     sdkSessions: { async send() { throw new Error("no live driver for session sdk:sr-mine"); } } as unknown as SdkSupervisor,
   });
   const res = await refusing.request("/dispatch/tasks/sr-mine/send", { method: "POST", headers, body: JSON.stringify({ sessionId: h.sessionId, text: "hello" }) });
@@ -322,9 +472,13 @@ test("stream: an authorized caller gets the live event stream, and an unauthoriz
   assert.match(mine.headers.get("content-type") ?? "", /text\/event-stream/);
   await mine.body?.cancel();
 
+  // The inbox is global: a home session follows another repository's task too.
+  const theirs = await sdkApp.request("/dispatch/tasks/st-theirs/transcript/stream?session=" + h.sessionId, { headers });
+  assert.equal(theirs.status, 200);
+  await theirs.body?.cancel();
+
   for (const [name, res] of [
     ["another repository's task, as the command line", await sdkApp.request("/dispatch/tasks/st-theirs/transcript/stream?repo=" + encodeURIComponent(h.repo), { headers: cliHeaders })],
-    ["another repository's task, as a home session", await sdkApp.request("/dispatch/tasks/st-theirs/transcript/stream?session=" + h.sessionId, { headers })],
     ["a task that does not exist", await sdkApp.request("/dispatch/tasks/st-nope/transcript/stream?session=" + h.sessionId, { headers })],
     ["no caller at all", await sdkApp.request("/dispatch/tasks/st-mine/transcript/stream", { headers })],
   ] as const) {
@@ -401,9 +555,13 @@ test("stream: a live transcript frame reaches the authorized caller, and a turn 
   } finally {
     await reader.cancel().catch(() => undefined);
   }
-  // The same worker's stream is refused to a caller outside its repository.
+  // The same worker's stream is open to a home session registered in another repository, and
+  // refused to a command-line caller outside its repository.
   const other = await homeIn("stream-live-other");
-  const refused = await sdkApp.request("/dispatch/tasks/sl-mine/transcript/stream?session=" + other.sessionId, { headers });
+  const followed = await sdkApp.request("/dispatch/tasks/sl-mine/transcript/stream?session=" + other.sessionId, { headers });
+  assert.equal(followed.status, 200);
+  await followed.body?.cancel();
+  const refused = await sdkApp.request("/dispatch/tasks/sl-mine/transcript/stream?repo=" + encodeURIComponent(other.repo), { headers: cliHeaders });
   assert.equal(refused.status, 403);
   assert.doesNotMatch(refused.headers.get("content-type") ?? "", /event-stream/);
   await readUntil(refused, "never", 100);

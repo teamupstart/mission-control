@@ -30,7 +30,7 @@ function row(over: Partial<SetupRowView> & Pick<SetupRowView, "rowId" | "family"
   } as SetupRowView;
 }
 
-function render(rows: SetupRowView[], jumpAnchor: string | null = null, flags: FeatureFlagsConfig = FEATURE_FLAGS_DEFAULTS): string {
+function render(rows: SetupRowView[], jumpAnchor: string | null = null, flags: FeatureFlagsConfig = FEATURE_FLAGS_DEFAULTS, fromPractice = false): string {
   const view: SetupChecksSnapshot = {
     snapshotToken: "00000000-0000-4000-8000-000000000000",
     rows,
@@ -39,12 +39,14 @@ function render(rows: SetupRowView[], jumpAnchor: string | null = null, flags: F
   };
   return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(SetupPanel, {
     state: { loading: false, error: null, refresh: async () => {}, dismissBanner: async () => null, view },
+    voiceActivation: fromPractice ? { config: flags, ready: true, pending: null, errors: {}, set: async () => {} } : undefined,
     jumpAnchor,
     jumpRequestId: jumpAnchor ? 1 : null,
   })));
 }
-/** The shipped flags: every preview off, so a family behind one (Voice) is not drawn. */
-const flagOff = (flag: FeatureFlagId) => resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS);
+/** Voice is on by default; an operator who switched it off has this config, and its family is not drawn. */
+const VOICE_OFF: FeatureFlagsConfig = { enableAll: false, overrides: { voice: false } };
+const flagOff = (flag: FeatureFlagId) => resolveFeatureFlag(flag, VOICE_OFF);
 
 const CLAUDE = row({ rowId: { source: "dependency", id: "claude-cli" }, family: "agents" });
 const GH_CLI = row({
@@ -89,15 +91,16 @@ test("the rail reports no health for a family it has not read yet", () => {
 });
 
 test("the rail lists every family always, and the pane renders only the selected one", () => {
-  const html = render([CLAUDE, CMUX, GH_CLI]);
+  const html = render([CLAUDE, CMUX, GH_CLI], null, VOICE_OFF);
   // Every family stays reachable even though only one family's rows are mounted - that is
   // what keeps a deep link and the guided tour able to ask for any of them.
   for (const id of visibleSetupFamilyIds([], undefined, flagOff)) {
     assert.match(html, new RegExp(`id="setup-family-${id}"`));
     assert.match(html, new RegExp(`data-anchor="setup/family-${id}"`));
   }
-  // A family behind a preview flag that is off is not drawn either, and appears with it.
+  // A family behind a flag that is off is not drawn either, and appears with it, as it does by default.
   assert.doesNotMatch(html, /id="setup-family-voice"/);
+  assert.match(render([CLAUDE, CMUX, GH_CLI]), /id="setup-family-voice"/, "an untouched install draws the Voice family");
   assert.match(render([CLAUDE, CMUX, GH_CLI], null, { enableAll: false, overrides: { voice: true } }), /id="setup-family-voice"/);
   assert.equal(familyForAnchor("setup/family-voice", [], flagOff), null, "a link to it names nothing while it is off");
   assert.equal(familyForAnchor("setup/family-voice", []), "voice");
@@ -105,10 +108,15 @@ test("the rail lists every family always, and the pane renders only the selected
   // flag outranks a cached snapshot, so no repair button outlives the feature.
   const VOICE_MODEL = row({ rowId: { source: "dependency", id: "voice-model" }, family: "voice", requirement: "optional" });
   assert.deepEqual(visibleSetupFamilyIds([VOICE_MODEL], undefined, flagOff).includes("voice"), false);
-  const stale = render([CLAUDE, CMUX, GH_CLI, VOICE_MODEL], "setup/family-voice");
+  const stale = render([CLAUDE, CMUX, GH_CLI, VOICE_MODEL], "setup/family-voice", VOICE_OFF);
   assert.doesNotMatch(stale, /id="setup-family-voice"/);
   assert.doesNotMatch(stale, /data-anchor="setup\/dependency-voice-model"/);
   assert.match(stale, /1 of 3 checks ready/, "the verdict does not count the hidden row");
+  const practice = render([CLAUDE, CMUX, GH_CLI, VOICE_MODEL], "setup/family-voice", VOICE_OFF, true);
+  assert.match(practice, /id="setup-family-voice"[^>]*aria-current="true"/);
+  assert.match(practice, /Turn on Voice addressing/);
+  assert.doesNotMatch(practice, /data-anchor="setup\/dependency-voice-model"|Checking this machine/);
+  assert.match(practice, /1 of 3 checks ready/, "opening Voice from practice does not restore stale checks");
   const live = render([CLAUDE, CMUX, GH_CLI, VOICE_MODEL], "setup/family-voice", { enableAll: false, overrides: { voice: true } });
   assert.match(live, /data-anchor="setup\/dependency-voice-model"/);
   assert.match(live, /2 of 4 checks ready/, "with the flag on it is counted again");
@@ -197,6 +205,16 @@ test("the Repositories family holds the required check and the directory editor 
   assert.match(html, /This machine is missing something required\./);
   // The editor belongs to its family alone.
   assert.doesNotMatch(render([CLAUDE, NO_REPOSITORIES], "setup/family-agents"), /data-anchor="setup\/repositories-directories"/);
+});
+
+test("the Clone folder row is drawn unless repository-clone is switched off", () => {
+  const off = render([CLAUDE, NO_REPOSITORIES], "setup/family-repositories", { enableAll: false, overrides: { "repository-clone": false } });
+  assert.doesNotMatch(off, /setup\/repositories-clone-folder/);
+  assert.doesNotMatch(off, /Clone your first repository/);
+  // Default flags: nothing is enabled first, and the row is there.
+  const on = render([CLAUDE, NO_REPOSITORIES], "setup/family-repositories");
+  assert.match(on, new RegExp(`data-anchor="${SETUP_REPOSITORY_ANCHORS.cloneFolder}"`));
+  assert.match(on, /<h3>Clone folder<\/h3>/);
 });
 
 test("with no repository detected, the rail opens on the Repositories family", () => {

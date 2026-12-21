@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { ResidentModeChip } from "./ResidentModeChip.tsx";
 import { useEffect, useRef, useState } from "react";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -7,6 +8,7 @@ import type { DispatchMode } from "../lib/dispatch-mode.ts";
 import { fetchRepos } from "../lib/api.ts";
 import { AttachedRepoChips } from "../components/AttachedRepoChips.tsx";
 import { DispatchModeToggle } from "../components/DispatchModeToggle.tsx";
+import { Icon } from "../components/Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "../components/Overlay.tsx";
 import { RepoCombobox } from "../components/RepoCombobox.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
@@ -201,7 +203,7 @@ export function ResidentDispatch({
             : busy ? "Waiting for the launch to answer" : "Close without launching (Escape)"}
         >
           <button className="icon-btn" aria-label="Close" onClick={onClose} disabled={busy && !awaitingTask}>
-            ✕
+            <Icon icon={X} size="md" />
           </button>
         </Tooltip>
       </header>

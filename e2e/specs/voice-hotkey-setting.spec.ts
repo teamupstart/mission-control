@@ -12,6 +12,10 @@ test.use({ daemonEnv: fixtureSupervisorEnv });
 
 test("Voice settings records a chord, explains refusal, and follows call and key reports", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
+  // A sample plays during a detected call below. Mute spoken replies during calls is on by default and
+  // would keep that sample silent, so this test lets replies play during calls.
+  const playDuringCalls = await page.request.put(daemon.baseURL + "/api/voice/config", { data: { spokenReplies: { muteDuringCalls: false } } });
+  expect(playDuringCalls.ok()).toBe(true);
   const listener = await beSpeaker(daemon, { holdPlayback: true });
   try {
     await page.goto(daemon.baseURL + "/#/settings/voice");
@@ -168,8 +172,7 @@ test("Voice settings records a chord, explains refusal, and follows call and key
     await expect.poll(() => listener.playing).toBe(true);
     await report({ callActive: true, pushToTalk: true });
     await expect(mode).toContainText("Push to talk");
-    expect((await listener.poll()).capture).toBe(false);
-    await listener.end();
+    // Replies play during calls here, so the talk key interrupts the sample as it does outside a call, and capture opens.
     await expect.poll(async () => (await listener.poll()).capture).toBe(true);
     await report({ callActive: true, pushToTalk: false });
     await expect(mode).toContainText("Muted for a call");
@@ -178,8 +181,13 @@ test("Voice settings records a chord, explains refusal, and follows call and key
       capabilities: { hotkey: { available: true }, "call-detection": { available: false, reason: "Call detection requires macOS 14.2 or later." } } });
     await expect(mode).toContainText("Listening");
     await expect(row.getByRole("alert")).toContainText("No hotkey is in force.");
-    await expect(controls.getByRole("checkbox")).toBeDisabled();
     await expect(controls).toContainText("Call detection requires macOS 14.2 or later.");
+    await expect(autoMute).toBeChecked();
+    await expect(autoMute).toBeEnabled();
+    await autoMute.press("Space");
+    await expect(autoMute).not.toBeChecked();
+    await expect(autoMute).toBeDisabled();
+    await expect.poll(async () => (await saved()).autoMuteDuringCalls).toBe(false);
 
     await recordReplacement("Control+j", "ctrl+j");
     await expect(row.getByRole("status")).toHaveText("Waiting for the desktop to confirm ⌃J.");

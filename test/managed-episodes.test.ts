@@ -673,8 +673,9 @@ test("discovery starts and retries legacy shutdown while a pre-discovery managed
   const held = new Promise<void>(resolve => { release = resolve; });
   const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
   t.mock.method(supervisor, "handleFor", (id: string) => id === session.id ? {} : null);
-  t.mock.method(supervisor, "requestStop", () => true);
-  t.mock.method(supervisor, "stop", async (id: string) => { stopped.push(id); await held; });
+  const stopOptions: unknown[] = [];
+  t.mock.method(supervisor, "requestStop", (_id: string, options?: unknown) => { stopOptions.push(options); return true; });
+  t.mock.method(supervisor, "stop", async (id: string, options?: unknown) => { stopOptions.push(options); stopped.push(id); await held; });
   const tasks = new TaskManager(registry, {kill: async target => {
     stopped.push(target.id);
     return {ok: true};
@@ -684,6 +685,8 @@ test("discovery starts and retries legacy shutdown while a pre-discovery managed
   try {
     await settle();
     assert.deepEqual(stopped, [session.id]);
+    // Closing a settled task's session ends Remote Control with it (D17): both the request and the stop say so.
+    assert.deepEqual(stopOptions, [{endRemoteControl: true}, {endRemoteControl: true}]);
     registry.applyDiscovery([legacy]);
     t.mock.timers.tick(1);
     await settle();
@@ -1538,7 +1541,9 @@ test("a daemon crash before the child record commits cannot start the SDK execut
   const pid = Number(readFileSync(join(cwd, "pid"), "utf8"));
   assert.ok(pid > 0);
   const {processGone} = await import("../src/server/util/process-birth.ts");
-  await t.waitFor(() => assert.ok(processGone(pid)));
+  // The gated child is a whole Node process that must start before it sees its closed gate and
+  // exits; the 1 s default timed out under load. What is asserted is that it never ran.
+  await t.waitFor(() => assert.ok(processGone(pid)), {timeout: 10_000});
   assert.equal(existsSync(join(cwd, "ran")), false);
 });
 
@@ -1820,7 +1825,9 @@ test("a child-record write failure closes the launch gate and reports the origin
     record(childPid) { pid = childPid; throw failure; }
   }), error => error === failure);
   assert.ok(pid > 0);
-  await t.waitFor(() => assert.ok(processGone(pid)));
+  // The gated child is a whole Node process that must start before it sees its closed gate and
+  // exits; the 1 s default timed out under load. What is asserted is that it never ran.
+  await t.waitFor(() => assert.ok(processGone(pid)), {timeout: 10_000});
   assert.equal(existsSync(join(cwd, "ran")), false);
 });
 

@@ -23,8 +23,11 @@ function requireObjectId(step: string, value: string): string {
 }
 
 /** Remove inherited repository selectors before running git against an explicit checkout. */
-export function isolatedGitEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+export function isolatedGitEnvironment(
+  extra: NodeJS.ProcessEnv = {},
+  base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env = { ...base };
   for (const inherited of [
     "GIT_DIR",
     "GIT_WORK_TREE",

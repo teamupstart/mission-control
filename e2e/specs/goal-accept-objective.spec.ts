@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -17,6 +18,11 @@ const OBJECTIVE = "Ship the accept objective control";
 const FOLLOW_UP = "make the heading bold as well";
 const EXIT = "Open Foreman intent to accept the objective as is.";
 test.use({ daemonEnv: { MISSION_GOAL_POLL_MS: "20", MISSION_GOAL_REFRESH_MS: "20" } });
+
+// With Editable intent off the drawer still owns Accept objective as is.
+test.beforeEach(async ({ daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "editable-intent", false);
+});
 
 interface Goal {
   objective: string | null;

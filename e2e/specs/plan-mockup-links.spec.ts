@@ -260,7 +260,7 @@ test("Markdown preview wraps bold prose and keeps the draft on missing links whi
     writeFileSync(join(cwd, "guide.md"), "Wrong root file");
   });
   await page.context().route(url, route => route.fulfill({ contentType: "text/html", body: "<h1>Web notes</h1>" }));
-  const draft = inbox.getByPlaceholder("Other answer, or add context…");
+  const draft = inbox.getByPlaceholder("Type your own answer directly, or pick an option above…");
   await draft.fill("Retain my feedback");
   const index = inbox.getByRole("link", { name: "Index" });
   const dashboardUrl = page.url();
@@ -346,7 +346,7 @@ for (const failure of [
 ] as const) {
   test(`inbox preview reports a file read with ${failure.name} and preserves the draft`, async ({ dashboard: page, daemon }) => {
     const { session, inbox, preview, back } = await openPreviewForm(page, daemon, "input");
-    const draft = inbox.getByPlaceholder("Other answer, or add context…");
+    const draft = inbox.getByPlaceholder("Type your own answer directly, or pick an option above…");
     await draft.fill("Keep the original layout");
     const url = `${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(INTENT)}`;
     await page.route(url, route => "status" in failure
@@ -367,7 +367,7 @@ for (const failure of [
 
 test("dismissing a pending checkout read keeps the preview closed and restores link focus and draft", async ({ dashboard: page, daemon }) => {
   const { session, inbox, preview, back } = await openPreviewForm(page, daemon, "input");
-  const draft = inbox.getByPlaceholder("Other answer, or add context…");
+  const draft = inbox.getByPlaceholder("Type your own answer directly, or pick an option above…");
   await draft.fill("Keep the original layout");
   const link = inbox.getByRole("link", { name: "The Intent view" });
   const url = `${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(INTENT)}`;
@@ -426,7 +426,7 @@ for (const kind of ["plan-decisions", "input"] as const) {
     const { session, inbox, preview } = await openPreviewForm(page, daemon, kind);
     const choice = inbox.getByRole("radio", { name: /A dialog/ });
     await choice.check();
-    const draft = inbox.getByPlaceholder("Other answer, or add context…");
+    const draft = inbox.getByPlaceholder("Add constraints, tweaks, or a note for the agent (optional)…");
     await draft.fill("Keep the decision visible");
     const link = inbox.getByRole("link", { name: "The Intent view" });
     await link.focus();
@@ -672,4 +672,70 @@ test("a managed plan opened from Files previews the checkout mock-ups its HTML a
   expect(listings).toBe(2);
   await page.context().unrouteAll({ behavior: "ignoreErrors" });
   await retried.close();
+});
+
+/**
+ * A relative checkout link is claimed only once the session's file listing says the file exists.
+ * Clicked before that answer, the anchor used to let the browser follow its relative href, which
+ * reloaded the dashboard and closed the inbox: the flake these preview tests hit under load. The
+ * listing is held here so the click always lands first.
+ */
+test("a checkout link clicked before its file check answers waits for it instead of reloading the dashboard", async ({ dashboard: page, daemon }) => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.context().route(/\/api\/sessions\/[^/?]+\/files(\?.*)?$/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  const { inbox, preview } = await openPreviewForm(page, daemon, "input", "[Held guide](guide.md)", (cwd) => {
+    writeFileSync(join(cwd, "guide.md"), "# Held guide heading\n");
+  });
+  const dashboardUrl = page.url();
+  await inbox.getByRole("link", { name: "Held guide" }).click();
+  // The check is still out: the click is held, the dashboard has not navigated, the inbox stays.
+  await expect(page).toHaveURL(dashboardUrl);
+  await expect(inbox).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  release();
+  await expectContentClearsBorder(preview);
+  await expect(preview.getByRole("heading", { name: "Held guide heading" })).toBeVisible();
+  await expect(page).toHaveURL(dashboardUrl);
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
+});
+
+/**
+ * The negative half of the held click: a link that looks like a checkout file but is not in the
+ * listing. Clicked while the listing is held, then released without it, the click must neither
+ * navigate the dashboard nor open a preview. A second link to a listed file then opens, which
+ * proves the listing did arrive while the first click stayed inert.
+ */
+test("a held click on a checkout link the listing turns out not to contain stays put and opens nothing", async ({ dashboard: page, daemon }) => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const listing = /\/api\/sessions\/[^/?]+\/files(\?.*)?$/;
+  await page.context().route(listing, async (route) => {
+    await held;
+    await route.continue();
+  });
+  const { inbox, preview } = await openPreviewForm(page, daemon, "input", "[Absent guide](absent-guide.md)\n\n[Present guide](present-guide.md)", (cwd) => {
+    writeFileSync(join(cwd, "present-guide.md"), "# Present guide heading\n");
+  });
+  const dashboardUrl = page.url();
+  await inbox.getByRole("link", { name: "Absent guide" }).click();
+  await expect(page).toHaveURL(dashboardUrl);
+  await expect(inbox).toBeVisible();
+  const listed = page.waitForResponse((response) => listing.test(new URL(response.url()).pathname) && response.ok());
+  release();
+  await listed;
+  // The listing has answered without the file: the held click is declined, so nothing moved.
+  await expect(page).toHaveURL(dashboardUrl);
+  await expect(inbox).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  // The same listing claims a file it does contain, so the first click was declined, not lost.
+  await inbox.getByRole("link", { name: "Present guide" }).click();
+  await expectContentClearsBorder(preview);
+  await expect(preview.getByRole("heading", { name: "Present guide heading" })).toBeVisible();
+  await expect(preview.getByText("absent-guide.md")).toHaveCount(0);
+  await expect(page).toHaveURL(dashboardUrl);
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
 });

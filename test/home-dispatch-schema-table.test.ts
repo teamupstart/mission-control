@@ -35,7 +35,15 @@ const draftSummary = {
   words: "w", context: null, needs: [], brief: "w", text: "t",
 };
 
+const launcherRepo = { name: "web", path: "/code/web", trusted: false, refusal: null };
+const launcherModel = { id: "m1", label: "M1", efforts: ["low", "high"], defaultEffort: "high" };
+const launcherAgent = { value: "claude", label: "Claude", defaultModel: "m1", defaultEfforts: ["low"], defaultEffort: "low", models: [launcherModel] };
+const launcherAfterWork = { value: null, label: "None", default: true, needsLive: false };
+const launcherChoices = { kind: "ship", kindLabel: "ship", afterWorkApplies: true, afterWork: [launcherAfterWork], agents: [launcherAgent], liveEnabled: true };
+
 /** [schema name, a payload it accepts, a payload it refuses]. */
+const launchTask = { id: "t1", title: "Task", callSign: "Nova", kind: "ship", status: "done", repoName: null };
+const shapingRecord = { state: "ok", at: 1, entries: 0, bytes: 0, durationMs: 0, truncated: false, limit: null };
 const launchSection = {
   id: "task-skill", label: "Task skill", token: "bugfix skill", state: "absent", detail: "none", bytes: null, text: null, format: "markdown", note: null,
 };
@@ -57,6 +65,7 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchReviewerSchema", reviewer, { ...reviewer, state: "done" }],
   ["HomeDispatchSubagentCountsSchema", { running: 0, finished: 0 }, { running: 1 }],
   ["HomeDispatchStageSchema", { name: "Review", tone: "running" }, { name: "Review", tone: "blocked" }],
+  ["HomeDispatchStageMemberSchema", { name: "Risk", kind: "reviewer", tone: "skipped" }, { name: "Risk", kind: "other", tone: "skipped" }],
   ["HomeDispatchInboxItemSchema", item, { ...item, state: "asleep" }],
   ["HomeDispatchForemanSchema", { enabled: true, running: false }, { enabled: true }],
   ["HomeDispatchInboxSchema", { items: [item], needsYou: [], counts, slots: { used: 0, ceiling: 2 }, dashboardOnly: 0 }, { items: [] }],
@@ -64,9 +73,23 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchInboxQuerySchema", { repo: "*", session: "s1" }, { repo: 1 }],
   ["HomeDispatchAnswerRequestSchema", { ...target, action: "chat_first" }, { ...target, action: "approve_plan" }],
   ["HomeDispatchReceiptSchema", { reviewId: "r1", taskId: "t1", sent: "x", at: 1 }, { reviewId: "r1" }],
+  ["HomeDispatchLauncherRepoSchema", launcherRepo, { ...launcherRepo, trusted: "yes" }],
+  ["HomeDispatchLauncherReposRequestSchema", { sessionId: "s1", cwd: "/repo" }, { sessionId: "s1" }],
+  ["HomeDispatchLauncherReposResponseSchema", { current: launcherRepo, nearby: [launcherRepo], truncated: false }, { current: launcherRepo, nearby: [launcherRepo] }],
+  ["HomeDispatchLauncherChoicesRequestSchema", { sessionId: "s1", kind: "ship" }, { sessionId: "s1", kind: "nope" }],
+  ["HomeDispatchLauncherModelSchema", launcherModel, { ...launcherModel, efforts: "high" }],
+  ["HomeDispatchLauncherAgentSchema", launcherAgent, { ...launcherAgent, value: "nope" }],
+  ["HomeDispatchLauncherAfterWorkSchema", launcherAfterWork, { ...launcherAfterWork, needsLive: "yes" }],
+  ["HomeDispatchLauncherChoicesResponseSchema", launcherChoices, { ...launcherChoices, liveEnabled: "on" }],
+  ["HomeDispatchLauncherTrustRequestSchema", { sessionId: "s1", op: "grant-repo", repo: "/repo" }, { sessionId: "s1", op: "grant-repo" }],
+  ["HomeDispatchLauncherTrustResponseSchema", { liveEnabled: true, repoTrusted: null, repoChanged: false, liveChanged: false }, { liveEnabled: true }],
   ["HomeDispatchOptionsRequestSchema", { sessionId: "s1", cwd: "/repo", entry: "command" }, { sessionId: "s1", cwd: "/repo", entry: "other" }],
   ["HomeDispatchQuestionSchema", question, { ...question, id: "harness" }],
+  ["HomeDispatchAgentChoiceSchema", { value: "claude", label: "Claude Code", defaultModel: "Opus 5.5" }, { value: "pi-2", label: "x", defaultModel: null }],
   ["HomeDispatchOptionsResponseSchema", { questions: [question] }, { questions: [{}] }],
+  ["HomeDispatchDecisionFormSchema",
+    { revisionHash: "h1", body: "b", decisions: [{ id: "d1", question: "q", options: [{ id: "add", label: "Add" }], allowsText: false }] },
+    { revisionHash: "h1", body: "b" }],
   ["HomeDispatchDraftCreateSchema", { sessionId: "s1", kind: "ship" }, { sessionId: "s1" }],
   ["HomeDispatchDraftUpdateSchema", { sessionId: "s1", words: "x" }, { words: "x" }],
   ["HomeDispatchDraftConfirmSchema", { sessionId: "s1", choice: "start" }, { sessionId: "s1", choice: "go" }],
@@ -85,6 +108,21 @@ const TABLE: Array<[string, unknown, unknown]> = [
     { sessionId: "s1", messages: [{}], next: 1, canMessage: true, state: "running", elapsedMs: 1, costUsd: null, subagents: [] }],
   ["HomeDispatchLaunchContextSectionSchema", launchSection, { ...launchSection, state: "lost" }],
   ["HomeDispatchLaunchContextSchema", { sessionId: "s1", bytes: 0, sections: [launchSection] }, { sessionId: "s1", bytes: 0 }],
+  ["HomeDispatchTaskLaunchContextQuerySchema", { task: "Quasar", cwd: "/w" }, { task: "" }],
+  ["HomeDispatchLaunchContextTaskSchema", launchTask, { ...launchTask, id: "" }],
+  ["HomeDispatchTaskLaunchContextSchema",
+    { task: launchTask, liveSession: false, notice: null, parts: ["standing"], launch: { sessionId: "s1", bytes: 0, sections: [] } },
+    { task: launchTask, liveSession: false, notice: null, launch: { sessionId: "s1", bytes: 0, sections: [] } }],
+  ["LaunchContextShapingRecordSchema", shapingRecord, { ...shapingRecord, state: "lost" }],
+  ["LaunchContextShapersPartSchema", { available: true, reason: null, record: shapingRecord, shapers: [] }, { available: true, reason: null, record: shapingRecord }],
+  ["LaunchContextSkillsPartSchema", { available: true, reason: null, skills: [] }, { available: true, reason: null }],
+  ["LaunchContextAfterWorkPartSchema", { available: true, reason: null, skills: [], prompt: null }, { available: true, reason: null, skills: [] }],
+  ["LaunchContextTextPartSchema", { available: true, reason: null, text: "t", bytes: 1, note: null }, { available: true, reason: null, text: "t", bytes: -1, note: null }],
+  ["HomeDispatchLaunchCandidateSchema", { ...launchTask, launchedAt: 1, finished: false }, { ...launchTask, launchedAt: 1 }],
+  ["HomeDispatchLaunchContextCandidatesSchema",
+    { reason: "missing", finished: false, notice: "n", candidates: [{ ...launchTask, launchedAt: null, finished: true }] },
+    { reason: "other", finished: false, notice: "n", candidates: [] }],
+  ["HomeDispatchLaunchContextRefusalSchema", { error: "no task named x", code: "no_such_task" }, { code: "no_such_task" }],
   ["HomeDispatchSendRequestSchema", { sessionId: "s1", text: "hello" }, { sessionId: "s1", text: "" }],
   ["HomeDispatchSendResultSchema", { ok: true, at: 1 }, { ok: true }],
   ["CodexReadinessSchema", readiness, { ...readiness, accountVerified: undefined }],
@@ -99,6 +137,15 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchIntentAdoptResultSchema",
     { adoptions: [{ runId: "run-1", adoption: { sequence: 1, objectiveVersion: 2, afterRound: 1 } }] },
     { adoptions: [{ runId: "run-1", adoption: { sequence: 0, objectiveVersion: 2, afterRound: 1 } }] }],
+  ["HomeDispatchFixSchema",
+    { id: "grant-rounds", role: "primary", label: "Grant 2 more rounds", explanation: "x", confirmation: null, runnable: true, requestId: "r1" },
+    { id: "grant-rounds", role: "boss", label: "x", explanation: "x", confirmation: null, runnable: true }],
+  ["HomeDispatchFixRequestSchema",
+    { sessionId: "s1", taskId: "t1", runId: "run-1", fixId: "grant-rounds", requestId: "r1" },
+    { sessionId: "s1", taskId: "t1", runId: "run-1", fixId: "grant-rounds" }],
+  ["HomeDispatchFixResultSchema",
+    { ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, status: "blocked", phase: null },
+    { ok: false, fixId: "grant-rounds", runId: "run-1", idempotent: false, status: "blocked", phase: null }],
 ];
 
 type Parser = { safeParse: (value: unknown) => { success: boolean } };
@@ -129,4 +176,14 @@ test("offsets accept zero and refuse negative and fractional values; live accept
   }
   assert.equal(contracts.HomeDispatchReadinessQuerySchema.safeParse({ live: "1" }).success, true);
   for (const live of ["0", "true", ""]) assert.equal(contracts.HomeDispatchReadinessQuerySchema.safeParse({ live }).success, false);
+});
+
+test("the registration answer's optional repoSetup block parses, and an empty reasons list is refused", () => {
+  const answer = { sessionId: "s1", repoRoot: "/repo", created: true, offerLauncher: false, counts: { running: 0, waiting: 0 }, daemonVersion: "1", minModApi: 1, dashboardUrl: "" };
+  const block = { repoName: "repo", reasons: ["no-agents-md"], line: "repo is not set up for agents: no AGENTS.md" };
+  const schema = contracts.HomeSessionRegistrationAnswerSchema;
+  assert.equal(schema.safeParse(answer).success, true, "an older daemon's answer, with no block");
+  assert.equal(schema.safeParse({ ...answer, repoSetup: block }).success, true);
+  assert.equal(schema.safeParse({ ...answer, repoSetup: { ...block, reasons: [] } }).success, false);
+  assert.equal(schema.safeParse({ ...answer, repoSetup: { ...block, reasons: ["unknown-reason"] } }).success, false);
 });

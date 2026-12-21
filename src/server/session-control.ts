@@ -1,3 +1,4 @@
+import { redactRemoteControl } from "@shared/remote-control.ts";
 import type { SessionGrantScope } from "@shared/residents.ts";
 import { resolvedSessionIntent } from "@shared/goal.ts";
 import { RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
@@ -17,6 +18,7 @@ import type { Registry } from "./registry.ts";
 import { verifyScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { logEvent } from "./db.ts";
 import { parseBody } from "./http-body.ts";
+import { withAnswerText } from "./review-answer-text.ts";
 import { SESSION_CONTROL_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { sessionControlAuthorization, type AuthorizeSessionControl } from "./session-control-authorization.ts";
 import { SessionControlRequests } from "./session-control-requests.ts";
@@ -140,6 +142,44 @@ export function controlRequest(target: string, command: SingleRequestControlActi
   }
 }
 
+/** A session as any reader other than the operator's dashboard may see it: no Remote Control link. */
+export function withoutRemoteControlLink(session: Session): Session {
+  return session.remoteControl?.url === undefined ? session : { ...session, remoteControl: redactRemoteControl(session.remoteControl) };
+}
+
+/**
+ * Whether a request identifies an agent rather than the operator's dashboard: the machine token and
+ * a signed agent credential are what an agent carries, and the dashboard's own browser sends
+ * neither. The one definition of the line, shared by every route whose answer differs by audience.
+ */
+export function isAgentCaller(c: Context): boolean {
+  // Exactly the markers `sessionControlCallerRefusal` has always refused. Deliberately not `operatorRefusal`:
+  // that one also refuses the `foreman` actor, which this door has never refused, and Foreman files intent
+  // mismatches through it. (Foreman carries the machine token, so it is an agent here either way.)
+  return Boolean(c.req.header("x-harness-token") || c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER)
+    || c.req.header("x-mission-operation-actor") === "agent");
+}
+
+/**
+ * Whether a request is demonstrably the operator's dashboard: no agent marker, and the browser says it
+ * is a same-origin request (`Sec-Fetch-Site`, which a page cannot forge and which a bare local client
+ * does not send) or names the daemon's own origin. The default for what only the operator may read is
+ * the OTHER answer: a request that cannot show this - a script, a curl, an agent that simply omits its
+ * token - gets the session's view.
+ *
+ * A CONTEXT check, not authentication, by the operator's decision: the daemon has no operator credential
+ * a refreshing page could carry (the private shell channel is single-use per click), so a process on this
+ * machine that forges a same-origin browser request is served the dashboard's view. See docs/workflows.md.
+ */
+export function isOperatorDashboardRequest(c: Context): boolean {
+  if (isAgentCaller(c)) return false;
+  if (c.req.header("sec-fetch-site") === "same-origin") return true;
+  const origin = c.req.header("origin");
+  const host = c.req.header("host");
+  if (!origin || !host) return false;
+  try { return new URL(origin).host === host; } catch { return false; }
+}
+
 /**
  * Why this request cannot carry the operator's session-control authority, or null when it can.
  * A tool, an attributed agent request or a page from another origin never can: the shared
@@ -147,10 +187,7 @@ export function controlRequest(target: string, command: SingleRequestControlActi
  * that consume a desktop click - this route and a resident launch - ask this first.
  */
 export function sessionControlCallerRefusal(c: Context): string | null {
-  if (c.req.header("x-harness-token") || c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER)
-    || c.req.header("x-mission-operation-actor") === "agent") {
-    return "Only the operator can change session control";
-  }
+  if (isAgentCaller(c)) return "Only the operator can change session control";
   const origin = c.req.header("origin");
   if (origin) {
     try {
@@ -297,7 +334,9 @@ export function registerSessionControlRoutes(
       transcript = await result.json();
       if (!sessionController(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER), "read")) return c.json({ error: "Session control was revoked" }, 403);
     }
-    return c.json({ session, reviews, ...(featureEnabled(RELAYED_GOAL_FLAG) ? { goal: resolvedSessionIntent(registry.getGoal(session.id)) } : {}), queue: registry.getQueue(session.id), ...(transcript === undefined ? {} : { transcript }) });
+    // The Remote Control link is the operator's alone: an agent reading another session sees the
+    // state, never the URL (`redactRemoteControl`).
+    return c.json({ session: withoutRemoteControlLink(session), reviews, ...(featureEnabled(RELAYED_GOAL_FLAG) ? { goal: resolvedSessionIntent(registry.getGoal(session.id)) } : {}), queue: registry.getQueue(session.id), ...(transcript === undefined ? {} : { transcript }) });
   });
 
   app.post("/mcp/session-control/act", async (c) => {
@@ -310,10 +349,12 @@ export function registerSessionControlRoutes(
     const target = registry.getSession(sessionId);
     if (!target || target.state === "exited" || target.state === "stopping" || sessionId === caller) return c.json({ error: "No such other live session" }, 404);
     if (registry.sessionResetInProgress(sessionId)) return c.json({ error: "Target session is resetting" }, 409);
+    let routed = command;
     if (command.action === "resolve_review") {
       const review = registry.getReview(command.reviewId);
       if (!review || review.sessionId !== sessionId) return c.json({ error: "Review does not belong to the target session" }, 404);
       if (review.status !== "pending") return c.json({ error: "Review is already resolved" }, 409);
+      routed = { ...command, resolution: withAnswerText(review, command.resolution) };
     }
     const delegate = async (request: { path: string; method: string; body?: unknown }): Promise<Response> => {
       const delegatedRequest = new Request(`http://localhost${request.path}`, {
@@ -328,9 +369,9 @@ export function registerSessionControlRoutes(
         delegatedActors.delete(delegatedRequest);
       }
     };
-    const response = command.action === "complete"
-      ? await completeTarget(registry, sessionId, command, delegate)
-      : await delegate(controlRequest(sessionId, command));
+    const response = routed.action === "complete"
+      ? await completeTarget(registry, sessionId, routed, delegate)
+      : await delegate(controlRequest(sessionId, routed));
     logEvent(sessionId, Date.now(), "session_control_action", { controller: caller, target: sessionId, action: command.action, status: response.status });
     return response;
   });

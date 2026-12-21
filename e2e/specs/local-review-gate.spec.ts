@@ -40,6 +40,11 @@ import { expect, test } from "../fixtures/test.ts";
  */
 test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", MISSION_INSPECTOR_POLL_MS: "5000", MISSION_PR_POLL_MS: "3600000" } });
 
+// Keep pull-request-writing off so local-review-gate workflow runs do not block on PR-draft preflight.
+test.beforeEach(async ({ daemon }) => {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
+});
+
 const PR_NUMBER = 77;
 const PR_URL = `https://github.com/owner/repo/pull/${PR_NUMBER}`;
 const PR_KEY = `owner/repo#${PR_NUMBER}`;
@@ -106,7 +111,7 @@ async function announcePullRequest(daemon: DaemonHandle, sessionId: string): Pro
  * its pull request. Returns what the run reviewed and what reached the remote.
  */
 async function reviewLocallyAndPublish(page: Page, daemon: DaemonHandle, options: {
-  mode: "live" | "dry-run"; mergeGrant?: boolean; localReview?: boolean;
+  automatic?: boolean; mode: "live" | "dry-run"; mergeGrant?: boolean; localReview?: boolean;
   /**
    * Arm YOLO mode in this repository (the merge grant, no soak) and report the head's CI as
    * `checks` to the merge gate.
@@ -121,6 +126,7 @@ async function reviewLocallyAndPublish(page: Page, daemon: DaemonHandle, options
    */
   enableLocalReviewAfterStage?: boolean;
 }) {
+  if (options.automatic) await api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-recovery", enabled: true }, "PUT");
   const localReview = options.localReview ?? true;
   const stage = options.stage ?? true;
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-opt-in", enabled: true }, "PUT");
@@ -301,7 +307,8 @@ test("Settings explains which heads skip the GitHub review", async ({ dashboard,
 for (const mode of ["live", "dry-run"] as const) {
   test(`${mode}: a pushed head matching the passed local review completes with no GitHub review`, async ({ dashboard, daemon }) => {
     test.setTimeout(180_000);
-    const run = await reviewLocallyAndPublish(dashboard, daemon, { mode });
+    const run = await reviewLocallyAndPublish(dashboard, daemon, { mode, automatic: mode === "live" });
+    if (mode === "live") expect((await run.detail()).inspectorProgress).toMatchObject({ complete: true, calls: 1 });
 
     await settles(daemon, run.detail, "completed");
     const done = await run.detail();
@@ -510,7 +517,7 @@ function scriptPullRequest(daemon: DaemonHandle, run: { checkout: string }, head
  * until the worker has recorded the reviewed head as `local` and the queue holds it on CI alone.
  */
 async function locallyReviewedAndWaitingOnCi(dashboard: Page, daemon: DaemonHandle) {
-  const run = await reviewLocallyAndPublish(dashboard, daemon, { mode: "live", yolo: { checks: "PENDING" } });
+  const run = await reviewLocallyAndPublish(dashboard, daemon, { mode: "live", automatic: true, yolo: { checks: "PENDING" } });
   await settles(daemon, run.detail, "completed");
   await expect.poll(async () => (await ledger(daemon))?.reviewPosture, { timeout: 60_000 }).toBe("local");
   await expect.poll(async () => (await mergeRow(daemon))?.mergeBlock, { timeout: 60_000 }).toBe("checks-pending");

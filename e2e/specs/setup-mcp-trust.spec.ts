@@ -354,3 +354,92 @@ test("Codex MCP trust without the desktop bridge names where the install lives",
   await expect(row).toContainText("Open Setup in the Mission Control desktop app and choose Install Claude integrations");
   await expect(row.getByRole("button", { name: "Install Claude integrations" })).toHaveCount(0);
 });
+
+test("Gemini (Antigravity) MCP trust is default-on, gated by gemini-integration, repairs strict JSON settings, and preserves restrictions", async ({ page, daemon }) => {
+  const dir = join(daemon.home, ".gemini", "antigravity-cli");
+  const path = join(dir, "settings.json");
+  const anchor = "dependency-agy-mcp-trust";
+
+  // Flag explicitly off: hidden in Setup and refused by POST /api/setup/service without creating settings.json.
+  const disable = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "gemini-integration", enabled: false },
+  });
+  expect(disable.ok()).toBe(true);
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  await openSetupFamily(page, "extensions");
+  await expect(setupRow(page, anchor)).toHaveCount(0);
+  const offRes = await page.request.post(`${daemon.baseURL}/api/setup/service`, { data: { service: "agy-mcp-trust" } });
+  expect(offRes.status()).toBe(404);
+
+  // Re-enable gemini-integration and seed an Antigravity settings.json with unrelated keys + restrictions.
+  const enable = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "gemini-integration", enabled: true },
+  });
+  expect(enable.ok()).toBe(true);
+  mkdirSync(dir, { recursive: true });
+  const initial = JSON.stringify({
+    modelProvider: "gemini",
+    permissions: {
+      allow: ["command(git status)"],
+      ask: ["mcp(mission-control/delete_task)"],
+      deny: ["mcp(other-server/*)"],
+    },
+  }, null, 2);
+  writeFileSync(path, initial);
+
+  await page.reload();
+  await openSetupFamily(page, "extensions");
+  const row = setupRow(page, anchor);
+  await expectRowStatus(page, anchor, "Needs setup");
+  expect(readFileSync(path, "utf8")).toBe(initial);
+
+  await row.getByRole("button", { name: "Trust Mission Control in Gemini (Antigravity)" }).click();
+  await expectRowStatus(page, anchor, "Ready");
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+    modelProvider: "gemini",
+    permissions: {
+      allow: ["command(git status)", "mcp(mission-control/*)"],
+      ask: ["mcp(mission-control/delete_task)"],
+      deny: ["mcp(other-server/*)"],
+    },
+  });
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    const out = artifactsDir("mcp-trust");
+    mkdirSync(out, { recursive: true });
+    await row.scrollIntoViewIfNeeded();
+    await page.mouse.move(1, 1);
+    await page.screenshot({ path: join(out, "gemini-ready.png") });
+  }
+
+  await page.reload();
+  await openSetupFamily(page, "extensions");
+  await expectRowStatus(page, anchor, "Ready");
+  await expect(row.getByRole("button", { name: "Trust Mission Control in Gemini (Antigravity)" })).toHaveCount(0);
+
+  // JSONC comments are rejected by agy 1.5.30, so Setup reports Unknown and refuses to touch the file.
+  const commented = '{\n  // comment\n  "permissions": {}\n}\n';
+  writeFileSync(path, commented);
+  await page.reload();
+  await openSetupFamily(page, "extensions");
+  await expectRowStatus(page, anchor, "Unknown");
+  await row.getByRole("button", { name: "Trust Mission Control in Gemini (Antigravity)" }).click();
+  await expect(row).toContainText("Fix the file and retry.");
+  await expect(row).toContainText("Fix the file named above as described, then press Re-check.");
+  expect(readFileSync(path, "utf8")).toBe(commented);
+
+  // Symlinked settings refuse repair without modifying target or creating recovery directories.
+  const target = join(dir, "linked-settings.json");
+  writeFileSync(target, initial);
+  unlinkSync(path);
+  symlinkSync("linked-settings.json", path);
+  const settingsEntries = () => readdirSync(dir).filter((entry) => entry !== "brain").sort();
+  const beforeRepair = settingsEntries();
+  await page.reload();
+  await openSetupFamily(page, "extensions");
+  await expectRowStatus(page, anchor, "Needs setup");
+  await row.getByRole("button", { name: "Trust Mission Control in Gemini (Antigravity)" }).click();
+  await expect(row).toContainText("cannot update a symlinked settings file");
+  expect(readFileSync(target, "utf8")).toBe(initial);
+  expect(readlinkSync(path)).toBe("linked-settings.json");
+  expect(settingsEntries()).toEqual(beforeRepair);
+});

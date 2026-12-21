@@ -95,6 +95,14 @@ const LIVE_STATUSES: readonly SdkSessionStatus[] = ["starting", "running", "susp
  */
 export interface SdkSessionRow {
   residentCompactionTokenLimit?: number;
+  /** What its last start measured or estimated as sent before any conversation (`recordSdkSessionContextFixed`). */
+  contextFixedTokens?: number;
+  /**
+   * A turn of this conversation was answered, so the harness's transcript records a request
+   * (`recordSdkSessionContextFixed`). Absent for a conversation that never had one, and for rows
+   * from before this was kept.
+   */
+  contextRequestRecorded?: true;
   id: string;
   agent: AgentType | null;
   agentSessionId: string | null;
@@ -153,6 +161,8 @@ export interface SdkSessionWrite {
 
 interface Row {
   resident_compaction_token_limit: number | null;
+  context_fixed_tokens: number | null;
+  context_request_recorded: number | null;
   id: string;
   agent: string;
   agent_session_id: string | null;
@@ -186,6 +196,9 @@ function mapRow(r: Row): SdkSessionRow {
   return {
     ...(r.resident_compaction_token_limit !== null && Number.isSafeInteger(r.resident_compaction_token_limit) && r.resident_compaction_token_limit > 0
       ? { residentCompactionTokenLimit: r.resident_compaction_token_limit } : {}),
+    ...(r.context_fixed_tokens !== null && Number.isSafeInteger(r.context_fixed_tokens) && r.context_fixed_tokens >= 0
+      ? { contextFixedTokens: r.context_fixed_tokens } : {}),
+    ...(r.context_request_recorded === 1 ? { contextRequestRecorded: true as const } : {}),
     id: r.id,
     agent: readPersistedEnum(AGENT_TYPES, r.agent),
     agentSessionId: r.agent_session_id,
@@ -226,7 +239,7 @@ export function listSdkSessions(conversationId?: string): SdkSessionRow[] {
   return openDb()
     .prepare(
       `SELECT id, agent, agent_session_id, cwd, extra_dirs_json, task_id, model, effort, advisor_model, permission_mode,
-              status, turn_in_progress, display_name, resident_compaction_token_limit, created_at, updated_at
+              status, turn_in_progress, display_name, resident_compaction_token_limit, context_fixed_tokens, context_request_recorded, created_at, updated_at
          FROM sdk_sessions ${conversationId === undefined ? "" : "WHERE agent_session_id = ?"} ORDER BY created_at ASC`,
     )
     .all(...(conversationId === undefined ? [] : [conversationId]))
@@ -250,7 +263,7 @@ export function getSdkSession(id: string): SdkSessionRow | null {
   const row = openDb()
     .prepare(
       `SELECT id, agent, agent_session_id, cwd, extra_dirs_json, task_id, model, effort, advisor_model, permission_mode,
-              status, turn_in_progress, display_name, resident_compaction_token_limit, created_at, updated_at
+              status, turn_in_progress, display_name, resident_compaction_token_limit, context_fixed_tokens, context_request_recorded, created_at, updated_at
          FROM sdk_sessions WHERE id = ?`,
     )
     .get(id) as unknown as Row | undefined;
@@ -338,6 +351,44 @@ export function confirmFencedSdkDriverClosed(sessionId: string, driverInstance: 
 
 export function sdkRuntimeClosed(id: string): boolean {
   return !!openDb().prepare("SELECT 1 FROM sdk_sessions WHERE id=? AND runtime_closed_at IS NOT NULL").get(id);
+}
+
+/**
+ * Record what a session's start measured or estimated as sent before any conversation, once a
+ * request sent with it has ended: the next resume's preflight takes it off the transcript's last
+ * request. Marks the conversation as having a recorded request too (`contextRequestRecorded`).
+ * Kept by `upsertSdkSession`, which never names either.
+ */
+export function recordSdkSessionContextFixed(id: string, tokens: number): void {
+  if (!Number.isSafeInteger(tokens) || tokens < 0) return;
+  openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = ?, context_request_recorded = 1 WHERE id = ?").run(tokens, id);
+}
+
+/**
+ * Lower the recorded fixed part to a start's own figure, never raise it: called before a start
+ * sends anything. Until one of its turns ends, the transcript's last request may have been sent
+ * with either the earlier start's fixed part or this one's, so the row keeps the smaller. A resume
+ * that takes the smaller off counts more conversation, never less, so it cannot admit a request
+ * past the window on a stale figure.
+ *
+ * An unknown figure (NULL, as on a session from before it was kept, or one never answered) stays
+ * unknown: the transcript's last request may have been sent with a smaller fixed part than this
+ * start's, and a resume with no figure takes nothing off it. Only an answered turn sets one
+ * (`recordSdkSessionContextFixed`).
+ */
+export function lowerSdkSessionContextFixed(id: string, tokens: number): void {
+  if (!Number.isSafeInteger(tokens) || tokens < 0) return;
+  openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = MIN(context_fixed_tokens, ?) WHERE id = ? AND context_fixed_tokens IS NOT NULL").run(tokens, id);
+}
+
+/**
+ * Put the recorded fixed part back to what it was before a start lowered it
+ * (`lowerSdkSessionContextFixed`), for a start that failed before it could send anything: the
+ * transcript's last request is then still the one the earlier figure was recorded for.
+ */
+export function restoreSdkSessionContextFixed(id: string, tokens: number | null): void {
+  if (tokens !== null && (!Number.isSafeInteger(tokens) || tokens < 0)) return;
+  openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = ? WHERE id = ?").run(tokens, id);
 }
 
 /**
@@ -546,6 +597,71 @@ export function setSdkSessionEffort(
   openDb()
     .prepare(`UPDATE sdk_sessions SET effort = ?, updated_at = ? WHERE id = ?`)
     .run(effort, now, id);
+}
+
+/** What a session's operator asked of Remote Control (`remote-control` preview), as stored. */
+export interface SdkSessionRemoteControl {
+  wanted: boolean;
+  /** The remote session (`cse_...`) the next relaunch reattaches, or null for a new one. */
+  bridgeId: string | null;
+  /** The operator's private link. Never logged. */
+  url: string | null;
+  /** ISO time of the last change, or null when it was never turned on. */
+  changedAt: string | null;
+}
+
+export function getSdkSessionRemoteControl(id: string): SdkSessionRemoteControl | null {
+  const row = openDb()
+    .prepare(`SELECT remote_control_wanted, remote_control_bridge_id, remote_control_url, remote_control_changed_at
+                FROM sdk_sessions WHERE id = ?`)
+    .get(id) as { remote_control_wanted: number; remote_control_bridge_id: string | null; remote_control_url: string | null; remote_control_changed_at: string | null } | undefined;
+  if (!row) return null;
+  return {
+    wanted: row.remote_control_wanted === 1,
+    bridgeId: row.remote_control_bridge_id,
+    url: row.remote_control_url,
+    changedAt: row.remote_control_changed_at,
+  };
+}
+
+/**
+ * Record what the driver accepted: on with its remote session and link, or off, which forgets both
+ * so the next enable makes a new link. Written only after the driver answered, like the other
+ * live controls, so a restart never promises a state the session refused.
+ */
+export function setSdkSessionRemoteControl(
+  id: string,
+  value: { wanted: boolean; bridgeId: string | null; url: string | null },
+  now = new Date(),
+): void {
+  openDb()
+    .prepare(`UPDATE sdk_sessions SET remote_control_wanted = ?, remote_control_bridge_id = ?, remote_control_url = ?,
+                remote_control_changed_at = ?, updated_at = ? WHERE id = ?`)
+    .run(value.wanted ? 1 : 0, value.wanted ? value.bridgeId : null, value.wanted ? value.url : null, now.toISOString(), now.getTime(), id);
+}
+
+/**
+ * The session ended but its remote session was not confirmed closed: nothing may re-enable it
+ * (`wanted` off, the link gone), and the remote session id stays as the record of a remote
+ * session that may still be open. A later driver's off does not reach it, so it never clears it.
+ */
+export function markSdkSessionRemoteControlUnclosed(id: string, now = new Date()): void {
+  openDb()
+    .prepare(`UPDATE sdk_sessions SET remote_control_wanted = 0, remote_control_url = NULL, remote_control_changed_at = ?,
+                updated_at = ? WHERE id = ?`)
+    .run(now.toISOString(), now.getTime(), id);
+}
+
+/**
+ * Keep the remote session an automatic re-enable reported (a reattach, or the new one a refused
+ * reattach started), without touching whether it is wanted: a late answer must not turn back on a
+ * session the operator has since turned off.
+ */
+export function noteSdkSessionRemoteBridge(id: string, bridgeId: string | null, url: string | null, now = new Date()): void {
+  openDb()
+    .prepare(`UPDATE sdk_sessions SET remote_control_bridge_id = ?, remote_control_url = ?, remote_control_changed_at = ?
+               WHERE id = ? AND remote_control_wanted = 1`)
+    .run(bridgeId, url, now.toISOString(), id);
 }
 
 /**

@@ -67,6 +67,12 @@ children still running after the parent finishes. See [harness behavior](docs/ha
 [Asking without stopping](docs/sessions.md#asking-without-stopping) lets agents keep
 working while questions wait in your inbox. Answers carry their original context, and consecutive
 queued answers can arrive together. Agents can list and withdraw questions within a ten-question limit.
+With [voice enabled](docs/voice.md#answer-a-question-by-voice), look below the actions on an
+Inbox question for spoken commands. Plan cards also require
+[**Plan forms by voice**](docs/voice.md#fill-a-plan-form-by-voice) to show these hints.
+
+The [conversation preview](docs/voice.md#always-on-listener-qualification) keeps one running
+session on the line. Use Push-to-talk until a listener qualifies for hands-free interruption.
 
 Prefer one page? The
 [Feature Guide](https://teamupstart.github.io/mission-control/artifacts/mission-control-feature-guide.html)
@@ -99,7 +105,26 @@ again after you leave that tour midway.
 
 Choose **Browse tours** in Settings or the command palette to reopen the picker at any time.
 See [Guided tours](docs/ui.md#guided-tours) for where to find it in Settings.
-Spotlight tours start at their first stop. Practice voice resumes where you left off.
+Spotlight tours start at their first stop. [Practice voice](docs/voice.md#voice-practice) resumes
+where you left off. If Voice needs setup, **Get ready for voice** links to the missing requirements
+and shows optional preferences. Use **Return to voice practice** in Settings to resume your step.
+
+## Your name
+
+After an upgrade, Mission Control asks once what sessions should call you. Close the prompt
+to keep **Commander**, or save a name. Change [Your name](docs/voice.md#your-name) later in
+**Settings > Setup** or **Voice > Spoken replies > Names & captions**.
+
+## Push-to-talk conversations
+
+With the [conversation preview](docs/voice.md#push-to-talk-conversations-preview) enabled,
+hold the shortcut and say “Sidekick, let’s talk” or “talk to Sidekick”. Release to connect,
+then speak without repeating the name. Say “end conversation” to hang up.
+
+## Speaker overlay
+
+The [Speaker overlay](docs/voice.md#speaker-overlay-preview), on by default, shows the speaking session's
+call sign in the top right of the dashboard. Optional live captions start off.
 
 ## The board
 
@@ -119,7 +144,7 @@ large Codex logs do not substitute an older model from the start of the conversa
 Keyboard navigation, fleet search, one-key Sitrep, desktop alerts, Away mode, and macOS keep-awake
 support make the board useful whether you are watching closely or returning after hours away.
 **Settings > Display > Appearance** repaints the whole dashboard in another
-[skin](docs/ui.md#skins) - Daylight, Paper, Blueprint or Neon Dusk - the moment you pick it.
+[skin](docs/ui.md#skins) - Daylight, Paper, Blueprint, Neon Dusk, Orca Dark or Orca Light - the moment you pick it.
 
 Read more in [The Line and fleet UI](docs/ui.md) and
 [Attention, alerts, and Away mode](docs/attention-and-alerts.md).
@@ -211,8 +236,8 @@ Mission Control supports five kinds of work:
 
 **Residents** are long-running agents with a standing role. Author a resident profile once - a
 Persona, instructions, a harness, model and effort - on the Residents page, then launch it from
-**Dispatch > Resident**. It runs in the Agent SDK of Claude Code, Codex or, while the
-`gemini-integration` preview flag is on, Gemini on the Antigravity CLI, with its persona as standing instructions, and ends
+**Dispatch > Resident**. It runs in the Agent SDK of Claude Code, Codex or (while the
+default-on `gemini-integration` flag is on) Gemini on the Antigravity CLI, with its persona as standing instructions, and ends
 only when you choose **Complete & close**. Choose a repository for a task worktree, or **No repository**
 for a private working directory removed when the run ends. A profile can also let its resident
 control your other sessions; only a Launch click in the desktop app grants that, to that run. Read
@@ -255,11 +280,14 @@ preferences through their Settings owners. Trust grants, credentials and actions
 confirmation stay with the operator. Turn off access in Trust to revoke it for running sessions.
 [Skills and settings](docs/skills-and-settings.md#let-a-session-change-the-theme)
 
+With [Resident loop settings](docs/residents.md#resident-loop-settings) (on by default), a
+resident can find profiles by name and change its own active hours and default wake cadence.
+
 ## Mission Control skills
 
 On a new installation, Mission Control enables its shipped skills for Claude Code, Codex,
-and Pi sessions it starts or resumes, and for Gemini sessions on Antigravity while the Gemini preview
-is on. In Settings → Skills, switch off the whole catalog or individual skills, or turn on
+Pi and (while the default-on `gemini-integration` flag is on) Gemini sessions on Antigravity
+it starts or resumes. In Settings → Skills, switch off the whole catalog or individual skills, or turn on
 **Also install for sessions Mission Control didn't start** to include sessions you start yourself.
 The Mockups rollout enables that row once for existing installations, preserving the master
 switch. Later opt-outs stay in force after updates.
@@ -357,6 +385,8 @@ Evidence readiness allows six total evidence attempts in workflow round 1 and th
 round, with applicable evidence carried forward between submissions. Canonical criterion IDs bind
 claims directly; authors can replace or withdraw claims without losing prior proof. Duplicate
 valid coverage produces a warning while missing or invalid proof still blocks readiness.
+To free space in the 384 KiB text tray, pass obsolete staged text IDs in
+`withdrawClientItemIds` alongside new evidence and any claim updates.
 You can retry failed criterion mapping from the dashboard. See
 [workflow evidence recovery](docs/workflows.md) for retry and recovery behavior.
 
@@ -375,6 +405,10 @@ and `trigger_workflow_action` grants rounds, cancels, retries, restarts, and per
 dashboard recovery actions. Sessions can control their own workflows by default. Access to another
 session's workflows requires the operator's **Control other sessions** opt-in on the caller.
 Signed session identity, existing server checks, and explicit acknowledgements still apply.
+Behind the **Workflow authoring through MCP** preview, the `workflow_library` tool also lets a
+session read the workflow library and edit workflow drafts, Personas and Session Actions through
+the Library's own checks, with every write audited; see
+[Workflow authoring through MCP](docs/workflows.md#workflow-authoring-through-mcp).
 
 ![Mission Control workflow run](docs/images/workflows.png)
 
@@ -410,6 +444,11 @@ head that passed those gates.
 Inspector completion gates require the matching reviewed PR commit and all findings resolved.
 In Live mode they also wait for the final clean review on GitHub. The session chip distinguishes
 that publication from workflow completion.
+
+[Automatic Local Inspector recovery](docs/workflows.md#automatic-local-inspector-recovery)
+is a separate opt-in for large changes. It checks missing evidence in timed steps,
+resumes interrupted reviews and holds the merge until verification completes.
+Additional provider calls may increase cost.
 
 Read more in [GitHub Inspector and shipping](docs/inspector-and-shipping.md).
 
@@ -500,6 +539,7 @@ repository:
   To track unreleased builds, enable **Alpha updates** at the top of **Settings → Setup**.
   This defaults off. Alpha recommends the latest `main` commit and includes stable
   release news. See [alpha updates](docs/desktop-and-packaging.md#alpha-updates).
+  [What's new cards](docs/ui.md#whats-new-cards) introduce selected features after an upgrade.
   **Later** on an update banner snoozes that version for 48 hours, including across app restarts.
   You can still check for updates manually at any time. Updating drains owned background
   work; interrupted workflow checks retain a shutdown reason, and the app reopens automatically.
@@ -533,10 +573,10 @@ setting in the app or use the environment variable as a process-level fallback:
 | --- | --- | --- | --- | --- |
 | Claude | `sdk`, `print` | `llm.claudeTransport` | `MISSION_CLAUDE_TRANSPORT` | `sdk` |
 | Codex | `exec`, `sdk` | `llm.codexTransport` | `MISSION_CODEX_TRANSPORT` | `exec` |
-| Gemini (preview) | `headless`, `sdk` | `llm.geminiTransport` | `MISSION_GEMINI_TRANSPORT` | `headless` |
+| Gemini | `headless`, `sdk` | `llm.geminiTransport` | `MISSION_GEMINI_TRANSPORT` | `headless` |
 
 Gemini is offered as an offline provider (`MISSION_LLM_RUNNER=gemini`, or per job in
-**Settings > Models**) only while the `gemini-integration` preview flag is on. Turning the flag
+**Settings > Models**) while the default-on `gemini-integration` flag is on. Turning the flag
 off keeps every saved Gemini choice and runs the next provider down instead. The `sdk` transport
 reads `GEMINI_API_KEY` or Vertex AI settings from Mission Control's environment; Mission Control
 never prompts for or stores Google credentials.

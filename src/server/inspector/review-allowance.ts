@@ -51,7 +51,7 @@ function checkGrant(input: GrantInspectorReviews): GrantResult | { pr: Inspector
       ? { ok: true, grant: prior, idempotent: true }
       : grantRefusal(409, "This request ID already identifies a different grant");
   }
-  if (!inspectorRecoveryEnabled()) return grantRefusal(404, "Inspector review recovery preview is off");
+  if (!inspectorRecoveryEnabled()) return grantRefusal(404, "Inspector review recovery is turned off in Settings > Feature flags");
   const pr = getInspectorPr(input.prKey);
   if (!pr) return grantRefusal(404, "No adopted pull request with that key");
   if (pr.state !== "open" || (pr.observedState !== null && pr.observedState !== "OPEN")) {

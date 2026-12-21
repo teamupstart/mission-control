@@ -1,5 +1,5 @@
 import type { InspectorPr, Task } from "@shared/types.ts";
-import { openPullRequestCommand } from "@shared/pr-command.mjs";
+import { openPullRequestCommand, pullRequestCommandBase } from "@shared/pr-command.mjs";
 import { expectedStackBase, parentMergedOffDefault, stackPrNumber, stackReleased, type Ancestry } from "@shared/stacking.ts";
 import {
   getInspectorPr,
@@ -12,6 +12,8 @@ import {
 } from "../db.ts";
 import { parsePrUrl, type PrSnapshot } from "../inspector/github.ts";
 import type { StackGitHub } from "./github.ts";
+import { canonicalWorktreePath } from "../worktrees/path.ts";
+import { isGitBranchName } from "../git/branch-name.ts";
 
 // A stacked pull request's lineage on its Inspector row, the base it belongs on, and the
 // release check that frees it to merge. All of it runs from GitHub data; nothing here runs
@@ -289,7 +291,7 @@ function ledgerParentState(parentPrUrl: string): "OPEN" | "CLOSED" | "MERGED" | 
  * observed it. When that state is unknown the sentence states the rule instead of guessing.
  * Null for a task that is not stacked.
  */
-export function stackPrInstruction(task: Task, episodeId: string | null | undefined): string | null {
+function stackPublicationParent(task: Task, episodeId: string | null | undefined) {
   if (!task.stackParentTaskId || !task.stackPrUrl) return null;
   const parsed = parsePrUrl(task.stackPrUrl);
   if (!parsed) return null;
@@ -302,23 +304,146 @@ export function stackPrInstruction(task: Task, episodeId: string | null | undefi
   const number = stackPrNumber(parentUrl);
   const parentKey = parsePrUrl(parentUrl)?.key;
   const parentRow = parentKey ? getInspectorPr(parentKey) : null;
-  const branch = parentRow?.headRefName ?? (lineage ? null : task.stackBaseBranch ?? null);
-  const state = ledgerParentState(parentUrl) ?? (lineage ? null : "OPEN");
+  const dispatchParent = parentUrl === task.stackPrUrl;
+  const branch = parentRow?.headRefName ?? (dispatchParent ? task.stackBaseBranch ?? null : null);
+  const state = ledgerParentState(parentUrl) ?? (dispatchParent ? "OPEN" : null);
+  return { parentUrl, number, branch, state };
+}
+
+export type PullRequestPublicationBase = { kind: "branch"; name: string } | { kind: "default" } | { kind: "unknown" };
+
+const DEFAULT_BASE_PHRASE = /^(?:the )?(?:repository(?:'s)? default(?: branch)?|default branch)\b/i;
+const EXPLICIT_DEFAULT_BASE = Symbol("explicit default PR base");
+const CONVENTIONAL_BASE_NAME = /^(?:main|trunk|staging|production)$/i;
+const REVIEW_PURPOSE_VERB = /^(?:review|test)$/i;
+const PUBLICATION_CLAUSE = /(?:^|[.!?,;]\s+|\s+(?:and|then)\s+)(?:please\s+)?(?:open|create|submit)\s+(?:(?:a|the|this|its)\s+)?(?:draft\s+)?(?:PR|pull request)\s+(?:on\s+github(?:\.com)?,?\s+)?(against|into|to|on|targeting|with (?:the )?base(?: branch)?)(?:\s+|$)/gi;
+
+function prosePublicationBase(destination: string, text: string): string | typeof EXPLICIT_DEFAULT_BASE | null | undefined {
+  const needsBranchHint = destination === "to";
+  const clause = text.replace(/^the\s+/i, "");
+  if (DEFAULT_BASE_PHRASE.test(clause)) return EXPLICIT_DEFAULT_BASE;
+  if (destination === "on" && /^github(?:\.com)?(?=$|\s|[.,;!?](?=\s|$))/i.test(clause)) return undefined;
+  const labeled = /^branch(?:\s+|$)/i.exec(clause);
+  const target = labeled ? clause.slice(labeled[0].length) : clause;
+  if (/^[`'"]/.test(target)) return /^(`+|['"])(.*?)\1(?=$|[\s.,;!?])/.exec(target)?.[2] ?? null;
+
+  const bare = /^(\S+?)(?=$|[.,;!?]\s+\S|\s+(?:branch|rather than|instead of|before|after|once|when|while|until|if|and|so|with|for|to|in order to)\b)/i.exec(target)?.[1];
+  const branchShape = /[/+]|[._-]\d/;
+  // Generic prose such as "against the correct base" leaves the selection to the repository.
+  if (!bare) {
+    if (!labeled && /^correct base\b/i.test(target)) return undefined;
+    const firstWord = target.split(/\s/, 1)[0]!;
+    return labeled || !target || !needsBranchHint || branchShape.test(firstWord) || CONVENTIONAL_BASE_NAME.test(firstWord)
+      ? null : undefined;
+  }
+  // “To” can introduce a purpose. Branch syntax or an independent instruction can
+  // mark a destination. A timing clause alone can modify either a verb or a branch.
+  const remainder = target.slice(bare.length);
+  const requestsPullRequestUrl = /^,?\s+and\s+(?:report|return|send|share|provide)\s+(?:(?:me|us)\s+)?(?:the|its)\s+(?:(?:PR|pull request)\s+)?(?:URL|link)\b/i.test(remainder);
+  const explicitBranch = labeled || branchShape.test(bare) || /^\s+branch\b/i.test(remainder);
+  const separateInstruction = requestsPullRequestUrl || /^(?:(?:,|\s+and)\s+then\b|[.!?]\s+)/i.test(remainder);
+  const branch = bare.replace(/[.,;!?]$/, "");
+  if (branch === "default" && !labeled) return EXPLICIT_DEFAULT_BASE;
+  if (needsBranchHint && !explicitBranch) {
+    // A conventional branch name can end the request or precede a separate instruction.
+    // Other plain words can be purpose verbs and need a branch cue.
+    if (CONVENTIONAL_BASE_NAME.test(branch)) {
+      return !remainder || separateInstruction || /^,?\s+and\b/i.test(remainder) ? branch : null;
+    }
+    if (REVIEW_PURPOSE_VERB.test(branch) && (!remainder || /^[.!?]\s/.test(remainder))) return undefined;
+    return !remainder || separateInstruction || /^\s+(?:before|after|once|when|while|until|if)\b/i.test(remainder) ? null : undefined;
+  }
+  return branch;
+}
+
+/** Read an explicit base from the operator's task text. Ambiguous instructions need clarification. */
+function requestedPublicationBase(intent: string): PullRequestPublicationBase | null {
+  const bases = new Set<string | typeof EXPLICIT_DEFAULT_BASE>();
+  for (const rawLine of intent.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^[-*]\s+/, "");
+    const directive = /^(?:PR|pull request) base(?: branch)?\s*:\s*(.*)$/i.exec(line)?.[1];
+    let selections: Array<string | typeof EXPLICIT_DEFAULT_BASE | null | undefined>;
+    if (directive !== undefined) {
+      const text = directive.trim();
+      const label = /^(?:the\s+)?branch\s+/i.exec(text);
+      const target = label ? text.slice(label[0].length) : text;
+      selections = [!label && (target === "default" || DEFAULT_BASE_PHRASE.test(target)) ? EXPLICIT_DEFAULT_BASE
+        : /^[`'"]/.test(target) ? /^(`+|['"])(.*?)\1$/.exec(target)?.[2] ?? null : target];
+    } else {
+      const code = /^(`+)(.*?)\1(?=$|[\s.,;!?])/.exec(line)?.[2];
+      const clauses = [...line.matchAll(PUBLICATION_CLAUSE)];
+      selections = clauses.map((clause, index) => prosePublicationBase(clause[1]!.toLowerCase(),
+        line.slice(clause.index! + clause[0].length, clauses[index + 1]?.index).trim()));
+      if (selections.every(selection => selection === undefined)) {
+        selections = [pullRequestCommandBase(code ?? line.replace(/^`+/, ""))];
+      }
+    }
+    for (const branch of selections) {
+      if (branch === undefined) continue;
+      if (branch === null || (branch !== EXPLICIT_DEFAULT_BASE && !isGitBranchName(branch))) return { kind: "unknown" };
+      bases.add(branch);
+    }
+  }
+  if (bases.size > 1) return { kind: "unknown" };
+  const [branch] = bases;
+  if (branch === undefined) return null;
+  return typeof branch === "string" ? { kind: "branch", name: branch } : { kind: "default" };
+}
+
+/** The intended base and its stack provenance for the issued repository. */
+export function taskPublicationTarget(task: Task | undefined, episodeId: string | null | undefined, repoRoot: string | null): {
+  base: PullRequestPublicationBase;
+  parent: ReturnType<typeof stackPublicationParent>;
+  stackParentTaskId?: string;
+} {
+  if (!task?.repoRoot || !repoRoot || canonicalWorktreePath(task.repoRoot) !== canonicalWorktreePath(repoRoot)) {
+    return { base: { kind: "default" }, parent: null };
+  }
+  const requested = requestedPublicationBase(task.intent ?? "");
+  if (!task.stackParentTaskId) return { base: requested ?? { kind: "default" }, parent: null };
+  const { stackParentTaskId } = task;
+  const parent = stackPublicationParent(task, episodeId);
+  const finished = parent?.state === "MERGED" || parent?.state === "CLOSED";
+  const parentBranch = parent ? parent.branch : task.stackBaseBranch;
+  const branch = task.stackPrUrl && parent?.state !== "OPEN" ? null : parentBranch;
+  const base: PullRequestPublicationBase = finished ? { kind: "default" }
+    : branch ? { kind: "branch", name: branch } : { kind: "unknown" };
+  // A named parent branch remains compatible with the stack's transition to the default.
+  // An unrelated branch or an explicit default while the parent is open needs confirmation.
+  const compatible = !requested || (requested.kind === "branch" && requested.name === (finished ? parentBranch : branch))
+    || (requested.kind === "default" && finished);
+  return { base: compatible ? base : { kind: "unknown" }, parent, stackParentTaskId };
+}
+
+export function taskPullRequestInstruction(task: Task, episodeId: string | null | undefined, repoRoot: string | null = task.repoRoot): string | null {
+  return renderTaskPublicationInstruction(taskPublicationTarget(task, episodeId, repoRoot));
+}
+
+export function renderTaskPublicationInstruction({ base, parent }: ReturnType<typeof taskPublicationTarget>): string | null {
+  if (!parent) {
+    if (base.kind === "branch") {
+      // A literal ref may itself contain backticks. Render that name as data in its own block.
+      if (base.name.includes("`")) return `Open the pull request against the task's requested base branch given in this JSON string.\n~~~json\n${JSON.stringify(base.name)}\n~~~`;
+      return `Open the pull request against the task's requested base branch \`${base.name}\`.`;
+    }
+    if (base.kind === "unknown") return "Confirm the intended pull request base before publishing.";
+    return null;
+  }
+  const { parentUrl, number, branch, state } = parent;
   const stackedLine = `Start the pull request description with "Stacked on #${number ?? "?"}" (${parentUrl}).`;
   const lines = ["## Stacked pull request", `This task is stacked on ${parentUrl}.`];
-  if (state === "OPEN" && branch) {
-    lines.push(
-      `Open its pull request in this repository with \`${openPullRequestCommand(branch)}\`, not against the default branch.`,
-      stackedLine,
-    );
-  } else if (state === "MERGED" || state === "CLOSED") {
+  if (base.kind === "branch") {
+    const command = openPullRequestCommand(base.name);
+    lines.push("Open its pull request in this repository using the parent branch.",
+      `~~~sh\n${command}\n~~~`, stackedLine);
+  } else if (base.kind === "default") {
     lines.push(
       `That pull request has ${state === "MERGED" ? "merged" : "closed"}, so open this one against the repository's default branch.`,
       stackedLine,
     );
   } else {
     lines.push(
-      `While #${number ?? "?"} is open, open this pull request against its head branch${branch ? ` (\`${branch}\`)` : ""} with \`${openPullRequestCommand(branch ?? "<parent-branch>")}\`. If it has merged or closed, open it against the repository's default branch.`,
+      `Confirm the intended pull request base and the state of #${number ?? "?"} before publishing. Its head branch${branch ? ` (\`${branch}\`)` : ""} is the base while it is open. After it merges or closes, use the repository's default branch.`,
       stackedLine,
     );
   }

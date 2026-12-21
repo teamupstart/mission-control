@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import type { Task, TaskKind } from "@shared/types.ts";
 import { taskGrillsFirst } from "@shared/task.ts";
 import { MISSION_MCP_PROBE_ENV, MISSION_MCP_RESTRICTED_ONLY_TOOLS } from "@shared/mission-mcp-calls.ts";
+import { workflowLibraryCallTags } from "@shared/workflow-library-mcp.ts";
 import {
   PRODUCT_ISSUE_CLIENT_ENV,
   type ProductIssueClient,
@@ -79,8 +80,10 @@ export const MISSION_MCP_TOOLS = [
   "request_review",
   PLAN_SCHEDULING_TOOL,
   "dispatch_task",
+  "run_task",
   "list_tasks",
   "get_task",
+  "get_launch_context",
   "update_task",
   "cancel_task",
   "delete_task",
@@ -90,6 +93,8 @@ export const MISSION_MCP_TOOLS = [
   PLAN_READ_TOOL,
   "publish_plan",
   "get_pull_request_policy",
+  "get_pull_request_writing",
+  "stage_pull_request_draft",
   "request_input",
   "list_open_questions",
   "withdraw_question",
@@ -100,6 +105,7 @@ export const MISSION_MCP_TOOLS = [
   "report_blocker",
   "clear_blocker",
   "mission_settings",
+  "workflow_library",
   "report_awaiting",
   "clear_awaiting",
   "get_intent",
@@ -117,6 +123,9 @@ export const MISSION_MCP_TOOLS = [
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module
   // map it would also have to be added to.
   "respond_to_file_comments",
+  // The phone inbox (Phase 5 of docs/plans/remote-control-sdk-sessions).
+  "remote_inbox_list",
+  "remote_inbox_answer",
   "adopt_pipeline_run",
   "report_pipeline_workspace",
   SUBMIT_ENSEMBLE_RESULT_TOOL,
@@ -163,21 +172,50 @@ export interface MissionMcpRequirement {
  *
  * `Record<TaskKind, …>` rather than a chain of comparisons, matching `KIND_CONTRACT` in
  * `task-contract.ts`: a new kind does not compile until it has said what its launch needs,
- * including saying it needs nothing. Chat needs scheduling and dispatch so a conversation
- * can hand separate work to another task without turning itself into a delivery task.
+ * including saying it needs nothing. Bugfix requires `request_input` so the session can ask the
+ * operator which fix path to take after investigating. Chat needs scheduling and dispatch so a
+ * conversation can hand separate work to another task without turning itself into a delivery task.
  * `ship` is an empty case and it is not a placeholder -
  * it is the reason every existing dispatch's argv is unchanged.
  */
 const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
   document: [],
   ship: [],
-  bugfix: [],
+  bugfix: ["request_input"],
   scout: [SUBMIT_SCOUT_ARTIFACTS_TOOL],
   plan: [PLAN_DECISIONS_TOOL, PLAN_SCHEDULING_TOOL, PLAN_PUBLICATION_TOOL, PLAN_CONTEXT_TOOL, PLAN_SAVE_TOOL, PLAN_READ_TOOL, "publish_plan"],
   pipeline: [],
   chat: [PLAN_SCHEDULING_TOOL, "dispatch_task"],
   resident: ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes"],
 };
+
+/** The Mission MCP tools declared required by one task kind. */
+export function kindMissionMcpTools(kind: TaskKind): readonly MissionMcpTool[] {
+  return KIND_MISSION_MCP_TOOLS[kind];
+}
+
+/**
+ * Whether assigning a backlog task of `kind` to an already-running session must verify the
+ * kind's Mission MCP tools before resetting the checkout.
+ *
+ * Kept as a total `Record<TaskKind, boolean>` beside `KIND_MISSION_MCP_TOOLS` so live-session
+ * assignment reads one registry instead of listing task-kind names in `tasks.ts`.
+ */
+const VERIFY_KIND_TOOLS_ON_ASSIGN: Record<TaskKind, boolean> = {
+  document: false,
+  ship: false,
+  bugfix: true,
+  scout: true,
+  plan: false,
+  pipeline: false,
+  chat: false,
+  resident: false,
+};
+
+/** Mission MCP tools that live-session assignment must verify for `kind` before checkout reset. */
+export function assignmentKindMissionMcpTools(kind: TaskKind): readonly MissionMcpTool[] {
+  return VERIFY_KIND_TOOLS_ON_ASSIGN[kind] ? KIND_MISSION_MCP_TOOLS[kind] : [];
+}
 
 /**
  * Copilot's Mission MCP tool list (C2 in `docs/plans/copilot/phased-plan.md`): the ONE statement
@@ -212,6 +250,14 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   "get_resident_instructions",
   "mission_settings:find",
   "mission_settings:get",
+  // Workflow authoring through MCP (`docs/plans/mcp-workflow-authoring/`): every read operation,
+  // `describe` and the dry-run `validate` included, on any turn (Phase 1); and every direct write
+  // (Phase 3) and carded write (Phase 4), which `COPILOT_WAKE_REFUSED_TOOLS` keeps to turns the
+  // operator starts. A carded write only raises a card; a person's answer applies it.
+  ...workflowLibraryCallTags("read"),
+  ...workflowLibraryCallTags("direct"),
+  ...workflowLibraryCallTags("direct_or_carded"),
+  ...workflowLibraryCallTags("carded"),
   // Loop.
   "schedule_next_iteration",
   // Show (Phase 3): open a screen, point at an element, or start a tour. Never on a wake turn.
@@ -240,6 +286,7 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   // restricted-only spread above), pause or resume it, or archive it.
   "set_schedule_enabled",
   "archive_schedule",
+  "withdraw_question",
 ] as const satisfies readonly (MissionMcpTool | `${MissionMcpTool}:${string}`)[];
 
 /**
@@ -260,6 +307,7 @@ export const COPILOT_ACT_TOOLS = [
   "update_schedule",
   "set_schedule_enabled",
   "archive_schedule",
+  "withdraw_question",
 ] as const satisfies readonly (typeof COPILOT_MISSION_MCP_TOOLS)[number][];
 
 /**
@@ -280,6 +328,10 @@ export const COPILOT_WAKE_REFUSED_TOOLS = [
   // Phase 5: a wake never changes Copilot's settings or restarts it, and never acts.
   "update_copilot_settings",
   ...COPILOT_ACT_TOOLS,
+  // Workflow authoring through MCP: a wake may read the library but never write to it or ask to.
+  ...workflowLibraryCallTags("direct"),
+  ...workflowLibraryCallTags("direct_or_carded"),
+  ...workflowLibraryCallTags("carded"),
 ] as const satisfies readonly (typeof COPILOT_MISSION_MCP_TOOLS)[number][];
 
 /** Whether a call made under `tag` is refused on a wake turn. */
@@ -955,7 +1007,7 @@ async function publishedTools(descriptor: MissionMcpDescriptor): Promise<Publish
  */
 export type MissionMcpToolCheck =
   | { ok: true }
-  | { ok: false; reason: string; cause?: "unbuilt" | "unreachable" | "missing-tools" };
+  | { ok: false; reason: string; cause?: "unbuilt" | "unreachable" | "missing-tools" | "stale-session" };
 
 /**
  * Assert that every tool a launch DECLARES is one the resolved bundle actually publishes.
@@ -1063,6 +1115,7 @@ export async function verifyMissionMcpToolsForRunningSession(
     if (descriptor && written !== null && startedAt !== null && written > startedAt) {
       return {
         ok: false,
+        cause: "stale-session",
         reason:
           `Mission Control's MCP server at ${descriptor.args[0]} was rebuilt after this agent ` +
           `started, so the agent is still running the previous build and this cannot establish ` +

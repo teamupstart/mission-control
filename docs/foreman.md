@@ -197,7 +197,11 @@ pull-request creation, review follow-through and CI are explicitly deferred to w
 completion next. So a Goal that also says "open a pull request" is satisfied when the
 implementation is, because that clause was deferred - and nothing else about the bar changes.
 The Ship/Bugfix contract comes from the task's durable `Kind`, never from transcript prose.
-Personal sessions retain their ordinary completion boundary. See
+See [Task completion contract](agent-guides/architecture.md#task-completion-contract) for the
+shared per-kind requirements and deferred shipping boundary.
+Personal sessions retain their ordinary completion boundary. Prompted completion judges a
+hook-instrumented session once it has stopped, by a fresh hook or by a fresh idle state the
+transcript poller observed, so a session whose hooks went quiet is still picked up. See
 [work queues](work-queues.md) for the whole prompted path.
 
 <a id="workflow-decision-history"></a>
@@ -257,13 +261,25 @@ Mission Control states the registered count,
 kind, generation, timestamp and size as trusted structure; session-chosen names, file locators,
 and captions remain inside the untrusted evidence fence. Evidence from an older work
 generation remains usable within the same intent episode. Unstamped evidence is excluded.
-Stamped evidence from an earlier episode requires the continuation revalidation described below. For an eligible binding, a zero count explicitly leaves
-the evidence-registration clause unsatisfied; a nonzero count is not automatic approval, and the verifier still judges whether
-the items cover what the task requested. If the implementation is complete and every blocking gap
-only says verification proof is unavailable, registered same-episode evidence lets Foreman claim a
-`foreman_complete` Workflow anyway. This fallback requires an eligible binding, registered
-same-episode evidence, and a successful Workflow claim so the Workflow can run the authoritative
-checks. A Manual binding cannot start those checks automatically. If the fallback cannot claim a
+Stamped evidence from an earlier episode requires the continuation revalidation described below.
+For an eligible binding, a zero count normally leaves registration unsatisfied. The verifier
+still judges whether registered items cover what the task requested.
+
+If the daemon records an `artifact_aggregate` refusal because staged text left too little space,
+Foreman treats that text upload as externally blocked for this binding, workflow version and
+intent episode. A transcript assertion or a request too large for an empty tray cannot trigger
+the exception. The agent can [withdraw obsolete text](workflows.md#evidence-preflight) and retry.
+The daemon clears each refusal when the refused items are registered or the remaining batch
+would fit, accounting for replacements and withdrawals in the original request. A smaller
+retry uses the same item ID, repository scope and source (file or command). Replaying unchanged
+evidence, uploading unrelated text or freeing too few bytes leaves the blocker in place.
+Foreman rechecks the refusal after verification and continues to require the work, any plan
+approval and focused checks.
+
+If the work is complete and every blocking gap only says verification proof is unavailable,
+same-episode evidence or that recorded refusal lets Foreman claim a `foreman_complete`
+Workflow. This fallback requires an eligible binding and a successful Workflow claim so the
+Workflow can run the authoritative checks. A Manual binding cannot start those checks automatically. If the fallback cannot claim a
 Workflow, the unresolved verification gaps still hold completion. An unbound session with a complete
 verdict and no blocking gaps follows normal completion, including direct handoff when configured;
 workflow evidence registration is not a prerequisite.
@@ -308,7 +324,12 @@ budget still applies. Manual bindings continue to require manual submission.
 
 **Each consumed completion records why it stopped.** The queue row carries the current
 generation's outcome - `held`, `workflow_claimed`, `asked`, `direct_handoff`, `retired`,
-`empty`, or `verification_failed` - with a bounded summary and, for a hold, its blocking gaps.
+`empty`, `verification_failed`, `operator_submitted`, or `auto_submitted` - with a bounded summary and, for a hold,
+its blocking gaps. A `retired` decision for a review-artifact diff also says whether an active
+Foreman Complete binding was left waiting (`bindingPending`), which the
+[unstarted-workflow row](workflows.md#when-a-bound-workflow-has-not-started) reads. If the
+binding cannot be read, Foreman holds the generation and tries again on its next pass instead
+of retiring it.
 New decisions also carry the intent episode and consecutive held round. Each persisted gap keeps
 its verifier kind, severity, and strike count, so the next completed generation in that same
 episode can show the verifier which demands have already survived a recovery turn. A legacy
@@ -441,7 +462,14 @@ Guarded drain writes use a dedicated daemon route. A worker connected to an olde
 receives a missing-route error and leaves the drain untouched. Desktop updates stop the owned
 worker and daemon before switching bundles. See [desktop updates](desktop-and-packaging.md#updates-from-the-installed-app).
 
-To recover a prompted completion that Foreman already retired as a review artifact, first check the
+With the `foreman-workflow-auto-submit` preview on, a retired review-artifact completion whose
+Foreman Complete binding is still waiting is listed in the inbox with **Submit now**, which starts
+the bound workflow on the session's current objective. With **Auto-submit idle bound workflows**
+on (Settings > Foreman > Safety, on by default), Foreman also sends the session one continuation,
+shows a countdown on the row and the chip, and starts the workflow itself when the session is
+still idle after `shipRecoveryMinutes`. **Hold** on the row stops that for the instruction. See
+[When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started).
+Otherwise, to recover a prompted completion that Foreman already retired as a review artifact, first check the
 session's completion entry in `foreman.log` for the retired generation and artifact reason. Verify
 that the session still owns the checkout, the intended Foreman-complete binding has no submission,
 and no PR or direct shipping handoff already owns the work. Send a new human instruction naming
@@ -455,8 +483,16 @@ confirmed misclassification and honor any outstanding stop or no-PR instruction.
 its completion boundary, but it retires that automatic pass without offering or sending a
 shipping action. The agent remains available for another conversational turn until you choose
 **Complete**. Explicitly selecting a Workflow in Dispatch opts that chat into the ordinary
-completion path. Like a ship task, it is then judged by the review-artifact safeguard's
-diff check alone, never by its wording.
+completion path. So does binding a **Foreman complete** Workflow to its session from the
+console bind chip, which attaches the binding without changing the task: while that binding is
+active it counts as the chat's explicit Workflow, and the same applies to a resident task.
+Either way, like a ship task, it is then judged by the review-artifact safeguard's diff check
+alone, never by its wording, and the bound Workflow starts from Foreman's completion claim.
+If Foreman cannot read whether a binding owns the session, for example because the binding
+is paused, it leaves the completion pending rather than retiring it, writes `automatic wrap-up
+held - the workflow binding's ownership could not be read` to `foreman.log` once per completed
+turn, and asks again on the next pass. A Manual binding does not count: it waits for your
+submit, so the chat stays human-ended.
 
 **A `plan` task is exempt from the second safeguard**, and only from that one. Its objective
 says "write a plan" and its diff lands entirely under `docs/plans/`, so it would match both
@@ -506,30 +542,27 @@ shows the ask verbatim beside Foreman's reasoning and the resolution, credited t
 actually made the call. Records age out after a retention window.
 
 That drawer also starts with **Current intent**, even when Foreman has made no decisions yet.
-It shows the completion objective and version, the latest tactical focus, the latest
-relationship or reconciliation state, and Foreman's rationale. This is the inspectable source
-for what Foreman currently believes the session is trying to finish; the rows below it remain
-the decision history.
+By default it shows the objective and version with **Open the Intent tab**. If you turn off
+Editable intent, the drawer also shows the latest tactical focus, relationship or reconciliation
+state and rationale. The rows below it remain the decision history.
 
-While that reading is paused (an instruction still reconciling, or a relationship of **needs
-more context**), Foreman skips the session on every tick, because it never judges completion
-against an unresolved instruction. The section then offers **Accept objective as is**, which
-ends the pause; what it records and what it leaves alone are described under
-[Goal](sessions.md#goal). Foreman's next tick after that verifies the work against the
-objective and can claim the session's bound Workflow.
+Foreman skips prompted completion while an instruction is reconciling or needs more context.
+If no card is waiting, **Accept intent as is** in the [Intent tab](sessions.md#the-intent-tab)
+can end the pause. With the flag off, use **Accept objective as is** in the drawer. See
+[Goal](sessions.md#goal) for what gets recorded. Foreman's next tick can then verify the work
+and claim the session's bound workflow.
 
-With the `editable-intent` preview on, an open [intent card](sessions.md#intent-cards-preview)
-waits for you too. A classifier card leaves its instruction unresolved, so the Goal reads as
-reconciling and Foreman skips the session as above; **Accept objective as is** is refused while
-the card is open, because the card is where that decision is made. Whatever its source, an open
-card holds prompted completion like an open question, and the daemon refuses Foreman's
+An active [intent card](sessions.md#intent-cards) requires your decision first. A classifier card
+leaves its instruction unresolved, so the Goal reads as reconciling. While any intent card is
+active, the daemon refuses direct confirmation and holds prompted completion like an open
+question. It refuses Foreman's
 completion claim (`POST /api/sessions/:id/workflow-completion`) with 409 and the code
 `intent_proposal_open`, naming the card's `reviewId`. Foreman never answers an intent card; it is
 not a question the session is stopped on, so Foreman's pending-question handling skips it.
 
-#### Editable intent mismatch (preview)
+#### Editable intent mismatch
 
-With the `editable-intent` preview on, Foreman asks you before it loops on a mismatch between
+With `editable-intent` on (the default), Foreman asks you before it loops on a mismatch between
 the work and the intent. The worker reads the flag from `GET /api/feature-flags` once per pass;
 an unread flag counts as off.
 
@@ -540,13 +573,13 @@ version (`SessionGoal.operatorConfirmedVersion`) is the current one, the verifie
 above the fence, that you confirmed it at that time and that no earlier message may be treated as
 changing it. Each user turn sent at or before your confirmation is marked as such in the
 transcript, and a stale judgment is dropped unless a message of yours (not an automation's, and
-not one whose sender is unknown) came after it. Queued work items are verified as before and never asked. With the preview off,
+not one whose sender is unknown) came after it. Queued work items are verified as before and never asked. With the flag off,
 the verify prompt and its response schema are exactly what they were.
 
 Foreman learns the episode's mismatch state from `GET /api/sessions/:id/intent/mismatch` and
 files its card through `POST /api/sessions/:id/intent/mismatch`. Both accept only Foreman's own
 client, only for a session Foreman is invited into, and answer the disabled-feature 404 with the
-preview off. The state is `open` while any intent card is open for the conversation, `kept` once
+flag off. The state is `open` while any intent card is open for the conversation, `kept` once
 the episode's Foreman card was answered Keep or dismissed, `closed` when it ended another way, and
 `none` when the episode has no Foreman card. The filing carries the intent Foreman judged; the
 daemon refuses it with 409 once that is no longer the Goal's, or when the state is not `none`. At
@@ -573,9 +606,15 @@ SQLite, so a restart of either process changes nothing.
   by a new verification rather than a repeat of its gaps. A notice that failed starts nothing, and
   after the window the covered verdict recovers or escalates as before.
 
-A failed draft does not lose the question: the card is filed with the current intent in the box.
+A draft that returns the current intent's wording, and a failed draft (which falls back to the
+current intent), leave nothing to decide: the daemon refuses the filing with 409 and files no
+card, so you are not asked. The worker then treats the filing as one the daemon refused, which is
+an ordinary hold for `stale` and an escalation as before for `budget_spent`. Because the episode
+still has no Foreman card, the next verification that finds the intent stale drafts again. Wording
+is compared ignoring spacing and line endings only: dropping the line `Automatic handoff: operator
+only` is a change and still asks.
 What the operator's answers do is described under
-[Intent cards](sessions.md#intent-cards-preview).
+[Intent cards](sessions.md#intent-cards).
 
 Only one worker drives the sessions at a time. A manually started worker beside the packaged
 app is safe: the second process acquires no **lease** and idles as a standby, taking over automatically if the
@@ -815,12 +854,12 @@ table - never ride the 4-second poll.
 The rows scroll **inside** the table rather than running down the page, so the count strip
 stays reachable while you read the list it filters.
 
-### Intent changes nobody clicked (preview)
+### Intent changes nobody clicked
 
-With the **Editable intent** preview flag on, **Settings → Foreman** also carries an **Intent
+With **Editable intent** on (the default), **Settings → Foreman** also carries an **Intent
 changes** list below the decisions ledger: the newest 100 changes to a session's intent that were
 applied without your click, across every session, newest first. It is how you find a change you
-did not make without opening every session's [Intent tab](sessions.md#the-intent-tab-preview)
+did not make without opening every session's [Intent tab](sessions.md#the-intent-tab)
 one at a time. Opening requests are not listed, and neither is anything you clicked: an edit, a
 revert, or an answer to a card.
 

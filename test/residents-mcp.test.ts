@@ -28,7 +28,7 @@ const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/tas
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { scrubWriteOnlySecrets } = await import("../src/server/database-backups/service.ts");
-const { ResidentProfileRevisionSchema } = await import("../src/shared/residents.ts");
+const { ResidentProfileRevisionSchema, residentFallbackSettings } = await import("../src/shared/residents.ts");
 const {
   CreateResidentMcpServerSchema,
   credentialFormArgument,
@@ -340,8 +340,19 @@ test("Gemini's catalog reads agy's mcp_config.json with comments, carries plain 
   assert.equal(summaries[11]!.unavailable, null);
   assert.ok(read.servers[11]!.transport?.type === "http" && read.servers[11]!.transport.url === "https://mcp.example.com/agy");
   assert.deepEqual(catalog.readGeminiGlobalMcp(join(dir, "missing.json"), 1), { agent: "gemini", servers: [], problem: null, readAt: 1 });
-  writeFileSync(path, "{ not json");
-  assert.match(catalog.readGeminiGlobalMcp(path, 1).problem!, /not valid JSON/);
+  // An empty (0-byte), whitespace-only, BOM-only, or comments-only mcp_config.json means no global servers.
+  for (const empty of ["", "  \r\n\t ", "\uFEFF", "// no servers yet\n/* block */\n"]) {
+    writeFileSync(path, empty);
+    assert.deepEqual(catalog.readGeminiGlobalMcp(path, 1), { agent: "gemini", servers: [], problem: null, readAt: 1 }, JSON.stringify(empty));
+  }
+  writeFileSync(path, "\uFEFF{ \"mcpServers\": { \"bom\": { \"command\": \"srv\" } } }");
+  const withBom = catalog.readGeminiGlobalMcp(path, 1);
+  assert.equal(withBom.problem, null);
+  assert.deepEqual(withBom.servers.map((server) => server.summary.name), ["bom"]);
+  for (const invalid of ["{ not json", "/* unclosed", ",", "{"]) {
+    writeFileSync(path, invalid);
+    assert.match(catalog.readGeminiGlobalMcp(path, 1).problem!, /not valid JSON/, JSON.stringify(invalid));
+  }
 });
 
 test("a Claude global value read from the environment the agent inherits is never snapshotted, in any field", async () => {
@@ -1118,6 +1129,66 @@ test("a Gemini profile is refused while gemini-integration is off and saves once
   }
 });
 
+test("a Gemini resident with MCP defaults launches through ResidentManager when ~/.gemini/config/mcp_config.json is empty", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { GEMINI_INTEGRATION_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const setFlag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled });
+  const fixtureHome = mkdtempSync(join(home, "gemini-home-"));
+  const configDir = join(fixtureHome, ".gemini", "config");
+  const configPath = join(configDir, "mcp_config.json");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(configPath, "");
+
+  const previousHome = process.env.HOME;
+  process.env.HOME = fixtureHome;
+  setFlag(true);
+  try {
+    const { registry, residents } = manager((agent) =>
+      agent === "gemini" ? catalog.readGlobalMcp(agent) : catalog.noGlobalMcp(agent),
+    );
+    const created = residents.createProfile(ResidentProfileRevisionSchema.parse({
+      identity: { name: "Gemini Empty MCP" },
+      persona: { personaId: PERSONA.id },
+      execution: { agent: "gemini" },
+      mcp: { nativeSources: "pinned", inheritDefaults: true, selected: [] },
+      loop: { spendCapUsd: null },
+    }));
+    assert.ok(created.ok, JSON.stringify(created));
+
+    // Empty 0-byte mcp_config.json: launch succeeds and catalog reports no problem.
+    const launched = await residents.launch(created.profile.id, { repoRoot: null, requestId: "gemini-empty-mcp" });
+    if (!("result" in launched) || launched.result.state !== "launched") assert.fail(JSON.stringify(launched));
+    const task = registry.getTask(launched.result.taskId)!;
+    assert.equal(residents.mcpLaunchForTask(task)?.nativeSources, "pinned");
+    assert.deepEqual(residents.mcpLaunchForTask(task)?.names, []);
+    assert.deepEqual(mcpStore.runMcpSnapshot(launched.result.run.id), []);
+
+    const refreshed = await residents.mcpServerCatalog(true);
+    const geminiRow = refreshed.harnesses.find((row) => row.agent === "gemini");
+    assert.equal(geminiRow?.problem, null);
+    assert.deepEqual(geminiRow?.servers, []);
+
+    // Comments-only mcp_config.json also launches cleanly.
+    writeFileSync(configPath, "// no global servers configured\n");
+    const commentsLaunched = await residents.launch(created.profile.id, { repoRoot: null, requestId: "gemini-comments-mcp" });
+    if (!("result" in commentsLaunched) || commentsLaunched.result.state !== "launched") assert.fail(JSON.stringify(commentsLaunched));
+
+    // Malformed mcp_config.json still fails the launch with the file path and reason.
+    writeFileSync(configPath, "{ not json");
+    const failed = await residents.launch(created.profile.id, { repoRoot: null, requestId: "gemini-malformed-mcp" });
+    if (!("result" in failed) || failed.result.state !== "failed") assert.fail(JSON.stringify(failed));
+    assert.equal(
+      failed.result.error,
+      `could not read Gemini (Antigravity)'s global MCP servers: ${configPath} is not valid JSON`,
+    );
+    assert.equal(mcpStore.runMcpSnapshot(failed.result.run.id), null);
+  } finally {
+    setFlag(false);
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  }
+});
+
 test("a running resident keeps its launch revision's source mode after the profile is edited back to pinned", async () => {
   const { registry, residents } = manager(async (agent) => globalsOf(agent, { github: { command: "gh" } }));
   const created = residents.createProfile(ResidentProfileRevisionSchema.parse({
@@ -1749,4 +1820,119 @@ test("a move refuses native logins, tool filters, missing secrets and unauthoriz
     assert.match(result.error, reason);
     assert.ok(!result.error.includes(SECRET));
   }
+});
+
+test("all-native moves carry only the custom snapshot and refuse destination name conflicts or an unreadable catalog", async () => {
+  const custom = create({
+    name: "shared",
+    harnesses: ["claude", "codex"],
+    transport: { type: "stdio", command: "shared-mcp", env: [{ name: "TOKEN", secret: true, value: SECRET }] },
+  });
+  const selected = [{ source: "custom", id: custom.id }, { source: "global", agent: "claude", name: "account-login" }];
+  const primary = profile({ nativeSources: "all", selected });
+  const target = profile({ agent: "codex", nativeSources: "all", selected });
+  const deps = {
+    globals: async () => assert.fail("launch-time fallback must not read the unavailable primary's native catalog"),
+    custom: mcpStore.listResidentMcpServers,
+    customSecrets: mcpStore.customSecretValues,
+  };
+  const initial = await launch.resolveMoveMcp(primary, target, deps);
+  assert.ok(initial.ok && initial.servers);
+  assert.deepEqual(initial.servers.map(server => [server.source, server.name, server.launcher]), [["custom", "shared", true]]);
+  const fallbackId = crypto.randomUUID();
+  seedRun(fallbackId, initial.servers);
+  const launchedDeps = {
+    ...deps,
+    customSecrets: () => assert.fail("a move must use the snapshot's secret"),
+    globals: async (agent: GlobalRead["agent"]) => {
+      assert.equal(agent, "claude");
+      return globalsOf(agent, { "account-login": { type: "http", url: "https://example.org/mcp" } });
+    },
+  };
+  const back = await launch.resolveMoveMcp(primary, primary, launchedDeps, fallbackId);
+  assert.deepEqual(back, initial);
+  const collision = await launch.resolveMoveMcp(primary, primary, {
+    ...launchedDeps, globals: async () => globalsOf("claude", { Shared: { command: "collision" } }),
+  }, fallbackId);
+  assert.ok(!collision.ok);
+  assert.match(collision.error, /same name as Claude Code's global server/);
+  const unreadable = await launch.resolveMoveMcp(primary, primary, {
+    ...launchedDeps,
+    globals: async agent => {
+      assert.equal(agent, "claude");
+      return { ...globalsOf(agent, {}), problem: "configuration is unreadable" };
+    },
+  }, fallbackId);
+  assert.deepEqual(unreadable, {
+    ok: false,
+    error: "Cannot move to Claude Code: could not read Claude Code's global MCP servers: configuration is unreadable",
+  });
+
+  const restricted = { ...primary, mcp: { ...primary.mcp, nativeSources: "pinned" as const } };
+  const widened = await launch.resolveMoveMcp(restricted, target, deps, fallbackId);
+  assert.ok(!widened.ok);
+  assert.match(widened.error, /MCP source mode differs/);
+  const denied = await launch.resolveMoveMcp(primary, target, {
+    ...deps, custom: () => deps.custom().map(server => ({ ...server, harnesses: ["claude"] })),
+  }, fallbackId);
+  assert.ok(!denied.ok);
+  assert.match(denied.error, /Authorize the custom MCP server shared for Codex/);
+
+  const unsafeId = crypto.randomUUID();
+  seedRun(unsafeId, [GLOBAL_SERVER]);
+  const unsafe = await launch.resolveMoveMcp(primary, target, deps, unsafeId);
+  assert.ok(!unsafe.ok);
+  assert.match(unsafe.error, /all-native MCP snapshot contains a global server/);
+  const unsupported = await launch.resolveMoveMcp(primary, { ...target, execution: { ...target.execution, agent: "gemini" } }, deps);
+  assert.ok(!unsupported.ok);
+  assert.match(unsupported.error, /cannot start a resident on all of its native MCP sources/);
+});
+
+test("all-native moves refuse a run with no custom MCP snapshot", async () => {
+  const sourceId = crypto.randomUUID();
+  seedRun(sourceId, []);
+  openDb().prepare("UPDATE resident_runs SET mcp_snapshot_at = NULL WHERE id = ?").run(sourceId);
+  const result = await launch.resolveMoveMcp(
+    profile({ nativeSources: "all" }),
+    profile({ agent: "codex", nativeSources: "all" }),
+    {
+      globals: async () => assert.fail("a native move may not replace a missing snapshot from the catalog"),
+      custom: () => assert.fail("a native move may not resolve new custom definitions"),
+      customSecrets: () => assert.fail("a native move may not bind new credentials"),
+    },
+    sourceId,
+  );
+  assert.deepEqual(result, {
+    ok: false,
+    error: "Cannot move to Codex: missing custom MCP snapshot. Review the connector settings and relaunch the resident.",
+  });
+});
+
+test("a native system primary can move only to an explicitly connector-free fallback", async t => {
+  const base = profile({ nativeSources: "all" });
+  const primary = ResidentProfileRevisionSchema.parse({
+    ...base,
+    identity: { ...base.identity, system: true },
+    execution: { ...base.execution, fallback: { agent: "codex" } },
+  });
+  const target = residentFallbackSettings(primary);
+  assert.equal(target.mcp.nativeSources, "pinned");
+  assert.equal(target.mcp.inheritDefaults, false);
+  const deps = {
+    globals: async () => assert.fail("a connector-free fallback must not read the native catalog"),
+    custom: () => assert.fail("a connector-free fallback must not read custom servers"),
+    customSecrets: () => assert.fail("a connector-free fallback must not read credentials"),
+  };
+  assert.deepEqual(await launch.resolveMoveMcp(primary, target, deps), { ok: true, servers: [], returnServers: [] });
+  for (const mcp of [primary.mcp, { ...target.mcp, inheritDefaults: true }]) {
+    const blocked = await launch.resolveMoveMcp(primary, { ...target, mcp }, deps);
+    assert.ok(!blocked.ok);
+    assert.match(blocked.error, /Mission-only/);
+  }
+  await t.test("one selected custom server blocks a pinned fallback with inheritance off", async () => {
+    const selected = [{ source: "custom" as const, id: "00000000-0000-4000-8000-000000000001" }];
+    const blocked = await launch.resolveMoveMcp(primary, { ...target, mcp: { ...target.mcp, selected } }, deps);
+    assert.ok(!blocked.ok);
+    assert.match(blocked.error, /Mission-only/);
+  });
 });

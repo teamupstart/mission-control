@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { formatBytes } from "./format-bytes.ts";
 import { residentMcpLoopbackHost } from "./resident-mcp.ts";
 import { holdsSecretShape } from "./secret-shapes.ts";
 import { taskKindLaunchesHarness } from "./task.ts";
@@ -94,6 +95,8 @@ export const SHAPING_LIMITS = {
   recordedSkills: 32,
   /** Selected guidance ids one route request carries (D13). */
   guidanceIds: 32,
+  /** Left-out entries, left-out skills and uncounted repositories one record names. The counts stay whole. */
+  overlapListed: 16,
 } as const;
 
 /**
@@ -1399,10 +1402,19 @@ export interface ShapingReply {
   /** The folder that was scanned. Absent from a daemon older than the shapers folder. */
   folder?: ShapingFolderStatus;
   references: ShapingReferenceStatus;
+  /**
+   * The daemon binds a folder shaper's dry run to the `manifest` hash it is sent, and refuses a
+   * changed one. Absent from a daemon older than that binding, which drops the field: the
+   * dashboard sends no folder dry run to such a daemon.
+   */
+  dryRunManifest?: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Intents
+
+/** The SHA-256 of a folder shaper's `shaper.json` bytes, as the folder scan reports it. */
+export const ShaperManifestHashSchema = z.string().regex(/^[0-9a-f]{64}$/, { message: "A manifest hash is 64 hexadecimal digits." });
 
 /** A stored shaper's revision, as `shapingConfigView` reports it: 16 lowercase hex digits. */
 const ShapingRevisionSchema = z.string().regex(/^[0-9a-f]{16}$/, { message: "A revision is 16 hexadecimal digits." });
@@ -1429,7 +1441,7 @@ export const ShapingIntentSchema = z.discriminatedUnion("kind", [
    */
   z.object({
     kind: z.literal("enable"), id: z.string().min(1).max(64), enabled: z.boolean(), expect: ShapingRevisionSchema.optional(),
-    manifest: z.string().regex(/^[0-9a-f]{64}$/, { message: "A manifest hash is 64 hexadecimal digits." }).optional(),
+    manifest: ShaperManifestHashSchema.optional(),
   }),
   z.object({ kind: z.literal("reorder"), order: z.array(z.string().min(1).max(64)).max(SHAPING_LIMITS.choices) }),
   /**
@@ -1980,6 +1992,67 @@ export const ShapingSkillSummarySchema = z.object({
 });
 export type ShapingSkillSummary = z.output<typeof ShapingSkillSummarySchema>;
 
+/**
+ * What comparing a task's repositories came to, recorded only for a task with two or more
+ * (`planOverlap`). Select entries and routed skills reach turn one only when every repository
+ * that could be compared chose them: the intersection, never the union. Optional, so a record
+ * from before it existed, and every single-repository record, reads exactly as it did.
+ */
+export const ShapingOverlapSchema = z.object({
+  /** The task's repositories in slot order. Two worktrees of one repository read `name (repo-02)`. */
+  repositories: z.array(z.string().max(300)).max(SHAPING_LIMITS.repositories),
+  /**
+   * Select entries, an entry id of one shaper counted once, that every comparable repository chose
+   * and that reached turn one. Zero when the section was dropped before delivery.
+   */
+  kept: z.number().int().nonnegative(),
+  /** Select entries one repository chose that another did not, so turn one does not carry them. */
+  leftOut: z.number().int().nonnegative(),
+  /** The first of them, with the repositories that did choose each. */
+  left: z.array(z.object({
+    shaper: z.string().max(64),
+    id: z.string().max(SHAPING_LIMITS.entryIdChars),
+    title: z.string().max(SHAPING_LIMITS.entryTitleChars).nullable(),
+    selectedFor: z.array(z.string().max(300)).max(SHAPING_LIMITS.repositories),
+  })).max(SHAPING_LIMITS.overlapListed),
+  /**
+   * What each distinct set of repositories whose answers were used came to. A selector scoped to some
+   * repositories is compared over those alone, and one that lost a repository's reply over the
+   * others, so each set has its own totals. The totals above are the sum, and `uncounted` keeps the
+   * repositories left out and why. Absent in a record from before it existed, which words the
+   * task-wide totals as it did.
+   */
+  scopes: z.array(z.object({
+    repositories: z.array(z.string().max(300)).max(SHAPING_LIMITS.repositories),
+    kept: z.number().int().nonnegative(),
+    leftOut: z.number().int().nonnegative(),
+    // One scope per distinct set of repositories a selector was compared over, so never more than the
+    // record's own shaper rows, which is `shapers * 2` (a registered limit plus the shapers folder's).
+  })).max(SHAPING_LIMITS.shapers * 2).optional(),
+  /** The same comparison for routed skills. Present when a router applied to a task with several repositories. */
+  skills: z.object({
+    kept: z.number().int().nonnegative(),
+    leftOut: z.number().int().nonnegative(),
+    /** The repositories the skills were compared over, when a repository could not be counted. Absent: all of them. */
+    repositories: z.array(z.string().max(300)).max(SHAPING_LIMITS.repositories).optional(),
+    left: z.array(z.object({
+      name: z.string().max(64),
+      routedFor: z.array(z.string().max(300)).max(SHAPING_LIMITS.repositories),
+    })).max(SHAPING_LIMITS.overlapListed),
+  }).optional(),
+  /**
+   * A repository one shaper could not be compared for, and why: it failed, timed out, was
+   * invalid or unavailable, or was given no facts while another repository had some. Its answer
+   * is not counted, so one failure never turns "unknown" into "matches nothing".
+   */
+  uncounted: z.array(z.object({
+    shaper: z.string().max(64),
+    repository: z.string().max(300),
+    because: z.string().max(200),
+  })).max(SHAPING_LIMITS.overlapListed),
+});
+export type ShapingOverlap = z.output<typeof ShapingOverlapSchema>;
+
 /** What a launch records. Absent when no shaper applied. */
 export const TaskShapingSchema = z.object({
   state: z.enum(["ok", "degraded"]),
@@ -2012,6 +2085,12 @@ export const TaskShapingSchema = z.object({
     bytes: z.number().int().nonnegative(),
     reason: z.string().max(SHAPING_LIMITS.reasonChars),
   }).optional(),
+  /**
+   * Set when the task had two or more repositories and a selector or router was compared across
+   * them: what was kept, what was left out and which repository could not be compared. Absent for
+   * a task with one repository or none, which records exactly what it did before this existed.
+   */
+  overlap: ShapingOverlapSchema.optional(),
 });
 export type TaskShaping = z.output<typeof TaskShapingSchema>;
 
@@ -2216,7 +2295,8 @@ export function summariseShaping(input: {
   };
 }
 
-const OUTCOME_WORDS: Record<ShapingOutcome, string> = {
+/** Each outcome in words that follow a shaper's name: `Acme guidance timed out`. */
+export const OUTCOME_WORDS: Record<ShapingOutcome, string> = {
   ok: "answered",
   degraded: "reported degraded",
   failed: "failed",
@@ -2238,6 +2318,21 @@ function skillsClause(summary: TaskShaping): string {
 }
 
 /**
+ * How many entries and skills a comparison of the task's repositories left out. Zero for a task
+ * with one repository, and for a comparison that left nothing out, which has nothing to say that
+ * the launch's own line does not.
+ */
+export function shapingOverlapLeftOutCount(overlap: ShapingOverlap | undefined): number {
+  return overlap ? overlap.leftOut + (overlap.skills?.leftOut ?? 0) : 0;
+}
+
+/** ` (left out 2 not shared by every repository)`, or nothing when the comparison left nothing out. */
+function overlapClause(summary: TaskShaping): string {
+  const left = shapingOverlapLeftOutCount(summary.overlap);
+  return left === 0 ? "" : `, left out ${left} not shared by every repository`;
+}
+
+/**
  * One line for a task read, such as `degraded: guidance-service timed out; 0 entries`. A launch
  * that announced routed skills names them, as in `ok: 3 entries from 2 shapers, 2 skills (ship,
  * retro)`; one that announced none reads exactly as it did before routing existed.
@@ -2245,11 +2340,86 @@ function skillsClause(summary: TaskShaping): string {
 export function shapingSummaryLine(summary: TaskShaping): string {
   const entries = `${summary.entries} ${summary.entries === 1 ? "entry" : "entries"}`;
   if (summary.state === "ok") {
-    return `ok: ${entries} from ${summary.shapers.length} ${summary.shapers.length === 1 ? "shaper" : "shapers"}${skillsClause(summary)}${summary.truncated ? ", truncated" : ""}`;
+    return `ok: ${entries} from ${summary.shapers.length} ${summary.shapers.length === 1 ? "shaper" : "shapers"}${skillsClause(summary)}${overlapClause(summary)}${summary.truncated ? ", truncated" : ""}`;
   }
   const problems = summary.shapers.filter((shaper) => shaper.outcome !== "ok")
     .map((shaper) => `${shaper.id} ${OUTCOME_WORDS[shaper.outcome]}`);
-  return `degraded: ${problems.join(", ")}; ${entries}${skillsClause(summary)}`;
+  return `degraded: ${problems.join(", ")}; ${entries}${skillsClause(summary)}${overlapClause(summary)}`;
+}
+
+/** "both repositories" for two, "all 3 repositories" for more. */
+function repositoriesPhrase(count: number): string {
+  return count === 2 ? "both repositories" : `all ${count} repositories`;
+}
+
+/**
+ * The repositories a comparison covered: "both repositories" or "all 3 repositories" when it
+ * covered every one of the task's, and their names (`billing-api and ledger`) when a selector was
+ * scoped to some of them or a repository's answer could not be used, so the sentence never claims
+ * more than was compared.
+ */
+function scopePhrase(names: readonly string[], total: number): string {
+  if (names.length >= total) return repositoriesPhrase(total);
+  return names.length > 2 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join(" and ");
+}
+
+/**
+ * One comparison's sentence: `Kept 3 entries that match both repositories, left out 2.` With a
+ * single repository to compare there is nothing to match, so it is `Kept 3 entries chosen for
+ * billing-api alone, left out 0.`
+ */
+function comparisonSentence(count: number, noun: [string, string], verb: [string, string], names: readonly string[], total: number, leftOut: number): string {
+  const counted = `${count} ${count === 1 ? noun[0] : noun[1]}`;
+  if (names.length === 1 && total > 1) return `Kept ${counted} chosen for ${names[0]} alone, left out ${leftOut}.`;
+  return `Kept ${counted} that ${count === 1 ? verb[0] : verb[1]} ${scopePhrase(names, total)}, left out ${leftOut}.`;
+}
+
+/**
+ * What comparing the task's repositories came to, in plain words, or null when nothing was
+ * compared. The one place the card, the viewer, the dry run and the PR's captures take their
+ * sentence from, such as `Kept 3 entries that match both repositories, left out 2.` Each distinct
+ * set of repositories the selectors were compared over has its own sentence, so a selector scoped
+ * to two of three repositories says `billing-api and ledger`, not "all 3".
+ */
+export function shapingOverlapWords(record: Pick<TaskShaping, "overlap" | "shapers">): string | null {
+  const overlap = record.overlap;
+  if (!overlap) return null;
+  const total = overlap.repositories.length;
+  const sentences: string[] = [];
+  const skills = overlap.skills;
+  // A record from before scopes existed has the task-wide totals alone.
+  const scopes = overlap.scopes ?? [{ repositories: overlap.repositories, kept: overlap.kept, leftOut: overlap.leftOut }];
+  for (const scope of scopes) {
+    // A comparison that saw no entries says nothing about them when it did compare skills.
+    if (scope.kept === 0 && scope.leftOut === 0 && skills) continue;
+    sentences.push(comparisonSentence(scope.kept, ["entry", "entries"], ["matches", "match"], scope.repositories, total, scope.leftOut));
+  }
+  if (skills) {
+    const compared = skills.repositories ?? overlap.repositories;
+    // Every router call failed or could not be counted, so there is nothing to say was kept or left out.
+    sentences.push(compared.length === 0
+      ? "No repository could be compared for skills."
+      : comparisonSentence(skills.kept, ["skill", "skills"], ["routes for", "route for"], compared, total, skills.leftOut));
+  }
+  if (overlap.uncounted.length > 0) {
+    const label = (id: string) => record.shapers.find((shaper) => shaper.id === id)?.label ?? id;
+    const byRepository = new Map<string, string[]>();
+    for (const entry of overlap.uncounted) {
+      byRepository.set(entry.repository, [...(byRepository.get(entry.repository) ?? []), `${label(entry.shaper)} ${entry.because}`]);
+    }
+    sentences.push(`Not compared: ${[...byRepository].map(([repository, causes]) => `${repository} (${causes.join(", ")})`).join("; ")}.`);
+  }
+  return sentences.join(" ");
+}
+
+/** What was left out, one phrase each: `Go style (only demo-repo)`, then each skill. For a list under the sentence. */
+export function shapingOverlapLeftOut(overlap: ShapingOverlap | undefined): string[] {
+  if (!overlap) return [];
+  const only = (names: readonly string[]) => `only ${names.join(", ")}`;
+  const entries = overlap.left.map((entry) => `${entry.title ?? entry.id} (${only(entry.selectedFor)})`);
+  const skills = (overlap.skills?.left ?? []).map((skill) => `${skill.name} (${only(skill.routedFor)})`);
+  const unlisted = overlap.leftOut + (overlap.skills?.leftOut ?? 0) - overlap.left.length - (overlap.skills?.left.length ?? 0);
+  return [...entries, ...skills, ...(unlisted > 0 ? [`${unlisted} more`] : [])];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2269,6 +2439,18 @@ export interface BudgetItem {
    * fits.
    */
   keys?: readonly string[];
+  /**
+   * Items that say the same thing for different parts, such as one entry that two repositories of
+   * a task chose in the same words, are one delivery. Each is allocated where its own source puts
+   * it, so each source's priorities hold. A later one with the same `key` does not take room of its
+   * own: it joins the kept one, adding its `part` and costing only what the longer heading
+   * (`overheadFor`, given every part) adds, so the words are said once for all of them. If that does
+   * not fit, whether for the total, the group or the per-entry cap, the copy is dropped and recorded
+   * as cut, never said again beside the one already kept. A later copy is allocated as an item of its
+   * own only while no earlier copy was kept. The `keys` of each item still de-duplicate it within
+   * its own part.
+   */
+  share?: { key: string; part: string; overheadFor: (parts: readonly string[]) => number };
 }
 
 export interface BudgetSlot<T extends BudgetItem> {
@@ -2278,6 +2460,10 @@ export interface BudgetSlot<T extends BudgetItem> {
   bytes: number;
   truncated: boolean;
   omittedBytes: number;
+  /** The parts the item was kept for: its own, and those that joined it. Only for an item that has `share`. */
+  parts?: string[];
+  /** The later items that joined this one, so what is true of any copy (such as a truncation flag) is not lost. */
+  joined?: T[];
 }
 
 export interface BudgetAllocation<T extends BudgetItem> {
@@ -2310,9 +2496,30 @@ export function allocateBudget<T extends BudgetItem>(
   const dropped: { item: T; bytes: number }[] = [];
   const groups = new Map<string, number>();
   const claimed = new Set<string>();
+  const shared = new Map<string, BudgetSlot<T>>();
   let used = 0;
   for (const item of items) {
     if (item.keys?.some((key) => claimed.has(key))) continue;
+    const into = item.share ? shared.get(item.share.key) : undefined;
+    if (into && item.share && !into.parts!.includes(item.share.part)) {
+      // The same words, for another part: they join the delivery that already has them.
+      const parts = [...into.parts!, item.share.part];
+      const extra = Math.max(0, item.share.overheadFor(parts) - item.share.overheadFor(into.parts!));
+      const groupSoFar = groups.get(item.group) ?? 0;
+      if (used + extra <= totalBytes && groupSoFar + extra <= item.groupBytes && into.bytes + extra <= limits.entryBytes) {
+        into.parts = parts;
+        into.joined = [...(into.joined ?? []), item];
+        into.bytes += extra;
+        used += extra;
+        groups.set(item.group, groupSoFar + extra);
+        for (const key of item.keys ?? []) claimed.add(key);
+        continue;
+      }
+      // These words are already delivered, and the longer heading does not fit. Saying them again as
+      // an entry of their own would deliver the same body twice, so this part is left without them.
+      dropped.push({ item, bytes: utf8Length(item.body) });
+      continue;
+    }
     const overhead = Math.max(0, item.overhead ?? 0);
     const full = utf8Length(item.body);
     const groupUsed = groups.get(item.group) ?? 0;
@@ -2336,7 +2543,9 @@ export function allocateBudget<T extends BudgetItem>(
     used += bytes;
     groups.set(item.group, groupUsed + bytes);
     for (const key of item.keys ?? []) claimed.add(key);
-    kept.push({ item, body, bytes, truncated: omittedBytes > 0, omittedBytes });
+    const slot: BudgetSlot<T> = { item, body, bytes, truncated: omittedBytes > 0, omittedBytes, ...(item.share ? { parts: [item.share.part] } : {}) };
+    kept.push(slot);
+    if (item.share && !shared.has(item.share.key)) shared.set(item.share.key, slot);
   }
   return { kept, dropped, bytes: used };
 }
@@ -2556,13 +2765,107 @@ export function shapingCountsLabel(record: TaskShaping): string {
 }
 
 /**
- * The chip's words for a record that is not degraded: "Context: 3 entries", "Context: 3 entries,
- * 2 skills" once routed skills were announced, or "Skills: 2" when only skills were.
+ * A step's time in the words every shaping surface uses: "812 ms" below a second, "1.2 s" above.
+ * One format serves the conversation line and the viewer, so the two cannot disagree.
  */
-export function shapingChipLabel(record: TaskShaping): string {
-  const skills = announcedSkills(record).length;
-  if (skills === 0 || record.entries > 0) return `Context: ${shapingCountsLabel(record)}`;
-  return `Skills: ${skills}`;
+export function formatShapingDuration(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${Math.round(ms / 100) / 10} s`;
+}
+
+/** The longest a shaper's label or version is drawn in a line, so one long free-text value cannot take it over. */
+const TEASER_LABEL_CHARS = 48;
+const TEASER_VERSION_CHARS = 32;
+
+function clipped(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** "label version", the version as the shaper wrote it: never prefixed, never reworded. */
+function shaperWho(shaper: Pick<ShapingShaperSummary, "label" | "version">): string {
+  const label = clipped(shaper.label, TEASER_LABEL_CHARS);
+  return shaper.version ? `${label} ${clipped(shaper.version, TEASER_VERSION_CHARS)}` : label;
+}
+
+/** "A v1 and B v2", or "A v1, B v2 and 3 more": at most two names, then how many are left. */
+function nameList(names: readonly string[]): string {
+  if (names.length <= 2) return names.join(" and ");
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
+
+/** Who added something to a launch, with what verb, and how much: or null when nothing was added. */
+function addedBy(record: TaskShaping): { who: string; verb: "added" | "routed"; counts: string } | null {
+  const skills = announcedSkills(record);
+  const named = skills.length > 0 ? `${skillsLabel(skills.length)} (${skills.map((skill) => skill.name).join(", ")})` : null;
+  if (record.entries === 0 && named === null) return null;
+  if (record.entries > 0) {
+    const keepers = record.shapers.filter((shaper) => shaper.entries > 0);
+    const who = keepers.length > 0 ? nameList(keepers.map(shaperWho)) : "Task shaping";
+    return { who, verb: "added", counts: [shapingEntriesLabel(record.entries), ...(named ? [named] : [])].join(", ") };
+  }
+  // A skills-only launch is led by the routers that named the skills.
+  const routers = [...new Set(skills.map((skill) => skill.shaper))].map((id) => {
+    const shaper = record.shapers.find((candidate) => candidate.id === id);
+    return shaper ? shaperWho(shaper) : clipped(id, TEASER_LABEL_CHARS);
+  });
+  return { who: nameList(routers), verb: "routed", counts: named! };
+}
+
+/**
+ * The words for a record, as parts a surface may draw or leave out. `who`, `verb` and `counts` say
+ * "Shared context v0.3.0" "added" "4 entries, 2 skills (a, b)"; each is its own field, so a surface
+ * that wants the count without the verb reads it instead of cutting it out of a sentence.
+ */
+export interface ShapingTeaser {
+  /** Why a degraded launch was degraded, or null for an OK one. */
+  reason: string | null;
+  /** The shapers that added (or routed) something, as "label version"; null when a degraded launch added nothing. */
+  who: string | null;
+  /** "added" for entries, "routed" for a skills-only launch; null when a degraded launch added nothing. */
+  verb: "added" | "routed" | null;
+  /** What came back: "4 entries", "4 entries, 2 skills (a, b)" or "2 skills (a, b)"; null when a degraded launch added nothing. */
+  counts: string | null;
+  /** The delivered section's size, or "" for a degraded launch that added nothing. */
+  size: string;
+  /** The whole step's time, or "" for a degraded launch that added nothing. */
+  duration: string;
+  truncated: boolean;
+  /** The parts joined: "Shared context (sign-in) v0.3.0 added 4 entries · 3.2 KiB · 900 ms". */
+  text: string;
+}
+
+/**
+ * The conversation line's words for a record, from the record alone: who answered and what came
+ * back. A degraded launch leads with the reason, followed by whichever shapers still added
+ * something, and draws its size and time only when something was added. An OK launch that added
+ * nothing reads "Task shaping added 0 entries". The Claude Code pane's row reads
+ * `shapingTeaserDetail`: the same parts without the size and the time.
+ */
+export function shapingTeaser(record: TaskShaping): ShapingTeaser {
+  const added = addedBy(record);
+  const degraded = record.state === "degraded";
+  const showFigures = !degraded || added !== null;
+  const size = showFigures ? formatBytes(record.bytes) : "";
+  const duration = showFigures ? formatShapingDuration(record.durationMs) : "";
+  const reason = degraded ? shapingDegradedReason(record) : null;
+  const who = added?.who ?? (degraded ? null : "Task shaping");
+  const verb = added?.verb ?? (degraded ? null : "added");
+  const counts = added?.counts ?? (degraded ? null : shapingEntriesLabel(0));
+  const clause = who && verb && counts ? `${who} ${verb} ${counts}` : null;
+  const text = [reason, clause, size, duration, ...(record.truncated ? ["truncated"] : [])].filter(Boolean).join(" · ");
+  return { reason, who, verb, counts, size, duration, truncated: record.truncated, text };
+}
+
+/**
+ * The pane's detail for its Task context row: the teaser without the size and time, which the row
+ * already shows on its right. The counts come first and the verb is left out ("4 entries · Shared
+ * context v0.3.0"), unlike the conversation line: the row's label column leaves a 48 column dock
+ * about 13 characters, and the pane clips the end of a detail, so what is lost there is the
+ * shaper's name and never how much came back. A degraded launch still leads with its reason.
+ */
+export function shapingTeaserDetail(record: TaskShaping): string {
+  const { reason, who, verb, counts } = shapingTeaser(record);
+  if (reason !== null) return ["degraded", reason, ...(who && verb && counts ? [`${who} ${verb} ${counts}`] : [])].join(" · ");
+  return `${counts} · ${who}`;
 }
 
 /** The reason a degraded record is degraded, in one sentence for a tooltip or a marker. */
@@ -2590,8 +2893,22 @@ export const ShapingTestRequestSchema = z.object({
   id: z.string().min(1).max(64),
   /** The revision the config view reported to the sender; the dry run is refused if the entry has changed. */
   expect: ShapingRevisionSchema.optional(),
+  /**
+   * For a shaper found in the shapers folder: the SHA-256 of the manifest the sender showed. The
+   * dry run is refused once the folder holds another manifest for the id, or a registered shaper
+   * has taken the id, as switching it on is.
+   */
+  manifest: ShaperManifestHashSchema.optional(),
   /** An absolute path to a local repository checkout. */
   repository: z.string().min(1).max(4096).refine((value) => value.startsWith("/"), { message: "The repository is an absolute path." }),
+  /**
+   * More checkouts to run the same shaper against, as additional repositories of the one task, so
+   * a dry run can show what is kept when several repositories are compared. Absent, the dry run is
+   * the single-repository run it always was.
+   */
+  additionalRepositories: z.array(
+    z.string().min(1).max(4096).refine((value) => value.startsWith("/"), { message: "A repository is an absolute path." }),
+  ).max(SHAPING_LIMITS.repositories - 1).optional(),
   prompt: z.string().max(SHAPING_LIMITS.taskChars).optional(),
   kind: z.string().min(1).max(64).optional(),
   /** The harness a router's skills are rendered for. Absent, the section is shown as Claude would receive it. */

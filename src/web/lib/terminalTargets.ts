@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { TerminalTargetView } from "@shared/terminal.ts";
+import { terminalPreviewsKey } from "@shared/terminal-previews.ts";
+import { useFeatureFlagLookup } from "../useFeatureFlag.ts";
 import { fetchTerminalTargets } from "./api.ts";
 
 /**
@@ -28,12 +30,15 @@ let inFlight: Promise<TerminalTargetView[] | null> | null = null;
  * answer into `cached`, and clears the `inFlight` belonging to the newer one.
  */
 let generation = 0;
+/** The preview flags the memo was filled under; the daemon omits a preview whose flag is off. */
+let memoPreviews: string | null = null;
 
 /** Drop the memo, so a test - or a manual refresh - starts from nothing. */
 export function forgetTerminalTargets(): void {
   generation += 1;
   cached = null;
   inFlight = null;
+  memoPreviews = null;
 }
 
 /**
@@ -42,7 +47,12 @@ export function forgetTerminalTargets(): void {
  */
 export async function loadTerminalTargets(
   read: typeof fetchTerminalTargets = fetchTerminalTargets,
+  previews = "",
 ): Promise<TerminalTargetView[] | null> {
+  if (memoPreviews !== previews) {
+    if (memoPreviews !== null) forgetTerminalTargets();
+    memoPreviews = previews;
+  }
   if (cached && Date.now() - cached.at < TTL_MS) return cached.targets;
   const mine = generation;
   inFlight ??= read().then((result) => {
@@ -75,20 +85,21 @@ export interface TerminalTargetsState {
  * default - reads once and keeps the TTL, which is what every other consumer wants.
  */
 export function useTerminalTargets(revision = 0): TerminalTargetsState {
+  const previews = terminalPreviewsKey(useFeatureFlagLookup());
   const [state, setState] = useState<TerminalTargetsState>(() => ({
-    targets: cached?.targets ?? null,
+    targets: memoPreviews === previews ? cached?.targets ?? null : null,
     failed: false,
   }));
   useEffect(() => {
     let live = true;
     if (revision > 0) forgetTerminalTargets();
-    void loadTerminalTargets().then((targets) => {
+    void loadTerminalTargets(fetchTerminalTargets, previews).then((targets) => {
       if (live) setState({ targets, failed: targets === null });
     });
     return () => {
       live = false;
     };
-  }, [revision]);
+  }, [revision, previews]);
   return state;
 }
 

@@ -12,10 +12,15 @@ import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
 import {
   INTENT_KEPT_RATIONALE,
   INTENT_NOTICE_LEAD,
+  INTENT_PROPOSAL_ACCEPT,
   INTENT_PROPOSAL_DECISION,
+  INTENT_PROPOSAL_KEEP,
+  INTENT_UNCHANGED_RATIONALE,
   isIntentProposalReview,
+  sameIntentWording,
   type SessionIntentChange,
 } from "../src/shared/intent.ts";
+import { INTENT_MAX } from "../src/shared/protocol.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 import { deferred } from "./helpers/deferred.ts";
@@ -34,12 +39,14 @@ const { ReviewManager } = await import("../src/server/reviews.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const proposals = await import("../src/server/intent/proposals.ts");
 const { parseIntentSummaryReply, startIntentSummaries, summarizeIntentChange } = await import("../src/server/intent/summary.ts");
+const { FOREIGN_BLOCKLIST, PLAIN_LEXICON_WORDS } = await import("../src/server/intent/english-lexicon.ts");
 const { allLlmRunners } = await import("../src/server/llm/index.ts");
 const { editIntent } = await import("../src/server/intent/edit.ts");
 const { readSessionIntent } = await import("../src/server/intent/read.ts");
 const { setIntentStopAsking } = await import("../src/server/intent/stop-asking.ts");
 const { bindIntentNoticeOutbox } = await import("../src/server/intent/notice.ts");
 const { classifyPending } = await import("../src/server/foreman/pending.ts");
+const { clampPromptWithin } = await import("../src/server/util/prompt-text.ts");
 const { reviewShapeOf } = await import("../src/server/home-dispatch/approval.ts");
 
 after(() => {
@@ -168,23 +175,442 @@ test("intent comparison uses the Goal job's default Haiku model, sends both text
   assert.equal(calls[0]?.model, "claude-haiku-4-5");
   assert.ok(calls[0]?.prompt.includes(JSON.stringify(current)));
   assert.ok(calls[0]?.prompt.includes(JSON.stringify(proposed)));
+  assert.match(calls[0]?.prompt ?? "", /\bin plain English\b/);
+  assert.doesNotMatch(calls[0]?.prompt ?? "", /\buser's language\b/i);
   assert.equal(await summarizeIntentChange(current + "!", proposed, signal), null);
   assert.equal(await summarizeIntentChange(current, proposed + "!", signal), null);
   assert.equal(calls.length, 1);
 });
 
-test("intent summary parser accepts explicit abstention and rejects missing or invalid summaries", () => {
+test("intent summary parser applies English heuristic checks and literal exemptions across sampled replies", () => {
   assert.deepEqual(parseIntentSummaryReply('{"summary":null}'), { summary: null });
   assert.equal(parseIntentSummaryReply("{}"), null);
-  for (const summary of [false, "  ", "first\nsecond", "x".repeat(281)]) {
-    assert.equal(parseIntentSummaryReply(JSON.stringify({ summary })), null);
+  for (const invalid of [false, "  ", "first\nsecond", "x".repeat(281)]) {
+    assert.equal(parseIntentSummaryReply(JSON.stringify({ summary: invalid })), null);
+  }
+  const cases: Array<{ label: string; summary: string; accept: boolean }> = [
+    // Non-letter replies pass; any unquoted non-Latin letter in prose is rejected even alongside mostly English text.
+    { label: "nonblank reply with no letters", summary: "123 -> 456", accept: true },
+    { label: "English sentence with trailing CJK prose", summary: "Keep daily alerts enabled. 停止通知。", accept: false },
+    { label: "English sentence with trailing CJK punctuation", summary: "Keep daily alerts enabled。", accept: false },
+    { label: "unquoted Cyrillic term in English sentence", summary: "Filter out **Привет** fixtures in backlog search.", accept: false },
+    { label: "Russian prose", summary: "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи**.", accept: false },
+    { label: "Russian prose with English filename", summary: "Обновить ReviewModal.tsx: поиск в бэклоге должен учитывать спящие задачи.", accept: false },
+    { label: "CJK prose", summary: "将搜索范围扩展到**休眠任务**。", accept: false },
+    // Valid technical and everyday English summaries pass directly.
+    { label: "valid technical English summary Rotate encryption keys", summary: "Rotate encryption keys.", accept: true },
+    { label: "valid English summary with verb Support and compound object client certificates", summary: "Support client certificates.", accept: true },
+    { label: "valid software performance English summary Reduce UI jank", summary: "Reduce UI jank.", accept: true },
+    { label: "valid English summary with capitalized software tool name Jest", summary: "Run Jest before publishing.", accept: true },
+    { label: "valid English summary with possessive software tool name Jest's", summary: "Use Jest's watch mode locally.", accept: true },
+    { label: "valid English summary with unlisted technology name Java", summary: "Add Java support.", accept: true },
+    { label: "valid English summary with conjunction-joined unlisted names", summary: "Add Java and Kotlin support.", accept: true },
+    { label: "valid English summary with comma-listed unlisted names", summary: "Add Java, Kotlin, and Scala support.", accept: true },
+    { label: "valid English summary with sentence-initial unlisted name without source", summary: "Java support is now required.", accept: true },
+    { label: "valid English summary with unlisted proper names and acronym", summary: "Migrate JVM auth from Okta to Keycloak.", accept: true },
+    { label: "TitleCase Danish clause with more unlisted words than English words rejected", summary: "Include Beskeden Straks.", accept: false },
+    { label: "valid English summary with ARIA and TODO", summary: "Preserve ARIA roles and resolve TODO comments.", accept: true },
+    { label: "lowercase Polish jest stays rejected in prose", summary: "Daily alerts jest active.", accept: false },
+    { label: "French cognate phrase Service client rejected", summary: "Service client.", accept: false },
+    { label: "French shared-vocabulary 3-word phrase Import direct possible rejected without source", summary: "Import direct possible.", accept: false },
+    { label: "French shared-vocabulary 3-word phrase Action collective possible rejected without source", summary: "Action collective possible.", accept: false },
+    { label: "French second clause with shared pronoun on isolated after valid English lead-in", summary: "Keep daily alerts active: on vote.", accept: false },
+    { label: "French comma-separated clause after English lead-in rejected", summary: "Keep daily alerts active, action collective possible.", accept: false },
+    { label: "French no-space comma-separated clause after English lead-in rejected", summary: "Keep daily alerts active,action collective possible.", accept: false },
+    { label: "French parenthesized clause after English lead-in rejected", summary: "Keep daily alerts active (action collective possible).", accept: false },
+    { label: "French bracketed clause after English lead-in rejected", summary: "Keep daily alerts active [action collective possible].", accept: false },
+    { label: "French slash-separated clause after English lead-in rejected", summary: "Keep daily alerts active / action collective possible.", accept: false },
+    { label: "French conjunction-joined clause after English lead-in rejected", summary: "Keep daily alerts active and action collective possible.", accept: false },
+    { label: "French bold conjunction-joined clause after English lead-in rejected", summary: "Keep daily alerts active and **action collective possible**.", accept: false },
+    { label: "French comma-and conjunction-joined clause rejected", summary: "Keep daily alerts active, and action collective possible.", accept: false },
+    { label: "French two-word phrase service client after conjunction rejected", summary: "Keep daily alerts active and service client.", accept: false },
+    { label: "French two-word clause on vote after conjunction rejected", summary: "Keep daily alerts active and on vote.", accept: false },
+    { label: "French two-word phrase service client after determiner rejected", summary: "Keep the daily alerts and service client.", accept: false },
+    { label: "French two-word phrase formation continue after determiner rejected", summary: "Keep the daily alerts and formation continue.", accept: false },
+    { label: "French two-word clause on vote after determiner rejected", summary: "Keep the daily alerts and on vote.", accept: false },
+    { label: "French two-word clause on ignore after conjunction rejected", summary: "Keep daily alerts active and on ignore.", accept: false },
+    { label: "French two-word clause on ignore after colon rejected", summary: "Keep daily alerts active: on ignore.", accept: false },
+    { label: "ordinary English use of ignore accepted", summary: "Keep daily alerts active and ignore weekends.", accept: true },
+    { label: "English conjunction-joined summary with permit verb accepted", summary: "Keep daily alerts active and **permit collective action**.", accept: true },
+    { label: "French cognate second clause Message important rejected", summary: "Keep daily alerts active. Message important.", accept: false },
+    { label: "HTML attribute carrying French exception rejected", summary: 'Keep daily alerts active <span title="sauf dimanche">.', accept: false },
+    { label: "unverified dotted French phrase inside quotes rejected", summary: 'Keep daily alerts active, "sauf.dimanche".', accept: false },
+    { label: "valid English words inside quotes accepted", summary: 'Keep "read only" mode enabled.', accept: true },
+    { label: "valid short English summary Send daily alerts", summary: "Send daily alerts.", accept: true },
+    { label: "valid short English summary Block guest access", summary: "Block guest access.", accept: true },
+    { label: "valid short English summary Send invoices quarterly", summary: "Send invoices quarterly.", accept: true },
+    { label: "valid English summary with per and met and over", summary: "Enforce one pull request per repository over retries until checks are met.", accept: true },
+    { label: "valid short imperative English summary Skip empty lines", summary: "Skip empty lines.", accept: true },
+    { label: "valid technical English with identifiers and acronyms", summary: "Throttle webhook retries, enforce mTLS certificates, and validate HMAC-SHA256 signatures.", accept: true },
+    { label: "valid English with hyphenated compound and contraction", summary: "Don't allow read-only sessions to skip two-factor authentication.", accept: true },
+    { label: "valid English with modern software terms", summary: "Preserve backwards compatibility for legacy plugins and pin lockfiles during offline builds.", accept: true },
+    { label: "valid English with calendar terms", summary: "Pause scheduled reminders on weekends and holidays.", accept: true },
+    // Sampled foreign and mixed-language Latin-script replies (Danish, French, German, Spanish, Romanian) are rejected.
+    { label: "English sentence with trailing Danish clause", summary: "Keep the door closed and lås den.", accept: false },
+    { label: "English sentence with trailing French constraint", summary: "Keep daily alerts active, sauf dimanche.", accept: false },
+    { label: "English sentence with unverified single backticked French word", summary: "Keep daily alerts active, `dimanche`.", accept: false },
+    { label: "all-caps English sentence with French constraint", summary: "KEEP DAILY ALERTS ACTIVE, SAUF DIMANCHE.", accept: false },
+    { label: "English sentence with Spanish conjunction y", summary: "Send daily alerts y weekly alerts.", accept: false },
+    { label: "missing space before capitalized foreign word", summary: "Keep daily alerts enabled.Dimanche.", accept: false },
+    { label: "Danish mixed sentence Daily alerts virker stadig", summary: "Daily alerts virker stadig.", accept: false },
+    { label: "Spanish mixed sentence Daily alerts quedan habilitadas", summary: "Daily alerts quedan habilitadas.", accept: false },
+    { label: "French sentence with English Daily alerts", summary: "Daily alerts restent actifs.", accept: false },
+    { label: "German sentence with English Daily alerts", summary: "Daily alerts bleiben unverändert.", accept: false },
+    { label: "French sentence with English read only", summary: "Le read only restera obligatoire.", accept: false },
+    { label: "Romanian sentence with shared word Include", summary: "Include doar sarcinile inactive.", accept: false },
+    { label: "Danish reply with shared imperative Send", summary: "Send beskeden straks.", accept: false },
+    { label: "Danish reply with non-ASCII word", summary: "Hold døren lukket.", accept: false },
+    { label: "German reply with English loanword Updates", summary: "Neue Updates erscheinen sofort.", accept: false },
+    { label: "French reply with English cognate document", summary: "Importer un document.", accept: false },
+    { label: "French reply with one accent", summary: "Notifications désormais actives.", accept: false },
+    { label: "French unaccented reply Notifications actives", summary: "Notifications actives.", accept: false },
+    { label: "short unaccented French reply", summary: "Activer les notifications.", accept: false },
+    { label: "unaccented non-English reply", summary: "Notificaciones activas.", accept: false },
+    { label: "single foreign word in English sentence", summary: "Enable the les.", accept: false },
+    { label: "French elision rejected", summary: "Enable l’objectif.", accept: false },
+    { label: "unquoted accented word in English prose", summary: "Enable the new activé.", accept: false },
+    { label: "French guillemets outside code", summary: "Enable the « read only » option.", accept: false },
+    { label: "French prose quoting English feature name", summary: "Le mode « read only » est activé.", accept: false },
+    { label: "French prose with unquoted English hits", summary: "Le mode read only est activé.", accept: false },
+    { label: "fully curly-quoted French sentence with no outside prose", summary: "“La recherche doit inclure les tâches en veille.”", accept: false },
+    { label: "fully double-quoted French sentence with no outside prose", summary: '"La recherche doit inclure les tâches en veille."', accept: false },
+    // Explicit non-prose exceptions, each isolated so removing its rule flips the verdict.
+    { label: "backticked code identifier exclusion", summary: "Keep `la_recherche_taches` literal.", accept: true },
+    { label: "backticked CLI flag exclusion", summary: "Pass `--no-verify` during local checks.", accept: true },
+    { label: "unverified backticked Cyrillic term rejected without source literal", summary: "Filter out `Привет` fixtures in backlog search.", accept: false },
+    { label: "ASCII root-path Markdown link and bare HTML tag exclusion", summary: "Add **diagrams** to [the guide](/guide) with ![overview](/overview.png) and <em>captions</em>.", accept: true },
+    { label: "non-URL French Markdown link destination rejected", summary: "Keep the [guide](la-recherche-dans-les-tâches) literal.", accept: false },
+    { label: "HTML tag with French attribute rejected", summary: "Keep <input placeholder=la-recherche-dans-les-tâches> literal.", accept: false },
+    { label: "ASCII multi-segment slash-path exclusion", summary: "Keep la/recherche/dans/les literal.", accept: true },
+    { label: "standalone URL exclusion", summary: "Keep https://la-recherche/dans-les literal.", accept: true },
+    { label: "unrecognized dotted non-extension phrase rejected", summary: "Keep la.recherche.dans.les literal.", accept: false },
+    { label: "dotted filename exclusion", summary: "Update ReviewModal.tsx to include hibernated tasks.", accept: true },
+    { label: "unverified double-quoted foreign phrase rejected without source literal", summary: 'Keep "la recherche dans les tâches" literal.', accept: false },
+    { label: "unverified curly-quoted foreign phrase rejected without source literal", summary: "Keep “la recherche dans les tâches” literal.", accept: false },
+    // Full multi-word Latin-script non-English sentences.
+    { label: "French sentence", summary: "La recherche doit inclure les tâches en veille.", accept: false },
+    { label: "Spanish sentence", summary: "La búsqueda en el backlog debe incluir las tareas hibernadas.", accept: false },
+    { label: "German sentence", summary: "Die Suche im Backlog muss pausierte Aufgaben einschließen.", accept: false },
+  ];
+  for (const { label, summary, accept } of cases) {
+    assert.deepEqual(
+      parseIntentSummaryReply(JSON.stringify({ summary })),
+      accept ? { summary } : null,
+      label,
+    );
+  }
+  // Delimited single-token source literals (quotes or backticks) are accepted ONLY when verified in sourceTexts;
+  // multi-word constraints (even when quoted in sourceTexts) are ALWAYS validated as prose.
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Filter out `Привет` fixtures in backlog search." }),
+      ["Filter out `Привет` fixtures in backlog search"],
+    ),
+    { summary: "Filter out `Привет` fixtures in backlog search." },
+  );
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: 'Keep "Привет" out of fixtures.' }),
+      ['Keep "Привет" out of fixtures.'],
+    ),
+    { summary: 'Keep "Привет" out of fixtures.' },
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Keep daily alerts active, “sauf dimanche.”" }),
+      ["Keep daily alerts active, “sauf dimanche”."],
+    ),
+    null,
+    "multi-word quoted constraint in source intent is never exempted",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: 'Keep daily alerts active, "sauf dimanche".' }),
+      ['Activer les alertes, "sauf dimanche".'],
+    ),
+    null,
+    "multi-word straight-quoted French constraint in source intent is never exempted",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Keep daily alerts active, `sauf dimanche`." }),
+      ["Keep daily alerts active, `sauf dimanche`."],
+    ),
+    null,
+    "multi-word backticked constraint is never exempted",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: '"Привет"' }),
+      ['Use "Привет" in fixtures'],
+    ),
+    null,
+    "verified single-token literal with no outside English prose is rejected",
+  );
+  // Cue-bearing fixtures isolating source-language detection and non-English source subsequence rejection:
+  // "Include active mode." passes standalone (has strict cue "include"), is rejected ONLY when echoed
+  // from a French source (isolating isTokenSubsequence), and is accepted when echoed from an English
+  // source containing an unlisted project name "Quxly" (isolating hasNonEnglishSourceText independence).
+  assert.deepEqual(
+    parseIntentSummaryReply(JSON.stringify({ summary: "Include active mode." })),
+    { summary: "Include active mode." },
+    "cue-bearing English phrase passes standalone",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Include active mode." }),
+      ["Configurer le Quxly dans le mode: include active mode."],
+    ),
+    null,
+    "cue-bearing phrase echoed from a French source is rejected by isTokenSubsequence",
+  );
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Include active mode." }),
+      ["Configure Quxly: include active mode."],
+    ),
+    { summary: "Include active mode." },
+    "unlisted project name Quxly in English source never misclassifies source as non-English",
+  );
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Let the process die." }),
+      ["Keep the process alive.", "Let the process die."],
+    ),
+    { summary: "Let the process die." },
+    "English source containing die is not misclassified as foreign and accepts matching English summary",
+  );
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Enable active mode." }),
+      ["Disable active mode for aux input.", "Enable active mode for aux input."],
+    ),
+    { summary: "Enable active mode." },
+    "single foreign marker word aux in an English source does not trigger foreign-source subsequence rejection",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Option active." }),
+    ),
+    null,
+    "bare shared-vocabulary fragment Option active fails the English cue check",
+  );
+  // Determiner-scoped two-word coordinated noun phrases pass when grounded in an English source,
+  // while ungrounded or French-sourced pairs (such as "formation continue") are rejected.
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Backlog search must **include hibernated tasks** in the board column and rail panel." }),
+      ["Searching in backlog does not filter hibernated tasks", "Searching in backlog must include hibernated tasks in the board column and rail panel."],
+    ),
+    { summary: "Backlog search must **include hibernated tasks** in the board column and rail panel." },
+    "English-source-grounded 2-word coordinated noun phrase and rail panel is accepted",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Keep the daily alerts and formation continue." }),
+      ["Keep the daily alerts active.", "Keep the daily alerts and add ongoing training."],
+    ),
+    null,
+    "ungrounded French pair formation continue after determiner is rejected on English sources",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Keep the daily alerts and formation continue." }),
+      ["Garder les alertes et la formation continue."],
+    ),
+    null,
+    "French-sourced pair formation continue is never grounded as an English coordinated noun phrase",
+  );
+  // Plain lexicon invariants checked on raw entries before Set deduplication: strictly sorted,
+  // unique, lowercase ASCII alphabetic, and disjoint from FOREIGN_BLOCKLIST.
+  for (let i = 0; i < PLAIN_LEXICON_WORDS.length; i++) {
+    const word = PLAIN_LEXICON_WORDS[i]!;
+    assert.match(word, /^[a-z]+$/);
+    assert.equal(FOREIGN_BLOCKLIST.has(word), false, `${word} must not overlap FOREIGN_BLOCKLIST`);
+    if (i > 0) assert.ok(PLAIN_LEXICON_WORDS[i - 1]! < word, `lexicon must be strictly sorted and unique at ${word}`);
+  }
+});
+
+test("summarizeIntentChange retries once for English, uses neutral English fallback, and respects cancellation", async (t) => {
+  const NEUTRAL = "Update the session intent with the **proposed wording**.";
+  // Verify the fixed fallback constant remains valid under the summary schema and English gate.
+  assert.deepEqual(parseIntentSummaryReply(JSON.stringify({ summary: NEUTRAL })), { summary: NEUTRAL });
+  // Focused end-to-end orchestration cases (language variants live in the parser test above).
+  const cases = [
+    {
+      label: "rejected initial reply recovers via English retry",
+      current: "Filter backlog",
+      proposed: "Filter backlog including hibernated tasks",
+      first: "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи**.",
+      second: "Backlog search must **include hibernated tasks**.",
+      expected: "Backlog search must **include hibernated tasks**.",
+    },
+    {
+      label: "conjunction-joined French clause first reply and slash-separated second reply fall back to neutral English",
+      current: "Keep daily alerts active for individual actions.",
+      proposed: "Keep daily alerts active and enable collective action.",
+      first: "Keep daily alerts active and **action collective possible**.",
+      second: "Keep daily alerts active / action collective possible.",
+      expected: NEUTRAL,
+    },
+    {
+      label: "explicit null abstention on retry without cancellation falls back to neutral English",
+      current: "Filter backlog",
+      proposed: "Filter backlog including hibernated tasks",
+      first: "Notifications désormais actives.",
+      second: null,
+      expected: NEUTRAL,
+    },
+    {
+      label: "neutral fallback stays neutral on a permission reversal and never leaks non-English source text",
+      current: "Operators may approve changes.",
+      proposed: "Operators may not approve changes. Aktifkan notifikasi.",
+      first: "Activer les notifications.",
+      second: "Activer les notifications.",
+      expected: NEUTRAL,
+    },
+  ];
+  for (const { label, current, proposed, first, second, expected } of cases) {
+    const prompts: string[] = [];
+    const mocks = allLlmRunners().map((runner) =>
+      t.mock.method(runner, "run", async (prompt: string) => {
+        prompts.push(prompt);
+        return JSON.stringify({ summary: prompts.length === 1 ? first : second });
+      }));
+    try {
+      const actual = await summarizeIntentChange(current, proposed, new AbortController().signal);
+      assert.equal(actual, expected, label);
+      assert.equal(prompts.length, 2, `${label} should make one English retry`);
+      assert.match(prompts[1] ?? "", /not in English/i);
+    } finally {
+      for (const m of mocks) m.mock.restore();
+    }
+  }
+
+  // Direct attempt-1 success: ordinary English, unlisted proper names, English source matching
+  // shared foreign spelling ("die"), and source-verified literals.
+  for (const [current, proposed, reply] of [
+    ["Keep existing encryption keys.", "Rotate encryption keys monthly.", "Rotate encryption keys."],
+    ["Keep existing runtimes.", "Add Java support.", "Add Java support."],
+    ["Keep the process alive.", "Let the process die.", "Let the process die."],
+    ['Keep "Привет" out of fixtures.', 'Keep "Привет" in test fixtures.', 'Keep "Привет" in test fixtures.'],
+  ] as const) {
+    const directPrompts: string[] = [];
+    const directMocks = allLlmRunners().map((runner) =>
+      t.mock.method(runner, "run", async (prompt: string) => {
+        directPrompts.push(prompt);
+        return JSON.stringify({ summary: reply });
+      }));
+    try {
+      const actual = await summarizeIntentChange(current, proposed, new AbortController().signal);
+      assert.equal(actual, reply);
+      assert.equal(directPrompts.length, 1);
+    } finally {
+      for (const m of directMocks) m.mock.restore();
+    }
+  }
+
+  // First-attempt provider errors or malformed non-JSON preserve the unavailable state (null)
+  // rather than showing a generic fallback under "AI summary".
+  for (const mode of ["throw", "malformed"] as const) {
+    const firstFailPrompts: string[] = [];
+    const firstFailMocks = allLlmRunners().map((runner) =>
+      t.mock.method(runner, "run", async (prompt: string) => {
+        firstFailPrompts.push(prompt);
+        if (mode === "throw") throw new Error("provider unavailable");
+        return "not json at all";
+      }));
+    try {
+      const actual = await summarizeIntentChange(
+        "Filter backlog",
+        "Filter backlog including hibernated tasks",
+        new AbortController().signal,
+      );
+      assert.equal(actual, null, mode);
+      assert.equal(firstFailPrompts.length, 1);
+    } finally {
+      for (const m of firstFailMocks) m.mock.restore();
+    }
+  }
+
+  const abortOnFirstFail = new AbortController();
+  const abortFailMocks = allLlmRunners().map((runner) =>
+    t.mock.method(runner, "run", async () => {
+      abortOnFirstFail.abort();
+      throw new Error("aborted");
+    }));
+  try {
+    const actual = await summarizeIntentChange(
+      "Filter backlog",
+      "Filter backlog including hibernated tasks",
+      abortOnFirstFail.signal,
+    );
+    assert.equal(actual, null);
+  } finally {
+    for (const m of abortFailMocks) m.mock.restore();
+  }
+
+  // Provider error thrown during the rewrite call with signal active falls back to the neutral English summary.
+  const errorPrompts: string[] = [];
+  const errorMocks = allLlmRunners().map((runner) =>
+    t.mock.method(runner, "run", async (prompt: string) => {
+      errorPrompts.push(prompt);
+      if (errorPrompts.length === 1) return JSON.stringify({ summary: "Neue Updates erscheinen sofort." });
+      throw new Error("provider unavailable");
+    }));
+  try {
+    const actual = await summarizeIntentChange(
+      "Filter backlog",
+      "Filter backlog including hibernated tasks",
+      new AbortController().signal,
+    );
+    assert.equal(actual, NEUTRAL);
+    assert.equal(errorPrompts.length, 2);
+  } finally {
+    for (const m of errorMocks) m.mock.restore();
+  }
+
+  // Cancellation after the initial non-English reply skips the rewrite and resolves to null.
+  const cancelBeforeRetry = new AbortController();
+  const beforeRetryPrompts: string[] = [];
+  const beforeRetryMocks = allLlmRunners().map((runner) =>
+    t.mock.method(runner, "run", async (prompt: string) => {
+      beforeRetryPrompts.push(prompt);
+      cancelBeforeRetry.abort();
+      return JSON.stringify({ summary: "Activer les notifications." });
+    }));
+  try {
+    const actual = await summarizeIntentChange("Keep notifications off", "Enable notifications", cancelBeforeRetry.signal);
+    assert.equal(actual, null);
+    assert.equal(beforeRetryPrompts.length, 1);
+  } finally {
+    for (const m of beforeRetryMocks) m.mock.restore();
+  }
+
+  // Cancellation during the English rewrite resolves to null after two calls instead of falling back.
+  const cancelDuringRetry = new AbortController();
+  const duringRetryPrompts: string[] = [];
+  const duringRetryMocks = allLlmRunners().map((runner) =>
+    t.mock.method(runner, "run", async (prompt: string) => {
+      duringRetryPrompts.push(prompt);
+      if (duringRetryPrompts.length === 1) return JSON.stringify({ summary: "Notifications désormais actives." });
+      cancelDuringRetry.abort();
+      return JSON.stringify({ summary: null });
+    }));
+  try {
+    const actual = await summarizeIntentChange("Keep notifications off", "Enable notifications", cancelDuringRetry.signal);
+    assert.equal(actual, null);
+    assert.equal(duringRetryPrompts.length, 2);
+  } finally {
+    for (const m of duringRetryMocks) m.mock.restore();
   }
 });
 
 test("intent summary publishes 280 characters and marks 281, internal newlines, blanks and null unavailable", async (t) => {
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
-  const limit = "Write ".padEnd(279, "a") + ".";
+  const limit = "Keep " + "clear ".repeat(45) + "docs.";
+  assert.equal(limit.length, 280);
   const replies = [limit, limit + "!", "First\nsecond", "First\rsecond", "  \t ", null];
   let calls = 0;
   for (const runner of allLlmRunners()) {
@@ -981,7 +1407,7 @@ test("under a grant a replace proceeds, an unclear is kept as steering, and a se
   assert.equal(proposals.proposeSessionIntent(registry, reviews, s, "Only format", "scope cut").kind, "filed");
 });
 
-test("a session nothing judges cannot propose, with the preview on or off", () => {
+test("a session nothing judges cannot propose, with the flag on or off", () => {
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
   const s = opened(registry, "unjudged");
@@ -1008,24 +1434,47 @@ test("an unjudged session's verdicts proceed as today, with or without a grant",
   assert.deepEqual(hooks.decide(fresh, { ...verdict, relationship: "unclear" }), { kind: "proceed" });
 });
 
-test("after a restart the open card still holds completion and the refiner still skips", () => {
+test("after upgrade only current proposals hold completion and pause classification, unless explicitly disabled", () => {
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
   const s = opened(registry, "restart");
   classifierCard(registry, reviews, s, "write the docs instead");
   const review = card(registry, s);
 
-  // A fresh daemon: the registry reloads pending reviews and Goals from the database.
-  const reborn = new Registry();
-  const again = reborn.registerSdkSession({ id: s.id, agent: "claude", name: s.name ?? "restart", cwd: s.cwd ?? "/wt/restart", agentSessionId: s.agentSessionId! });
+  const stale = opened(registry, "restart-stale");
+  classifierCard(registry, reviews, stale, "change the output");
+  const staleReview = card(registry, stale);
+  registry.applyIntentChange(stale.id, { patch: { objective: "Newer", objectiveVersion: 2 }, origin: "amend_auto", actor: "classifier" });
+
+  // Reopen the same saved conversation under two possible sets of preview-era choices.
+  function restart(overrides: Record<string, boolean>) {
+    db.setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: false, overrides });
+    db.closeDb();
+    const restored = new Registry();
+    for (const session of [s, stale]) {
+      restored.registerSdkSession({ id: session.id, agent: "claude", name: session.name!, cwd: session.cwd!, agentSessionId: session.agentSessionId! });
+    }
+    return restored;
+  }
+  const disabled = restart({ "editable-intent": false });
+  assert.equal(disabled.getReview(review.id)?.status, "pending");
+  assert.equal(disabled.openIntentProposal(noteKeyFor(s)), null);
+  assert.equal(disabled.completionHeldByQuestion(disabled.getSession(s.id)!), false);
+
+  const reborn = restart({ "relayed-goal-amendments": false });
+  const again = reborn.getSession(s.id)!;
   assert.equal(reborn.getReview(review.id)?.status, "pending");
   assert.equal(reborn.openIntentProposal(noteKeyFor(again))?.reviewId, review.id);
-  assert.equal(reborn.completionHeldByQuestion(reborn.getSession(again.id)!), true);
+  assert.equal(reborn.completionHeldByQuestion(again), true);
   assert.equal(proposals.refinerIntentHooks(reborn, new ReviewManager(reborn)).cardOpen(again), true);
+  assert.equal(reborn.getReview(staleReview.id)?.status, "pending");
+  assert.equal(reborn.completionHeldByQuestion(reborn.getSession(stale.id)!), false);
+  assert.equal(reborn.openIntentProposal(noteKeyFor(stale)), null);
   // And the daemon never queues a generic answer message for it.
   db.openDb().prepare("UPDATE reviews SET mcp_wait_detached_at = 1 WHERE id = ?").run(review.id);
   proposals.resolveIntentProposal(reborn, new ReviewManager(reborn), review.id, answer("keep"), "human", OPERATOR);
   assert.deepEqual(db.loadReviewContinuationCandidates(review.id), []);
+  assert.equal(reborn.completionHeldByQuestion(reborn.getSession(s.id)!), false);
 });
 
 // ---- review follow-ups (PR #2138) ---------------------------------------------------------
@@ -1318,4 +1767,294 @@ test("a judged session whose card cannot be filed keeps its intent instead of re
 test("an intent proposal row cannot be stored without its review id", () => {
   assert.throws(() => db.openDb().prepare(`INSERT INTO intent_proposals
     (review_id, note_key, session_id, source, objective_version, proposed, created_at) VALUES (NULL, 'k', 's', 'session', 1, 'x', 1)`).run());
+});
+
+// ---- the no-op rule: a proposal that does not change the intent's wording asks nobody ----
+
+test("wording is compared ignoring spacing and line endings, never the words or the handoff hold line", () => {
+  assert.equal(sameIntentWording("Ship the parser", "  Ship   the\tparser \n"), true);
+  assert.equal(sameIntentWording("Ship the parser\nand its docs", "Ship the parser\r\n\r\n\r\nand  its docs\r\n"), true);
+  assert.equal(sameIntentWording("Ship the parser", "Ship the lexer"), false);
+  assert.equal(sameIntentWording(`Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`, "Ship the parser"), false, "dropping the hold is a change");
+  assert.equal(sameIntentWording(`Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`, `Ship the parser\n  ${GOAL_OPERATOR_HANDOFF_ONLY}  `), true);
+  const code = "Run:\n```py\nif x:\n    go()\n```";
+  assert.equal(sameIntentWording(code, "Run:\n```py\nif x:\n  go()\n```"), false, "a code example keeps its indentation");
+  assert.equal(sameIntentWording(code, `${code}\n`), true);
+});
+
+test("a replace that leaves the intent's wording as it is files no card, with or without a grant, and keeps the version", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "noop-replace");
+  const same = classifierCard(registry, reviews, s, "keep going as planned", "replace", "  Ship   the parser\n");
+  assert.equal(same.kind, "steer");
+  assert.match(same.kind === "steer" ? same.rationale : "", new RegExp(`^${INTENT_UNCHANGED_RATIONALE}`));
+  assert.equal(registry.openIntentProposal(noteKeyFor(s)), null);
+  assert.deepEqual(registry.reviewsFor(s.id), [], "no review of any kind was filed");
+
+  const taskId = withTask(registry, s);
+  assert.equal(setIntentStopAsking(registry, taskId, s.id, true, { actor: "human", surface: "browser" }).ok, true);
+  const granted = classifierCard(registry, reviews, s, "keep going as planned again", "replace", "Ship the parser");
+  assert.equal(granted.kind, "steer", "under a grant the unchanged replace is steering, not a version bump");
+  assert.equal(registry.getGoal(s.id)?.objectiveVersion, 1);
+
+  // A replace with no text of its own has nothing to offer either: it is kept as steering.
+  const bare = opened(registry, "noop-replace-blank");
+  const blank = classifierCard(registry, reviews, bare, "and again", "replace", "   ");
+  assert.equal(blank.kind, "steer");
+  assert.match(blank.kind === "steer" ? blank.rationale : "", /^Kept, as no intent card could be filed:/);
+  assert.deepEqual(registry.reviewsFor(bare.id), []);
+});
+
+test("a replace that changes the wording, and an unclear verdict whose box holds the current intent, still ask", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const changed = opened(registry, "noop-contrast-changed");
+  assert.deepEqual(classifierCard(registry, reviews, changed, "write the docs instead"), { kind: "filed" });
+  assert.equal(card(registry, changed).intentProposal?.proposed, "Write the docs");
+
+  const unclear = opened(registry, "noop-contrast-unclear");
+  assert.deepEqual(classifierCard(registry, reviews, unclear, "maybe the docs?", "unclear"), { kind: "filed" });
+  const review = card(registry, unclear);
+  assert.equal(review.intentProposal?.proposed, "Ship the parser", "the box holds the current intent");
+  assert.equal(proposals.isInactiveIntentProposal(registry, review), false);
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 0, "the question is not withdrawn");
+  assert.equal(registry.getReview(review.id)?.status, "pending");
+});
+
+test("a replace that drops the handoff hold is a change and still asks", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "noop-hold", `Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+  assert.deepEqual(classifierCard(registry, reviews, s, "ship the parser, hold or not", "replace", "Ship the parser"), { kind: "filed" });
+  assert.equal(card(registry, s).intentProposal?.proposed, "Ship the parser");
+  assert.equal(registry.getGoal(s.id)?.objective, `Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+});
+
+test("a session's proposal of the current wording, however spaced, is refused with no card, and never joins an open one", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "noop-session");
+  for (const text of ["Ship the parser", "  Ship  the parser\r\n", "Ship\tthe parser"]) {
+    assert.deepEqual(proposals.proposeSessionIntent(registry, reviews, s, text, "restating it"),
+      { kind: "refused", status: 409, reason: proposals.SESSION_PROPOSAL_REFUSALS.unchanged });
+  }
+  assert.equal(registry.openIntentProposal(noteKeyFor(s)), null);
+  assert.deepEqual(registry.reviewsFor(s.id), []);
+
+  // With a card open it is not an alternative either: the card keeps the one wording that differs.
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, s, "Parse and format", "formatting too").kind, "filed");
+  const refused = proposals.proposeSessionIntent(registry, reviews, s, "Ship  the parser", "restating it");
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(card(registry, s).intentProposal?.alternatives, []);
+
+  // Lifting the hold is a different wording: it still asks.
+  const held = opened(registry, "noop-session-hold", `Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, held, `Ship the parser\r\n${GOAL_OPERATOR_HANDOFF_ONLY}\r\n`, "same").kind, "refused");
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, held, "Ship the parser", "no hold needed").kind, "filed");
+});
+
+test("Foreman's filing of the current wording is refused, including the shortened copy of an over-long intent", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "noop-foreman");
+  const foreman = (proposed: string, over: Partial<Parameters<typeof proposals.fileIntentProposal>[2]> = {}) =>
+    proposals.fileIntentProposal(registry, reviews, {
+      sessionId: s.id, source: "foreman", proposed, instruction: "the operator asked for the lexer", objectiveVersion: 1,
+      episodeKey: "intent:1:1", mismatchTrigger: "stale", gaps: ["src/lexer.ts: missing"], ...over,
+    });
+  for (const text of ["Ship the parser", " Ship  the   parser "]) {
+    assert.deepEqual(foreman(text), { kind: "refused", reason: proposals.INTENT_PROPOSAL_REFUSALS.unchanged });
+  }
+  assert.equal(db.loadForemanIntentProposal(noteKeyFor(s), "intent:1:1"), null, "the episode still has no Foreman card");
+  assert.deepEqual(registry.reviewsFor(s.id), []);
+  assert.equal(foreman("Ship the lexer").kind, "filed");
+
+  const long = opened(registry, "noop-foreman-long", `${"x".repeat(INTENT_MAX)}\n\nrestriction`);
+  const objective = registry.getGoal(long.id)!.objective!;
+  assert.ok(objective.length > INTENT_MAX);
+  // Both producers of the fallback: the worker's cut, and the card's stored copy.
+  for (const fallback of [objective.slice(0, INTENT_MAX), clampPromptWithin(objective, INTENT_MAX)]) {
+    const refusal = proposals.fileIntentProposal(registry, reviews, {
+      sessionId: long.id, source: "foreman", proposed: fallback, instruction: "why", objectiveVersion: 1,
+      episodeKey: "intent:1:1", mismatchTrigger: "stale", gaps: [],
+    });
+    assert.equal(refusal.kind, "refused", `a ${fallback.length}-character fallback`);
+  }
+});
+
+test("a shortened copy of an over-long intent that lost the handoff hold in the cut is a proposal to lift it, so it still asks", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const filing = (sessionId: string, proposed: string) => proposals.fileIntentProposal(registry, reviews, {
+    sessionId, source: "foreman", proposed, instruction: "why", objectiveVersion: 1,
+    episodeKey: "intent:1:1", mismatchTrigger: "stale", gaps: [],
+  });
+  const unchangedRefusal = { kind: "refused", reason: proposals.INTENT_PROPOSAL_REFUSALS.unchanged };
+
+  // The hold line is the last line: the worker's cut (the first INTENT_MAX characters) loses it, and
+  // the card's stored copy (head and tail) keeps it.
+  const atEnd = opened(registry, "noop-long-hold-end", `${"x".repeat(INTENT_MAX)}\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+  const endObjective = registry.getGoal(atEnd.id)!.objective!;
+  assert.deepEqual(filing(atEnd.id, clampPromptWithin(endObjective, INTENT_MAX)), unchangedRefusal, "the copy that keeps the hold changes nothing");
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, atEnd, endObjective.trim().slice(0, INTENT_MAX), "fits the box").kind,
+    "filed", "the cut that lost it asks");
+  assert.ok(registry.openIntentProposal(noteKeyFor(atEnd)), "the operator is asked about lifting the hold");
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 0, "that card is not withdrawn as a no-op");
+
+  // The hold line is between the stored copy's head (INTENT_MAX less its last 1,000 characters) and the
+  // cut's end: the cut keeps it, and the stored copy's elision loses it.
+  const inMiddle = opened(registry, "noop-long-hold-middle",
+    `${"x".repeat(INTENT_MAX - 500)}\n${GOAL_OPERATOR_HANDOFF_ONLY}\n${"y".repeat(1500)}`);
+  const middleObjective = registry.getGoal(inMiddle.id)!.objective!;
+  assert.deepEqual(filing(inMiddle.id, middleObjective.trim().slice(0, INTENT_MAX)), unchangedRefusal, "the cut that keeps the hold changes nothing");
+  assert.equal(filing(inMiddle.id, clampPromptWithin(middleObjective, INTENT_MAX)).kind, "filed", "the stored copy that lost it asks");
+
+  // Without a hold, either copy changes nothing.
+  const plain = opened(registry, "noop-long-plain", `${"x".repeat(INTENT_MAX)}\n\nrestriction`);
+  const plainObjective = registry.getGoal(plain.id)!.objective!;
+  assert.deepEqual(proposals.proposeSessionIntent(registry, reviews, plain, plainObjective.trim().slice(0, INTENT_MAX), "fits the box"),
+    { kind: "refused", status: 409, reason: proposals.SESSION_PROPOSAL_REFUSALS.unchanged });
+
+  // An unedited Accept of the box still reads as a Keep, as before the no-op rule.
+  proposals.resolveIntentProposal(registry, reviews, card(registry, atEnd).id, answer("accept"), "human", OPERATOR);
+  assert.equal(registry.getGoal(atEnd.id)!.objectiveVersion, 1, "the intent is kept, hold and all");
+  assert.equal(registry.getGoal(atEnd.id)!.objective, endObjective);
+});
+
+/** A card the way `fileIntentProposal` stored one before the no-op rule: it refuses one now. */
+function legacyCard(registry: RegistryT, reviews: Reviews, s: Session, over: {
+  source: "classifier" | "session" | "foreman";
+  proposed: string;
+  relationship?: string | null;
+  promptRevision?: number | null;
+  alternatives?: Array<{ source: "classifier" | "session" | "foreman"; text: string; instruction: string | null }>;
+}): ReviewItem {
+  const goal = registry.getGoal(s.id)!;
+  const foreman = over.source === "foreman";
+  const review = reviews.create(s.id, "input", "Change this session's intent?", `Current intent\n${goal.objective}\n\nProposed intent\n${over.proposed}`, [{
+    id: INTENT_PROPOSAL_DECISION,
+    question: "Change the intent to the text in the box?",
+    options: [{ id: INTENT_PROPOSAL_ACCEPT, label: "Accept" }, { id: INTENT_PROPOSAL_KEEP, label: "Keep current intent" }],
+  }], {
+    persistWith(created) {
+      db.insertIntentProposal({
+        reviewId: created.id, noteKey: noteKeyFor(s), sessionId: s.id, taskId: null, source: over.source,
+        objectiveVersion: goal.objectiveVersion, promptRevision: over.promptRevision ?? null, relationship: over.relationship ?? null,
+        episodeKey: foreman ? "intent:1:1" : null, mismatchTrigger: foreman ? "stale" : null, gaps: foreman ? ["a gap"] : null,
+        instruction: "an instruction", proposed: over.proposed, alternatives: over.alternatives ?? [], createdAt: Date.now(),
+      });
+    },
+  });
+  return registry.getReview(review.id)!;
+}
+
+test("a card that offers nothing to decide drops out, holds nothing, and is closed when read, written or swept", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const foreman = opened(registry, "legacy-foreman");
+  const session = opened(registry, "legacy-session");
+  const classifier = opened(registry, "legacy-classifier");
+  registry.captureAcceptedPrompt(classifier.id, "keep going", classifier.agentSessionId!);
+  const revision = registry.getGoal(classifier.id)!.promptRevision;
+  const real = opened(registry, "legacy-real");
+  const unclear = opened(registry, "legacy-unclear");
+  registry.captureAcceptedPrompt(unclear.id, "maybe", unclear.agentSessionId!);
+  const withAlternative = opened(registry, "legacy-alternative");
+
+  const noops = [
+    legacyCard(registry, reviews, foreman, { source: "foreman", proposed: "Ship the parser" }),
+    legacyCard(registry, reviews, session, { source: "session", proposed: " Ship  the parser\n" }),
+    legacyCard(registry, reviews, classifier, { source: "classifier", relationship: "replace", promptRevision: revision, proposed: "Ship the parser" }),
+  ];
+  const keeps = [
+    legacyCard(registry, reviews, real, { source: "session", proposed: "Ship the lexer" }),
+    legacyCard(registry, reviews, unclear, { source: "classifier", relationship: "unclear", promptRevision: registry.getGoal(unclear.id)!.promptRevision, proposed: "Ship the parser" }),
+    legacyCard(registry, reviews, withAlternative, {
+      source: "session", proposed: "Ship the parser", alternatives: [{ source: "session", text: "Ship the lexer", instruction: "lexer" }],
+    }),
+  ];
+  for (const review of noops) {
+    assert.equal(proposals.isInactiveIntentProposal(registry, review), true, review.id);
+    assert.equal(registry.reviewStillApplies(review), false);
+    assert.equal(registry.actionablePendingReviews(review.sessionId).includes(review), false, "it is not in the inbox");
+    assert.equal(registry.openIntentProposal(noteKeyFor(registry.getSession(review.sessionId)!)), null);
+    assert.equal(registry.completionHeldByQuestion(registry.getSession(review.sessionId)!), false, "it holds no completion");
+  }
+  for (const review of keeps) {
+    assert.equal(proposals.isInactiveIntentProposal(registry, review), false, review.id);
+    assert.equal(registry.reviewStillApplies(review), true);
+  }
+  assert.equal(proposals.refinerIntentHooks(registry, reviews).cardOpen(classifier), false, "the classifier reads on");
+
+  // With the flag off nothing is closed; with it on the sweep closes exactly the no-op cards, once.
+  const changesBefore = history(foreman).length;
+  setFlag(false);
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 0);
+  setFlag(true);
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 3);
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 0);
+  for (const review of noops) {
+    assert.equal(registry.getReview(review.id)?.status, "superseded");
+    assert.equal(db.loadIntentProposal(review.id)?.outcome, "superseded");
+  }
+  for (const review of keeps) assert.equal(registry.getReview(review.id)?.status, "pending");
+  assert.equal(history(foreman).length, changesBefore, "closing a card changes no intent");
+  assert.equal(sent.length, 0, "and tells no session anything");
+});
+
+test("reading the Intent tab or filing a proposal closes a no-op card instead of joining it", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const read = opened(registry, "legacy-read");
+  const noopRead = legacyCard(registry, reviews, read, { source: "foreman", proposed: "Ship the parser" });
+  assert.equal(readSessionIntent(registry, read.id)?.proposal, null);
+  assert.equal(registry.getReview(noopRead.id)?.status, "superseded");
+
+  const write = opened(registry, "legacy-write");
+  const noopWrite = legacyCard(registry, reviews, write, { source: "session", proposed: "Ship the parser" });
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, write, "Parse and format", "formatting").kind, "filed");
+  assert.equal(registry.getReview(noopWrite.id)?.status, "superseded");
+  const open = card(registry, write);
+  assert.notEqual(open.id, noopWrite.id);
+  assert.deepEqual(open.intentProposal?.alternatives, [], "the new card did not take the no-op one's place");
+});
+
+test("an operator who answers a no-op card before it is swept keeps the intent, and a re-spaced edit is still an edit", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const unedited = opened(registry, "legacy-answer");
+  const review = legacyCard(registry, reviews, unedited, { source: "session", proposed: "Ship  the parser" });
+  const result = proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept"), "human", OPERATOR);
+  assert.equal(result?.kind, "committed");
+  assert.equal(registry.getGoal(unedited.id)?.objectiveVersion, 1, "Accept of an unedited no-op box is a Keep");
+  assert.equal(registry.getGoal(unedited.id)?.objective, "Ship the parser");
+  assert.equal(db.loadIntentProposal(review.id)?.outcome, "kept");
+
+  const edited = opened(registry, "legacy-answer-edited");
+  const other = legacyCard(registry, reviews, edited, { source: "session", proposed: "Ship the parser" });
+  proposals.resolveIntentProposal(registry, reviews, other.id, answer("accept", { intentText: "Ship  the parser" }), "human", OPERATOR);
+  assert.equal(registry.getGoal(edited.id)?.objectiveVersion, 2, "the operator's own text is applied as written");
+});
+
+test("after a restart the first observation of sessions closes a no-op card and publishes nothing for it", async (t) => {
+  const original = new Registry();
+  const reviews = new ReviewManager(original);
+  const noop = opened(original, "restored-noop");
+  const real = opened(original, "restored-real");
+  const noopId = legacyCard(original, reviews, noop, { source: "foreman", proposed: "Ship the parser" }).id;
+  const realId = legacyCard(original, reviews, real, { source: "session", proposed: "Ship the lexer" }).id;
+
+  const restored = new Registry();
+  const calls: string[] = [];
+  t.after(startIntentSummaries(restored, async (_current, proposed) => (calls.push(proposed), "Replace the parser with the lexer.")));
+  for (const s of [noop, real]) {
+    restored.registerSdkSession({ id: s.id, name: s.name!, cwd: s.cwd!, agent: s.agent, agentSessionId: s.agentSessionId! });
+  }
+  restored.applyDiscovery([]);
+  await new Promise<void>((done) => setImmediate(done));
+  assert.equal(restored.getReview(noopId)?.status, "superseded");
+  assert.equal(restored.getReview(noopId)?.intentProposal?.summaryState, undefined, "no stale notice for a card that was withdrawn");
+  assert.equal(restored.getReview(realId)?.status, "pending");
+  assert.deepEqual(calls, ["Ship the lexer"], "only the card with something to decide is summarized");
 });

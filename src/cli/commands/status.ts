@@ -1,7 +1,8 @@
-import { daemonBaseUrl } from "../../mod/daemon-link.ts";
-import { daemonCall } from "../daemon-call.ts";
+import type { FlagSpec } from "../args.ts";
+import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { HomeDispatchGlobalSchema, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
+import { nearest } from "../present/suggest.ts";
 import type { CommandSpec } from "./types.ts";
 
 // Owner: P10. One global read of the daemon's inbox: what is in flight across Mission Control.
@@ -9,43 +10,33 @@ import type { CommandSpec } from "./types.ts";
 /** Short on purpose: a statusline script runs this on every redraw and must never hang. */
 export const STATUS_TIMEOUT_MS = 1500;
 
-const FLAGS = new Set(["--json", "--line"]);
+/** The one list of flags `status` accepts: parsing and tab completion both read it. */
+const FLAG_SPECS: readonly FlagSpec[] = [{ name: "json", takesValue: false }, { name: "line", takesValue: false }];
+const FLAGS = new Set(FLAG_SPECS.map((f) => "--" + f.name));
 
 /** The global block from the daemon, or why there is none, in words a person can act on. */
 type GlobalReading = { global: HomeDispatchGlobal } | { problem: string };
 
 async function readGlobal(io: Parameters<CommandSpec["run"]>[1]): Promise<GlobalReading> {
-  const base = daemonBaseUrl(io.env);
-  let response: Response;
-  try {
-    response = await daemonCall({
-      env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)),
-      path: `/dispatch/inbox?repo=${encodeURIComponent("*")}`, timeoutMs: STATUS_TIMEOUT_MS,
-    });
-  } catch {
-    return { problem: `the Mission Control daemon did not answer at ${base} (is the app running?)` };
-  }
-  if (response.status === 401) return { problem: "the daemon refused the token (run `mctl doctor`)" };
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { feature?: unknown } | null;
-    if (response.status === 404 && body?.feature === "headless-mode") return { problem: "headless mode is off (run `mctl setup`, or turn on the headless-mode preview in Mission Control)" };
-    return { problem: `the daemon answered HTTP ${response.status} (run \`mctl doctor\`)` };
-  }
-  const body = (await response.json().catch(() => null)) as { global?: unknown } | null;
-  const parsed = HomeDispatchGlobalSchema.safeParse(body?.global);
-  return parsed.success ? { global: parsed.data } : { problem: "the daemon's answer is not one this mctl reads (run `mctl doctor`)" };
+  const reading = await readDaemon(io, `/dispatch/inbox?repo=${encodeURIComponent("*")}`, STATUS_TIMEOUT_MS);
+  if (!reading.ok) return { problem: reading.problem };
+  const parsed = HomeDispatchGlobalSchema.safeParse((reading.body as { global?: unknown } | null)?.global);
+  return parsed.success ? { global: parsed.data } : { problem: UNREADABLE_ANSWER_PROBLEM };
 }
 
 export const command: CommandSpec = {
   name: "status",
   summary: "Counts by state and slots, across Mission Control",
   usage: "mctl status [--json | --line]",
+  completion: { flags: FLAG_SPECS },
   owner: "P10",
   implemented: true,
   run: async (args, io) => {
     const unknown = args.find((a) => !FLAGS.has(a));
     if (unknown !== undefined || (args.includes("--json") && args.includes("--line"))) {
-      io.stderr(`mctl status: ${unknown !== undefined ? `unexpected argument ${unknown}` : "--json and --line cannot be combined"}\nusage: ${command.usage}\n`);
+      const close = unknown?.startsWith("--") ? nearest(unknown.slice(2), [...FLAGS], (f) => [f.slice(2)]) : null;
+      const what = unknown !== undefined ? `unexpected argument ${unknown}${close ? `. Did you mean ${close}?` : ""}` : "--json and --line cannot be combined";
+      io.stderr(`mctl status: ${what}\nusage: ${command.usage}\n`);
       return 2;
     }
     const reading = await readGlobal(io);

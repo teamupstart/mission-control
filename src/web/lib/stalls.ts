@@ -3,7 +3,7 @@ import type { Session } from "@shared/types.ts";
 import { workflowRunParkedOnSession, type WorkflowRunSummary } from "@shared/workflow.ts";
 import {
   hasOpenStallTask, isIdleStall, legacyStallFingerprint, openStallQueueCount, stallFingerprint,
-  workflowOwnsNextMove, type ObservedStall, type Stall,
+  stallStillAppliesToSession, workflowOwnsNextMove, type ObservedStall, type Stall,
 } from "@shared/stall.ts";
 import { fetchAwayStalls } from "./api.ts";
 
@@ -32,8 +32,13 @@ export function captureStalls(stalls: Stall[], sessions: readonly Session[]): Ob
 /** Keep a polled stall's controls and dismissal key in sync with live session updates. */
 function currentStall(stall: ObservedStall, session: Session | undefined): ObservedStall | null {
   if (!session) return stall.legacy ? null : stall;
+  // Withdraw nudges immediately when the session is actively working/starting or the stall no
+  // longer applies under the shared detector rules: SSE session updates arrive ahead of the
+  // 5-second `/api/away/stalls` poll, and Inbox/Stalled must never surface a nudge while working.
+  if (session.state === "working" || session.state === "starting" || !stallStillAppliesToSession(stall, session)) {
+    return null;
+  }
   const activity = session.lastActivity ?? session.firstSeen;
-  if (isIdleStall(stall) && stall.since !== undefined && activity > stall.since) return null;
   const facts = stall.facts;
   if (facts?.kind !== "unfinished-work") {
     return stall.legacy && legacyStallFingerprint(stall, session) !== stall.fingerprint ? null : stall;
@@ -70,7 +75,7 @@ export function currentStalls(
       const id = facts?.runId ?? stall.workflowRunId;
       if (id) {
         const run = byRun.get(id);
-        if (!run || run.sessionId !== stall.sessionId || !workflowRunParkedOnSession(run.status)) continue;
+        if (!run || run.attention || run.sessionId !== stall.sessionId || !workflowRunParkedOnSession(run.status)) continue;
         if (facts && (run.round !== facts.round || run.status !== facts.status)) continue;
       }
     }
@@ -78,6 +83,22 @@ export function currentStalls(
     if (latest) current.push(latest);
   }
   return current.length === stalls.length && current.every((stall, i) => stall === stalls[i]) ? stalls : current;
+}
+
+/**
+ * What a poll compares to decide whether anything a row draws changed.
+ *
+ * `forMs` climbs every tick, so it is deliberately not part of it: comparing on it would
+ * re-render on each poll for a stall nothing changed about. The alert engine edge-triggers on
+ * (session, kind) anyway. The facts are in it because a Stuck row draws them, and they can move
+ * while the sentence and the dismissal key hold still: an unstarted-workflow row keeps one key
+ * for its episode while its countdown arms, is held or is refused. Facts never carry a clock
+ * reading, so minutes passing change nothing.
+ */
+export function stallsPollSignature(stalls: readonly Stall[]): string {
+  return stalls
+    .map((s) => `${s.sessionId}:${s.kind}:${s.reason}:${s.fingerprint}:${s.since}:${JSON.stringify(s.facts ?? null)}`)
+    .join("|");
 }
 
 /**
@@ -118,11 +139,7 @@ export function useStalls(sessions: readonly Session[], runs: readonly WorkflowR
       const response = await fetchAwayStalls().finally(() => { reading = false; });
       if (!alive || !response) return;
       const next = captureStalls(response, atStart);
-      // `forMs` climbs every tick, so it is deliberately not part of the signature:
-      // comparing on it would re-render on each poll for a stall nothing changed
-      // about. The alert engine edge-triggers on (session, kind) anyway. The fingerprint is in
-      // it because a Stuck row draws the facts, which can change while the sentence does not.
-      const sig = next.map((s) => `${s.sessionId}:${s.kind}:${s.reason}:${s.fingerprint}:${s.since}`).join("|");
+      const sig = stallsPollSignature(next);
       if (sig === seen.current) return;
       seen.current = sig;
       setPoll({ reported: response.length ? response : NONE, observed: next.length ? next : NONE });

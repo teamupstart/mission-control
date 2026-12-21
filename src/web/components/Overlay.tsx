@@ -9,6 +9,11 @@ import {
   useState,
 } from "react";
 import { DIALOG_DEFAULT_SELECTOR, fieldDefaultButton } from "../lib/dialog-default.ts";
+import {
+  VoiceTranscriptHostContext,
+  VoiceTranscriptHostRegisterContext,
+  type SetVoiceTranscriptHostFn,
+} from "../lib/voice-transcript-host.ts";
 
 /**
  * The shared overlay primitive, and the single source of truth for "is an overlay open".
@@ -63,6 +68,8 @@ export const OVERLAY_IDS = {
   worktreeAction: "worktree-action",
   tour: "tour",
   tourPicker: "tour-picker",
+  operatorName: "operator-name",
+  backgroundService: "background-service",
   productIssue: "product-issue",
   standingInstructions: "standing-instructions",
   shapingContext: "shaping-context",
@@ -85,6 +92,9 @@ export const OVERLAY_IDS = {
   // The backlog column's bulk edit. Its own id so the Escape registry can close it without
   // also clearing the selection it was opened over.
   backlogBulkEdit: "backlog-bulk-edit",
+  // Confirming deletion of a source-linked backlog task (and optional upstream closure /
+  // recovery). Mounted over DispatchModal, Sitrep, or Board, so Escape closes only this layer.
+  backlogTaskDelete: "backlog-task-delete",
   // The session footer's Return to backlog confirm. A per-session confirm like Kill, so the
   // fleet's `k` and `r` must not reach the session behind it while it is up.
   requeue: "requeue",
@@ -97,6 +107,12 @@ export const OVERLAY_IDS = {
   // A resident profile's confirmation before a save switches it between a loop and on call,
   // offering to restart its live runs on the new revision. Opened over the Residents editor.
   residentModeChange: "resident-mode-change",
+  // Turning Remote Control on for a session: who can reach it and what the session's
+  // permission mode lets them do. Opened from the console detail header.
+  remoteControlConfirm: "remote-control-confirm",
+  // A resident profile's confirmation before a save turns "Remote Control on while running" on,
+  // offering to restart its live runs on the new revision. Opened over the Residents editor.
+  residentRemoteControlSave: "resident-remote-control-save",
   // A resident profile's durable state files, read over the Residents editor.
   residentState: "resident-state",
   // Settings > GitHub Inspector's read-only findings for one pull request.
@@ -115,6 +131,8 @@ export const OVERLAY_IDS = {
   // turning achievements back on. Centred, dismissible, never opened over a held celebration.
   achievementLevelUp: "achievement-level-up",
   achievementSummary: "achievement-summary",
+  // One-time What's new feature announcements, shown as a centered card deck behind any tour.
+  whatsNew: "whats-new",
 } as const;
 
 export type OverlayId = (typeof OVERLAY_IDS)[keyof typeof OVERLAY_IDS];
@@ -218,10 +236,27 @@ export function OverlayHost({
   value: OverlayHostValue;
   children: React.ReactNode;
 }): React.JSX.Element {
+  const [transcriptHosts, setTranscriptHosts] = useState<ReadonlyMap<symbol, HTMLElement>>(() => new Map());
+  const setTranscriptHost = useCallback<SetVoiceTranscriptHostFn>((token, element) => {
+    setTranscriptHosts((prev) => {
+      if (element === null ? !prev.has(token) : prev.get(token) === element) return prev;
+      const next = new Map(prev);
+      if (element) next.set(token, element);
+      else next.delete(token);
+      return next;
+    });
+  }, []);
+  const topToken = value.openEntries.at(-1)?.token;
+  const activeTranscriptHost = topToken ? (transcriptHosts.get(topToken) ?? null) : null;
+
   return (
     <OverlayRegisterContext.Provider value={value.register}>
       <OverlayStackContext.Provider value={value.openEntries}>
-        {children}
+        <VoiceTranscriptHostRegisterContext.Provider value={setTranscriptHost}>
+          <VoiceTranscriptHostContext.Provider value={activeTranscriptHost}>
+            {children}
+          </VoiceTranscriptHostContext.Provider>
+        </VoiceTranscriptHostRegisterContext.Provider>
       </OverlayStackContext.Provider>
     </OverlayRegisterContext.Provider>
   );
@@ -243,11 +278,11 @@ export function OverlayRegistration({
   id: string;
   children: (isTop: boolean) => React.ReactNode;
 }): React.JSX.Element {
-  const isTop = useOverlayRegistration(id);
+  const { isTop } = useOverlayRegistration(id);
   return <>{children(isTop)}</>;
 }
 
-function useOverlayRegistration(id: string): boolean {
+function useOverlayRegistration(id: string): { token: symbol; isTop: boolean } {
   const register = useContext(OverlayRegisterContext);
   const stack = useContext(OverlayStackContext);
   const tokenRef = useRef<symbol | null>(null);
@@ -260,7 +295,7 @@ function useOverlayRegistration(id: string): boolean {
     );
   }
   useRegistrationEffect(() => register(token, id), [register, token, id]);
-  return stack.length > 0 && stack[stack.length - 1]?.token === token;
+  return { token, isTop: stack.length > 0 && stack[stack.length - 1]?.token === token };
 }
 
 /** Read the live tab order: controls can disappear or become disabled while a modal is open. */
@@ -292,6 +327,7 @@ export function Overlay({
   role,
   ariaLabel,
   ariaModal,
+  showVoiceTranscript = false,
   closable = true,
   onEscape,
   onKeyDown,
@@ -311,6 +347,8 @@ export function Overlay({
   role?: string;
   ariaLabel?: string;
   ariaModal?: boolean;
+  /** Keep live voice transcription visible in the bottom gutter and inside this dialog's accessibility tree. */
+  showVoiceTranscript?: boolean;
   /**
    * Whether the overlay may be dismissed right now. Gates the backdrop click AND Escape
    * together - a half-finished reset must not be abandoned by either route, and having
@@ -335,7 +373,8 @@ export function Overlay({
   onEscape?: (e: KeyboardEvent) => boolean;
   children: React.ReactNode;
 }): React.JSX.Element {
-  const isTop = useOverlayRegistration(id);
+  const { token, isTop } = useOverlayRegistration(id);
+  const setTranscriptHost = useContext(VoiceTranscriptHostRegisterContext);
   const backdropPress = useRef(false);
   const panelRef = useRef<HTMLElement | null>(null);
   // Capture before children commit their autofocus, and retain the same opener across
@@ -346,6 +385,12 @@ export function Overlay({
     panelRef.current = element;
     surfaceRef?.(element);
   }, [surfaceRef]);
+
+  useRegistrationEffect(() => {
+    if (!showVoiceTranscript || !setTranscriptHost) return;
+    setTranscriptHost(token, panelRef.current);
+    return () => setTranscriptHost(token, null);
+  }, [showVoiceTranscript, setTranscriptHost, token]);
 
   useRegistrationEffect(() => {
     const panel = panelRef.current;
@@ -492,6 +537,7 @@ export function Overlay({
         role={role}
         aria-label={ariaLabel}
         aria-modal={ariaModal}
+        data-voice-transcript-host={showVoiceTranscript ? "true" : undefined}
         tabIndex={ariaModal ? -1 : undefined}
         onClick={(e) => e.stopPropagation()}
       >

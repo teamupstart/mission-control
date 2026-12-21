@@ -1200,12 +1200,15 @@ test("a confirmation that narrows a held focus observation accepts the reply its
 });
 
 test("a reply before the first dashboard report requires a fresh card visible at speech capture", async t => {
-  const q = question();
   const router = registry.voiceRouter!;
   const now = Date.now();
   const start = performance.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   t.mock.method(performance, "now", () => start + Date.now() - now);
+  // Any pause between the two real reads above is frozen into the mocked pair's skew. Re-sample
+  // it on these clocks, as `mockCaptureClock` does, or the router sees a wall-clock step.
+  router.reset();
+  const q = question();
   const requests = new Map<string, number>();
   const publish = registry.emitQuestionEvent.bind(registry);
   t.mock.method(registry, "emitQuestionEvent", (event: Parameters<typeof publish>[0]) => {
@@ -1313,6 +1316,51 @@ test("an ambiguous spoken name keeps answer intent through the recipient pick", 
   assert.deepEqual(queued("Will"), []);
 });
 
+test("an ambiguous call sign routes multi-badge speech as an answer only for checkbox candidates", async t => {
+  mockCaptureClock(t);
+  const steve = roster.find(row => row.name === "Steve")!;
+  const will = roster.find(row => row.name === "Will")!;
+  const name = will.name;
+  will.name = steve.name;
+  t.after(() => { will.name = name; });
+
+  const decisions = [{ id: "checks", question: "Which checks?", multiSelect: true,
+    options: [{ id: "build", label: "Build" }, { id: "lint", label: "Lint" }] }];
+  const first = reviews.create(steve.sessionId!, "input", "Which checks?", "Which checks?", decisions);
+  const second = reviews.create(will.sessionId!, "input", "Which checks?", "Which checks?", decisions);
+  const recipients = new Set([steve.sessionId, will.sessionId]);
+
+  const answerId = "ambiguous-checkbox-answer";
+  await say("Steve, select A B", answerId);
+  const answerPicker = cards.at(-1)!;
+  assert.equal(answerPicker.id, answerId);
+  assert.equal(answerPicker.state, "unsure");
+  assert.deepEqual(new Set(answerPicker.candidates.map(c => c.target?.sessionId)), recipients);
+  assert.deepEqual(answers(), []);
+  assert.equal((await act(answerId, "pick", { id: will.key })).status, 200);
+  assert.equal(answers()[0]?.reviewId, second.id);
+  assert.deepEqual(answers()[0]?.selections, [{ decisionId: "checks", selected: ["build", "lint"], other: null }]);
+  assert.deepEqual(queued("Will"), []);
+  await say("cancel");
+
+  reviews.resolve(second.id, "dismiss", null);
+  t.mock.timers.tick(10);
+  const radio = question("Which version?", will.sessionId!);
+  const messageId = "ambiguous-checkbox-message";
+  await say("Steve, select A B", messageId);
+  await registry.voiceRouter!.resolution(messageId);
+  const messagePicker = cards.at(-1)!;
+  assert.equal(messagePicker.id, messageId);
+  assert.equal(messagePicker.state, "unsure");
+  assert.deepEqual(new Set(messagePicker.candidates.map(c => c.target?.sessionId)), recipients);
+  assert.equal((await act(messageId, "pick", { id: steve.key })).status, 200);
+  assert.deepEqual(answers(), []);
+  assert.equal((await act(messageId, "send-now")).status, 200);
+  assert.deepEqual(queued("Steve"), ["select A B"]);
+  assert.equal(registry.getReview(first.id)?.status, "pending");
+  assert.equal(registry.getReview(radio.id)?.status, "pending");
+});
+
 test("only the unambiguous question picker at speech time accepts an ordinal", async t => {
   const now = mockCaptureClock(t);
   const q = question();
@@ -1397,10 +1445,13 @@ test("with the Cancel window Off, a spoken answer followed by a separated Cancel
 });
 
 test("pick, choose and select answer like option, and fall back to a message when no question is open", async () => {
-  await say("Steve, pick B", "no-question-pick");
-  assert.deepEqual(answers(), []);
-  await act("no-question-pick", "send-now");
-  assert.deepEqual(queued("Steve"), ["pick B"]);
+  for (const [i, text] of ["pick B", "select A B"].entries()) {
+    const id = "no-question-" + i;
+    await say("Steve, " + text, id);
+    assert.deepEqual(answers(), [], text);
+    assert.equal((await act(id, "send-now")).status, 200);
+    assert.equal(queued("Steve").at(-1), text);
+  }
   const q = question();
   await show([q.id]);
   for (const text of ["Steve, pick B", "Steve, choose option two", "Steve, select the second one", "Steve, I pick two.", "Steve, pick b"]) {
@@ -1408,13 +1459,64 @@ test("pick, choose and select answer like option, and fall back to a message whe
     assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["postgres"], text);
     await say("cancel");
   }
-  // Only a letter, number or ordinal makes a choice. Anything else is a message even beside an open question.
-  for (const [i, text] of ["pick a name for the branch", "select it", "pick up", "choose me", "pick us"].entries()) {
+  // Ordinary phrases stay messages even beside an open question.
+  for (const [i, text] of ["select A B", "pick a name for the branch", "select it", "pick up", "choose me", "pick us"].entries()) {
     await say("Steve, " + text, "pick-message-" + i);
     assert.deepEqual(answers(), [], text);
-    await act("pick-message-" + i, "send-now");
+    assert.equal((await act("pick-message-" + i, "send-now")).status, 200);
     assert.equal(queued("Steve").at(-1), text, text + " stays a message");
   }
+});
+
+test("named multi-badge commands answer a checkbox question and stay messages with mixed question types", async t => {
+  mockCaptureClock(t);
+  const checkbox = reviews.create("sdk:Steve", "input", "Which checks?", "Which checks?", [{ id: "checks", question: "Which checks?",
+    multiSelect: true, options: [{ id: "build", label: "Build" }, { id: "lint", label: "Lint" }] }]);
+  await show([checkbox.id]);
+  await say("Steve, select A B");
+  assert.deepEqual(answers()[0]?.selections, [{ decisionId: "checks", selected: ["build", "lint"], other: null }]);
+  await say("cancel");
+
+  const radio = question();
+  await show([checkbox.id, radio.id], checkbox.id);
+  await say("Steve, select A B", "mixed-question-message");
+  assert.deepEqual(answers(), []);
+  assert.equal((await act("mixed-question-message", "send-now")).status, 200);
+  assert.equal(queued("Steve").at(-1), "select A B");
+  await say("reply, select A B");
+  assert.equal(answers()[0]?.reviewId, checkbox.id);
+  assert.deepEqual(answers()[0]?.selections, [{ decisionId: "checks", selected: ["build", "lint"], other: null }]);
+  await say("cancel");
+
+  t.mock.timers.tick(10);
+  const capturedAt = Date.now();
+  t.mock.timers.tick(10);
+  reviews.resolve(radio.id, "dismiss", null);
+  await show([checkbox.id], checkbox.id);
+
+  const id = "mixed-question-delayed-message";
+  await registry.voiceRouter!.accept({ id, capturedAt, text: "Steve, select A B", backend: "fluidaudio", words: [] });
+  assert.deepEqual(answers(), []);
+  assert.equal((await act(id, "send-now")).status, 200);
+  assert.deepEqual(queued("Steve"), ["select A B", "select A B"]);
+});
+
+test("a named checkbox answer captured before its question closes never queues a message", async t => {
+  mockCaptureClock(t);
+  const checkbox = reviews.create("sdk:Steve", "input", "Which checks?", "Which checks?", [{ id: "checks", question: "Which checks?",
+    multiSelect: true, options: [{ id: "build", label: "Build" }, { id: "lint", label: "Lint" }] }]);
+  await show([checkbox.id]);
+  t.mock.timers.tick(10);
+  const capturedAt = Date.now();
+  t.mock.timers.tick(10);
+  reviews.resolve(checkbox.id, "dismiss", null);
+
+  const id = "delayed-checkbox-answer";
+  await registry.voiceRouter!.accept({ id, capturedAt, text: "Steve, select A B", backend: "fluidaudio", words: [] });
+  assert.deepEqual(answers(), []);
+  assert.equal(cards.at(-1)?.reason, "question-notice");
+  assert.equal((await act(id, "send-now")).status, 409);
+  assert.deepEqual(queued("Steve"), []);
 });
 
 test("with card fill on, unnamed speech answers only a focused question card", async t => {
@@ -1471,6 +1573,32 @@ test("a checkbox question takes several badges, or several options from the mode
   await say("the server and the command line");
   assert.equal(decide.mock.calls[0]?.arguments[0]?.length, 3);
   assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["server", "cli"]);
+});
+
+test("spoken select commands match every subset of checkbox badges without the model", async t => {
+  mockCaptureClock(t);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const labels = ["Build", "Lint", "Typecheck", "Smoke"];
+  const q = reviews.create("sdk:Steve", "input", "Which checks?", "Which checks?", [{ id: "checks", question: "Which checks?",
+    multiSelect: true, allowOther: true, options: labels.map(label => ({ id: label, label })) }]);
+  await show([q.id]);
+  const decide = t.mock.method(model, "decide");
+  for (let mask = 1; mask < 2 ** labels.length; mask++) {
+    const badges = [..."ABCD"].filter((_, i) => (mask & (1 << i)) !== 0);
+    const selected = labels.filter((_, i) => (mask & (1 << i)) !== 0);
+    const phrase = "select " + badges.join(" ");
+    await say(phrase);
+    assert.deepEqual(answers()[0]?.selections, [{ decisionId: "checks", selected, other: null }], phrase);
+    await say("cancel");
+  }
+  await say("reply, choose D, B and D.");
+  assert.deepEqual(answers()[0]?.selections, [{ decisionId: "checks", selected: ["Smoke", "Lint"], other: null }]);
+  await say("cancel");
+  await say("select A E");
+  assert.equal(cards.at(-1)?.detail, "No matching option.");
+  assert.deepEqual(answers(), []);
+  assert.equal(decide.mock.callCount(), 0);
 });
 
 test("a checkbox question refuses letters past its options and keeps pending when the model fails", async t => {

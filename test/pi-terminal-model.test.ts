@@ -63,6 +63,7 @@ async function terminalArgv(taskId: string, model: string): Promise<string[]> {
   const dispatcher = new Dispatcher(registry, async () => {}, {
     piExtensionInstalled: () => true,
     missionMcpDescriptor: async () => null,
+    verifyMissionMcpTools: async () => ({ ok: true }),
     spawn: async (_label, _short, _cwd, _bin, args) => {
       captured = [...(args ?? [])];
       // Nothing is discovered, so the dispatch stops here rather than waiting out a pane

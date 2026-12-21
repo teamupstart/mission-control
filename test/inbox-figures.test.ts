@@ -6,10 +6,10 @@ import type { PipelineRun } from "../src/shared/pipeline.ts";
 import type { AttentionDismissal, AttentionSnooze, UiConfig } from "../src/shared/protocol.ts";
 import type { ResidentRunSummary } from "../src/shared/residents.ts";
 import type { Stall } from "../src/shared/stall.ts";
-import type { MissionReport, ReviewItem, ServerEvent, Session } from "../src/shared/types.ts";
+import type { MissionReport, ReviewItem, ServerEvent, Session, Task } from "../src/shared/types.ts";
 import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
-import { mkEnsembleSummary, mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { mkEnsembleSummary, mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { mkReport } from "./helpers/report-fixture.ts";
 
 // The daemon's Inbox figures (`src/server/inbox-figures.ts`): that its one assembler folds what the
@@ -29,7 +29,7 @@ const { Registry, invalidatesReportCounts } = await import("../src/server/regist
 const { setUiConfig } = await import("../src/server/ui-config.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { sseHandler } = await import("../src/server/sse.ts");
-const { computeInboxFigures } = await import("../src/server/inbox-figures.ts");
+const { computeInboxFigures, sessionsHoldingAsks } = await import("../src/server/inbox-figures.ts");
 const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
 const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
@@ -42,6 +42,9 @@ const { residentPlacement: placeResidents } = await import("../src/web/lib/resid
 const { residentMarksBySession, pinnedResidentSessions } = await import("../src/web/residents/marker.ts");
 const { Hono } = await import("hono");
 const { pipelineRunKeyOf } = await import("../src/shared/pipeline.ts");
+const { getResidentRun } = await import("../src/server/residents/store.ts");
+const { residentRunSummary } = await import("../src/shared/residents.ts");
+const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
 
 const T = 1_800_000_000_000;
 const HOUR = 60 * 60_000;
@@ -72,10 +75,10 @@ function review(over: Partial<ReviewItem> & { id: string; sessionId: string }): 
 function stall(sessionId: string, over: Partial<Stall> = {}): Stall {
   return {
     sessionId,
-    kind: "silent-working",
+    kind: "escalated",
     forMs: 12 * 60_000,
-    reason: "working 12m with no activity",
-    fingerprint: `{"kind":"silent-working","s":"${sessionId}"}`,
+    reason: "escalated to you 12m ago, still unanswered",
+    fingerprint: `{"kind":"escalated","s":"${sessionId}"}`,
     ...over,
   };
 }
@@ -119,7 +122,7 @@ function residentRun(taskId: string, pin: boolean): ResidentRunSummary {
 function fixture() {
   const asking = mkSession({ id: "s-ask", name: "Asking", state: "awaiting_input", pendingReviews: 3 });
   const busy = mkSession({ id: "s-busy", name: "Busy", state: "working", stateConfirmed: true });
-  const snoozedStuck = mkSession({ id: "s-snoozed", name: "Snoozed stuck", state: "working" });
+  const snoozedStuck = mkSession({ id: "s-snoozed", name: "Snoozed stuck", state: "idle" });
   // An idle stall Idle's Stalled section draws: never a Stuck row.
   const idleStalled = mkSession({ id: "s-idle", name: "Idle stalled", state: "idle" });
   // A resident in Drawer placement with an idle stall: off the fleet, so not drawn in Idle, and so
@@ -152,7 +155,7 @@ function fixture() {
   const dismissals: AttentionDismissal[] = [{
     ...shared.reportDismissalKey("r-dismissed"), dismissedAt: T, revision: 1,
   }];
-  const snoozes: AttentionSnooze[] = [{ itemId: "stuck:s-snoozed", rule: "silent-working", until: T + HOUR, snoozedAt: T }];
+  const snoozes: AttentionSnooze[] = [{ itemId: "stuck:s-snoozed", rule: "escalated", until: T + HOUR, snoozedAt: T }];
   const ui: Pick<UiConfig, "inbox" | "residentPlacement" | "groupBoardByRepo" | "blockedPlacement"> = {
     inbox: { ...UI_CONFIG_DEFAULTS.inbox, categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, pipelines: false } },
     residentPlacement: "drawer",
@@ -161,48 +164,50 @@ function fixture() {
   };
   return {
     sessions, reviews, stalls, reports, residentRuns, workflowRuns, dismissals, snoozes, ui,
-    ensembles: [] as EnsembleSummary[], pipelineRuns: [haltedRun()], pipelineCommissions: [], tasks: [],
+    ensembles: [] as EnsembleSummary[], pipelineRuns: [haltedRun()], pipelineCommissions: [], tasks: [] as Task[],
   };
 }
 
 /** The browser's fold of the fixture, assembled line for line as `App.tsx` assembles it. */
 function browserFigures(f: ReturnType<typeof fixture>) {
+  const systemTasks = new Set(f.tasks.filter((task) => task.systemResident).map((task) => task.id));
+  const fleetSessions = f.sessions.filter((session) => !session.task || !systemTasks.has(session.task.id));
   const dismissed = new Map(f.dismissals.map((entry) => [entry.itemId, entry.occurrence]));
   const snoozes = new Map(f.snoozes.map((s) => [s.itemId, { rule: s.rule, until: s.until }]));
   const runsBySession = new Map<string, WorkflowRunSummary[]>();
   for (const run of f.workflowRuns) if (run.sessionId) runsBySession.set(run.sessionId, [...(runsBySession.get(run.sessionId) ?? []), run]);
   const heldIds = heldSessionIds(runsBySession);
-  const residentBySession = residentMarksBySession(f.sessions, f.residentRuns, [], false);
+  const residentBySession = residentMarksBySession(fleetSessions, f.residentRuns, [], false);
   const pinnedResidents = pinnedResidentSessions(residentBySession);
   const placement = placeResidents({
     placement: f.ui.residentPlacement,
     residentIds: residentBySession.keys(),
     toneOf: (id) => {
-      const session = f.sessions.find((candidate) => candidate.id === id);
+      const session = fleetSessions.find((candidate) => candidate.id === id);
       return session ? shared.stateDisplay(session).tone : null;
     },
     drawerOpen: false,
     openDetailId: null,
   });
-  const awaitingIds = awaitingSessionIds(f.sessions, T);
+  const awaitingIds = awaitingSessionIds(fleetSessions, T);
   const stalledById = shared.stalledSessions(f.stalls, dismissed, true);
   const pipelineRunByKey = new Map(f.pipelineRuns.map((run) => [pipelineRunKeyOf(run), run]));
   const pipelineCommissionById = new Map();
-  const placed = placement.excluded.size > 0 ? f.sessions.filter((s) => !placement.excluded.has(s.id)) : f.sessions;
+  const placed = fleetSessions.filter((s) => !placement.excluded.has(s.id));
   const stalledDrawn = shared.stalledInOrder(shared.orderSessions(
     placed, heldIds, f.ui.groupBoardByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, f.ui.blockedPlacement,
     awaitingIds, stalledById,
   ).groups);
-  const live = new Set(f.sessions.map((s) => s.id));
-  const answerableReviews = f.reviews.filter((r) => r.status === "pending").filter((r) => live.has(r.sessionId));
   const attention = shared.foldAttention({
-    sessions: f.sessions,
-    reviews: answerableReviews,
+    sessions: fleetSessions,
+    workflowRuns: f.workflowRuns,
+    reviewSessions: f.sessions,
+    reviews: f.reviews.filter((r) => r.status === "pending"),
     residentRuns: f.residentRuns,
     ensembles: f.ensembles,
     pipelineRuns: f.pipelineRuns,
     pipelineCommissions: f.pipelineCommissions,
-    tasks: f.tasks,
+    tasks: f.tasks.filter((task) => !task.systemResident),
     dismissed,
     reports: f.reports,
     categories: f.ui.inbox.categories,
@@ -211,7 +216,7 @@ function browserFigures(f: ReturnType<typeof fixture>) {
     now: T,
     stalls: shared.inboxStalls(f.stalls, stalledDrawn),
   });
-  return { attention, figures: shared.inboxFigures(attention), stalledDrawn };
+  return { attention, figures: shared.inboxFigures(attention), stalledDrawn, fleetSessions };
 }
 
 function daemonInputs(f: ReturnType<typeof fixture>, over: Partial<Parameters<typeof computeInboxFigures>[0]> = {}) {
@@ -269,7 +274,48 @@ test("the daemon's assembler folds the fixture fleet to the browser's figures", 
     working: columns.working.sessions,
   });
   assert.equal(daemon.needYou, 1);
-  assert.equal(daemon.working, 2);
+  assert.equal(daemon.working, 1);
+});
+
+test("computeInboxFigures and sessionsHoldingAsks never count nudges while a session is working", () => {
+  const f = fixture();
+  // Even if away.stalls() still holds a stale idle or escalated stall for a session that just
+  // entered working, it must not leak into inbox.asks or sessionsHoldingAsks.
+  const workingIdle = f.sessions.map((s) => (s.id === "s-idle" || s.id === "s-resident" ? { ...s, state: "working" as const } : s));
+  const figures = computeInboxFigures(daemonInputs(f, { sessions: workingIdle }));
+  const holding = sessionsHoldingAsks(daemonInputs(f, { sessions: workingIdle }));
+  assert.equal(figures.asks, 4, "s-resident's Stuck row drops while s-ask and s-busy questions stay");
+  assert.equal(figures.stillWorking, 1, "s-busy's explicit message-mode question stays counted");
+  assert.deepEqual([...holding].sort(), ["s-ask", "s-busy"]);
+});
+
+test("sessionsHoldingAsks names exactly the sessions the fold counts an open ask for", () => {
+  const f = fixture();
+  // The fixture's open asks: s-ask and s-busy hold questions, s-resident a Stuck row. The snoozed
+  // Stuck row, Idle's stalled session, and the held and waiting sessions hold none.
+  assert.deepEqual([...sessionsHoldingAsks(daemonInputs(f))].sort(), ["s-ask", "s-busy", "s-resident"]);
+  // With a session's question answered it no longer reads as needing you.
+  const noBusyQuestion = { ...f, reviews: f.reviews.filter((r) => r.sessionId !== "s-busy") };
+  assert.deepEqual([...sessionsHoldingAsks(daemonInputs(noBusyQuestion))].sort(), ["s-ask", "s-resident"]);
+  // The set agrees with the browser's fold of the same fixture.
+  const browser = browserFigures(f).figures;
+  assert.deepEqual([...sessionsHoldingAsks(daemonInputs(f))].sort(), [...browser.bySession.keys()].sort());
+  // Splitting the assembler left its figures alone.
+  const figures = computeInboxFigures(daemonInputs(f));
+  assert.equal(figures.asks, browser.asks);
+  assert.equal(figures.stillWorking, browser.stillWorking);
+});
+
+test("sessionsHoldingAsks honors dismissals and snoozes", () => {
+  const f = fixture();
+  // The snoozed Stuck row of s-snoozed is absent while the snooze holds, and present once it ends.
+  assert.ok(!sessionsHoldingAsks(daemonInputs(f)).has("s-snoozed"));
+  const expired = f.snoozes.map((snooze) => ({ ...snooze, until: T - 1 }));
+  assert.ok(sessionsHoldingAsks(daemonInputs(f, { readSnoozes: () => expired })).has("s-snoozed"));
+  // A dismissed Stuck row leaves the set.
+  const key = shared.stallRuleDismissalKey("s-resident", "unfinished-work");
+  const dismissals = [...f.dismissals, { ...key, dismissedAt: T, revision: 1 } as AttentionDismissal];
+  assert.ok(!sessionsHoldingAsks(daemonInputs(f, { readDismissals: () => dismissals })).has("s-resident"));
 });
 
 test("a dismissals read that throws folds held, as the browser does while its read fails", () => {
@@ -306,6 +352,53 @@ test("reportCountsNow omits inbox with the flag off and carries it with the flag
     assert.deepEqual(counts.inbox, {
       asks: 0, blocking: 0, stillWorking: 0, unreadReports: 0, held: false, needYou: 0, working: 0,
     });
+  } finally {
+    flag(false);
+  }
+});
+
+test("reportCountsNow counts Copilot's live question even though the browser fleet excludes it", () => {
+  clearStores();
+  setUiConfig({ residentPlacement: "drawer" });
+  flag(true);
+  try {
+    const registry = new Registry();
+    const id = "sdk:inbox-figures-copilot";
+    const cwd = "/repo/copilot";
+    registry.registerSdkSession({ id, agent: "claude", name: "Copilot", cwd, agentSessionId: "thread:copilot" });
+    const task = mkTask({
+      id: "inbox-copilot-task", kind: "resident", status: "running", sessionId: id, worktreePath: cwd,
+    });
+    const run = getResidentRun(seedResidentRun(task.id))?.run;
+    assert.ok(run);
+    const resident = residentRunSummary(run);
+    assert.ok(resident);
+    // Publishing the task derives its system-resident mark from the stored run.
+    registry.upsertTask(task);
+    registry.upsertResidentRun(resident);
+    registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
+    assert.equal(registry.taskListForReads().find((task) => task.id === resident.taskId)?.systemResident, true);
+
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
+    const reviews = new ReviewManager(registry);
+    const asked = reviews.create(id, "input", "Which phrases?", "Which phrases?", null, { snoozable: true, waitMode: "message" });
+    const browser = browserFigures({
+      ...fixture(),
+      sessions: registry.sessionList(),
+      tasks: registry.taskListForReads(),
+      reviews: registry.reviewList(),
+      residentRuns: registry.listResidentRuns(),
+      pipelineRuns: [], workflowRuns: [], stalls: [], reports: [], dismissals: [], snoozes: [],
+    });
+    assert.deepEqual(browser.fleetSessions, []);
+    assert.equal(browser.figures.asks, 1);
+    assert.equal(browser.figures.stillWorking, 1);
+    assert.equal(registry.reportCountsNow().inbox?.asks, browser.figures.asks);
+    assert.equal(registry.reportCountsNow().inbox?.stillWorking, browser.figures.stillWorking);
+    assert.deepEqual([...registry.sessionsNeedingYou()], [id]);
+
+    reviews.withdrawQuestion(id, asked.id, "Reword the question");
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
   } finally {
     flag(false);
   }
@@ -365,7 +458,7 @@ test("each input the fold reads invalidates the counts only while the flag is on
   const gated = [
     "review_upsert", "review_remove", "ensemble_upsert", "ensemble_remove", "resident_run_upsert",
     "resident_run_remove", "workflow_run_upsert", "workflow_run_remove", "report_upsert",
-    "attention_dismissals_changed", "settings_restored",
+    "attention_dismissals_changed", "settings_restored", "worktree_cleanup_changed",
   ];
   try {
     for (const enabled of [false, true]) {
@@ -402,7 +495,7 @@ test("a saved UI config change reaches the counts: the Inbox categories move the
   const registry = new Registry();
   const id = "sdk:inbox-figures-ui";
   registry.registerSdkSession({ id, agent: "claude", name: "quiet", cwd: "/repo/quiet", agentSessionId: "thread:quiet" });
-  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: null });
+  registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
   registry.configureInboxFigures({ stalls: () => [stall(id)], now: () => T });
   const unfollow = registry.followUiConfig();
   let fired = 0;
@@ -526,11 +619,11 @@ test("a Stuck snooze the sweep clears, and a question it wakes, raise the figure
   const registry = new Registry();
   const id = "sdk:inbox-figures-stuck";
   registry.registerSdkSession({ id, agent: "claude", name: "stuck", cwd: "/repo/stuck", agentSessionId: "thread:stuck" });
-  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: null });
+  registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
   const persisting = stall(id);
   registry.configureInboxFigures({ stalls: () => [persisting], now: () => T });
   const reviews = new ReviewManager(registry);
-  snoozeStore.snoozeAttentionItem({ itemId: `stuck:${id}`, rule: "silent-working", until: T + HOUR, snoozedAt: T });
+  snoozeStore.snoozeAttentionItem({ itemId: `stuck:${id}`, rule: "escalated", until: T + HOUR, snoozedAt: T });
   registry.invalidateReportCounts();
 
   const stream = await countsStream(registry);
@@ -565,5 +658,167 @@ test("a Stuck snooze the sweep clears, and a question it wakes, raise the figure
   } finally {
     await stream.close();
     flag(false);
+  }
+});
+
+test("tray and dock count each stamped run once and follow the category and verdict", () => {
+  const f = fixture();
+  const before = computeInboxFigures(daemonInputs(f));
+  const held = f.workflowRuns[0]!;
+  const attention = { need: "hard" as const, cause: "Stopped", stopKey: "stop", since: T };
+  f.workflowRuns = [{ ...held, attention }, { ...held, id: "second", attention }];
+  const after = computeInboxFigures(daemonInputs(f));
+  assert.equal(after.asks, browserFigures(f).figures.asks);
+  assert.deepEqual(after, { ...before, asks: before.asks + 2, blocking: before.blocking + 2, needYou: before.needYou + 2 });
+  f.ui.inbox = { ...f.ui.inbox, categories: { ...f.ui.inbox.categories, workflowRuns: false } };
+  assert.deepEqual(computeInboxFigures(daemonInputs(f)), before);
+  f.ui.inbox.categories.workflowRuns = true;
+  f.workflowRuns = [{ ...held, attention: null }];
+  assert.deepEqual(computeInboxFigures(daemonInputs(f)), before);
+});
+
+test("worktree cleanup attention counts 1 in daemon asks parity, updates via worktree_cleanup_changed, and hides when category or flag is off", async () => {
+  clearStores();
+  flag(true);
+  const { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE } = await import("../src/shared/worktree-automatic-cleanup.ts");
+  const prevAutoFlag = featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: true }).ok);
+
+  const sampleAttention = {
+    issues: [
+      {
+        id: "task:wt-1",
+        targetKind: "task-checkout" as const,
+        sweepClass: "task-checkout" as const,
+        ownership: {
+          kind: "task" as const,
+          taskId: "wt-1",
+          taskTitle: "Add metrics",
+          taskStatus: "done" as const,
+          completed: true,
+          active: false,
+          terminal: true,
+          sessionId: null,
+          prUrl: null,
+          prNumber: null,
+          prState: null,
+        },
+        label: "Add metrics",
+        repoName: "app",
+        repoRoot: "/repo/app",
+        branch: "feat/metrics",
+        path: "/tmp/wt-1",
+        slotOrdinal: null,
+        checkoutCount: 1,
+        diskBytes: 2048,
+        reason: "checkout has untracked files",
+        risks: ["local-changes" as const],
+        blockingFiles: [],
+        blockingFilesTotal: 0,
+        unpushedCommits: [],
+        unpushedCommitsTotal: 0,
+        cleanable: true,
+        defaultSelected: true,
+        detectedAt: T,
+      },
+    ],
+    pendingQuestion: null,
+    qaHistory: [],
+    savedSelectedIds: null,
+    resurfaceRevision: 0,
+    lastSweepAt: T,
+  };
+
+  try {
+    // Pure assembler parity: counts +1 ask (blocking), 0 session shares, respects category toggle and pendingQuestion.
+    const f = fixture();
+    const withoutCleanup = computeInboxFigures(daemonInputs(f));
+    const withCleanup = computeInboxFigures(daemonInputs(f, { worktreeCleanupAttention: sampleAttention }));
+    assert.equal(withCleanup.asks, withoutCleanup.asks + 1);
+    assert.equal(withCleanup.blocking, withoutCleanup.blocking + 1);
+    assert.equal(withCleanup.unreadReports, withoutCleanup.unreadReports);
+
+    const occurrence = "c".repeat(64);
+    const inspection = { ...sampleAttention, capability: "inspect" as const,
+      issues: ["a", "b"].map(caseId => ({ ...sampleAttention.issues[0]!, id: caseId, recovery: {
+        caseId, occurrence, sourceId: caseId, generation: caseId, resource: caseId, physical: null, repository: null,
+        presence: "missing" as const, blocker: "archive" as const, actionability: "recover" as const, previewKnown: false,
+      } })) };
+    for (const count of [0, 1, 2]) {
+      const dismissals = [...f.dismissals, ...inspection.issues.slice(0, count).map(issue => ({
+        itemId: "cleanup-case:" + issue.id, occurrence, revision: 2, dismissedAt: T,
+      }))];
+      const figures = computeInboxFigures(daemonInputs(f, { worktreeCleanupAttention: inspection, readDismissals: () => dismissals }));
+      assert.equal(figures.asks, withoutCleanup.asks + Number(count < 2));
+    }
+    const whileAsking = computeInboxFigures(daemonInputs(f, {
+      worktreeCleanupAttention: {
+        ...sampleAttention,
+        pendingQuestion: { id: "q-1", question: "Safe?", askedAt: T + 1 },
+      },
+    }));
+    assert.equal(whileAsking.asks, withoutCleanup.asks, "pendingQuestion hides the item from asks");
+
+    const categoryOff = computeInboxFigures(daemonInputs(f, {
+      worktreeCleanupAttention: sampleAttention,
+      ui: {
+        ...f.ui,
+        inbox: { ...f.ui.inbox, categories: { ...f.ui.inbox.categories, worktreeCleanup: false } },
+      },
+    }));
+    assert.equal(categoryOff.asks, withoutCleanup.asks, "turning worktreeCleanup category off decrements asks");
+
+    // Live Registry counts & invalidation:
+    assert.equal(invalidatesReportCounts({ type: "worktree_cleanup_changed", state: sampleAttention }), true);
+    const registry = new Registry();
+    let liveState: import("../src/shared/worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState = sampleAttention;
+    registry.setWorktreeCleanupAttentionReader(() => liveState);
+    assert.equal(registry.reportCountsNow().inbox?.asks, 1);
+
+    // Turning automatic-worktree-cleanup off drops the live count immediately.
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: false }).ok);
+    registry.invalidateReportCounts();
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
+
+    // Turning it back on restores it, and resolving clears it via emitWorktreeCleanupChanged.
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: true }).ok);
+    registry.invalidateReportCounts();
+    assert.equal(registry.reportCountsNow().inbox?.asks, 1);
+    liveState = EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE;
+    registry.emitWorktreeCleanupChanged(liveState);
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, enabled: prevAutoFlag });
+    flag(false);
+  }
+});
+
+test("ReportManager.markLegacyWorktreeCleanupNoticesRead marks unread legacy cleanup notices read without deleting history", async () => {
+  const { ReportManager, LEGACY_WORKTREE_CLEANUP_NOTICE_TITLE } = await import("../src/server/reports.ts");
+  const registry = new Registry();
+  const reports = new ReportManager(registry, { now: () => T });
+  try {
+    const legacy = reports.postNotice({
+      title: LEGACY_WORKTREE_CLEANUP_NOTICE_TITLE,
+      body: "- 2 × checkout has uncommitted changes",
+    });
+    const unrelated = reports.postNotice({
+      title: "Disk space is running low",
+      body: "Free up space.",
+    });
+    assert.equal(reports.get(legacy.id)?.readAt, null);
+    assert.equal(reports.get(unrelated.id)?.readAt, null);
+
+    const marked = reports.markLegacyWorktreeCleanupNoticesRead();
+    assert.equal(marked, 1);
+    const afterLegacy = reports.get(legacy.id);
+    assert.ok(afterLegacy, "history row is preserved");
+    assert.equal(afterLegacy.readAt, T);
+    assert.equal(afterLegacy.readBy, "mark-read");
+    assert.equal(reports.get(unrelated.id)?.readAt, null, "unrelated Mission Control notices stay unread");
+    assert.equal(reports.markLegacyWorktreeCleanupNoticesRead(), 0, "idempotent on subsequent startups");
+  } finally {
+    reports.stop();
   }
 });

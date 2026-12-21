@@ -11,6 +11,7 @@ import {
   inputReviewBody,
   inputReviewBodyText,
 } from "../src/shared/decision-asks.ts";
+import { inputReviewDisplayBody } from "../src/shared/request-input.ts";
 import { titleLine } from "../src/shared/title.ts";
 import type { PlanDecision } from "../src/shared/types.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -26,7 +27,7 @@ import { tempDir } from "./temp-root.mjs";
 // request and refuses it, so an accepted call returns at once instead of waiting on a human.
 
 const home = tempDir("request-input-context-");
-const received: { path: string; body: { title?: string; body?: string; decisions?: PlanDecision[] } }[] = [];
+const received: { path: string; body: { title?: string; body?: string; bodyIsContext?: boolean; decisions?: PlanDecision[] } }[] = [];
 const daemon = createServer((req: IncomingMessage, res) => {
   let raw = "";
   req.on("data", (chunk: Buffer) => (raw += chunk.toString("utf8")));
@@ -95,18 +96,30 @@ test("context reads beneath the decision without displacing it from the heading"
   assert.match(outcome.text, /stub daemon refuses every review/, outcome.text);
   const sent = outcome.requests[0]!.body;
   assert.equal(sent.title, question, "the heading is the decision, not the first line of context");
-  assert.equal(sent.body, `${question}\n\n${context}`);
+  assert.equal(sent.body, context, "structured asks carry submitted context separately from decisions[0].question");
+  assert.equal(sent.bodyIsContext, true, "structured asks mark body as context-only");
   assert.equal(sent.decisions![0]!.question, question, "the form's question carries no context");
   assert.equal(sent.decisions![0]!.allowOther, true);
   assert.equal(sent.decisions![0]!.options[1]!.detail, "type-aware rules; slower, more config");
-  assert.equal(inputReviewBodyText(sent.title!, sent.body!), context, "the card prints the context once");
+  assert.equal(
+    inputReviewDisplayBody({
+      kind: "input",
+      title: sent.title!,
+      body: sent.body!,
+      bodyIsContext: sent.bodyIsContext,
+      decisions: sent.decisions!,
+    }),
+    context,
+    "the card prints the context once",
+  );
 });
 
 test("a legacy allowOther false still sends a text-enabled decision without extra context", async () => {
   const outcome = await ask({ question: "Pick one", options: [{ label: "a" }, { label: "b" }], allowOther: false });
   const sent = outcome.requests[0]!.body;
   assert.equal(sent.title, "Pick one");
-  assert.equal(sent.body, "Pick one", "no trailing separator, no empty paragraph");
+  assert.equal(sent.body, "", "no duplicate question and no empty paragraph when context is omitted");
+  assert.equal(sent.decisions![0]!.question, "Pick one");
   assert.equal(sent.decisions![0]!.allowOther, true);
 });
 

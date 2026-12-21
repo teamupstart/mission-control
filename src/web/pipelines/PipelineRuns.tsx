@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
+import { ArrowRight, ArrowUpRight, Layers } from "lucide-react";
 import type { Task } from "@shared/types.ts";
 import {
   PIPELINE_DAEMON_ACTIONS,
@@ -15,6 +16,7 @@ import {
   type PipelineCommission,
   type PipelineRecoveryOperation,
 } from "@shared/pipeline.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { repoLeaf } from "../lib/format.ts";
 import { api } from "../lib/api.ts";
@@ -265,7 +267,7 @@ export function PipelineRuns({
                         aria-label={`Open implementation run ${linked.slug}`}
                         onClick={() => onSelect(linked)}
                       >
-                        <span aria-hidden>↗</span>
+                        <Icon icon={ArrowUpRight} size="sm" />
                       </button>
                     </Tooltip>
                   )}
@@ -379,7 +381,7 @@ export function PipelineRuns({
         ) : (
           <div className="workflow-empty">
             <span className="workflow-empty-mark" aria-hidden>
-              ◇
+              <Icon icon={Layers} size="lg" />
             </span>
             <h3>{selected ? "That pipeline is not being observed" : "No pipelines yet"}</h3>
             <p>
@@ -389,7 +391,7 @@ export function PipelineRuns({
             </p>
             <Tooltip label="Which repositories are observed, and whether the engine was found, in Settings">
               <button type="button" className="btn btn-ghost" onClick={onOpenSettings}>
-                Conductor settings<span aria-hidden>→</span>
+                Conductor settings <Icon icon={ArrowRight} size="sm" />
               </button>
             </Tooltip>
           </div>

@@ -6,7 +6,8 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { say } from "../fixtures/voice.ts";
 import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import { prefixPlaylist, type PrefixWindow } from "../fixtures/voice-prefix-fixtures.ts";
 import { nativeListener } from "../fixtures/voice-native-listener.ts";
 import {
@@ -38,9 +39,11 @@ const SIXTH_WORD = "one two three four Mm.Sidekick, check the build.";
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
-test("prefix recovery is an off-by-default preview: with it on, a call sign in the first five words routes, a sound-alike asks, a relay, a possessive and lone noise stay unrouted, and Recently heard shows what was dropped",
+test("prefix recovery, switched off, leaves a filler unrouted; switched back on, a call sign in the first five words routes, a sound-alike asks, a relay, a possessive and lone noise stay unrouted, and Recently heard shows what was dropped",
   async ({ dashboard: page, daemon }) => {
     await setupCards(page, daemon, 30);
+    // Prefix recovery is on by default. The off step needs an operator who switched it off.
+    await setFlag(daemon, false);
     for (const name of ["Steve", "Luna", "Sidekick"]) await runningAgent(page, daemon, name);
     await openVoiceTab(page, "Recently heard", daemon.baseURL);
     const table = page.getByRole("region", { name: "Recently heard" });
@@ -53,7 +56,7 @@ test("prefix recovery is an off-by-default preview: with it on, a call sign in t
       await expect(row("Um, Steve, check the build.")).toContainText("Not routed");
     });
 
-    await page.goto(daemon.baseURL + "/#/settings/feature-flags");
+    await openFeatureFlagsAdvanced(page, daemon.baseURL);
     await page.getByRole("textbox", { name: "Filter feature flags" }).fill("call sign");
     const toggle = page.getByRole("button", { name: /^Voice prefix recovery:/ });
     await expect(toggle).toHaveAccessibleName("Voice prefix recovery: off");
@@ -179,7 +182,7 @@ test("prefix recovery is an off-by-default preview: with it on, a call sign in t
     await expect(row(REPORTED_SIDEKICK_NAME_ONLY.text).getByRole("cell", { name: "Sidekick", exact: true })).toBeVisible();
     await expect(row(REPORTED_SIDEKICK_NAME_ONLY.text).getByText("dropped: Mm.", { exact: true })).toBeVisible();
     for (const noise of REPORTED_NOISE_WORDS) {
-      const exact = table.getByRole("row").filter({ has: page.getByRole("cell", { name: noise.text, exact: true }) });
+      const exact = table.getByRole("row").filter({ has: page.getByRole("cell", { name: heardCellName(noise.text) }) });
       await expect(exact).toHaveCount(1);
       await expect(exact).toContainText("Not routed");
     }

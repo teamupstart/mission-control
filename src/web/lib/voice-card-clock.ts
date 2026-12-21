@@ -9,7 +9,8 @@ export type VoiceCardRetention = "reading" | "in-use" | "hidden-feedback";
 
 type Estimate = { offset: number; uncertain: boolean; receivedAt: number };
 
-/** Bounds on the browser's monotonic time minus daemon wall time. Request travel time
+/** Bounds on the browser's monotonic time minus daemon time. Use one instance per
+ * daemon clock (wall or monotonic). Request travel time
  * and response travel time are both unknown. Intersect samples from independent requests. */
 export class VoiceCardClock {
   private lower = -Infinity;
@@ -69,10 +70,48 @@ export const VOICE_CARD_CLOCK_REFINE_DELAYS_MS: readonly number[] = [0, 100, 250
 
 export type VoiceClockSample = { sent: number; received: number; stamp: number };
 
+/** How long one clock probe may take before it is abandoned. */
+const VOICE_CARD_CLOCK_PROBE_TIMEOUT_MS = 500;
+
+/**
+ * One independent round trip for this page's monotonic clock against the daemon's `stamp`.
+ *
+ * A response read earlier than its request was sent means this page's clock stepped backwards
+ * mid-request (a replaced or reset `performance` clock). Such a sample bounds nothing, and kept,
+ * `VoiceCardClock.observe` would take it for a clock step and adopt it, so it is dropped.
+ *
+ * `advancing` also drops a response read at the very instant it was sent: a real round trip
+ * advances the clock, so that reading came from a paused or stalled one. It claims a two
+ * millisecond interval while the daemon stamped it later, and adopted it puts the offset low by
+ * that delay. A speaker's fade deadline is only ever translated through such an offset, so the
+ * overlay asks for it; the cancel-window cards keep their existing behavior.
+ */
+export async function probeVoiceCardClock(stamp: (signal: AbortSignal) => Promise<number | null>,
+  signal: AbortSignal, advancing = false): Promise<VoiceClockSample | null> {
+  const sent = performance.now();
+  const at = await stamp(AbortSignal.any([signal, AbortSignal.timeout(VOICE_CARD_CLOCK_PROBE_TIMEOUT_MS)]));
+  const received = performance.now();
+  return at === null || received < sent || (advancing && received === sent) ? null : { sent, received, stamp: at };
+}
+
+/**
+ * The page-clock sample for one stream handshake: the connection opened at `sent`, its snapshot
+ * was read at `received`, and the daemon stamped it `stamp`.
+ *
+ * Like a probe, a handshake read no later than it started saw this page's clock step backwards
+ * or stall (a replaced, reset or paused `performance` clock). It bounds nothing, and adopted, its `received`
+ * pulls the offset down by the page's age, so a speaker's fade deadline lands in the past and
+ * the pill is removed the moment its stop arrives. Without a sample the overlay measures the
+ * fade from receipt, which is never early.
+ */
+export function streamClockSample(sent: number, received: number, stamp: number | undefined): VoiceClockSample | undefined {
+  return stamp === undefined || received <= sent ? undefined : { sent, received, stamp };
+}
+
 /** Narrow a usable but wide calibration in the background. `sampled` runs after each sample,
  * so the caller can re-report a focus observation whose bounds this clock just narrowed. */
 export async function refineVoiceCardClock(clock: VoiceCardClock, sample: () => Promise<VoiceClockSample | null>,
-  sampled: () => void, signal: AbortSignal, delays = VOICE_CARD_CLOCK_REFINE_DELAYS_MS): Promise<void> {
+  sampled: (estimate: Estimate) => void, signal: AbortSignal, delays = VOICE_CARD_CLOCK_REFINE_DELAYS_MS): Promise<void> {
   for (const delay of delays) {
     if (signal.aborted || clock.width <= VOICE_CARD_CLOCK_TIGHT_MS) return;
     if (delay > 0) await new Promise<void>(resolve => {
@@ -86,8 +125,7 @@ export async function refineVoiceCardClock(clock: VoiceCardClock, sample: () => 
     });
     const result = signal.aborted ? null : await sample();
     if (!result || signal.aborted) continue;
-    clock.observe(result.sent, result.received, result.stamp, result.stamp);
-    sampled();
+    sampled(clock.observe(result.sent, result.received, result.stamp, result.stamp));
   }
 }
 
@@ -120,7 +158,10 @@ export function voiceCardDeadline(card: { deadline: number | null } & LocalDeadl
 
 /** Both confirmation surfaces display at most the configured cancel window. */
 export function voiceCountdownSeconds(remainingMs: number, windowMs?: number): number {
-  return Math.ceil(Math.max(0, Math.min(remainingMs, windowMs ?? remainingMs)) / 1000);
+  const clamped = Math.max(0, Math.min(remainingMs, windowMs ?? remainingMs));
+  if (clamped === 0) return 0;
+  const whole = Math.ceil(clamped / 1000);
+  return windowMs === undefined ? whole : Math.min(whole, windowMs / 1000);
 }
 
 /** Release the buttons early enough to retry without withdrawing an in-transit request. */

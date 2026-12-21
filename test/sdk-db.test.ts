@@ -70,6 +70,7 @@ const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const {
   SDK_SESSION_STATUSES,
   getSdkSession,
+  getSdkSessionRemoteControl,
   listSdkSessions,
   recordSdkSessionBinding,
   sdkSessionIsLive,
@@ -109,9 +110,12 @@ test("the table reaches a database that already had rows", () => {
       "display_name",
       "recovery_process_json",
       "resident_compaction_token_limit",
+      "context_fixed_tokens",
+      "context_request_recorded",
       "advisor_model",
       "resume_deferrals",
       "extra_dirs_json",
+      "remote_control_wanted", "remote_control_bridge_id", "remote_control_url", "remote_control_changed_at",
       "ended_unexpectedly_at",
       "driver_instance", "observed_boot", "retired_child_earliest", "retired_child_latest", "retired_owner_json", "runtime_closed_at", "tracked_child_daemon",
     ],
@@ -131,6 +135,8 @@ test("the table reaches a database that already had rows", () => {
   );
   assert.equal(getSdkSession("sdk:pre-continuation")?.turnInProgress, false);
   assert.equal(getSdkSession("sdk:pre-continuation")?.extraDirs, undefined);
+  // Remote Control defaults off on a row written before it existed: nothing reattaches.
+  assert.deepEqual(getSdkSessionRemoteControl("sdk:pre-continuation"), { wanted: false, bridgeId: null, url: null, changedAt: null });
   // Null, not "": a row written before the column existed was named by derivation, and that is
   // exactly what null means here - so an upgraded database keeps deriving rather than coming
   // back with every card blank-titled.

@@ -1,19 +1,14 @@
-import type { Session } from "@shared/types.ts";
 import {
-  blockedDrawingOf,
-  boardColumnCount,
   INBOX_CATEGORY_OF_KIND,
-  orderBoard,
   type AttentionFold,
   type AttentionItem,
-  type BoardOrderInputs,
   type InboxCategory,
   type InboxFigures,
   type SessionAsks,
 } from "@shared/inbox/index.ts";
 
 /**
- * The `inbox-title-bar` preview's title bar, as pure functions: what the Inbox mark draws and
+ * The `inbox-title-bar` flag's title bar, as pure functions: what the Inbox mark draws and
  * says, what the `need you` and `working` bubbles count, and the Needs you header's ask dots.
  * The components draw these; this module decides every number and word, so a test can pin them
  * without a DOM.
@@ -52,17 +47,30 @@ export const INBOX_HELD_PHRASE = "held until your dismissals and snoozes can be 
 
 /**
  * The mark's accessible name. It carries everything the ring and badges draw, which are
- * `aria-hidden`: the full total (never `99+`), the blocking and still-working split, the unread
- * reports and the snoozed asks. The total is always spelled `N to answer`, at zero too, so a
- * reader of the name can compare it with the Inbox's To answer tab.
+ * `aria-hidden`: the full total (never `99+`), the blocking and still-working split, the items
+ * to read (or unread reports when `focusedInbox` is off) and the snoozed asks. The total is
+ * always spelled `N to answer`, at zero too, so a reader of the name can compare it with the
+ * Inbox's To answer tab.
  */
-export function inboxMarkName(figures: InboxMarkFigures, held: boolean): string {
+export function inboxMarkName(
+  figures: InboxMarkFigures,
+  held: boolean,
+  replyFailures = 0,
+  options: { focusedInbox?: boolean } = {},
+): string {
   const parts = ["Inbox"];
   if (held) parts.push(INBOX_HELD_PHRASE);
   parts.push(`${figures.asks} to answer`);
   if (figures.asks > 0) parts.push(`${figures.blocking} blocking`, `${figures.stillWorking} still working`);
-  if (figures.unreadReports > 0) parts.push(plural(figures.unreadReports, "unread report"));
+  if (figures.unreadReports > 0) {
+    parts.push(
+      options.focusedInbox
+        ? plural(figures.unreadReports, "item to read", "items to read")
+        : plural(figures.unreadReports, "unread report"),
+    );
+  }
   if (figures.snoozed > 0) parts.push(`${figures.snoozed} snoozed`);
+  if (replyFailures > 0) parts.push(plural(replyFailures, "reply delivery failure"));
   return parts.join(", ");
 }
 
@@ -70,7 +78,13 @@ export function inboxMarkName(figures: InboxMarkFigures, held: boolean): string 
  * The mark's tooltip: the key that opens it, then the ring decoded in words, so the colours are
  * never the only signal. `chord` is the formatted `inbox` binding; empty when it is unbound.
  */
-export function inboxMarkTooltip(figures: InboxMarkFigures, held: boolean, chord: string): string {
+export function inboxMarkTooltip(
+  figures: InboxMarkFigures,
+  held: boolean,
+  chord: string,
+  replyFailures = 0,
+  options: { focusedInbox?: boolean } = {},
+): string {
   const head = chord ? `Inbox (${chord})` : "Inbox";
   const parts: string[] = [];
   if (held) {
@@ -79,8 +93,15 @@ export function inboxMarkTooltip(figures: InboxMarkFigures, held: boolean, chord
   parts.push(figures.asks > 0
     ? `${figures.asks} to answer: ${figures.blocking} where the agent has stopped, ${figures.stillWorking} where it is still working`
     : "nothing to answer");
-  if (figures.unreadReports > 0) parts.push(plural(figures.unreadReports, "unread report"));
+  if (figures.unreadReports > 0) {
+    parts.push(
+      options.focusedInbox
+        ? plural(figures.unreadReports, "item to read", "items to read")
+        : plural(figures.unreadReports, "unread report"),
+    );
+  }
   if (figures.snoozed > 0) parts.push(`${figures.snoozed} snoozed`);
+  if (replyFailures > 0) parts.push(plural(replyFailures, "reply delivery failure"));
   return `${head} - ${parts.join(" · ")}`;
 }
 
@@ -114,35 +135,7 @@ export function asksHeldBy(sessionIds: Iterable<string>, bySession: ReadonlyMap<
   return sum;
 }
 
-/** The title bar's session bubbles under the preview, exact to the Board's columns. */
-export interface TitleBarBubbles {
-  /** The Needs you column's own session cards: its header pill, never its Blocked lane. */
-  needYou: number;
-  /** The Working column's session cards, frozen sessions included. */
-  working: number;
-  /** The sessions `needYou` counts, for the tooltip's causes. */
-  needYouIds: readonly string[];
-}
-
-/**
- * The `need you` and `working` bubbles, from the Board's own column assignment over `sessions`.
- * The caller passes the whole fleet, unfiltered and with drawer residents in it, so the bubbles
- * are whole-fleet counts whatever the Board is filtered to. Equal to `boardColumnCounts`' Needs
- * you and Working session counts for the same input, by the same `boardColumnCount` rule.
- */
-export function titleBarBubbles(sessions: readonly Session[], inputs: BoardOrderInputs = {}): TitleBarBubbles {
-  const order = orderBoard(sessions, inputs);
-  const needs = order.columns.find((column) => column.id === "attention");
-  const working = order.columns.find((column) => column.id === "working");
-  const needYouIds = !needs
-    ? []
-    : (blockedDrawingOf(needs, order.blockedPlacement) === "lane" ? needs.group!.sessions : needs.sessions).map((s) => s.id);
-  return {
-    needYou: needs ? boardColumnCount(needs, order.blockedPlacement).sessions : 0,
-    working: working ? boardColumnCount(working, order.blockedPlacement).sessions : 0,
-    needYouIds,
-  };
-}
+export { titleBarBubbles, type TitleBarBubbles } from "@shared/inbox/figures.ts";
 
 /**
  * Why Needs you sessions hold no counted ask, by cause. Each such session adds 1 to `need you`
@@ -163,17 +156,21 @@ export const NO_NEED_YOU_GAPS: NeedYouGaps = { categories: new Map(), snoozed: 0
 /** The sessions a row claims, for the rows a category can leave out. */
 function claimedSessions(item: AttentionItem): readonly string[] {
   switch (item.kind) {
+    case "workflow_run":
     case "session_control_request":
     case "session_dialog":
     case "session_blocked":
     case "session_stuck":
+    case "session_context":
       return [item.session.id];
     case "pipeline_commission":
       return item.sessionIds;
     case "session_reviews":
+    case "authoring_card":
     case "ensemble_decision":
     case "pipeline_halt":
     case "parked_finalization":
+    case "worktree_cleanup":
     case "launch_failure":
     case "voice_replies":
     case "agent_reports":
@@ -211,6 +208,7 @@ export function needYouGaps(
     for (const id of claimedSessions(item)) if (!rowCategory.has(id)) rowCategory.set(id, category);
   }
   const snoozed = new Set(snoozedSessionIds);
+  for (const row of fold.snoozedWorkflowRuns ?? []) snoozed.add(row.session.id);
   for (const row of fold.snoozedStuck ?? []) snoozed.add(row.session.id);
   const categories = new Map<InboxCategory, number>();
   let snoozedOnly = 0;
@@ -230,31 +228,35 @@ const CATEGORY_GAP_PHRASE: Record<Exclude<InboxCategory, "reports" | "replies">,
   parkedMenus: "parked on a menu",
   ensembleGates: "waiting on an ensemble gate",
   pipelines: "waiting on a pipeline",
+  workflowRuns: "waiting on a workflow",
   stuck: "stuck",
   waitingOnYou: "waiting on you",
+  worktreeCleanup: "waiting on worktree cleanup",
 };
 
 /** What the `need you` tooltip says about a held Inbox, in place of the per-session causes. */
 export const NEED_YOU_HELD_SENTENCE = "Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet";
 
 /**
- * The `need you` bubble's tooltip: what it counts, that the Board is filtered when it is, and
- * then why any of those sessions adds nothing to the Inbox badge. While the Inbox is held the
- * hold is the one cause named.
+ * The `need you` bubble's tooltip: what it counts, that the Board is filtered when it is,
+ * why any of those sessions adds nothing to the Inbox badge, and that clicking it opens the
+ * Inbox. While the Inbox is held the hold is the one cause named.
  */
 export function needYouTooltip({
   needYou,
+  workflow,
   filtered,
   held,
   gaps,
 }: {
   needYou: number;
+  workflow?: boolean;
   filtered: boolean;
   held: boolean;
   gaps: NeedYouGaps;
 }): string {
   const sentences = [
-    `${plural(needYou, "session")} in Needs you across the whole fleet${filtered ? " (the Board is filtered)" : ""}`,
+    `${plural(needYou, workflow ? "session or workflow run" : "session", workflow ? "sessions or workflow runs" : "sessions")} in Needs you across the whole fleet${filtered ? " (the Board is filtered)" : ""}`,
   ];
   if (held) {
     sentences.push(NEED_YOU_HELD_SENTENCE);
@@ -267,5 +269,6 @@ export function needYouTooltip({
     if (gaps.snoozed > 0) sentences.push(`${gaps.snoozed} ${gaps.snoozed === 1 ? "has" : "have"} only a snoozed item`);
     if (gaps.dismissed > 0) sentences.push(`${gaps.dismissed} ${gaps.dismissed === 1 ? "has" : "have"} only a dismissed item`);
   }
+  sentences.push("Open the inbox");
   return sentences.join(". ");
 }

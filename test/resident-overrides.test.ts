@@ -78,3 +78,31 @@ test("Copilot's own settings (Phase 4) are override keys only: validated, kept b
   // None of them changes the settings a run launches with, so none restarts Copilot.
   assert.deepEqual(applyProfileOverrides(defaults, overrides), defaults);
 });
+
+test("a custom server added under the native default stays native when the draft is saved", () => {
+  const selected = [{ source: "custom" as const, id: "00000000-0000-4000-8000-000000000001" }];
+  const draft = { ...defaults, mcp: { ...defaults.mcp, selected } };
+  const overrides = residentOverridesFromDraft(defaults, draft);
+  assert.deepEqual(overrides.mcp, { nativeSources: "all", selected });
+  assert.deepEqual(applyProfileOverrides(defaults, overrides), draft);
+});
+
+test("a draft changing only MCP inheritance saves the edited value and the draft's source mode", () => {
+  const inheritDefaults = !defaults.mcp.inheritDefaults;
+  const draft = { ...defaults, mcp: { ...defaults.mcp, inheritDefaults } };
+  const overrides = residentOverridesFromDraft(defaults, draft);
+  assert.deepEqual(overrides, { mcp: { inheritDefaults, nativeSources: draft.mcp.nativeSources } });
+  assert.deepEqual(applyProfileOverrides(defaults, overrides), draft);
+});
+
+for (const id of ["builtin:sidekick", "builtin:agent-shepherd"]) {
+  test(`${id} keeps native sources for selection and inheritance overrides without a source mode`, () => {
+    const native = BUILTIN_RESIDENTS.find(builtin => builtin.id === id)!.settings;
+    const selected = [{ source: "custom" as const, id: "00000000-0000-4000-8000-000000000001" }];
+    for (const mcp of [{ selected }, { inheritDefaults: false }]) {
+      const expected = { ...native, mcp: { ...native.mcp, ...mcp, nativeSources: "all" } };
+      assert.deepEqual(applyProfileOverrides(native, { mcp }), expected);
+      assert.deepEqual(resolveProfileOverrides(native, { mcp }), { ok: true, settings: expected });
+    }
+  });
+}

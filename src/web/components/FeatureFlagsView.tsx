@@ -26,9 +26,12 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
   const visibleDefaults = defaults.filter(matches);
   const disabled = explicitlyDisabledFeatureFlags(config, definitions);
   const disabledDefaults = defaults.filter(flag => !resolveFeatureFlag(flag.id, config, definitions)).length;
+  const jumpMatchesDefault = definitions.some(
+    flag => flag.stage === "default-on" && jumpAnchor === `feature-flags/${flag.id}`,
+  );
   useEffect(() => {
-    if (definitions.some(flag => flag.stage === "default-on" && jumpAnchor === `feature-flags/${flag.id}`)) setAdvanced(true);
-  }, [jumpAnchor, definitions]);
+    if (jumpMatchesDefault) setAdvanced(true);
+  }, [jumpAnchor, jumpMatchesDefault]);
   useEffect(() => {
     if (query && !visiblePreviews.length && visibleDefaults.length) setAdvanced(true);
   }, [query, visiblePreviews.length, visibleDefaults.length]);

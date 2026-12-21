@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { Bell, BellOff, Moon } from "lucide-react";
 import type { AwayConfig } from "@shared/protocol.ts";
 import type { AwayBufferSummary } from "@shared/away-buffer.ts";
 import type { AlertSettings } from "../lib/alertSettings.ts";
 import { playChime, unlockAudio } from "../lib/chime.ts";
 import { elapsed, reachability } from "../lib/reachability.ts";
+import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -151,7 +153,7 @@ export function AlertPanel({
   /** The "What notifies you" switches; null hides the group. */
   notifySettings?: NotifySettings | null;
   /**
-   * The `inbox-title-bar` preview: Settings → Inbox's Reports category replaces the "Agent
+   * The `inbox-title-bar` flag: Settings → Inbox's Reports category replaces the "Agent
    * reports are listed in the inbox" switch, so the switch gives way to a link there.
    */
   inboxCategories?: boolean;
@@ -394,7 +396,7 @@ export function AlertBar({
 
   const on = settings.notifications && perm === "granted";
   const isAway = Boolean(away?.away);
-  const icon = isAway ? "🌙" : on ? "🔔" : "🔕";
+  const AlertGlyph = isAway ? Moon : on ? Bell : BellOff;
   // The glyph already distinguishes the three states, so the button carries no
   // text; the state it used to spell out rides along in the label instead.
   const label = `Alerts & away mode - ${isAway ? "away" : on ? "on" : "muted"}`;
@@ -403,7 +405,7 @@ export function AlertBar({
     <div className="alertbar" ref={ref}>
       <Tooltip label={label}>
         <button className="ghost-btn glyph-btn" onClick={() => setOpen((o) => !o)} aria-label={label}>
-          <span aria-hidden>{icon}</span>
+          <Icon icon={AlertGlyph} size="md" />
         </button>
       </Tooltip>
       {open && (

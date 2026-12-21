@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { SKIN_SETTING } from "@shared/session-settings-metadata.ts";
+import { DISPLAY_ANCHORS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import { SKINS, type Skin, type SkinId } from "@shared/skins.ts";
 import { useRichText } from "../lib/rich-text.ts";
 import { updateUiConfig, useUiConfig } from "../lib/uiConfig.ts";
@@ -26,11 +26,13 @@ function SkinThumb({ skin }: { skin: Skin }): React.JSX.Element {
       focusable="false"
     >
       <rect x="0" y="0" width="44" height="32" rx="4" fill={s.bg} />
-      <rect x="5" y="5" width="34" height="22" rx="3" fill={s.panel} />
-      <rect x="9" y="10" width="20" height="2.5" rx="1.25" fill={s.fg} />
-      <circle cx="11" cy="20" r="2.5" fill={s.working} />
-      <circle cx="18" cy="20" r="2.5" fill={s.idle} />
-      <circle cx="25" cy="20" r="2.5" fill={s.attention} />
+      <rect x="3" y="3" width="10" height="26" rx="2" fill={s.panel} opacity="0.72" />
+      <rect x="15" y="3" width="26" height="26" rx="2.5" fill={s.panel} />
+      <rect x="18" y="8" width="17" height="2.5" rx="1.2" fill={s.fg} />
+      <rect x="18" y="13" width="12" height="1.8" rx="0.9" fill={s.fg} opacity="0.4" />
+      <circle cx="20" cy="22" r="2.2" fill={s.working} />
+      <circle cx="26.5" cy="22" r="2.2" fill={s.idle} />
+      <circle cx="33" cy="22" r="2.2" fill={s.attention} />
     </svg>
   );
 }
@@ -80,25 +82,26 @@ function SkinPicker(): React.JSX.Element {
   );
 }
 
-/**
- * How the dashboard looks and how messages are drawn. Both apply live behind the settings
- * page, which is the fastest way to see what you'd be trading.
- */
-export function AppearancePanel(): React.JSX.Element {
-  const [richText, setRichText] = useRichText();
-  const descId = useId();
+function SkinPickerBlock(): React.JSX.Element {
   return (
-    <section className="settings-section">
-      <div className="settings-section-head">
-        <h3>Appearance</h3>
-      </div>
+    <>
       <SkinPicker />
       <p className="settings-hint">
         Applies the moment you pick it - the dashboard behind this page repaints live.
       </p>
+    </>
+  );
+}
+
+/** Shared Format messages toggle and explanatory note, composed into Conversation and AppearancePanel. */
+function FormatMessagesControl(): React.JSX.Element {
+  const [richText, setRichText] = useRichText();
+  const descId = useId();
+  return (
+    <>
       <label
         className={`settings-toggle${richText ? " is-on" : ""}`}
-        data-anchor="display/format-messages"
+        data-anchor={DISPLAY_ANCHORS.formatMessages}
       >
         <Tooltip label="Render agent and human turns as markdown rather than literal text">
           <input
@@ -122,6 +125,50 @@ export function AppearancePanel(): React.JSX.Element {
         Formatting is display-only. It never changes what the agent wrote or what gets sent when
         you reply - copying a code block still yields exactly the characters inside the fence.
       </p>
+    </>
+  );
+}
+
+/**
+ * Which colour theme paints the dashboard, applied live behind the settings page.
+ */
+export function SkinSection(): React.JSX.Element {
+  return (
+    <section className="settings-section">
+      <div className="settings-section-head">
+        <h3>Appearance</h3>
+      </div>
+      <SkinPickerBlock />
+    </section>
+  );
+}
+
+/**
+ * Whether conversation turns render as markdown or literal agent text.
+ */
+export function FormatMessagesSection(): React.JSX.Element {
+  return (
+    <section className="settings-section">
+      <div className="settings-section-head">
+        <h3>Message formatting</h3>
+      </div>
+      <FormatMessagesControl />
+    </section>
+  );
+}
+
+/**
+ * How the dashboard looks and how messages are drawn. Both apply live behind the settings
+ * page, which is the fastest way to see what you'd be trading.
+ */
+export function AppearancePanel(): React.JSX.Element {
+  return (
+    <section className="settings-section">
+      <div className="settings-section-head">
+        <h3>Appearance</h3>
+      </div>
+      <SkinPickerBlock />
+      <FormatMessagesControl />
     </section>
   );
 }

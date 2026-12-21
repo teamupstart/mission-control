@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ReportItem } from "../../src/shared/reports.ts";
@@ -19,6 +20,9 @@ import type { Session, Task } from "../../src/shared/types.ts";
  * exact channel the MCP `post_report` tool uses (`/mcp/reports` with the daemon token and the
  * session's own checkout), and the agents are the suite's fakes.
  */
+
+// Exercise the call signs an operator sees with Voice on.
+test.beforeEach(async ({ daemon }) => { await setFeatureFlag(daemon.baseURL, "voice", true); });
 
 const EVIDENCE = artifactsDir("reports");
 
@@ -100,6 +104,9 @@ test("a posted report is read from the inbox: to read, open, reload, replace, Ma
     session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
     return session?.agentSessionId ? session.state : null;
   }, { timeout: 60_000 }).toBe("idle");
+  // Voice addressing is on by default, so the report row names the call sign the task was given at dispatch.
+  const author = session.task?.callSign;
+  expect(author, "the dispatched task was given a call sign").toBeTruthy();
   await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
   const detail = page.locator(".console-detail");
   await expect(detail).toBeVisible();
@@ -123,7 +130,7 @@ test("a posted report is read from the inbox: to read, open, reload, replace, Ma
   let inbox = await openInboxFromToRead(page);
   await expect(reportRows(inbox).getByRole("option", { name: "Build failure diagnosed" })).toHaveAttribute("aria-selected", "true");
   await expect(inbox.locator(".modal-head")).toContainText("1 to read");
-  let row = inbox.getByRole("region", { name: `Reports from ${title}` });
+  let row = inbox.getByRole("region", { name: `Reports from ${author}` });
   const toggle = row.getByRole("button", { name: "Build failure diagnosed" });
   await expect(row.getByRole("article", { name: "Report: Build failure diagnosed" })).toContainText(title);
   // A report row has no Dismiss: Mark read is how it leaves.
@@ -145,7 +152,7 @@ test("a posted report is read from the inbox: to read, open, reload, replace, Ma
   await page.reload();
   await expect(toRead(page).locator(".pulse-n")).toHaveText("1", { timeout: 30_000 });
   inbox = await openInboxFromToRead(page);
-  row = inbox.getByRole("region", { name: `Reports from ${title}` });
+  row = inbox.getByRole("region", { name: `Reports from ${author}` });
   await expect(row.getByRole("button", { name: "Build failure diagnosed" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();
@@ -156,7 +163,7 @@ test("a posted report is read from the inbox: to read, open, reload, replace, Ma
   });
   expect(second.version).toBe(2);
   inbox = await openInboxFromToRead(page);
-  row = inbox.getByRole("region", { name: `Reports from ${title}` });
+  row = inbox.getByRole("region", { name: `Reports from ${author}` });
   await expect(row.getByRole("article")).toHaveCount(1);
   await expect(row.getByRole("article", { name: "Report: Build failure fixed" })).toContainText("updated 1 time");
   await expect(row.getByRole("button", { name: "Build failure diagnosed" })).toHaveCount(0);
@@ -174,7 +181,7 @@ test("a posted report is read from the inbox: to read, open, reload, replace, Ma
   // Mark read clears the row and the figure, and it stays read.
   await expect(row.getByRole("button", { name: "Build failure fixed" })).toHaveAttribute("aria-expanded", "true");
   await row.getByRole("button", { name: "Mark read" }).click();
-  await expect(inbox.getByRole("region", { name: `Reports from ${title}` })).toHaveCount(0);
+  await expect(inbox.getByRole("region", { name: `Reports from ${author}` })).toHaveCount(0);
   await expect(reportRows(inbox)).toHaveCount(0);
   await expect(toRead(page)).toHaveCount(0);
   const history = (await api<{ reports: ReportItem[] }>(daemon, `/api/sessions/${session.id}/reports`)).reports;
@@ -199,11 +206,14 @@ test("a refused Mark read keeps the report and says why beneath it; trying again
     session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
     return session?.agentSessionId ? session.state : null;
   }, { timeout: 60_000 }).toBe("idle");
+  // Voice addressing is on by default, so the report row names the call sign the task was given at dispatch.
+  const author = session.task?.callSign;
+  expect(author, "the dispatched task was given a call sign").toBeTruthy();
   const posted = await report(daemon, session.cwd!, { title: "Missing index on orders.created_at", body: "Add the index." });
   await expect(toRead(page).locator(".pulse-n")).toHaveText("1");
 
   const inbox = await openInboxFromToRead(page);
-  const row = inbox.getByRole("region", { name: `Reports from ${title}` });
+  const row = inbox.getByRole("region", { name: `Reports from ${author}` });
   const card = row.getByRole("article", { name: "Report: Missing index on orders.created_at" });
   await expect(card.getByRole("button", { name: "Missing index on orders.created_at" })).toHaveAttribute("aria-expanded", "true");
 
@@ -240,6 +250,9 @@ test("while the inbox dismissals cannot be read, reports are still counted and l
     session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
     return session?.agentSessionId ? session.state : null;
   }, { timeout: 60_000 }).toBe("idle");
+  // Voice addressing is on by default, so the report row names the call sign the task was given at dispatch.
+  const author = session.task?.callSign;
+  expect(author, "the dispatched task was given a call sign").toBeTruthy();
   await report(daemon, session.cwd!, { title: "Leak is in the image cache", body: "Entries are never evicted." });
 
   // The dashboard's read of the operator's dismissals fails, and keeps failing. Scripted in the
@@ -254,7 +267,7 @@ test("while the inbox dismissals cannot be read, reports are still counted and l
   const inbox = await openInboxFromToRead(page);
   await expect(inbox.locator(".modal-head strong")).toHaveText("Answers held");
   await expect(inbox.locator(".modal-head")).not.toContainText("Nothing to answer");
-  await expect(inbox.getByRole("region", { name: `Reports from ${title}` })
+  await expect(inbox.getByRole("region", { name: `Reports from ${author}` })
     .getByRole("button", { name: "Leak is in the image cache" })).toBeVisible();
   await capture(page, "08-dismissals-unreadable-reports-shown", page);
   await page.unroute(dismissals);

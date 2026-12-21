@@ -8,6 +8,7 @@ import {
   SHIP_RECOVERY_ATTEMPT_LIMIT,
   SHIP_RECOVERY_LATER_DELAYS_MS,
   shipRecoveryBrief,
+  shipRecoveryHumanOwnsSession,
 } from "../src/server/foreman/ship-shepherd.ts";
 import {
   buildShipRecoveryReviewPrompt,
@@ -200,6 +201,23 @@ test("recovery qualifies evidence gaps using current eligibility, including old 
   }
 });
 
+test("a recorded aggregate refusal stops repeated registration requests without hiding a missing test", () => {
+  const held = decision("held");
+  held.gaps = [
+    { id: "registration", kind: "unverified", path: "", detail: "Register workflow evidence." },
+    { id: "test", kind: "untested", path: "", detail: "Cover the missing case." },
+  ];
+  for (const decide of [decideShipShepherd, decideImmediateHeldGapDelivery]) {
+    const out = decide(input({ workflowEvidenceEligible: true, artifactAggregateBlocked: true,
+      queue: queue({ promptedDecision: held }), diffHasChanges: true }));
+    assert.equal(out.kind, "recover");
+    if (out.kind !== "recover") continue;
+    assert.match(out.payload ?? "", /artifact_aggregate refusal/);
+    assert.match(out.payload ?? "", /Cover the missing case/);
+    assert.doesNotMatch(out.payload ?? "", /Register workflow evidence|Complete the workflow evidence registration/);
+  }
+});
+
 test("recovery drops stale registration gaps after unbinding and retains substantive work", () => {
   const held = decision("held");
   held.summary = "Register workflow evidence before handoff.";
@@ -286,6 +304,22 @@ test("all pre-PR owners and authority gates fail closed", () => {
   for (const [name, over] of cases) {
     assert.equal(decideShipShepherd(input(over)).kind, "skip", name);
   }
+});
+
+test("a plan form the operator snoozed withholds recovery at selection and at the fresh recheck, though the bucket reads idle", () => {
+  // The worker selects on its snapshot, then re-reads the session immediately before typing; the
+  // daemon's claim route reads the live session after its diff. All three ask this one question.
+  const unheld = session({ pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 0 });
+  const snoozed = session({ pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 1 });
+  assert.equal(shipRecoveryHumanOwnsSession(unheld), false);
+  assert.equal(shipRecoveryHumanOwnsSession(snoozed), true, "not needs-you, but its plan is unapproved");
+
+  // Control: the unheld idle session is recovered.
+  const selected = decideShipShepherd(input({ session: unheld, humanOwnsSession: shipRecoveryHumanOwnsSession(unheld) }));
+  assert.equal(selected.kind, "recover");
+  // The plan is snoozed between selection and delivery: the fresh read now refuses the same send.
+  const withheld = decideShipShepherd(input({ session: snoozed, humanOwnsSession: shipRecoveryHumanOwnsSession(snoozed) }));
+  assert.equal(withheld.kind, "skip");
 });
 
 test("a harness with no work queue capability cannot receive pre-PR recovery", () => {
@@ -1027,4 +1061,185 @@ test("the gate touches only held gaps: other escalations pass through", () => {
   const failed = decideShipShepherd(input({ queue: queue({ promptedDecision: decision("verification_failed") }) }));
   assert.ok(failed.kind === "escalate");
   assert.equal(intentMismatchGate(failed, mismatch("none"), true, QUIET), "proceed");
+});
+
+// ---- the unstarted-workflow net (docs/plans/foreman-unstarted-workflow-safety-net, phase 3) ----
+
+type UnstartedView = NonNullable<Parameters<typeof decideShipShepherd>[0]["unstarted"]>;
+
+function unstartedView(
+  cause: NonNullable<UnstartedView["result"]>["cause"] | null,
+  over: Partial<NonNullable<UnstartedView["result"]>> = {},
+  autoBound = true,
+): UnstartedView {
+  return {
+    sessionId: "s1",
+    autoBound,
+    result: cause === null ? null : {
+      cause,
+      mode: cause === "unresolved_intent" || cause === "operator_hold" ? "notice" : "auto",
+      dueAt: null,
+      heldAt: null,
+      armed: false,
+      bindingId: "binding-1",
+      workflowVersionId: "version-1",
+      episodeKey: "intent:1:1",
+      generation: 1,
+      workflowName: "Review",
+      workflowVersion: 3,
+      ...over,
+    },
+  };
+}
+
+function retired(bindingPending: boolean): PromptedCompletionDecision {
+  return {
+    ...decision("retired"),
+    summary: "The completed diff contains only review artifacts.",
+    ...(bindingPending ? { bindingPending: true as const } : {}),
+  };
+}
+
+test("the unstarted-workflow continuation goes to a ship task for causes 1, 2, 3 and unknown, once", () => {
+  const cases: [NonNullable<UnstartedView["result"]>["cause"], SessionQueue][] = [
+    ["artifact_only", queue({ promptedDecision: retired(true) })],
+    ["human_ended", queue({ promptedDecision: { ...retired(false), summary: "the linked chat task has no explicit Workflow" } })],
+    ["stale_signal", queue({ promptedConsumedGeneration: null })],
+    ["unknown_skip", queue({ promptedConsumedGeneration: null })],
+  ];
+  for (const [cause, q] of cases) {
+    const out = decideShipShepherd(input({ queue: q, unstarted: unstartedView(cause), diffHasChanges: true }));
+    assert.equal(out.kind, "recover", cause);
+    if (out.kind !== "recover") continue;
+    assert.equal(out.reason, "workflow_unstarted", cause);
+    assert.equal(out.attempt, 1);
+    // The claim names whatever decision the row holds, so the daemon's compare-and-set matches it.
+    assert.deepEqual(out.decision, q.promptedDecision);
+    assert.match(out.payload ?? "", /^This task's bound workflow, Review v3, has not started\. Re-read the task objective\./);
+    assert.match(out.payload ?? "", /Do not commit, push, create a pull request or merge; the workflow owns publication\./);
+    assert.match(out.payload ?? "", /Workflow evidence registration is not required/);
+
+    // Sent once per instruction: a matching delivered (or unknown) attempt is never followed by a second.
+    for (const lastDelivery of ["delivered", "unknown"] as const) {
+      const sent = { ...recovery("workflow_unstarted", 1, lastDelivery, NOW - 1), decisionGeneration: q.promptedDecision?.generation ?? null, decisionOutcome: q.promptedDecision?.outcome ?? null };
+      const again = decideShipShepherd(input({ queue: { ...q, promptedRecovery: sent }, unstarted: unstartedView(cause), diffHasChanges: true }));
+      assert.deepEqual(again, { kind: "skip", why: "the unstarted-workflow continuation was already sent for this instruction" }, `${cause} ${lastDelivery}`);
+    }
+    // A positive non-delivery retries the same attempt.
+    const released = decideShipShepherd(input({
+      queue: { ...q, promptedRecovery: recovery("workflow_unstarted", 1, "confirmed_undelivered", NOW - 1) },
+      unstarted: unstartedView(cause),
+      diffHasChanges: true,
+    }));
+    assert.equal(released.kind === "recover" && released.attempt, 1, cause);
+  }
+});
+
+test("the continuation waits one quiet window, and never goes out armed, held, or for causes 4 and 5", () => {
+  const q = queue({ promptedDecision: retired(true) });
+  const early = decideShipShepherd(input({
+    queue: q,
+    unstarted: unstartedView("artifact_only"),
+    session: session({ lastActivity: NOW - 5 * 60_000 }),
+  }));
+  assert.deepEqual(early, { kind: "skip", why: "the quiet window is not due" });
+  for (const over of [{ armed: true, dueAt: NOW + 60_000 }, { heldAt: NOW - 1_000 }, { mode: "notice" as const }]) {
+    const out = decideShipShepherd(input({ queue: q, unstarted: unstartedView("artifact_only", over) }));
+    assert.equal(out.kind, "skip", JSON.stringify(over));
+  }
+  for (const cause of ["unresolved_intent", "operator_hold"] as const) {
+    const out = decideShipShepherd(input({ queue: queue({ promptedConsumedGeneration: null }), unstarted: unstartedView(cause) }));
+    assert.equal(out.kind === "recover" ? out.reason : out.kind, "skip", cause);
+  }
+  // A view for another generation or episode is not this session's continuation.
+  for (const over of [{ generation: 2 }, { episodeKey: "intent:2:2" }]) {
+    const out = decideShipShepherd(input({ queue: q, unstarted: unstartedView("artifact_only", over) }));
+    assert.notEqual(out.kind === "recover" && out.reason, "workflow_unstarted", JSON.stringify(over));
+  }
+});
+
+test("a bound chat session gets the continuation and its held gaps, and nothing else", () => {
+  const chat = (over: Partial<Session> = {}) => session({
+    task: mkTaskSummary({ id: "task-1", kind: "chat", status: "running" }),
+    ...over,
+  });
+  // Chip-bound (cause 2, legacy retire) and Dispatch-selected (cause 1) chat sessions.
+  for (const [cause, promptedDecision] of [
+    ["human_ended", { ...retired(false), summary: "the linked chat task has no explicit Workflow" }],
+    ["artifact_only", retired(true)],
+  ] as const) {
+    const out = decideShipShepherd(input({ session: chat(), queue: queue({ promptedDecision }), unstarted: unstartedView(cause) }));
+    assert.equal(out.kind === "recover" && out.reason, "workflow_unstarted", cause);
+  }
+  // Held gaps reach a bound chat session too: the first relay is cause 6's precondition.
+  const held = decideImmediateHeldGapDelivery(input({
+    session: chat(),
+    queue: queue({ promptedDecision: decision("held") }),
+    unstarted: unstartedView(null),
+  }));
+  assert.equal(held.kind === "recover" && held.reason, "held_gaps");
+
+  // The widened gate covers those two reasons only.
+  const handoff = decideShipShepherd(input({
+    session: chat({ workCycle: { logicalKey: NOTE_KEY, generation: 2, active: false, completedAt: NOW - 21 * 60_000, updatedAt: NOW - 21 * 60_000 } }),
+    queue: queue({ promptedConsumedGeneration: 1, promptedDecision: decision("direct_handoff", 1) }),
+    unstarted: unstartedView(null),
+  }));
+  assert.deepEqual(handoff, { kind: "skip", why: "a bound chat session is only sent its unstarted-workflow continuation or held gaps" });
+  const failed = decideShipShepherd(input({
+    session: chat(),
+    queue: queue({ promptedDecision: decision("verification_failed") }),
+    unstarted: unstartedView(null),
+  }));
+  assert.deepEqual(failed, { kind: "skip", why: "a bound chat session is only sent its unstarted-workflow continuation or held gaps" });
+  const empty = decideShipShepherd(input({ session: chat(), unstarted: unstartedView(null) }));
+  assert.equal(empty.kind, "skip");
+
+  // An unbound chat session (no auto-submit binding) and a resident session stay out entirely.
+  const unbound = decideShipShepherd(input({ session: chat(), queue: queue({ promptedDecision: retired(true) }), unstarted: null }));
+  assert.deepEqual(unbound, { kind: "skip", why: "no running managed task is bound" });
+  const off = decideShipShepherd(input({
+    session: chat(), queue: queue({ promptedDecision: retired(true) }), unstarted: unstartedView("artifact_only", {}, false),
+  }));
+  assert.deepEqual(off, { kind: "skip", why: "no running managed task is bound" });
+  const resident = decideShipShepherd(input({
+    session: session({ task: mkTaskSummary({ id: "task-1", kind: "resident", status: "running" }) }),
+    queue: queue({ promptedDecision: retired(true) }),
+    unstarted: unstartedView("artifact_only", { mode: "notice" }, false),
+  }));
+  assert.deepEqual(resident, { kind: "skip", why: "no running managed task is bound" });
+});
+
+test("cause 6: no later held-gap relay goes out while auto-submit is armed", () => {
+  const held = decision("held");
+  const firstSent = { ...recovery("held_gaps", 1, "delivered", NOW - 1, held) };
+  const armed = decideShipShepherd(input({
+    queue: queue({ promptedDecision: held, promptedRecovery: firstSent }),
+    unstarted: unstartedView("held", { armed: true, dueAt: NOW + 60_000 }),
+    diffHasChanges: true,
+  }));
+  assert.deepEqual(armed, { kind: "skip", why: "auto-submit is armed for this held completion" });
+  // Held by the operator, or the net off, the +40 relay goes out as before.
+  for (const unstarted of [unstartedView("held", { heldAt: NOW - 1 }), null]) {
+    const out = decideShipShepherd(input({
+      queue: queue({ promptedDecision: held, promptedRecovery: firstSent }),
+      unstarted,
+      diffHasChanges: true,
+    }));
+    assert.equal(out.kind === "recover" && `${out.reason}:${out.attempt}`, "held_gaps:2");
+  }
+});
+
+test("a workflow-owned plan is sent the unstarted continuation under its own handoff rule", () => {
+  const out = decideShipShepherd(input({
+    session: session({ task: mkTaskSummary({ id: "task-1", kind: "plan", status: "running" }) }),
+    planStartsWorkflowOnCompletion: true,
+    queue: queue({ promptedDecision: retired(true) }),
+    unstarted: unstartedView("artifact_only"),
+  }));
+  assert.equal(out.kind === "recover" && out.reason, "workflow_unstarted");
+  if (out.kind === "recover") {
+    assert.match(out.payload ?? "", /commit-and-push rule for artifacts phase tasks reference/);
+    assert.doesNotMatch(out.payload ?? "", /Do not commit, push/);
+  }
 });

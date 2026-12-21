@@ -14,7 +14,7 @@
 
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 
 /**
  * The groups, in rail order, and the order the whole registry is read in.
@@ -255,14 +255,14 @@ export const SETTINGS_CATEGORIES = [
     id: "inbox",
     label: "Inbox",
     icon: "◉",
-    blurb: "Which kinds of row reach the inbox and its counts",
-    // `sessions` / `machine`, beside Reports: the categories are daemon-backed, so every window
-    // and the daemon's own figures read the same choice.
+    blurb: "Which kinds of row reach the inbox, volume controls, and written detail",
+    // `sessions` / `machine`, beside Reports: the categories and written detail are daemon-backed,
+    // so every window and the daemon's own figures read the same choice.
     group: "sessions",
     scope: "machine",
-    keywords: ["inbox", "categories", "to answer", "pipelines", "stuck", "waiting on you", "reports", "permission", "menus", "ensemble"],
-    // Drawn only while this preview flag is on - see `settingsCategoryAvailable`.
-    flag: "inbox-title-bar",
+    keywords: ["inbox", "categories", "to answer", "pipelines", "stuck", "waiting on you", "reports", "replies", "written detail", "concise", "detailed", "permission", "menus", "ensemble"],
+    // Workflow alerts remain configurable even without the title-bar category controls.
+    anyFlags: [INBOX_TITLE_BAR_FLAG_ID, FOCUSED_INBOX_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID],
   },
   {
     id: "voice",
@@ -512,6 +512,8 @@ export const SETTINGS_CATEGORIES = [
   keywords: readonly string[];
   /** A preview feature flag the category follows: drawn only while it resolves on. */
   flag?: FeatureFlagId;
+  /** Alternative feature flags: drawn while any of these resolves on. */
+  anyFlags?: readonly FeatureFlagId[];
 }[];
 
 export type SettingsCategoryId = (typeof SETTINGS_CATEGORIES)[number]["id"];
@@ -588,8 +590,9 @@ export function settingsCategoryAvailable(
   conductorEnabled: boolean = CONDUCTOR_INTEGRATION_ENABLED,
 ): boolean {
   if (!settingsCategoryInBuild(id, conductorEnabled)) return false;
-  const flag = settingsCategoryFlag(id);
-  return flag === null || resolveFeatureFlag(flag, flags);
+  const entry = settingsCategory(id) as { flag?: FeatureFlagId; anyFlags?: readonly FeatureFlagId[] };
+  if (entry.anyFlags) return entry.anyFlags.some((flag) => resolveFeatureFlag(flag, flags));
+  return entry.flag === undefined || resolveFeatureFlag(entry.flag, flags);
 }
 
 /** The categories drawn under these flags, in registry order. Every rail, walk and index reads this. */

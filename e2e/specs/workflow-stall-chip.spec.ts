@@ -2,6 +2,8 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
+import { intentRead, openIntentCards } from "../fixtures/intent.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -170,7 +172,41 @@ async function followUp(daemon: DaemonHandle, detail: Locator, sessionId: string
 test.describe("a follow-up judged as needing more context", () => {
   test.use({ daemonEnv: { MISSION_GOAL_POLL_MS: "20", MISSION_GOAL_REFRESH_MS: "20" } });
 
+  test("by default an unclear follow-up opens one actionable intent card and preserves the objective", async ({ dashboard, daemon }) => {
+    await api(daemon, "/api/foreman/config", { enabled: true }, "PUT");
+    const sessionId = await dispatch(dashboard, daemon);
+    await publishWorkflow(daemon);
+    const detail = await openConsoleDetail(dashboard, daemon);
+    await bindFromChip(dashboard, detail);
+
+    await followUp(daemon, detail, sessionId);
+    await expect.poll(() => openIntentCards(daemon, sessionId)).toBe(1);
+    const { goal, proposal } = await intentRead(daemon, sessionId);
+    expect(goal).toMatchObject({ objective: OBJECTIVE, objectiveVersion: 1 });
+    expect(proposal).toMatchObject({ source: "classifier", proposed: OBJECTIVE });
+    // The Goal stays unresolved, so the verdict is on the pending proposal.
+    expect(withDaemonDb(daemon, db => db.prepare("SELECT relationship FROM intent_proposals WHERE review_id = ?")
+      .get(proposal!.reviewId)?.relationship)).toBe("unclear");
+
+    await detail.getByRole("tab", { name: /Intent/ }).click();
+    await detail.getByRole("button", { name: "Open the intent card" }).click();
+    const card = dashboard.getByRole("dialog", { name: "Review request" });
+    await card.getByText("Advanced", { exact: true }).click();
+    await expect(card).toContainText(FOLLOW_UP);
+    await expect(card.getByLabel("Proposed intent")).toHaveValue(OBJECTIVE);
+    await expect(card.getByRole("button", { name: "Approve change" })).toBeEnabled();
+    await expectContentClearsBorder(card);
+    await shoot(card, dashboard, "unclear-intent-card");
+
+    await card.getByRole("button", { name: "Keep current intent" }).click();
+    await expect(card).toBeHidden();
+    await expect.poll(() => openIntentCards(daemon, sessionId)).toBe(0);
+    expect((await intentRead(daemon, sessionId)).goal).toMatchObject({ objective: OBJECTIVE, objectiveVersion: 1 });
+  });
+
   test("the chip names the stall and Accept objective as is clears it", async ({ dashboard, daemon }) => {
+    // An unclear follow-up stalls directly only when it does not first open an intent card.
+    await setFeatureFlag(daemon.baseURL, "editable-intent", false);
     await api(daemon, "/api/foreman/config", { enabled: true }, "PUT");
     const sessionId = await dispatch(dashboard, daemon);
     await publishWorkflow(daemon);
@@ -277,6 +313,10 @@ test.describe("a follow-up judged as needing more context", () => {
 
 test.describe("two stalled sessions on the same version", () => {
   test.use({ daemonEnv: { MISSION_GOAL_POLL_MS: "20", MISSION_GOAL_REFRESH_MS: "20" } });
+  // An unclear follow-up stalls directly only when it does not first open an intent card.
+  test.beforeEach(async ({ daemon }) => {
+    await setFeatureFlag(daemon.baseURL, "editable-intent", false);
+  });
 
   /** Send a human follow-up through the composer's outbox route, then wait for the stall. */
   async function stallWithFollowUp(daemon: DaemonHandle, sessionId: string): Promise<void> {

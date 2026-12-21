@@ -37,6 +37,10 @@ export function InboxAnswer({
   onReply,
   onFollowUp,
   actionRow,
+  sendBlockedReason = null,
+  docked = true,
+  enableDictation = true,
+  inputAriaLabel,
 }: {
   /** What the card is, as its copy names it. */
   noun: "report" | "reply";
@@ -50,6 +54,14 @@ export function InboxAnswer({
   onFollowUp: (text: string) => Promise<string | null>;
   /** The card's row, given the answer's own button and whether the box holds words. */
   actionRow: (answer: ReactNode, drafting: boolean) => ReactNode;
+  /** When non-null, prevents sending a reply until an explicit handoff confirmation is granted. */
+  sendBlockedReason?: string | null;
+  /** Whether to dock at the foot of the inbox pane (false for inline nested composers). */
+  docked?: boolean;
+  /** Whether voice dictation binds to this composer's action button. */
+  enableDictation?: boolean;
+  /** Optional explicit aria-label override for the reply/follow-up textarea. */
+  inputAriaLabel?: string;
 }): React.JSX.Element {
   const author = useReportAuthorIdentity(storedAuthor);
   const name = spokenNameLabel(author);
@@ -82,7 +94,8 @@ export function InboxAnswer({
             className="btn"
             tooltip={`Dispatch the follow-up task this ${noun} already started. It is never filed twice; if that task was deleted, you are asked for instructions for a new one`}
             disabled={busy}
-            cardOpen
+            cardOpen={enableDictation}
+            voiceEnabled={enableDictation}
             onClick={() => run(onFollowUp, "")}
           />
         ),
@@ -138,7 +151,7 @@ export function InboxAnswer({
               )}
               <textarea
                 className="agent-report-reply"
-                aria-label={live ? `Reply to ${name}` : "Instructions for the follow-up task"}
+                aria-label={inputAriaLabel ?? (live ? `Reply to ${name}` : "Instructions for the follow-up task")}
                 placeholder={live ? `Reply to ${name}. The message names and restates this ${noun}` : "What the follow-up task should do"}
                 rows={3}
                 value={draft}
@@ -154,11 +167,12 @@ export function InboxAnswer({
               id={sendId}
               name={author}
               className={sendClass}
-              tooltip={`Send this reply to the agent as your message (Cmd+Enter in the reply box). It marks the ${noun} read`}
-              disabled={busy || !draft.trim()}
-              cardOpen
-              onDictate={text => run(onReply, text)}
-              dictateDisabled={busy}
+              tooltip={sendBlockedReason ?? `Send this reply to the agent as your message (Cmd+Enter in the reply box). It marks the ${noun} read`}
+              disabled={busy || !draft.trim() || Boolean(sendBlockedReason)}
+              cardOpen={enableDictation}
+              voiceEnabled={enableDictation}
+              onDictate={enableDictation ? text => run(onReply, text) : undefined}
+              dictateDisabled={busy || Boolean(sendBlockedReason)}
               onClick={() => run(onReply, draft)}
             />
           ) : (
@@ -169,8 +183,9 @@ export function InboxAnswer({
               className={sendClass}
               tooltip={`Dispatch a new task in this ${noun}'s repository with your words and the ${noun} as context (Cmd+Enter in the box). It marks the ${noun} read once the task is dispatched`}
               disabled={busy || !draft.trim()}
-              cardOpen
-              onDictate={text => run(onFollowUp, text)}
+              cardOpen={enableDictation}
+              voiceEnabled={enableDictation}
+              onDictate={enableDictation ? text => run(onFollowUp, text) : undefined}
               dictateDisabled={busy}
               onClick={() => run(onFollowUp, draft)}
             />
@@ -181,7 +196,7 @@ export function InboxAnswer({
   })();
 
   return (
-    <div className="agent-report-answer inbox-composer">
+    <div className={docked ? "agent-report-answer inbox-composer" : "agent-report-answer agent-report-answer-inline"}>
       {parts.body}
       {failure && <p className="inbox-line inbox-error" role="alert">{failure}</p>}
       {actionRow(parts.button, drafting)}

@@ -10,6 +10,7 @@ import type {
 } from "@shared/types.ts";
 import { isPaused } from "@shared/pause.ts";
 import { hasBlocker, isAwaiting, reportBucket, settledIdle } from "@shared/session.ts";
+import { heldBySnoozedPlan } from "@shared/async-input.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { canMessage } from "@shared/pane.ts";
 import { hasOperatorHandoffHold, isHandoffReleaseOnlyGoal, resolvedSessionIntent } from "@shared/goal.ts";
@@ -114,6 +115,11 @@ export interface QueueTickInput {
   /** Whether Foreman is cleared to SEND for this session (live + allowlisted). */
   mayActLive: boolean;
   now: number;
+  /**
+   * Whether an active Foreman Complete binding stands in for the task's explicit Workflow
+   * (`AutomaticWrapupInput.automaticBinding`). Required for the same reason that field is.
+   */
+  automaticBinding: boolean;
 }
 
 /**
@@ -262,7 +268,10 @@ function promptedWantsATick(s: Session, triggers: readonly WrapupTrigger[]): boo
   // DRAINED queue is still the drain trigger's, and its `wrapupAskedAt` guard - not
   // this one - decides whether it has more to say.
   if ((s.queue?.totalCount ?? 0) > 0) return false;
-  if (!s.hooksSeen || !s.instrumented) return false;
+  // The same freshness `decidePromptedWrapup` step 6 accepts: a fresh hook, or a fresh
+  // transcript state from the passive poller. Requiring a hook here would strand exactly
+  // the session step 6 now admits, because the machine is never asked about it.
+  if (!s.hooksSeen || (!s.instrumented && !s.stateConfirmed)) return false;
   if (s.state !== "idle") return false;
   if (
     !s.workCycle ||
@@ -353,6 +362,9 @@ export function decideQueueTick(input: QueueTickInput): QueueAction {
   // 2b. A durable blocker holds the queue whole: no next item, no in-flight verdict and no
   //     wrap-up. Items stay queued exactly as they are until the blocker is cleared.
   if (hasBlocker(session)) return { kind: "none" };
+  // 2a'. A plan form the operator snoozed holds it the same way: the plan is unapproved and its
+  //      agent was told to hold, so no next item is sent and nothing is verified or wrapped up.
+  if (heldBySnoozedPlan(session)) return { kind: "none" };
   // 2c. A declared wait on a background process holds it the same way until its deadline: the
   //     session resumes on its own, and draining the next item or asking to wrap up would
   //     interrupt work that is not finished, only waiting.
@@ -414,6 +426,7 @@ export function decideQueueTick(input: QueueTickInput): QueueAction {
     const eligibility = {
       taskKind: session.task?.kind ?? null,
       workflowId: session.task?.workflowId ?? null,
+      automaticBinding: input.automaticBinding,
       skipScoutWrapup: cfg.skipScoutWrapup,
       skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
     };

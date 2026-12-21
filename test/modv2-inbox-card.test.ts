@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import type { HomeDispatchStage } from "../src/shared/home-dispatch.ts";
-import { backlogCard, cardColumns, needsYouCard, nextRunLabel, prFailuresLine, residentCard, residentStatus, roundsLine, sessionCard, shortFailureName, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
+import { backlogCard, cardColumns, historyLine, needsYouCard, nextRunLabel, prFailuresLine, residentCard, residentStatus, roundsLine, sessionCard, shortFailureName, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
 import { item, resident, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 /** A card as a person reads it: the heading, then each line. */
@@ -80,7 +80,65 @@ test("Too narrow for both, the bar keeps a column a stage and the caption gives 
 test("Repair rounds fill one dot per round spent, and say so when none are left", () => {
   assert.equal(roundsLine({ step: null, of: null }), null, "a run that allows no repairs has no rounds line");
   assert.equal(spansText(roundsLine({ step: null, of: 3 })!), "rounds ○○○ R0/3");
-  assert.equal(spansText(roundsLine({ step: 3, of: 3 })!), "rounds ●●● R3/3 · no repairs left");
+  // A spent budget is a warning only when the card has a fix the person can run.
+  const grant = { id: "grant-rounds", role: "primary" as const, label: "Grant 2 more rounds", explanation: "x", confirmation: null, runnable: true, requestId: "r" };
+  const spent = roundsLine({ step: 3, of: 3, fixes: [grant] }, true)!;
+  assert.equal(spansText(spent), "rounds ●●● R3/3 · no repairs left");
+  assert.ok(spent.some((part) => part.text.includes("no repairs left") && part.role === "waiting"));
+  assert.equal(spansText(roundsLine({ step: 3, of: 3 }, true)!), "rounds ●●● R3/3", "no fix to run: nothing to warn about");
+  assert.equal(spansText(roundsLine({ step: 3, of: 3, fixes: [{ ...grant, runnable: false, requestId: undefined, reason: "needs the dashboard" }] }, true)!), "rounds ●●● R3/3", "a dashboard-only fix is no runnable fix");
+  assert.equal(spansText(roundsLine({ step: 3, of: 3, status: "cancelled" }, true)!), "rounds ●●● R3/3 · cancelled", "an ended run shows its result");
+  assert.equal(spansText(roundsLine({ step: 3, of: 3, status: "completed", fixes: [] }, true)!), "rounds ●●● R3/3 · completed");
+});
+
+test("Rounds drawn from the daemon's figures match the dashboard's count and add no arithmetic of the pane's own", () => {
+  const figures = (used: number, allowed: number, actionable = false) =>
+    ({ used, allowed, left: Math.max(0, allowed + 1 - used), spent: used > allowed, actionable: used > allowed && actionable });
+  // Round 16 of 15 is the spent run: the dashboard reads R16/15, and so does the card (not R15/15).
+  assert.equal(spansText(roundsLine({ step: 15, of: 15, status: "blocked", rounds: figures(16, 15, true) })!), "rounds R16/15 · no repairs left");
+  assert.equal(spansText(roundsLine({ step: 3, of: 3, status: "blocked", rounds: figures(4, 3, true) })!), "rounds ●●● R4/3 · no repairs left");
+  // Round 15 of 15 still has one repair left: it is not the warning the old clamp made of it.
+  assert.equal(spansText(roundsLine({ step: 15, of: 15, status: "running", rounds: figures(15, 15) })!), "rounds R15/15");
+  assert.equal(spansText(roundsLine({ step: 2, of: 3, status: "running", rounds: figures(2, 3) })!), "rounds ●●○ R2/3");
+  // Spent but nothing to run here, so nothing to warn about; an ended run says how it ended.
+  assert.equal(spansText(roundsLine({ step: 3, of: 3, status: "blocked", rounds: figures(4, 3) })!), "rounds ●●● R4/3");
+  assert.equal(spansText(roundsLine({ step: 3, of: 3, status: "cancelled", rounds: figures(4, 3) })!), "rounds ●●● R4/3 · cancelled");
+  // A long budget is a number, a short one dots.
+  assert.equal(spansText(roundsLine({ step: 9, of: 8, status: "running", rounds: figures(3, 8) })!), "rounds ●●●○○○○○ R3/8");
+  assert.equal(spansText(roundsLine({ step: 9, of: 9, status: "running", rounds: figures(3, 9) })!), "rounds R3/9");
+});
+
+test("A task whose new workflow has not started says so, and the replaced one is a single history line", () => {
+  const card = sessionCard(
+    item({
+      taskId: "t", title: "fix-auth-bug",
+      workflow: { workflowId: "w2", slug: "general-review", version: 1, state: "waiting" },
+      history: { slug: "no-mistakes-review", version: 3, outcome: "replaced", round: 15, checks: [{ name: "lint", state: "passed" }, { name: "types", state: "failed" }] },
+    }),
+    80,
+  );
+  const lines = read(card);
+  assert.deepEqual(lines.slice(1), [
+    "ship · Claude Code",
+    "general-review · waiting to start",
+    "Replaced no-mistakes-review after round 15 · checks 1 passed, 1 failed",
+  ]);
+  assert.equal(card.attention, false);
+  assert.equal(lines.filter((line) => /Replaced|Completed|Failed|Cancelled/.test(line)).length, 1);
+});
+
+test("Completed, failed, cancelled and replaced each read differently", () => {
+  const words = (outcome: "completed" | "failed" | "cancelled" | "replaced") =>
+    read(sessionCard(item({ taskId: "t", history: { slug: "review", version: 1, outcome, round: 4, checks: [] } }), 80)).pop();
+  assert.deepEqual(
+    [words("completed"), words("failed"), words("cancelled"), words("replaced")],
+    ["Completed review after round 4", "Failed review in round 4", "Cancelled review in round 4", "Replaced review after round 4"],
+  );
+});
+
+test("Without a bound workflow or history the card is unchanged", () => {
+  const lines = read(sessionCard(item({ taskId: "t" }), 60));
+  assert.deepEqual(lines, ["● Task t", "ship · Claude Code"]);
 });
 
 test("Without a stage list a card names its workflow and where it is, and a blocked run reads as blocked", () => {
@@ -237,4 +295,32 @@ test("A resident's detail card leads with its status and says its state once", (
   const card = residentCard(resident({ runId: "r1", name: "Librarian", loopState: "waiting", model: "Haiku 4.5", contextPercent: 41.6, nextWakeAt: 90_000 }), 60, 0, "detail");
   assert.deepEqual(read(card), ["◌ Librarian", "Waiting · next run in 1m", "Haiku 4.5 · ctx 42%"]);
   assert.deepEqual(read(residentCard(resident({ runId: "r2", name: "Gardener", loopState: "paused" }), 60, 0, "detail")), ["‖ Gardener", "Paused"]);
+});
+
+test("A long history line keeps its check totals by shortening the workflow name", () => {
+  const line = spansText(historyLine({ slug: "a-very-long-workflow-name-indeed", version: 1, outcome: "replaced", round: 15, checks: [{ name: "a", state: "passed" }, { name: "b", state: "failed" }] }, 62));
+  assert.ok(line.length <= 62, line);
+  assert.ok(line.endsWith("round 15 · checks 1 passed, 1 failed"), line);
+  assert.ok(line.startsWith("Replaced a-"), line);
+});
+
+test("Before the first submission the whole repair allowance is left", async () => {
+  const { workflowRoundFigures } = await import("../src/shared/workflow.ts");
+  assert.deepEqual(workflowRoundFigures({ round: 0, maxRepairRounds: 15 }, false), { used: 0, allowed: 15, left: 15, spent: false, actionable: false });
+  assert.equal(workflowRoundFigures({ round: 1, maxRepairRounds: 15 }, false).left, 15);
+  assert.equal(workflowRoundFigures({ round: 15, maxRepairRounds: 15 }, false).left, 1);
+});
+
+test("In a narrow pane the history line says its check totals more briefly before it drops any", () => {
+  const history = { slug: "no-mistakes-review", version: 1, outcome: "replaced" as const, round: 15, checks: [{ name: "a", state: "passed" as const }, { name: "b", state: "failed" as const }] };
+  const narrow = spansText(historyLine(history, 44));
+  assert.ok(narrow.length <= 44 && narrow.includes("✓1 ╳1") && narrow.includes("round 15"), narrow);
+  // Wording that fits is kept.
+  assert.ok(spansText(historyLine(history, 80)).endsWith("round 15 · checks 1 passed, 1 failed"));
+});
+
+test("a stall shows the daemon's cause and the time since its verdict clock, independent of task age", () => {
+  const attention = { need: "stall" as const, cause: "waiting for a push", since: 60_000, stopKey: "stall-key" };
+  const row = item({ taskId: "stall", state: "blocked", changedAt: 21 * 60_000, run: run({ attention }) });
+  assert.ok(read(needsYouCard(row, 60, 23 * 60_000, true)).includes("waiting for a push for 22m"));
 });

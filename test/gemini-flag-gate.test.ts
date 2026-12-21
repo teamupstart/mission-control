@@ -46,10 +46,10 @@ function mkApp() {
   });
 }
 
-test("POST /api/tasks refuses Gemini with 400 while gemini-integration is off and allows it once enabled", async () => {
+test("POST /api/tasks allows Gemini by default, refuses with 400 when gemini-integration is off, and re-enables live", async () => {
   const app = mkApp();
   const body = JSON.stringify({
-    title: "Gemini preview test task",
+    title: "Gemini default-on test task",
     intent: "Summarize README.md",
     repoRoot: repoDir,
     agent: "gemini",
@@ -58,28 +58,14 @@ test("POST /api/tasks refuses Gemini with 400 while gemini-integration is off an
   });
   const headers = { ...LOOPBACK, "content-type": "application/json" };
 
-  // 1. Flag off -> HTTP 400 with actionable message.
-  const denied = await app.request("/api/tasks", { method: "POST", headers, body });
-  assert.equal(denied.status, 400);
-  const deniedJson = (await denied.json()) as { error?: string };
-  assert.match(deniedJson.error ?? "", /gemini-integration/);
+  // 1. Default-on -> task creation succeeds (200) without enabling the flag first.
+  const allowedByDefault = await app.request("/api/tasks", { method: "POST", headers, body });
+  assert.equal(allowedByDefault.status, 200);
+  const createdByDefault = (await allowedByDefault.json()) as { agent?: string; id?: string };
+  assert.equal(createdByDefault.agent, "gemini");
+  assert.ok(createdByDefault.id);
 
-  // 2. Enable gemini-integration through the shipped feature-flags route.
-  const toggleOn = await app.request("/api/feature-flags", {
-    method: "PUT",
-    headers,
-    body: JSON.stringify({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: true }),
-  });
-  assert.equal(toggleOn.status, 200);
-
-  // 3. Flag on -> task creation succeeds (200).
-  const allowed = await app.request("/api/tasks", { method: "POST", headers, body });
-  assert.equal(allowed.status, 200);
-  const created = (await allowed.json()) as { agent?: string; id?: string };
-  assert.equal(created.agent, "gemini");
-  assert.ok(created.id);
-
-  // 4. Toggle flag back off -> subsequent task creation is refused again.
+  // 2. Explicit off -> HTTP 400 with actionable message.
   const toggleOff = await app.request("/api/feature-flags", {
     method: "PUT",
     headers,
@@ -87,13 +73,47 @@ test("POST /api/tasks refuses Gemini with 400 while gemini-integration is off an
   });
   assert.equal(toggleOff.status, 200);
 
-  const deniedAgain = await app.request("/api/tasks", { method: "POST", headers, body });
-  assert.equal(deniedAgain.status, 400);
+  const denied = await app.request("/api/tasks", { method: "POST", headers, body });
+  assert.equal(denied.status, 400);
+  const deniedJson = (await denied.json()) as { error?: string };
+  assert.match(deniedJson.error ?? "", /gemini-integration/);
+
+  // 3. Re-enable gemini-integration through the shipped feature-flags route -> succeeds again.
+  const toggleOn = await app.request("/api/feature-flags", {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: true }),
+  });
+  assert.equal(toggleOn.status, 200);
+
+  const allowed = await app.request("/api/tasks", { method: "POST", headers, body });
+  assert.equal(allowed.status, 200);
+  const created = (await allowed.json()) as { agent?: string; id?: string };
+  assert.equal(created.agent, "gemini");
+  assert.ok(created.id);
 });
 
-test("GET /api/setup/checks shows Antigravity rows only while Gemini is enabled and keeps the old Gemini CLI row retired", async () => {
+test("GET /api/setup/checks shows Antigravity rows by default, hides them while Gemini is off, and keeps the old Gemini CLI row retired", async () => {
   const app = mkApp();
   const headers = { ...LOOPBACK, "content-type": "application/json" };
+
+  const defaultRes = await app.request("/api/setup/checks", { headers: LOOPBACK });
+  assert.equal(defaultRes.status, 200);
+  const defaultBody = (await defaultRes.json()) as { rows: Array<{ rowId: { source: string; id: string }; label: string }> };
+  assert.equal(defaultBody.rows.find((r) => r.rowId.source === "dependency" && r.rowId.id === "gemini-cli"), undefined, "the Gemini CLI row is retired");
+  assert.deepEqual(
+    defaultBody.rows
+      .filter((r) => r.rowId.source === "dependency" && (r.rowId.id === "agy-cli" || r.rowId.id === "agy-auth" || r.rowId.id === "agy-mcp-trust"))
+      .map((r) => r.label),
+    ["Antigravity CLI", "Antigravity CLI sign-in", "Gemini (Antigravity) Mission Control MCP trust"],
+  );
+
+  const toggleOff = await app.request("/api/feature-flags", {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: false }),
+  });
+  assert.equal(toggleOff.status, 200);
 
   const offRes = await app.request("/api/setup/checks", { headers: LOOPBACK });
   assert.equal(offRes.status, 200);
@@ -103,13 +123,19 @@ test("GET /api/setup/checks shows Antigravity rows only while Gemini is enabled 
     false,
     "gemini-cli row must be withheld while flag is off",
   );
-  for (const id of ["agy-cli", "agy-auth"]) {
+  for (const id of ["agy-cli", "agy-auth", "agy-mcp-trust"]) {
     assert.equal(
       offBody.rows.some((r) => r.rowId.source === "dependency" && r.rowId.id === id),
       false,
       `${id} row must be withheld while flag is off`,
     );
   }
+  const offService = await app.request("/api/setup/service", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ service: "agy-mcp-trust" }),
+  });
+  assert.equal(offService.status, 404, "agy-mcp-trust service repair must be refused while flag is off");
 
   const toggleOn = await app.request("/api/feature-flags", {
     method: "PUT",
@@ -124,9 +150,9 @@ test("GET /api/setup/checks shows Antigravity rows only while Gemini is enabled 
   const row = onBody.rows.find((r) => r.rowId.source === "dependency" && r.rowId.id === "gemini-cli");
   assert.equal(row, undefined, "the Gemini CLI row is retired");
   const agyLabels = onBody.rows
-    .filter((r) => r.rowId.source === "dependency" && (r.rowId.id === "agy-cli" || r.rowId.id === "agy-auth"))
+    .filter((r) => r.rowId.source === "dependency" && (r.rowId.id === "agy-cli" || r.rowId.id === "agy-auth" || r.rowId.id === "agy-mcp-trust"))
     .map((r) => r.label);
-  assert.deepEqual(agyLabels, ["Antigravity CLI", "Antigravity CLI sign-in"]);
+  assert.deepEqual(agyLabels, ["Antigravity CLI", "Antigravity CLI sign-in", "Gemini (Antigravity) Mission Control MCP trust"]);
 });
 
 test("TaskManager.create replays a saved reserved-id Gemini task when flag is off while refusing fresh creates", () => {

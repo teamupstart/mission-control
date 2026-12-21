@@ -239,6 +239,11 @@ interface BuiltinWorkflowSource {
   slug: string;
   name: string;
   description: string;
+  /**
+   * Installation repair-round defaults for new bindings of this built-in, applied to its catalog
+   * definition without modifying any frozen historical version payload.
+   */
+  bindingDefaults?: Pick<WorkflowBindingDefaults, "maxRepairRounds" | "judgeRepairPolicy">;
   /** Ascending. Index 0 is version 1, and the last entry is what the draft shows. */
   versions: readonly {
     pipeline: StagePipeline;
@@ -399,6 +404,12 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
     publishedAt: 0,
   }));
   const current = versions[versions.length - 1]!;
+  // Installation defaults are applied to new bindings. Published version bytes stay frozen.
+  const bindingDefaults: WorkflowBindingDefaults = {
+    ...current.bindingDefaults,
+    maxRepairRounds: source.bindingDefaults?.maxRepairRounds ?? DEFAULT_WORKFLOW_BINDING_DEFAULTS.maxRepairRounds,
+    judgeRepairPolicy: source.bindingDefaults?.judgeRepairPolicy ?? DEFAULT_WORKFLOW_BINDING_DEFAULTS.judgeRepairPolicy,
+  };
   const duplicateSeed = {
     name: source.name,
     description: source.description,
@@ -406,7 +417,7 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
     completionPolicy: current.completionPolicy,
     resumptionPolicy: current.resumptionPolicy,
     evidenceReadinessPolicy: "off" as const,
-    bindingDefaults: current.bindingDefaults,
+    bindingDefaults,
   };
   const duplicable = CreateWorkflowSchema.safeParse(duplicateSeed);
   if (!duplicable.success) {
@@ -424,7 +435,7 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
       completionPolicy: current.completionPolicy,
       resumptionPolicy: current.resumptionPolicy,
       evidenceReadinessPolicy: current.evidenceReadinessPolicy,
-      bindingDefaults: current.bindingDefaults,
+      bindingDefaults,
       draftRevision: current.sourceDraftRevision,
       currentVersionId: current.id,
       archivedAt: null,
@@ -1132,9 +1143,8 @@ verify the behavior it describes.
 /**
  * The binding posture shipped before Foreman Complete became the application default.
  *
- * Built-in versions are immutable app data: deriving versions 1-5 from today's default would
- * silently change existing bindings when that default changes. Keep their historical values
- * explicit, and use the shared default only for the newly appended current version.
+ * Published versions keep their original defaults. The catalog definition supplies the
+ * current repair limits for new bindings.
  */
 const LEGACY_WORKFLOW_BINDING_DEFAULTS: WorkflowBindingDefaults = {
   triggerMode: "manual",
@@ -1148,8 +1158,9 @@ const NO_MISTAKES_REVIEW_LEGACY_LIVE_DEFAULTS: WorkflowBindingDefaults = {
 };
 
 const NO_MISTAKES_REVIEW_LIVE_DEFAULTS: WorkflowBindingDefaults = {
-  ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+  triggerMode: "foreman_complete",
   deliveryMode: "live",
+  maxRepairRounds: 5,
 };
 
 /**
@@ -1161,6 +1172,16 @@ const NO_MISTAKES_REVIEW_LIVE_DEFAULTS: WorkflowBindingDefaults = {
  */
 const SHIPPED_MANUAL_RESUMPTION = "manual" as const;
 
+const CODE_REVIEW_ROUND_LIMITS: Pick<WorkflowBindingDefaults, "maxRepairRounds" | "judgeRepairPolicy"> = {
+  maxRepairRounds: 15,
+  judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" },
+};
+
+const PLAN_AND_DOCS_ROUND_LIMITS: Pick<WorkflowBindingDefaults, "maxRepairRounds" | "judgeRepairPolicy"> = {
+  maxRepairRounds: 10,
+  judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" },
+};
+
 export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
   builtinWorkflow({
     slug: NO_MISTAKES_REVIEW_WORKFLOW_SLUG,
@@ -1171,6 +1192,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       + "unconfigured slots skip and pass. Failures return for repair. The current version runs "
       + "reviewers with each Persona's own provider and model, then the Local Inspector when local review is on, then opens and verifies "
       + "the pull request before the final Inspector gate.",
+    bindingDefaults: CODE_REVIEW_ROUND_LIMITS,
     // Versions 1 and 2 remain addressable exactly as shipped. Version 2 changed only the
     // binding posture; version 3 appends the deterministic gate and retains Live delivery.
     // Version 4 keeps that graph but repairs Inspector findings by repushing, then checking
@@ -1477,6 +1499,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
     slug: GENERAL_REVIEW_WORKFLOW_SLUG,
     name: "General Review",
     description: "Typecheck, test, and lint, then balanced review for ordinary changes: Intent, Risk, Quality, Coverage, Evidence, and Slop Filter, followed by a verified pull request.",
+    bindingDefaults: CODE_REVIEW_ROUND_LIMITS,
     versions: appendInheritedRoutingVersion(appendGpt6Version([{
       pipeline: {
         sessionId: "gr-session",
@@ -1576,6 +1599,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
     slug: BUG_FIX_REVIEW_WORKFLOW_SLUG,
     name: "Bug Fix Review",
     description: "Typecheck, test, and lint, then focused bug review: Intent, Root Cause & Regression, Risk, Coverage, Evidence, and Slop Filter, followed by a verified pull request.",
+    bindingDefaults: CODE_REVIEW_ROUND_LIMITS,
     versions: appendInheritedRoutingVersion(appendGpt6Version([{
       pipeline: {
         sessionId: "bfr-session",
@@ -1675,6 +1699,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
     slug: PLAN_VALIDATION_WORKFLOW_SLUG,
     name: "Plan Validation",
     description: "Reviews intent, consistency across plan files, phase dependencies, and technical feasibility. Validates single-phase and multi-phase plans, then opens a verified pull request without code checks.",
+    bindingDefaults: PLAN_AND_DOCS_ROUND_LIMITS,
     versions: appendInheritedRoutingVersion(appendGpt6Version([{
       pipeline: {
         sessionId: "pv-session",
@@ -1742,6 +1767,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
     slug: LOCAL_PLAN_VALIDATION_WORKFLOW_SLUG,
     name: "Local Plan Validation",
     description: "Reviews an approved, exact local plan bundle and ends successfully without a pull request. Code still uses its normal shipping workflow.",
+    bindingDefaults: PLAN_AND_DOCS_ROUND_LIMITS,
     versions: appendInheritedRoutingVersion([{
       pipeline: { sessionId: "lpv-session", endId: "lpv-end", endOutcome: "Complete", stages: [
         { kind: "evaluation", joinId: null, members: [reviewer("lpv-intent", "intent-conformance-judge")] },
@@ -1761,6 +1787,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
     slug: DOCUMENTATION_REVIEW_WORKFLOW_SLUG,
     name: "Documentation Review",
     description: "Checks documentation, then reviews intent, accuracy, consistency, and concise references before a verified pull request. Judges review every repair.",
+    bindingDefaults: PLAN_AND_DOCS_ROUND_LIMITS,
     versions: appendInheritedRoutingVersion(appendDocumentationGuidanceVersion([{
       pipeline: {
         sessionId: "dr-session", endId: "dr-end", endOutcome: "Complete",

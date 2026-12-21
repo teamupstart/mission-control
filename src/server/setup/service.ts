@@ -1,12 +1,15 @@
 import { enableMcpTrust } from "./mcp-trust.ts";
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import {
   SETUP_SERVICE_INFO,
   type SetupServiceId,
   type SetupServicePrerequisite,
 } from "@shared/setup-catalog.ts";
 
+import { featureEnabled } from "../feature-flags/index.ts";
 import { cmuxAppStart } from "../terminal/cmux.ts";
 import { herdrServerStart } from "../terminal/herdr.ts";
+import { herdrDesktopOpen } from "../terminal/herdr-desktop.ts";
 import type { TerminalResult } from "../terminal/types.ts";
 import { enableCmuxSocketControl } from "./cmux-config.ts";
 
@@ -49,8 +52,10 @@ export type SetupServiceStarters = Record<SetupServiceId, () => Promise<SetupSer
 export const DEFAULT_SETUP_SERVICE_STARTERS: SetupServiceStarters = {
   "claude-mcp-trust": async () => enableMcpTrust("claude"),
   "codex-mcp-trust": async () => enableMcpTrust("codex"),
+  "agy-mcp-trust": async () => enableMcpTrust("gemini"),
   "herdr-server": () => herdrServerStart(),
   "cmux-app": () => cmuxAppStart(),
+  "herdr-app-open": () => herdrDesktopOpen(),
   "cmux-socket-control": async () => {
     const written = enableCmuxSocketControl();
     if (!written.ok) return { ok: false, error: written.error, outcomeUnknown: false };
@@ -61,7 +66,7 @@ export const DEFAULT_SETUP_SERVICE_STARTERS: SetupServiceStarters = {
 };
 
 export interface SetupServiceResponse {
-  status: 200 | 409 | 504;
+  status: 200 | 404 | 409 | 504;
   body: SetupServiceResult;
 }
 
@@ -69,8 +74,21 @@ export interface SetupServiceResponse {
 export async function startSetupService(
   service: SetupServiceId,
   starters: SetupServiceStarters = DEFAULT_SETUP_SERVICE_STARTERS,
+  flagEnabled: (id: FeatureFlagId) => boolean = featureEnabled,
 ): Promise<SetupServiceResponse> {
-  const { label, started, refused } = SETUP_SERVICE_INFO[service];
+  const { label, started, refused, flag } = SETUP_SERVICE_INFO[service];
+  if (flag && !flagEnabled(flag)) {
+    return {
+      status: 404,
+      body: {
+        ok: false,
+        service,
+        outcome: "refused",
+        label,
+        detail: "This setup repair is behind a preview feature that is off.",
+      },
+    };
+  }
   const result = await starters[service]();
   if (result.ok) {
     return {

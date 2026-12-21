@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
+import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag } from "../src/shared/feature-flags.ts";
 import { after, test } from "node:test";
 import { rmSync } from "node:fs";
 import { availableSetupDependencyIds } from "../src/shared/conductor-integration.ts";
-import { setupDependencyFlagOn } from "../src/shared/setup-catalog.ts";
+import { setupDependencyFlagOn, setupReadingFlags } from "../src/shared/setup-catalog.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Setup reports every dependency the build offers; ai-conductor is withheld while its
 // integration is hidden (`shared/conductor-integration.ts`), and any family or dependency behind
-// a preview flag (Voice, Gemini CLI) while that flag is off, which it is in this fixture's fresh database.
+// a feature flag follows the shipped defaults in this fixture's fresh database.
 const SETUP_DEPENDENCY_IDS = availableSetupDependencyIds()
-  .filter((id) => setupDependencyFlagOn(id, () => false));
+  .filter((id) => setupDependencyFlagOn(id, flag => resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS)));
 
 const home = tempDir("mission-setup-route-");
 process.env.MISSION_HOME = home;
@@ -338,5 +340,57 @@ test("a shared round that fails fails every joined read, and the next read probe
   const retry = await app.request("/api/setup/checks", { headers: LOOPBACK });
   assert.equal(retry.status, 200);
   assert.equal(typeof (await retry.json() as { snapshotToken: unknown }).snapshotToken, "string");
+  assert.equal(rounds, 2);
+});
+
+test("a read after a Setup feature flag changes does not join a stale in-flight probe round", async () => {
+  const setupDeps = deps("Finish setup.", null);
+  let geminiOn = false;
+  setupDeps.flagEnabled = (flag) =>
+    flag === GEMINI_INTEGRATION_FLAG_ID ? geminiOn : resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS);
+  // The first two rounds pause mid-probe until released; any later round runs straight through.
+  let rounds = 0;
+  const releases: Array<() => void> = [];
+  setupDeps.refreshPath = async () => {
+    const round = ++rounds;
+    if (round <= 2) await new Promise<void>((resolve) => { releases[round - 1] = resolve; });
+  };
+  const app = appFor(setupDeps);
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  type ChecksBody = { flagsKey?: string; rows: Array<{ rowId: { source: string; id: string } }> };
+  const hasGeminiRow = (body: ChecksBody) =>
+    body.rows.some((r) => r.rowId.source === "dependency" && r.rowId.id === "agy-mcp-trust");
+
+  // First read starts while gemini-integration is off and pauses mid-probe.
+  const offFlagsKey = setupReadingFlags(setupDeps.flagEnabled);
+  const stale = app.request("/api/setup/checks", { headers: LOOPBACK });
+  await tick();
+  assert.equal(rounds, 1);
+
+  // The flag flips on before the first round finishes; the next read must probe afresh.
+  geminiOn = true;
+  const onFlagsKey = setupReadingFlags(setupDeps.flagEnabled);
+  assert.notEqual(onFlagsKey, offFlagsKey);
+  const fresh = app.request("/api/setup/checks", { headers: LOOPBACK });
+  await tick();
+  assert.equal(rounds, 2, "a changed flag stamp starts its own round instead of joining the stale one");
+
+  // Settle the stale round while the fresh one is still in flight. Its cleanup must leave the
+  // fresh round's slot alone, so a later read under the new flags still joins that round.
+  releases[0]!();
+  const staleBody = (await (await stale).json()) as ChecksBody;
+  assert.equal(staleBody.flagsKey, offFlagsKey);
+  assert.ok(!hasGeminiRow(staleBody));
+  const joined = app.request("/api/setup/checks", { headers: LOOPBACK });
+  await tick();
+  assert.equal(rounds, 2, "a read under the new flags joins the in-flight fresh round, not a third probe");
+
+  releases[1]!();
+  const freshBody = (await (await fresh).json()) as ChecksBody;
+  const joinedBody = (await (await joined).json()) as ChecksBody;
+  for (const body of [freshBody, joinedBody]) {
+    assert.equal(body.flagsKey, onFlagsKey);
+    assert.ok(hasGeminiRow(body));
+  }
   assert.equal(rounds, 2);
 });

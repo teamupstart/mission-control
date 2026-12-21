@@ -1,17 +1,58 @@
+import type { SkillsConfigPatch } from "@shared/skills-config.ts";
+import { CleanupCasePageSchema } from "@shared/worktree-automatic-cleanup.ts";
+import {
+  RepoSetupChoiceAnswerSchema,
+  RepoSetupNeverListSchema,
+  RepoSetupRefusalSchema,
+  RepoSetupViewSchema,
+  repoSetupReceipt,
+  type RepoSetupChoice,
+  type RepoSetupChoiceAnswer,
+  type RepoSetupNeverList,
+  type RepoSetupRefusal,
+  type RepoSetupView,
+} from "@shared/repo-setup.ts";
+import type { PullRequestWritingSettings } from "@shared/pull-request-writing.ts";
+import type { PullRequestWritingUpdate } from "@shared/pull-request-writing-source.ts";
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
+import type { SessionlessFailedTaskCursor, SessionlessFailedTaskPage } from "@shared/sessionless-failed-tasks.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
+import type { WorkflowUnstartedExpected } from "@shared/workflow-unstarted.ts";
+import { freshReviewParameters } from "@shared/workflow-recovery-moves.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
+import type {
+  GitHubRepositoriesView,
+  RepoCloneConfigView,
+  RepoCloneErrorCode,
+  RepoCloneJob,
+  RepoCloneResolution,
+  RepoCloneStart,
+  RepoCloneStarted,
+  RepoClonesView,
+} from "@shared/repo-clone.ts";
+import type {
+  TrustGrantChanges,
+  TrustGrantChangesResult,
+  TrustedFolderWriteResult,
+  TrustedFoldersOfferView,
+  TrustedFoldersView,
+  TrustedRepositoryOffer,
+  TrustedRepositoryWriteResult,
+} from "@shared/trusted-folders.ts";
+import { BACKGROUND_SERVICE_ROUTES, type BackgroundServiceRead } from "@shared/background-service.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
 import type { CallHoldList } from "@shared/voice-call-holds.ts";
-import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
+import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover, type VoicePracticePreferences } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
-import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
+import { VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER, type DispatchOperation } from "@shared/voice-form-targets.ts";
+import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoicePlaybackWaitResponse, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
 import type { VoiceDecisionKeyReport, VoiceKeyProvider } from "@shared/voice-decide.ts";
 import {
   SHAPING_WRITE_ORDER_HEADER,
@@ -105,8 +146,8 @@ import type {
   ShippingConfig,
   ShippingConfigPatch,
   SetNote,
-  SkillsConfigPatch,
   UiConfig,
+  NamePromptAnswer,
   UiConfigPatch,
   UiConfigView,
   PipelinesConfigPatch,
@@ -116,6 +157,7 @@ import type {
   SetupInstallerLaunchBody,
   SetupServiceStartBody,
   TaskSourcesConfigPatch,
+  DeleteTaskWithSourceClose,
   ReorderTask,
   UpdateTask,
   BulkUpdateTasksInput,
@@ -137,6 +179,7 @@ import {
   HarnessModelCatalogsSchema,
   ReportGuidanceViewSchema,
   InspectorFindingsResponseSchema,
+  RESOLVE_REPO_NOT_A_REPOSITORY,
   StandingInstructionsConflictSchema,
   StandingInstructionsViewSchema,
 } from "@shared/protocol.ts";
@@ -191,7 +234,13 @@ import type {
   ScheduleTemplate,
   ScheduleValidationField,
 } from "@shared/schedules.ts";
-import type { SweepReport, TaskSourceRef, TaskSourcesView } from "@shared/task-source.ts";
+import type {
+  SweepReport,
+  TaskSourceCloseInspection,
+  TaskSourceCloseRecovery,
+  TaskSourceRef,
+  TaskSourcesView,
+} from "@shared/task-source.ts";
 import type {
   PipelineActionRequest,
   PipelineActionResult,
@@ -233,6 +282,16 @@ import {
   type RepoIndexConfigPatch,
   type RepoIndexView,
 } from "@shared/repo-index.ts";
+
+/** What the unstarted-workflow routes answer: the record, and the run on success. */
+export interface UnstartedWorkflowResult extends ActionResult {
+  runId?: string;
+  /** Set on Accept intent and start workflow: whether the intent was accepted, refused submit or not. */
+  accepted?: boolean;
+  code?: string;
+  /** The intent card that refused the submit, for `workflow_intent_proposal_open`. */
+  reviewId?: string;
+}
 
 export interface ActionResult {
   ok: boolean;
@@ -279,6 +338,9 @@ export interface AssignResult extends ActionResult {
  * workflow.
  */
 export interface DispatchResult extends ActionResult {
+  id?: Task["id"];
+  /** The dispatch service knows the rejected request created no task. */
+  confirmedRefusal?: true;
   fix?: WorkflowLaunchFix;
 }
 
@@ -286,6 +348,11 @@ export interface DispatchResult extends ActionResult {
  * A scout completion refusal that is also a confirmation prompt. The daemon includes the
  * problems it just verified so the operator confirms this exact missing archive state.
  */
+export interface CompleteAndCloseResult extends ActionResult {
+  confirmIncompleteScout?: boolean;
+  problems?: string[];
+}
+
 export interface CompleteTaskResult extends ActionResult {
   sessionClosureRequested?: boolean;
   confirmIncompleteScout?: boolean;
@@ -430,6 +497,32 @@ export const executeWorktreeAction = (token: string, acknowledgements: WorktreeR
     acknowledgements,
   });
 
+/** Automatic worktree cleanup: run one sweep now (joining one already running). */
+export const runAutomaticCleanup = () =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>("/api/worktrees/automatic-cleanup/run", "POST", {});
+
+/** Held entries from `offset`, newest first; null when the request failed. */
+export const fetchHeldCheckouts = (offset: number, limit: number) =>
+  fetchJsonWithSignal<import("@shared/worktree-automatic-cleanup.ts").HeldPage>(
+    `/api/worktrees/automatic-cleanup/held?offset=${offset}&limit=${limit}`);
+
+/** Put one leftover the sweep holds back where it was taken from. */
+export const restoreHeldCheckout = (id: string) =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
+    "/api/worktrees/automatic-cleanup/held/" + encodeURIComponent(id) + "/restore", "POST", {});
+
+/** Direct snapshot-bound cleanup for flagged worktrees shown in the Attention Inbox. */
+export const cleanupInboxWorktrees = (itemIds: readonly string[]) =>
+  worktreeRequest<import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeCleanupResult>(
+    "/api/worktrees/inbox-cleanup", "POST", { itemIds: [...itemIds] });
+
+/** Ask a read-only question about flagged worktrees shown in the Attention Inbox. */
+export const askInboxWorktreeQuestion = (
+  payload: import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeQuestionRequest,
+) =>
+  worktreeRequest<import("@shared/worktree-automatic-cleanup.ts").InboxWorktreeQuestionAccepted>(
+    "/api/worktrees/inbox-cleanup/question", "POST", payload);
+
 export const dismissWorktreeOperation = (id: string) =>
   worktreeRequest<Record<string, never>>(`/api/worktrees/operations/${encodeURIComponent(id)}/dismiss`, "POST", {});
 
@@ -468,6 +561,12 @@ export const startSetupService = (body: SetupServiceStartBody) =>
 /** The daemon's readiness rows, or null when the read failed or the flag is off. */
 /** `fresh` asks the daemon to forget its short-lived answers first, for a read that follows the person's own action. */
 export const fetchHeadlessSetup = (fresh = false) => fetchJson<HeadlessSetupRead>(HEADLESS_SETUP_ROUTES.readiness + (fresh ? "?fresh=1" : ""));
+/** The background service: not behind the headless-mode flag, so it can always be removed. */
+export const fetchBackgroundService = () => fetchJson<BackgroundServiceRead>(BACKGROUND_SERVICE_ROUTES.read);
+export const installBackgroundService = (replaceLegacy: boolean) =>
+  post<ActionResult & { message?: string }>(BACKGROUND_SERVICE_ROUTES.install, { consent: true, ...(replaceLegacy ? { replaceLegacy: true } : {}) });
+export const restartBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.restart, {});
+export const uninstallBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.uninstall, {});
 /** Write the `mctl` command shim. */
 export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
 /** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */
@@ -569,9 +668,15 @@ function keyWriteRequest({ revision, expiresAt, signal }: VoiceKeyWriteOptions) 
   return { signal, headers: { "x-voice-key-revision": revision, "x-voice-key-expires-at": String(expiresAt) } };
 }
 
+export const fetchVoicePracticePreferences = (signal: AbortSignal) =>
+  fetchJson<VoicePracticePreferences>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/preferences`, { signal });
 /** Voice settings, or null while the `voice` flag is off (the route answers 404) or on a failed read. */
 export const fetchVoiceConfig = (signal?: AbortSignal) => fetchJson<VoiceDashboardSnapshot & { config: VoiceConfig }>("/api/voice/config",
   { signal, headers: { "x-voice-provider-revision": "read" } });
+/** The mute endpoint's read-only snapshot includes current listener progress. */
+export const fetchVoiceState = (signal: AbortSignal, whileSpeaking?: number) =>
+  fetchJsonWithSignal<{ state: VoiceState; waitReason?: VoicePlaybackWaitResponse["waitReason"] }>(
+    whileSpeaking === undefined ? "/api/voice/mute" : `/api/voice/mute?whileSpeaking=${whileSpeaking}`, signal);
 /** A card with an uncertain countdown only needs the daemon clock. Voice settings stay lazy. */
 export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-Server-Time-Ms"): Promise<number | null> {
   try {
@@ -752,6 +857,68 @@ export const fetchResolvedStandingInstructions = (
   if (launch.personaId) q.set("personaId", launch.personaId);
   if (launch.kind) q.set("kind", launch.kind);
   return fetchJsonWithSignal<StandingInstructionsDelivery>(`/api/instructions/resolved?${q}`, signal);
+};
+
+/**
+ * `GET /api/repos/setup?repo=<root>`: the daemon's one answer to "has this repository run agent
+ * setup?" (`docs/repo-setup.md`). Null when the request failed, the flag is off, the answer is not
+ * the contract's shape, or the read was aborted; the note then shows nothing.
+ */
+export const fetchRepoSetup = async (repoRoot: string, signal?: AbortSignal): Promise<RepoSetupView | null> => {
+  const body = await fetchJsonWithSignal<unknown>(`/api/repos/setup?repo=${encodeURIComponent(repoRoot)}`, signal);
+  const parsed = RepoSetupViewSchema.safeParse(body);
+  return parsed.success ? parsed.data : null;
+};
+
+/**
+ * `POST /api/repos/setup`: one answer to the nudge. A 200 is the answer, a 409 or 503 the shared
+ * refusal, and anything else (a closed daemon, the flag turned off, a body that is not the
+ * contract's) a failure with no refusal. Every failure carries its `receipt` sentence: the
+ * refusal's own, or the shared `unavailable` receipt for the repository, so each surface (the
+ * dashboard note, Settings, and the next ones) words the same failure the same way.
+ */
+export type RepoSetupChoiceResult =
+  | { ok: true; answer: RepoSetupChoiceAnswer }
+  | { ok: false; refusal: RepoSetupRefusal | null; receipt: string };
+
+/**
+ * How long a choice may take before the form stops waiting. Start looks for an earlier setup pull
+ * request on GitHub (up to 20 s) before it files, so this is well past the daemon's own work and
+ * only ends a request that never completes, which would leave every choice disabled. A choice that
+ * did go through is picked up by the `repo_setup_changed` reread.
+ */
+export const REPO_SETUP_REQUEST_TIMEOUT_MS = 90_000;
+
+export async function chooseRepoSetup(repoRoot: string, repoName: string, choice: RepoSetupChoice): Promise<RepoSetupChoiceResult> {
+  const unavailable = (): RepoSetupChoiceResult => ({
+    ok: false,
+    refusal: null,
+    receipt: repoSetupReceipt({ kind: "unavailable", repoName, reason: "the request did not go through" }),
+  });
+  try {
+    const res = await actionFetch("/api/repos/setup", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repoRoot, choice }),
+      signal: AbortSignal.timeout(REPO_SETUP_REQUEST_TIMEOUT_MS),
+    });
+    const body: unknown = await res.json().catch(() => null);
+    if (res.ok) {
+      const answer = RepoSetupChoiceAnswerSchema.safeParse(body);
+      return answer.success ? { ok: true, answer: answer.data } : unavailable();
+    }
+    const refusal = RepoSetupRefusalSchema.safeParse(body);
+    return refusal.success ? { ok: false, refusal: refusal.data, receipt: refusal.data.receipt } : unavailable();
+  } catch {
+    return unavailable();
+  }
+}
+
+/** `GET /api/repos/setup/never`: every repository marked Never, newest first; null when unavailable. */
+export const fetchRepoSetupNever = async (signal?: AbortSignal): Promise<RepoSetupNeverList | null> => {
+  const body = await fetchJsonWithSignal<unknown>("/api/repos/setup/never", signal);
+  const parsed = RepoSetupNeverListSchema.safeParse(body);
+  return parsed.success ? parsed.data : null;
 };
 
 /** `GET /api/tasks/:id/shaping`: what the task's current session received from task shaping. */
@@ -1152,7 +1319,10 @@ export const deleteEnsemble = (id: string, confirmId: string) =>
  */
 export async function resolveRepo(
   path: string,
-): Promise<{ ok: true; repoRoot: string; path: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; repoRoot: string; path: string }
+  | { ok: false; error: string; reason?: typeof RESOLVE_REPO_NOT_A_REPOSITORY }
+> {
   try {
     const res = await actionFetch("/api/repos/resolve", {
       method: "POST",
@@ -1163,9 +1333,14 @@ export async function resolveRepo(
       repoRoot?: string;
       path?: string;
       error?: string;
+      reason?: string;
     };
     if (!res.ok || !data.repoRoot) {
-      return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+      const error = data.error ?? `HTTP ${res.status}`;
+      // Only the one stable code is passed on; an unknown reason is just the error.
+      return data.reason === RESOLVE_REPO_NOT_A_REPOSITORY
+        ? { ok: false, error, reason: RESOLVE_REPO_NOT_A_REPOSITORY }
+        : { ok: false, error };
     }
     // `path` is the CANONICAL form of what was asked about, which a caller needs when the
     // subdirectory matters. An older daemon does not send it; falling back to the root
@@ -1175,6 +1350,192 @@ export async function resolveRepo(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+
+/** A trusted-folder route's answer: the view, or the daemon's refusal sentence and status. */
+export type TrustedFoldersResult<T> = { ok: true; view: T } | { ok: false; error: string; status?: number };
+
+/**
+ * How long a trusted-folder request may take, answer and body together. Longer than the daemon's
+ * own repository-scan deadline (60 s), which a folder write or read can wait behind, so only a
+ * request that is genuinely stuck runs out - and then the folder-write queue moves on rather than
+ * holding every later folder change until the connection drops.
+ */
+export const TRUSTED_FOLDERS_REQUEST_TIMEOUT_MS = 90_000;
+
+async function trustedFoldersRequest<T>(
+  method: "GET" | "POST" | "DELETE",
+  body?: unknown,
+  url = "/api/trust/folders",
+): Promise<TrustedFoldersResult<T>> {
+  try {
+    const signal = AbortSignal.timeout(TRUSTED_FOLDERS_REQUEST_TIMEOUT_MS);
+    const res = await actionFetch(url, body === undefined ? { method, signal } : {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const read = await res.json().then((data: T & { error?: string }) => ({ data }), () => null);
+    if (!res.ok) return { ok: false, error: read?.data?.error ?? `HTTP ${res.status}`, status: res.status };
+    // A success whose body cannot be read is not a view: never hand back `{}` as one.
+    if (!read || read.data === null || typeof read.data !== "object") {
+      return { ok: false, error: "The daemon's answer could not be read.", status: res.status };
+    }
+    return { ok: true, view: read.data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What `POST /api/trust/grants` answered: the three lists after the write, or the refusal. */
+export type TrustGrantChangeResult =
+  | { ok: true; lists: TrustGrantChangesResult["lists"] }
+  | { ok: false; error: string; status?: number };
+
+/**
+ * Change the Foreman, Workflows and GitHub Inspector allowlists by additions and removals the
+ * daemon applies to the lists as it holds them, in one transaction (`trusted-folders` preview).
+ * Trust's repository writes use this rather than replacing whole lists with the page's copies,
+ * which could drop an entry another client saved since - a folder's, with its grant for every
+ * repository inside it. All changes land or none do.
+ */
+export async function changeTrustGrants(changes: TrustGrantChanges["changes"]): Promise<TrustGrantChangeResult> {
+  try {
+    const res = await actionFetch("/api/trust/grants", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ changes }),
+      // Answer and body together, so a stalled change ends as a refusal and an add can finish.
+      signal: AbortSignal.timeout(TRUSTED_FOLDERS_REQUEST_TIMEOUT_MS),
+    });
+    const data = await res.json().then((body: { lists?: TrustGrantChangesResult["lists"]; error?: string }) => body, () => null);
+    if (!res.ok) return { ok: false, error: data?.error ?? `HTTP ${res.status}`, status: res.status };
+    if (!data?.lists) return { ok: false, error: "The daemon's answer could not be read.", status: res.status };
+    return { ok: true, lists: data.lists };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Every trusted folder and the repositories it covers (`trusted-folders` preview). */
+export const fetchTrustedFolders = () => trustedFoldersRequest<TrustedFoldersView>("GET");
+
+/**
+ * Trust a folder for Foreman, Workflows and GitHub Inspector, and index it when nothing indexed
+ * covers it. A folder that cannot be indexed is refused, with nothing written.
+ */
+export const trustFolder = (path: string) => trustedFoldersRequest<TrustedFolderWriteResult>("POST", { path });
+
+/**
+ * Mark the arrivals the pane showed tagged **new** as seen, each with the `firstSeenAt` it was
+ * drawn with. Answers the folder view after the write; arrivals the pane did not show stay new.
+ */
+export const markTrustedFolderArrivalsSeen = (arrivals: readonly { path: string; firstSeenAt: number }[]) =>
+  trustedFoldersRequest<TrustedFolderWriteResult>("POST", { arrivals }, "/api/trust/folders/arrivals/seen");
+
+/** Stop trusting a folder; `keepRepositories` first gives each covered repository its own grants. */
+export const untrustFolder = (path: string, options: { keepRepositories?: boolean } = {}) =>
+  trustedFoldersRequest<TrustedFolderWriteResult>("DELETE", { path, ...options });
+
+/** A clone route's answer: the value, or the refusal with the stable `code` and gh's SSO link when it has them. */
+export type RepoCloneResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: string; code?: RepoCloneErrorCode; authorizeUrl?: string; status?: number };
+
+/** Long enough for `gh repo view` (20 s) and the viewer's three `gh` calls, short of a hung daemon. */
+export const REPO_CLONE_REQUEST_TIMEOUT_MS = 90_000;
+
+async function repoCloneRequest<T>(
+  method: "GET" | "PUT" | "POST",
+  url: string,
+  body?: unknown,
+  /** The caller's own patience: aborting it ends this request, which the daemon sees as the caller leaving. */
+  caller?: AbortSignal,
+): Promise<RepoCloneResult<T>> {
+  try {
+    const timeout = AbortSignal.timeout(REPO_CLONE_REQUEST_TIMEOUT_MS);
+    const signal = caller ? AbortSignal.any([timeout, caller]) : timeout;
+    const res = await actionFetch(url, body === undefined ? { method, signal } : {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const data = await res.json().then((value: unknown) => value, () => null) as
+      | (T & { error?: string; code?: RepoCloneErrorCode; authorizeUrl?: string })
+      | null;
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: data?.error ?? `HTTP ${res.status}`,
+        status: res.status,
+        ...(data?.code ? { code: data.code } : {}),
+        ...(data?.authorizeUrl ? { authorizeUrl: data.authorizeUrl } : {}),
+      };
+    }
+    if (data === null || typeof data !== "object") {
+      return { ok: false, error: "The daemon's answer could not be read.", status: res.status };
+    }
+    return { ok: true, value: data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** The clone folder, its suggestion and whether the index is managed by the environment (`repository-clone` flag). */
+export const fetchCloneConfig = () => repoCloneRequest<RepoCloneConfigView>("GET", "/api/repos/clone/config");
+/** Save the clone folder. Operator only: a request from an agent or the CLI is refused. */
+export const saveCloneDirectory = (directory: string) =>
+  repoCloneRequest<RepoCloneConfigView>("PUT", "/api/repos/clone/config", { directory });
+/** What `gh` says about `owner/name` (or a github.com URL), and where a clone would land. */
+export const resolveClone = (repository: string, directory?: string) =>
+  repoCloneRequest<RepoCloneResolution>("POST", "/api/repos/clone/resolve", directory === undefined ? { repository } : { repository, directory });
+/** Start a clone, or join the one already running for the same repository. */
+export const startClone = (request: RepoCloneStart) =>
+  repoCloneRequest<RepoCloneStarted>("POST", "/api/repos/clone", request);
+/**
+ * The picker's GitHub group: the signed-in account's recently pushed repositories (no `query`), or
+ * a scoped name search (`query` of two or more characters). `signal` ends the request, so a search
+ * the user has typed past never keeps a daemon call waiting.
+ */
+export const fetchGitHubRepositories = (query: string | null, signal?: AbortSignal) =>
+  repoCloneRequest<GitHubRepositoriesView>(
+    "GET",
+    query === null ? "/api/github/repositories" : `/api/github/repositories?q=${encodeURIComponent(query)}`,
+    undefined,
+    signal,
+  );
+/** Active clone jobs first, then the last finished ones. */
+export const fetchCloneJobs = () => repoCloneRequest<RepoClonesView>("GET", "/api/repos/clones");
+/** Stop a clone and remove what it wrote. A job already finishing is left as it is (`cancelled: false`). */
+export const cancelClone = (id: string) =>
+  repoCloneRequest<{ job: RepoCloneJob; cancelled: boolean }>("POST", `/api/repos/clones/${encodeURIComponent(id)}/cancel`);
+
+/**
+ * What the Dispatch trust card may offer for one repository: which of Foreman, Workflows and
+ * GitHub Inspector already cover it, and the trusted folder the daemon would accept for it.
+ */
+export const fetchRepositoryTrustOffer = (path: string, options: { fresh?: boolean } = {}) =>
+  trustedFoldersRequest<TrustedRepositoryOffer>(
+    "GET",
+    undefined,
+    `/api/trust/repositories?path=${encodeURIComponent(path)}${options.fresh ? "&fresh=1" : ""}`,
+  );
+
+/** The one-time Trusted folders offer Settings > Setup > Repositories shows an upgraded install. */
+export const fetchTrustedFoldersOffer = () =>
+  trustedFoldersRequest<TrustedFoldersOfferView>("GET", undefined, "/api/trust/folders/offer");
+
+/**
+ * Answer the Setup offer: trust the folders named (each a `path` the offer listed), or none for
+ * **Not now**. All or nothing; a refusal leaves the offer pending.
+ */
+export const answerTrustedFoldersOffer = (trust: readonly string[]) =>
+  trustedFoldersRequest<TrustedFoldersOfferView>("POST", { trust }, "/api/trust/folders/offer");
+
+/** Trust one repository for Foreman, Workflows and GitHub Inspector, the Add repositories set. */
+export const trustRepository = (path: string) =>
+  trustedFoldersRequest<TrustedRepositoryWriteResult>("POST", { path }, "/api/trust/repositories");
 
 /** What accepting a goal's objective answered: the full record, or the refusal. */
 export type AcceptGoalResult =
@@ -1526,10 +1887,43 @@ async function request<T extends ActionResult = ActionResult>(
 
 const post = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
   request<T>("POST", path, body, options);
+
+/**
+ * How long an unstarted workflow's Submit now or Accept intent and start workflow may wait for
+ * the daemon. A start reserves the session's evidence, so it gets longer than an intent answer.
+ * A timeout reads as a failed request and re-enables the control; the retry is safe, because the
+ * daemon keys the start on the episode and answers a repeat with the run it already started.
+ */
+const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
+
+/** How long a batch mark-read may wait for the daemon (`markVoiceRepliesReadBatch`). */
+const voiceReplyBatchRequestMs = 30_000;
+type VoiceReplyBatchResult = ActionResult & { clearedIds?: string[]; alreadyHandledIds?: string[]; code?: string };
+
+const pullRequestWritingPath = "/api/skills/pull-request-writing";
+const pullRequestWritingRequestMs = 5000;
+type PullRequestWritingSettingsResult = ActionResult & Partial<PullRequestWritingSettings>;
+
+export async function readPullRequestWritingSettings(signal?: AbortSignal): Promise<PullRequestWritingSettingsResult> {
+  const deadline = AbortSignal.timeout(pullRequestWritingRequestMs);
+  const result = await request<PullRequestWritingSettingsResult>("GET", pullRequestWritingPath, undefined, {
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
+  return deadline.aborted && !signal?.aborted
+    ? { ok: false, error: "Loading the active instructions timed out." }
+    : result;
+}
+export async function savePullRequestWritingSettings(update: PullRequestWritingUpdate): Promise<PullRequestWritingSettingsResult> {
+  const deadline = AbortSignal.timeout(pullRequestWritingRequestMs);
+  const result = await put<PullRequestWritingSettingsResult>(pullRequestWritingPath, { ...update, format: "body" }, { signal: deadline });
+  return deadline.aborted
+    ? { ok: false, error: "Saving the instructions timed out. Review the active revision before retrying." }
+    : result;
+}
 
 /**
  * How long voice practice waits for start or stop, and for the repository list a start needs.
@@ -1544,6 +1938,8 @@ export const VOICE_PRACTICE_REQUEST_MS = 60_000;
  * button disabled.
  */
 export const PRACTICE_CALL_SIGN_REQUEST_MS = 30_000;
+
+const WHATS_NEW_ACK_TIMEOUT_MS = 5_000;
 
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);
@@ -2140,6 +2536,20 @@ export interface PushTaskResult extends ActionResult {
   outcomeUnknown?: boolean;
 }
 
+export interface InspectTaskSourceCloseResult extends ActionResult {
+  inspection?: TaskSourceCloseInspection;
+}
+
+export interface DeleteTaskWithSourceCloseResult extends ActionResult {
+  deleted?: boolean;
+  idempotentReplay?: boolean;
+  alreadyClosed?: boolean;
+  commentPosted?: boolean;
+  detail?: string | null;
+  outcomeUnknown?: boolean;
+  recovery?: TaskSourceCloseRecovery | null;
+}
+
 export interface DispatchInput {
   repoRoot: string;
   /** Secondary repos to attach; the daemon resolves, dedupes and refuses each one. */
@@ -2275,13 +2685,37 @@ export const api = {
   sendInboxMessage: (id: string, kind: InboxMessageKind) =>
     post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
   /**
+   * Start a bound Foreman Complete workflow that has not started after finished work: the
+   * unstarted-workflow Stuck row's Submit now. Names the episode the row was drawn for.
+   */
+  submitUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/submit`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
+  /** Stop Foreman's automatic start of this unstarted workflow for the current instruction. */
+  holdUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/hold`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
+  /** Accept the session's current intent, then start its unstarted workflow on it, as one request. */
+  acceptAndStartUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/accept-and-start`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
+  /**
    * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
    * request id.
    */
-  resubmitWorkflowRun: (runId: string) =>
+  resubmitWorkflowRun: (runId: string, expectedSubmissionId: string | undefined) =>
     post(`/api/workflow-runs/${encodeURIComponent(runId)}/resubmit`, {
       requestId: crypto.randomUUID(),
-      resubmitUnchanged: false,
+      ...freshReviewParameters(expectedSubmissionId),
     }),
   deliverPendingTurn: (id: string, turnId: string, revision: number, action: "steer" | "interrupt") =>
     post(`/api/sessions/${encodeURIComponent(id)}/pending-turns/${encodeURIComponent(turnId)}/deliver`, { revision, action }),
@@ -2418,6 +2852,15 @@ export const api = {
     ),
   setModel: (id: string, model: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/model`, { model }),
+  /** Turn Remote Control on or off for a live Agent SDK session (`remote-control` preview). */
+  setRemoteControl: (id: string, enabled: boolean) =>
+    post<ActionResult & { state?: "on" | "off"; url?: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/remote-control`,
+      { enabled },
+    ),
+  /** Type the harness's `/remote-control` into a terminal session at its prompt. */
+  sendRemoteControlCommand: (id: string) =>
+    post<ActionResult & { message?: string }>(`/api/sessions/${encodeURIComponent(id)}/remote-control/terminal`),
   reset: (id: string, clear = true) =>
     post(`/api/sessions/${encodeURIComponent(id)}/reset`, { clear }),
   /**
@@ -2491,6 +2934,26 @@ export const api = {
   openReport: (id: string) => post(`/api/reports/${encodeURIComponent(id)}/opened`),
   /** Mark an agent report read. Idempotent; the first time and way are kept. */
   markReportRead: (id: string) => markReportRead(id, post),
+  /** Mark a visible paired agent report and linked voice Reply read in one transaction (Focused Inbox Phase 4). */
+  markReportReadWithReply: async (
+    id: string,
+    input: { reportVersion: number; replyId: string; pairToken: string },
+    deadlineMs = voiceReplyBatchRequestMs,
+  ): Promise<ActionResult & { report?: ReportItem; alreadyRead?: boolean; code?: string; timedOut?: boolean }> => {
+    const deadline = AbortSignal.timeout(deadlineMs);
+    const result = await post<ActionResult & { report?: ReportItem; alreadyRead?: boolean; code?: string }>(
+      `/api/reports/${encodeURIComponent(id)}/read-with-reply`,
+      input,
+      { signal: deadline },
+    );
+    return deadline.aborted
+      ? {
+          ok: false,
+          timedOut: true,
+          error: "Marking this report and reply read timed out. The change may still have completed; check whether they cleared before trying again.",
+        }
+      : result;
+  },
   /** Reply to an agent report: delivered as the operator's message, and marks it read. */
   replyToReport: (id: string, text: string) => post(`/api/reports/${encodeURIComponent(id)}/reply`, { text }),
   /**
@@ -2511,8 +2974,26 @@ export const api = {
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
   /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
   markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  /** Mark a captured subset of unread Replies in one conversation group read (Focused Inbox Phase 3). */
+  markVoiceRepliesReadBatch: async (
+    input: { ids: readonly string[]; groupKey: string; snapshotToken: string },
+    deadlineMs = voiceReplyBatchRequestMs,
+  ): Promise<VoiceReplyBatchResult> => {
+    const deadline = AbortSignal.timeout(deadlineMs);
+    const result = await post<VoiceReplyBatchResult>("/api/voice/replies/read-batch", input, { signal: deadline });
+    // Settled, never left pending: the card re-enables its controls and Retry remaining sends only the
+    // captured ids still unread (a batch that did commit answers them as already handled).
+    return deadline.aborted
+      ? { ok: false, error: "Marking these replies read took too long. Retry to mark the ones still unread." }
+      : result;
+  },
+  dismissVoiceReplyFailure: (id: string) => del(`/api/voice/replies/failures/${encodeURIComponent(id)}`),
   /** Send reply: the operator's words to a Reply's agent, through its outbox. Takes the Reply out of the inbox. */
-  replyToVoiceReply: (id: string, text: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/reply`, { text }),
+  replyToVoiceReply: (id: string, text: string, confirmTargetSessionId?: string) =>
+    post<ActionResult & { code?: string; currentTargetSessionId?: string; currentTargetName?: string }>(
+      `/api/voice/replies/${encodeURIComponent(id)}/reply`,
+      confirmTargetSessionId ? { text, confirmTargetSessionId } : { text },
+    ),
   /**
    * Start a Reply's follow-up task, or dispatch the one an earlier press created. A failure after
    * the task was created still names it (`taskId`).
@@ -2587,12 +3068,13 @@ export const api = {
     goalAmendmentClick?: string,
     /** An intent card's answer: the box's text, the stop-asking checkbox and a desktop click id. */
     intent?: { intentText?: string; stopAskingIntent?: boolean; intentClick?: string },
+    voiceClaim?: string,
   ) =>
-    post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
+    request<ActionResult & { code?: string }>("POST", `/api/reviews/${encodeURIComponent(id)}/resolve`,
       { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick, ...intent },
       // An intent card's answer is bounded like the Intent tab's writes, so a stalled request
       // gives its buttons back instead of leaving them disabled.
-      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : undefined),
+      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : voiceClaim ? { headers: { [VOICE_FORM_CLAIM_HEADER]: voiceClaim } } : undefined),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.
@@ -2604,7 +3086,8 @@ export const api = {
   /** One review by id, settled or not: the earlier version a revised plan form links to. */
   review: (id: string) => readJson<ReviewItem>(`/api/reviews/${encodeURIComponent(id)}`),
   // --- dispatch (agents) ---
-  dispatch: (input: DispatchInput) => post<DispatchResult>(`/api/tasks`, input),
+  dispatch: (input: DispatchInput, voice?: { claim: string; operation: DispatchOperation }) => request<DispatchResult>("POST", "/api/tasks", input,
+    voice ? { headers: { [VOICE_FORM_CLAIM_HEADER]: voice.claim, [VOICE_FORM_OPERATION_HEADER]: voice.operation } } : undefined),
   /**
    * A tour's own task family, addressed by tour id.
    *
@@ -2754,6 +3237,11 @@ export const api = {
     post<ActionResult & { dismissed?: number }>(`/api/launch-failures/dismiss`, { taskIds }),
   // Attention-inbox rows dismissed without resolving them (`src/server/attention-dismissals.ts`).
   // Null from the read means "not known", never "nothing dismissed".
+  cleanupCases: async (offset: number) => {
+    const page = await fetchJsonWithSignal<unknown>(`/api/worktrees/inbox-cleanup/cases?offset=${offset}`);
+    const parsed = CleanupCasePageSchema.safeParse(page);
+    return parsed.success ? parsed.data : null;
+  },
   listAttentionDismissals: () =>
     fetchJsonWithSignal<{ dismissals: AttentionDismissal[] }>("/api/attention/dismissals"),
   // Refused with 409 and `superseded` when another window dismissed one of these rows since this
@@ -2764,7 +3252,7 @@ export const api = {
       superseded?: string[];
     }>(`/api/attention/dismissals`, { items }),
   // Stuck rows set aside with Remind me later (`src/server/attention-snoozes.ts`), under the
-  // `inbox-title-bar` preview. Null from the read means "not known", never "nothing snoozed".
+  // `inbox-title-bar` flag. Null from the read means "not known", never "nothing snoozed".
   listAttentionSnoozes: () =>
     fetchJsonWithSignal<{ snoozes: AttentionSnooze[] }>("/api/attention/snoozes"),
   // The daemon sets the return time from its own clock and the chosen preset.
@@ -2794,7 +3282,60 @@ export const api = {
       ...(requireStopped ? { requireStopped: true } : {}),
       ...(confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
     }),
+  /** The Complete dialog's confirm: mark the session's task done, then close the session, in one daemon call. */
+  completeAndClose: (
+    sessionId: string,
+    choices: { outcome?: string; satisfyDependents?: boolean; confirmIncompleteScout?: boolean },
+  ) =>
+    post<CompleteAndCloseResult>(`/api/sessions/${encodeURIComponent(sessionId)}/complete-and-close`, {
+      ...(choices.outcome ? { outcome: choices.outcome } : {}),
+      ...(choices.satisfyDependents ? { satisfyDependents: true } : {}),
+      ...(choices.confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
+    }),
   deleteTask: (id: string) => del(`/api/tasks/${encodeURIComponent(id)}`),
+  sessionlessFailedTasks: (cursor: SessionlessFailedTaskCursor | null, signal?: AbortSignal) => {
+    const query = cursor ? `?${new URLSearchParams({ createdAt: String(cursor.createdAt), id: cursor.id })}` : "";
+    return request<SessionlessFailedTaskPage & ActionResult>("GET", `/api/tasks/sessionless-failures${query}`, undefined, { signal });
+  },
+  /** Inspect provider-native close options and prior recovery state for a source-linked backlog task. */
+  inspectTaskSourceClose: async (
+    id: string,
+    opts?: { localOnly?: boolean },
+  ): Promise<InspectTaskSourceCloseResult> => {
+    try {
+      const qs = opts?.localOnly ? "?localOnly=1" : "";
+      const r = await fetch(`/api/tasks/${encodeURIComponent(id)}/source-close${qs}`);
+      const text = await r.text();
+      const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      if (!r.ok) {
+        return {
+          ok: false,
+          status: r.status,
+          error: typeof body.error === "string" ? body.error : `HTTP ${r.status}`,
+        };
+      }
+      return { ok: true, status: r.status, inspection: body as unknown as TaskSourceCloseInspection };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not reach Mission Control",
+      };
+    }
+  },
+  /** Close/resolve a task's linked upstream source item and delete the local backlog task. */
+  deleteTaskWithSourceClose: (id: string, body: DeleteTaskWithSourceClose) =>
+    post<DeleteTaskWithSourceCloseResult>(
+      `/api/tasks/${encodeURIComponent(id)}/delete-with-source-close`,
+      body,
+    ),
+  /** Dismiss an incomplete delete-close recovery state and keep the task in the backlog. */
+  dismissTaskSourceClose: (id: string, recoveryRevision?: string) => {
+    const qs = recoveryRevision ? `?recoveryRevision=${encodeURIComponent(recoveryRevision)}` : "";
+    return request<ActionResult & { dismissed?: boolean; recovery?: TaskSourceCloseRecovery | null }>(
+      "DELETE",
+      `/api/tasks/${encodeURIComponent(id)}/source-close${qs}`,
+    );
+  },
   /**
    * The board's bulk edit: one change to several backlog tasks, written to all of them or
    * to none. A refusal names the task that stopped it.
@@ -2882,14 +3423,33 @@ export const api = {
   reserveVoiceProviderWrite: (intent: VoiceProviderIntent, signal: AbortSignal) =>
     post<ActionResult & { ticket?: string; intentReceipt?: string; config?: VoiceConfig; providerRevision?: string; intentWindow?: { token: string; receipt: string; quietForMs: number; pendingSelection: boolean } }>(
       "/api/voice/config/provider-intent", intent, { signal }),
-  setVoiceConfig: (patch: VoiceConfigPatch, ticket: string | undefined, signal: AbortSignal, settingsExpiry?: number) =>
-    put<ActionResult & { config?: VoiceConfig; providerRevision?: string }>("/api/voice/config", patch,
-      { signal, headers: { ...(ticket && { "x-voice-provider-ticket": ticket }),
-        ...(settingsExpiry !== undefined && { "x-voice-config-expires-at": String(settingsExpiry) }) } }),
+  setVoiceConfig: (
+    patch: VoiceConfigPatch,
+    ticket: string | undefined,
+    signal: AbortSignal,
+    settingsExpiry?: number,
+    expectedRetentionDays?: number,
+  ) =>
+    put<ActionResult & { config?: VoiceConfig; providerRevision?: string; code?: string }>("/api/voice/config", patch,
+      {
+        signal,
+        headers: {
+          ...(ticket && { "x-voice-provider-ticket": ticket }),
+          ...(settingsExpiry !== undefined && { "x-voice-config-expires-at": String(settingsExpiry) }),
+          ...(expectedRetentionDays !== undefined && { "x-voice-expected-retention-days": String(expectedRetentionDays) }),
+        },
+      }),
   voiceFollowUpRepository: (id: string) => request<ActionResult & { repoRoot?: string }>(
     "GET", `/api/voice/tasks/${encodeURIComponent(id)}/follow-up`, undefined, { signal: AbortSignal.timeout(5000) }),
   setVoicePlacement: (confirmation: import("@shared/voice.ts").VoiceConfirmationPlacement, expectedVersion: VoiceRevision, writeId: string, signal: AbortSignal) =>
     put<VoiceUiWriteResult & { writeId?: string }>("/api/voice/confirmation", { confirmation, expectedVersion, writeId }, { signal }),
+  setVoicePlacements: (
+    placements: Partial<import("@shared/voice.ts").VoiceSurfacePlacements>,
+    expectedVersion: VoiceRevision,
+    writeId: string,
+    signal: AbortSignal,
+  ) =>
+    put<VoiceUiWriteResult & { writeId?: string }>("/api/voice/placements", { placements, expectedVersion, writeId }, { signal }),
   voiceAnswerAction: (id: string, action: "cancel" | "send-now", windowId?: string, editedReview?: string) =>
     request<ActionResult>("POST", `/api/voice/cards/${encodeURIComponent(id)}/${action}` + (windowId && action === "send-now" ? "?windowId=" + encodeURIComponent(windowId) : ""),
       undefined, { signal: AbortSignal.timeout(10_000), ...(editedReview && { headers: { "x-voice-edit-review": editedReview } }) }),
@@ -2931,6 +3491,15 @@ export const api = {
     post<ActionResult & Partial<CallHoldList>>("/api/voice/held/read", ids ? { ids } : {}, voiceSpeechRequestOptions()),
   clearHeldReplies: () => request<ActionResult & Partial<CallHoldList>>("DELETE", "/api/voice/held", undefined, voiceSpeechRequestOptions()),
   /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
+  cancelConversationQuestion: (request: import("@shared/voice.ts").ConversationCancellation) =>
+    post<ActionResult & { inactive?: boolean }>("/api/voice/conversation/question/cancel", request, voiceSpeechRequestOptions()),
+  changeConversation: async (change: import("@shared/voice.ts").ConversationMutation) => {
+    const options = voiceSpeechRequestOptions();
+    const result = await put<ActionResult>("/api/voice/conversation", change, options);
+    return options.signal.aborted
+      ? { ok: false, error: "Conversation change timed out. Check the status before retrying." }
+      : result;
+  },
   getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
     request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of
       ? `/api/voice/speakers?session=${encodeURIComponent(of.session)}`
@@ -2946,8 +3515,8 @@ export const api = {
       "DELETE", `/api/voice/decision-key?provider=${encodeURIComponent(provider)}`, undefined, keyWriteRequest(options)),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
-  getShaping: () =>
-    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping"),
+  getShaping: (signal?: AbortSignal) =>
+    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping", undefined, { signal }),
   /**
    * Start a sign-in for a shaper that carries the `auth` marker (404 while `shaper-sign-in` is
    * off). The reply's `authorizationUrl` is the one place the link appears: the sign-in list
@@ -3061,8 +3630,17 @@ export const api = {
   // --- Dashboard UI preferences (layout, keybindings, alerts, rich text) ---
   setSessionSettingsAccess: (input: import("@shared/session-control-authorization.ts").SessionSettingsAuthorization, signal: AbortSignal) =>
     put("/api/session-settings-access", input, { signal }),
-  setUiConfig: (cfg: UiConfigPatch, signal?: AbortSignal) => put(`/api/ui/config`, cfg, { signal }),
+  setUiConfig: (cfg: UiConfigPatch, signal?: AbortSignal) => put<ActionResult & Partial<UiConfigView>>(`/api/ui/config`, cfg, { signal }),
+  answerNamePrompt: (answer: NamePromptAnswer, signal: AbortSignal) =>
+    put<ActionResult & Partial<UiConfigView>>("/api/ui/name-prompt", answer, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
+
+  acknowledgeWhatsNew: (id: string) =>
+    post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,
+      undefined, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
+  acknowledgeAllWhatsNew: (ids: readonly string[]) =>
+    post<ActionResult & Partial<WhatsNewBulkAcknowledgment>>("/api/whats-new/ack",
+      { ids }, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
 
   // --- First-run setup reminder ---
   dismissSetupBanner: (snapshotToken: string, acknowledged: SetupRowId[]) =>

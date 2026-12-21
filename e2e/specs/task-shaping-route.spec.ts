@@ -169,7 +169,7 @@ test("a routed skill reaches turn one, the after-work skill is prompted once the
   // The viewer: both skills, each with when, its router and its state, and the after-work one prompted.
   const rail = dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: title });
   await rail.click();
-  const chip = dashboard.locator(".console-detail").getByRole("button", { name: "Context: 2 entries, 2 skills", exact: true });
+  const chip = dashboard.locator(".console-detail").getByRole("button", { name: "details", exact: true });
   await expect(chip).toBeVisible({ timeout: 30_000 });
   await shoot(dashboard, "route-chip", dashboard.locator(".console-detail"));
   await chip.click();
@@ -256,6 +256,11 @@ test("an after-work prompt queued while task shaping is on is never delivered on
 test.describe("handed over to a running agent", () => {
   // A discovered terminal agent is the only kind a task can be handed to; see `fixtures/pane-agent.ts`.
   test.use(PANE_AGENT_DAEMON);
+  // These handovers reuse a live pane after requeue. An enrolled episode owns the task
+  // until it ends, so only the unmanaged path permits that second assignment.
+  test.beforeEach(async ({ daemon }) => {
+    await api(daemon, "/api/feature-flags", { kind: "flag", id: "managed-session-completion", enabled: false }, "PUT");
+  });
   test.skip(!hasTmux(), "tmux is not installed on this machine");
 
   test("a task handed to the same agent twice gets its own after-work prompt for each launch", async ({ daemon }) => {
@@ -318,7 +323,8 @@ test.describe("handed over to a running agent", () => {
       { id: "guidance-service", label: "Guidance service", stage: "select", args: ["ok"] },
     ]);
     await api(daemon, "/api/ui/config", { layout: "console" }, "PUT");
-    const pane = startPaneAgent(daemon, { prefix: "mc-e2e-stale-record", turns: true });
+    // A transcript, so the conversation has the turn the card is drawn on.
+    const pane = startPaneAgent(daemon, { prefix: "mc-e2e-stale-record", turns: true, transcript: true });
     try {
       const sessionId = await paneSession(daemon, pane);
       // A title no other spec's agent carries: discovery sees every tmux pane on the machine, and
@@ -331,7 +337,8 @@ test.describe("handed over to a running agent", () => {
       const taskRead = async () => (await api<Array<{ id: string; sessionId: string | null; shaping?: unknown }>>(daemon, "/api/tasks"))
         .find((entry) => entry.id === task.id);
       const detail = dashboard.locator(".console-detail");
-      const contextChip = detail.getByRole("button", { name: /^Context/ });
+      // The conversation's task context card, which replaced the header's Context chip.
+      const contextChip = detail.getByRole("group", { name: "Task context" });
       const openSession = async () => {
         await dashboard.reload();
         await expect(dashboard.getByRole("button", { name: "Dispatch" })).toBeVisible();
@@ -339,7 +346,7 @@ test.describe("handed over to a running agent", () => {
         await expect(detail).toContainText(title, { timeout: 30_000 });
       };
 
-      // The first handover's context chip is shown for the session it reached.
+      // The first handover's context card is shown for the session it reached.
       await handOver(daemon, task.id, sessionId);
       await expect.poll(shapingRoute, { timeout: 30_000 }).toBe(200);
       await openSession();
@@ -378,7 +385,7 @@ test.describe("handed over to a running agent", () => {
       expect(await shapingRoute(), "the route serves no earlier delivery's text").toBe(404);
       expect((await taskRead())?.shaping, "task reads carry no earlier record").toBeUndefined();
       await openSession();
-      await expect(contextChip, "the session shows no earlier context chip").toHaveCount(0);
+      await expect(contextChip, "the session shows no earlier context card").toHaveCount(0);
       await shoot(dashboard, "same-session-handover-after-restart", detail);
     } finally {
       pane.cleanup();

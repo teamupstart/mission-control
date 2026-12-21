@@ -364,8 +364,14 @@ test("a waiting run resumes the review, in the binding's own voice", () => {
     moveOf({ status: "waiting_for_session" }),
     { kind: "resubmit", label: "Preview fresh evidence" },
   );
-  assert.equal(runNextMove(detailFor({ status: "waiting_for_session", round: 2 }))?.id, "resubmit:3");
-  assert.equal(runNextMove(detailFor({ status: "waiting_for_session", round: 3 }))?.id, "resubmit:4");
+  const detail = detailFor({ status: "waiting_for_session", round: 2 });
+  const latest = detail.submissions.at(-1)!;
+  const move = runNextMove(detail);
+  assert.equal(move?.id, `resubmit:${latest.id}`);
+  assert.deepEqual(move.body, { resubmitUnchanged: true, expectedSubmissionId: latest.id });
+  const continuation = { ...latest, id: "refined-submission", segment: latest.segment + 1 };
+  const refined = withWorkflowRecovery({ ...detail, submissions: [...detail.submissions, continuation] });
+  assert.equal(runNextMove(refined)?.id, `resubmit:${continuation.id}`);
 });
 
 /**

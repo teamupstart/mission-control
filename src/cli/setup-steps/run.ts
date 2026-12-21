@@ -1,8 +1,8 @@
 import { SETUP_STEPS } from "./index.ts";
 import type { DoctorCheck, SetupStep, SetupStepId, SetupStepOptions } from "./types.ts";
 
-/** The steps `--off` runs: the daemon check, the flags turned off, and the keyboard shortcuts unbound. */
-const OFF_STEPS: ReadonlySet<SetupStepId> = new Set(["daemon", "flag", "keys"]);
+/** The steps `--off` runs: the daemon check, the flags turned off, the keyboard shortcuts unbound, and the `mctl run` permission rule removed. */
+const OFF_STEPS: ReadonlySet<SetupStepId> = new Set(["daemon", "flag", "keys", "permission"]);
 
 /** What a step prints when its owning phase has not replaced the stub in this build. */
 export const STEP_UNAVAILABLE_TEXT = "step not available in this build";
@@ -12,6 +12,8 @@ export interface SetupStepLine {
   id: SetupStepId;
   status: "ok" | "failed" | "unavailable";
   message: string;
+  /** The step does not apply (its preview flag is off): a full run leaves its line out. */
+  hidden?: true;
   /** The doctor checks behind the closing `doctor` step. */
   checks?: DoctorCheck[];
 }
@@ -27,6 +29,7 @@ export async function runSetupStepLine(step: SetupStep, options: SetupStepOption
     id: step.id,
     status: result.status === "failed" ? "failed" : "ok",
     message: result.message,
+    ...(result.hidden ? { hidden: true as const } : {}),
     ...(step.id === "doctor" && result.checks ? { checks: result.checks } : {}),
   };
 }
@@ -46,6 +49,7 @@ export async function runSetup(
   for (const step of steps) {
     if (options.off && !OFF_STEPS.has(step.id)) continue;
     const line = await runSetupStepLine(step, options);
+    if (line.hidden) continue;
     lines.push(line);
     onLine?.(line);
   }

@@ -18,8 +18,11 @@ import { tempDir } from "./temp-root.mjs";
 // These cases replay the whole attribution-to-completion sequence through the production
 // Registry, database and TaskManager. Every GitHub observation is supplied by the test.
 
+// Cases that assert automatic close or a failed task on departure select the unmanaged
+// lifecycle explicitly. An enrolled session stays open or recoverable instead.
 const home = tempDir("mission-stacked-session-prs-");
 process.env.HARNESS_HOME = home;
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
@@ -240,7 +243,8 @@ test("the order of creation and poller adoption does not change which pull reque
   assert.deepEqual(stacked(f), [[B, "open", true], [C, "open", true]]);
 });
 
-test("an idle owner whose primary merged keeps its task, its session and its dependents' hold while siblings are open", async () => {
+test("an idle owner whose primary merged keeps its task, its session and its dependents' hold while siblings are open", async (t) => {
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const f = fleet("idle-owner", true);
   openStack(f);
   f.poll({ state: "merged" });
@@ -280,7 +284,8 @@ test("a sibling closed without merging is resolved and no longer holds the task"
   assert.deepEqual(stacked(f), [[B, "merged", false], [C, "closed", false]]);
 });
 
-test("a departed owner leaves a recoverable, explained hold that completes when the siblings land", async () => {
+test("a departed owner leaves a recoverable, explained hold that completes when the siblings land", async (t) => {
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const f = fleet("departed");
   openStack(f);
   f.poll({ state: "merged" });
@@ -705,7 +710,8 @@ test("a closed sibling is re-read every tick, past the by-URL backoff", async ()
   assert.deepEqual(asked, [B], "only the closed sibling skips the backoff");
 });
 
-test("a sibling reopened before another lands holds the task again, even within one tick", async () => {
+test("a sibling reopened before another lands holds the task again, even within one tick", async (t) => {
+  overrideFeatureFlag(t, "managed-session-completion", false);
   githubLandsOnMain();
   const f = fleet("reopened", true);
   openStack(f);
@@ -853,7 +859,8 @@ test("an operator's Mark done is the decision on a pull request split out from t
     "Mark done resolves B for this task: it no longer holds anything");
 });
 
-test("a split-out pull request the poller adopts as the primary keeps its decision visible", async () => {
+test("a split-out pull request the poller adopts as the primary keeps its decision visible", async (t) => {
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const f = fleet("split-independent-primary");
   // A is created but not adopted; mid-turn, the agent cuts a branch from main and opens B there.
   f.created(A);
@@ -896,7 +903,8 @@ async function splitOutPrimary(name: string, createdAs = B) {
   return f;
 }
 
-test("a split-out primary stays the operator's decision after its sibling closes first", async () => {
+test("a split-out primary stays the operator's decision after its sibling closes first", async (t) => {
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const f = await splitOutPrimary("split-primary-sibling-closes");
   // A closes while B is still open: nothing about A settles whether B belongs to this task.
   f.registry.reconcileClosedSiblingPrs(new Set([A]));
@@ -1073,7 +1081,8 @@ test("a pull request in another repository, or one another task owns, never keep
   assert.equal(owned.task().status, "cancelled", "a pull request another task owns is not this session's stack");
 });
 
-test("a closed sibling whose state this tick cannot confirm holds the task while another lands", async () => {
+test("a closed sibling whose state this tick cannot confirm holds the task while another lands", async (t) => {
+  overrideFeatureFlag(t, "managed-session-completion", false);
   githubLandsOnMain();
   const f = fleet("unconfirmed-close", true);
   openStack(f);
@@ -1229,7 +1238,8 @@ test("a pull request another task owns keeps its own merge handling when this se
   assert.equal(f.registry.isStackedTaskPr(A, null), false, "A has no unowned companion left, so it is not a stack");
 });
 
-test("a primary another task also tracks keeps that task's merge handling and needs an explicit decision here", async () => {
+test("a primary another task also tracks keeps that task's merge handling and needs an explicit decision here", async (t) => {
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const f = fleet("disputed-primary", true);
   // The session left A's branch before A was adopted: B is this task's primary, A its sibling.
   f.created(A);

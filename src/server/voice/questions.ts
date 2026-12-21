@@ -32,6 +32,7 @@ export interface VoiceQuestions {
   removeCompanion(id: string): void;
   open(windowId: string, review: ReviewItem): void;
   dictate?(windowId: string, target: string, text: string, capture: string, interim: boolean): void;
+  requestForm?(windowId: string, reference: string, channel?: import("@shared/voice-form-targets.ts").FormRequestChannel): void;
   probeDictation?(windowId: string, sequence: number): void;
   confirmFocus(windowId: string, sequence: number): void;
   /** Ask one dashboard window to open a session's conversation with the caret in its message box. */
@@ -474,31 +475,33 @@ export function explicitAnswerText(body: string): string | undefined {
 const choiceVerb = /^(?:i\s+)?(?:pick|choose|select)\s+(?:option\s+)?(.+?)\s*[.!?]*$/iu;
 
 /**
- * These commands request a particular option and cannot supply a written answer. "Pick",
- * "choose" and "select" count only before a letter, number or ordinal, so "pick a name for
+ * These commands request options and cannot supply a written answer. "Pick",
+ * "choose" and "select" count only before badges, a number or an ordinal, so "pick a name for
  * the branch" stays a message.
  */
-export function requestedChoice(words: string): number | "recommended" | undefined {
+export function requestedChoice(words: string): number | "recommended" | string[] | undefined {
   if (/^go with your recommendation[.!?]*$/iu.test(words)) return "recommended";
   const option = /^option\s+(.+?)\s*[.!?]*$/iu.exec(words)?.[1];
   if (option) return spokenIndex(option, true);
   const verb = choiceVerb.exec(words)?.[1];
-  return verb ? verbIndex(verb) : undefined;
+  return verb ? verbSelection(verb) : undefined;
 }
 
 /**
- * After pick, choose or select, a badge is one letter or two capitals, so "select it" and
- * "pick up" stay messages. Numbers and ordinals ("two", "the second one") always count.
+ * After pick, choose or select, badges can be listed separately. A badge is one letter or
+ * two capitals, so "select it" and "pick up" stay messages. Numbers and ordinals still count.
  */
-function verbIndex(selector: string): number | undefined {
+function verbSelection(selector: string): number | string[] | undefined {
   const bare = selector.replace(/^(?:the |option )/iu, "").trim();
+  const badges = badgeLetters(bare);
+  if (badges && badges.length > 1) return badges;
   return isBadge(bare) ? spokenIndex(bare, true) : spokenIndex(selector, true, false);
 }
 
-/** A choice verb ("pick B") reads as a message when its agent has no question to answer. */
-export function verbChoice(words: string): boolean {
+/** A single-option verb ("pick B") reads as a message when its agent has no question to answer. */
+export function singleOptionVerbChoice(words: string): boolean {
   const selector = choiceVerb.exec(words)?.[1];
-  return !!selector && verbIndex(selector) !== undefined;
+  return !!selector && typeof verbSelection(selector) === "number";
 }
 
 function selectionText(decision: PlanDecision, selection: PlanDecisionAnswer, badges = false): string {
@@ -511,7 +514,7 @@ function normalizedLabel(text: string): string {
 }
 
 export async function matchAnswer(review: ReviewItem, words: string, allowText: boolean,
-  decider: VoiceDecider, target: SpokenName | null, signal: AbortSignal) {
+  decider: VoiceDecider | null, target: SpokenName | null, signal: AbortSignal) {
   const decisions = review.decisions ?? [];
   if (decisions.length > 1) return null;
   const decision = decisions[0];
@@ -519,18 +522,18 @@ export async function matchAnswer(review: ReviewItem, words: string, allowText: 
   const options = decision.options;
   const normalized = normalizedLabel(words);
   const spoken = words.trim().replace(/[.!?]+$/u, "");
-  if (decision.multiSelect && (badgeLetters(spoken)?.length ?? 0) > 1) {
-    // "A C" ticks both options of a checkbox question. Short words ("do it") are not badges.
-    const selection = badgeSelection(decision, spoken);
+  const choice = requestedChoice(words);
+  const badges = decision.multiSelect && (Array.isArray(choice) ? choice : badgeLetters(spoken));
+  if (badges && badges.length > 1) {
+    const selection = badgeSelection(decision, badges);
     return selection && { selections: [selection], text: selectionText(decision, selection), label: selectionText(decision, selection, true) };
   }
-  const choice = requestedChoice(words);
   let option;
   if (choice === "recommended") {
     const recommended = options.filter(o => o.recommended);
     if (recommended.length !== 1) return null;
     option = recommended[0];
-  } else if (choice !== undefined) {
+  } else if (typeof choice === "number") {
     option = options[choice];
     if (!option) return null;
   } else {
@@ -538,13 +541,13 @@ export async function matchAnswer(review: ReviewItem, words: string, allowText: 
     const exact = options.filter(o => normalizedLabel(o.label) === normalized);
     option = exact.length === 1 ? exact[0] : index === undefined ? undefined : options[index];
     if (!option && index !== undefined) return null;
-    if (!option && options.length && decision.multiSelect) {
+    if (decider && !option && options.length && decision.multiSelect) {
       // A checkbox question can take several options, so the model reads each one.
       const filled = await modelCardFill([decision], words, decider, target, signal);
       if (filled === "failed") return "matcher-failed" as const;
       const selection = filled[0];
       if (selection) return { selections: [selection], text: selectionText(decision, selection), label: selectionText(decision, selection, true) };
-    } else if (!option && options.length) {
+    } else if (decider && !option && options.length) {
       const result = await decider.ask([{ kind: "option", text: words, prompt: decision.question,
         options: options.map(o => ({ ...o, detail: o.detail ?? "" })) }], { agents: target ? [target.agent] : [], signal }).catch(() => null);
       if (!result || result.failed) return "matcher-failed" as const;

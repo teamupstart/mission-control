@@ -276,12 +276,14 @@ function renderKeyboard(): string {
 }
 
 function renderFlags(): string {
-  const rows = [...FEATURE_FLAGS].sort(byLabel((flag) => flag.id)).map((flag) => {
-    const stage = flag.stage === "default-on" ? "on by default" : "optIn" in flag && flag.optIn ? "opt-in preview" : "preview";
-    return `| \`${flag.id}\` | ${cell(flag.label)} | ${stage} | ${cell(flag.description)} |`;
-  });
+  const rows = [...FEATURE_FLAGS]
+    .sort(byLabel((flag) => flag.id))
+    .map((flag) => {
+      const stage = flag.stage === "preview" && "optIn" in flag && flag.optIn ? "opt-in preview" : flag.stage;
+      return `|\`${flag.id}\`|${cell(flag.label)}|${stage}|${cell(flag.description)}|`;
+    });
   return [
-    "Turn any of these on or off in Settings > Feature flags (`#/settings/feature-flags`); a change applies at once in every window. A preview is off until switched on, or until **Enable all** is on. An opt-in preview stays off under Enable all: only its own switch turns it on.",
+    "Set flags in Settings > Feature flags (`#/settings/feature-flags`). Changes apply in all windows immediately. Previews default off. **Enable all** enables previews. Opt-in previews require their own switch.",
     "",
     "| Flag | Label | Stage | What it does |",
     "| --- | --- | --- | --- |",
@@ -483,6 +485,14 @@ export function renderCopilotKnowledge(options: CopilotKnowledgeOptions = {}): C
   return { digest, hash, tokens, sections: reports, warnings, module: renderModule(digest, hash, tokens) };
 }
 
+function templateLiteral(text: string): string {
+  return "`" + text
+    .replaceAll("\\", "\\\\")
+    .replaceAll("`", "\\`")
+    .replaceAll("${", "\\${")
+    .replaceAll("\r", "\\r") + "`";
+}
+
 function renderModule(digest: string, hash: string, tokens: number): string {
   return "// GENERATED FILE - do not edit by hand.\n"
     + "//\n"
@@ -490,7 +500,7 @@ function renderModule(digest: string, hash: string, tokens: number): string {
     + "// and registries it names. Edit those and run `npm run copilot-knowledge`.\n"
     + "\n"
     + `/** Copilot's always-loaded knowledge digest, about ${tokens} estimated tokens. See \`docs/copilot.md\`. */\n`
-    + `export const COPILOT_DIGEST = ${JSON.stringify(digest)};\n`
+    + `export const COPILOT_DIGEST = ${templateLiteral(digest)};\n`
     + "\n"
     + "/** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */\n"
     + `export const COPILOT_DIGEST_HASH = ${JSON.stringify(hash)};\n`;

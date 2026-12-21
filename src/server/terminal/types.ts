@@ -231,6 +231,9 @@ export interface HostProcessSpec {
  */
 export interface PasteResult extends TerminalResult {
   submitted: boolean;
+  /** A submitting backend's own evidence that the program took the turn, such as herdr-core
+   *  seeing it go to work. Absent or false leaves the submit unverified. */
+  submitVerified?: boolean;
 }
 
 /**
@@ -253,7 +256,7 @@ export interface PasteResult extends TerminalResult {
 export interface PaneWrite<T> {
   text(target: T, text: string): Promise<TerminalResult>;
   keys(target: T, keys: readonly Key[]): Promise<TerminalResult>;
-  paste: ((target: T, text: string) => Promise<PasteResult>) | null;
+  paste: ((target: T, text: string, beforePaste?: () => void) => Promise<PasteResult>) | null;
 }
 
 /**
@@ -288,6 +291,8 @@ export interface NameRules {
 
 /** A detached session to create: what to run, where, and under what name. */
 export interface DetachedSessionSpec {
+  /** Caller ownership and admission at the actual agent launch boundary. */
+  beforeSpawn?: () => void;
   name: string;
   cwd: string;
   /**
@@ -409,6 +414,17 @@ export interface Multiplexer {
    * someone looks at it. See the composition rule in `registry.ts`.
    */
   select: ((target: MuxTarget) => Promise<TerminalResult>) | null;
+  /**
+   * Put this pane in front of the human, for a backend that draws its own window
+   * (`attachArgv: null`). Opens the window when it is closed and focuses the pane. Null when the
+   * backend cannot raise itself.
+   */
+  raise: ((target: MuxTarget) => Promise<TerminalResult>) | null;
+  /**
+   * True when Automatic dispatch must never choose this backend; only an explicit Terminal
+   * choice uses it. Absent on the backends Automatic has always walked.
+   */
+  optIn?: true;
   sessions: MuxSessions | null;
 }
 
@@ -441,6 +457,8 @@ export interface SpawnResult extends TerminalResult {
 
 /** A tab to open: what to run, what to call it, and where to root it. */
 export interface TabSpec {
+  /** Caller ownership and admission at the actual agent launch boundary. */
+  beforeSpawn?: () => void;
   argv: readonly string[];
   title: string;
   /**

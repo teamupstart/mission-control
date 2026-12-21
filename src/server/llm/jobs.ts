@@ -82,6 +82,8 @@ export interface StructuredJobRunOptions extends JobRunOptions {
   runner?: LlmRunnerId;
   /** Passed to the runner: see `LlmRunOptions.systemPrompt`. */
   systemPrompt?: string;
+  /** Require a strictly isolated, tool-free, non-persistent call (`LlmRunOptions.isolated`). */
+  isolated?: boolean;
   /**
    * Told the resolved pair ONCE, before the first attempt spends anything.
    *
@@ -126,6 +128,9 @@ export async function runJob(
  * at runtime and a structured retry must keep the execution settings of its first attempt.
  */
 function jobExecution(job: LlmJobId, cfg: LlmConfig, runnerOverride?: LlmRunnerId): JobExecution {
+  if (LLM_JOB_SPECS[job].originalProviderOnly && !runnerOverride) {
+    throw new Error(`LLM job "${job}" requires an explicit verified runner and may not inherit a default provider`);
+  }
   const runner = runnerOverride ?? llmJobRunner(job, cfg).id;
   const model = llmJobModel(job, cfg, runner).id;
   const effort = !LLM_JOB_SPECS[job].fixedThinking
@@ -160,6 +165,7 @@ export async function runJobStructured<S extends ZodTypeAny = ZodTypeAny, T = Ty
         ...(opts.signal && { signal: opts.signal }),
         thinking: LLM_JOB_SPECS[job].fixedThinking,
         ...(opts.systemPrompt !== undefined ? { systemPrompt: opts.systemPrompt } : {}),
+        ...(opts.isolated ? { isolated: true } : {}),
       }),
     prompt,
     extract,

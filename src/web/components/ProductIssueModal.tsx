@@ -1,5 +1,7 @@
 import { newRequestId } from "../lib/request-id.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import {
   PRODUCT_ISSUE_LIMITS,
   PRODUCT_ISSUE_TYPES,
@@ -320,7 +322,7 @@ export function ProductIssueModal({
               onClick={onClose}
               disabled={submitting}
             >
-              ✕
+              <Icon icon={X} size="md" />
             </button>
           </Tooltip>
         </header>

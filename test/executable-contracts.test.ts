@@ -51,11 +51,18 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/cli/claude-cli.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "mctl runs the claude CLI that findClaude resolved (MISSION_CLAUDE_BIN, PATH or a known install place) for its version, plugin list, install and validate calls; the CLI has no locator snapshot and uses no shell" },
   ],
+  "src/cli/present/prompt.ts": [
+    { operation: "spawn", command: "executable", contract: "operator-command", reason: "mctl opens the editor the operator named in VISUAL or EDITOR on a private temporary file; the command is the operator's own, run directly with no shell" },
+  ],
   "src/pi/mcp-client.ts": [
     { operation: "spawn", command: "runtime.command", contract: "current-runtime", reason: "Pi runs Mission's bridge with the daemon-owned runtime descriptor; explicit custom bridge overrides retain Pi's runtime" },
   ],
   "src/main/startup-handover.ts": [
     { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "Launch Services hands a launch to this account's installed app before the locator snapshot exists" },
+  ],
+  "src/cli/open/system-opener.ts": [
+    { operation: "spawn", command: "executable", contract: "fixed-os-utility", reason: "mctl open hands a link to Launch Services or xdg-open at their fixed OS paths without waiting for the browser they start; a failing launcher means the link is printed instead" },
+    { operation: "execFile", command: "executable", contract: "fixed-os-utility", reason: "mctl open asks pgrep, at its fixed OS path, whether the desktop app is running; a missing tool means it is not" },
   ],
   "src/main/mctl-shim.ts": [
     { operation: "execFile", command: "executable", contract: "fixed-os-utility", reason: "Spotlight, at its fixed OS path, says where a moved app is; the answer is only a place to look and a missing tool means no extra place is tried" },
@@ -105,14 +112,17 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "checkout verification streams a bounded patch from the locator-selected Git executable" },
   ],
   "src/server/git/worktree-activity.ts": [
-    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git stream reader" },
+    { operation: "spawn", command: "launch.command", contract: "locator-result", reason: "resolved Git stream reader wrapped with macOS background QoS when available" },
+  ],
+  "src/server/platform/background-qos.ts": [
+    { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "one-time macOS capability probe verifying /usr/sbin/taskpolicy -b is permitted before wrapping background subprocesses" },
   ],
   "src/server/recovery/return.ts": [
     { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed shell gate holds a managed checkout removal until its process group is durably recorded, then execs the locator-selected Git" },
   ],
   "src/server/sdk/spawn-child.ts": [
-    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable" },
-    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed launch shell waits for durable child registration before executing the resolved SDK binary" },
+    { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable wrapped with macOS background QoS when available" },
+    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed launch shell waits for durable child registration before executing the resolved SDK binary (wrapped with macOS background QoS when available)" },
   ],
   "src/server/harness/pi/model-catalog.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Pi path resolved before catalog discovery" },
@@ -151,14 +161,15 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/shaping/transports/group-stdio.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "a stdio MCP shaper's server, resolved through the locator by the mcp transport and spawned without a shell in its own process group, stopped with its group when the run ends" },
   ],
-  "src/server/standards.ts": [
-    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git standards reader" },
+  "src/server/terminal/herdr-desktop-client.ts": [
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Herdr Desktop path resolved by the catalog-backed bin spec; spawned bare, detached and unreferenced so the window it raises or opens never belongs to the daemon" },
   ],
   "src/server/terminal/herdr-client.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Herdr path resolved by the catalog-backed status probe before server startup" },
   ],
   "src/server/util/exec.ts": [
     { operation: "execFile", command: "resolved", contract: "locator-result", reason: "shared locator-backed execution primitive" },
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "the streaming sibling of the primitive above: resolved through the same locator, in its own process group so a cancelled clone stops gh and the git it started" },
   ],
   "src/server/voice-practice/agent.ts": [
     { operation: "spawn", command: "descriptor.command", contract: "current-runtime", reason: "the scripted practice agent starts Mission Control's MCP server from the absolute Node or Electron runtime the daemon recorded in its MCP descriptor" },
@@ -172,8 +183,14 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/voice/supervised-listener.ts": [
     { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "the voice supervisor starts its child through the pinned platform filesystem sandbox before granting playback authority" },
   ],
+  "src/server/util/git-tree.ts": [
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git blob prefix reader (`gitBlobPrefix`): the standards reader's evidence-commit documents and the agent setup check's AGENTS.md link target, read offline when asked, stopped at its byte limit, deadline or caller's signal" },
+  ],
   "src/server/util/git.ts": [
     { operation: "spawnSync", command: "executable.path", contract: "locator-result", reason: "the module's one bounded synchronous Git call: the bare-config parser for repository identity (cached for configs without includes), branch ancestry, and remote URLs as Git decodes them" },
+  ],
+  "src/server/discovery/hook-origin.ts": [
+    { operation: "spawnSync", command: "executable.path", contract: "locator-result", reason: "the daemon reads one process's parent and argv through the located ps, only when a hook's pane key and conversation id found no session, to find which agent process the hook came from" },
   ],
   "src/server/util/remove-tree.ts": [
     { operation: "spawn", command: "executable", contract: "fixed-os-utility", reason: "recursive deletes of operator trees through the pinned /bin/rm, which has no Electron asar layer; never a PATH search" },
@@ -182,12 +199,13 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "execFileSync", command: "gitPath", contract: "resolved-path-parameter", reason: "bounded capture and publication revision reads using Git resolved by the caller" },
   ],
   "src/server/workflows/repository-artifact/git.ts": [
-    { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "locator-resolved Git reads checkout metadata with closed arguments" },
-    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "locator-resolved Git streams bounded index and untracked path records" },
-    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "the same Git reads literal object ids through a private batch wrapper" },
+    { operation: "execFile", command: "launch.command", contract: "resolved-path-parameter", reason: "locator-resolved Git reads checkout metadata with closed arguments under macOS background QoS when available" },
+    { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "locator-resolved Git streams bounded index and untracked path records under macOS background QoS when available" },
+    { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "the same Git reads literal object ids through a private batch wrapper under macOS background QoS when available" },
   ],
   "src/server/workflows/persona-workload/git.ts": [
-    { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved Git reads closed argv against a verified sparse view through a private bare wrapper" },
+    { operation: "spawn", command: "launch.command", contract: "resolved-path-parameter", reason: "bounded streaming inventory in the same isolated Git view under macOS background QoS when available" },
+    { operation: "execFile", command: "launch.command", contract: "resolved-path-parameter", reason: "injected locator-resolved Git reads closed argv against a verified sparse view through a private bare wrapper under macOS background QoS when available" },
   ],
   "src/server/workflows/persona-workload/node-runtime.ts": [
     { operation: "execFile", command: "runtime.command", contract: "current-runtime", reason: "the repository reviewer starts Mission Control's own runtime once, with only the confined PATH and its run-as-Node variable, before leasing a checkout" },
@@ -196,7 +214,7 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved provider CLI verifies its build and isolated MCP inventory before one SDK workload" },
   ],
   "src/server/workflows/check-spawn.ts": [
-    { operation: "spawn", command: "runtime.command", contract: "operator-command", reason: "current runtime supervising operator-authored Workflow argv" },
+    { operation: "spawn", command: "launch.command", contract: "operator-command", reason: "current runtime supervising operator-authored Workflow argv under macOS background QoS when available" },
   ],
   "src/server/worktrees/claim.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "operator-authored dependency claim step, resolved through the locator and streamed into a bounded tail in its own process group" },
@@ -345,13 +363,13 @@ function validBoundaryCommand(boundary: ChildProcessBoundary): boolean {
     case "fixed-os-utility":
       return ["executable", "command"].includes(boundary.command);
     case "locator-result":
-      return ["executable.path", "command.path", "resolved"].includes(boundary.command);
+      return ["executable.path", "command.path", "resolved", "launch.command"].includes(boundary.command);
     case "verified-migration-source":
       return boundary.command === 'join(plan.source, "Contents/MacOS/Mission Control")';
     case "operator-command":
-      return boundary.command === "runtime.command";
+      return ["runtime.command", "executable", "launch.command"].includes(boundary.command);
     case "resolved-path-parameter":
-      return ["executable", "options.command", "gitPath"].includes(boundary.command);
+      return ["executable", "options.command", "gitPath", "launch.command"].includes(boundary.command);
     case "test-provider":
       return boundary.command === "bin";
   }

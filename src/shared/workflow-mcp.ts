@@ -1,6 +1,10 @@
 /** Shared request contracts for the MCP client and its daemon-owned authorization boundary. */
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { z } from "zod";
+import { recoveryRoutes } from "./workflow-actions.ts";
+import type { AttentionRequest } from "./workflow-recovery-moves.ts";
 import {
+  CancelAndPublishSchema,
   CancelWorkflowRunSchema,
   GrantWorkflowRepairRoundsSchema,
   RecheckWorkflowInspectorSchema,
@@ -37,6 +41,7 @@ function submissionAction<A extends string, S extends z.ZodTypeAny>(action: A, p
 // Reuse the dashboard's body schemas, including its explicit acknowledgements and replay keys.
 export const WorkflowActionRequestSchema = z.discriminatedUnion("action", [
   runAction("grant-rounds", GrantWorkflowRepairRoundsSchema.strict()),
+  runAction("cancel-and-publish", CancelAndPublishSchema),
   runAction("cancel", CancelWorkflowRunSchema.strict()),
   runAction("retry", RetryWorkflowRunSchema.strict()),
   runAction("resubmit", ResubmitWorkflowSchema.strict()),
@@ -90,24 +95,47 @@ export const ConfigureWorkflowCommandSchema = z.object({
 }).strict();
 export type ConfigureWorkflowCommand = z.infer<typeof ConfigureWorkflowCommandSchema>;
 
+type WorkflowActionRequest = z.infer<typeof WorkflowActionRequestSchema>;
 /** Only known dashboard endpoints, never a caller-supplied URL or arbitrary method. */
-export function workflowActionPath(request: z.infer<typeof WorkflowActionRequestSchema>): string {
-  if ("submissionId" in request) {
-    const suffix = {
-      "recover-evidence": "evidence-recovery",
-      "retry-evidence-readiness": "evidence-readiness/retry",
-      "override-evidence-readiness": "evidence-readiness/override",
-    }[request.action];
-    return `/api/workflow-runs/${encodeURIComponent(request.runId)}/submissions/${encodeURIComponent(request.submissionId)}/${suffix}`;
+export function workflowActionPath(request: WorkflowActionRequest | Extract<AttentionRequest, { action: "inbox-message" }>): string {
+  if (request.action === "start-review") return `/api/sessions/${encodeURIComponent(request.sessionId)}/workflow-review`;
+  if (request.action === "reattach") return `/api/workflow-bindings/${encodeURIComponent(request.bindingId)}/reattach`;
+  if (request.action === "set-persona-directive" || request.action === "remove-persona-directive") {
+    return `/api/workflow-runs/${encodeURIComponent(request.runId)}/${request.action}`;
   }
-  if ("deliveryId" in request) {
-    return `/api/workflow-deliveries/${encodeURIComponent(request.deliveryId)}/${request.action === "retry-delivery" ? "retry" : "resolve"}`;
-  }
-  if ("bindingId" in request) {
-    return `/api/workflow-bindings/${encodeURIComponent(request.bindingId)}/${request.action}`;
-  }
-  if ("sessionId" in request) {
-    return `/api/sessions/${encodeURIComponent(request.sessionId)}/workflow-review`;
-  }
-  return `/api/workflow-runs/${encodeURIComponent(request.runId)}/${request.action}`;
+  const subject = "runId" in request ? request.runId : "deliveryId" in request ? request.deliveryId
+    : "bindingId" in request ? request.bindingId : request.sessionId;
+  const path = recoveryRoutes[request.action].path.replace(":id", encodeURIComponent(subject));
+  return "submissionId" in request ? path.replace(":submissionId", encodeURIComponent(request.submissionId)) : path;
+}
+
+/**
+ * The largest serialized tool result a workflow MCP tool returns: the client's stdio buffer, less
+ * room for the JSON-RPC envelope and newline. A larger frame would overflow the client's buffer
+ * and break the connection, so `get_workflow_run` and `workflow_library` answer with a short
+ * refusal instead. Shared so the MCP client and the daemon route measure against one budget.
+ */
+export const WORKFLOW_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
+
+/**
+ * The `get_workflow_run` result when the run detail is too large for MCP.
+ *
+ * Keeps the daemon's `recoveryChoices` when the oversized body carries them: they are small and
+ * bounded, and a stopped run with a big detail must not lose the thing the operator is asked
+ * about. A body that is not JSON, or has no choices, yields the plain fallback and never throws.
+ */
+export function workflowRunTooLargeResult(body: string): string {
+  let recoveryChoices: unknown;
+  let attentionMoves: unknown;
+  try {
+    const parsed = JSON.parse(body) as { recoveryChoices?: unknown; attentionMoves?: unknown } | null;
+    recoveryChoices = parsed?.recoveryChoices;
+    attentionMoves = parsed?.attentionMoves;
+  } catch { /* not JSON: no choices to keep */ }
+  return JSON.stringify({
+    code: "workflow_run_detail_too_large",
+    error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
+    ...(recoveryChoices ? { recoveryChoices } : {}),
+    ...(attentionMoves ? { attentionMoves } : {}),
+  });
 }

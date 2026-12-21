@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { VoiceCard } from "../src/shared/voice-routing.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import type { ReviewItem } from "../src/shared/types.ts";
-import { VoiceCardView, type VoiceCardActions } from "../src/web/components/VoiceCardView.tsx";
+import { CountdownAnnouncement, VoiceCardView, type VoiceCardActions } from "../src/web/components/VoiceCardView.tsx";
+import { VoiceAnswerFooter } from "../src/web/components/VoiceAnswerFooter.tsx";
 import { mkSession } from "./helpers/session-fixture.ts";
 import type { DashboardVoiceCard } from "../src/web/lib/voice-card-clock.ts";
 
@@ -231,4 +232,44 @@ test("every candidate card puts its rows in one capped list, with the heading, h
     assert.doesNotMatch(list, />Cancel</);
     assert.match(html, new RegExp(`<b>${heading.replace("?", "\\?")}</b>`));
   }
+});
+
+test("half-second and one-second cancel windows render and announce their configured durations", () => {
+  const now = performance.now();
+  const pending = (windowMs: number, provisionalDeadline = false): DashboardVoiceCard => ({
+    id: `window-${windowMs}`, state: "pending", reason: "exact",
+    deadline: Date.now() + windowMs, windowMs, localDeadline: now + windowMs, provisionalDeadline,
+    parts: [{ target, text: "check CI" }], candidates: [], openQuestions: 0,
+  });
+
+  const halfToast = renderToStaticMarkup(createElement(VoiceCardView, { card: pending(500), actions, operation }));
+  assert.match(halfToast, /class="vc-seconds"[^>]*>0\.5s<\/span>/);
+  const halfProvisional = renderToStaticMarkup(createElement(VoiceCardView, { card: pending(500, true), actions, operation }));
+  assert.match(halfProvisional, /class="vc-seconds"[^>]*>≤0\.5s<\/span>/);
+  const halfPill = renderToStaticMarkup(createElement(VoiceCardView, { card: pending(500), actions, operation, surface: "pill" }));
+  assert.match(halfPill, /class="vc-ring"[^>]*data-fractional=""/);
+  assert.match(halfPill, /<span>0\.5<\/span>/);
+  const halfAnnouncement = renderToStaticMarkup(createElement(CountdownAnnouncement, { card: pending(500), deadline: now + 500 }));
+  assert.match(halfAnnouncement, /This card opened with 0\.5 seconds to cancel or send now\./);
+
+  const oneToast = renderToStaticMarkup(createElement(VoiceCardView, { card: pending(1000), actions, operation }));
+  assert.match(oneToast, /class="vc-seconds"[^>]*>1s<\/span>/);
+  const onePill = renderToStaticMarkup(createElement(VoiceCardView, { card: pending(1000), actions, operation, surface: "pill" }));
+  assert.doesNotMatch(onePill, /data-fractional/);
+  assert.match(onePill, /<span>1<\/span>/);
+  const oneAnnouncement = renderToStaticMarkup(createElement(CountdownAnnouncement, { card: pending(1000), deadline: now + 1000 }));
+  assert.match(oneAnnouncement, /This card opened with 1 second to cancel or send now\./);
+
+  const halfFooter = renderToStaticMarkup(createElement(VoiceAnswerFooter, {
+    answer: { id: "a-half", reviewId: "r", selections: null, text: "yes", label: "A · Yes", deadline: Date.now() + 500,
+      windowMs: 500, localDeadline: now + 500, switched: false },
+    canSubmit: true, act: async () => {},
+  }));
+  assert.match(halfFooter, /submits in <b>0\.5s<\/b>/);
+  const oneFooter = renderToStaticMarkup(createElement(VoiceAnswerFooter, {
+    answer: { id: "a-one", reviewId: "r", selections: null, text: "yes", label: "A · Yes", deadline: Date.now() + 1000,
+      windowMs: 1000, localDeadline: now + 1000, switched: false },
+    canSubmit: true, act: async () => {},
+  }));
+  assert.match(oneFooter, /submits in <b>1s<\/b>/);
 });

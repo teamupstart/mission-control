@@ -7,6 +7,7 @@ import { snoozeMeanwhileLabel, snoozeMeanwhileSince } from "../src/shared/review
 import { isConversationQuestionRecord } from "../src/shared/review-item.ts";
 import { reportBucket } from "../src/shared/session.ts";
 import {
+  AttentionDismissalsContext,
   PausedResidentsContext,
   QUESTION_ACTION_COPY,
   asQuestionAgent,
@@ -16,9 +17,10 @@ import {
   questionBadge,
   questionOutcome,
   questionStatusLine,
+  selectSessionModalReviews,
   stoppedOnQuestions,
 } from "../src/web/lib/async-questions.ts";
-import { foldAttention } from "../src/web/lib/attention.ts";
+import { foldAttention, questionOccurrence, reviewDismissalId } from "../src/web/lib/attention.ts";
 import { stateDisplay } from "../src/web/lib/format.ts";
 import { reviewChordTarget, reviewShortcutTarget } from "../src/web/lib/review-shortcut.ts";
 import { mergeConversation, reviewEntries, type ConversationRow } from "../src/web/lib/episodes.ts";
@@ -312,6 +314,104 @@ test("the outcome line says how each question ended", () => {
   });
   assert.equal(questionOutcome(question({ status: "answered", resolvedBy: "foreman" })).text, "Answered by Foreman");
   assert.equal(questionOutcome(question({ status: "dismissed", resolvedBy: "human" })).text, "Dismissed without an answer");
+  assert.deepEqual(questionOutcome(question(), { dismissedFromInbox: true }), {
+    state: "dismissed",
+    text: "Dismissed from inbox, not answered",
+    detail: null,
+  });
+});
+
+test("an Asked entry dismissed in the inbox clears its actionable attention state until reopened", () => {
+  const q1 = question({ id: "q-dismissed", title: "Recover blocked workflow?" });
+  const q2 = question({ id: "q-active", title: "Independent question?" });
+  const dismissed = new Map([[reviewDismissalId(q1.id), questionOccurrence(q1)]]);
+  const render = (review: ReviewItem) => renderToStaticMarkup(
+    createElement(
+      AttentionDismissalsContext.Provider,
+      { value: dismissed },
+      createElement(AskedQuestionCard, { review, session: stopped(), onAnswer: () => {} }),
+    ),
+  );
+
+  const hiddenHtml = render(q1);
+  assert.match(hiddenHtml, /class="review-asked is-dismissed"/);
+  assert.match(hiddenHtml, /Dismissed from inbox, not answered/);
+  assert.doesNotMatch(hiddenHtml, /Stopped, waiting on this answer/);
+  assert.doesNotMatch(hiddenHtml, />Answer</);
+  assert.match(hiddenHtml, />Reopen</, "dismissed pending question remains recoverable via Reopen");
+
+  const activeHtml = render(q2);
+  assert.match(activeHtml, /class="review-asked is-open"/);
+  assert.match(activeHtml, /Stopped, waiting on this answer/);
+  assert.match(activeHtml, />Answer</);
+  assert.doesNotMatch(activeHtml, />Reopen</);
+
+  // Reopened by a later reminder: a new `remindedAt` moves the occurrence past the stored dismissal.
+  const reopened = question({
+    ...q1,
+    snooze: { at: 200, until: 300, mode: "judgment", optionId: null, remindedAt: 350 },
+  });
+  const reopenedHtml = render(reopened);
+  assert.match(reopenedHtml, /class="review-asked is-open"/);
+  assert.match(reopenedHtml, /Stopped, waiting on this answer/);
+  assert.match(reopenedHtml, />Answer</);
+  assert.doesNotMatch(reopenedHtml, />Reopen</);
+
+  // While a refreshed client is still loading stored dismissals (`value={null}`), pending
+  // questions hold their actionable state instead of flashing Answer or Reopen before dismissals arrive.
+  const loadingHtml = renderToStaticMarkup(
+    createElement(
+      AttentionDismissalsContext.Provider,
+      { value: null },
+      createElement(AskedQuestionCard, { review: q1, session: stopped(), onAnswer: () => {} }),
+    ),
+  );
+  assert.match(loadingHtml, /class="review-asked is-dismissed"/);
+  assert.match(loadingHtml, /Checking inbox status…/);
+  assert.doesNotMatch(loadingHtml, /Stopped, waiting on this answer/);
+  assert.doesNotMatch(loadingHtml, />Answer</);
+  assert.doesNotMatch(loadingHtml, />Reopen</);
+
+  // Call-mode pending questions dismissed in the Inbox are also admitted quietly to the conversation
+  // timeline so they stay recoverable via Reopen once their session badge clears.
+  const dismissedCall = question({ id: "call-dismissed", sessionId: "s1", waitMode: undefined, meanwhile: undefined, createdAt: 250 });
+  const activeCall = question({ id: "call-active", sessionId: "s1", waitMode: undefined, meanwhile: undefined, createdAt: 260 });
+  const callDismissedMap = new Map([[reviewDismissalId(dismissedCall.id), questionOccurrence(dismissedCall)]]);
+  assert.deepEqual(
+    timelineReviewsFor("s1", [], [dismissedCall, activeCall], callDismissedMap).map((r) => r.id),
+    [dismissedCall.id],
+    "only Inbox-dismissed pending call-mode reviews enter the conversation timeline",
+  );
+  assert.deepEqual(
+    reviewEntries(dismissedCall, callDismissedMap).map((e) => `${e.kind}@${e.ts}`),
+    ["asked@250"],
+  );
+  assert.deepEqual(reviewEntries(activeCall, callDismissedMap), []);
+});
+
+test("selectSessionModalReviews gates dismissed and loading entries while honoring explicit questionId targeting", () => {
+  const q1 = question({ id: "q-dismissed", sessionId: "s1" });
+  const q2 = question({ id: "q-active", sessionId: "s1" });
+  const other = question({ id: "q-other", sessionId: "s2" });
+  const all = [q1, q2, other];
+  const dismissed = new Map([[reviewDismissalId(q1.id), questionOccurrence(q1)]]);
+
+  assert.deepEqual(selectSessionModalReviews(all, "s1", null), [], "session queue waits until dismissals load");
+  assert.deepEqual(
+    selectSessionModalReviews(all, "s1", dismissed).map((r) => r.id),
+    [q2.id],
+    "session queue excludes dismissed questions and other sessions",
+  );
+  assert.deepEqual(
+    selectSessionModalReviews(all, "s1", dismissed, q1.id).map((r) => r.id),
+    [q1.id],
+    "explicit questionId targeting still opens the requested review",
+  );
+  assert.deepEqual(
+    selectSessionModalReviews(all, "s1", null, q2.id).map((r) => r.id),
+    [q2.id],
+    "explicit questionId targeting does not wait on dismissal load",
+  );
 });
 
 test("an open Asked entry says whether its agent is still working or has stopped, and an ended one does not", () => {
@@ -541,7 +641,7 @@ test("a filed plan form reads Waiting on your decisions, stopped, with no meanwh
   assert.match(html, /class="review-wait review-wait-stopped"/);
   assert.match(html, />Waiting on your decisions</);
   assert.doesNotMatch(html, /Still working/);
-  assert.doesNotMatch(html, /Remind me later/, "no snooze on a plan form");
+  assert.match(html, /aria-label="Remind me later"[^>]*>.*?Remind<\/button>/s, "a filed plan form offers Remind me later");
 });
 
 test("a filed plan form's session leads the inbox and its actions say the agent keeps waiting", () => {

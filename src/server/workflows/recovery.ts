@@ -13,7 +13,7 @@ import {
   type WorkflowRunStatus,
   type WorkflowSubmission,
 } from "@shared/workflow.ts";
-import { isRepositoryCaptureSpaceCode, WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE, workflowCaptureFailure,
+import { isRetryableRepositoryCaptureCode, isRepositoryCaptureSpaceCode, WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE, workflowCaptureFailure,
   workflowRunPhaseRecognized, type WorkflowRunPhase } from "@shared/workflow-lifecycle.ts";
 
 type PhaseRecovery = "resume" | "decision" | "snapshot" | "repository" | "retry" | "dismiss";
@@ -49,9 +49,13 @@ export const WORKFLOW_PHASE_RECOVERY = {
   pr_handoff: "resume",
   pr_handoff_prepare_error: "resume",
   preflight_refinement_exhausted: "resume",
+  pull_request_draft_preflight: "resume",
+  pull_request_draft_preflight_exhausted: "resume",
+  pull_request_draft_capture: "resume",
   reattached_resubmit_required: "resume",
   resumption_failed: "resume",
   round_limit: "dismiss",
+  judge_repair_limit: "decision",
   session_action: "resume",
   session_action_blocked: "resume",
   session_action_capture: "resume",
@@ -97,10 +101,11 @@ export interface WorkflowRecoveryContext {
   gate: WorkflowInspectorGateState | null;
   completionPolicy: WorkflowCompletionPolicy | null;
   bindingHasOtherRun: boolean;
-  captureNeedsSpace?: boolean;
+  captureRetryAvailable?: boolean;
   /** The current block owns a prepared, unsent Inspector feedback packet. */
   recoverableInspectorFeedback?: boolean;
   credentialRepairRequired?: boolean;
+  inspectorNeedsSnapshot?: boolean;
   /**
    * The current block is a `session_lost` session action the run can observe again.
    *
@@ -112,12 +117,15 @@ export interface WorkflowRecoveryContext {
   /** The block is a session action whose packet was refused, so `retry` re-sends it once with no
    * round spent. See `WorkflowStore.recoverableRefusedSessionAction`. */
   redeliverableSessionAction?: boolean;
+  recheckablePullRequest?: boolean;
 }
 
-export function repositoryCaptureNeedsSpace(run: Pick<WorkflowRun, "status" | "currentPhase" | "gateState">): boolean {
+export function repositoryCaptureRetryAvailable(run: Pick<WorkflowRun, "status" | "currentPhase" | "gateState">,
+  explicit = true): boolean {
   if (run.status !== "blocked" || (run.currentPhase !== "capture_error" && run.currentPhase !== "round_limit")) return false;
   const code = workflowCaptureFailure({ status: run.status, phase: run.currentPhase, gateState: run.gateState ?? null })?.code;
-  return isRepositoryCaptureSpaceCode(code);
+  // A replay of the original trigger must not restart an unstable checkout.
+  return explicit ? isRetryableRepositoryCaptureCode(code) : isRepositoryCaptureSpaceCode(code);
 }
 
 export function supportsRepositoryCaptureRetry(bindingId: string, submission: NonNullable<WorkflowRecoveryContext["latest"]>) {
@@ -126,8 +134,8 @@ export function supportsRepositoryCaptureRetry(bindingId: string, submission: No
       || manualWorkflowTriggerRequestId(bindingId, submission.triggerKey) !== null)));
 }
 
-export function canGrantRepairBudget(run: Parameters<typeof workflowRunGaveUp>[0], captureNeedsSpace: boolean) {
-  return workflowRunGaveUp(run) || (captureNeedsSpace && workflowRunHasNoRepairsLeft(run));
+export function canGrantRepairBudget(run: Parameters<typeof workflowRunGaveUp>[0], captureRetryAvailable: boolean) {
+  return workflowRunGaveUp(run) || (captureRetryAvailable && workflowRunHasNoRepairsLeft(run));
 }
 
 /** Whether `retry` re-checks a session action blocked only because its session was away. */
@@ -182,8 +190,13 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     return recovery;
   }
   recovery.operations.push("cancel");
-  if (!phaseKnown || !c.completionPolicy) return recovery;
+  if (!phaseKnown || !c.completionPolicy || c.phase === "judge_repair_limit") return recovery;
   const policy = WORKFLOW_PHASE_RECOVERY[c.phase as WorkflowRunPhase];
+  if (c.recheckablePullRequest) {
+    recovery.operations.push("retry");
+    recovery.primary = "retry";
+    return recovery;
+  }
   const decisionRefresh = c.phase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE || c.externalDecisionRefresh;
   const inspectorOnly = !decisionRefresh && Boolean(c.gate && c.latest?.mode === "inspector_only");
   const withinBudget = c.round <= c.maxRepairRounds;
@@ -224,22 +237,23 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     recovery.triage = "retry";
     if (redelivery) recovery.redeliversSessionAction = true;
   }
-  if (policy === "retry" && infrastructureRecoveryAvailable(c, c.latest, c.attempts.some((a) => a.state === "error"))) {
+  if (policy === "retry" && !c.inspectorNeedsSnapshot && infrastructureRecoveryAvailable(c, c.latest, c.attempts.some((a) => a.state === "error"))) {
     recovery.operations.push("retry");
     if (c.credentialRepairRequired) return recovery;
     recovery.primary = "retry";
     recovery.triage = "retry";
     return recovery;
   }
-  if (canGrantRepairBudget(c, Boolean(c.captureNeedsSpace)) && c.latest && active && (inspectorOnly || !c.external)
+  if (canGrantRepairBudget(c, Boolean(c.captureRetryAvailable)) && c.latest && active && (inspectorOnly || !c.external)
     && c.maxRepairRounds < WORKFLOW_LIMITS.repairRoundsMax) {
     recovery.operations.push("grant-rounds");
     recovery.primary = "grant-rounds";
     recovery.grantRounds = Math.min(2, WORKFLOW_LIMITS.repairRoundsMax - c.maxRepairRounds);
   }
-  if (active && !c.external && c.captureNeedsSpace && c.latest?.status === "failed" && supportsRepositoryCaptureRetry(c.bindingId, c.latest)) {
+  if (active && !c.external && c.captureRetryAvailable && c.latest?.status === "failed" && supportsRepositoryCaptureRetry(c.bindingId, c.latest)) {
     recovery.resubmit = {
       resuming: true, refusal: null, unchanged: null, captureSubmissionId: c.latest.id,
+      expectedSubmissionId: c.latest.id,
       requestId: manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey),
       freshRoundAvailable: withinBudget,
     };
@@ -262,6 +276,7 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     resuming: c.status === "blocked", refusal,
     unchanged: policy === "repository" ? "repository" : policy === "snapshot" ? "snapshot" : null,
     requestId: unchangedRequestId,
+    expectedSubmissionId: c.latest?.id,
   };
   if (recovery.primary || refusal || (c.status === "blocked" && policy === "decision")) return recovery;
   recovery.primary = recovery.resubmit.unchanged ? "resubmit-unchanged" : "resubmit";

@@ -1,8 +1,11 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure, type VoiceReplyItem } from "@shared/voice-replies.ts";
+import { dismissPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
 import { PreviewLinksContext } from "./Markdown.tsx";
 import { InboxFilePreview, type InboxFile } from "./InboxFilePreview.tsx";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { ResidentNamesContext, agentNamePairView, agentNameView, type AgentNameView } from "../lib/agent-names.ts";
 import { InboxActionButton } from "./AgentName.tsx";
@@ -35,18 +38,31 @@ import { ReviewCard } from "./ReviewModal.tsx";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import type { Session, ReviewItem } from "@shared/types.ts";
 import type { SnoozedQuestion } from "../lib/review-snooze.ts";
-import { SnoozedInboxRow, SnoozedStuckInboxRow } from "./ReviewSnooze.tsx";
+import { SnoozedInboxRow, SnoozedReminderInboxRow } from "./ReviewSnooze.tsx";
+import { voiceReplyGroupKey } from "@shared/inbox/reply-groups.ts";
 import { ReportCard } from "./ReportCard.tsx";
-import { ReplyCard, type InboxReplyControls } from "./ReplyCard.tsx";
+import { ReplyCard, ReplyGroupCard, type InboxReplyControls } from "./ReplyCard.tsx";
 import type { ReplyTarget, ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls, ReportPublishState } from "../lib/sessionReports.ts";
 import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
 import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
 import { InboxSplitView } from "./InboxSplitView.tsx";
-import { INBOX_SPLIT_KIND_LABELS, inboxSplitEntries, initialQuestionFocusId, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
+import {
+  INBOX_SPLIT_KIND_LABELS,
+  entryHoldsReply,
+  deepLinkReplyUnavailable,
+  extractReplyDeepLinkId,
+  inboxSplitEntries,
+  initialQuestionFocusId,
+  initialSplitKey,
+  type InboxSplitEntry,
+  type InboxViewBookmark,
+} from "../lib/inbox-split.ts";
+import { WorkflowRunCard } from "./WorkflowRunCard.tsx";
 import { StuckCard } from "./StuckCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
+import { WorktreeCleanupInboxCard } from "./WorktreeCleanupInboxCard.tsx";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { fullTaskTitle } from "@shared/title.ts";
 import {
@@ -95,12 +111,16 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   ensemble_decision: "Decisions",
   session_control_request: "Session control requests",
   session_reviews: "Questions from agents",
+  authoring_card: "Workflow library approvals",
   session_dialog: "Parked on a menu",
   pipeline_halt: "Pipeline halts",
+  workflow_run: "Workflow runs",
   pipeline_commission: "Pipeline lifecycle",
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
+  session_context: "Did not fit",
   parked_finalization: "Stuck finalizations",
+  worktree_cleanup: "Worktree cleanup",
   launch_failure: "Did not start",
   voice_replies: "Replies",
   agent_reports: "Reports",
@@ -132,6 +152,8 @@ export interface InboxReportControls extends ReportEntryControls {
   publishStateFor: (report: ReportItem) => ReportPublishState;
   /** Go to its published archive. */
   onOpenArchive: (report: ReportItem) => void;
+  /** Explicitly labeled transactional joint read for a visible Report + paired Reply. */
+  onMarkReadWithReply?: (report: ReportItem, reply: VoiceReplyItem) => Promise<string | null>;
 }
 
 /**
@@ -145,7 +167,7 @@ export type PinnedReport =
   | { status: "failed" };
 
 /**
- * The `inbox-title-bar` preview's controls. Present only while the flag is on: with it, a Stuck
+ * The `inbox-title-bar` flag's controls. Present only while the flag is on: with it, a Stuck
  * row's Dismiss is scoped to its rule, a Stuck row offers Remind me later, a report offers Dismiss
  * by its root, and a mute no longer hides reports.
  */
@@ -158,6 +180,7 @@ export interface InboxRulesControls {
 
 export function AttentionInbox({
   fold,
+  voiceFill,
   focusSessionId,
   focusItemId,
   focusEntryKey,
@@ -168,10 +191,14 @@ export function AttentionInbox({
   onDismiss,
   onOpenEnsemble,
   onOpenSession,
+  onOpenWorktreeSettings,
   onOpenPipelineCommission = () => undefined,
   onShowLaunchFailure,
   reports,
   replies,
+  replyDeliveryFailures = [],
+  onDismissReplyDeliveryFailure,
+  liveSessionIds,
   held = false,
   onOpenRun = (runId) => {
     window.location.hash = `#/runs/${encodeURIComponent(runId)}`;
@@ -182,8 +209,12 @@ export function AttentionInbox({
   files,
   onOpenPath,
   rules,
+  workflowRules = rules,
+  initialView = null,
+  onOpenInboxSettings,
 }: {
   fold: AttentionFold;
+  voiceFill?: import("../lib/voice-inbox.ts").InboxFill;
   /** Session whose first visible question should receive focus when the inbox opens. */
   focusSessionId?: string | null;
   /** The review an Answer stands for: a session-targeted open selects its row (`initialSplitKey`). */
@@ -193,7 +224,7 @@ export function AttentionInbox({
   /** A session-targeted open (`InboxOpen.sessionTargeted`), which selects by that order. */
   sessionTargeted?: boolean;
   /**
-   * The `inbox-title-bar` preview: no question heading takes focus on open, and the split view
+   * The `inbox-title-bar` flag: no question heading takes focus on open, and the split view
    * focuses the one selection instead, the row at full width or the pane when it fills the Inbox.
    */
   titleBar?: boolean;
@@ -211,8 +242,10 @@ export function AttentionInbox({
   onDismiss: (keys: readonly AttentionDismissalKey[]) => Promise<string | null>;
   /** Open a run's detail (the dossier, when it is parked on a decision). */
   onOpenEnsemble: (runId: string) => void;
-  /** Focus a session on the fleet. */
+  /** Open the session in its usual dashboard surface. */
   onOpenSession: (sessionId: string) => void;
+  /** Open Settings > Worktrees from a worktree cleanup card. */
+  onOpenWorktreeSettings?: () => void;
   onOpenPipelineCommission?: (commissionId: string) => void;
   /** Show a Did not start row's failure where the fleet draws it. The inbox closes first. */
   onShowLaunchFailure?: (taskId: string) => void;
@@ -226,6 +259,12 @@ export function AttentionInbox({
    * the fold holds no Replies either.
    */
   replies?: InboxReplyControls;
+  /** Content-free Reply storage failures surfaced under Focused Inbox (never holds reply text). */
+  replyDeliveryFailures?: readonly VoiceReplyDeliveryFailure[];
+  /** Dismiss one content-free Reply storage failure notice. */
+  onDismissReplyDeliveryFailure?: (id: string) => Promise<string | null>;
+  /** Currently live session IDs, used to gate Open conversation on preserved drafts and failures. */
+  liveSessionIds?: ReadonlySet<string>;
   /**
    * The operator's dismissals are not known yet (still loading, or unreadable), so every row
    * that can be dismissed is held back. Reports and control requests remain available. The heading then says the
@@ -247,16 +286,30 @@ export function AttentionInbox({
   files?: SessionFilesController;
   /** Open one checkout file in the session's Files tab. Used when inbox previews are off. */
   onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
-  /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
+  /** The `inbox-title-bar` flag's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
+  workflowRules?: InboxRulesControls;
+  /** Restored split-view state when returning from Settings > Inbox. */
+  initialView?: InboxViewBookmark | null;
+  /** Open Settings > Inbox with a return path back to the current Inbox state. */
+  onOpenInboxSettings?: (view: InboxViewBookmark) => void;
 }): React.JSX.Element {
   const [initialQuestionId] = useState(() => initialQuestionFocusId(fold, focusSessionId ?? null, titleBar));
   const questionTitle = useRef<HTMLHeadingElement>(null);
+  const inboxSettingsButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
+    if (initialView?.focusTarget === "inbox-settings") {
+      const button = inboxSettingsButton.current;
+      if (button && button.getClientRects().length > 0) {
+        button.focus({ preventScroll: true });
+        return;
+      }
+    }
     const title = questionTitle.current;
     if (!title) return;
     title.focus({ preventScroll: true });
     title.scrollIntoView({ block: "center" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
   }, []);
   // A refused Mark read, by report, drawn under its card until it is tried again.
   const [readRefused, setReadRefused] = useState<ReadonlyMap<string, string>>(new Map());
@@ -339,7 +392,7 @@ export function AttentionInbox({
   const [refused, setRefused] = useState<
     ReadonlyMap<string, { error: string; said: ReadonlySet<string> }>
   >(new Map());
-  const dismiss = (item: AttentionItem) => () => {
+  const dismiss = (item: AttentionItem, selection?: readonly string[]) => () => {
     setRefused((current) => {
       if (!current.has(item.id)) return current;
       const next = new Map(current);
@@ -351,7 +404,9 @@ export function AttentionInbox({
     // reports something new.
     const keys = rules && item.kind === "session_stuck"
       ? [stallRuleDismissalKey(item.session.id, item.stall.kind)]
-      : attentionDismissalKeys(item);
+      : selection && item.kind === "worktree_cleanup"
+        ? attentionDismissalKeys({ ...item, state: { ...item.state, issues: item.state.issues.filter(issue => selection.includes(issue.id)) } })
+        : attentionDismissalKeys(item);
     void onDismiss(keys).then((error) => {
       if (error) setRefused((current) => new Map(current).set(item.id, { error, said }));
     });
@@ -386,6 +441,31 @@ export function AttentionInbox({
       error={readRefused.get(report.id) ?? null}
     />
   );
+  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  const deepLinkReplyId = extractReplyDeepLinkId(focusEntryKey);
+  const augmentedReplies = useMemo<InboxReplyControls | undefined>(
+    () =>
+      replies
+        ? {
+            ...replies,
+            onOpenSession: replies.onOpenSession ?? ((sessionId: string) => {
+              onClose();
+              onOpenSession(sessionId);
+            }),
+            liveSessionIds: replies.liveSessionIds ?? liveSessionIds,
+            ...(onOpenInboxSettings
+              ? {
+                  onOpenInboxSettings: () =>
+                    onOpenInboxSettings({
+                      ...(captureViewRef.current?.() ?? { tab: "all", selected: null, detail: false, listScrollTop: 0, paneScrollTop: 0 }),
+                      focusTarget: "inbox-settings",
+                    }),
+                }
+              : {}),
+          }
+        : undefined,
+    [replies, onClose, onOpenSession, liveSessionIds, onOpenInboxSettings],
+  );
   // One row's card and its refused dismissal, drawn in the pane for the selected entry, narrowed
   // to its one question or report.
   const itemNode = (item: AttentionItem) => (
@@ -395,13 +475,16 @@ export function AttentionInbox({
         initialQuestionId={initialQuestionId}
         questionTitleRef={questionTitle}
         reports={reports}
-        replies={replies}
+        replies={augmentedReplies}
+        focusedInbox={focusedInbox}
+        deepLinkReplyId={deepLinkReplyId}
         onMarkRead={markRead}
         onMute={mute}
         readRefused={readRefused}
         dismissButton={<DismissButton item={item} onDismiss={dismiss(item)} />}
         onOpenEnsemble={(runId) => leave(() => onOpenEnsemble(runId))()}
         onOpenSession={(sessionId) => leave(() => onOpenSession(sessionId))()}
+        onOpenWorktreeSettings={onOpenWorktreeSettings && (() => leave(onOpenWorktreeSettings)())}
         onOpenPipelineCommission={(commissionId) => leave(() => onOpenPipelineCommission(commissionId))()}
         onShowLaunchFailure={onShowLaunchFailure && ((taskId) => leave(() => onShowLaunchFailure(taskId))())}
         onOpenRun={(runId) => leave(() => onOpenRun(runId))()}
@@ -410,8 +493,9 @@ export function AttentionInbox({
         files={files}
         onOpenPath={openInboxPath}
         onDismiss={dismiss(item)}
+        onDismissCases={ids => dismiss(item, ids)()}
         onLeave={onClose}
-        rules={rules}
+        rules={item.kind === "workflow_run" ? workflowRules : rules}
         onDismissReport={dismissReport}
       />
       {saysNothingNew(item, refused.get(item.id)?.said) && (
@@ -430,13 +514,25 @@ export function AttentionInbox({
       onClick={markAllRead}
     />
   );
-  const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0);
+  const preservedDrafts = usePreservedReplyDrafts();
+  const [writtenDetail] = useInboxWrittenDetail();
+  const [dismissFailureError, setDismissFailureError] = useState<string | null>(null);
+  const captureViewRef = useRef<(() => InboxViewBookmark) | null>(null);
+  const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0) + (fold.snoozedWorkflowRuns?.length ?? 0);
   const didNotStart = fold.items.filter((item) => item.kind === "launch_failure").length;
   const emptyText = snoozedCount > 0
     ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
     : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive.";
   const pinnedReport = pinned?.status === "ready" ? pinned.report : null;
-  const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport);
+  const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport, { focusedInbox, writtenDetail });
+  // Decided once per open: a linked Reply the operator then clears is gone, not unavailable.
+  const deepLinkListed = deepLinkReplyId !== null && splitEntries.some((entry) => entryHoldsReply(entry, deepLinkReplyId));
+  const [deepLinkSeen, setDeepLinkSeen] = useState<string | null>(null);
+  useEffect(() => {
+    if (deepLinkListed) setDeepLinkSeen(deepLinkReplyId);
+  }, [deepLinkListed, deepLinkReplyId]);
+  const missingDeepLinkReply = focusedInbox && deepLinkReplyUnavailable({ deepLinkReplyId, listed: deepLinkListed, seen: deepLinkSeen });
+
 
   const inbox = (
     <Overlay
@@ -450,6 +546,7 @@ export function AttentionInbox({
       role="dialog"
       ariaLabel="Attention inbox"
       ariaModal
+      showVoiceTranscript
     >
       <header className="modal-head">
         <div>
@@ -466,18 +563,42 @@ export function AttentionInbox({
               you less than it has. */}
           <span className="dim">
             {replies
-              ? " · answers, decisions, halts, stuck sessions, stuck finalizations, replies and reports"
-              : " · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
+              ? " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup, replies and reports"
+              : " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, worktree cleanup and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
+          {focusedInbox && replyDeliveryFailures.length > 0 && (
+            <span className="dim">
+              {" · "}
+              {replyDeliveryFailures.length}{" "}
+              {replyDeliveryFailures.length === 1 ? "reply failed" : "replies failed"}
+            </span>
+          )}
           {didNotStart > 0 && <span className="dim"> · {didNotStart} did not start</span>}
           {snoozedCount > 0 && <span className="dim"> · {snoozedCount} snoozed</span>}
         </div>
-        <Tooltip label="Close the inbox - nothing is resolved">
-          <button className="btn btn-ghost" onClick={onClose}>
-            Close (esc)
-          </button>
-        </Tooltip>
+        <div className="modal-head-actions">
+          {focusedInbox && onOpenInboxSettings && (
+            <Tooltip label="Open Settings > Inbox to adjust Inbox volume and written detail">
+              <button
+                ref={inboxSettingsButton}
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => onOpenInboxSettings({
+                  ...(captureViewRef.current?.() ?? { tab: "all", selected: null, detail: false, listScrollTop: 0, paneScrollTop: 0 }),
+                  focusTarget: "inbox-settings",
+                })}
+              >
+                Inbox settings
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip label="Close the inbox - nothing is resolved">
+            <button className="btn btn-ghost" onClick={onClose}>
+              Close (esc)
+            </button>
+          </Tooltip>
+        </div>
       </header>
       {/* A notification's report joins the list once it has loaded; until then, or when it could
           not be loaded, this band says so. */}
@@ -489,8 +610,119 @@ export function AttentionInbox({
           </p>
         </section>
       )}
+      {missingDeepLinkReply && (
+        <section className="modal-bleed inbox-split-notice" aria-label="Linked reply unavailable">
+          <p className="inbox-line dim" role="status">
+            That reply is no longer in the inbox (it may have been marked read or expired). No action was retargeted.
+          </p>
+        </section>
+      )}
+      {focusedInbox && replyDeliveryFailures.length > 0 && (
+        <section className="modal-bleed inbox-delivery-failures" aria-label="Reply delivery failures">
+          {replyDeliveryFailures.map((failure) => {
+            const canOpen = Boolean(failure.sessionId) && (!liveSessionIds || liveSessionIds.has(failure.sessionId));
+            return (
+              <div key={failure.id} className="inbox-delivery-failure-row">
+                <p className="inbox-line" role="status">
+                  Could not save a reply from <strong>{failure.authorName}</strong> to the inbox.
+                  {canOpen ? " Open the conversation to read it." : " That conversation is no longer open."}
+                </p>
+                <div className="inbox-delivery-failure-actions">
+                  {canOpen && (
+                    <Tooltip label="Open this conversation to read the reply">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => {
+                          onClose();
+                          onOpenSession(failure.sessionId);
+                        }}
+                      >
+                        Open conversation
+                      </button>
+                    </Tooltip>
+                  )}
+                  {onDismissReplyDeliveryFailure && (
+                    <Tooltip label="Dismiss this delivery failure notice">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={async () => {
+                          setDismissFailureError(null);
+                          const err = await onDismissReplyDeliveryFailure(failure.id);
+                          if (err) setDismissFailureError(err);
+                        }}
+                      >
+                        Dismiss
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {dismissFailureError && (
+            <p className="inbox-line inbox-error" role="alert">
+              {dismissFailureError}
+            </p>
+          )}
+        </section>
+      )}
+      {focusedInbox && preservedDrafts.length > 0 && (
+        <section className="modal-bleed inbox-preserved-drafts" aria-label="Saved reply drafts">
+          {preservedDrafts.map((draft) => {
+            const canOpen = Boolean(draft.sessionId) && (!liveSessionIds || liveSessionIds.has(draft.sessionId));
+            const reasonText = draft.reason ? REPLY_REMOVAL_REASON_LABELS[draft.reason] : "Removed from the inbox.";
+            return (
+              <div key={draft.replyId} className="inbox-preserved-draft-row">
+                <p className="inbox-line" role="status">
+                  <strong>Saved draft for {draft.authorName}</strong>
+                  {" · "}
+                  {reasonText}
+                  {" Nothing was sent to another reply."}
+                </p>
+                <textarea
+                  className="agent-report-reply inbox-preserved-draft-text"
+                  aria-label={`Saved draft for ${draft.authorName}`}
+                  value={draft.text}
+                  readOnly
+                  rows={2}
+                />
+                <div className="inbox-preserved-draft-actions">
+                  {canOpen && (
+                    <Tooltip label="Open this conversation to send your saved draft there">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => {
+                          onClose();
+                          onOpenSession(draft.sessionId);
+                        }}
+                      >
+                        Open conversation
+                      </button>
+                    </Tooltip>
+                  )}
+                  <Tooltip label="Discard this saved reply draft">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => dismissPreservedReplyDraft(draft.replyId)}
+                    >
+                      Dismiss draft
+                    </button>
+                  </Tooltip>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
       <InboxSplitView
         entries={splitEntries}
+        voiceFill={preview ? undefined : voiceFill}
+        initialView={initialView}
+        captureViewRef={captureViewRef}
         initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId, {
           focusReviewId: focusItemId ?? null,
           sessionTargeted,
@@ -503,7 +735,7 @@ export function AttentionInbox({
         renderEntry={(entry) => {
           if (entry.type === "item") return itemNode(entry.item);
           if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
-          if (entry.type === "snoozedStuck") return <SnoozedStuckInboxRow row={entry.stuck} onShowNow={rules?.onShowNow} />;
+          if (entry.type === "snoozedReminder") return <SnoozedReminderInboxRow row={entry.reminder} onShowNow={(entry.reminder.kind === "workflow_run" ? workflowRules : rules)?.onShowNow} />;
           return (
             <section aria-label="Opened from a notification">
               {pinnedCard(entry.report)}
@@ -555,7 +787,7 @@ function splitHeading(entry: InboxSplitEntry): string {
 function SplitSubject({ entry }: { entry: InboxSplitEntry }): React.JSX.Element {
   if (entry.type === "item") return <ItemSubject item={entry.item} />;
   if (entry.type === "snoozed") return <SessionSubject session={entry.snoozed.session} />;
-  if (entry.type === "snoozedStuck") return <SessionSubject session={entry.stuck.session} />;
+  if (entry.type === "snoozedReminder") return <SessionSubject session={entry.reminder.session} />;
   return <PinnedSubject report={entry.report} />;
 }
 
@@ -579,6 +811,7 @@ const KIND_GLYPHS: Partial<Record<AttentionItem["kind"], string>> = {
   pipeline_halt: "⇶",
   ensemble_decision: "⧉",
   parked_finalization: "⧉",
+  worktree_cleanup: "⑂",
   launch_failure: "⊘",
 };
 
@@ -592,7 +825,7 @@ function useItemSubject(item: AttentionItem): InboxSubject {
   const runs = useContext(ResidentNamesContext);
   const sessions = useContext(LiveSessionsContext);
   if ("session" in item) return sessionSubject(item.session, runs, spokenNames);
-  const filed = item.kind === "agent_reports" ? item.reports[0] : item.kind === "voice_replies" ? item.replies[0] : undefined;
+  const filed = item.kind === "agent_reports" ? item.reports[0] : item.kind === "voice_replies" ? item.replies.at(-1) ?? item.replies[0] : undefined;
   if (filed) return authorSubject(filed, sessions, runs, spokenNames);
   return { name: inboxSubject(item), colorId: null, ...(KIND_GLYPHS[item.kind] && { glyph: KIND_GLYPHS[item.kind] }) };
 }
@@ -694,6 +927,8 @@ function inboxSubject(item: AttentionItem): string {
     case "ensemble_decision":
     case "parked_finalization":
       return item.summary.title;
+    case "worktree_cleanup":
+      return "Worktree cleanup";
     case "pipeline_halt":
       return item.run.slug;
     case "agent_reports":
@@ -703,11 +938,15 @@ function inboxSubject(item: AttentionItem): string {
       const latest = latestLaunchFailure(item.group);
       return fullTaskTitle(latest.title, latest.intent);
     }
+    case "authoring_card":
+      return item.requester?.name || "A session that has ended";
+    case "workflow_run":
     case "session_control_request":
     case "session_reviews":
     case "session_dialog":
     case "session_blocked":
     case "session_stuck":
+    case "session_context":
       return item.session.name || "(unnamed)";
   }
 }
@@ -750,17 +989,21 @@ function InboxItem({
   questionTitleRef,
   reports,
   replies,
+  focusedInbox,
+  deepLinkReplyId,
   onMarkRead,
   onMute,
   readRefused,
   dismissButton,
   onOpenEnsemble,
   onOpenSession,
+  onOpenWorktreeSettings,
   onOpenPipelineCommission,
   onShowLaunchFailure,
   onOpenRun,
   onComplete,
   onDismiss,
+  onDismissCases,
   onReplyBox,
   files,
   onOpenPath,
@@ -773,6 +1016,8 @@ function InboxItem({
   questionTitleRef: Ref<HTMLHeadingElement>;
   reports: InboxReportControls;
   replies?: InboxReplyControls;
+  focusedInbox?: boolean;
+  deepLinkReplyId?: string | null;
   onMarkRead: (report: ReportItem) => void;
   onMute: (report: ReportItem) => void;
   readRefused: ReadonlyMap<string, string>;
@@ -780,18 +1025,20 @@ function InboxItem({
   dismissButton: React.ReactNode;
   onOpenEnsemble: (runId: string) => void;
   onOpenSession: (sessionId: string) => void;
+  onOpenWorktreeSettings?: () => void;
   onOpenPipelineCommission: (commissionId: string) => void;
   onShowLaunchFailure?: (taskId: string) => void;
   onOpenRun: (runId: string) => void;
   onComplete?: (sessionId: string) => void;
   /** Dismiss this row, for a card that draws its own Dismiss from the action registry. */
   onDismiss: () => void;
+  onDismissCases: (ids: string[]) => void;
   onReplyBox?: (sessionId: string, present: boolean) => void;
   files?: SessionFilesController;
   onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** Close the inbox, for the one row whose deep link is an `href` rather than a handler. */
   onLeave: () => void;
-  /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
+  /** The `inbox-title-bar` flag's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
   /** A report's Dismiss under the preview; absent while the flag is off. */
   onDismissReport?: (report: ReportItem) => () => void;
@@ -807,6 +1054,9 @@ function InboxItem({
           <SessionControlRequestCard sessionId={item.session.id} request={item.request} />
         </section>
       );
+    case "workflow_run":
+      return <WorkflowRunCard key={item.attention.stopKey} item={item} subject={subject} onOpenRun={onOpenRun}
+        onLeave={onLeave} onDismiss={onDismiss} rules={rules} />;
     case "session_stuck":
       // Draws its own Dismiss, like every other control on it, from the action registry.
       return (
@@ -879,7 +1129,7 @@ function InboxItem({
             facts={[relativeTime(item.reviews[0]?.createdAt ?? null), kind]}
             actions={
               <>
-                <Tooltip label="Focus this session on the fleet">
+                <Tooltip label="Open this session's conversation">
                   <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
                     Open session
                   </button>
@@ -895,6 +1145,27 @@ function InboxItem({
             questionTitleRef={questionTitleRef}
             files={files}
             onOpenPath={onOpenPath}
+          />
+        </section>
+      );
+    case "authoring_card":
+      // The requester is settling or gone, so there is no session to open: the card is answered
+      // here, and an approved change still applies (`docs/workflows.md`).
+      return (
+        <section className="inbox-item inbox-reviews">
+          <InboxHead
+            subject={subject}
+            facts={[relativeTime(item.review.createdAt), kind]}
+            actions={dismissButton}
+          />
+          <p className="inbox-line">
+            The session that asked for this has ended. Approving it still makes the change.
+          </p>
+          <ReviewCard
+            review={item.review}
+            namesAsker={false}
+            titleRef={item.review.id === initialQuestionId ? questionTitleRef : undefined}
+            session={item.requester}
           />
         </section>
       );
@@ -920,7 +1191,7 @@ function InboxItem({
             }
           />
           {dialog ? (
-            <PaneDialogPrompt sessionId={item.session.id} dialog={dialog} note={item.session.note} />
+            <PaneDialogPrompt inInbox sessionId={item.session.id} dialog={dialog} note={item.session.note} />
           ) : (
             <p className="inbox-line">
               {item.prompt ? `Parked on: ${item.prompt}` : "Parked on a menu in its terminal."}
@@ -1017,6 +1288,28 @@ function InboxItem({
           </p>
         </section>
       );
+    case "session_context":
+      return (
+        <section className="inbox-item inbox-overflow">
+          <InboxHead
+            subject={subject}
+            lead={<AgentDot agent={item.session.agent} />}
+            context={item.context}
+            facts={[kind]}
+            actions={
+              <>
+                <Tooltip label="Focus this session: its last turn was refused as too long for its model, and it needs a change before the next one fits">
+                  <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
+                    Open session
+                  </button>
+                </Tooltip>
+                {dismissButton}
+              </>
+            }
+          />
+          <p className="inbox-line">{item.notice.message}</p>
+        </section>
+      );
     case "parked_finalization":
       return (
         <section className="inbox-item inbox-parked">
@@ -1037,12 +1330,38 @@ function InboxItem({
           <p className="inbox-line inbox-error">{item.error}</p>
         </section>
       );
+    case "worktree_cleanup":
+      return (
+        <WorktreeCleanupInboxCard
+          onDismissCases={onDismissCases}
+          state={item.state}
+          dismissButton={dismissButton}
+          onOpenSession={onOpenSession}
+          onOpenWorktreeSettings={onOpenWorktreeSettings}
+        />
+      );
     case "launch_failure":
       // Draws the launch failure's own actions, Dismiss included, so dismissing here dismisses
       // the failure itself and the board and `did not start` clear with it.
       return <LaunchFailureInboxCard group={item.group} subject={subject} onShow={onShowLaunchFailure} onLeave={onLeave} />;
     case "voice_replies":
       // No Dismiss: Mark read is a Reply's dismissal. Listed only while `replies` is wired.
+      if (focusedInbox || item.conversationGrouped) {
+        const groupKey = item.groupKey ?? (item.replies[0] ? voiceReplyGroupKey(item.replies[0]) : item.id);
+        return (
+          <section className="inbox-item inbox-reports inbox-replies" aria-label={`Replies from ${item.authorName}`}>
+            {replies && item.replies.length > 0 && (
+              <ReplyGroupCard
+                key={groupKey}
+                groupKey={groupKey}
+                replies={item.replies}
+                controls={replies}
+                initialReplyId={deepLinkReplyId}
+              />
+            )}
+          </section>
+        );
+      }
       return (
         <section className="inbox-item inbox-reports inbox-replies" aria-label={`Replies from ${item.authorName}`}>
           {replies && item.replies.map((reply) => <ReplyCard key={reply.id} reply={reply} controls={replies} />)}
@@ -1072,6 +1391,10 @@ function InboxItem({
               error={readRefused.get(report.id) ?? null}
               onDismiss={onDismissReport?.(report)}
               mutesNotifyOnly={rules !== undefined}
+              pairedReply={focusedInbox ? item.pairedReplies?.[report.id] ?? null : null}
+              replyControls={replies}
+              onMarkReadWithReply={reports.onMarkReadWithReply}
+              deepLinkReplyId={deepLinkReplyId}
             />
           ))}
         </section>

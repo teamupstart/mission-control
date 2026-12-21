@@ -1,3 +1,5 @@
+import { X } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { Overlay, OVERLAY_IDS } from "../components/Overlay.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 
@@ -43,7 +45,7 @@ export function McpAllSourcesConfirm({
           <h2 tabIndex={-1} autoFocus>Import all native MCP sources</h2>
           <Tooltip label={`${cancelLabel} and close (Escape)`}>
             <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-              ✕
+              <Icon icon={X} size="md" />
             </button>
           </Tooltip>
         </header>

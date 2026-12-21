@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { ArrowRight, Check, ChevronDown, Sparkles } from "lucide-react";
 import type { Session, ThinkingLevel } from "@shared/types.ts";
 import { capabilitiesFor, sessionEffortLevels } from "@shared/harness-capabilities.ts";
 import { canMessage } from "@shared/pane.ts";
 import { api } from "../lib/api.ts";
+import { Icon } from "./Icon.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const GAP = 8;
@@ -179,8 +181,8 @@ export function EffortPicker({ session }: { session: Session }): React.JSX.Eleme
         }}
       >
         <EffortReading level={shown} supersedes={pending ? level : null} pending={pending !== null} />
-        <span className="mode-caret" aria-hidden>
-          ⌄
+        <span className="mode-caret" aria-hidden="true">
+          <Icon icon={ChevronDown} size="xs" />
         </span>
       </button>
       </Tooltip>
@@ -229,7 +231,11 @@ export function EffortPicker({ session }: { session: Session }): React.JSX.Eleme
                     </span>
                   </span>
                   {busy === option && <span className="mode-opt-spin" aria-label="changing" />}
-                  {active && busy === null && <span className="mode-opt-check" aria-hidden>✓</span>}
+                  {active && busy === null && (
+                    <span className="mode-opt-check" aria-hidden="true">
+                      <Icon icon={Check} size="sm" />
+                    </span>
+                  )}
                 </button>
                 </Tooltip>
               );
@@ -281,11 +287,15 @@ export function EffortReading({
 }): React.JSX.Element {
   return (
     <>
-      <span className="rt-think-glyph" aria-hidden>✦</span>
+      <span className="rt-think-glyph" aria-hidden="true">
+        <Icon icon={Sparkles} size="xs" />
+      </span>
       {supersedes && (
         <>
           <span className="rt-think-was">{supersedes}</span>
-          <span className="rt-think-arrow" aria-hidden>→</span>
+          <span className="rt-think-arrow" aria-hidden="true">
+            <Icon icon={ArrowRight} size="xs" />
+          </span>
         </>
       )}
       <span className="rt-think-word">{level ?? "Set effort"}</span>

@@ -1,5 +1,5 @@
 import { WorkflowInspectorGateStateSchema } from "./protocol.ts";
-import type { WorkflowCompletionPolicy, WorkflowInspectorGateState } from "./workflow.ts";
+import type { WorkflowCompletionPolicy, WorkflowInspectorGateState, WorkflowRun } from "./workflow.ts";
 import {
   WORKFLOW_RUN_SPENT_PHASES,
   WORKFLOW_RUN_TERMINAL_STATUSES,
@@ -197,6 +197,10 @@ export const WORKFLOW_RUN_PHASES = [
   "evidence_reconciliation_error",
   "provider_token_exhausted",
   WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+  "judge_repair_limit",
+  "pull_request_draft_preflight",
+  "pull_request_draft_preflight_exhausted",
+  "pull_request_draft_capture",
 ] as const;
 
 /**
@@ -285,9 +289,13 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   pr_handoff: ["waiting_for_session"],
   pr_handoff_prepare_error: ["blocked"],
   preflight_refinement_exhausted: ["blocked"],
+  pull_request_draft_preflight: ["waiting_for_session"],
+  pull_request_draft_preflight_exhausted: ["blocked"],
+  pull_request_draft_capture: ["blocked"],
   reattached_resubmit_required: ["waiting_for_session"],
   resumption_failed: ["blocked"],
   round_limit: ["blocked"],
+  judge_repair_limit: ["blocked"],
   session_action: ["waiting_for_action"],
   session_action_blocked: ["blocked"],
   session_action_capture: ["capturing"],
@@ -314,6 +322,12 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   inspector_unadopted_pr: ["waiting_for_pr"],
   inspector_working_tree_not_pushed: ["waiting_for_session"],
   inspector_reviewed_tree_changed: ["waiting_for_session"],
+};
+
+export const BLOCKED_PHASE_SETTINGS: Partial<Record<WorkflowRunPhase, { label: string; link: string }>> = {
+  inspector_disabled: { label: "Open Trust settings", link: "#/settings/trust" },
+  provider_token_exhausted: { label: "Open model settings", link: "#/settings/models" },
+  command_action_required: { label: "Open workflow settings", link: "#/settings/workflows" },
 };
 
 /**
@@ -344,6 +358,7 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
 const BLOCKED_PHASE_CLAUSES: Record<string, string> = {
   session_disappeared: "session gone",
   round_limit: "out of rounds",
+  judge_repair_limit: "judge needs a repair decision",
   // Written by the gate as an EVENT kind today rather than as a phase (the phase it sets is
   // `round_limit`), so this entry is insurance rather than a live case. It costs one line and
   // it means a later code change cannot silently produce "inspector round limit" prose.
@@ -435,6 +450,9 @@ const BLOCKED_PHASE_CLAUSES: Record<string, string> = {
   // cannot hold it.
   reattached_resubmit_required: "reattached",
   [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE]: "decisions need fresh review",
+  pull_request_draft_preflight: "PR draft needs changes",
+  pull_request_draft_preflight_exhausted: "PR draft preflight unresolved",
+  pull_request_draft_capture: "PR draft not staged",
 };
 
 /** The short cause for `phase`, or the phase code made readable when it is unmapped. */
@@ -568,7 +586,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // Allowed, never required, so a row written before the identity existed keeps decoding.
   image_evidence_capture: ["error", "code", "itemName", "itemClientId", "preparationRecovery"],
   evidence_reconciliation_error: ["submissionId", "error", "preparationRecovery"],
-  infrastructure_error: ["nodeId", "attempts", "error"],
+  infrastructure_error: ["nodeId", "attempts", "error", "transport", "failedAttemptId", "retryAt"],
   provider_token_exhausted: ["nodeId", "error"],
   invalid_version: ["error"],
   missing_workflow_version: ["error"],
@@ -583,11 +601,33 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // delivery keys ride along for the same reason `evidence_readiness` carries them: a
   // packet confirmed while the round is parked here lands on this phase.
   preflight_refinement_exhausted: ["submissionId", "round", "refinements", ...DELIVERY_CARRIED_KEYS],
+  pull_request_draft_preflight: [
+    "submissionId",
+    "round",
+    "attempts",
+    "limit",
+    "summary",
+    "findings",
+    "repoSlot",
+    ...DELIVERY_CARRIED_KEYS,
+  ],
+  pull_request_draft_preflight_exhausted: [
+    "submissionId",
+    "round",
+    "attempts",
+    "limit",
+    "summary",
+    "findings",
+    "repoSlot",
+    "contestations",
+  ],
+  pull_request_draft_capture: ["error", "code", "repoSlot", "priorStagedRevision", "preparationRecovery"],
   reattached_resubmit_required: ["priorNoteKey", "noteKey"],
   // The sweep could not resume a parked round: eight failures in a row for one reason, or 32
   // in a row for any reasons. `attempts` is the count of the rule that fired.
   resumption_failed: ["submissionId", "round", "attempts", "code", "error"],
   round_limit: ["maxRepairRounds", "parkedPhase", "captureFailure"],
+  judge_repair_limit: ["nodeId", "persona", "maxRounds"],
   session_action: ["nodeId", "attemptId", "action", ...DELIVERY_CARRIED_KEYS],
   session_action_blocked: ["nodeId", "attemptId", "code", "detail"],
   session_action_capture: ["nodeId", "attemptId", "submissionId"],
@@ -667,6 +707,7 @@ export const WORKFLOW_CAPTURE_FAILURE_PHASES = [
   "capture_interrupted",
   "image_evidence_capture",
   "stale_capture",
+  "pull_request_draft_capture",
 ] as const satisfies readonly WorkflowRunPhase[];
 
 /**
@@ -682,12 +723,20 @@ export interface WorkflowCaptureFailure {
 }
 
 export const WORKFLOW_CAPTURE_REPAIR_LIMIT = 3;
+export const WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT = 3;
 export const WORKFLOW_MAPPING_RECOVERY_DELAYS = [30_000, 120_000] as const;
 export const WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS = 15 * 60_000;
+export const PULL_REQUEST_DRAFT_MISSING_CODE = "pull_request_draft_missing" as const;
+export const PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE = "pull_request_draft_stale_checkout" as const;
+
+export function isPullRequestDraftCaptureCode(code: unknown): code is
+  typeof PULL_REQUEST_DRAFT_MISSING_CODE | typeof PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE {
+  return code === PULL_REQUEST_DRAFT_MISSING_CODE || code === PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE;
+}
 
 /** Stored with new failures only. Historical blocks never silently opt into automatic work. */
 export interface WorkflowPreparationRecovery {
-  kind: "capture" | "mapping";
+  kind: "capture" | "mapping" | "pr_draft";
   submissionId: string;
   attempts: number;
   limit: number;
@@ -714,10 +763,11 @@ export const WORKFLOW_RESUMPTION_RULES: readonly WorkflowResumptionRule[] = [
   { status: "blocked", phase: "capture_interrupted", action: "readiness" },
   { status: "blocked", phase: "image_evidence_capture", action: "capture" },
   { status: "blocked", phase: "evidence_reconciliation_error", action: "mapping" },
+  { status: "blocked", phase: "pull_request_draft_capture", action: "pr_draft" },
 ];
 
 export function needsPreparationGate(action: ResumptionAction): action is WorkflowPreparationRecovery["kind"] {
-  return action === "capture" || action === "mapping";
+  return action === "capture" || action === "mapping" || action === "pr_draft";
 }
 
 export function workflowResumption(record: WorkflowRunLifecycleRecord):
@@ -736,7 +786,7 @@ export function workflowPreparationRecovery(record: WorkflowRunLifecycleRecord):
 
 export function preparationRecoveryDue(recovery: WorkflowPreparationRecovery, now: number): boolean {
   return recovery.state === "pending"
-    && (recovery.kind === "capture" || (recovery.retryAt !== null && recovery.retryAt <= now));
+    && (recovery.kind === "capture" || recovery.kind === "pr_draft" || (recovery.retryAt !== null && recovery.retryAt <= now));
 }
 
 function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: WorkflowPreparationRecovery["kind"]): WorkflowPreparationRecovery | null {
@@ -768,12 +818,25 @@ function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: Workfl
  * declared - a legacy row, a reason blob, an end node's output - stays readable under
  * `detail`, and every accessor below refuses to hand it to an executable path.
  */
+export type PersonaTransportFailure = "timeout" | "connection";
+
+export type WorkflowInfrastructureFailure = {
+  nodeId: string;
+  error: string;
+  attempts?: number;
+  transport?: PersonaTransportFailure;
+  failedAttemptId: string;
+  retryAt?: number;
+};
+
 export type WorkflowGateDetail =
   | { kind: "none" }
   | { kind: "round_limit"; budget: WorkflowRoundLimitBudget }
+  | { kind: "judge_repair_limit"; nodeId: string; persona: string; maxRounds: number }
   | { kind: "check_cleanup"; block: WorkflowCheckCleanupBlock }
   | { kind: "command_action_required"; block: WorkflowCheckCleanupBlock }
   | { kind: "capture_failure"; failure: WorkflowCaptureFailure }
+  | { kind: "infrastructure_failure"; failure: WorkflowInfrastructureFailure }
   | { kind: "opaque"; detail: WorkflowJson };
 
 export type WorkflowGateDetailKind = WorkflowGateDetail["kind"];
@@ -864,7 +927,7 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
   if (maxRepairRounds === null && parkedPhase === null) return null;
   const storedFailure = parkedPhase === "capture_error" ? asRecord(detail.captureFailure) : null;
   const failure = storedFailure && captureFailure(storedFailure);
-  return { maxRepairRounds, parkedPhase, ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: failure } : {}) };
+  return { maxRepairRounds, parkedPhase, ...(failure && isRetryableRepositoryCaptureCode(failure.code) ? { captureFailure: failure } : {}) };
 }
 
 function checkCleanupBlock(
@@ -959,6 +1022,13 @@ function decodeDetail(
   }
   // Nothing beyond the gate: the record carries no phase detail of its own.
   if (Object.keys(own).length === 0) return { kind: "none" };
+  if (record.phase === "judge_repair_limit" && record.status === "blocked") {
+    const { nodeId, persona, maxRounds } = own;
+    return typeof nodeId === "string" && typeof persona === "string"
+      && typeof maxRounds === "number" && Number.isInteger(maxRounds) && maxRounds > 0
+      ? { kind: "judge_repair_limit", nodeId, persona, maxRounds }
+      : { kind: "opaque", detail: own };
+  }
   if (isSpentPhase(record.phase)) {
     const budget = roundLimitBudget(own);
     return budget ? { kind: "round_limit", budget } : { kind: "opaque", detail: own };
@@ -970,6 +1040,18 @@ function decodeDetail(
   if (record.phase === "command_action_required" && record.status === "blocked") {
     const block = checkCleanupBlock(own);
     return block ? { kind: "command_action_required", block } : { kind: "opaque", detail: own };
+  }
+  if (record.phase === "infrastructure_error" && record.status === "blocked") {
+    const { nodeId, error, attempts, transport, failedAttemptId, retryAt } = own;
+    if (typeof nodeId === "string" && typeof error === "string" && typeof failedAttemptId === "string") {
+      const classified = transport === "timeout" || transport === "connection";
+      return { kind: "infrastructure_failure", failure: {
+        nodeId, error, failedAttemptId,
+        ...(typeof attempts === "number" && { attempts }),
+        ...(classified && { transport }),
+        ...(classified && typeof retryAt === "number" && Number.isSafeInteger(retryAt) && retryAt > 0 && { retryAt }),
+      } };
+    }
   }
   // Phase-first, like the branch above: `capture_error` and `image_evidence_capture` persist
   // the same two keys, so only the phase tells them apart.
@@ -1032,6 +1114,11 @@ export function workflowCheckCleanupBlock(
     : null;
 }
 
+export function workflowInfrastructureFailure(record: WorkflowRunLifecycleRecord): WorkflowInfrastructureFailure | null {
+  const { detail } = decodeWorkflowRunLifecycle(record);
+  return detail.kind === "infrastructure_failure" ? detail.failure : null;
+}
+
 /**
  * Why capture refused this round, only on a run actually blocked in a capture phase.
  *
@@ -1052,6 +1139,10 @@ export function workflowCaptureFailure(
 
 export function isRepositoryCaptureSpaceCode(code: unknown): code is "artifact_storage_space" | "ENOSPC" {
   return code === "artifact_storage_space" || code === "ENOSPC";
+}
+
+export function isRetryableRepositoryCaptureCode(code: unknown): boolean {
+  return isRepositoryCaptureSpaceCode(code) || code === "repository_capture_changed";
 }
 
 /** What a spent run recorded on the way into its block, for the grant that undoes it. */
@@ -1111,6 +1202,13 @@ export function withInspectorGate(
   // empty detail today; this keeps the promise for the first one that does.
   if (Object.keys(detail).length === 0) return gate as unknown as WorkflowJson;
   return { ...detail, [WORKFLOW_GATE_DETAIL_KEY]: gate as unknown as WorkflowJson } as WorkflowJson;
+}
+
+export function workflowJudgeRepairBlock(run: Pick<WorkflowRun, "status" | "currentPhase" | "gateState">) {
+  const { detail } = decodeWorkflowRunLifecycle({
+    status: run.status, phase: run.currentPhase, gateState: run.gateState,
+  });
+  return detail.kind === "judge_repair_limit" ? detail : null;
 }
 
 /**

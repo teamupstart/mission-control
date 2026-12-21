@@ -1,11 +1,12 @@
 import { ATTENTION_SNOOZE_RULES, type AttentionSnooze } from "@shared/protocol.ts";
+import { workflowItemId, workflowSnoozePrefix } from "@shared/inbox/workflow-keys.ts";
 import { stallRuleDismissalPrefix } from "@shared/inbox/index.ts";
 import { reviewSnoozeDelay, type ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
 import { envVar } from "./config.ts";
 import { inTransaction, openDb } from "./db.ts";
 
 /**
- * Stuck rows the operator asked to be reminded about later, under the `inbox-title-bar` preview.
+ * Stuck rows the operator asked to be reminded about later, under the `inbox-title-bar` flag.
  *
  * Like `attention-dismissals.ts`, the daemon stores the decision and nothing else: which rows
  * exist is the fold's call (`@shared/inbox`). A snooze is the one decision that needs a return
@@ -82,6 +83,17 @@ export function forgetSessionAttention(sessionId: string, announce: () => void):
     ));
   if (deleted > 0) announce();
   return deleted;
+}
+
+/** An ended or evicted run can never return to a dismissed or snoozed stop. */
+export function forgetWorkflowAttention(runId: string, announce: () => void): void {
+  const id = workflowItemId(runId);
+  const db = openDb();
+  const count = inTransaction(() =>
+    Number(db.prepare("DELETE FROM attention_dismissals WHERE item_id = ?").run(id).changes)
+    + Number(db.prepare("DELETE FROM attention_snoozes WHERE rule = 'workflow-run' AND instr(item_id, ?) = 1")
+      .run(workflowSnoozePrefix(runId)).changes));
+  if (count) announce();
 }
 
 /** A positive whole number of milliseconds, or null for anything else. */

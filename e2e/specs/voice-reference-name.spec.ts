@@ -9,7 +9,8 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { beListener, enableVoice, say } from "../fixtures/voice.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openNamesAndRoutingSection, openVoiceTab } from "../fixtures/voice-settings.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // The roster includes stopped residents, so these fixtures only need profiles.
 
@@ -88,6 +89,8 @@ test("a voice practice call sign is refused as a reference name, with the reason
 test("a reference name set on a resident's profile is checked as it is typed, survives a restart, and the roster says it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1500, height: 1100 });
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", description: "Cuts the weekly release" },
     persona: { personaId: PERSONA_ID },
@@ -136,7 +139,7 @@ test("a reference name set on a resident's profile is checked as it is typed, su
 
   // The revision changes when the editor has received the save response.
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toContainText("Revision 2. Edits apply");
+  await expect(editor).toContainText("Revision 2. Active hours and wake cadence apply on save. Other edits apply");
   await expect.poll(async () => {
     const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
     return profiles.find((profile) => profile.id === captain.id)?.settings.identity.referenceName ?? null;
@@ -144,7 +147,7 @@ test("a reference name set on a resident's profile is checked as it is typed, su
 
   await daemon.shutdown();
   await daemon.restart();
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   const row = roster.getByRole("row").filter({ has: page.getByRole("cell", { name: '"Marlowe"', exact: true }) });
   await expect(row.getByRole("cell")).toHaveText(["Release Captain", "Resident", '"Marlowe"', "Not running", "Distinct"]);
@@ -162,13 +165,13 @@ test("a reference name set on a resident's profile is checked as it is typed, su
   await referenceNameOf(identity).fill("");
   await expect(identity.getByText("Type a name to see how you would say it.")).toBeVisible();
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toContainText("Revision 3. Edits apply");
+  await expect(editor).toContainText("Revision 3. Active hours and wake cadence apply on save. Other edits apply");
   await expect.poll(async () => {
     const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
     const profile = profiles.find((candidate) => candidate.id === captain.id);
     return profile ? [profile.revision, profile.settings.identity.referenceName ?? ""] : null;
   }, { message: "a new revision with no reference name" }).toEqual([3, ""]);
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   await expect(roster.getByRole("row").filter({ has: page.getByRole("cell", { name: "Release Captain", exact: true }) }).getByRole("cell"))
     .toHaveText(["Release Captain", "Resident", "Release Captain", "Not running", "Distinct"]);
 });
@@ -200,11 +203,11 @@ test("a warned reference name is saved as typed, and the roster lists it with it
   const sent = JSON.parse(response.request().postData() ?? "{}") as { settings?: { identity?: { referenceName?: string } } };
   expect(sent.settings?.identity?.referenceName, "the warned name is sent as typed").toBe("Stevie");
   expect(((await response.json()) as ResidentProfile).settings.identity.referenceName, "and saved as typed").toBe("Stevie");
-  await expect(editor).toContainText("Revision 2. Edits apply");
+  await expect(editor).toContainText("Revision 2. Active hours and wake cadence apply on save. Other edits apply");
   const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
   expect(profiles.find((profile) => profile.id === captain.id)?.settings.identity.referenceName).toBe("Stevie");
 
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   await expect(roster.getByRole("row").filter({ has: page.getByRole("cell", { name: '"Stevie"', exact: true }) }).getByRole("cell"))
     .toHaveText(["Release Captain", "Resident", '"Stevie"', "Not running", /Sounds like Steve$/]);
@@ -227,7 +230,7 @@ test("saving with voice off preserves the stored reference name after a hidden e
   await expect(referenceNameOf(editor)).toHaveCount(0);
   await editor.getByLabel("Description", { exact: false }).first().fill("Cuts releases");
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toContainText("Revision 2. Edits apply");
+  await expect(editor).toContainText("Revision 2. Active hours and wake cadence apply on save. Other edits apply");
   const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
   const identity = profiles.find((p) => p.id === captain.id)?.settings.identity;
   expect(identity?.description).toBe("Cuts releases");
@@ -299,12 +302,12 @@ test("Recently Heard quotes only the reference name after exact resident matches
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   const history = page.getByRole("region", { name: "Recently heard" });
   for (const { identity, utterance, label } of residents) {
-    await openVoiceTab(page, "Names & routing");
+    await openNamesAndRoutingSection(page, "Addressable names");
     const resident = roster.getByRole("row").filter({ hasText: identity.name });
     await expect(resident.getByRole("cell", { name: "Running", exact: true })).toBeVisible();
     expect(await (await say(daemon, utterance)).json()).toEqual({ accepted: true });
     await openVoiceTab(page, "Recently heard");
-    const row = history.getByRole("row").filter({ has: page.getByRole("cell", { name: utterance, exact: true }) });
+    const row = history.getByRole("row").filter({ has: page.getByRole("cell", { name: heardCellName(utterance) }) });
     await expect(row.getByRole("cell", { name: `${label}, exactly`, exact: true })).toBeVisible();
     await expect(row.getByRole("cell", { name: `Routed to ${label}`, exact: true })).toBeVisible();
   }

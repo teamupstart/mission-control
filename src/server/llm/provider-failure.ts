@@ -9,17 +9,39 @@ export function usageFallbackRunner(runner: LlmRunnerId | null): "codex" | null 
   return runner ? USAGE_FALLBACK[runner] ?? null : null;
 }
 
-/** Exhaustion codes that describe one conversation's context, which a new window refills. */
-const CONTEXT_EXHAUSTION_CODES = new Set(["context_length_exceeded", "max_output_tokens", "prompt_too_long"]);
+/**
+ * A request larger than the model's context window, in each harness's words: Claude's
+ * `prompt_too_long` and its "Prompt is too long", the API's `context_length_exceeded`, Codex's
+ * "Codex ran out of room in the model's context window" (`contextWindowExceeded`), Gemini's "The
+ * input token count (N) exceeds the maximum number of tokens allowed (M)", and Pi's own "Context
+ * overflow recovery failed". The one list `isPromptOverflow` and `isContextExhaustion` both read,
+ * so a wording added here is explained as an overflow and never taken for usage exhaustion alike.
+ */
+const PROMPT_OVERFLOW_CODES = new Set(["context_length_exceeded", "prompt_too_long", "contextwindowexceeded"]);
+const PROMPT_OVERFLOW_MESSAGES = [
+  /\b(?:context_length_exceeded|prompt_too_long|model_context_window_exceeded)\b/i,
+  /\b(?:context window|prompt|input) (?:is )?(?:too long|exceeds? (?:the )?(?:model )?(?:token|context) limit)\b/i,
+  /\b(?:maximum context length|too many input tokens|(?:input )?exceeds? (?:the )?context window|input token count.*exceeds? the maximum(?: number of tokens)?)\b/i,
+  /\bran out of room in the model's context window\b/i,
+  /\bcontext (?:window|length) exceeded\b/i,
+  /\bcontext overflow recovery failed\b/i,
+];
+
+/**
+ * Exhaustion codes and wording that describe one conversation's context, which a new window
+ * refills: every overflow above, and `max_output_tokens`, which caps the reply rather than the
+ * request and so is exhaustion but never an overflow.
+ */
+const CONTEXT_EXHAUSTION_CODES = new Set([...PROMPT_OVERFLOW_CODES, "max_output_tokens"]);
+const CONTEXT_EXHAUSTION_MESSAGES = [/\bmax_output_tokens\b/i, ...PROMPT_OVERFLOW_MESSAGES];
 /** Exhaustion codes that describe the account: a plan's usage, credits, a quota or a budget. */
 const USAGE_EXHAUSTION_CODES = new Set(["budget_exhausted", "credits_required", "insufficient_quota", "usage_limit_reached"]);
 
-/** One conversation out of context. The other half of `isTokenExhaustion`. */
-const CONTEXT_EXHAUSTION_MESSAGES = [
-  /\b(?:context_length_exceeded|max_output_tokens|prompt_too_long)\b/i,
-  /\b(?:context window|prompt|input) (?:is )?(?:too long|exceeds? (?:the )?(?:model )?(?:token|context) limit)\b/i,
-  /\b(?:maximum context length|too many input tokens|input exceeds? (?:the )?context window|input token count .* exceeds? the maximum number of tokens)\b/i,
-];
+/** True when a provider refused a request as larger than the model's context window. */
+export function isPromptOverflow(message: string, code?: string | null): boolean {
+  if (code && PROMPT_OVERFLOW_CODES.has(code.toLowerCase())) return true;
+  return PROMPT_OVERFLOW_MESSAGES.some((pattern) => pattern.test(message));
+}
 
 /** True when a provider says one CONVERSATION is out of context, whatever else it ends with. */
 export function isContextExhaustion(message: string, code?: string | null): boolean {
@@ -50,6 +72,9 @@ const USAGE_EXHAUSTION_MESSAGES = [
 export function isUsageExhaustion(message: string, code?: string | null): boolean {
   const normalized = code?.toLowerCase() ?? null;
   if (normalized && CONTEXT_EXHAUSTION_CODES.has(normalized)) return false;
+  // Context wording wins over usage wording in the same message, so every caller agrees that an
+  // overlong prompt is never the account's: a resident never moves to its fallback for one.
+  if (CONTEXT_EXHAUSTION_MESSAGES.some((pattern) => pattern.test(message))) return false;
   if (normalized && USAGE_EXHAUSTION_CODES.has(normalized)) return true;
   return USAGE_EXHAUSTION_MESSAGES.some((pattern) => pattern.test(message));
 }
@@ -95,7 +120,7 @@ function classifyProviderFailure(message: string, code?: string | null): Provide
 export class ProviderFailure extends Error {
   readonly kind: ProviderFailureKind;
 
-  constructor(message: string, code?: string | null, kind?: ProviderFailureKind) {
+  constructor(message: string, code?: string | null, kind?: ProviderFailureKind, readonly resetAt?: number) {
     const normalized = scrubSecrets(message.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim();
     const bounded = normalized.slice(0, 300) || "Provider returned an error";
     super(bounded);

@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import {
   ghProductScriptPath,
   ghWritebackScriptPath,
+  ghCloneScriptPath,
   ghIssueListRefusalPath,
   productAuthorizationBinPath,
   productAuthorizationScriptPath,
@@ -149,8 +150,10 @@ export interface DaemonHandle {
   crash(): Promise<void>;
   /** Gracefully suspend SDK sessions, retaining the home and database for restart(). */
   shutdown(): Promise<void>;
+  /** Wait for an autonomous graceful shutdown without signalling the daemon. */
+  waitForShutdown(): Promise<void>;
   /**
-   * Boot a fresh daemon on the same port and home after `crash()` or `shutdown()`.
+   * Boot a fresh daemon on the same port and home after the previous process exits.
    *
    * `envChanges` alters the successor's environment - an `undefined` value removes a variable -
    * for the states a different launch produces on the same installation, such as a Mac its
@@ -165,6 +168,13 @@ export interface DaemonHandle {
 const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const BOOT_TIMEOUT_MS = 30_000;
 const POLL_MS = 100;
+
+/**
+ * The feature-flag choices every fixture daemon's fresh database starts with
+ * (`MISSION_FEATURE_FLAGS_SEED`, `docs/configuration.md`). An empty value seeds nothing, so the
+ * shipped defaults apply: that is `shippedFlagDefaults` in `test.ts`.
+ */
+export const FIXTURE_FEATURE_FLAGS_SEED = JSON.stringify({ overrides: { copilot: false, achievements: false, voice: false } });
 
 /**
  * A terminal identity for the daemon to leak, seeded so that "it did not leak" can fail.
@@ -288,7 +298,13 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   // unresolved fixture path and the daemon's own view would disagree by a prefix and the
   // conversation would silently never be found.
   const home = realpathSync(tempDir("mc-e2e-"));
-  const workspace = join(home, "workspace");
+  // Normally the OS home and the state directory are one temp dir. A real machine keeps them
+  // apart - the state directory sits beside `~/workspace`, never around it - and Trusted folders
+  // refuses a folder inside Mission Control's state, so a spec that needs the home's default
+  // folders trusted on a fresh install (`trusted-folders-defaults.spec.ts`) asks for an OS home of
+  // its own with `MC_E2E_HOME_OUTSIDE_STATE`. The seeded workspace lives in that home.
+  const osHome = extraEnv.MC_E2E_HOME_OUTSIDE_STATE === "1" ? realpathSync(tempDir("mc-e2e-os-home-")) : home;
+  const workspace = join(osHome, "workspace");
   const port = await freeLoopbackPort();
   const { recordDir, bins } = writeFakeAgents(home);
   // agy has run on this machine: its conversation store exists, as it does after a real login.
@@ -300,6 +316,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   }
   writeProductAuthorizationBin(home);
   const herdrEnabled = extraEnv.MC_E2E_HERDR === "1";
+  const herdrDesktopEnabled = extraEnv.MC_E2E_HERDR_DESKTOP === "1";
   const piOnLoginShellOnly = extraEnv.MC_E2E_PI_LOGIN_SHELL_ONLY === "1";
   const piOnVersionManagerShimOnly =
     extraEnv.MC_E2E_PI_VERSION_MANAGER_SHIM_ONLY === "1";
@@ -490,7 +507,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // The OS home, NOT the state dir. Claude transcripts are derived from `homedir()` as
     // `~/.claude/projects/<mangled cwd>/<session id>.jsonl`, so without this the fake
     // agent would write conversations into the operator's real ~/.claude.
-    HOME: home,
+    HOME: osHome,
     CODEX_HOME: join(home, ".codex"),
     // Keep Claude's global MCP catalog at the fixture's ~/.claude.json. An explicit
     // config directory relocates that file too, so clear any inherited override.
@@ -562,6 +579,12 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     MC_E2E_WEZTERM_SOCKET: herdrEnabled ? join(home, "wez.sock") : undefined,
     GHOSTTY_BIN: join(home, "missing-ghostty"),
     ITERM_BIN: join(home, "missing-iterm"),
+    // Herdr Desktop and its core, plus the core's socket, so no spec can reach the window or
+    // terminals of a Herdr Desktop installed on the machine running it. Only a spec that sets
+    // MC_E2E_HERDR_DESKTOP gets the fakes, and their socket lives in the disposable home.
+    MISSION_HERDR_APP_BIN: herdrDesktopEnabled ? bins.herdrApp : join(home, "missing-herdr-app"),
+    MISSION_HERDR_CORE_BIN: herdrDesktopEnabled ? bins.herdrCore : join(home, "missing-hc"),
+    HC_SOCKET: join(home, herdrDesktopEnabled ? "hc.sock" : "missing-hc.sock"),
     // The keep-awake provider, redirected at a fake that records its argv. With the
     // override present this daemon is "supported" on any platform - which is the point:
     // Linux CI drives the full manager/route/SSE path, and no test run ever places a
@@ -618,6 +641,8 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // the same reason: absent content means both verbs succeed, which is what every spec
     // that never turns a source's write-back switch on already expects.
     MC_E2E_GH_WRITEBACK: ghWritebackScriptPath(home),
+    // The clone service's answers (`writeGhCloneScript`). Absent: signed in as ada, knowing no repository.
+    MC_E2E_GH_CLONE: ghCloneScriptPath(home),
     // And the stderr a refused `gh issue list` prints. Absent means every list answers.
     MC_E2E_GH_ISSUE_LIST_REFUSAL: ghIssueListRefusalPath(home),
     // The public repository product reports would target. Pointed at a fixture owner/name so
@@ -667,6 +692,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // managed panel opts in through `daemonEnv` with `MISSION_ORGANIZATION=upstart` and a
     // loopback `MISSION_ORGANIZATION_ENDPOINT`.
     MISSION_ORGANIZATION: "none",
+    // Keep fake Copilot sessions, achievement celebrations and Voice call signs and controls
+    // out of unrelated specs. Tests opt into each feature or use shippedFlagDefaults in test.ts.
+    MISSION_FEATURE_FLAGS_SEED: FIXTURE_FEATURE_FLAGS_SEED,
     // No spec reads the real managed Claude Code policy on the Mac that runs the suite. This
     // root holds no policy, so Settings > Cost reads as it does on an unmanaged machine. A
     // spec that drives the managed-policy warning points it at a fixture through `daemonEnv`.
@@ -738,6 +766,24 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
       weztermSocket.listen(isolatedEnv.MC_E2E_WEZTERM_SOCKET!, resolve);
     });
     weztermSocket.unref();
+  }
+
+  // The fake herdr-core is a process of its own, as the real one is, so the daemon reaches it
+  // only through its socket. The window CLI the daemon execs asks this core for every answer.
+  let herdrDesktopCore: ChildProcess | null = null;
+  if (herdrDesktopEnabled) {
+    herdrDesktopCore = spawn(process.execPath, [bins.herdrCore, "serve", isolatedEnv.HC_SOCKET!, String(process.pid)], {
+      env: isolatedEnv,
+      stdio: "ignore",
+    });
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(isolatedEnv.HC_SOCKET!)) {
+      if (Date.now() > deadline) {
+        herdrDesktopCore.kill("SIGKILL");
+        throw new Error("the fake herdr-core did not open its socket");
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
   }
 
   /** Spawn the daemon bundle and wire its log and exit tracking to the shared state. */
@@ -824,6 +870,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     if (weztermSocket?.listening) {
       await new Promise<void>((resolve) => weztermSocket.close(() => resolve()));
     }
+    herdrDesktopCore?.kill("SIGTERM");
     // Retried past late `git` writers, and through directories the daemon left without a search
     // bit, such as a repository snapshot's removal-slot guard in transit. See `removeDaemonHome`.
     removeDaemonHome(home);
@@ -879,7 +926,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   };
 
   const restart = async (envChanges: Record<string, string | undefined> = {}): Promise<void> => {
-    if (!exited) throw new Error("restart() is for a dead daemon - call crash() or shutdown() first");
+    if (!exited) throw new Error("restart() requires the previous daemon process to have exited");
     for (const [key, value] of Object.entries(envChanges)) {
       if (value === undefined) delete isolatedEnv[key];
       else isolatedEnv[key] = value;
@@ -893,12 +940,18 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     await awaitBoot();
   };
 
+  const waitForShutdown = async (): Promise<void> => {
+    const { code, signal } = exited ?? await new Promise<{ code: number | null; signal: string | null }>(resolve => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+    if (code !== 0 || signal !== null) {
+      throw new Error(`daemon did not shut down gracefully (code ${code}, signal ${signal}):\n${log}`);
+    }
+  };
+
   const shutdown = async (): Promise<void> => {
     if (exited) throw new Error("shutdown() requires a running daemon");
-    const gone = new Promise<void>((resolve, reject) => child.once("exit", (code, signal) => {
-      if (code === 0 && signal === null) resolve();
-      else reject(new Error(`daemon did not shut down gracefully (code ${code}, signal ${signal}):\n${log}`));
-    }));
+    const gone = waitForShutdown();
     child.kill("SIGTERM");
     await gone;
   };
@@ -943,6 +996,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     startForeman,
     crash,
     shutdown,
+    waitForShutdown,
     restart,
     desktopLaunchConfig: () => {
       if (!exited) throw new Error("Crash the fixture daemon before transferring its home to Electron");

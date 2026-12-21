@@ -1,5 +1,6 @@
 import { BrowserWindow, screen, type BrowserWindowConstructorOptions, type Rectangle } from "electron";
-import { setVoiceConfirmationFocus } from "./menu.ts";
+import type { VoiceFocusHostId } from "../shared/voice-focus-runtime.ts";
+import { registerVoiceFocusHost, setVoiceFocusHostVisible } from "./menu.ts";
 
 export type VoiceSurface = "pill" | "popover";
 
@@ -22,20 +23,28 @@ export function attachVoiceWindow(win: BrowserWindow, surface: VoiceSurface, tra
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, url) => { if (url !== targetUrl) event.preventDefault(); });
   const contents = win.webContents;
-  const focusConfirmation = () => {
+  const host: VoiceFocusHostId = surface === "pill" ? "floating-pill" : "floating-popover";
+  const unregisterFocus = registerVoiceFocusHost(host, (cardId?: string) => {
     if (win.isDestroyed() || !win.isVisible()) return;
     win.show();
-    contents.send("voice:focus-control");
-  };
-  win.on("hide", () => setVoiceConfirmationFocus(focusConfirmation, false));
-  win.once("closed", () => setVoiceConfirmationFocus(focusConfirmation, false));
+    contents.send("voice:focus-control", cardId);
+  });
+  win.on("hide", () => setVoiceFocusHostVisible(host, false));
+  win.once("closed", () => {
+    setVoiceFocusHostVisible(host, false);
+    unregisterFocus();
+  });
   win.setIgnoreMouseEvents(true, { forward: true });
   contents.ipc.on("voice:pointer", (event, inside) => {
     if (event.senderFrame === contents.mainFrame && typeof inside === "boolean") win.setIgnoreMouseEvents(!inside, { forward: true });
   });
   contents.ipc.on("voice:layout", (event, height, history) => {
     if (event.senderFrame !== contents.mainFrame || !Number.isFinite(height)) return;
-    if (height <= 0) { win.hide(); return; }
+    if (height <= 0) {
+      setVoiceFocusHostVisible(host, false);
+      win.hide();
+      return;
+    }
     const tray = surface === "popover" ? trayBounds() : undefined;
     const display = tray ? screen.getDisplayMatching(tray) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const area = display.workArea;
@@ -56,6 +65,6 @@ export function attachVoiceWindow(win: BrowserWindow, surface: VoiceSurface, tra
     contents.send("voice:hit-test", (cursor.x - x) / zoom, (cursor.y - y) / zoom);
     if (history === true && surface === "popover") win.show();
     else if (!win.isVisible()) win.showInactive();
-    setVoiceConfirmationFocus(focusConfirmation, history !== true);
+    setVoiceFocusHostVisible(host, history !== true);
   });
 }

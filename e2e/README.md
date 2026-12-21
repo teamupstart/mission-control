@@ -57,6 +57,15 @@ install` is run by everyone and this suite is not - fetching ~150MB of Chromium 
 contributor who only ever runs `npm test` is a tax on the common path. CI installs it as its
 own step for the same reason, and skips it on the Node version that does not run this suite.
 
+## Factory Droid live output (offline)
+
+`factory-dispatch.spec.ts` uses a private test bundle to stand in for the unmet release
+check and a fake Droid on the documented JSON-RPC transport. It checks that the shipped
+bundle still refuses Dispatch, then reopens a live reply in another page and observes
+output before a terminal failure. The approval remains in Attention. No real API key or
+model turn is used. Set `MC_E2E_EVIDENCE=1` to save the live and confirmed-result captures
+under `e2e/.artifacts/factory-live-activity/`.
+
 ## The development dashboard
 
 `dist/` is the default and stays the default: it is what an installed Mission Control serves.
@@ -134,12 +143,26 @@ boot's Setup and model-catalog probes running in the daemon, multiplying subproc
 work across four workers. `fixture-startup.spec.ts` measures one application navigation while
 checking that the ordinary dashboard preferences still apply.
 
+`live-duration.spec.ts` keeps the dashboard open across the daemon restart. Before clicking
+**Dispatch**, it waits for the new Pi session in the Fleet rail and checks that the fixture's
+stored flags have removed Inbox and Achievements from the title bar. The row proves the
+dashboard received data from the restarted daemon. The toolbar checks cover the controls
+whose disappearance can move Dispatch during the click after a reload.
+
 cmux `capabilities` and Herdr `status server --json` are native CLI health reads. Their fixture
 entry points answer through a small shell launcher; recorded terminal commands and Herdr's
 socket server still run through the existing Node runtime. Herdr's runtime and health reply
 share generated version/protocol metadata. Production probe deadlines remain unchanged.
 `test/e2e-native-terminal-probes.test.ts` drives the production adapters with JavaScript
 startup deliberately refused, covering ready, stopped, denied and incompatible states.
+
+Herdr Desktop is pinned to missing paths for every daemon. A spec opts into the fakes with
+`daemonEnv: { MC_E2E_HERDR_DESKTOP: "1" }`, and adds `MC_E2E_HERDR_DESKTOP_WINDOW: "closed"` to
+start with the window closed. `fake-herdr-desktop.cjs` is installed as `fake-herdr-app` (the CLI
+the daemon execs) and `fake-hc` (the core, started by the fixture on `$MISSION_HOME/hc.sock`). The
+core owns the window, spaces and terminals; the CLI forwards its argv to it. Every app call and
+core request is appended to `herdr-desktop.jsonl` in the record directory, and both refuse a
+socket outside `MISSION_HOME`. `specs/herdr-desktop-backend.spec.ts` drives it on macOS.
 
 An SDK invocation count must be attributed to the selected conversation's checkout. A model
 catalog refresh also starts an SDK subprocess in the temporary directory; it is not a session
@@ -161,6 +184,28 @@ boots once kept a whole shard of daemons from answering `/api/health` in 30 seco
 memory mount or a runner short of disk would otherwise put a "Disk space is running low"
 banner over the layout geometry specs measure. Specs about that warning set their own floor.
 See [Test temp directories](../docs/test-temp-dirs.md#the-e2e-root-lives-in-memory-on-linux).
+
+Copilot and Achievements are on by default, and each runs background work every spec would
+otherwise share: Copilot a fake model session whose task and session every `/api/tasks` and
+`/api/sessions` read would see, Achievements a tracker whose ribbons and level-up dialog can land
+over what a spec clicks. Voice adds call signs, changes inbox labels and adds controls even
+without a listener. Each fixture daemon starts with all three switched off,
+through `MISSION_FEATURE_FLAGS_SEED` (`FIXTURE_FEATURE_FLAGS_SEED` in `fixtures/daemon.ts`,
+[configuration](../docs/configuration.md#configuration)). They are stored as an operator's off
+is, so the Feature flags panel lists them as switched off and Enable all asks before turning them
+on. A spec about one of these features switches it on. A spec about what an untouched install gets, or about the
+Feature flags panel itself, sets `test.use({ shippedFlagDefaults: true })`, which seeds nothing.
+A spec about the first enable's backfill seeds its history through `startOnHistory` in
+`fixtures/achievements.ts`. Guided tours in Setup is not seeded: a spec that starts a tour from
+the sidebar's Help & tours links calls `pinSidebarTourLinks` in `fixtures/tours.ts`.
+
+A timed live run's window counts from process start, so a restarted fixture daemon on a loaded
+runner can spend most of a short window booting. In two failing CI jobs the timed restart took
+7.5 to 9.5 seconds to listen, and a 12-second window expired before the Pi session that should
+hold it open had launched; the daemon drained with nothing in flight and exited. A spec that
+needs a drain while work is running opens a long window with `fixtures/daemon-uptime-step.mjs`
+in `NODE_OPTIONS`, waits for the work, checks the run is still `live`, and then writes a step
+in milliseconds to `step-daemon-uptime` in the daemon home to move its uptime past the deadline.
 
 The native-probe fixture test asserts the production one-second probe request separately from
 its bounded child execution budget. It verifies JavaScript refusal and status classification,
@@ -190,6 +235,26 @@ submitted to workflow personas.
 Video is off. Recording it cost 16s of every CI shard whether or not anything failed, and it
 showed nothing the trace does not already replay. A failure still leaves a trace and a
 screenshot; open the trace with `npx playwright show-trace`.
+
+### Desktop quit after a timed live run
+
+`live-duration-desktop.spec.ts` starts the production Electron shell with an isolated daemon
+and a scripted Pi turn waiting for an answer. The window remains open through expiry. After
+the test answers the question, it verifies the scripted reply was saved, the daemon logged
+its orderly shutdown, and the Electron process exited. Run under a desktop session or
+`xvfb-run` on Linux. Set `MC_E2E_EVIDENCE=1` to capture the window during drain.
+The same spec verifies that an invalid duration shows a startup error and leaves the
+owned daemon stopped.
+
+### Closing a source item on backlog delete
+
+`backlog-delete-close-source.spec.ts` exercises the `backlog-delete-close-source` preview flag
+with fake `gh` and `acli` fixtures (no real tracker traffic and no model tokens): flag-off
+immediate delete, live toggle on, local-only deletion with deduplication preserved, GitHub close
+with and without a reason across the Backlog editor and Sitrep, Jira live and unlisted
+transitions, partial failure and unknown-outcome recovery across reload without duplicate
+writes, idempotent repeat replay, and read-only or removed sources. With `MC_E2E_EVIDENCE=1`,
+screenshots land in gitignored `e2e/.artifacts/backlog-delete-close-source/`.
 
 ### Accepting a desktop update during a workflow check
 
@@ -578,6 +643,34 @@ env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
   e2e/specs/native-worktree-dispatch.spec.ts \
   --workers=1 --reporter=list \
   | tee e2e/.artifacts/native-worktree-dispatch/focused-playwright-transcript.txt
+```
+
+### Automatic worktree cleanup
+
+`e2e/.artifacts/automatic-worktree-cleanup/` carries four frames of Settings > Worktrees >
+Automatic cleanup against the isolated daemon:
+
+- `00-retention-question.png`: choosing Dry run while it is unanswered asks whether Dry run and
+  Off also pause task worktree retention, and saves nothing until it is answered;
+- `01-dry-run.png`: a Dry run that would reclaim a clean orphaned checkout, a check residue, a
+  finished check's worktree Git still registers, a dead registration and an empty pool folder. It skips an orphan holding a file no commit has,
+  marked **needs you**, and a folder changed in the last ten minutes;
+- `02-on.png`: the same sweep in On, with four items in the holding area, the registered check
+  worktree moved there with Git, and the orphan with uncommitted work untouched;
+- `03-restored.png`: after **Restore** put the orphaned checkout back whole.
+
+The spec builds real leftovers in real Git repositories and needs no agent. Each automatic
+removal re-reads process occupancy before, during and after its move, so a sweep takes tens of
+seconds. Regenerate with:
+
+```sh
+mkdir -p e2e/.artifacts/automatic-worktree-cleanup
+set -o pipefail
+env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
+  --config e2e/playwright.config.ts \
+  e2e/specs/automatic-worktree-cleanup.spec.ts \
+  --workers=1 --reporter=list \
+  | tee e2e/.artifacts/automatic-worktree-cleanup/focused-playwright-transcript.txt
 ```
 
 ### Task worktree retention
@@ -2164,6 +2257,7 @@ on the fake so that regression is caught rather than invoiced.
 | `HOME` | Claude transcripts derive from `homedir()`; without this the fake writes into the operator's real `~/.claude` |
 | `MISSION_WORKSPACE_DIRS` | repo discovery sees only the seeded fixture repo |
 | `MC_E2E_USE_REPO_INDEX_DEFAULTS=1` | opt-in fixture flag that removes every supported workspace override, so Settings repository-index specs exercise the config-backed shipped defaults |
+| `MC_E2E_HOME_OUTSIDE_STATE=1` | opt-in fixture flag that gives the daemon an OS `HOME` of its own, beside `MISSION_HOME` rather than equal to it, with the seeded workspace at `~/workspace` inside it. Without it the workspace sits inside the state directory, which Trusted folders refuses, so a fresh install trusts no default folder. With `MC_E2E_USE_REPO_INDEX_DEFAULTS=1` it reproduces a real fresh install, whose existing default folders are trusted silently (`trusted-folders-defaults.spec.ts`) |
 | `MISSION_CLAUDE_BIN` / `CODEX` / `PI` | every agent launch hits a fake |
 | `MISSION_GH_BIN` | every `gh` call hits a fake. Not about cost: `gh issue create` **publishes** to a repository other people watch, and on a machine where `gh` is signed in an unfaked binary would file a real issue on every run of the push spec. The same override covers the two write-back verbs, and it has to: `gh issue comment` posts on a thread somebody is watching and `gh issue close` moves their work, and neither is undone by deleting a row in the daemon's ledger |
 | `MC_E2E_GH_WRITEBACK` | where that fake reads its scripted write-back answers from (see `writeGhWritebackScript`). Set for every daemon, so a spec only has to write the file; absent content means both verbs succeed, which is what every spec that never turns a source's write-back switches on already expects |
@@ -2207,6 +2301,25 @@ pipeline worker and an ordinary agent in the repository root beside it. Its pipe
 then visible either way, so the default-off admission of pipeline workers is covered by
 `test/discovery-admission.test.ts` rather than by that spec. `external-sessions-setting.spec.ts`
 covers the setting itself.
+
+**The `daemon` fixture also seeds an off for the three inbox flags** (`inbox-title-bar`,
+`inbox-file-previews` and `inbox-launch-failures`, listed as `LEGACY_INBOX_FLAGS` in
+`fixtures/test.ts`), through the same `MISSION_FEATURE_FLAGS_SEED` as Copilot and Achievements
+above. They ship on by default, but the suite was written while they were previews: about sixty
+specs open the inbox through the `to answer` and `to read` title-bar segments the Inbox mark
+replaces, or expect a checkout link in a question to open Files. Each test therefore starts as an
+operator who switched them off, and a spec that turns one on says so with its own write. A spec
+that owns the new inbox sets `test.use({ legacyInbox: false })`, or `shippedFlagDefaults: true`
+when it also asserts that no choice is stored at all. `inbox-default-on.spec.ts` covers that
+shipped default: the Inbox mark, <kbd>i</kbd>, Settings > Inbox, the three rows under Advanced, a
+live off, and an upgraded install keeping reports out of the inbox. The seed is stored before the
+first page loads, so it holds for the `dashboard` fixture, a raw `page` and a desktop window
+alike; it applies only to a fresh database, so a spec that rewrites the stored flags replaces it.
+Until the stream's first message arrives the dashboard resolves each flag from its registry stage,
+so it first draws the default-on Inbox mark and then the title bar without it. The `dashboard`
+fixture waits for the mark to go (`waitForSeededFlags`) before a spec runs, and a spec that
+reloads the page and clicks at once calls it too: on a slow runner a click in that redraw is lost.
+When the flags are retired, the pin goes and those specs move to the Inbox mark.
 
 `startDaemon()` then verifies two things before any test runs, because the whole isolation
 story is worthless if the daemon under test is not the one it thinks it is:
@@ -2270,10 +2383,71 @@ roles, labels, and placeholders. Never add `data-testid`.
    guaranteed close, not for the timeout. `test/e2e-daemon-db-access.test.ts` fails the build
    if any spec opens the file directly, because the author who does will not see it any other
    way.
+9. **Hold or act on one request with `routeOnce`, not `page.route(url, handler, { times: 1 })`.**
+   A route registered with `times` is removed the moment its count is spent, and Playwright
+   then switches interception off for the whole page. A request the page starts while that
+   happens, such as the read a stream event makes it issue while the handler is still writing
+   to the daemon, can be left paused and never answered. Against a stub server, about one
+   round in eight left that read pending, and `specs/route-once.spec.ts` shows `routeOnce`
+   leaving none of 30. `routeOnce` in `fixtures/route-once.ts` runs the handler for the first
+   match and passes the rest on. It fixed `voice-conversation.spec.ts`'s muted-speaker switch,
+   where the speaker read after the 409 never completed on two main runs. The same switch-off
+   also drops a stub registered while it runs: Playwright clears interception without awaiting
+   it, and a `page.route` that reaches its server first is lost when the clear finishes. In
+   `focused-inbox-summaries.spec.ts` the `read-batch` 503 registered right after a spent
+   `times: 1` reply stub went to the daemon and really marked the group read, on PR and main
+   runs alike. Register each stub in a sequence with `routeOnce`. A route that must stop
+   applying after its first use can still use `times` only when nothing else is in flight and
+   no route is registered right after it.
+10. **Switch what a route answers with `routeSwitchable`, not `unrouteAll` and a new `route`.**
+   `page.unrouteAll({ behavior: "wait" })` empties the page's route list before it waits for
+   running handlers. When two matching requests are in flight, the first handler to finish has
+   Playwright switch interception off, which passes the second request on to the network while
+   its handler still runs. That handler's `route.fulfill` then fails with `Route is already
+   handled!` and the page reads the unmodified response. A dashboard often has two reads of one
+   URL open, because a stream event reads again while a reload's read is still open.
+   `workflow-next-move.spec.ts` failed this way on two main runs. `routeSwitchable` in
+   `fixtures/switchable-route.ts` keeps one route for the page's life and answers each request
+   with the override in force when it arrived. Its `use(null)` passes later requests through
+   and waits for the ones still being answered. `specs/switchable-route.spec.ts` holds two reads
+   across a switch. The `unrouteAll` version failed every round of it.
 
 Each test gets its own daemon (`fixtures/test.ts`). That costs about a second and a half and
 buys independence: a spec asserting "exactly one session on the fleet" must not silently
 depend on running before the spec that dispatches a second.
+
+## Japanese playback captions
+
+The unspaced Japanese case in `voice-answer-length.spec.ts` replays measured native
+timing reports through the daemon. To refresh them on an Apple silicon Mac with
+Kyoko installed, set `MISSION_VOICE_MODEL_DIR` to the installed FluidAudio revision
+and run the following after building. The Node step removes the WAV padding chunk
+so the recording has the speech helper's 44-byte header. The Swift test writes
+both reports beside the WAV. With the variable set, Chromium checks that the
+listener received that recording and that all five segments appear during playback.
+
+```sh
+mkdir -p e2e/.artifacts/voice-answer-length
+export MC_E2E_JAPANESE_WAV="$PWD/e2e/.artifacts/voice-answer-length/kyoko.wav"
+say -v Kyoko --file-format=WAVE --data-format=LEI16@16000 -o "$MC_E2E_JAPANESE_WAV" 'テストは成功しました'
+node -e 'const fs = require("node:fs"), path = process.env.MC_E2E_JAPANESE_WAV
+const source = fs.readFileSync(path), data = source.indexOf("data", 36)
+if (data < 36) throw Error("Missing PCM data")
+const wav = Buffer.concat([source.subarray(0, 36), source.subarray(data)])
+wav.writeUInt32LE(wav.length - 8, 4)
+fs.writeFileSync(path, wav)'
+swift test --package-path native/voice-listener --filter ListenerTests.testPlaybackWordsUnspacedRecording
+npm run test:e2e -- voice-answer-length.spec.ts -g 'unspaced Japanese'
+unset MC_E2E_JAPANESE_WAV
+```
+
+## Packaged desktop probes
+
+Use [`launchTestElectron`](../test/helpers/electron-playwright.ts) when passing an explicit
+`executablePath` to Playwright for a packaged desktop spec or local probe. On macOS, Playwright
+skips its usual mock Keychain setup for a supplied executable. The helper passes the mock
+switch at launch so tests can exercise Electron's `safeStorage` without opening the login
+Keychain. Use a disposable app profile and state home for each launch.
 
 ## What this layer still cannot see
 

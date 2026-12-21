@@ -53,6 +53,8 @@ interface Rig {
   daemon: FakeDaemon;
   env: Record<string, string>;
   run: (...argv: string[]) => Promise<{ code: number; out: string; err: string }>;
+  /** Runs with extra terminal pieces on the io, as `main.ts` fills them in a terminal. */
+  runWith: (extra: Partial<CliIo>, ...argv: string[]) => Promise<{ code: number; out: string; err: string }>;
   cleanup: () => Promise<void>;
 }
 
@@ -75,15 +77,17 @@ async function rig(options: { version?: string; flag?: boolean } = {}): Promise<
     MISSION_MOD_SOURCE: source,
     MISSION_API_TOKEN: "fake-token",
   };
+  const runWith = async (extra: Partial<CliIo>, ...argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io: CliIo = { stdout: (t) => out.push(t), stderr: (t) => err.push(t), env, cwd: home, stdinIsTty: false, ...extra };
+    const code = await runCli(argv, io);
+    return { code, out: out.join(""), err: err.join("") };
+  };
   return {
     home, state, source, claude, daemon, env,
-    run: async (...argv) => {
-      const out: string[] = [];
-      const err: string[] = [];
-      const io: CliIo = { stdout: (t) => out.push(t), stderr: (t) => err.push(t), env, cwd: home, stdinIsTty: false };
-      const code = await runCli(argv, io);
-      return { code, out: out.join(""), err: err.join("") };
-    },
+    run: (...argv) => runWith({}, ...argv),
+    runWith,
     cleanup: async () => {
       await daemon.close();
       claude.cleanup();
@@ -187,8 +191,117 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
     assert.match(result.out, /ok {4}mod: installed the mod mission-controller@mission-control 2\.2\.0 at user scope/);
     assert.match(result.out, /- agents: step not available in this build/);
     assert.match(result.out, /- codex: step not available in this build/);
-    assert.match(result.out, /ok {4}doctor: all 16 checks passed/);
+    assert.match(result.out, /ok {4}doctor: all 18 checks passed/);
     assert.deepEqual(readdirSync(r.state), ["mod"]);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+/** The clone routes `mctl setup`'s repositories step talks to, with an empty index, answering as the daemon does with the preview on. */
+function offerCloneRoutes(r: Rig, index: string[] = []): void {
+  const folder = join(r.home, "code");
+  const job = (state: string) => ({
+    id: "j1", owner: "acme", name: "widgets", directory: folder, destination: join(folder, "widgets"), state, percent: state === "done" ? 100 : null,
+    phaseText: "", trust: "none", trusted: false, trustError: null, error: null, agentConfig: [], startedAt: 1, endedAt: state === "done" ? 2 : null,
+  });
+  r.daemon.override("GET /api/repos", () => ({ body: index }));
+  r.daemon.override("GET /api/repos/clone/config", () => ({ body: { directory: folder, source: "suggested", suggested: { path: folder, source: "fallback" }, indexManagedBy: null } }));
+  r.daemon.override("POST /api/repos/clone/resolve", () => ({ body: {
+    owner: "acme", name: "widgets", visibility: "public", isFork: false, parent: null, archived: false, diskUsageKb: 100, defaultBranch: "main",
+    viewerPermission: "READ", ownedByViewer: false, onDisk: null, destination: { directory: folder, path: join(folder, "widgets"), collision: null, alternative: null },
+  } }));
+  r.daemon.override("POST /api/repos/clone", () => ({ status: 202, body: { job: job("queued"), joined: false } }));
+  r.daemon.override("GET /api/repos/clones", () => ({ body: { jobs: [job("done")] } }));
+}
+
+const requested = (r: Rig, method: string, path: string) => r.daemon.requests.filter((q) => q.method === method && q.path === path);
+
+test("mctl setup in a terminal with nothing indexed offers a first clone and runs it with no trust", async () => {
+  const r = await rig();
+  try {
+    offerCloneRoutes(r);
+    const asked: string[] = [];
+    const answers = ["acme/widgets", "n"];
+    const result = await r.runWith({ stdinIsTty: true, ask: async (question) => { asked.push(question); return answers.shift() ?? null; }, sleep: async () => undefined }, "setup");
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.equal(asked[0], "No repository is indexed. Clone one now? Enter owner/name, or press Enter to skip: ");
+    assert.match(asked[1]!, /^Trust .*\/code\/widgets for Workflows\?/);
+    assert.deepEqual(requested(r, "POST", "/api/repos/clone").map((q) => { const { requestId, ...rest } = q.body as { requestId?: string }; assert.match(String(requestId), /^[A-Za-z0-9._-]{8,100}$/); return rest; }), [{ repository: "acme/widgets", directory: join(r.home, "code"), trust: "none" }]);
+    assert.match(result.out, /ok {4}repositories: cloned acme\/widgets to .*\/code\/widgets/);
+    assert.equal(requested(r, "POST", "/api/workflows/trust").length, 0, "answering n grants nothing");
+    // The step sits right after trust.
+    assert.ok(result.out.indexOf("trust:") < result.out.indexOf("repositories:") && result.out.indexOf("repositories:") < result.out.indexOf("skills:"));
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("Ctrl-C during the clone setup offered cancels it through the daemon and the step is skipped, not failed", async () => {
+  const r = await rig();
+  try {
+    offerCloneRoutes(r);
+    let fire: () => void = () => undefined;
+    let cancelled = false;
+    const folder = join(r.home, "code");
+    const job = (state: string) => ({
+      id: "j1", owner: "acme", name: "widgets", directory: folder, destination: join(folder, "widgets"), state, percent: state === "cloning" ? 30 : null,
+      phaseText: "Receiving objects", trust: "none", trusted: false, trustError: null, error: null, agentConfig: [], startedAt: 1, endedAt: state === "cancelled" ? 2 : null,
+    });
+    r.daemon.override("GET /api/repos/clones", () => {
+      // The first poll finds the clone running, and that is when the person presses Ctrl-C.
+      if (!cancelled) setTimeout(fire, 0);
+      return { body: { jobs: [job(cancelled ? "cancelled" : "cloning")] } };
+    });
+    r.daemon.override("POST /api/repos/clones/:id/cancel", () => { cancelled = true; return { body: { job: job("cancelled"), cancelled: true } }; });
+    const asked: string[] = [];
+    const answers = ["acme/widgets", "y"];
+    const result = await r.runWith({
+      stdinIsTty: true,
+      ask: async (question) => { asked.push(question); return answers.shift() ?? null; },
+      sleep: (ms) => new Promise((done) => setTimeout(done, Math.min(ms, 20))),
+      onInterrupt: (handler) => { fire = handler; return () => { fire = () => undefined; }; },
+    }, "setup");
+    assert.equal(result.code, 0, "a cancelled offer is a skip, so setup still succeeds: " + result.out + result.err);
+    assert.deepEqual(requested(r, "POST", "/api/repos/clones/j1/cancel").length, 1);
+    assert.match(result.out, /ok {4}repositories: the clone of acme\/widgets was cancelled; clone one with `mctl clone owner\/name`/);
+    assert.equal(asked.length, 1, "a cancelled clone is never offered trust");
+    assert.equal(requested(r, "POST", "/api/workflows/trust").length, 0);
+    assert.match(result.err, /Cancelling and removing the partial clone/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("mctl setup without a terminal never asks and never clones, and --off does not run the step", async () => {
+  const r = await rig();
+  try {
+    offerCloneRoutes(r);
+    const result = await r.runWith({ ask: async () => { throw new Error("must not ask"); } }, "setup");
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.match(result.out, /ok {4}repositories: no repository is indexed; clone one with `mctl clone owner\/name`/);
+    assert.equal(requested(r, "POST", "/api/repos/clone").length, 0);
+
+    r.daemon.requests.length = 0;
+    const off = await r.runWith({ stdinIsTty: true, ask: async () => { throw new Error("must not ask"); } }, "setup", "--off");
+    assert.equal(off.code, 0, off.out + off.err);
+    assert.doesNotMatch(off.out, /repositories:/);
+    assert.equal(requested(r, "GET", "/api/repos").length, 0);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("mctl setup with the clone preview off prints and reads nothing for the repositories step", async () => {
+  const r = await rig();
+  try {
+    // The preview off: the clone routes answer 404 with the feature, and the index is never read.
+    r.daemon.override("GET /api/repos/clone/config", () => ({ status: 404, body: { error: "This feature is disabled.", feature: "repository-clone" } }));
+    r.daemon.override("GET /api/repos", () => ({ body: [] }));
+    const result = await r.runWith({ stdinIsTty: true, ask: async () => { throw new Error("must not ask"); } }, "setup");
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.doesNotMatch(result.out, /repositories/);
+    assert.equal(requested(r, "GET", "/api/repos").length, 0);
   } finally {
     await r.cleanup();
   }
@@ -396,43 +509,25 @@ test("setup enables the preview and setup --off disables it without uninstalling
   } finally { await r.cleanup(); }
 });
 
-test("setup turns on the Claude Code launcher, and --off turns it off", async () => {
+test("setup turns on headless-mode alone, and --off turns it off", async () => {
   const r = await rig({ flag: false });
-  const launcherWrites = () => r.daemon.requests
-    .filter((q) => q.method === "PUT" && q.path === "/api/feature-flags" && (q.body as { id?: string }).id === "modv2-launcher")
-    .map((q) => (q.body as { enabled: boolean }).enabled);
-  try {
-    const setup = await r.run("setup");
-    assert.equal(setup.code, 0, setup.out + setup.err);
-    assert.match(setup.out, /ok {4}flag: the headless-mode preview flag is on; the Claude Code launcher is on/);
-    assert.deepEqual(launcherWrites(), [true]);
-    // The flag step calls the daemon the way every other mctl command does.
-    const writes = r.daemon.requests.filter((q) => q.method === "PUT" && q.path === "/api/feature-flags");
-    assert.ok(writes.length > 0 && writes.every((q) => q.headers["x-harness-surface"] === "cli"), "the flag step sends the CLI surface header");
-    // Already on: a second run reads it and writes nothing.
-    assert.equal((await r.run("setup")).code, 0);
-    assert.deepEqual(launcherWrites(), [true]);
-    const off = await r.run("setup", "--off");
-    assert.match(off.out, /the Claude Code launcher is off/);
-    assert.deepEqual(launcherWrites(), [true, false]);
-  } finally { await r.cleanup(); }
-});
-
-test("setup still turns the launcher on when headless-mode is already on", async () => {
-  // The two flags are independent: a headless-mode that already matches must not skip the launcher.
-  const r = await rig({ flag: true });
   const writes = () => r.daemon.requests
     .filter((q) => q.method === "PUT" && q.path === "/api/feature-flags")
     .map((q) => `${(q.body as { id: string }).id}=${(q.body as { enabled: boolean }).enabled}`);
   try {
     const setup = await r.run("setup");
     assert.equal(setup.code, 0, setup.out + setup.err);
-    assert.deepEqual(writes(), ["modv2-launcher=true", "modv2-keys=true"], "only the launcher and the shortcuts needed a write");
-    assert.match(setup.out, /ok {4}flag: .*the Claude Code launcher is on/);
-    // Now both match: nothing is written, and the message still names the launcher.
-    const again = await r.run("setup");
-    assert.deepEqual(writes(), ["modv2-launcher=true", "modv2-keys=true"]);
-    assert.match(again.out, /ok {4}flag: .*the Claude Code launcher is on/);
+    assert.match(setup.out, /ok {4}flag: the headless-mode preview flag is on/);
+    assert.deepEqual(writes(), ["headless-mode=true"], "the launcher and shortcuts have no flag of their own");
+    // The flag step calls the daemon the way every other mctl command does.
+    const all = r.daemon.requests.filter((q) => q.method === "PUT" && q.path === "/api/feature-flags");
+    assert.ok(all.length > 0 && all.every((q) => q.headers["x-harness-surface"] === "cli"), "the flag step sends the CLI surface header");
+    // Already on: a second run reads it and writes nothing.
+    assert.equal((await r.run("setup")).code, 0);
+    assert.deepEqual(writes(), ["headless-mode=true"]);
+    const off = await r.run("setup", "--off");
+    assert.match(off.out, /the headless-mode preview flag is off/);
+    assert.deepEqual(writes(), ["headless-mode=true", "headless-mode=false"]);
   } finally { await r.cleanup(); }
 });
 
@@ -442,7 +537,7 @@ test("setup reports an unauthorized preview flag change", async () => {
     r.env.MISSION_API_TOKEN = "wrong-token";
     const result = await r.run("setup");
     assert.equal(result.code, 1);
-    assert.match(result.out, /FAIL {2}flag: could not change the preview flags \(headless-mode, the launcher and the keyboard shortcuts\): HTTP 401/);
+    assert.match(result.out, /FAIL {2}flag: could not change the headless-mode preview flag: HTTP 401/);
     assert.equal((await r.run("doctor")).code, 1);
   } finally { await r.cleanup(); }
 });
@@ -522,7 +617,7 @@ test("doctor fails the token check when the daemon refuses the token the mod wou
     const refused = await r.run("doctor");
     assert.equal(refused.code, 1);
     assert.match(refused.out, /FAIL {2}token: the daemon refused the token in MISSION_API_TOKEN\n {8}fix: Unset MISSION_API_TOKEN, or set it to the token the running Mission Control uses/);
-    assert.match(refused.err, /1 of 16 checks failed/);
+    assert.match(refused.err, /1 of 18 checks failed/);
 
     // No token anywhere: named by the file the mod would read.
     delete r.env.MISSION_API_TOKEN;
@@ -1251,7 +1346,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const fresh = await r.run("doctor");
     assert.ok(lines(fresh.out).every(Boolean), fresh.out);
     assert.match(fresh.out, /FAIL {2}mod-current: cannot be checked: the mod is not installed/);
-    assert.match(fresh.err, /of 16 checks failed/);
+    assert.match(fresh.err, /of 18 checks failed/);
 
     // An unreadable listing.
     r.claude.update({ failures: { list: { exitCode: 1, stderr: "boom", times: 5 } } });
@@ -1264,7 +1359,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const none = await r.run("doctor");
     assert.ok(lines(none.out).every(Boolean), none.out);
     assert.match(none.out, /FAIL {2}mod-current: cannot be checked without claude/);
-    assert.match(none.err, /of 16 checks failed/);
+    assert.match(none.err, /of 18 checks failed/);
   } finally {
     await r.cleanup();
   }
@@ -1294,7 +1389,7 @@ test("an installed mod whose staged copy is missing or unreadable fails mod-curr
     }
     assert.match(missing.out, /ok {4}mod-enabled: /);
     assert.match(missing.out, /FAIL {2}mod-current: no staged mod at /);
-    assert.match(missing.err, /2 of 16 checks failed/, "mod-current and mod-calls both fail");
+    assert.match(missing.err, /2 of 18 checks failed/, "mod-current and mod-calls both fail");
   } finally {
     await r.cleanup();
   }
@@ -1629,7 +1724,7 @@ test("two overlapping setups share one install sequence: the stale build is unin
   }
 });
 
-test("an unexpected setup argument is reported with usage, and only --service is explained as the Foreman service", async () => {
+test("an unexpected setup argument is reported with usage, and --service installs nothing without --yes", async () => {
   const r = await rig();
   try {
     const typo = await r.run("setup", "--of");
@@ -1637,8 +1732,10 @@ test("an unexpected setup argument is reported with usage, and only --service is
     assert.match(typo.err, /unexpected argument --of\nusage: mctl setup/);
     assert.doesNotMatch(typo.err, /Foreman/, "a typo is not blamed on the Foreman service");
     const service = await r.run("setup", "--service");
-    assert.equal(service.code, 2);
-    assert.match(service.err, /unexpected argument --service \(the Foreman service is not available in this build\)/);
+    assert.equal(service.code, 1);
+    assert.match(service.out, /at every login, with no window open/);
+    assert.match(service.err, /Re-run with --service --yes/);
+    assert.equal((await r.run("setup", "--yes")).code, 2, "--yes alone is a usage error");
     assert.equal((await r.run("setup", "--off", "--of")).code, 2);
   } finally {
     await r.cleanup();

@@ -18,7 +18,7 @@ const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 const { closeDb, getTask } = await import("../src/server/db.ts");
 const { GRILL_FIRST_TASK_KINDS, taskGrillsFirst } = await import("../src/shared/task.ts");
 const { GRILL_SKILL } = await import("../src/shared/skills.ts");
-const { SkillsConfigPatchSchema } = await import("../src/shared/protocol.ts");
+const { SkillsConfigPatchSchema } = await import("../src/shared/skills-config.ts");
 const { PLAN_APPENDIX_MARKER, planContractAppendix } = await import("../src/server/plans/prompt.ts");
 const { PLAN_DECISIONS_TOOL } = await import("../src/server/plans/tools.ts");
 const { grillFirstMissionMcpTools, kindMissionMcpRequirement } = await import("../src/server/mission-mcp.ts");
@@ -466,7 +466,8 @@ test("a grill-first session's unbound round is accepted and returns the human's 
   ];
   const resolved = await app.request(`/api/reviews/${id}/resolve`, {
     method: "POST",
-    headers: authed,
+    // The operator's dashboard answers; the machine token would be refused as not the operator.
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     // What the decision form posts on Submit: the selections and the answer text built from them.
     body: JSON.stringify({ action: "answer", selections, response: formatResponse(decisions, selections, decisionLead("plan-decisions")) }),
   });

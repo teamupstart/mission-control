@@ -530,6 +530,14 @@ One receipt may cross submissions, and only one: the attempt a child segment nam
 cross-submission source would let a node activated on one evidence snapshot advance a graph
 running on another.
 
+The opt-in serial Local Inspector adds an attempt-local operation under the same
+submission. Its versioned digest binds repository, run, round, segment, node, attempt,
+comparison and publication tree, active artifact, Phase 1 inventory, policy, goal,
+prior issues, severity, prompt, execution and time allowance. Never reuse a unit
+across these boundaries. Each child has its own call and workload ID. All children
+share the attempt's Command claim. See [Checkpoints](../repository-review-workloads.md#checkpoints)
+for the serial Local Inspector publication rules.
+
 Criterion coverage follows the same evidence identity. One current mutable registration is keyed
 by `(note_key, client_criterion_id)` and carries the staged generation. Earlier versions may remain
 in the same staging table for sibling repositories after a scope change. Freezing selects one
@@ -723,7 +731,7 @@ that run is reviewed against the copy. The session Goal remains live and remains
 conversation's displayed objective; it is simply not what a review is judged by.
 
 The copy changes only when the operator approves a new intent (editable intent, behind the
-`editable-intent` preview). `workflow_runs.intent_json` and `run_criteria_json` stay write-once:
+`editable-intent` flag). `workflow_runs.intent_json` and `run_criteria_json` stay write-once:
 they are the intent the run was created with. Each later intent the operator applied to the run
 is a row of the append-only `workflow_run_intent_adoptions`, keyed by `(run_id, sequence)`: the
 full snapshot, its criteria once compacted, the change-log row that caused it, the actor, the
@@ -778,6 +786,8 @@ than by the code under review.
   fingerprint, and derived criteria stay frozen. Personas apply an explicit answer to the
   requirement it changes. Workflow capture, judge reuse, and Foreman share one digest of the
   ordered decision records. The daemon validates it within the completion claim transaction.
+  A verified operational retry on the current recovery form stays in review history with
+  decision eligibility cleared. Extra text or a different form keeps normal eligibility.
   See [input-review eligibility and the freeze cutoff](../workflows.md#operator-decision-cutoff)
   and [Foreman's run selection](../foreman.md#workflow-decision-history).
 - **Direct run decisions use the same evaluation path.** The operator-only write records an
@@ -1333,10 +1343,10 @@ the instruction as one steering note with the rationale prefix `Kept by you:`, a
 operator-confirmed fields), and the refiner's `unclear` verdict under a stop-asking grant, which
 resolves as steering with the prefix `Kept automatically:` and no operator-confirmed fields. While
 an intent card is open for a conversation the refiner classifies nothing for it, and for a judged
-session with the preview on a `replace` or `unclear` verdict files a card instead of writing. A
+session with the flag on a `replace` or `unclear` verdict files a card instead of writing. A
 stop-asking grant or revoke writes its row directly through `insertSessionIntentChange`
 (`stop_asking_granted`, `stop_asking_revoked`, equal versions, clicked), from the card's answer
-or `setIntentStopAsking` in `src/server/intent/stop-asking.ts`. With the preview on, the accept
+or `setIntentStopAsking` in `src/server/intent/stop-asking.ts`. With the flag on, the accept
 route answers 409 while an intent card is open for the conversation.
 
 After an operator's edit or revert the session is sent an intent notice through
@@ -1654,7 +1664,8 @@ These rules hold across phases:
    `sdk_sessions` row carrying the task id; the task existing is never evidence. Later phases add
    columns with `addColumn` and an upgrade test.
 4. **Persona and instructions are standing instructions**, appended after repository standing
-   instructions by the composer at the dispatcher's one resident call site, recorded in
+   instructions and the preview's shared resident-only section by the composer at the
+   dispatcher's one resident call site, recorded in
    `session_standing_instructions` and replayed on resume.
 5. **Session control comes only from desktop Launch or Restart on new profile clicks.**
    `launchResident()` arms it, the launch route's `ResidentManager.launch` consumes it, and the Registry's existing grant is
@@ -1818,6 +1829,11 @@ A skin is CSS only, and it is added in four places:
    paint wrong on your background (inks, text on solid fills, the failure family, the
    canvas, the `--select-chevron` data URI). Add an `@import` for it to
    `src/web/skins/index.css` in registry order. Default has no file: it is `:root`.
+   The shared chrome roles that buttons, fields, menus and dialogs paint with
+   (`--primary-fill`, `--primary-ink`, `--control-surface`, `--surface-hover`,
+   `--dialog-surface`, `--dialog-border`, `--elevation-floating`, `--focus-ring` and their
+   siblings in `:root`) default to mixes of the palette above, so a skin restates one only to
+   look different from that default. The Orca skins restate them all.
 3. **Pass `test/skins.test.ts`.** Against `--bg`, `--panel` and `--panel-2`, `--fg`, `--muted`,
    `--dim`, `--working`, `--idle`, `--attention`, `--danger` and `--held` must clear 4.5:1 and
    `--exited` 3:1, and the swatches must equal the file's values. Fix the skin, never the

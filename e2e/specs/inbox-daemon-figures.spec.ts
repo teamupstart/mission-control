@@ -10,11 +10,11 @@ import type { Stall } from "../../src/shared/stall.ts";
 import type { MissionReport, Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with the `inbox-title-bar` preview on, the daemon computes the Inbox figure
+ * What is at stake: with the `inbox-title-bar` flag on, the daemon computes the Inbox figure
  * itself, so the desktop tray and dock can show it with no dashboard window open, and it is the
  * same number the dashboard's Inbox counts.
  *
- * - **No dashboard window.** The daemon's real stall detector raises a silent-working stall, a
+ * - **No dashboard window.** The daemon's real stall detector raises an unanswered escalation stall, a
  *   Stuck row. Subscribed to `/events` as the tray is, the spec snoozes that row: a counts event
  *   arrives one lower. Then, with no other request from the spec, the daemon's sweep clears the
  *   expired snooze and a counts event arrives one higher again.
@@ -22,14 +22,13 @@ import type { MissionReport, Session, Task } from "../../src/shared/types.ts";
  *   `inbox.asks`, with the dashboard's dismissals readable and the daemon not held.
  *
  * Real daemon, real detector, real sweep, real routes and the built dashboard; the agent is the
- * suite's fake, holding its first turn open so the session stays working and goes silent.
+ * suite's fake, settled idle with an unanswered Foreman escalation so the Stuck row belongs to the
+ * Inbox.
  */
 
-// A held first turn keeps the session working; a sweep every quarter second and three-second
-// snoozes let the spec wait out an automatic expiry.
+// A sweep every quarter second and three-second snoozes let the spec wait out an automatic expiry.
 test.use({
   daemonEnv: {
-    MC_E2E_HOLD_FIRST_TURN: "1",
     MISSION_SNOOZE_SWEEP_MS: "250",
     MISSION_ATTENTION_SNOOZE_DELAY_MS: "3000",
   },
@@ -83,7 +82,7 @@ async function openInbox(page: Page): Promise<Locator> {
 test("the daemon's Inbox figure follows a snooze and its automatic expiry on /events, and equals the To answer tab", async ({ daemon, browser }) => {
   test.setTimeout(300_000);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "inbox-title-bar", enabled: true }, "PUT");
-  await api(daemon, "/api/away", { detectStalls: true, stallWorkingMinutes: 1 }, "PUT");
+  await api(daemon, "/api/away", { detectStalls: true, stallEscalationMinutes: 1 }, "PUT");
 
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Quiet parser rewrite", intent: "quiet parser rewrite", kind: "ship",
@@ -93,14 +92,18 @@ test("the daemon's Inbox figure follows a snooze and its automatic expiry on /ev
   await expect.poll(async () => {
     session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id);
     return session?.agentSessionId ? session.state : null;
-  }, { timeout: 60_000 }).toBe("working");
+  }, { timeout: 60_000 }).toBe("idle");
   const id = session!.id;
+  await api(daemon, `/api/sessions/${encodeURIComponent(id)}/note`, {
+    disposition: "escalated",
+    brief: "Approve the parser rewrite?",
+  }, "PUT");
 
-  // The real detector raises the stall once the threshold's floor has passed.
+  // The real detector raises the escalation stall once the threshold's floor has passed.
   await expect.poll(async () => {
     const stalls = await api<Stall[]>(daemon, "/api/away/stalls");
     return stalls.find((s) => s.sessionId === id)?.kind ?? null;
-  }, { timeout: 200_000, intervals: [2_000] }).toBe("silent-working");
+  }, { timeout: 200_000, intervals: [2_000] }).toBe("escalated");
 
   // No page is open in this step: only the counts stream, as the tray subscribes to it.
   const stream = countsStream(daemon);
@@ -110,7 +113,7 @@ test("the daemon's Inbox figure follows a snooze and its automatic expiry on /ev
     expect(before.held).toBe(false);
     expect(before.asks).toBeGreaterThanOrEqual(1);
 
-    await api(daemon, "/api/attention/snoozes", { itemId: `stuck:${id}`, rule: "silent-working", delay: "15m" });
+    await api(daemon, "/api/attention/snoozes", { itemId: `stuck:${id}`, rule: "escalated", delay: "15m" });
     await expect.poll(() => stream.frames.at(-1)?.inbox?.asks, { timeout: 15_000 }).toBe(before.asks - 1);
     const snoozedAt = stream.frames.length;
 

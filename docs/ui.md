@@ -12,25 +12,58 @@ cannot act on the shortcut.
 
 A text box can own the shortcut for its own button while it has focus: in the attention inbox an
 open report's default is **Mark read**, but **Cmd+Enter** typed in its reply box sends the reply
-(or does nothing while the box is empty) rather than marking the report read. A box names its
+(or does nothing while the box is empty) rather than marking the report read. On the
+[Worktree cleanup](worktrees-and-checks.md#operator-attention) inbox card, destructive cleanup
+buttons never bind **Cmd+Enter**; typing a non-empty question illuminates **Respond with question**
+and binds **Cmd+Enter** to start the read-only inspection. Under
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a grouped multi-reply summary
+never binds **Cmd+Enter** to bulk **Mark N read**: expand **Show N originals** and select one
+original reply to bind **Cmd+Enter** and singular voice commands to that individual item. A box names its
 button with `data-dialog-default-button` set to the button's id; that button is not itself a
 `data-dialog-default`. [`src/web/lib/dialog-default.ts`](../src/web/lib/dialog-default.ts) holds
 the rule for which buttons the shortcut can press, shared by the overlay and the split inbox.
 
+# What's new cards
+
+After an upgrade, **What's new** presents eligible feature announcements as a centered
+layered card deck over the fleet, in the same space and modal style as the tour dialogs.
+When the tour picker or a guided tour is active (or another modal dialog owns the screen),
+the What's new deck stays parked behind it and surfaces automatically once that layer closes.
+Each card shows its release version, artwork, and position in the stack when multiple cards
+are unread. A released card appears automatically. If a feature has a flag, its card waits
+until you enable it. Turning the flag off hides the card without dismissing it.
+
+Choose **Dismiss** (or press **Escape** or **Cmd+Enter** / **Ctrl+Enter**) to retire the top
+card in every window and reveal the next card in the deck, keeping keyboard focus on the
+newly revealed card. When more than one card remains, **Dismiss all** retires all currently
+eligible cards in the stack at once without touching hidden flagged cards. Using a card's
+shortcut to Settings dismisses that card and navigates there; while Fleet reconnects,
+shortcuts are disabled until a fresh snapshot arrives, while **Dismiss** and **Dismiss all**
+remain available. Closing the app leaves unread cards for next time. A new installation skips
+all cards already released, even for features you enable later.
+
+The [registry](../src/server/whats-new-registry.ts) sets display order. Use the release
+version for `introducedIn` and the feature's registered id for `featureFlag`.
+For `illustration`, choose a shared card illustration such as `setup` or `voice`.
+[`CardIllustration`](../src/shared/card-illustration.ts) lists the supported values.
+Omit `illustration` to use the default work board.
+An optional `action` pairs a label with a target such as `settings/voice`. The shortcut appears only
+when the Settings category is available.
+
 # The Line (the pipeline strip above the fleet)
 
-Unless you switch it off, a strip sits above every fleet layout: **intake → backlog →
+When enabled in Settings, a strip sits above every fleet layout: **intake → backlog →
 working → review → decide → shipped**. Six stages, wired left to right, each carrying a
 glyph, a count and one sentence - the fleet's whole pipeline in one glance, in the order work
 actually moves through it. A stage turns **amber when it is waiting on you**, and the wire feeding it lights with it.
 
-It draws at one of two **densities**, or not at all, and the shipped default is the shorter one:
+It ships **Disabled** by default, and when enabled draws at one of two **densities**:
 
 | Density | Band | What it draws |
 |---------|------|---------------|
-| **Condensed** (default) | ~38px | One row of six segments: glyph, name, count. No sentences, no wires. Whatever is amber has its sentence promoted to the right of the row, beside that stage's glyph. |
+| **Disabled** (default) | none | No strip. The fleet starts directly under the top bar, except in a **Console** with no session rail to show (an empty fleet, or a filter that matches no session), where the stage dock sits there first. The **Board** keeps its Backlog column, and the **Console** carries the stage drawers in its rail instead (see [With the Line off](#with-the-line-off)). |
+| **Condensed** | ~38px | One row of six segments: glyph, name, count. No sentences, no wires. Whatever is amber has its sentence promoted to the right of the row, beside that stage's glyph. |
 | **Expanded** | ~86px | Two rows: the same six stages as cards, each with its sentence underneath, wired left to right. |
-| **Disabled** | none | No strip. The fleet starts directly under the top bar, except in a **Console** with no session rail to show (an empty fleet, or a filter that matches no session), where the stage dock sits there first. The **Board** keeps its Backlog column, and the **Console** carries the stage drawers in its rail instead (see [With the Line off](#with-the-line-off)). |
 
 The strip is `flex: none` inside a shell that does not scroll, so the **~47px** between the
 two is handed straight to the conversation pane below - about 11% more of the window on a
@@ -38,18 +71,26 @@ two is handed straight to the conversation pane below - about 11% more of the wi
 and each stage's sentence stays in its tooltip and in its accessible name.
 
 Fold it with the **caret at the right of the strip**, with <kbd>Shift+L</kbd> from the fleet,
-or from **Settings → Display → Top bar → The Line**. All three write one per-machine preference
+or from **Settings → Display → Top bar & Line → The Line** (or **Settings → Display → Top bar → The Line**
+when the default-on **Display settings hub** flag is switched off). All three write one per-machine preference
 (`app_config.ui.lineDensity`), so it survives a reload and cannot disagree with itself.
 The settings section draws a live preview of the strip at the selected density above the
 choices, so you can see what each one changes before leaving the page.
 
-**Disabled** is chosen only in Settings. The caret goes with the strip, and <kbd>Shift+L</kbd>
+**Disabled** is the shipped default and is switched on or off only in Settings. The caret goes with the strip, and <kbd>Shift+L</kbd>
 neither switches the Line off nor back on, so a stray keypress on the fleet cannot undo the
 choice. It is stored as its own preference (`app_config.ui.lineHidden`) beside the density,
 so switching the Line back on returns to the density it was switched off from, and an older
 build reading the same state simply draws the strip rather than failing to load your display
 preferences. The See work tour still shows the strip, condensed, for its first stop while the tour
 runs, without changing the stored preference.
+
+A profile saved before the Line shipped Disabled, whether it had the Line on or had never set it,
+is switched to Disabled **once**, the first time it opens on this build. The marker
+`app_config.ui.lineHiddenDefaultApplied` records that the reset ran, so a Line you turn back on in
+Settings afterwards stays on and is never reset again, and the reset leaves `lineDensity` as it
+was, so the Line returns at the density you last had. A new profile starts with the marker
+already set. It is a migration record rather than a setting: Settings and the API cannot write it.
 
 | Stage | The count is | The sentence says | Amber when |
 |-------|--------------|-------------------|------------|
@@ -65,16 +106,13 @@ because a Monday morning would otherwise read as zero on a fleet that shipped fo
 Friday, while the per-PR figure is **today's** - the only window `FleetCost` offers, and
 dividing a day's spend by a week's pull requests would mean nothing.
 
-**Review says its amber half as two numbers**, because one was a lie of aggregation. A fleet
-of 32 live runs where one wanted an answer and 31 were dead read as `32 waiting on you`, which
-is a figure nobody can act on - so it became the reason to ignore the strip rather than the
-reason to open it. It now reads `1 needs you · 31 stalled`: **needs you** is a run a person's
-answer still moves, **stalled** is a run that is `blocked` and will not resume from here. The
-two are mutually exclusive and add up to exactly the old single figure - a run that is both
-blocked *and* parked on your answer counts as **stalled**, because the attempts behind that
-question were cancelled when it blocked, so answering it moves nothing. The Review drawer's
-header prints the same two numbers from the same fold, and the stage stays amber while either
-is non-zero.
+**Review shows two attention counts**, such as `1 needs you · 31 stalled`. **Needs you**
+counts runs waiting for operator action outside the blocked state. **Stalled** counts all
+blocked runs, including [judge repair pauses](workflows.md#per-judge-repair-limits).
+For a judge repair pause, choose **Open run** in the Review drawer, then **Skip judge and
+continue** in Runs to resume. If a run blocked because its session disappeared, the pending
+session action was cancelled. Answering its old prompt leaves the run blocked. The Review
+drawer header shows the same counts, and the stage stays amber while either count is nonzero.
 
 **The strip never computes anything.** Every count, sentence and tone is folded on the daemon
 and pushed as one `line_summary` SSE event, change-gated exactly like the cost figures - so an
@@ -377,10 +415,10 @@ exactly as it found it. The chord is rebindable like every other shortcut
 (**Settings → Keyboard**); the search box at the top of the Settings rail opens the same
 palette, and shows the current chord as its hint.
 
-With the `inbox-title-bar` preview on, **Settings → Inbox** lists one checkbox per kind of inbox
+With the `inbox-title-bar` flag on (the default), **Settings → Inbox** lists one checkbox per kind of inbox
 row, each findable here by name and flippable from its row. See
 [Settings: Inbox](skills-and-settings.md#settings) and
-[Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview).
+[Inbox categories](attention-and-alerts.md#inbox-categories).
 
 Results are grouped by what pressing <kbd>Enter</kbd> will *do*, and every row wears a **kind
 chip** and a second line saying what the thing is, or what it is doing right now:
@@ -437,11 +475,11 @@ the provider registry behind the palette is built to take.
 
 ### Guided tours
 
-Open **Settings > Help & tours** to browse or start a tour. With the
-[Guided tours in Setup preview](feature-flags.md#guided-tours-in-setup) on, those links move to
-**Settings > Setup > Guided tours**. Setup opens on **Machine checks**. Select **Guided tours**
-or find it in the command palette to see an illustrated card for each available tour, its
-description and length. **Start** launches that tour directly. **Browse tours** opens the
+Open **Settings > Setup > Guided tours** to browse or start a tour. Setup opens on **Machine
+checks**. Select **Guided tours** or find it in the command palette to see an illustrated card for
+each available tour, its description and length. With
+[Guided tours in Setup](feature-flags.md#guided-tours-in-setup) switched off, the same links are
+under **Help & tours** at the foot of the Settings sidebar instead. **Start** launches that tour directly. **Browse tours** opens the
 picker with learning goals and the startup preference. Switching tabs keeps the selected
 machine checks in place.
 
@@ -453,7 +491,7 @@ available tour, the palette's **Do** group draws one command
 row per registered tour, and both hand the engine a tour id. There is no per-tour Settings
 row, palette provider, overlay, controller, or target registry.
 
-Three engine properties are worth stating because tours are written against them:
+Four engine properties are worth stating because tours are written against them:
 
 - **The engine's cursor is a stable stop id plus a beat, not an index.** Driver's own active
   index updates only after a transition commits, and React state can arrive inside that
@@ -466,6 +504,10 @@ Three engine properties are worth stating because tours are written against them
   they walk stops, while the progress rail counts stops - so a two-look stop reads as one step.
 - **A stop may deliberately have no target at all**, which renders a centered card that still
   offers Back, Next, and Exit tour.
+- **A target that mounts late still gets its spotlight.** Driver waits two seconds for a
+  stop's element and then shows the stop's fallback copy ("The run is opening"). When a target
+  registers after that, the engine re-shows the open stop if it can now frame it, so a surface
+  that is slow to load on a busy machine is not left behind its waiting copy.
 
 Semantic targets are namespaced by the tour that owns them (`see-work:line`), so two tours can
 want the same target name without either one spotlighting the other's. Each target declares
@@ -528,12 +570,11 @@ may have announced the tour meanwhile.
 It can only make a tour owed again, never mark one as seen, and a different browser does not
 see it.
 
-A tour whose entry needs a preview is offered only while that preview is on: **Practice voice**
-needs voice (`availableTourEntries` in `src/web/tour/entries.ts`), and the picker, the palette and
-Settings all list it from that one rule. Its announcement stays owed while voice is off, so the
-first picker opening with voice on makes it. The automatic opening also waits for the event
-stream's first snapshot, which carries the flags: deciding before it would read such a tour as
-unavailable and settle without announcing it.
+**Practice voice** appears in the picker, palette and Settings only when Voice is on
+(`availableTourEntries` in `src/web/tour/entries.ts`). While Voice is off, the announcement
+stays due until the first picker opening with Voice on. When a pending announcement depends on
+a feature flag, the startup picker waits for the first event stream snapshot. This lets it
+honor saved choices before it features a tour or records any announcements as seen.
 
 **Dismiss**, the close button, Escape, or the backdrop closes the picker for the current
 document. Refocusing, navigating, or reconnecting does not reopen it. **Browse tours** in
@@ -906,9 +947,12 @@ again for newly broken required rows. It links here, can be dismissed durably, a
 second probe or polling loop. The daemon binds dismissal to the displayed checks snapshot, so a
 tab cannot suppress a repair-regression sequence that another tab already observed.
 
-The same fleet has two supported shapes. **Settings → Display → Layout** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>)
-lets you switch live between them, and the choice persists per machine. A fresh install opens
-on **Board**; an install that already stored a layout keeps it:
+By default (**Display settings hub**, `display-settings-hub`, under **Settings → Feature flags → Advanced**), **Settings → Display** opens on a six-card overview hub summarizing your saved choices across **Theme & layout**, **Placement**, **Board cards**, **Conversation**, **Pause controls**, and **Top bar & Line** (with the flag off, Display keeps the stacked single-page layout and preserves all saved settings). Opening any card shows that surface's controls, with an **All Display** back button and a sibling switcher tablist across the top; <kbd>⌘K</kbd> search and anchor deep links jump straight into the owning sub-panel. Sub-panels with live previews redraw them as you change controls (Board cards, Conversation header, Working indicator, Top bar, and The Line), with preview placement varying by control: for example, Top bar and The Line sit above their controls, while Conversation header sits beside its checklist on wide panes and stacks under its heading at narrow widths. In **Pause controls**, toggling a checkbox changes the option's selected state and updates the controls shown on real cards and in the console, while each option's running and paused examples stay visible so you can still see how that control looks.
+
+The same fleet has two supported shapes. **Settings → Display → Theme & layout** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>,
+or **Settings → Display** under **Layout** when the **Display settings hub**
+flag is off) lets you switch live between them, and the choice persists per machine.
+A fresh install opens on **Board**; an install that already stored a layout keeps it:
 
 | Layout | Shape | Good for |
 |--------|-------|----------|
@@ -1301,8 +1345,8 @@ available:
   Stalled, and its card still draws the wait's deadline track. A resident shown in the residents drawer is not in the Idle column, so its stall stays an inbox
   row. The section is not framed by repository or by run. The Console
   rail marks the row **stalled** and shows the first fact beneath the session name. Selecting that row or
-  opening the Board card shows the full fact sheet and actions in the session detail. **Silent while working** and **Foreman escalation unanswered** stay inbox
-  rows, because neither describes a quiet idle session.
+  opening the Board card shows the full fact sheet and actions in the session detail. **Foreman escalation unanswered** stays an inbox
+  row while the session is not working, and Stuck rows are withdrawn as soon as their session enters `working` state (while **Silent while working** continues to drive desktop and Away stuck alerts).
 - **Residents glow and lead their column.** A [resident](residents.md#finding-a-resident)'s card
   has an outline and soft glow in its profile's color and a short label chip, and, when its
   profile pins it, it sorts first in its column ahead of free and held sessions. The Console rail
@@ -1336,9 +1380,10 @@ available:
   The [Residents drawer](residents.md#the-residents-drawer)
   matches live cards by their text, including the latest message and pending questions. A fact is
   searched even while its card item is hidden in **Settings → Display**. Other session cards
-  exclude the live activity ticker ("running Bash"). Every word of the query must appear, each in
-  any field, so `codex mission-control`
-  finds Codex cards in that repository. Because the backlog is searched too, `ghostty` finds the
+  exclude the live activity ticker ("running Bash"). Every word or double-quoted phrase of the
+  query must appear, each in any field, so `codex mission-control`
+  finds Codex cards in that repository and `"auth refresh"` requires that exact phrase within one
+  field. Because the backlog is searched too, `ghostty` finds the
   queued *P5: Ghostty terminal emulator adapter* whether or not any live session matches, and
   the board stays on screen to show it. Console draws no tasks, so there a query
   matching only backlog items correctly reads as "nothing matches".
@@ -1423,16 +1468,21 @@ or refusal belongs to the file and session it was sent from: it is shown only wh
 file is open and stays with it until dismissed or published again, so a request still in
 flight when you move on, or publish a second file, never replaces another file's result.
 
-- **Claude Code publishes a Claude artifact.** The prompt tells Claude to call its
-  `Artifact` tool with `file_path` set to the open file, and not to edit, rewrite,
-  reformat or copy it first. That tool reads its content only from `file_path`, so the page
-  on claude.ai is the file on disk. A new artifact is private to you until you share it
-  from its page header. Artifacts need a Pro, Max, Team or Enterprise plan, a claude.ai
-  sign-in rather than an API key, and the Anthropic API rather than Bedrock or Vertex. The
-  Agent SDK has them off by default, so Mission Control launches embedded sessions with
-  `CLAUDE_CODE_ARTIFACT=1` unless you set that variable yourself; `enableArtifact: false`
-  in your Claude Code settings still turns the tool off. When the tool is not available,
-  the prompt asks Claude to say so and stop rather than publish something else.
+- **Claude Code publishes a Claude artifact.** The prompt asks Claude to create a Claude
+  artifact from the file at the open file's path, and not to edit, rewrite, reformat or
+  copy it first. It names no tool: Claude picks whichever of its available tools creates a
+  Claude artifact from a local file, which may be Claude Code's built-in `Artifact` tool or
+  an artifacts MCP server's publish-from-file tool. It asks for a tool that reads the file
+  from its path rather than one that takes the page's text as an argument, and forbids
+  pasting, retyping or copying the content, so the page on claude.ai is the file on disk.
+  A new artifact is private to you until you share it from its page header. Artifacts need
+  a Pro, Max, Team or Enterprise plan, a claude.ai sign-in rather than an API key, and the
+  Anthropic API rather than Bedrock or Vertex. The Agent SDK has the built-in tool off by
+  default, so Mission Control launches embedded sessions with `CLAUDE_CODE_ARTIFACT=1`
+  unless you set that variable yourself; `enableArtifact: false` in your Claude Code
+  settings still turns that tool off. Only when the session has no way at all to create a
+  Claude artifact does the prompt ask Claude to say so and stop rather than publish
+  something else.
 - **Codex and Pi cannot publish.** The button is drawn disabled with the reason. OpenAI's
   nearest equivalent, Sites, is managed only from ChatGPT on the web or the desktop app, and
   a Sites deploy may change a project to make it deployable.
@@ -1501,7 +1551,7 @@ transcript goes; it stops early only if loading older messages fails or stops mo
 
 ## Resident name with call sign
 
-With the **Resident names on cards** preview (`resident-card-names`) on, **Settings → Display →
+With **Resident names on cards** (`resident-card-names`) on, as it is by default, **Settings → Display →
 Board card** offers the **Resident name with call sign** checkboxes. What they do to a resident's
 card is described under [Finding a resident](residents.md#finding-a-resident). The section's
 preview card follows the same voice rule as the Board: while voice can hear you it answers to the
@@ -1516,7 +1566,7 @@ in Board and Console.
 **Settings → Display → Board card → Call sign** chooses how a session card shows the name voice
 answers to while Always-on is listening or the Push-to-talk shortcut is held: **Subtitle line** (the default), **Trailing badge**,
 **Leading chip**, **Edge tab** or **Off**. The card keeps the session's title in every style. It is
-offered while the Voice addressing preview is on, and a second preview card redraws as you pick.
+offered while the Voice addressing flag is on, and a second preview card redraws as you pick.
 See [Call signs on cards](voice.md#call-signs-on-cards). The attention inbox does not follow this
 choice: its rows and headers name the session and draw the call sign beside it in one fixed
 layout, described in [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
@@ -1572,6 +1622,8 @@ when the skin was chosen in a browser tab and the desktop app has never run.
 | **Paper** | light | Warm cream and ink, tuned for long reading. Headings, card titles and the Line's stage names are set in a serif. |
 | **Blueprint** | dark | An engineering drawing: deep cobalt surfaces with a faint 20px drafting grid behind the panels, crisp light linework, and headings in upper-case monospace. |
 | **Neon Dusk** | dark | A late-night synth palette: violet surfaces on a violet-to-indigo backdrop, and a magenta glow on the board's keyboard cursor, on a session tile or Line stage that needs you, and on a focused text field. Some tiles keep what they already draw in place of it: a resident's tile its own marker glow, selected or not; an expanded workflow tile that needs you its ring; and the tile a drag is aimed at its drop highlight. The Dispatch button is a magenta-to-cyan gradient. Foreman, cost and held sessions read magenta. |
+| **Orca Dark** | dark | Quiet achromatic dark chrome after Orca IDE: near-black canvas, neutral grey panels and hairlines on a flat backdrop, and a light monochrome primary button. Colour is kept for session state. |
+| **Orca Light** | light | The same quiet chrome in light: white surfaces on a light grey frame, crisp grey hairlines, and an ink-black primary button. Its state colours are deepened so each still reads on white. |
 
 A skin is CSS only. It changes how the dashboard looks, never what it shows: no skin adds,
 hides or reorders a control, and every session-state colour keeps its meaning. A skin never
@@ -1585,6 +1637,13 @@ not followed; a skin is always an explicit choice. A skin chosen in one browser 
 another open tab on its next reload. Every skin's text and state colours meet WCAG contrast
 on the surfaces they are drawn on; [Adding a skin](agent-guides/change-contracts.md#adding-a-skin)
 states the contract.
+
+Every skin shares the same controls. Buttons, fields, dropdowns, context menus, tooltips,
+toasts and dialogs use neutral hairline borders and a neutral hover wash, and floating
+surfaces sit on one soft shadow. Each skin paints them in its own palette. The primary button
+takes its skin's primary colour: blue in Default, Daylight, Paper, Blueprint and Neon Dusk, and
+monochrome in the two Orca skins. Text is set in Geist, which ships with the dashboard, so it
+renders offline without requesting a font.
 
 ## Message formatting
 
@@ -2210,7 +2269,7 @@ names the layouts where a shortcut's target exists:
 | <kbd>⌘</kbd><kbd>K</kbd> | Open [the palette](#the-palette-k) over workflows, runs, ensembles, Personas, actions, missions, live residents and settings - it opens where you are and never navigates to open; press again to close | Anywhere |
 | <kbd>⇧</kbd><kbd>F10</kbd> or the Menu key | Open the [context menu](#context-menus) for the focused item or text field | Anywhere |
 | <kbd>e</kbd> | Open the [attention inbox](attention-and-alerts.md) from the Board when **to answer** is shown. From an open conversation, start at its first pending question in the inbox, or open the inbox at the top if that conversation has no question there. When the inbox shortcut is unavailable, the key still reaches the session review queue or a resident in the drawer that needs you. | Board with items to answer, a conversation with inbox items available, or a session or resident waiting for input |
-| <kbd>i</kbd> | Open or close the [Inbox](attention-and-alerts.md#inbox-in-the-title-bar-preview). From a conversation it opens on that session's first pending item, or at the top row if it has none. Does nothing while you type or while another dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, with the `inbox-title-bar` preview on |
+| <kbd>i</kbd> | Open or close the [Inbox](attention-and-alerts.md#inbox-in-the-title-bar). From a conversation it opens on that session's first pending item, or at the top row if it has none. Does nothing while you type or while another dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, while the `inbox-title-bar` flag is on (the default) |
 | <kbd>Shift+C</kbd> | Open or close the [Copilot console](copilot.md#the-console), with the caret in its message box; <kbd>Esc</kbd> inside it closes it and puts focus back. Does nothing while you type, while renaming or while a dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, with the `copilot` preview on |
 | <kbd>J</kbd> / <kbd>↓</kbd>, <kbd>K</kbd> / <kbd>↑</kbd> | Open the next or previous row of the [attention inbox](attention-and-alerts.md). Works from the tabs, the list, the pane and the Close button, and focus follows to the selected row; not while you type, with a modifier held, or in a control that uses the arrows itself | The open attention inbox |
 | <kbd>v</kbd> | On the **Board** overview, show the selected card's full workflow or collapse it back to the active-rung preview. This is the keyboard equivalent of **Show full workflow** / **Collapse workflow** and never opens Conversation or another session-detail tab. Unclaimed while **Workflow details** is unchecked, which is how it ships - there is no disclosure to drive | Selected Board card with a workflow, with **Workflow details** on |
@@ -2367,6 +2426,12 @@ instead.
 ## Voice in the dashboard
 
 With Voice addressing enabled, the bottom status line shows the live mode. Settings > Voice lets you record a system-wide mute hotkey and enable Auto-mute on calls. If macOS refuses a shortcut, the warning names the previous shortcut that still works. If no shortcut was registered, the warning reads “No hotkey is in force.” Hold the shortcut during call auto-mute to talk. Under **Spoken replies**, the Voice picker names the voice that will speak or explains how to enable playback. Play sample auditions that voice. Selecting a Mission Control voice or pressing Download fetches the shared voice model. The panel also offers four additional indicator styles, previews of all four active modes, and the Recently heard diagnostics. Each indicator controls the same daemon mute state across windows. See [Voice](voice.md).
+
+### Inbox voice hint placement
+
+On Inbox question and plan cards, voice hints appear below the action buttons. The Voice guide covers
+[answering questions](voice.md#answer-a-question-by-voice) and
+[filling out plans](voice.md#fill-a-plan-form-by-voice).
 
 ### Voice confirmation cards
 

@@ -18,7 +18,7 @@ export async function parseBody<S extends ZodTypeAny>(
    * all's holds launches - a garbled request must not quietly become the default action. An
    * absent or empty body still reads as `{}`.
    */
-  options: { strict?: boolean } = {},
+  options: { strict?: boolean; utf8?: boolean } = {},
 ): Promise<
   | { ok: true; data: TypeOf<S> }
   | {
@@ -30,13 +30,15 @@ export async function parseBody<S extends ZodTypeAny>(
   }
 > {
   let raw: unknown = {};
-  if (options.strict) {
+  if (options.strict || options.utf8) {
     let text: string;
     try {
-      text = await c.req.text();
+      text = options.utf8
+        ? new TextDecoder("utf-8", { fatal: true }).decode(await c.req.arrayBuffer())
+        : await c.req.text();
     } catch {
       // Not the same as an empty body: a body that could not be read must not become `{}`.
-      const error = "the request body could not be read";
+      const error = options.utf8 ? "the request body must be valid UTF-8" : "the request body could not be read";
       return { ok: false, error, res: c.json({ error }, 400) };
     }
     if (text.trim() !== "") {

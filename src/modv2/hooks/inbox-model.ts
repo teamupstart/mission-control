@@ -99,7 +99,7 @@ export function autopilotOn(item: Pick<HomeDispatchInboxItem, "state">): boolean
  *   banner and two here.
  * - **Running** sessions are the remaining non-resident active sessions (`isActiveSession`), most recently
  *   changed first, or oldest launch first while the keyboard shortcuts number them (`launchOrder`).
- *   Backlog, finished, failed and orphaned tasks are left out.
+ *   Backlog, failed and orphaned tasks are left out, and so are finished ones.
  * - **Backlog** is the remaining non-resident tasks that have not started (`isBacklog`): autopilot on
  *   first, in the queue's order, then autopilot off, most recently changed first.
  * - **Residents** are the resident runs still looping and not already in Needs you, in the daemon's
@@ -107,15 +107,20 @@ export function autopilotOn(item: Pick<HomeDispatchInboxItem, "state">): boolean
  */
 export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">, residents: readonly HomeDispatchResident[], options: GroupOptions = {}): InboxSections {
   const byId = new Map(inbox.items.map((item) => [item.taskId, item]));
-  const needing = new Set(inbox.needsYou);
+  // A retro's memory review is answered in the retro band above the prompt (`retro-band.ts`), so it is
+  // not listed here: the daemon marks it (`pending.retroReview`), and the dashboard still answers it.
+  const inRetroBand = (id: string): boolean => byId.get(id)?.pending?.retroReview === true;
+  const needing = new Set(inbox.needsYou.filter((id) => !inRetroBand(id)));
 
   const needsYou = inbox.needsYou.flatMap((id) => {
     const item = byId.get(id);
-    return item ? [item] : [];
+    return item && !inRetroBand(id) ? [item] : [];
   });
 
+  // The worker that filed a retro's review is still a live session, so it keeps its row on Running while the
+  // review waits in the band: otherwise it would be listed nowhere.
   const sessions = inbox.items
-    .filter((item) => !needing.has(item.taskId) && !item.resident && isActiveSession(item))
+    .filter((item) => !needing.has(item.taskId) && !item.resident && (isActiveSession(item) || (inRetroBand(item.taskId) && item.runtime !== null)))
     .sort(options.launchOrder ? byLaunch : (a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
 
   const backlog = inbox.items
@@ -175,6 +180,15 @@ export function approvable(item: HomeDispatchInboxItem): item is HomeDispatchInb
   return item.pending !== undefined && !item.pending.dashboardOnly && item.pending.kind === "plan" && Boolean(item.pending.revisionHash);
 }
 
+/**
+ * Whether the run's card has a fix the person can run from the pane. The one test for "this card
+ * needs attention for its run": a spent repair budget is a warning only when something can be done
+ * about it here.
+ */
+export function hasRunnableFix(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "fixes"> | undefined): boolean {
+  return (run?.fixes ?? []).some((fix) => fix.runnable);
+}
+
 /** The first eight characters of a plan revision, as v1 names one to the person. */
 export function shortRevision(revisionHash: string): string {
   return plain(revisionHash).slice(0, 8);
@@ -217,10 +231,7 @@ export function residentActions(run: Pick<HomeDispatchResident, "loopState" | "r
   }
 }
 
-/** Joins non-empty parts with ` · `, the separator every card line uses. */
-export function dotted(parts: readonly (string | null | undefined | false)[]): string {
-  return parts.filter((part): part is string => typeof part === "string" && part !== "").join(" · ");
-}
+export { dotted } from "../../mod/pane/text.ts";
 
 /**
  * How long something has taken, as a card reads it: `<1m`, `12m`, `3h 5m`, `2d 4h`. Coarser as it

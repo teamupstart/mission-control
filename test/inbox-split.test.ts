@@ -24,6 +24,7 @@ import {
   successorKey,
   type SplitSelection,
 } from "../src/web/lib/inbox-split.ts";
+import { ladderDetail } from "./helpers/workflow-ladder.ts";
 import { mkReport, mkReportControls } from "./helpers/report-fixture.ts";
 import { mkEnsembleSummary, mkSession, mkTask } from "./helpers/session-fixture.ts";
 
@@ -83,6 +84,29 @@ test("each question and each report is its own entry, narrowed to itself, in lis
   const replaced = entries[5]!;
   assert.equal(replaced.type === "item" && replaced.unread, true);
   assert.equal(replaced.title, "Flake rate up");
+});
+
+test("Snoozed interleaves workflow and Stuck reminders by return time and retains their subjects", () => {
+  const session = mkSession({ id: "shared", state: "idle" });
+  const run = { ...ladderDetail("changes").summary, sessionId: session.id, id: "one",
+    attention: { need: "owed" as const, since: 2, cause: "Resubmit", stopKey: "one:stop" } };
+  const fold = foldAttention({
+    sessions: [session], reviews: [], ensembles: [], inboxRules: true, now: 5,
+    workflowRuns: [run],
+    stalls: [{ kind: "silent-working", reason: "Silent", sessionId: session.id, since: 1, forMs: 4 }],
+    snoozes: new Map([
+      ["stuck:shared", { rule: "silent-working", until: 20 }],
+      ["workflow-run:one:one:stop", { rule: "workflow-run", until: 10 }],
+    ]),
+  });
+  const entries = entriesForTab(inboxSplitEntries(fold, [], null), "snoozed");
+  assert.deepEqual(entries.map(entry => {
+    assert.equal(entry.type, "snoozedReminder");
+    return [entry.reminder.kind, entry.title, entry.at, entry.reminder.session.id];
+  }), [
+    ["workflow_run", run.workflowName, 2, session.id],
+    ["session_stuck", "Silent while working", 1, session.id],
+  ]);
 });
 
 test("tabs filter by what is owed, what is to read and what is snoozed, and count without the pinned report", () => {
@@ -157,7 +181,7 @@ test("the first entry to open is a notification's report, then the focused sessi
   assert.equal(initialSplitKey(pinned, "s-ask", null), "pinned:r-9");
 });
 
-// ---- the `inbox-title-bar` preview's session-targeted open ----
+// ---- the `inbox-title-bar` flag's session-targeted open ----
 
 /** A session holding a question and a plan form, another holding only a control request, and a report. */
 function targetedFold(over: { reports?: boolean } = {}) {

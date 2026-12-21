@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -181,6 +182,7 @@ test("unchecking a card item empties it from every card in every column, and che
   await shoot(dashboard, "01-two-columns-defaults");
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Board cards");
   const branch = dashboard.getByRole("checkbox", { name: "Branch", exact: true });
   const mode = dashboard.getByRole("checkbox", { name: "Permission mode", exact: true });
   await expect(branch).toBeChecked();
@@ -212,6 +214,7 @@ test("unchecking a card item empties it from every card in every column, and che
   await shoot(dashboard, "02-two-columns-branch-and-mode-hidden");
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Board cards");
   await expect(branch).not.toBeChecked();
   await expect(mode).not.toBeChecked();
   await branch.check();
@@ -234,6 +237,7 @@ test("the attention flags are not on the list at all", async ({ dashboard, daemo
   // queued turn, a pull request, an Inspector verdict or an ensemble, so no configuration
   // can make a session that needs you look like one that does not.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Board cards");
   const panel = dashboard.locator('[data-anchor="display/board-card"]');
   await expect(panel).toBeVisible();
   for (const name of ["Review", "Note", "Queue", "Pull request", "Inspector", "Ensemble"]) {

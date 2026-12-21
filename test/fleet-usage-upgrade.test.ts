@@ -214,3 +214,82 @@ test("retention preview schema 93 upgrades the legacy fleet spend index", async 
   assert.ok(index.get("idx_ledger_automation_twin"));
   db.exec("INSERT INTO usage_ledger(note_key,window_end_ns,ts) VALUES ('upgraded','first',100)");
 });
+
+test("schema 167 replaces pre-167 fleet triggers and rebuilds buckets so quota-only Gemini rows no longer mark fleet dollar totals unknown", async t => {
+  const { CURRENT_DATABASE_SCHEMA_VERSION, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+  const { readFleetLedger } = await import("../src/server/fleet-usage-totals.ts");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+
+  // Put the spend triggers back as schema 166 wrote them (quota-only counted as unknown, cost_basis
+  // not watched) so rows inserted next poison the buckets exactly as a real pre-167 database did.
+  const spendTriggers = db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'fleet_spend_%'")
+    .all() as Array<{ name: string; sql: string }>;
+  assert.equal(spendTriggers.length, 4);
+  for (const { name, sql } of spendTriggers) {
+    const pre167 = sql
+      .replaceAll(" AND NEW.cost_basis <> 'quota-only'", "").replaceAll(" AND OLD.cost_basis <> 'quota-only'", "")
+      .replace("cost_known, cost_basis,", "cost_known,");
+    assert.notEqual(pre167, sql, `${name} carries the schema 167 predicate`);
+    db.exec(`DROP TRIGGER ${name}; ${pre167}`);
+  }
+  const triggerSql = (name: string) => (db.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").get(name) as { sql: string }).sql;
+  assert.doesNotMatch(triggerSql("fleet_spend_insert"), /quota-only/);
+  assert.doesNotMatch(triggerSql("fleet_spend_update_new"), /cost_basis/);
+
+  db.exec(`INSERT INTO usage_ledger(note_key,agent,model_id,window_end_ns,ts,spend_kind,cost_usd,cost_basis,cost_known,input,output,cache_read,cache_write) VALUES
+    ('paid','gemini','gemini-4-hydrogen-xhigh','t1',100,'session',1.25,'api-equivalent',1,100,20,30,0),
+    ('quota','gemini','gemini-4-hydrogen-xhigh','t2',200,'session',0,'quota-only',0,400,50,600,0);
+    INSERT INTO inspector_prs(key,url,owner,repo,number,source,state,adopted_at,updated_at)
+      VALUES ('pr-167','','example','repo',1,'hook','closed',150,150);
+    PRAGMA user_version = 166`);
+  assert.equal(readFleetLedger(db, 0, 0).estimatedCostToday, null, "pre-167 triggers poison the fleet total");
+
+  upgradeDatabaseToCurrentSchema(db);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+  assert.match(triggerSql("fleet_spend_insert"), /quota-only/);
+  assert.match(triggerSql("fleet_spend_update_new"), /cost_basis/);
+  const healed = readFleetLedger(db, 0, 0);
+  assert.equal(healed.estimatedCostToday, 1.25);
+  assert.equal(healed.estimatedBurnPerHour, 1.25);
+  assert.equal(healed.tokensToday, 1200);
+  assert.equal(healed.prsToday, 1);
+
+  // A quota-only turn recorded after the upgrade keeps the fleet total known: the replaced triggers hold.
+  db.exec(`INSERT INTO usage_ledger(note_key,agent,model_id,window_end_ns,ts,spend_kind,cost_usd,cost_basis,cost_known,input,output,cache_read,cache_write) VALUES
+    ('quota-later','gemini','gemini-4-hydrogen-xhigh','t3',250,'session',0,'quota-only',0,10,5,0,0)`);
+  const afterNewTurn = readFleetLedger(db, 0, 0);
+  assert.equal(afterNewTurn.estimatedCostToday, 1.25);
+  assert.equal(afterNewTurn.tokensToday, 1215);
+
+  // Changing cost_basis between quota-only and unpriced updates fleet unknown state via the trigger.
+  db.exec("UPDATE usage_ledger SET cost_basis = 'unpriced' WHERE note_key = 'quota'");
+  assert.equal(readFleetLedger(db, 0, 0).estimatedCostToday, null);
+  db.exec("UPDATE usage_ledger SET cost_basis = 'quota-only' WHERE note_key = 'quota'");
+  assert.equal(readFleetLedger(db, 0, 0).estimatedCostToday, 1.25);
+});
+
+test("the automation twin probe seeks its expression index for every caller shape", async t => {
+  const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+  const { automationTwinKey, sessionHasNoAutomationTwin } = await import("../src/server/fleet-session-attribution.ts");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+  // A TEXT column on the probe side gives the indexed expression TEXT affinity, and the planner
+  // then SCANs every automation row per probed row: six minutes for the schema 167 rebuild on a
+  // 256k-row ledger. These are the shapes the backfills, triggers and reads pass.
+  const probes = [
+    ["usage_ledger.note_key", "SELECT 1 FROM usage_ledger WHERE spend_kind='session' AND"],
+    ["r.otel_session_id", "SELECT 1 FROM usage_ledger r WHERE r.spend_kind='automation' AND"],
+    [automationTwinKey("r"), "SELECT 1 FROM usage_ledger r WHERE r.spend_kind='automation' AND"],
+  ] as const;
+  for (const [probe, outer] of probes) {
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${outer} ${sessionHasNoAutomationTwin(probe)}`).all() as Array<{ detail: string }>)
+      .map(row => row.detail);
+    assert.ok(
+      plan.includes("SEARCH automation USING INDEX idx_ledger_automation_twin (<expr>=?)"),
+      `${probe} seeks the twin index: ${plan.join(" | ")}`,
+    );
+  }
+});

@@ -11,6 +11,7 @@ import { sessionScoutCredentialPath } from "../src/shared/harness-runtime.mjs";
 import { ensureToken } from "../src/server/auth.ts";
 import { RESIDENT_LIMITS, ResidentProfileRevisionSchema, residentLaunchInput } from "../src/shared/residents.ts";
 import { RESIDENT_INSTRUCTION_CHANGE_LIMITS, type ResidentInstructionOutcome, type ResidentInstructionsView } from "../src/shared/resident-instructions.ts";
+import { inputReviewDisplayBody } from "../src/shared/request-input.ts";
 import { WORKFLOW_LIMITS } from "../src/shared/workflow.ts";
 import type { ReviewItem, ServerEvent } from "../src/shared/types.ts";
 import * as store from "../src/server/residents/store.ts";
@@ -23,7 +24,9 @@ import { ResidentInstructionChanges } from "../src/server/residents/instruction-
 // a PERSON's answer applies anything, and exactly the changes they selected, inside the answer's
 // own transaction; and a proposal made against a revision that has since moved writes nothing.
 
-const DASHBOARD = { host: "127.0.0.1:7317", "content-type": "application/json" };
+const LOOPBACK_JSON = { host: "127.0.0.1:7317", "content-type": "application/json" };
+/** The operator's dashboard fetch, which the browser marks same-origin. */
+const DASHBOARD = { ...LOOPBACK_JSON, "sec-fetch-site": "same-origin" };
 const INSTRUCTIONS = "Check the backlog every hour.\nNever merge on Fridays.";
 const GUIDANCE = "# Watcher\n\nWatch the queue and say what changed.";
 
@@ -73,8 +76,11 @@ function fixture(options: { builtin?: boolean; persona?: boolean } = {}) {
     headers: { "content-type": "application/json", "x-harness-token": ensureToken(), "x-mission-scout-credential": credential(as) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
+  // Foreman's answers carry the machine token, as its worker sends them; the operator's come from the dashboard.
   const resolve = (id: string, body: unknown) => app.request(`/api/reviews/${id}/resolve`, {
-    method: "POST", headers: DASHBOARD, body: JSON.stringify(body),
+    method: "POST", body: JSON.stringify(body),
+    headers: (body as { by?: string }).by === "foreman"
+      ? { ...LOOPBACK_JSON, "x-harness-token": ensureToken(), "x-mission-operation-actor": "foreman" } : DASHBOARD,
   });
   const propose = async (body: unknown) => {
     const response = await agent("/mcp/residents/instructions/proposals", body);
@@ -142,7 +148,10 @@ test("only a person's answer applies the proposal, and exactly the changes they 
     // Asked as a request_input question: the same card, title and option ids the tool produces.
     assert.equal(review.kind, "input");
     assert.match(review.title, /^Which of these changes to Queue watcher \d+'s standing/);
-    assert.match(review.body, /Replace:\n```\nevery hour\n```\nWith:\n```\nevery 30 minutes\n```/);
+    assert.equal(review.body, "");
+    assert.equal(review.bodyIsContext, true);
+    assert.match(review.decisions?.[0]?.question ?? "", /Replace:\n```\nevery hour\n```\nWith:\n```\nevery 30 minutes\n```/);
+    assert.match(inputReviewDisplayBody(review), /Replace:\n```\nevery hour\n```\nWith:\n```\nevery 30 minutes\n```/);
     assert.equal(review.decisions?.[0]?.id, "q");
     assert.equal(review.decisions?.[0]?.multiSelect, true);
     assert.equal(review.decisions?.[0]?.allowOther, true);

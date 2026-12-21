@@ -47,23 +47,20 @@ test("Needs you and Tasks render from a seeded inbox, docked at 160 columns", as
   assert.doesNotMatch(t, /logging cleanup|retry budget|migration run/);
   assert.match(t, /● flaky test +\$0\.42 · 4m/);
   assert.match(t, /✓ docs sweep +2h/);
-  assert.match(t, /start ✓ > work ● > review ◌ > pr ◌ > merge ◌/);
-  assert.match(t, /start ✓ > work ✓ > review ✓ > pr ✓ > merge ◌/);
+  // A task with no run draws one word for its state, never an invented stage strip.
+  assert.doesNotMatch(t, /start|merge ◌/);
   assert.match(t, /PR #412 https:\/\/github\.com\/acme\/repo\/pull\/412 · checks passing/);
   assert.match(t, /Finished with no pull request\./);
   assert.ok(tasks.buttons.every((b) => b.group === "tab"));
   assert.doesNotMatch(t, /mc-r|mc-y|mc-n|mc-u/);
 });
 
-test("the Tasks stage rail is coloured by stage state and carries a glyph for each", async () => {
+test("a Tasks item with no run draws one dim line of words for its state", async () => {
   const r = await rig([RUNNING, READY]);
   r.ctl.selectTab("tasks");
-  const view = r.draw();
-  const rails = view.nodes!.flatMap((n) => (n.kind === "text" && n.line.spans.some((s) => s.text === " > ") ? [n.line.spans] : []));
-  assert.equal(rails.length, 2);
-  const running = rails[0]!;
-  assert.deepEqual(running.filter((s) => /^ [✓●◌✗]$/.test(s.text)).map((s) => [s.text.trim(), s.role]), [["✓", "ready"], ["●", "running"], ["◌", "meta"], ["◌", "meta"], ["◌", "meta"]]);
-  assert.deepEqual(running.filter((s) => /^(start|work|review|pr|merge)$/.test(s.text)).map((s) => s.text), ["start", "work", "review", "pr", "merge"]);
+  const lines = r.draw().nodes!.flatMap((n) => (n.kind === "text" ? [n.line.spans.map((s) => [s.text, s.role] as const)] : []));
+  assert.ok(lines.some((l) => l.length === 2 && l[1]![0] === "running" && l[1]![1] === "meta"));
+  assert.ok(lines.some((l) => l.length === 2 && l[1]![0] === "ready" && l[1]![1] === "meta"));
 });
 
 test("inline at 100 columns: the same content, wrapped and budgeted to the body", async () => {
@@ -189,7 +186,7 @@ test("a refused answer keeps what was typed and says why", async () => {
   r.draw().inputs![0]!.onInput("free text");
   await r.draw().inputs![0]!.onSubmit("free text");
   const view = r.draw();
-  assert.match(all(view), /✗ this question takes an option, not text Nothing was sent\./);
+  assert.match(all(view), /✗ This question takes an option, not text\. Nothing was sent\./);
   assert.equal(view.inputs![0]!.value, "free text");
   assert.equal(r.ctl.needsYou().length, 1);
 });
@@ -232,7 +229,7 @@ test("a stale revision the daemon catches is refused too, with its own reason", 
   r.draw();
   r.answerWith(() => ({ status: 409, body: { error: "the plan changed; show the new revision before approving" } }));
   await r.fake.press("Approve rev rev01234");
-  assert.match(all(r.draw()), /✗ the plan changed; show the new revision before approving Nothing was sent\./);
+  assert.match(all(r.draw()), /✗ The plan changed; show the new revision before approving\. Nothing was sent\./);
   assert.equal(r.ctl.needsYou().length, 1);
 });
 
@@ -440,7 +437,7 @@ test("inline Needs you: a count line, the focused item expanded even past the ro
   assert.match(all(first), /Question number 0\?/);
   assert.match(all(first), /\+3 more in the dashboard/);
 
-  // Focus the sixth item, which is past the budget (the way `/mission-dispatch {task}` opens one): it still
+  // Focus the sixth item, which is past the budget (the way `/mission-control-dispatch {task}` opens one): it still
   // draws, expanded, and the summary counts what is left.
   r.ctl.select("mc-w5");
   const view = r.draw("inline", 80);

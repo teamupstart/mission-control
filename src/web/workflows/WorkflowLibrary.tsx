@@ -19,23 +19,29 @@ import {
   type WorkflowSummary,
   type WorkflowTargetPort,
   type WorkflowVersion,
+  type WorkflowVersionMetadata,
 } from "@shared/workflow.ts";
 import type { LlmProviderView } from "@shared/types.ts";
 import {
   WORKFLOW_NODE_SOURCE_PORTS,
   WORKFLOW_NODE_TARGET_PORTS,
   connectionAllowed,
+  staleSnapshotsOf,
   validateWorkflowGraph,
+  workflowCommandReadiness,
   type WorkflowGraphValidationInput,
+  type WorkflowWarningInputs,
 } from "@shared/workflow-graph.ts";
+import { WORKFLOW_MCP_AUTHORING_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   nodeLabel,
   projectStages,
   stageBlockers,
   type StageNode,
 } from "@shared/workflow-stages.ts";
+import { autoLayoutWorkflow } from "@shared/workflow-layout.ts";
 import {
-  autoLayoutWorkflow,
   WorkflowCanvas,
   type WorkflowCanvasHandle,
   type WorkflowSelection,
@@ -61,6 +67,8 @@ import {
   readRequestedWorkflowVersion,
   rememberWorkflowId,
 } from "./workflowSelection.ts";
+import { Workflow } from "lucide-react";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { DeleteButton } from "../components/DeleteButton.tsx";
 import { LibraryBackRow } from "../library/LibraryBackRow.tsx";
@@ -122,6 +130,26 @@ export function workflowSelectionAfterRemoval(
 
 export const WORKFLOW_REMOVED_UNSAVED_ERROR =
   "This workflow was deleted elsewhere. These unsaved changes cannot be saved because the workflow no longer exists. Copy anything you need before selecting another workflow or creating a new one.";
+
+/**
+ * The graph of the version `metadata` names, fetched once per version and null until it
+ * arrives, when there is no version, or when the read fails. The `published_snapshot_outdated`
+ * warning compares the snapshots it froze with the live catalogs.
+ */
+function usePublishedVersion(metadata: WorkflowVersionMetadata | null): WorkflowVersion | null {
+  const [loaded, setLoaded] = useState<WorkflowVersion | null>(null);
+  const workflowId = metadata?.workflowId ?? null;
+  const versionNumber = metadata?.version ?? null;
+  useEffect(() => {
+    if (workflowId === null || versionNumber === null) return;
+    let live = true;
+    workflowRequest<WorkflowVersion>(`/api/workflows/${workflowId}/versions/${versionNumber}`)
+      .then((version) => { if (live) setLoaded(version); })
+      .catch(() => { if (live) setLoaded(null); });
+    return () => { live = false; };
+  }, [workflowId, versionNumber]);
+  return metadata && loaded?.id === metadata.id ? loaded : null;
+}
 
 /**
  * The builder's validation of the open workflow: null only while there is no graph to check.
@@ -208,7 +236,7 @@ export function WorkflowStateNotice({
     return (
       <p className="wf-state builtin">
         Built-in - this workflow ships with Mission Control, always carries the graph this
-        build was made from, and is already published. Only its maximum repair rounds can be
+        build was made from, and is already published. Only its repair settings can be
         changed here. Duplicate it to make a copy you own and can edit.
       </p>
     );
@@ -336,16 +364,37 @@ export function WorkflowLibrary({
   // or description edit does not re-walk the graph.
   const workflowGraph = workflow?.draft;
   const workflowCompletionPolicy = workflow?.completionPolicy;
+  const currentVersion = draft.versions.find(version => version.id === workflow?.currentVersionId);
+  const visibleCommandSlots = useWorkflowCommandSlots();
+  // The three non-blocking warnings are a preview (C8): their inputs are passed only while the
+  // flag is on, and leaving an input out turns its warning off, so a build with the flag off
+  // validates exactly as it did before.
+  const authoringPreview = useFeatureFlag(WORKFLOW_MCP_AUTHORING_FLAG_ID);
+  const publishedForWarnings = usePublishedVersion(
+    authoringPreview && currentVersion ? currentVersion : null,
+  );
+  const warningInputs = useMemo((): WorkflowWarningInputs => {
+    if (!authoringPreview) return {};
+    return {
+      // Left out until the first snapshot arrives: an unknown catalog is not an empty one, and a
+      // Persona or Session Action missing from it is not one that changed.
+      ...(hasSnapshot ? {
+        commands: workflowCommandReadiness(workflowCommands),
+        staleSnapshots: staleSnapshotsOf(publishedForWarnings, personas, sessionActions),
+      } : {}),
+      offeredSlots: visibleCommandSlots,
+    };
+  }, [authoringPreview, hasSnapshot, personas, publishedForWarnings, sessionActions, visibleCommandSlots, workflowCommands]);
   const validation = useMemo(
     () => workflowDraftValidation({
       graph: workflowGraph,
       personas,
       sessionActions,
       completionPolicy: workflowCompletionPolicy,
+      ...warningInputs,
     }),
-    [personas, sessionActions, workflowCompletionPolicy, workflowGraph],
+    [personas, sessionActions, warningInputs, workflowCompletionPolicy, workflowGraph],
   );
-  const currentVersion = draft.versions.find(version => version.id === workflow?.currentVersionId);
   const frozenReadIds = new Set(currentVersion?.readPersonaIds);
   const accessChanged = workflow?.draft.nodes.some(node => node.kind === "persona"
     && frozenReadIds.has(node.personaId) !== (personas.find(persona => persona.id === node.personaId)?.repositoryAccess === "read"));
@@ -410,7 +459,6 @@ export function WorkflowLibrary({
     : undefined;
   const [confirm, setConfirm] = useState<WorkflowConfirmRequest | null>(null);
   const [palettePersona, setPalettePersona] = useState(activePersonas[0]?.id ?? "");
-  const visibleCommandSlots = useWorkflowCommandSlots();
   const [requestedPaletteSlot, setPaletteSlot] = useState<WorkflowCheckSlot>(WORKFLOW_CHECK_SLOTS[0]);
   const paletteSlot = visibleCommandSlots.find(slot => slot === requestedPaletteSlot) ?? visibleCommandSlots[0]!;
   // Held as a raw id and RESOLVED against the addable list at render, not seeded from it: the
@@ -974,7 +1022,7 @@ export function WorkflowLibrary({
 
       <div className="workflow-builder-main">
         {!selectedId && (
-          <section className="workflow-empty"><span className="workflow-empty-mark">◇</span><h3>Build a review workflow</h3><p>Create a draft, then connect Session, Personas, joins, and End outcomes.</p><Tooltip label="Create a new workflow draft"><button className="btn" disabled={transitioning} onClick={() => void create()}>New workflow</button></Tooltip></section>
+          <section className="workflow-empty"><span className="workflow-empty-mark" aria-hidden="true"><Icon icon={Workflow} size="lg" /></span><h3>Build a review workflow</h3><p>Create a draft, then connect Session, Personas, joins, and End outcomes.</p><Tooltip label="Create a new workflow draft"><button className="btn btn-primary" disabled={transitioning} onClick={() => void create()}>New workflow</button></Tooltip></section>
         )}
         {draft.loading && <section className="workflow-empty"><p>Loading workflow…</p></section>}
         <WorkflowLoadError error={draft.error} canRetry={Boolean(selectedId && !draft.loading && (!workflow || draft.versionsStale))} onRetry={() => void draft.reload()} />
@@ -1130,7 +1178,7 @@ export function WorkflowLibrary({
                     Discard unreadable publish request
                   </button>
                 </Tooltip> : <Tooltip label={retryingPublish ? "Retry the original publish request" : workflow.builtin ? "Built-in workflows ship already published" : validation?.valid === false ? "Fix the validation errors before publishing" : alreadyPublished ? "This draft is already published" : "Publish this draft as a new immutable version"}>
-                  <button className="btn" ref={tourPublishRef} disabled={transitioning || workflowPublishBlocked({
+                  <button className="btn btn-primary" ref={tourPublishRef} disabled={transitioning || workflowPublishBlocked({
                     dirty: draft.dirty, saving: draft.saving, conflicted: Boolean(draft.conflict),
                     valid: retryingPublish || Boolean(validation?.valid), alreadyPublished: alreadyPublished && !retryingPublish,
                     archived: workflow.archivedAt !== null && !retryingPublish, builtin: workflow.builtin,

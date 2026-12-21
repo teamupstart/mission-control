@@ -1,4 +1,5 @@
 import type { DispatchIntent, HomeDispatchDraftSummary, HomeDispatchOptionsRequest, HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
+import { LAUNCHER_COMMAND_NAME } from "@shared/home-dispatch-banner.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { DAEMON_DOWN_NOTICE, TOKEN_REFUSED_NOTICE } from "../core.ts";
 import type { ModHost } from "../host.ts";
@@ -27,14 +28,8 @@ export interface FlowResult {
 }
 
 export const FLOW_OFF_NOTICE = "Mission Control headless mode is turned off.";
-export const EXPIRED_NOTICE = "That dispatch has expired or is unknown. Run /mission-dispatch again.";
+export const EXPIRED_NOTICE = `That dispatch has expired or is unknown. Run /${LAUNCHER_COMMAND_NAME} again.`;
 export const DESCRIBE_NOTICE = "Type what this task should do, then press Enter.";
-export const DROP_HINT = "Press Enter again with nothing typed to drop this draft and start over.";
-export const DROPPED_NOTICE = "Dropped the draft that was waiting for its description.";
-/** Said, before the reason, when a drop the person asked for did not reach the daemon; the draft still waits. */
-export const DROP_FAILED_NOTICE = "Could not drop the waiting draft, so it is still waiting. Press Enter again with nothing typed to retry.";
-/** Said when the description was for a draft that has expired: the text starts a new dispatch instead. */
-export const DRAFT_EXPIRED_RESTART_NOTICE = "That draft had expired, so this starts a new dispatch with what you typed.";
 export const CANCELLED_LINE = "cancelled";
 /** The one line shown when the pane cannot be placed (7.11); `command.ts` re-exports it. */
 export const PANE_WIDER_NOTICE = "the pane will open when the window is wider";
@@ -48,10 +43,8 @@ type Refused = Extract<Outcome<unknown>, { ok: false; kind: "refused" }>;
 
 export interface DispatchInput {
   /**
-   * `first-message` asks the Start page first: it is the launcher's entry, and the bare
-   * `/mission-dispatch` command uses it too. `command` (a brief, or a kind and its text) skips Start;
-   * `conversation` is the wire value for a dispatch made in conversation (the `start_dispatch` tool
-   * drafts directly and never asks the options route).
+   * `first-message` asks the Start page first: it is the launcher's entry. `command` (a brief, or a kind and its text) skips Start;
+   * `conversation` is the wire value for a dispatch made in conversation.
    */
   entry: HomeDispatchOptionsRequest["entry"];
   kind?: TaskKind;
@@ -186,57 +179,8 @@ export async function createDraftAsking(
   return retryRepository(host, session, attempt, { askFirst: false, ...(options.back ? { back: true } : {}), ...(fields.repo === undefined ? {} : { keep: fields.repo }) });
 }
 
-/** Fills the prompt box for the description (S12): the flow then waits, or `null` when it cannot be filled and a dialog must ask. */
-async function fillDescriptionPrompt(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary, quiet: boolean): Promise<FlowResult | null> {
-  // Never touch the prompt of a session other than the one that asked.
-  if (session.live && !session.live()) return ended();
-  let filled = true;
-  try {
-    filled = (await host.fillPrompt("/mission-dispatch ", session.live)) !== false;
-  } catch {
-    filled = false;
-  }
-  // The fill may have outlasted the session: an ended session must not leave its draft waiting in
-  // state the next session reads. (The draft itself expires at the daemon.)
-  if (session.live && !session.live()) return ended();
-  if (filled) {
-    // "Waiting" is only true if the next command can find the draft: the write is read back, because
-    // the host swallows a refused write and drops a stale session's. Anything else means a typed
-    // description would start a new brief, so the description is asked in a dialog instead.
-    let saved = false;
-    try {
-      await host.paneState.set("draftId", summary.draftId);
-      // The write may have outlasted the session: say nothing.
-      if (session.live && !session.live()) return ended();
-      saved = (await host.paneState.get("draftId")) === summary.draftId;
-    } catch {
-      saved = false;
-    }
-    // The read-back may have outlasted the session: it is waiting for nobody.
-    if (gone(session)) return ended();
-    if (saved) {
-      // The Confirm dialog comes from a later command: remember the launcher so Esc there stays silent.
-      if (quiet) session.launcherDrafts?.add(summary.draftId);
-      host.notice(DESCRIBE_NOTICE);
-      return { outcome: "waiting", line: DESCRIBE_NOTICE };
-    }
-    if (session.live && !session.live()) return ended();
-    // The marker did not save, so the "/mission-dispatch " left in the composer would start a new
-    // brief on submit, beside the dialog about to ask. Clear it; a refusal leaves nothing more to do.
-    try {
-      await host.fillPrompt("", session.live);
-    } catch {
-      // The dialog below still asks.
-    }
-    if (gone(session)) return ended();
-  }
-  return null;
-}
-
-/** The description for a draft that needs one: the prompt box when it can be filled, else a dialog (tool path, no Back). */
+/** The description for a draft that needs one, asked in a dialog (no Back). */
 async function requestDescription(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary, quiet: boolean): Promise<FlowResult> {
-  const filled = await fillDescriptionPrompt(host, session, summary, quiet);
-  if (filled !== null) return filled;
   const words = await askText(host, "Task", DESCRIPTION_QUESTION, session);
   if (words === undefined) return cancel(host, session, summary.draftId, quiet);
   const updated = await updateDraft(host, session, summary.draftId, { words });
@@ -270,28 +214,6 @@ function stop(host: FlowHost, session: FlowSession, quiet = false): FlowResult {
   if (quiet || gone(session)) return ended();
   host.notice(CANCELLED_NOTICE);
   return { outcome: "cancelled", line: CANCELLED_LINE };
-}
-
-/**
- * A description given while a draft waits for it (7.11): the text, word for word. `null` means
- * the draft is gone (expired, replaced, confirmed), and the caller treats the text as a new brief.
- */
-export async function describeDraft(host: FlowHost, session: FlowSession, draftId: string, words: string): Promise<FlowResult | null> {
-  const updated = await updateDraft(host, session, draftId, { words });
-  // The waiting marker goes only when the draft is spent or gone. A daemon that was briefly down,
-  // or any other refusal, leaves the draft (and its kind, after work and repo) waiting, so typing
-  // the description again reaches it instead of starting over.
-  const spent = updated.ok || isNoSuchDraft(updated);
-  const quiet = session.launcherDrafts?.has(draftId) === true;
-  if (spent) {
-    session.reminded?.delete(draftId);
-    session.launcherDrafts?.delete(draftId);
-    // Only this session's own marker is cleared: a replacement session may have its own by now.
-    if (!session.live || session.live()) await host.paneState.set("draftId", null);
-  }
-  if (updated.ok) return confirmLoop(host, session, updated.value, undefined, quiet);
-  if (isNoSuchDraft(updated)) return null;
-  return fail(host, updated);
 }
 
 const CONFIRM_START = { label: "Start now", description: "Create the task and start it" };
@@ -378,7 +300,7 @@ type Step = (typeof STEPS)[number];
 type Questions = HomeDispatchOptionsResponse["questions"];
 
 /**
- * The whole dispatch flow (7.11): Start (the launcher and a bare `/mission-dispatch`), Kind, After
+ * The whole dispatch flow (7.11): Start (the launcher), Kind, After
  * work, Repo, the draft, the description, the confirm. The pages come from the daemon; the description and repository
  * prompts and the Confirm dialog are the mod's own (see the file header).
  */
@@ -648,8 +570,6 @@ async function runSteps(
       continue;
     }
     if (draft.needs.includes("description") && !needsDescDialog) {
-      const filled = await fillDescriptionPrompt(host, session, draft, quiet);
-      if (filled !== null) return filled;
       needsDescDialog = true;
       step = "describe";
       continue;
@@ -674,43 +594,4 @@ async function runSteps(
     trail.push("confirm");
     step = "kind";
   }
-}
-
-
-/**
- * A blank `/mission-dispatch` while a draft waits for its description. The first time it asks
- * again for the description (and fills the prompt box again); the second drops the draft, so a
- * person who changed their mind is not stuck. Returns null when the flow should start over.
- */
-export async function remindOrDropWaitingDraft(host: FlowHost, session: FlowSession, draftId: string): Promise<FlowResult | null> {
-  // The waiting-draft read that led here may have outlasted the session.
-  if (session.live && !session.live()) return { outcome: "cancelled", line: CANCELLED_LINE };
-  const reminded = session.reminded ?? new Set<string>();
-  if (!reminded.has(draftId)) {
-    reminded.add(draftId);
-    try {
-      await host.fillPrompt("/mission-dispatch ", session.live);
-    } catch {
-      // The notice below says what to type.
-    }
-    if (session.live && !session.live()) return { outcome: "cancelled", line: CANCELLED_LINE };
-    host.notice(`${DESCRIBE_NOTICE} ${DROP_HINT}`);
-    return { outcome: "waiting", line: DESCRIBE_NOTICE };
-  }
-  const dropped = await confirmDraft(host, session, draftId, "cancel");
-  if (session.live && !session.live()) return { outcome: "cancelled", line: CANCELLED_LINE };
-  // Only a cancel the daemon took, or its word that the draft is already gone, retires the marker.
-  // Anything else (a daemon that is down, a refusal) leaves the draft waiting and still reminded, so
-  // the next blank command tries the drop again instead of losing a draft that still exists.
-  if (!dropped.ok && !isNoSuchDraft(dropped)) {
-    const line = `${DROP_FAILED_NOTICE} ${unreachableLine(dropped)}`;
-    host.notice(line);
-    return { outcome: "refused", line };
-  }
-  reminded.delete(draftId);
-  await host.paneState.set("draftId", null);
-  // Clearing the marker may have outlasted the session: nothing is said and nothing starts over.
-  if (gone(session)) return ended();
-  host.notice(DROPPED_NOTICE);
-  return null;
 }

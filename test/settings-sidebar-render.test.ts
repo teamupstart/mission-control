@@ -1,9 +1,11 @@
-import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
+import { DISPLAY_SETTINGS_HUB_FLAG_ID, FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SettingsPageFixture } from "./helpers/settings-page.ts";
+import { DisplaySettingsPanel } from "../src/web/components/DisplaySettingsPanel.tsx";
+import { DISPLAY_SETTINGS_SECTIONS } from "../src/web/components/DisplaySettingsPanel.tsx";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "../src/shared/conductor-integration.ts";
 import {
   SETTINGS_CATEGORIES,
@@ -149,6 +151,7 @@ function status(over: Partial<SettingsStatus> = {}): SettingsStatus {
 const KEYBOARD_ONLY = /Anywhere/; // a keyboard action group label
 const SKILLS_ONLY = /Enable Mission Control skills/; // the skills master toggle
 const LAYOUT_ONLY = /Dashboard layout/; // the picker's radiogroup label
+const DISPLAY_HUB = /class="display-hub"/; // Display's overview card hub
 const HARNESSES_ONLY = /Auto mode on dispatch/; // the harnesses toggle label
 const APPEARANCE_ONLY = /Format messages/; // the rich-text toggle label
 const CONVERSATION_ONLY = /Conversation rendering/; // the view picker's radiogroup label
@@ -177,7 +180,7 @@ test("with its flag off, Task shaping is not drawn and naming it renders Display
   const html = render("task-shaping", { settingsStatus: status(), flags: FLAGS_OFF });
   assert.doesNotMatch(railMarkup(html), />Task shaping</, "no rail row");
   assert.doesNotMatch(html, /aria-label="Task shaping"/, "no panel");
-  assert.match(html, LAYOUT_ONLY, "the default panel instead");
+  assert.match(html, DISPLAY_HUB, "the default Display hub renders instead");
   assert.equal((railMarkup(html).match(/role="tab"/g) ?? []).length, visibleSettingsCategories(FLAGS_OFF).length);
   assert.ok(!visibleSettingsCategories(FLAGS_OFF).some((c) => c.id === "task-shaping"));
 });
@@ -185,9 +188,9 @@ test("with its flag off, Task shaping is not drawn and naming it renders Display
 test("with its flag on, Task shaping is a Sessions category whose panel renders", () => {
   const flags = { enableAll: false, overrides: { "task-shaping": true } };
   const html = render("task-shaping", { settingsStatus: status(), flags });
-  assert.match(railMarkup(html), /settings-nav-item is-active"[^>]*><span[^>]*>⧈<\/span>Task shaping/);
+  assert.match(railMarkup(html), /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Task shaping/);
   assert.match(html, /<section class="settings-section task-shaping" aria-label="Task shaping">/);
-  for (const anchor of ["task-shaping/identity", "task-shaping/limits", "task-shaping/shapers", "task-shaping/import"]) {
+  for (const anchor of ["task-shaping/checklist/verify", "task-shaping/identity", "task-shaping/limits", "task-shaping/shapers", "task-shaping/import"]) {
     assert.ok(html.includes(`data-anchor="${anchor}"`), `missing ${anchor}`);
   }
   assert.match(html, /No shapers registered\. Import a manifest to add one\./);
@@ -203,7 +206,7 @@ test("Reports is a Sessions category with the guidance and the muted agents", ()
     flags,
     reportMutes: [{ authorKey: "session:s-loud", authorName: "Loud agent", mutedAt: 1 }],
   });
-  assert.match(railMarkup(html), /settings-nav-item is-active"[^>]*><span[^>]*>✉<\/span>Reports/);
+  assert.match(railMarkup(html), /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Reports/);
   assert.match(html, /<section class="settings-section reports-settings" aria-label="Reports">/);
   for (const anchor of ["reports/guidance", "reports/muted"]) assert.ok(html.includes(`data-anchor="${anchor}"`), `missing ${anchor}`);
   assert.match(html, /<h4>Report guidance<\/h4>/);
@@ -222,7 +225,7 @@ test("while the integration is hidden, Conductor is not drawn and its category r
   const html = render("conductor", { settingsStatus: status() });
   assert.doesNotMatch(html, />Conductor</, "no rail row");
   assert.doesNotMatch(html, CONDUCTOR_ONLY, "no panel");
-  assert.match(html, LAYOUT_ONLY, "the default panel instead");
+  assert.match(html, DISPLAY_HUB, "the default panel instead");
   assert.equal((html.match(/settings-nav-item is-active/g) ?? []).length, 1);
   assert.equal(
     (html.match(/class="settings-nav-item/g) ?? []).length,
@@ -244,7 +247,7 @@ test("without an engine installed, Conductor remains a permanent destination", {
 test("routing to Conductor without an engine renders its setup destination", { skip: !CONDUCTOR_INTEGRATION_ENABLED && "the ai-conductor integration is temporarily hidden" }, () => {
   const html = render("conductor", { settingsStatus: status({ pipelines: { present: false, observing: 0 } }) });
   assert.match(html, CONDUCTOR_ONLY);
-  assert.doesNotMatch(html, LAYOUT_ONLY);
+  assert.doesNotMatch(html, DISPLAY_HUB);
   assert.equal((html.match(/settings-nav-item is-active/g) ?? []).length, 1);
 });
 
@@ -346,6 +349,16 @@ test("every control anchor is unique and names a real category", () => {
       seen.set(anchor, c.id);
     }
   }
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const html = renderDisplaySection(section.anchors[0]);
+    for (const match of html.matchAll(/data-anchor="([^"]+)"/g)) {
+      const anchor = match[1]!;
+      const prefix = anchor.split("/")[0]!;
+      assert.equal(prefix, "display", `anchor "${anchor}" rendered inside Display/${section.id}`);
+      assert.equal(seen.get(anchor), undefined, `anchor "${anchor}" is used twice`);
+      seen.set(anchor, "display");
+    }
+  }
   // Every category contributes at least one anchor, or its controls are unreachable from
   // search however good the index is.
   for (const c of VISIBLE_SETTINGS_CATEGORIES) {
@@ -353,34 +366,55 @@ test("every control anchor is unique and names a real category", () => {
   }
 });
 
-test("opens on Display by default: the layout picker shows, skills does not", () => {
+test("opens on Display by default: the Display hub shows, skills does not", () => {
   const html = render();
-  assert.match(html, LAYOUT_ONLY);
+  assert.match(html, DISPLAY_HUB);
   assert.doesNotMatch(html, SKILLS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>▦<\/span>Display/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Display/);
 });
 
-// Layout, Conversation and Appearance merged into one category: three settings about how
-// this browser draws the fleet, which sat as visual peers of the panel that merges pull
-// requests. Stacked outside in - the arrangement, then the reading, then the formatting.
-test("Display renders the layout picker, the conversation picker and the formatting toggle together", () => {
-  const html = render("display");
-  assert.match(html, LAYOUT_ONLY);
-  assert.match(html, CONVERSATION_ONLY);
-  assert.match(html, APPEARANCE_ONLY);
-  assert.doesNotMatch(html, KEYBOARD_ONLY);
-  // Outside in, in that order: a reader scanning the pane meets the arrangement before the
-  // reading before the type.
-  assert.ok(
-    html.indexOf("Dashboard layout") <
-      html.indexOf("Conversation rendering") &&
-      html.indexOf("Conversation rendering") < html.indexOf("Format messages"),
-    "the display panels are stacked out of order",
+function renderDisplaySection(jumpAnchor: string): string {
+  return renderToStaticMarkup(
+    createElement(DisplaySettingsPanel, {
+      layout: "console",
+      onLayoutChange: () => {},
+      jumpAnchor,
+      jumpRequestId: 1,
+    }),
   );
+}
+
+// Display opens on the six-card overview hub by default, and restores the stacked layout
+// when the `display-settings-hub` flag is explicitly switched off.
+test("Display opens on the overview hub by default and restores the stacked view when its flag is off", () => {
+  const hubHtml = render("display", { flags: FLAGS_OFF });
+  assert.match(hubHtml, DISPLAY_HUB);
+  assert.doesNotMatch(hubHtml, LAYOUT_ONLY);
+  assert.doesNotMatch(hubHtml, KEYBOARD_ONLY);
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const escaped = section.label.replaceAll("&", "&amp;");
+    assert.ok(hubHtml.includes(escaped), `hub missing ${section.label}`);
+  }
+  const themeLayoutHtml = renderDisplaySection("display/layout");
+  assert.match(themeLayoutHtml, LAYOUT_ONLY);
+  const convoHtml = renderDisplaySection("display/conversation-view");
+  assert.match(convoHtml, CONVERSATION_ONLY);
+  assert.match(convoHtml, APPEARANCE_ONLY);
+
+  const offFlags: FeatureFlagsConfig = {
+    enableAll: false,
+    overrides: { [DISPLAY_SETTINGS_HUB_FLAG_ID]: false },
+  };
+  const offHtml = render("display", { flags: offFlags });
+  assert.doesNotMatch(offHtml, DISPLAY_HUB);
+  assert.match(offHtml, LAYOUT_ONLY);
+  assert.match(offHtml, CONVERSATION_ONLY);
+  assert.match(offHtml, APPEARANCE_ONLY);
+  assert.doesNotMatch(offHtml, KEYBOARD_ONLY);
 });
 
 test("the conversation picker offers both renderings, with terminal the shipped default", () => {
-  const html = render("display");
+  const html = renderDisplaySection("display/conversation-view");
   const radios = (html.match(/<input[^>]*type="radio"[^>]*>/g) ?? []).filter((i) =>
     i.includes('name="conversation-view"'),
   );
@@ -417,10 +451,17 @@ test("every glyph in Settings declares its own size", () => {
       assert.match(svg, /\sheight="/, `unsized glyph in ${category.id}: ${svg}`);
     }
   }
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const svgs = renderDisplaySection(section.anchors[0]).match(/<svg[^>]*>/g) ?? [];
+    for (const svg of svgs) {
+      assert.match(svg, /\swidth="/, `unsized glyph in display/${section.id}: ${svg}`);
+      assert.match(svg, /\sheight="/, `unsized glyph in display/${section.id}: ${svg}`);
+    }
+  }
 });
 
 test("the layout picker offers only Console and Board", () => {
-  const html = render("display");
+  const html = renderDisplaySection("display/layout");
   assert.deepEqual(
     LAYOUTS.map((layout) => layout.label),
     ["Board", "Console"],
@@ -445,9 +486,9 @@ test("message formatting is on unless it has been turned off", () => {
   // holds the shipped defaults. What this pins is that default reaching the control: the
   // panel shows a checked box, not an unchecked one or no box at all. It says nothing
   // about what the daemon or the cache hold; those paths are ui-config-*.test.ts.
-  const html = render("display");
-  const toggle = (html.match(/<input[^>]*type="checkbox"[^>]*>/g) ?? [])[0];
-  assert.ok(toggle, "the display panel has a checkbox");
+  const html = renderDisplaySection("display/format-messages");
+  const toggle = (html.match(/<input[^>]*type="checkbox"[^>]*aria-label="Format messages"[^>]*>/g) ?? [])[0];
+  assert.ok(toggle, "the display panel has a Format messages checkbox");
   assert.match(toggle, /checked/);
 });
 
@@ -455,7 +496,7 @@ test("Keyboard is a category of its own: its panel shows, the others don't", () 
   const html = render("keyboard");
   assert.match(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, SKILLS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⌨<\/span>Keyboard/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Keyboard/);
 });
 
 test("Harnesses is a category of its own: its panel shows, the others don't", () => {
@@ -463,7 +504,7 @@ test("Harnesses is a category of its own: its panel shows, the others don't", ()
   assert.match(html, HARNESSES_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, SKILLS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⚙<\/span>Harnesses/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Harnesses/);
 });
 
 // Task sources is the category that lets something CREATE work without a human typing it,
@@ -475,7 +516,7 @@ test("Task sources is a category of its own: its panel shows, the others don't",
   assert.match(html, TASK_SOURCES_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, HARNESSES_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⇊<\/span>Task sources/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Task sources/);
 });
 
 // Conductor is the category that lets Mission Control READ another program's state files.
@@ -496,7 +537,7 @@ test("Standing instructions is a category of its own: its panel shows, the other
   assert.doesNotMatch(html, COST_ONLY);
   assert.match(
     html,
-    /settings-nav-item is-active"[^>]*><span[^>]*>\u270e<\/span>Standing instructions/,
+    /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Standing instructions/,
   );
 });
 
@@ -514,7 +555,7 @@ test("Conductor is a category of its own: its panel shows, the others don't", { 
   assert.match(html, CONDUCTOR_ONLY);
   assert.doesNotMatch(html, TASK_SOURCES_ONLY);
   assert.doesNotMatch(html, MODELS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⇶<\/span>Conductor/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Conductor/);
 });
 
 // A static render runs no effects, so this is the pre-poll state - the state a first-run
@@ -542,7 +583,7 @@ test("Models is a category of its own: its panel shows, the others don't", () =>
   assert.match(html, MODELS_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, TASK_SOURCES_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>◈<\/span>Models/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Models/);
 });
 
 // A static render runs no effects, so this is the pre-poll state - the state a first-run
@@ -563,7 +604,7 @@ test("Cost is a category of its own: its panel shows, the others don't", () => {
   assert.match(html, COST_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, HARNESSES_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>\$<\/span>Cost/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Cost/);
 });
 
 test("the cost panel says every number is an estimate", () => {
@@ -594,7 +635,7 @@ test("the route's category swaps the panel: skills shows, keyboard does not", ()
   assert.match(html, SKILLS_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   // The active item moved to Skills.
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>✦<\/span>Skills/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Skills/);
 });
 
 test("exactly one category is active at a time", () => {
@@ -657,7 +698,7 @@ test("GitHub Inspector is a category of its own: its panel shows, the others don
   assert.match(html, INSPECTOR_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
   assert.doesNotMatch(html, SKILLS_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⌕<\/span>GitHub Inspector/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>GitHub Inspector/);
 });
 
 // A static render runs no effects, so the controls are waiting for the daemon's config.
@@ -691,7 +732,7 @@ test("Shipping is a category of its own: its panel shows, the others don't", () 
   assert.match(html, SHIPPING_ONLY);
   assert.doesNotMatch(html, INSPECTOR_ONLY);
   assert.doesNotMatch(html, KEYBOARD_ONLY);
-  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>⚑<\/span>Shipping/);
+  assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><\/span>Shipping/);
 });
 
 // Ships disarmed, with the documented soak. A static render runs no effects, so this is
@@ -775,17 +816,22 @@ test("Foreman's dot follows its App-owned enabled state, not the status payload"
   assert.ok(!railDot(off, "Foreman", "foreman"), "Foreman off (or unknown) lights no dot");
 });
 
-test("the Setup tours preview replaces the footer and opens on machine checks", () => {
-  const html = render("setup");
-  assert.doesNotMatch(html, /settings-rail-footer/);
-  assert.match(html, /aria-selected="true"[^>]*>Machine checks/);
-  assert.match(html, /data-anchor="setup\/tours"/);
-  assert.doesNotMatch(render("display"), /settings-rail-footer/);
-  assert.doesNotMatch(render("setup", { flags: FLAGS_OFF }), /data-anchor="setup\/tours"/);
+const TOURS_OFF: FeatureFlagsConfig = { enableAll: false, overrides: { "setup-tours": false } };
+
+test("Guided tours in Setup replace the footer by default and open on machine checks", () => {
+  // An untouched install: no stored choice, so the default-on flag applies.
+  for (const flags of [FLAGS_ON, FLAGS_OFF]) {
+    const html = render("setup", { flags });
+    assert.doesNotMatch(html, /settings-rail-footer/);
+    assert.match(html, /aria-selected="true"[^>]*>Machine checks/);
+    assert.match(html, /data-anchor="setup\/tours"/);
+    assert.doesNotMatch(render("display", { flags }), /settings-rail-footer/);
+  }
+  assert.doesNotMatch(render("setup", { flags: TOURS_OFF }), /data-anchor="setup\/tours"/);
 });
 
-test("without the preview the Help & tours footer draws one row per registered tour", () => {
-  const html = render("display", { flags: { enableAll: false, overrides: { voice: true } } });
+test("with Guided tours in Setup switched off the Help & tours footer draws one row per registered tour", () => {
+  const html = render("display", { flags: { enableAll: false, overrides: { voice: true, "setup-tours": false } } });
   for (const tour of TOUR_ENTRIES) {
     assert.ok(
       html.includes(`aria-label="${tour.settings.ariaLabel}"`),

@@ -53,6 +53,13 @@ export interface RuntimeMetaRead {
   modelId: string | null;
   /** Tokens occupying the context window (input + cache), excludes output. */
   contextTokens: number | null;
+  /**
+   * The newest response's own output tokens, which the conversation's next request carries
+   * beside `contextTokens`: a resume reckons from both (`resumedRequestSize`). Absent where the
+   * harness reports none, and where `contextTokens` already includes it (Codex's
+   * `last_token_usage.total_tokens`).
+   */
+  responseTokens?: number;
   contextWindow: number | null;
   /** 0-100, rounded; null when tokens/window couldn't be determined. */
   contextPct: number | null;
@@ -288,6 +295,42 @@ export interface TranscriptForwardPage<T = TranscriptMessage> {
   finishOversizedRecord?(signal?: AbortSignal): Promise<TranscriptForwardPage<T>>;
 }
 
+/**
+ * Minimal generation metadata extracted from the actual native assistant record that produced
+ * a verified Reply (`focused-inbox` Phase 5). Used solely to prove original provider and
+ * account/endpoint continuity; raw endpoints or credentials are never persisted.
+ */
+export interface ReplyGenerationEvidence {
+  provider?: string | null;
+  model?: string | null;
+  endpoint?: string | null;
+}
+
+/** Verified original provider and opaque account/endpoint provenance for one Reply. */
+export interface VerifiedReplyProvider {
+  runner: import("@shared/llm.ts").LlmRunnerId;
+  /** Opaque SHA-256 provenance digest binding runner + account/endpoint scope. */
+  provenanceKey: string;
+  /** Safe human-readable provider display label (never credentials or endpoints). */
+  providerLabel: string;
+}
+
+export interface ReplyProviderContext {
+  session: Pick<Session, "id" | "agent" | "runtime">;
+  generation: ReplyGenerationEvidence | null;
+  mixedProviders: boolean;
+  env: NodeJS.ProcessEnv;
+  /** Active Gemini transport (passed by daemon owners so harness modules stay DB-free at import time). */
+  geminiTransport?: string;
+  /** Saved agent-environment variable names forwarded to launched SDK sessions (outside one-shot runner env). */
+  agentEnvNames?: readonly string[];
+}
+
+/** Capability resolving verified original provider provenance for a harness's verified finals. */
+export interface ReplyProviderSpec {
+  resolve(context: ReplyProviderContext): VerifiedReplyProvider | null;
+}
+
 /** Native records that can prove ownership of a written final. Lifecycle and parent links
  * are retained even when they have no representation in the dashboard. A user record with
  * confirmsUptake proves that input was read even when it joined an already-running turn. */
@@ -295,9 +338,10 @@ export type NativeReplyRecord = { threadId?: string; turnId?: string } & (
   | { kind: "start"; turnId: string }
   | { kind: "end"; turnId: string }
   | { kind: "abort" }
-  | { kind: "complete"; turnId: string; text: string }
+  | { kind: "context"; generation: ReplyGenerationEvidence }
+  | { kind: "complete"; turnId: string; text: string; generation?: ReplyGenerationEvidence }
   | { kind: "link"; id: string; parentId: string | null }
-  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; confirmsUptake?: boolean; final?: boolean; awaitsCompletion?: boolean }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; confirmsUptake?: boolean; final?: boolean; awaitsCompletion?: boolean; generation?: ReplyGenerationEvidence }
 );
 export type EmitReplyRecord = (record: NativeReplyRecord) => void;
 export type ReplyEvidencePage = Omit<TranscriptForwardPage, "messages" | "finishOversizedRecord"> & {
@@ -328,13 +372,31 @@ export interface TranscriptInitialRead extends TranscriptStreamRead {
  * window read with `[]`, which reads as "this session has said nothing" - a wrong answer
  * that no caller can tell from a right one.
  */
+/** Optional filtering applied before counting and slicing turns in a transcript window. */
+export interface TranscriptWindowOptions {
+  /** Keep only turns matching this predicate before applying head/tail turn limits. */
+  filter?: (message: TranscriptMessage) => boolean;
+  /**
+   * Applied at most once to the complete chronological message list when `window()` read the
+   * entire file with no unread middle gap (never invoked on disjoint head/tail slices).
+   */
+  filterWhole?: (messages: TranscriptMessage[]) => TranscriptMessage[];
+}
+
 export interface TranscriptMessages {
   /**
    * The opening `headTurns` (so the goal the user set is always present) plus the most
-   * recent `tailTurns`. A small file comes back whole; a large one comes back head+tail
-   * with the middle elided (`truncated`). An optional byte offset fixes the end of both reads.
+   * recent `tailTurns`. A conversation fitting inside `headTurns + tailTurns` comes back
+   * whole; a longer one comes back head+tail with the middle elided (`truncated`). An
+   * optional byte offset fixes the end of both reads.
    */
-  window(path: TranscriptSource, headTurns?: number, tailTurns?: number, through?: number): TranscriptWindow;
+  window(
+    path: TranscriptSource,
+    headTurns?: number,
+    tailTurns?: number,
+    through?: number,
+    options?: TranscriptWindowOptions,
+  ): TranscriptWindow;
   /** Turns appended after a byte offset - how the work queue scopes a window to one item. */
   since(path: string, offset: number, maxBytes?: number): TranscriptSince;
   /**
@@ -382,11 +444,30 @@ export interface TranscriptMessages {
    * returns a continuation when locating the end of one record would exceed the page budget.
    */
   after(path: TranscriptSource, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
+  /**
+   * When a single JSONL record starting at `start` exceeds the forward page budget, verify
+   * streamingly whether that complete line is provably incapable of producing a `role: "user"`
+   * message and return the byte offset right after its newline. Returns null (fail-closed) for
+   * user records, ambiguous/malformed lines, incomplete EOF lines, or harnesses without a verifier.
+   */
+  skipNonUserOversizedRecord?(path: TranscriptSource, start: number, size: number): number | null;
+  /**
+   * Cooperative async counterpart of `skipNonUserOversizedRecord`, yielding between fixed 64 KiB
+   * chunks so verifying a multi-megabyte record never blocks the daemon event loop.
+   */
+  skipNonUserOversizedRecordAsync?(
+    path: TranscriptSource,
+    start: number,
+    size: number,
+    shouldAbort?: () => boolean,
+  ): Promise<number | null>;
   /** Ordered evidence after the delivery boundary. oversizedThrough resumes an unfinished
    * oversized line from a verified partial EOF in the same file. */
   replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;
   /** Complete turns from `pos` to the captured EOF (default: current EOF). Throws if unreadable. */
   appended(path: string, pos: number, through?: number): TranscriptStreamRead;
+  /** Current unsaved assistant snapshot, if supported. Keep its reference stable until it changes. */
+  live?(path: string): TranscriptMessage | null;
   /**
    * The current active narration, or null when there is none. Null is also the right
    * answer for a harness with no such notion. It is a
@@ -758,18 +839,16 @@ export type ControlSpec =
  * pane-backed whatever this slot says. See `docs/plans/agent-sdk-sessions/plan.md`.
  */
 export interface SdkSpec {
-  /** A fresh, turn-free native policy check for a primary that cannot accept work. */
-  verifyResidentWorkspace?(input: {
-    cwd: string;
-    extraDirs: readonly string[];
-    residentStateDir: string;
-    model: string | null;
-    namedEnvironment?: NamedAgentEnvironment;
-  }): Promise<boolean>;
   /** The session runtime lives entirely in its owning daemon and cannot survive that process. */
   runsInDaemon?: true;
   /** The SDK accepts a caller-supplied identifier on the native user message. */
   clientMessageIds?: true;
+  /**
+   * The SDK appends the prompt to its native transcript when a direct `send()` starts
+   * (returning `"started"`), with no caller-supplied `clientMessageId`, so workflow delivery
+   * can confirm the single appended user turn against its pre-send file boundary.
+   */
+  confirmStartedTranscriptTurn?: true;
   /**
    * Start (or resume) an embedded session.
    *
@@ -944,8 +1023,45 @@ export interface ScriptedAgentLaunch {
   runtime: { command: string; env: Record<string, string | undefined> };
 }
 
+/**
+ * What a resident's start does when its first request would not fit its model's context window
+ * (`docs/residents.md#when-a-launch-would-not-fit`). Decided by the resident launch layer from the
+ * run (`residentContextPreflightForTask`), never by the driver.
+ *
+ * - `mission-only`: a system resident starts again with Mission Control's own server alone, for
+ *   this start, and reports why (`context_notice`). Refused if it does not fit even then.
+ * - `refuse`: the start is refused with the measurement in plain words.
+ */
+export interface SdkContextPreflight {
+  onOverflow: "mission-only" | "refuse";
+  /** Where the operator fixes it, for the words the driver reports. */
+  place: import("@shared/context-fit.ts").ContextFixPlace;
+  /**
+   * On a resume, the size of the last request the harness recorded for the conversation, from its
+   * own transcript; for the documented estimate a driver falls back to when it cannot measure.
+   */
+  resumedRequestTokens?: number | null;
+  /** The fixed part that last request was sent with, as its start recorded it, or null. */
+  resumedFixedTokens?: number | null;
+  /**
+   * On a resume of a conversation with an answered turn, whose transcript could not be found or
+   * read: its size is unknown, not empty (`ContextFit.conversationUnread`).
+   */
+  resumedUnreadable?: true;
+  /**
+   * On a restore of an interrupted turn, the continuation Mission Control sends as the resumed
+   * conversation's next turn (`RESTART_CONTINUATION_PROMPT`): part of the first request.
+   */
+  continuationPrompt?: string;
+}
+
 export interface SdkLaunchOptions {
   childOwner?: SdkChildOwner;
+  /**
+   * Measure the first request against the model's window before any turn, on launch and on every
+   * resume, on a harness that declares `contextReport`. Absent for every non-resident session.
+   */
+  contextPreflight?: SdkContextPreflight;
   /** Run this scripted player instead of the harness binary. Only a voice practice task sets it. */
   scriptedAgent?: ScriptedAgentLaunch;
   /** Launch-only. Never persist or project the resolved values. */
@@ -954,8 +1070,8 @@ export interface SdkLaunchOptions {
   residentStateDir?: string;
   /**
    * The only built-in tools this launch keeps; absent keeps the harness's own set. A system
-   * resident launches with Copilot's list (`COPILOT_BUILTIN_TOOLS`, none today), on launch and on
-   * every resume. Set only for a harness that declares `builtinToolAllowlist`: the supervisor
+   * resident launches with Copilot's list (`COPILOT_BUILTIN_TOOLS`, none today) plus the harness's
+   * tool search (`builtinToolAllowlist.toolSearch`), on launch and on every resume. Set only for a harness that declares `builtinToolAllowlist`: the supervisor
    * refuses the launch on any other (`residentSystemBoundaryForTask`).
    */
   builtinTools?: readonly string[];
@@ -966,8 +1082,6 @@ export interface SdkLaunchOptions {
    * which cannot remove its built-in tools (`residentSystemBoundaryForTask`).
    */
   systemSandbox?: true;
-  /** Observe a native primary without overriding it. Require the verified boundary on replacements. */
-  residentWorkspace?: true | "observe";
   /** Bind and verify the driver without sending work. The handoff owns the final rendered prompt. */
   deferResidentOpening?: (prompt: string) => void;
   /**
@@ -978,12 +1092,28 @@ export interface SdkLaunchOptions {
    * (`residentFallbackSettings`).
    */
   refuseToolCall?: (toolName: string) => string | null;
+  /**
+   * The phone inbox's approval gate (D22 in docs/plans/remote-control-sdk-sessions): asked by a
+   * driver's permission callback before it would hold a call for the operator. A harness with no
+   * Remote Control ignores it.
+   */
+  remoteApprovals?: RemoteApprovalGate;
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
+  /**
+   * Remote Control this session should have (`remote-control` preview): set by every relaunch of a
+   * session whose operator turned it on (`resume`, `wake`, `reopenAfterExit`), and by Phase 6's
+   * resident launch. The driver re-enables as soon as its query exists, reattaching `bridgeId`
+   * when one is known; a refused reattach starts a new remote session (D16). Absent: off.
+   * `name` is the remote session's name (`remoteControlSessionName`).
+   */
+  remoteControl?: { wanted: boolean; bridgeId?: string; name?: string };
   cwd: string;
   /** Disposable Mission Control state home shared by this session's agent and MCP children. */
   stateHome: string;
   /** The task intent, delivered as turn one - there is no separate "type the prompt" step. */
   prompt: string;
+  /** Throws before a new turn starts if the launch's admission window closed during preparation. */
+  assertCanStart?: () => void;
   model: string | null;
   effort: ThinkingLevel | null;
   /**
@@ -1095,15 +1225,40 @@ export interface SdkImage {
   mediaType: string | null;
 }
 
+/** Driver-observed dispatch context for a single turn on a single-prompt SDK session. */
+export interface SdkTurnDispatch {
+  /** How many earlier turns with the same normalized text were already dispatched in this ACP session. */
+  priorSameFingerprint: number;
+  /** Transcript byte offset sampled before the first turn of this text was dispatched in this ACP session (0 if the file did not exist yet, null if unreadable). */
+  priorStartOffset?: number | null;
+  /** File identity at `priorStartOffset` when the file existed, or null when the file did not exist yet. */
+  priorStartFileId?: string | null;
+}
+
+export type SdkTurnSettlePhase = "accepted" | "finished";
+
+/**
+ * Per-turn execution hooks for single-prompt SDK drivers without native client message IDs.
+ *
+ * `beforeStart` runs synchronously right before this exact turn is dispatched to the harness
+ * (after any earlier queued turns have finished), and `onSettled` runs once the harness accepts
+ * (`"accepted"`) and again when it finishes (`"finished"`), before any queued turn behind it starts.
+ */
+export interface SdkTurnLifecycle {
+  beforeStart?: (dispatch?: SdkTurnDispatch) => void;
+  onSettled?: (phase?: SdkTurnSettlePhase, delivered?: boolean) => void;
+}
+
 /** One turn of user input. */
 export interface SdkTurn {
   text: string;
   clientMessageId?: string;
+  turnLifecycle?: SdkTurnLifecycle;
   images?: readonly SdkImage[];
 }
 
 /** The native turn accepted at launch. A driver awaiting a startup answer settles this
- * after seeding, or with null if startup ends without accepting a turn. */
+ * after seeding, rejects on confirmed drain deferral, or returns null on other refusals. */
 export type LaunchedSdkSession = SdkSessionHandle & SdkLaunchReceipt;
 
 /** The live selection confirmed by a driver that controls both model and effort. */
@@ -1116,6 +1271,13 @@ export type SdkModelSelector = (model: string) => Promise<void | SdkModelSelecti
 
 export interface SdkLaunchReceipt {
   readonly acceptedPromptFingerprint: string | null | Promise<string | null>;
+  /**
+   * The exact turn-one text the driver actually delivered, when settled synchronously at launch.
+   * Drivers that fall back from an out-of-band system-prompt channel to turn-one prose send
+   * different bytes than `opts.prompt`; recording this keeps launch presentation anchored to the
+   * bytes that actually landed in the transcript.
+   */
+  readonly acceptedPromptText?: string | null;
 }
 
 /**
@@ -1126,12 +1288,21 @@ export interface SdkLaunchReceipt {
  * a stream-json subprocess, a JSON-RPC server or a JSONL pipe.
  */
 export interface SdkSessionHandle {
-  /** Only the current driver can attest to its checked sandbox and approval policy. */
-  readonly residentWorkspaceApplied?: boolean;
-  /** Refresh mutable permission rules before relying on the driver's attestation. */
-  refreshResidentWorkspace?(): Promise<void>;
+  /** A resumed driver may have adopted an active provider turn before the event pump starts. */
+  readonly hasActiveTurn?: boolean;
+  /**
+   * Positive proof that this exact completion still ends all accepted work. Must be
+   * false if a newer turn started (even if it already finished), work is queued, or
+   * the conversation changed. The supervisor protects sends still awaiting acceptance.
+   */
+  isDrainedAfter?(completion: Extract<SdkEvent, { kind: "turn_done" }>): boolean;
   /** Native resident backstop actually configured at launch; persisted for the next resume. */
   readonly residentCompactionTokenLimit?: number;
+  /**
+   * What the start preflight measured or estimated as sent before any conversation, on a harness
+   * that measures itself; persisted so the next resume can tell the conversation from it.
+   */
+  readonly contextFixedTokens?: number;
   /**
    * The process whose lifetime owns this driver, for read-only crash recovery. An
    * in-process driver names the daemon; a subprocess driver names its current child.
@@ -1151,16 +1322,19 @@ export interface SdkSessionHandle {
    * disposition keeps "accepted into a busy driver's FIFO" distinct from "started" and
    * "steered into the active turn", because those can look identical in the transcript
    * until the current turn finishes.
+   * Call assertCanSubmit after preparing input and immediately before its first handoff.
+   * Throwing through this callback confirms that no input was submitted.
    */
-  send(turn: SdkTurn): Promise<SdkSendDisposition>;
+  send(turn: SdkTurn, assertCanSubmit?: () => void): Promise<SdkSendDisposition>;
   /**
    * Start a new turn only while the driver is positively idle.
    *
    * Null is a measured busy result. It is used by Mission Control's editable outbox so a
    * pending message never becomes a Codex steer or enters Claude's internal FIFO between
    * an idle observation and the driver's own acceptance boundary.
+   * Apply assertCanSubmit at the same handoff boundary as send.
    */
-  sendIfIdle(turn: SdkTurn): Promise<"started" | null>;
+  sendIfIdle(turn: SdkTurn, assertCanSubmit?: () => void): Promise<"started" | null>;
   interrupt(): Promise<void>;
   /** Resolve a pending `SessionRequest` (permission, question, plan, approval). */
   answer(requestId: string, answer: SessionRequestAnswer): Promise<void>;
@@ -1173,7 +1347,10 @@ export interface SdkSessionHandle {
    * silent lie `pastePlaceholder: null` exists to prevent on the pane side. Declare one
    * null only after pointing the driver at a real install.
    */
-  setPermissionMode: ((mode: PermissionMode) => Promise<void>) | null;
+  /** Return "reported" when the driver publishes effective mode through its event stream. */
+  setPermissionMode: ((mode: PermissionMode) => Promise<void | "reported">) | null;
+  /** Latest runtime observation for the bound conversation, even while events are queued. */
+  getEffectivePermissionMode?(): PermissionMode | null;
   setEffort: ((effort: ThinkingLevel) => Promise<void>) | null;
   /** Direct selection for drivers that need no delivery scope. */
   setModel: SdkModelSelector | null;
@@ -1183,6 +1360,32 @@ export interface SdkSessionHandle {
   withModelChange?<T>(change: (select: SdkModelSelector) => Promise<T>): Promise<T>;
   clearContext: (() => Promise<void>) | null;
   compact?: (focus: string) => Promise<import("./compaction.ts").CompactionResult>;
+  /**
+   * Turn Remote Control on or off on this session's live query (`remote-control` preview).
+   * Absent on a driver that has no Remote Control at all. Resolves with the link and the bridge
+   * session id once the CLI answers; rejects with the CLI's own message, the 60-second timeout, or
+   * `REMOTE_CONTROL_SDK_MISSING`. Emits `remote_control` for every state it passes through, and the
+   * driver keeps what it was asked for so each later query of the session re-enables on its own.
+   */
+  setRemoteControl?(enabled: boolean, name: string): Promise<SdkRemoteControlResult>;
+  /**
+   * Forget this session's remote session without asking the CLI to close it: a resident's
+   * replacement run has reattached it (Phase 6). Emits `remote_control` off. `bridgeId` names that
+   * remote session: an enable of this session's that answers late on it leaves it open, since it
+   * is the replacement's now. Absent on a driver with no Remote Control.
+   */
+  releaseRemoteControl?(bridgeId: string): void;
+  /**
+   * Whether the live query offers Remote Control right now: false when the installed SDK lacks the
+   * method. Read by the route before it asks; absent reads as available.
+   */
+  readonly remoteControlAvailable?: boolean;
+  /**
+   * The Remote Control turn running right now (`SdkRemoteTurn`), or null: what a tool-approval
+   * callback asks to know whether the call came from a phone prompt. Absent on a driver that
+   * cannot tell.
+   */
+  readonly currentRemoteTurn?: SdkRemoteTurn | null;
   /** Stop the session's driver. Graceful; the handle must then emit `exited`. */
   stop(): Promise<void>;
   /**
@@ -1213,6 +1416,7 @@ export interface SessionRequest {
   /** Correlation id. An answer must echo it; the driver resolves the callback it names. */
   id: string;
   kind: NonNullable<PaneDialog["kind"]>;
+  operatorInboxOnly?: PaneDialog["operatorInboxOnly"];
   /** What is being asked, in the words the human sees. */
   prompt: string;
   /**
@@ -1305,7 +1509,23 @@ export interface SdkUsage {
  */
 export type SdkTurnFailure =
   | { kind: "capacity"; message: string }
-  | { kind: "exhausted"; message: string };
+  | { kind: "exhausted"; message: string }
+  /**
+   * The provider refused the request as larger than the model's context window. `message` is
+   * Mission Control's plain explanation (`turnOverflowMessage`), never the provider's bare words,
+   * on every such turn: Claude Code explains only the first one and says just "Prompt is too long"
+   * after it. Not retried and never a fallback move; the registry shows it on the card and in the
+   * inbox, and a resident's loop pauses on it.
+   */
+  | { kind: "context_overflow"; message: string }
+  /**
+   * The turn ended in an error none of the kinds above names: a provider or harness error nobody
+   * retries. It shows nothing about the request's size, so it never clears a turn notice nor
+   * resumes a loop paused for an overflow, which only a turn that ended cleanly does. `message` is
+   * the harness's sentence for it. Any other consumer treats it as it treated the turn before this
+   * kind existed, as an ordinary end (`ResidentFallback`).
+   */
+  | { kind: "failed"; message: string };
 
 /**
  * What a driver tells the daemon about its session.
@@ -1316,11 +1536,54 @@ export type SdkTurnFailure =
  * claim about a process we read separately; a driver event comes from the handle the
  * supervisor owns, whether or not that handle has a separate subprocess.
  */
+/** What `SdkSessionHandle.setRemoteControl` settled on. */
+export type SdkRemoteControlResult =
+  | { state: "on"; url: string | null; bridgeId: string | null }
+  | { state: "off" };
+
+/**
+ * Decline-and-relay for a tool call that needs approval (source plan 6.4), answered by the daemon:
+ *
+ * - `allow`: a one-time grant the operator gave for this exact call (session, tool name and the
+ *   input's canonical JSON) was waiting and is now spent; run it.
+ * - `relayed`: the call came in a Remote Control turn, so an approval card was filed and shown to
+ *   that turn; decline it now with `remoteApprovalRelay(cardId)`, so the phone turn is never held.
+ * - null: neither; hold the call for the operator as before (a dashboard turn, or the preview off).
+ */
+export type RemoteApprovalDecision = { kind: "allow" } | { kind: "relayed"; cardId: string } | null;
+
+export interface RemoteApprovalGate {
+  decide(ask: {
+    toolName: string;
+    input: Record<string, unknown>;
+    /** What the card asks: the permission prompt the dashboard would have shown. */
+    prompt: string;
+    /** The Remote Control turn running now, or null in any other turn. */
+    remoteTurn: SdkRemoteTurn | null;
+  }): RemoteApprovalDecision;
+}
+
+/**
+ * A turn a prompt typed through Remote Control started (plan section 4): on the phone app or
+ * claude.ai/code, never Mission Control. `text` is the `UserPromptSubmit` hook's, null until the
+ * hook fires (or forever, on a CLI that has no such hook); `clientPlatform` is null until the
+ * turn's transcript row confirms it.
+ */
+export interface SdkRemoteTurn {
+  commandUuid: string;
+  promptId: string | null;
+  text: string | null;
+  clientPlatform: string | null;
+  startedAt: number;
+}
+
 export type SdkEvent =
   | {
       /** Identity, as soon as the harness mints it. This is what keeps the READ path working. */
       kind: "bound";
       effort?: ThinkingLevel | null;
+      /** The mode confirmed by the driver when it applied a launch-time request. */
+      permissionMode?: PermissionMode;
       agentSessionId: string;
       transcriptPath: string | null;
       /**
@@ -1352,6 +1615,14 @@ export type SdkEvent =
       cleared?: true;
     }
   | { kind: "state"; state: "working" | "idle"; activity: string | null }
+  | { kind: "permission_mode_fallback"; message: string }
+  /**
+   * What the start preflight decided, on every start and resume of a session that has one: a
+   * notice when it started without some of what it was launched with, null when it started whole.
+   */
+  | { kind: "context_notice"; notice: import("@shared/types.ts").SessionContextNotice | null }
+  /** The active mode reported by an embedded driver, independent of the saved preference. */
+  | { kind: "permission_mode"; mode: PermissionMode | null }
   /**
    * Account-global subscription windows learned through a pane-less driver.
    *
@@ -1360,6 +1631,27 @@ export type SdkEvent =
    * leaves the fleet runway blank until an interactive session happens to render.
    */
   | { kind: "rate_limits"; rateLimits: import("@shared/types.ts").RateLimits }
+  /**
+   * Remote Control changed state on this session's live query: asked for, connected, lost, or
+   * refused. `bridgeId` is for the supervisor's row only and never reaches the wire; `url` is the
+   * operator's private link (`SessionRemoteControl`). `moved` marks an enable whose reattach the CLI
+   * refused, so it started a new remote session with a new link (D16).
+   */
+  | {
+      kind: "remote_control";
+      state: import("@shared/remote-control.ts").RemoteControlState;
+      url?: string;
+      bridgeId?: string;
+      error?: string;
+      moved?: true;
+    }
+  /**
+   * A Remote Control turn (`SdkRemoteTurn`), emitted three times: when the CLI starts it, when the
+   * prompt hook pairs its text, and once it ended (`endedAt`), after its transcript row was read.
+   * On the ending, `text` is the row's own words (the hook's when no row was found, null when the
+   * row shows the host typed it) and is what Goal captures.
+   */
+  | ({ kind: "remote_turn"; endedAt?: number } & SdkRemoteTurn)
   | { kind: "request"; request: SessionRequest }
   | { kind: "request_resolved"; requestId: string }
   /**
@@ -1599,4 +1891,9 @@ interface HarnessDaemonSlots {
    * launch that works today still launches with a section. See `turn-one-budget.ts`.
    */
   turnOne: import("../turn-one-budget.ts").TurnOneDeliverySpec;
+  /**
+   * Verified original provider & account/endpoint provenance for automatic Inbox summaries
+   * (`focused-inbox` Phase 5), or null when this harness has no matching isolated offline runner.
+   */
+  replyProvider: ReplyProviderSpec | null;
 }

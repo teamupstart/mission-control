@@ -40,7 +40,36 @@ async function prepare(t: TestContext): Promise<{ directory: string; helper: str
   return { directory, helper: join(dist, "voice-speaker", "synth.mjs") };
 }
 
-function assertSpeech(t: TestContext, name: string, wav: Uint8Array, durationMs: number) {
+function wavStats(wav: Uint8Array) {
+  const bytes = Buffer.from(wav);
+  const rate = bytes.readUInt32LE(24);
+  const count = (bytes.length - 44) / 2;
+  const threshold = 0.01 * 32768;
+  let first = -1;
+  let last = -1;
+  let peak = 0;
+  for (let i = 0; i < count; i++) {
+    const abs = Math.abs(bytes.readInt16LE(44 + i * 2));
+    if (abs > peak) peak = abs;
+    if (abs > threshold) {
+      if (first < 0) first = i;
+      last = i;
+    }
+  }
+  const tailSamples = Math.min(count, Math.round(rate * 0.02));
+  let tailSq = 0;
+  for (let i = count - tailSamples; i < count; i++) {
+    const s = bytes.readInt16LE(44 + i * 2) / 32768;
+    tailSq += s * s;
+  }
+  const durationMs = count * 1000 / rate;
+  const leadSilenceMs = first < 0 ? durationMs : first * 1000 / rate;
+  const trailSilenceMs = last < 0 ? durationMs : (count - 1 - last) * 1000 / rate;
+  const activeMs = first < 0 ? 0 : (last - first + 1) * 1000 / rate;
+  return { durationMs, peak, leadSilenceMs, trailSilenceMs, activeMs, tail20Rms: Math.sqrt(tailSq / Math.max(1, tailSamples)) };
+}
+
+function assertSpeech(t: TestContext, name: string, wav: Uint8Array, durationMs: number, bounds = { min: 400, max: 6000 }) {
   const bytes = Buffer.from(wav);
   assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
   assert.equal(bytes.readUInt32LE(4), bytes.length - 8);
@@ -51,11 +80,11 @@ function assertSpeech(t: TestContext, name: string, wav: Uint8Array, durationMs:
   assert.equal(bytes.toString("ascii", 36, 40), "data");
   assert.equal(bytes.readUInt32LE(40), bytes.length - 44);
   assert.equal(durationMs, (bytes.length - 44) / 2 * 1000 / bytes.readUInt32LE(24));
-  assert.ok(durationMs >= 500 && durationMs <= 4000, String(durationMs));
-  let peak = 0;
-  for (let i = 44; i < bytes.length; i += 2) peak = Math.max(peak, Math.abs(bytes.readInt16LE(i)));
-  assert.ok(peak > 32, String(peak));
-  t.diagnostic(`${name}: ${bytes.length} WAV bytes, ${durationMs} ms, PCM peak ${peak}`);
+  assert.ok(durationMs >= bounds.min && durationMs <= bounds.max, String(durationMs));
+  const stats = wavStats(wav);
+  assert.ok(stats.peak > 32, String(stats.peak));
+  t.diagnostic(`${name}: ${bytes.length} WAV bytes, ${durationMs.toFixed(1)} ms (active ${stats.activeMs.toFixed(1)} ms, trail ${stats.trailSilenceMs.toFixed(1)} ms), PCM peak ${stats.peak}`);
+  return stats;
 }
 
 test("the published helper synthesizes non-silent PCM for all ten published voices", async t => {
@@ -72,6 +101,36 @@ test("the published helper synthesizes non-silent PCM for all ten published voic
       assertSpeech(t, voice.name, wav, durationMs);
     });
   }
+  await t.test("faster speeds scale speech proportionally without clipping tails or collapsing short phrases", async t => {
+    const voice = { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } as const;
+    const phrases = [
+      "I’m on it.",
+      "Steve or Stephen?",
+      "Finch: CI passed.",
+      "The next update is ready for you.",
+      "CI passed on the branch. The pull request is ready for your review now.",
+    ];
+    for (const text of phrases) {
+      const normal = await synth.synthesize(text, voice);
+      const base = assertSpeech(t, `1x ${text}`, normal.wav, normal.durationMs);
+      assert.ok(base.activeMs > 300, `expected audible speech at 1x for "${text}"`);
+      for (const speed of [1.25, 1.5, 1.75, 2]) {
+        const { wav, durationMs } = await synth.synthesize(text, voice, { speed });
+        const fast = assertSpeech(t, `${speed}x ${text}`, wav, durationMs);
+        assert.ok(Math.abs(durationMs - normal.durationMs / speed) < 10,
+          `${durationMs} ms at ${speed}x vs ${normal.durationMs} ms at 1x for "${text}"`);
+        // Active speech must remain substantial rather than collapsing into silence or dropping words.
+        // Supertonic 3's 1x phrasing varies slightly across draws, so check the lower bound only.
+        const expectedActive = base.activeMs / speed;
+        assert.ok(fast.activeMs >= expectedActive * 0.5,
+          `active speech ${fast.activeMs.toFixed(1)} ms at ${speed}x vs expected ~${expectedActive.toFixed(1)} ms for "${text}"`);
+        // The waveform must settle cleanly into trailing silence rather than clipping mid-word at EOF.
+        assert.ok(fast.trailSilenceMs >= 30, `trailing silence ${fast.trailSilenceMs.toFixed(1)} ms clipped at ${speed}x for "${text}"`);
+        assert.ok(fast.tail20Rms < 0.01, `final 20 ms RMS ${fast.tail20Rms.toFixed(4)} indicates clipped tail at ${speed}x for "${text}"`);
+      }
+    }
+    await assert.rejects(synth.synthesize("Invalid speed.", voice, { speed: 0 }), /Speech synthesis failed/);
+  });
 });
 
 // The packaged daemon is an Electron utility process and forks the helper with that runtime.

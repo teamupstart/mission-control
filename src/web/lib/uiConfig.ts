@@ -1,7 +1,8 @@
 import { newRequestId } from "./request-id.ts";
 import { useSyncExternalStore } from "react";
-import type { UiConfig, UiConfigPatch, UiConfigView } from "@shared/protocol.ts";
-import type { VoiceConfirmationPlacement, VoiceIndicatorId, VoiceRevision } from "@shared/voice.ts";
+import type { NamePromptAnswer, UiConfig, UiConfigPatch, UiConfigView } from "@shared/protocol.ts";
+import { mergeInboxConfig } from "@shared/inbox/written-detail.ts";
+import { VOICE_SURFACE_CATEGORIES, type VoiceConfirmationPlacement, type VoiceIndicatorId, type VoiceRevision, type VoiceSurfaceCategory, type VoiceSurfacePlacements } from "@shared/voice.ts";
 import { api, fetchUiConfig, fetchUiSkin } from "./api.ts";
 import { isSkinId } from "@shared/skins.ts";
 import { readCache, readLegacySettings, writeCache } from "./uiCache.ts";
@@ -50,7 +51,15 @@ const listeners = new Set<() => void>();
 let hydrated = false;
 let hydrationRetryTimer: ReturnType<typeof setTimeout> | null = null;
 const writeGeneration = new Map<keyof UiConfig, number>();
+let inboxDetailGeneration = 0;
+const workflowGeneration = { stallMinutes: 0, alerts: 0 };
+let inboxAutomaticGeneration = 0;
+const inboxCategoryGeneration = new Map<string, number>();
 let confirmedSkin = current.skin;
+let confirmedInbox: UiConfig["inbox"] = {
+  ...current.inbox,
+  categories: { ...current.inbox.categories },
+};
 let skinReadGeneration = 0;
 let skinRefreshPending = false;
 const SKIN_REQUEST_TIMEOUT_MS = 5_000;
@@ -122,6 +131,9 @@ export async function refreshUiPreferences(delay = 1_000): Promise<void> {
   }
   preferencesPending = false;
   const { skin: _skin, voice: _voice, ...preferences } = view.config;
+  if (preferences.inbox?.categories) {
+    confirmedInbox = { ...preferences.inbox, categories: { ...preferences.inbox.categories } };
+  }
   commit({ ...current, ...preferences });
 }
 
@@ -151,6 +163,9 @@ function applyHydratedConfig(
   // A stream invalidation or an optimistic write may already have superseded this read.
   if (!pendingSkinWrites && skinGenerationAtRead === skinReadGeneration) confirmedSkin = config.skin;
   else config = { ...config, skin: current.skin };
+  if (preferenceWritesPending === 0 && config.inbox?.categories) {
+    confirmedInbox = { ...config.inbox, categories: { ...config.inbox.categories } };
+  }
   const voice = config.voice ?? current.voice;
   const overlap = current.voice.indicators !== indicatorsAtRead;
   if (config.voice && (overlap || !acceptIndicatorVersion(voiceIndicatorVersion))) {
@@ -200,6 +215,7 @@ export async function hydrateUiConfig(): Promise<void> {
     return;
   }
   hydrationRetryDelay = UI_CONFIG_HYDRATE_RETRY_MS;
+  applyHydratedConfig(view, indicatorsAtRead, skinGenerationAtRead);
   if (!view.configured) {
     // Nothing has ever been saved, so anything this origin still holds under an older
     // product name is worth rescuing. Only here: once the daemon has a config, it wins,
@@ -209,19 +225,14 @@ export async function hydrateUiConfig(): Promise<void> {
       // Retain the old one-time flag's upgrade behavior for compatible clients.
       // The independent startup-picker preference keeps its default-on value, and an
       // adopted profile predates every announced tour, so it is owed each of them once.
-      // Legacy storage never held `voice`: `coerce` filled its default, and a patch naming it is
-      // refused while the voice flag is off, which would fail the whole adoption.
-      // Nor did it hold a skin. Leave the current skin alone if a session chose it during hydration.
-      const { voice: _filledDefault, skin: _legacySkin, ...adopted } = legacy;
-      if (!await updateUiConfig({ ...adopted, guidedTour: false, announcedTours: [] })) {
+      // Only import fields the legacy browser stored. Filled defaults such as Commander
+      // would otherwise look like the operator had chosen them.
+      const { layout, keybindings, alerts, richText } = legacy;
+      if (!await updateUiConfig({ layout, keybindings, alerts, richText, guidedTour: false, announcedTours: [] })) {
         retryHydration();
         return;
       }
-    } else {
-      applyHydratedConfig(view, indicatorsAtRead, skinGenerationAtRead);
     }
-  } else {
-    applyHydratedConfig(view, indicatorsAtRead, skinGenerationAtRead);
   }
   hydrated = true;
   emit();
@@ -229,13 +240,42 @@ export async function hydrateUiConfig(): Promise<void> {
   if (preferencesPending) void refreshUiPreferences();
 }
 
+function beginPreferenceWrite(): void {
+  preferenceWritesPending++;
+  preferenceRevision++;
+}
+
+function endPreferenceWrite(): void {
+  if (--preferenceWritesPending === 0 && preferencesPending) void refreshUiPreferences();
+}
+
+/** A peer may have settled onboarding. Only show the name the daemon accepted. */
+export async function answerNamePrompt(answer: NamePromptAnswer, signal: AbortSignal): Promise<boolean> {
+  beginPreferenceWrite();
+  try {
+    const { ok, config } = await api.answerNamePrompt(answer, signal);
+    if (!ok || !config?.namePromptSeen) return false;
+    commit({ ...current, operatorName: config.operatorName, namePromptSeen: true });
+    return true;
+  } finally {
+    endPreferenceWrite();
+  }
+}
+
 /**
  * Apply a patch optimistically and TAKE IT BACK if the daemon refuses, so no control ever
  * shows a setting that isn't in force. Same contract as `useHarnesses.update`.
  */
-export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
+export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal): Promise<boolean> {
+  if ("namePromptSeen" in patch) return false;
   const before = current;
-  const optimistic = { ...before, ...patch };
+  const { inbox: inboxPatch, ...restPatch } = patch;
+  const optimisticInbox = inboxPatch ? mergeInboxConfig(before.inbox, inboxPatch) : undefined;
+  const optimistic: UiConfig = {
+    ...before,
+    ...restPatch,
+    ...(optimisticInbox ? { inbox: optimisticInbox } : {}),
+  };
   const generations = new Map<keyof UiConfig, number>();
   for (const field of Object.keys(patch) as Array<keyof UiConfigPatch>) {
     const key = field as keyof UiConfig;
@@ -243,11 +283,23 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
     writeGeneration.set(key, generation);
     generations.set(key, generation);
   }
-  const changesPreferences = Object.keys(patch).some(key => key !== "skin" && key !== "voice");
-  if (changesPreferences) {
-    preferenceWritesPending++;
-    preferenceRevision++;
+  const workflowGens = new Map<keyof typeof workflowGeneration, number>();
+  for (const field of ["stallMinutes", "alerts"] as const) {
+    if (inboxPatch?.workflowRuns?.[field] !== undefined) workflowGens.set(field, ++workflowGeneration[field]);
   }
+  const detailGen = inboxPatch?.writtenDetail !== undefined ? ++inboxDetailGeneration : undefined;
+  const automaticGen = inboxPatch?.automaticSummaries !== undefined ? ++inboxAutomaticGeneration : undefined;
+  const catGens = new Map<string, number>();
+  if (inboxPatch?.categories) {
+    for (const [category, value] of Object.entries(inboxPatch.categories)) {
+      if (value === undefined) continue;
+      const gen = (inboxCategoryGeneration.get(category) ?? 0) + 1;
+      inboxCategoryGeneration.set(category, gen);
+      catGens.set(category, gen);
+    }
+  }
+  const changesPreferences = Object.keys(patch).some(key => key !== "skin" && key !== "voice");
+  if (changesPreferences) beginPreferenceWrite();
   const skin = patch.skin;
   if (skin !== undefined) {
     pendingSkinWrites++;
@@ -259,13 +311,10 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
   // write still releases the next one.
   const residentCardNames = skin === undefined && patch.residentCardNameStyles !== undefined;
   const inbox = skin === undefined && !residentCardNames && patch.inbox !== undefined;
-  const request = skin !== undefined
-    ? skinWriteTail.then(() => api.setUiConfig(patch, AbortSignal.timeout(SKIN_REQUEST_TIMEOUT_MS)))
-    : residentCardNames
-      ? residentCardNameWriteTail.then(() => api.setUiConfig(patch))
-      : inbox
-        ? inboxWriteTail.then(() => api.setUiConfig(patch, AbortSignal.timeout(INBOX_REQUEST_TIMEOUT_MS)))
-        : api.setUiConfig(patch);
+  const tail = skin !== undefined ? skinWriteTail : residentCardNames ? residentCardNameWriteTail : inbox ? inboxWriteTail : null;
+  const timeout = skin !== undefined ? SKIN_REQUEST_TIMEOUT_MS : inbox ? INBOX_REQUEST_TIMEOUT_MS : undefined;
+  const write = () => api.setUiConfig(patch, signal ?? (timeout === undefined ? undefined : AbortSignal.timeout(timeout)));
+  const request = tail ? tail.then(write) : write();
   if (skin !== undefined) skinWriteTail = request.then(() => {});
   if (residentCardNames) residentCardNameWriteTail = request.then(() => {}, () => {});
   if (inbox) inboxWriteTail = request.then(() => {}, () => {});
@@ -275,14 +324,50 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
     if (res.ok) confirmedSkin = skin;
     if (!pendingSkinWrites && (skinRefreshPending || !res.ok)) void refreshUiSkin();
   }
-  if (changesPreferences && --preferenceWritesPending === 0 && preferencesPending) void refreshUiPreferences();
+  if (changesPreferences) endPreferenceWrite();
   if (!res.ok) {
     // A later optimistic patch, including one setting this field to the same value, may have
     // already superseded this request. Roll back only fields this request still owns, never
-    // its whole old snapshot.
+    // its whole old snapshot. Inbox subfields (`writtenDetail` and each category) track their own
+    // generations so an overlapping category toggle survives a rejected `writtenDetail` save.
     const rollback = { ...current };
     for (const field of Object.keys(patch) as Array<keyof UiConfigPatch>) {
       const key = field as keyof UiConfig;
+      if (key === "inbox" && inboxPatch) {
+        const nextCategories = { ...rollback.inbox.categories };
+        let nextDetail = rollback.inbox.writtenDetail;
+        let nextAutomatic = rollback.inbox.automaticSummaries;
+        let inboxChanged = false;
+        for (const [field, gen] of workflowGens) {
+          if (workflowGeneration[field] === gen && rollback.inbox.workflowRuns[field] === inboxPatch.workflowRuns?.[field]) {
+            rollback.inbox = mergeInboxConfig(rollback.inbox, { workflowRuns: { [field]: confirmedInbox.workflowRuns[field] } });
+          }
+        }
+        if (detailGen !== undefined && inboxDetailGeneration === detailGen && nextDetail === inboxPatch.writtenDetail) {
+          nextDetail = confirmedInbox.writtenDetail;
+          inboxChanged = true;
+        }
+        if (automaticGen !== undefined && inboxAutomaticGeneration === automaticGen && nextAutomatic === inboxPatch.automaticSummaries) {
+          nextAutomatic = confirmedInbox.automaticSummaries;
+          inboxChanged = true;
+        }
+        for (const [category, gen] of catGens) {
+          const catKey = category as keyof UiConfig["inbox"]["categories"];
+          if (inboxCategoryGeneration.get(category) === gen && nextCategories[catKey] === inboxPatch.categories?.[catKey]) {
+            nextCategories[catKey] = confirmedInbox.categories[catKey];
+            inboxChanged = true;
+          }
+        }
+        if (inboxChanged) {
+          rollback.inbox = {
+            ...rollback.inbox,
+            writtenDetail: nextDetail,
+            automaticSummaries: nextAutomatic,
+            categories: nextCategories,
+          };
+        }
+        continue;
+      }
       if (writeGeneration.get(key) === generations.get(key) && Object.is(current[key], optimistic[key])) {
         Object.assign(rollback, { [key]: key === "skin" ? confirmedSkin : before[key] });
       }
@@ -290,6 +375,13 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
     commit(rollback);
     return false;
   }
+  if (inboxPatch) {
+    confirmedInbox = res.config?.inbox
+      ? { ...res.config.inbox, categories: { ...res.config.inbox.categories } }
+      : mergeInboxConfig(confirmedInbox, inboxPatch);
+  }
+  // Adopt the daemon's one-way acknowledgement even if its settings event arrives later.
+  if (res.config?.namePromptSeen && !current.namePromptSeen) commit({ ...current, namePromptSeen: true });
   return true;
 }
 
@@ -331,15 +423,45 @@ function acceptIndicatorVersion(next?: VoiceRevision, fromStream = false): boole
 }
 
 /** A committed selection from the daemon's ordered stream, including its reconnect snapshot. */
-export function applyVoiceIndicatorSelection(indicators: string[], version?: VoiceRevision, confirmation = current.voice.confirmation): void {
-  if (acceptIndicatorVersion(version, true)) commitVoiceSelection(indicators, confirmation);
+export function applyVoiceIndicatorSelection(
+  indicators: string[],
+  version?: VoiceRevision,
+  confirmation = current.voice.confirmation,
+  placements?: VoiceSurfacePlacements,
+  writeId?: string,
+): void {
+  if (writeId && ownedPlacementWrites.has(writeId)) {
+    recordOwnedPlacementRevision(version);
+  }
+  if (acceptIndicatorVersion(version, true)) commitVoiceSelection(indicators, confirmation, placements);
 }
 
-function commitVoiceSelection(indicators: string[], confirmation = current.voice.confirmation) {
+function withVoiceSelection(
+  indicators: string[],
+  confirmation = current.voice.confirmation,
+  placements?: VoiceSurfacePlacements,
+): UiConfig {
+  const { placements: _prevPlacements, ...voiceBase } = current.voice;
+  return {
+    ...current,
+    voice: {
+      ...voiceBase,
+      confirmation,
+      indicators,
+      ...(placements !== undefined ? { placements } : {}),
+    },
+  };
+}
+
+function commitVoiceSelection(
+  indicators: string[],
+  confirmation = current.voice.confirmation,
+  placements?: VoiceSurfacePlacements,
+) {
   indicatorReadGeneration++;
   clearTimeout(indicatorRetryTimer);
   indicatorRetryDelay = UI_CONFIG_HYDRATE_RETRY_MS;
-  commit({ ...current, voice: { ...current.voice, confirmation, indicators } });
+  commit(withVoiceSelection(indicators, confirmation, placements));
 }
 
 /** Retry a failed or superseded read without keeping the settings controls disabled. */
@@ -352,7 +474,7 @@ async function reconcileVoiceIndicators(): Promise<void> {
   if (view && (!view.config.voice || current.voice.indicators === atRead)) {
     indicatorRetryDelay = UI_CONFIG_HYDRATE_RETRY_MS;
     if (view.config.voice && acceptIndicatorVersion(view.voiceIndicatorVersion)) {
-      commit({ ...current, voice: { ...current.voice, indicators: view.config.voice.indicators, confirmation: view.config.voice.confirmation } });
+      commit(withVoiceSelection(view.config.voice.indicators, view.config.voice.confirmation, view.config.voice.placements));
     }
     return;
   }
@@ -361,41 +483,146 @@ async function reconcileVoiceIndicators(): Promise<void> {
 }
 
 let placementAttempt = 0;
-const unconfirmedPlacementWrites = new Set<string>();
-/** Apply the confirmed pair before the radio group releases its saving state. */
-export async function updateVoicePlacement(placement: VoiceConfirmationPlacement): Promise<boolean> {
+const categoryPlacementAttempt: Record<VoiceSurfaceCategory, number> = {
+  countdown: 0,
+  notices: 0,
+  picker: 0,
+};
+const MAX_TRACKED_PLACEMENT_WRITES = 32;
+const MAX_OWNED_PLACEMENT_RETRIES = 4;
+const ownedPlacementWrites = new Set<string>();
+let ownedRevisionsSource: string | undefined;
+const ownedPlacementRevisions = new Set<number>();
+
+function recordOwnedPlacementWrite(writeId: string): void {
+  ownedPlacementWrites.add(writeId);
+  if (ownedPlacementWrites.size > MAX_TRACKED_PLACEMENT_WRITES) {
+    const oldest = ownedPlacementWrites.values().next().value;
+    if (oldest !== undefined) ownedPlacementWrites.delete(oldest);
+  }
+}
+
+function recordOwnedPlacementRevision(version?: VoiceRevision): void {
+  if (!version) return;
+  if (ownedRevisionsSource !== version.source) {
+    ownedRevisionsSource = version.source;
+    ownedPlacementRevisions.clear();
+  }
+  ownedPlacementRevisions.add(version.revision);
+  if (ownedPlacementRevisions.size > MAX_TRACKED_PLACEMENT_WRITES) {
+    const oldest = ownedPlacementRevisions.values().next().value;
+    if (oldest !== undefined) ownedPlacementRevisions.delete(oldest);
+  }
+}
+
+/**
+ * Only allow an automatic rebase across `(fromVersion.revision, conflictVersion.revision]`
+ * when this window has positive proof that EVERY crossed revision was locally committed,
+ * so an intervening peer edit cannot be hidden behind a later local write's `writeId`.
+ */
+function canRebaseOwnedConflict(
+  fromVersion: VoiceRevision,
+  conflictVersion?: VoiceRevision,
+  conflictWriteId?: string,
+): conflictVersion is VoiceRevision {
+  if (!conflictVersion || !conflictWriteId) return false;
+  if (conflictVersion.source !== fromVersion.source) return false;
+  if (conflictVersion.revision <= fromVersion.revision) return false;
+  if (!ownedPlacementWrites.has(conflictWriteId)) return false;
+  recordOwnedPlacementRevision(conflictVersion);
+  for (let rev = fromVersion.revision + 1; rev <= conflictVersion.revision; rev++) {
+    if (!ownedPlacementRevisions.has(rev)) return false;
+  }
+  return true;
+}
+
+function unsupersededPlacementPatch(
+  patch: Partial<VoiceSurfacePlacements>,
+  attempt: number,
+): Partial<VoiceSurfacePlacements> | null {
+  const remaining: Partial<VoiceSurfacePlacements> = {};
+  let count = 0;
+  for (const key of VOICE_SURFACE_CATEGORIES) {
+    if (patch[key] !== undefined && categoryPlacementAttempt[key] === attempt) {
+      remaining[key] = patch[key];
+      count++;
+    }
+  }
+  return count > 0 ? remaining : null;
+}
+
+type PlacementWriteResult = Awaited<ReturnType<typeof api.setVoicePlacement>>;
+
+/** Shared revision-checked write loop for legacy confirmation and independent placement updates. */
+async function runPlacementWrite<TPayload>(options: {
+  categories: readonly VoiceSurfaceCategory[];
+  nextPayload: (attempt: number) => TPayload | null;
+  send: (payload: TPayload, expected: VoiceRevision, writeId: string, deadline: AbortSignal) => Promise<PlacementWriteResult>;
+}): Promise<boolean> {
   const attempt = ++placementAttempt;
+  for (const key of options.categories) {
+    categoryPlacementAttempt[key] = attempt;
+  }
   const writeId = newRequestId();
   const deadline = AbortSignal.timeout(INDICATOR_REQUEST_TIMEOUT_MS);
-  const expected = latestIndicatorVersion ?? (await fetchUiConfig(deadline))?.voiceIndicatorVersion;
-  if (!expected) return false;
-  let result = await api.setVoicePlacement(placement, expected, writeId, deadline);
-  // A lost reply may be the only reason our revision is stale. Retry this new
-  // operator choice once against that committed write, keeping the same timeout.
-  if (attempt === placementAttempt && !deadline.aborted && result.status === 409 && result.writeId &&
-      unconfirmedPlacementWrites.has(result.writeId) && result.voiceIndicatorVersion?.source === expected.source) {
-    result = await api.setVoicePlacement(placement, result.voiceIndicatorVersion, writeId, deadline);
+  const fetched = latestIndicatorVersion ?? (await fetchUiConfig(deadline))?.voiceIndicatorVersion;
+  const initialPayload = options.nextPayload(attempt);
+  const expected = latestIndicatorVersion ?? fetched;
+  if (!expected || initialPayload === null) return false;
+  recordOwnedPlacementWrite(writeId);
+  let result = await options.send(initialPayload, expected, writeId, deadline);
+  let retries = 0;
+  let retryExpected = expected;
+  while (
+    retries < MAX_OWNED_PLACEMENT_RETRIES
+    && !deadline.aborted
+    && result.status === 409
+    && canRebaseOwnedConflict(retryExpected, result.voiceIndicatorVersion, result.writeId)
+  ) {
+    const retryPayload = options.nextPayload(attempt);
+    if (retryPayload === null) return false;
+    retryExpected = result.voiceIndicatorVersion;
+    retries++;
+    result = await options.send(retryPayload, retryExpected, writeId, deadline);
   }
-  if (attempt !== placementAttempt) return false;
+  if (result.ok) recordOwnedPlacementRevision(result.voiceIndicatorVersion);
+  if (options.nextPayload(attempt) === null) return false;
   if (!result.ok) {
-    if (result.status === undefined) unconfirmedPlacementWrites.add(writeId);
+    if (result.status !== undefined) ownedPlacementWrites.delete(writeId);
     if (result.status === 409 && result.indicators && result.confirmation && acceptIndicatorVersion(result.voiceIndicatorVersion)) {
-      unconfirmedPlacementWrites.clear();
-      commitVoiceSelection(result.indicators, result.confirmation);
+      commitVoiceSelection(result.indicators, result.confirmation, result.placements);
       return false;
     }
     // The daemon may have committed a write whose response was lost.
     void reconcileVoiceIndicators();
     return false;
   }
-  unconfirmedPlacementWrites.clear();
   if (result.indicators && result.confirmation) {
-    if (acceptIndicatorVersion(result.voiceIndicatorVersion)) commitVoiceSelection(result.indicators, result.confirmation);
+    if (acceptIndicatorVersion(result.voiceIndicatorVersion)) commitVoiceSelection(result.indicators, result.confirmation, result.placements);
   } else {
     // Older daemons acknowledged the write without returning the committed selection.
     await reconcileVoiceIndicators();
   }
   return true;
+}
+
+/** Apply the confirmed pair before the radio group releases its saving state. */
+export function updateVoicePlacement(placement: VoiceConfirmationPlacement): Promise<boolean> {
+  return runPlacementWrite({
+    categories: VOICE_SURFACE_CATEGORIES,
+    nextPayload: (attempt) => (attempt === placementAttempt ? placement : null),
+    send: (value, expected, writeId, deadline) => api.setVoicePlacement(value, expected, writeId, deadline),
+  });
+}
+
+/** Persist one or more independent surface placements with optimistic revision concurrency. */
+export function updateVoicePlacements(patch: Partial<VoiceSurfacePlacements>): Promise<boolean> {
+  const categories = VOICE_SURFACE_CATEGORIES.filter((key) => patch[key] !== undefined);
+  return runPlacementWrite({
+    categories,
+    nextPayload: (attempt) => unsupersededPlacementPatch(patch, attempt),
+    send: (value, expected, writeId, deadline) => api.setVoicePlacements(value, expected, writeId, deadline),
+  });
 }
 
 /** Persist one checkbox. Overlapping snapshots are reconciled against the daemon. */
@@ -411,7 +638,7 @@ export async function updateVoiceIndicator(id: VoiceIndicatorId, enabled: boolea
   if (!result.ok || !result.indicators) return "failed";
   const overlap = current.voice.indicators !== atWrite;
   if ((!overlap || result.voiceIndicatorVersion) && acceptIndicatorVersion(result.voiceIndicatorVersion)) {
-    commitVoiceSelection(result.indicators, result.confirmation);
+    commitVoiceSelection(result.indicators, result.confirmation, result.placements);
   }
   if (overlap) {
     // The write is confirmed. Refresh the overlapping selection without holding the checkboxes.

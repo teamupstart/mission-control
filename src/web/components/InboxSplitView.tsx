@@ -1,12 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { resolveFormTarget, type DeliberateSelection } from "@shared/voice-form-targets.ts";
+import { inboxPin, voiceReviewEligible } from "@shared/voice-form-inbox.ts";
+import { InboxFormContext, type InboxFill } from "../lib/voice-inbox.ts";
+import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ReportItem } from "@shared/reports.ts";
+import { plainLinkText } from "@shared/inbox-links.ts";
 import { relativeTime } from "../lib/format.ts";
 import { dialogSubmitButton } from "../lib/dialog-default.ts";
+import { hasPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   INBOX_SPLIT_KIND_LABELS,
   INBOX_SPLIT_TAB_LABELS,
   INBOX_SPLIT_TABS,
   entriesForTab,
+  entryPairedReply,
   entryReport,
   followOnEntries,
   inboxSplitTabCounts,
@@ -14,9 +23,14 @@ import {
   nextSplitSelection,
   reportSyncKey,
   reportToToggle,
+  retainSelectedReplyIds,
+  settleEmptyCloseHold,
+  startEmptyCloseHold,
   stepKey,
   type InboxSplitEntry,
   type InboxSplitTab,
+  type InboxViewBookmark,
+  type RetainedReplyIds,
   type SplitSelection,
 } from "../lib/inbox-split.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -54,15 +68,19 @@ export function InboxSplitView({
   focusOnOpen = false,
   held = false,
   onEmptied,
+  voiceFill,
+  initialView = null,
+  captureViewRef,
 }: {
   entries: readonly InboxSplitEntry[];
+  voiceFill?: InboxFill;
   /** The entry the open asked for, from `initialSplitKey` over the entries as they are now. */
   initialKey: string | null;
   /** The fold cannot be read yet (`AttentionInbox`'s `held`); an open made while held is decided
    * again from `initialKey` once it can be, unless the operator picked a row or tab by then. */
   held?: boolean;
   /**
-   * Take focus on open (the `inbox-title-bar` preview): the selected row when the list is laid
+   * Take focus on open (the `inbox-title-bar` flag): the selected row when the list is laid
    * out, the pane when the stacking rule has hidden the list behind it, and the list itself when
    * nothing is selected.
    */
@@ -80,17 +98,32 @@ export function InboxSplitView({
   emptyText: string;
   /** A submit from the pane settled the last entry: nothing at all is left, so the inbox closes. */
   onEmptied?: () => void;
+  /** Optional saved view state restored when returning from Settings > Inbox. */
+  initialView?: InboxViewBookmark | null;
+  /** Populated with a synchronous reader of the current tab, selection, detail flag, and scroll offsets. */
+  captureViewRef?: MutableRefObject<(() => InboxViewBookmark) | null>;
 }): React.JSX.Element {
-  const [tab, setTab] = useState<InboxSplitTab>("all");
-  const [selection, setSelection] = useState<SplitSelection>({ selected: initialKey, seenOpenReportId: openReportId });
+  const initialTab = initialView?.tab ?? "all";
+  const [tab, setTab] = useState<InboxSplitTab>(initialTab);
+  // When returning from Settings > Inbox, validate the saved selection against the saved tab so an
+  // item removed during the detour falls back within that tab (or its empty state) instead of
+  // jumping to All and selecting an unrelated row.
+  const restoredKey = (() => {
+    if (!initialView) return initialKey;
+    if (initialView.selected === null) return null;
+    const savedVisible = entriesForTab(entries, initialTab);
+    if (savedVisible.some((entry) => entry.key === initialView.selected)) return initialView.selected;
+    return savedVisible[0]?.key ?? null;
+  })();
+  const [selection, setSelection] = useState<SplitSelection>({ selected: restoredKey, seenOpenReportId: openReportId });
   const { selected } = selection;
   const setSelected = (key: string | null) => setSelection((now) => ({ ...now, selected: key }));
   // Set when the selection moved because the entry it held was settled, not by a click.
   const [movedOn, setMovedOn] = useState(false);
   // Below the stacking width: whether the pane, not the list, fills the inbox.
-  const [detail, setDetail] = useState(initialKey !== null);
-  // Whether this open was made over a held fold, and whether the operator has picked a row or tab since.
-  const [openHeld, setOpenHeld] = useState(held);
+  const [detail, setDetail] = useState(initialView ? (initialView.detail && restoredKey !== null) : initialKey !== null);
+  // Whether this open was made over a held fold (never for a restored view), and whether the operator has picked a row or tab since.
+  const [openHeld, setOpenHeld] = useState(held && !initialView);
   const operatorChose = useRef(false);
   const counts = inboxSplitTabCounts(entries);
   const visible = entriesForTab(entries, tab);
@@ -101,6 +134,10 @@ export function InboxSplitView({
   // (the overlay activates the default with a click), and whether that submit emptied the inbox.
   const submitted = useRef<string | null>(null);
   const [emptied, setEmptied] = useState(false);
+  // If a Send reply / Follow-up SSE removal races 1ms ahead of its HTTP response clearing the
+  // sent draft, hold auto-close briefly until `clearReportDraft` clears that matching draft.
+  const [pendingEmptyCloseIds, setPendingEmptyCloseIds] = useState<readonly string[] | null>(null);
+  const preservedReplyDrafts = usePreservedReplyDrafts();
 
   // Adjusted while rendering rather than in an effect, so the pane never draws a frame holding
   // nothing between an entry leaving and its successor opening, or the wrong report after the
@@ -122,16 +159,63 @@ export function InboxSplitView({
       setDetail(initialKey !== null);
     }
   }
+  // Track reply IDs belonging to the currently selected entry so a vanishing Reply or Reply group
+  // whose member had a preserved draft never closes the Inbox over that saved draft.
+  // Kept across a shrink: a Reply a peer window cleared from this card can still have a saved draft.
+  const selectedReplyIdsRef = useRef<RetainedReplyIds>({ key: null, ids: [] });
+  const selectedEntryNow = visible.find((entry) => entry.key === selected);
+  if (selectedEntryNow?.type === "item" && selectedEntryNow.item.kind === "voice_replies") {
+    selectedReplyIdsRef.current = retainSelectedReplyIds(
+      selectedReplyIdsRef.current,
+      selectedEntryNow.key,
+      selectedEntryNow.item.replies.map((reply) => reply.id),
+    );
+  } else if (selectedEntryNow) {
+    const pairedReply = entryPairedReply(selectedEntryNow);
+    if (pairedReply) {
+      selectedReplyIdsRef.current = retainSelectedReplyIds(
+        selectedReplyIdsRef.current,
+        selectedEntryNow.key,
+        [pairedReply.id],
+      );
+    }
+  }
   const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
   if (change) {
-    if (change.emptied && !held && submitted.current !== null && submitted.current === selected) setEmptied(true);
+    const vanishedSingleReplyId = selected?.startsWith("voice-reply:")
+      ? selected.slice("voice-reply:".length)
+      : selected?.startsWith("reply:")
+        ? selected.slice("reply:".length)
+        : null;
+    const retainedReplyIds = selectedReplyIdsRef.current.key === selected ? selectedReplyIdsRef.current.ids : [];
+    const candidateReplyIds = vanishedSingleReplyId !== null
+      ? [vanishedSingleReplyId, ...retainedReplyIds]
+      : retainedReplyIds;
+    const matchedPreserved = preservedReplyDrafts.filter((draft) => candidateReplyIds.includes(draft.replyId));
+    const preservedDraft = matchedPreserved.length > 0 || candidateReplyIds.some((id) => hasPreservedReplyDraft(id));
+    const emptyClose = startEmptyCloseHold({
+      emptied: change.emptied,
+      held,
+      submittedIsSelected: submitted.current !== null && submitted.current === selected,
+      preservedDraft,
+      matchedPreserved,
+    });
+    if (emptyClose.closeNow) setEmptied(true);
+    else if (emptyClose.hold) setPendingEmptyCloseIds(emptyClose.hold);
     setSelection(change.selection);
     if (change.selection.selected !== selected) {
-      setMovedOn(change.movedOn);
+      setMovedOn(change.movedOn && !preservedDraft);
       if (!change.movedOn) setDetail(true);
     }
     if (change.showAll) setTab("all");
   }
+  const settledClose = settleEmptyCloseHold(pendingEmptyCloseIds, {
+    entryCount: entries.length,
+    held,
+    hasDraft: hasPreservedReplyDraft,
+  });
+  if (settledClose.hold !== pendingEmptyCloseIds) setPendingEmptyCloseIds(settledClose.hold);
+  if (settledClose.closeNow) setEmptied(true);
   useEffect(() => {
     drawn.current = keys;
   });
@@ -175,21 +259,74 @@ export function InboxSplitView({
     if (movedOn) pane.current?.focus({ preventScroll: true });
   }, [movedOn, selected]);
 
-  const select = (key: string) => {
+  // Auto-focus and nextSplitSelection never establish consent. Freeze the
+  // displayed choices, including their order, until a deliberate pick.
+  const deliberate = useRef<DeliberateSelection | undefined>(undefined);
+  if (deliberate.current?.key !== selected) deliberate.current = undefined;
+  const plans = useContext(VoiceAnswersContext)?.planFormsByVoice !== false;
+  const choices = voiceFill ? entries.flatMap(entry => {
+    if (entry.type !== "item" || entry.item.kind !== "session_reviews") return [];
+    const review = entry.item.reviews[0];
+    return review && voiceReviewEligible(review, plans)
+      ? [{ key: entry.key, revision: inboxPin(review).revision, title: review.title, name: entry.item.session.name }] : [];
+  }) : [];
+  const [session, setSession] = useState<{ instance: string; choices: typeof choices; pin?: typeof choices[number] }>();
+  if (voiceFill && session?.instance !== voiceFill.instance) {
+    const pin = resolveFormTarget(choices, deliberate.current);
+    setSession({ instance: voiceFill.instance, choices, pin });
+    if (pin) {
+      setTab("all");
+      setSelected(pin.key);
+      setDetail(true);
+    }
+  }
+  const active = voiceFill && session?.instance === voiceFill.instance ? session : undefined;
+  const choosing = active && !active.pin;
+  const pinned = active?.pin;
+  const valid = pinned ? detail && selected === pinned.key && choices.some(c => c.revision === pinned.revision)
+    : active && active.choices.every(c => choices.some(live => live.revision === c.revision));
+
+  const select = (key: string, source: DeliberateSelection["source"] = "pointer") => {
+    deliberate.current = { key, source };
+    if (choosing) {
+      const pin = active.choices.find(c => c.key === key);
+      if (pin) {
+        setTab("all");
+        setSession({ ...active, pin });
+      } else voiceFill?.client.close();
+    }
     operatorChose.current = true;
     submitted.current = null;
     setSelected(key);
     setMovedOn(false);
     setDetail(true);
   };
+  useLayoutEffect(() => {
+    if (!voiceFill || !active) return;
+    if (!valid) return voiceFill.client.close();
+    if (!choosing) return;
+    voiceFill.client.attach({
+      id: "inbox", ready: false, resumed: false, fields: () => [], actions: () => [],
+      apply: () => [], reveal() {}, feedback() {}, close: onEmptied,
+      choose(index) {
+        const choice = active.choices[index];
+        if (choice) select(choice.key, "speech");
+      },
+    });
+  });
+  const client = voiceFill?.client;
+  useLayoutEffect(() => () => client?.detach("inbox"), [client]);
+
   /** Selects the entry `delta` places away, and returns its key when that is a different entry. */
   const step = (delta: number): string | null => {
     const next = stepKey(keys, selected, delta);
     if (next === null) return null;
-    select(next);
+    select(next, "keyboard");
     return next === selected ? null : next;
   };
   const chooseTab = (next: InboxSplitTab) => {
+    voiceFill?.client.close();
+    deliberate.current = undefined;
     const listed = entriesForTab(entries, next);
     operatorChose.current = true;
     setTab(next);
@@ -239,11 +376,15 @@ export function InboxSplitView({
   // applies is read off the layout the CSS produced, never a second width check: the selected row
   // has a layout box unless the stacking rule hid the list behind the pane.
   useLayoutEffect(() => {
-    if (!focusOnOpen) return;
+    if (initialView) {
+      if (list.current) list.current.scrollTop = initialView.listScrollTop;
+      if (pane.current) pane.current.scrollTop = initialView.paneScrollTop;
+    }
+    if (!focusOnOpen && !initialView) return;
     const row = list.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']");
     if (row && row.getClientRects().length > 0) {
       row.focus({ preventScroll: true });
-      row.scrollIntoView({ block: "nearest" });
+      if (!initialView) row.scrollIntoView({ block: "nearest" });
     } else if (row) {
       pane.current?.focus({ preventScroll: true });
     } else {
@@ -251,6 +392,18 @@ export function InboxSplitView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on open: later focus follows the selection
   }, []);
+  if (captureViewRef) {
+    captureViewRef.current = () => ({
+      tab,
+      selected,
+      detail,
+      listScrollTop: list.current?.scrollTop ?? 0,
+      paneScrollTop: pane.current?.scrollTop ?? 0,
+    });
+  }
+  // Skip scrollIntoView on the initial mount when restoring a saved bookmark so restored list/pane
+  // scroll offsets are not overwritten.
+  const skipInitialScroll = useRef(Boolean(initialView));
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']");
     // Keyboard focus follows a keyboard step to the selected row from wherever it was (a tab, the
@@ -263,10 +416,15 @@ export function InboxSplitView({
       if (stepped && row.getClientRects().length === 0) pane.current?.focus({ preventScroll: true });
       else row.focus({ preventScroll: true });
     }
+    if (skipInitialScroll.current) {
+      skipInitialScroll.current = false;
+      return;
+    }
     row?.scrollIntoView({ block: "nearest" });
   }, [selected]);
 
   // Replies exist only under their preview, so with it off the tooltip reads as it always has.
+  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
   const listsReplies = entries.some(entry => entry.type === "item" && entry.item.kind === "voice_replies");
   const groups: { heading: string; entries: InboxSplitEntry[] }[] = [];
   for (const entry of visible) {
@@ -283,9 +441,31 @@ export function InboxSplitView({
     // `display: contents`, so the tabs and the split stay the modal's own flex rows, while J and K
     // are heard from the tabs as well as the list and the pane.
     <div ref={root} className="inbox-split-root">
+      {choosing && <section className="inbox-form-chooser" aria-label="Choose a voice form">
+        <strong role="status">Choose a form or say “Choose form two”.</strong>
+        {active.choices.map((choice, i) => (
+          <Tooltip key={choice.key} label="Use your spoken answer for this form">
+            <button type="button" className="btn btn-ghost" onClick={e => select(choice.key, e.detail ? "pointer" : "keyboard")}>
+              {i + 1}. {choice.name} · {choice.title}
+            </button>
+          </Tooltip>
+        ))}
+        <Tooltip label="Discard the pending speech and keep Inbox open">
+          <button type="button" className="btn btn-ghost" onClick={() => voiceFill?.client.close()}>Cancel voice fill</button>
+        </Tooltip>
+      </section>}
       <div className="modal-bleed inbox-split-tabs" role="tablist" aria-label="Inbox filter">
         {INBOX_SPLIT_TABS.map((id) => (
-          <Tooltip key={id} label={id === "read" && listsReplies ? "List the replies and reports to read" : TAB_TIPS[id]}>
+          <Tooltip
+            key={id}
+            label={
+              id === "read" && focusedInbox
+                ? "List the items to read (replies and reports)"
+                : id === "read" && listsReplies
+                  ? "List the replies and reports to read"
+                  : TAB_TIPS[id]
+            }
+          >
             <button
               type="button"
               role="tab"
@@ -317,7 +497,7 @@ export function InboxSplitView({
                   selected={entry.key === selected}
                   followOn={followOn.has(entry.key)}
                   subject={renderSubject(entry)}
-                  onSelect={() => select(entry.key)}
+                  onSelect={source => select(entry.key, source)}
                 />
               ))}
             </div>
@@ -326,14 +506,20 @@ export function InboxSplitView({
         <section ref={pane} className="inbox-split-pane" aria-label="Selected item" tabIndex={-1}>
           <div className="inbox-split-toolbar">
             <Tooltip label="Back to the list of everything in the inbox">
-              <button type="button" className="btn btn-ghost inbox-split-back" onClick={() => setDetail(false)}>
+              <button type="button" className="btn btn-ghost inbox-split-back" onClick={() => { deliberate.current = undefined; voiceFill?.client.close(); setDetail(false); }}>
                 ‹ Inbox
               </button>
             </Tooltip>
             {current && (
               <span className="inbox-split-kind">
-                {INBOX_SPLIT_KIND_LABELS[current.type === "item" ? current.item.kind : current.type]}
-                {current.type === "item" && current.position && ` ${current.position}`}
+                {current.type === "item" && current.item.kind === "voice_replies" && current.item.replies.length > 1
+                  ? `${current.item.replies.length} unread replies`
+                  : (
+                      <>
+                        {INBOX_SPLIT_KIND_LABELS[current.type === "item" ? current.item.kind : current.type]}
+                        {current.type === "item" && current.position && ` ${current.position}`}
+                      </>
+                    )}
               </span>
             )}
             <span className="inbox-spacer" />
@@ -352,7 +538,13 @@ export function InboxSplitView({
             <p className="inbox-split-moved" role="status">Done. Moved on to the next item.</p>
           )}
           {current ? (
-            <div key={current.key} className="inbox-split-body">{renderEntry(current)}</div>
+            <div key={current.key} className="inbox-split-body"
+              onPointerDownCapture={() => { deliberate.current = { key: current.key, source: "pointer" }; }}
+              onKeyDownCapture={event => { if (event.key !== "Tab") deliberate.current = { key: current.key, source: "keyboard" }; }}>
+              <InboxFormContext.Provider value={client && pinned && valid ? { client, close: () => onEmptied?.() } : null}>
+                {renderEntry(current)}
+              </InboxFormContext.Provider>
+            </div>
           ) : (
             <p className="inbox-empty">{emptyText}</p>
           )}
@@ -363,7 +555,7 @@ export function InboxSplitView({
                 <Tooltip key={entry.key} label="Open this item in the pane">
                   <button type="button" className="inbox-split-upnext-row" onClick={() => select(entry.key)}>
                     <span className="inbox-split-kind">{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}</span>
-                    <span className="inbox-split-upnext-title">{entry.title}</span>
+                    <span className="inbox-split-upnext-title">{plainLinkText(entry.title)}</span>
                   </button>
                 </Tooltip>
               ))}
@@ -410,7 +602,7 @@ function SplitRow({
   /** The row above it in its group is about the same session: its session name is drawn muted. */
   followOn: boolean;
   subject: ReactNode;
-  onSelect: () => void;
+  onSelect: (source: "pointer" | "keyboard") => void;
 }): React.JSX.Element {
   const unread = entry.type === "pinned" ? entry.report.readAt === null : entry.type === "item" && entry.unread;
   const quiet = entry.group === "elsewhere" || entry.group === "snoozed";
@@ -422,14 +614,14 @@ function SplitRow({
       tabIndex={selected ? 0 : -1}
       className={`inbox-split-row${selected ? " is-selected" : ""}${quiet ? " is-quiet" : ""}${unread ? " is-unread" : ""}${followOn ? " is-follow-on" : ""}`}
       data-entry-key={entry.key}
-      onClick={onSelect}
+      onClick={() => onSelect("pointer")}
       onKeyDown={(event) => {
         // Cmd+Enter (or Ctrl+Enter) is the selected entry's dialog default, which the overlay
         // performs: a row that claimed it as a plain Enter would swallow the shortcut.
         if (event.metaKey || event.ctrlKey || event.altKey) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          onSelect();
+          onSelect("keyboard");
         }
       }}
     >
@@ -442,13 +634,20 @@ function SplitRow({
       <span className="inbox-split-row-age">{relativeTime(entry.at)}</span>
       {/* Only the item is cut short: its kind, position and ↗ always stay whole after it. */}
       <span className="inbox-split-row-title">
-        <span className="inbox-split-row-item">{entry.title}</span>
+        <span className="inbox-split-row-item">{plainLinkText(entry.title)}</span>
         <span className="inbox-split-row-kind dim">
-          {" · "}{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}
-          {entry.type === "item" && entry.position && ` · ${entry.position}`}
+          {entry.type === "item" && entry.item.kind === "voice_replies" && entry.item.replies.length > 1
+            ? ` · ${entry.item.replies.length} unread replies`
+            : (
+                <>
+                  {" · "}{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}
+                  {entry.type === "item" && entry.position && ` · ${entry.position}`}
+                </>
+              )}
           {entry.group === "elsewhere" && " ↗"}
         </span>
       </span>
+      {entry.preview && <span className="inbox-split-row-preview dim">{entry.preview}</span>}
     </div>
     </Tooltip>
   );

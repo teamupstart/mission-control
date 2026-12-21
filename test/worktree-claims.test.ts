@@ -549,6 +549,7 @@ test("a lease that does not ask for the claim does not run it", async () => {
 // ---- failure and proof ----
 
 test("a failing step hands the slot over with a warning and clears the fingerprint", async () => {
+  // This fixture counts retries using a log the sweep preserves between leases.
   const fixture = repository("mission-claim-failure-");
   const claim = claimOf({
     steps: [

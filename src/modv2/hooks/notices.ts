@@ -21,6 +21,16 @@ export interface Notice {
   kind: NoticeKind;
   /** The titles of the tasks behind it, oldest change first, so the toast can name them. */
   titles: readonly string[];
+  /**
+   * For `ready`: how many of those tasks have a retro worth running, as the daemon's offer says.
+   * Absent for every other kind, and when none has one, so the toast says nothing of retros.
+   */
+  retro?: number;
+  /**
+   * For `needsYou`: how many of those requests are a retro's memory review, answered in the retro band
+   * rather than the pane or the answer dialog. Absent for every other kind, and when none is one.
+   */
+  retroReview?: number;
 }
 
 /** What the last poll saw of one task: its state, and the review it waited on, so a replaced question is told from the same one. */
@@ -32,7 +42,7 @@ export interface SeenTask {
 /** Each task as the last poll saw it, by task id. */
 export type InboxSnapshot = ReadonlyMap<string, SeenTask>;
 
-type Item = Pick<HomeDispatchInboxItem, "taskId" | "title" | "state" | "changedAt" | "pending">;
+type Item = Pick<HomeDispatchInboxItem, "taskId" | "title" | "state" | "changedAt" | "pending"> & Partial<Pick<HomeDispatchInboxItem, "retro">>;
 
 const askOf = (item: Pick<Item, "state" | "pending">): string | null => (item.state === "waiting" ? (item.pending?.reviewId ?? null) : null);
 
@@ -68,17 +78,23 @@ function noticeFor(item: Item, seen: SeenTask | undefined, knownAsks: ReadonlySe
 export function noticesBetween(previous: InboxSnapshot | null, inbox: { items: readonly Item[] }): Notice[] {
   if (!previous) return [];
   const titles = new Map<NoticeKind, string[]>();
+  let retro = 0;
+  let retroReview = 0;
   const knownAsks = new Set([...previous.values()].flatMap((seen) => (seen.ask === null ? [] : [seen.ask])));
   for (const item of [...inbox.items].sort((a, b) => a.changedAt - b.changedAt)) {
     const kind = noticeFor(item, previous.get(item.taskId), knownAsks);
     if (!kind) continue;
+    if (kind === "ready" && item.retro) retro += 1;
+    if (kind === "needsYou" && item.pending?.retroReview === true) retroReview += 1;
     const found = titles.get(kind);
     if (found) found.push(item.title);
     else titles.set(kind, [item.title]);
   }
   return NOTICE_KINDS.flatMap((kind) => {
     const found = titles.get(kind);
-    return found ? [{ kind, titles: found }] : [];
+    return found
+      ? [{ kind, titles: found, ...(kind === "ready" && retro > 0 ? { retro } : {}), ...(kind === "needsYou" && retroReview > 0 ? { retroReview } : {}) }]
+      : [];
   });
 }
 
@@ -91,7 +107,8 @@ export function askKeys(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">): S
   const keys = new Set<string>();
   for (const id of inbox.needsYou) {
     const item = byId.get(id);
-    if (item) keys.add(`${item.taskId}:${item.pending?.reviewId ?? item.state}`);
+    // A retro's memory review is the retro band's, not the pane's, so it does not open the pane.
+    if (item && item.pending?.retroReview !== true) keys.add(`${item.taskId}:${item.pending?.reviewId ?? item.state}`);
   }
   return keys;
 }
@@ -122,7 +139,17 @@ const WORDING: Record<NoticeKind, { one: string; many: (n: number) => string }> 
 /** One line for a toast: the task's title when one task changed, else how many. */
 export function noticeText(notice: Notice): string {
   const [only] = notice.titles;
-  return notice.titles.length === 1 && only !== undefined
+  const line = notice.titles.length === 1 && only !== undefined
     ? `${WORDING[notice.kind].one}: ${clip(only)}`
     : WORDING[notice.kind].many(notice.titles.length);
+  const where = "/mission-control-retros";
+  // A retro's memory review is answered in the retro band, so the toast says where.
+  if (notice.kind === "needsYou" && notice.retroReview) {
+    return notice.retroReview === notice.titles.length
+      ? `${line} · retro review: ${where}`
+      : `${line} · ${notice.retroReview} of them retro ${notice.retroReview === 1 ? "review" : "reviews"}: ${where}`;
+  }
+  // The retro rides on the ready notice: no toast of its own.
+  if (notice.kind !== "ready" || !notice.retro) return line;
+  return notice.titles.length === 1 ? `${line} · retro worth running: ${where}` : `${line} · retro worth running on ${notice.retro}: ${where}`;
 }

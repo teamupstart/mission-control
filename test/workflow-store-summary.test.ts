@@ -62,12 +62,12 @@ function seedVersion(): void {
   ).run(JSON.stringify(GRAPH), DEFAULTS);
 }
 
-function seedRun(store: InstanceType<typeof WorkflowStore>, sessionName: string, workflowVersionId = "v") {
+function seedRun(store: InstanceType<typeof WorkflowStore>, sessionName: string, workflowVersionId = "v", suffix = "") {
   const binding = store.insertBinding({
-    id: "b",
+    id: "b" + suffix,
     workflowVersionId,
-    noteKey: "claude:9f1c-4d2a-8e77",
-    sessionId: "session",
+    noteKey: "claude:9f1c-4d2a-8e77" + suffix,
+    sessionId: "session" + suffix,
     sessionAgent: "claude",
     sessionName,
     sessionCwd: "/repo",
@@ -77,9 +77,10 @@ function seedRun(store: InstanceType<typeof WorkflowStore>, sessionName: string,
     maxRepairRounds: 5,
     now: 1,
   });
+  const triggerKey = `manual:${binding.id}:req`;
   store.createInitialSubmission(
-    { id: "run", binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: "manual:b:req", now: 2 },
-    { id: "sub", triggerSource: "manual", triggerKey: "manual:b:req", context: {}, evidence: {}, now: 2 },
+    { id: "run" + suffix, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey, now: 2 },
+    { id: "sub" + suffix, triggerSource: "manual", triggerKey, context: {}, evidence: {}, now: 2 },
   );
   return binding;
 }
@@ -101,6 +102,34 @@ test("a run summary carries the binding's captured session title, and it survive
   assert.equal(orphaned?.status, "blocked");
   assert.equal(orphaned?.phase, "session_disappeared");
   assert.equal(orphaned?.sessionName, "Fix Busy State for Diff Link");
+});
+
+test("a summary batch reads Inspector backoffs once across shared, distinct and missing PRs", t => {
+  clearWorkflowTables(db);
+  seedVersion();
+  const store = new WorkflowStore(db);
+  const insert = db.prepare(`INSERT INTO inspector_prs
+    (key, url, owner, repo, number, source, state, adopted_at, updated_at, next_attempt_at)
+    VALUES (?, ?, 'owner', 'repo', ?, 'hook', 'open', 1, 2, ?)`);
+  for (const number of [1, 2, 3]) {
+    insert.run(`owner/repo#${number}`, `https://github.com/owner/repo/pull/${number}`, number, number === 3 ? null : number * 1000);
+  }
+  for (const [i, number] of [1, 1, 2, 3, 4, null].entries()) {
+    seedRun(store, "Backoff", "v", String(i));
+    store.setRunState(`run${i}`, "waiting_for_inspector", "inspector_review_backoff", {
+      prKey: number ? `owner/repo#${number}` : null,
+      prUrl: number ? `https://github.com/owner/repo/pull/${number}` : null,
+      targetHeadSha: "head", failedHeadSha: null, enteredAt: 2, lastObservedAt: 3,
+      observedHeadSha: "head", reviewPosture: "live", waitReason: "review_backoff", findingFingerprints: [],
+    }, 4);
+  }
+  store.insertAttempt({ id: "local", nodeId: "local", submissionId: "sub1", attempt: 1, state: "retry_wait",
+    persona: null, inputFingerprint: "fixture", retryAt: 3000, now: 5 });
+  const reads = t.mock.method(db, "prepare");
+  const page = store.listRunSummaryPage({ limit: 10, cursor: null });
+  assert.deepEqual(Object.fromEntries(page.items.map(run => [run.id, run.wakeAt])),
+    { run0: 1000, run1: 3000, run2: 2000, run3: null, run4: null, run5: null });
+  assert.equal(reads.mock.calls.filter(call => /\binspector_prs\b/.test(call.arguments[0])).length, 1);
 });
 
 test("a binding that captured no title emits no key at all, rather than an empty string", () => {
@@ -189,4 +218,39 @@ test("retry follows the current blocked node when another node still has an auth
   assert.equal(store.runSummary("run")!.recovery?.primary, null);
   store.setRunState("run", "blocked", "command_action_required", { nodeId: "inspect", attempts: 1, error: "Transient" }, 6);
   assert.equal(store.runSummary("run")!.recovery?.primary, "retry");
+});
+
+test("currentRound reads the same round the run summary reports", () => {
+  clearWorkflowTables(db);
+  seedVersion();
+  const store = new WorkflowStore(db);
+  assert.equal(store.currentRound("run"), 0, "a run with no submissions is at round 0");
+  seedRun(store, "Queue fix");
+  assert.equal(store.runSummary("run")?.round, 1);
+  assert.equal(store.currentRound("run"), 1);
+
+  // A second round, written as a copy of the first so only the round differs.
+  db.exec(`CREATE TEMP TABLE next_round AS SELECT * FROM workflow_submissions WHERE id = 'sub';
+    UPDATE next_round SET id = 'sub-2', round = 2, trigger_key = 'manual:b:req-2';
+    INSERT INTO workflow_submissions SELECT * FROM next_round;
+    DROP TABLE next_round;`);
+  assert.equal(store.runSummary("run")?.round, 2);
+  assert.equal(store.currentRound("run"), 2);
+});
+
+test("attempt retries and evidence mapping project scheduled wake times without a detail read", () => {
+  clearWorkflowTables(db);
+  seedVersion();
+  const store = new WorkflowStore(db);
+  seedRun(store, "Scheduled review");
+  assert.equal(store.runSummary("run")?.bindingState, "active");
+  assert.equal(store.runSummary("run")?.wakeAt, null);
+  store.insertAttempt({ id: "local", nodeId: "local", submissionId: "sub", attempt: 1, state: "retry_wait",
+    persona: null, inputFingerprint: "fixture", retryAt: 10000, now: 4 });
+  assert.equal(store.runSummary("run")?.wakeAt, 10000);
+  store.finishAttempt("local", { state: "error" }, 5);
+  store.setRunState("run", "blocked", "evidence_reconciliation_error", {
+    preparationRecovery: { kind: "mapping", state: "pending", attempts: 1, limit: 3, submissionId: "sub", retryAt: 30005 },
+  }, 5);
+  assert.equal(store.runSummary("run")?.wakeAt, 30005);
 });

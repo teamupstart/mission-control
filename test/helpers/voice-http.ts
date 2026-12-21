@@ -68,8 +68,10 @@ const cards: VoiceCard[] = [];
 registry.subscribe((event) => { if (event.type === "voice_card") cards.push(event.card); });
 const stop = wireVoiceStateEvents((state) => registry.emitVoiceState(state));
 export const listenerId = randomUUID();
+// Without `auth` this is the dashboard's own fetch, which the browser marks same-origin.
 const post = (path: string, body: unknown = {}, auth?: string) => app.request(path, { method: "POST",
-  headers: { host: "localhost", "content-type": "application/json", ...(auth ? { "x-harness-token": auth, "x-voice-listener-id": listenerId } : {}) },
+  headers: { host: "localhost", "content-type": "application/json",
+    ...(auth ? { "x-harness-token": auth, "x-voice-listener-id": listenerId } : { "sec-fetch-site": "same-origin" }) },
   body: JSON.stringify(body) });
 const capture = (text: string, id = String(randomUUID())) => ({ id, text, backend: "fluidaudio", capturedAt: Date.now() });
 export const utterancePath = (revision = voiceStateStore.directive().revision) => "/voice/utterances?revision=" + encodeURIComponent(revision);
@@ -88,6 +90,11 @@ beforeEach(async () => {
   voiceStateStore.reset();
   rmSync(join(home, "voice/capture-grants"), { recursive: true, force: true });
   applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+  // These routing tests are written for the opening-name rule. Prefix recovery and card fill are
+  // on by default, so the harness switches both off, as an operator can; a test that covers one
+  // switches it on itself.
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-prefix-recovery", enabled: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-card-fill", enabled: false });
   await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
     body: JSON.stringify({ listeningMode: "always-on", muted: false, cancelWindow: { enabled: true, seconds: 1 } }) });
   const hello = await post("/voice/listener/hello", { backend: "fluidaudio", version: VOICE_LISTENER_PROTOCOL_VERSION,

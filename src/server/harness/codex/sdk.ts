@@ -1,5 +1,6 @@
 import { ResumeDeferred } from "../restore-deferred.ts";
 import { configuredDeveloperInstructions, requireCodexInputTools } from "./input-config.ts";
+import { MISSION_MCP_ALLOWED_CALLS_ENV, parseMissionMcpAllowedCalls } from "@shared/mission-mcp-calls.ts";
 import { injectionFingerprint } from "../../injections.ts";
 import { appendBeforeRequestLine } from "@shared/voice-direct-answers.ts";
 import { codexResidentCompactionLimit } from "./compaction.ts";
@@ -13,7 +14,8 @@ import type {
   SessionRequestQuestion,
   ThinkingLevel,
 } from "@shared/types.ts";
-import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { opensPullRequest, pullRequestEdit, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { checkPullRequestEdit } from "@shared/hook-bridge.mjs";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { operatorInputGuidance } from "../../ask-channel-prompt.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
@@ -33,7 +35,8 @@ import type {
   SessionRequestAnswer,
 } from "../types.ts";
 import { AppServerClient } from "./app-server/client.ts";
-import { isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
+import { isPromptOverflow, isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
+import { providerOverflowFigures, turnOverflowMessage } from "@shared/context-fit.ts";
 import type {
   AskForApproval,
   ApprovalsReviewer,
@@ -405,6 +408,7 @@ const ACTIVITY_CAP = 120;
  * dashboard produces - so in practice nothing is forgotten at all.
  */
 const RETIRED_THREAD_CAP = 64;
+const COMPLETED_TURN_CAP = 64;
 const THREAD_PARENT_CAP = 512;
 
 /** Insert, then drop the oldest entries past `cap`. Insertion order is Map/Set order. */
@@ -437,7 +441,6 @@ interface Pending {
 
 /** What a launch was configured with, kept so `clearContext` can start an identical thread. */
 interface LaunchConfig {
-  residentWorkspace?: { roots: readonly string[]; enforce: boolean };
   residentCompactionTokenLimit?: number;
   cwd: string;
   model: string | null;
@@ -458,6 +461,7 @@ interface LaunchConfig {
  */
 class CodexSdkSession implements SdkSessionHandle {
   acceptedPromptFingerprint: string | null = null;
+  acceptedPromptText: string | null = null;
   /**
    * How this launch actually carried the operator's standing instructions, when it is not
    * what was asked for. Set once, during launch, before the handle is returned.
@@ -472,6 +476,7 @@ class CodexSdkSession implements SdkSessionHandle {
   private readonly subagents = new CodexSubagents();
   private readonly subagentEvents = new SubagentEmitter((summary) => this.out.emit({ kind: "subagents", subagents: summary }));
   private readonly pending = new Map<string, Pending>();
+  private readonly checkingEditRequests = new Set<RequestId>();
   private readonly fileChanges = new Map<
     string,
     { threadId: string | null; changes: readonly FileUpdateChange[] }
@@ -505,6 +510,9 @@ class CodexSdkSession implements SdkSessionHandle {
    * as a precondition and FAILS if it has moved.
    */
   private activeTurnId: string | null = null;
+  private lastCompletion: Extract<SdkEvent, { kind: "turn_done" }> | null = null;
+  /** A completed turn's delayed start response must not make it active again. */
+  private readonly completedTurns = new Map<string, true>();
   /** The turn paired with the latest `thread/status: active` notification. */
   private statusActiveTurnId: string | null = null;
   /** The most recent per-turn token usage, reported with `turn_done`. */
@@ -528,11 +536,6 @@ class CodexSdkSession implements SdkSessionHandle {
    * agent is actually running under rather than on what we last asked for.
    */
   private appliedSandbox: SandboxMode | null = null;
-  private workspaceVerified = false;
-  get residentWorkspaceApplied(): boolean {
-    return !this.stopped && this.workspaceVerified && this.appliedSandbox === "workspace-write"
-      && this.config.permissionMode === "approveForMe";
-  }
   private stopped = false;
   /** Why a system sandbox ended its own session, reported as the exit reason. */
   private boundaryBreach: string | null = null;
@@ -552,6 +555,16 @@ class CodexSdkSession implements SdkSessionHandle {
 
   get runtimeClosed(): Promise<void> | undefined { return this.client.runtimeClosed; }
 
+  get hasActiveTurn(): boolean {
+    return this.activeTurnId !== null;
+  }
+
+  // Codex starts or steers, never queues. EventStream preserves object identity, so
+  // an older completion still in the mailbox cannot vouch for a later turn.
+  isDrainedAfter(completion: Extract<SdkEvent, { kind: "turn_done" }>): boolean {
+    return this.activeTurnId === null && this.lastCompletion === completion;
+  }
+
   get recoveryProcessId(): number | null {
     return this.client.pid;
   }
@@ -567,7 +580,7 @@ class CodexSdkSession implements SdkSessionHandle {
    * comes back as an error and rejects here - the turn moved under the caller, exactly the
    * 409 a re-read pane menu produces.
    */
-  async send(turn: SdkTurn): Promise<SdkSendDisposition> {
+  async send(turn: SdkTurn, assertCanSubmit?: () => void): Promise<SdkSendDisposition> {
     const threadId = this.requireThread();
     const finished = this.subagents.finishedRuns();
     const input = turnInput(turn);
@@ -575,11 +588,12 @@ class CodexSdkSession implements SdkSessionHandle {
     if (active) {
       const params: TurnSteerParams = { threadId, input, expectedTurnId: active,
         ...(turn.clientMessageId && { clientUserMessageId: turn.clientMessageId }) };
+      assertCanSubmit?.();
       await this.client.request<TurnSteerResponse>("turn/steer", params);
       this.foldSubagents(finished);
       return "steered";
     }
-    await this.startTurn(threadId, input, turn.clientMessageId);
+    await this.startTurn(threadId, input, turn.clientMessageId, assertCanSubmit);
     this.foldSubagents(finished);
     return "started";
   }
@@ -605,11 +619,11 @@ class CodexSdkSession implements SdkSessionHandle {
     return completed;
   };
 
-  async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
+  async sendIfIdle(turn: SdkTurn, assertCanSubmit?: () => void): Promise<"started" | null> {
     const threadId = this.requireThread();
     if (this.activeTurnId) return null;
     const finished = this.subagents.finishedRuns();
-    await this.startTurn(threadId, turnInput(turn), turn.clientMessageId);
+    await this.startTurn(threadId, turnInput(turn), turn.clientMessageId, assertCanSubmit);
     this.foldSubagents(finished);
     return "started";
   }
@@ -630,7 +644,7 @@ class CodexSdkSession implements SdkSessionHandle {
    * one this file invented. See `setPermissionMode` for what that costs and why it is the
    * right trade.
    */
-  private async startTurn(threadId: string, input: UserInput[], clientUserMessageId?: string): Promise<void> {
+  private async startTurn(threadId: string, input: UserInput[], clientUserMessageId?: string, assertCanSubmit?: () => void): Promise<void> {
     const posture = launchPosture(this.config);
     const effort = codexEffort(this.config.effort);
     const params: TurnStartParams = {
@@ -646,7 +660,9 @@ class CodexSdkSession implements SdkSessionHandle {
           }
         : {}),
     };
+    assertCanSubmit?.();
     const started = await this.client.request<TurnStartResponse>("turn/start", params);
+    if (this.completedTurns.has(started.turn.id)) return;
     // Recorded from the RESPONSE as well as from `turn/started`, so a second `send` racing
     // the notification cannot see an idle thread and start a turn that never runs.
     // Notifications can also overtake the response. Preserve state if `turn/started` and
@@ -900,27 +916,11 @@ class CodexSdkSession implements SdkSessionHandle {
   /** Record the thread we are driving and tell the daemon who it is. */
   bind(thread: ThreadStartResponse | ThreadResumeResponse, cleared = false): void {
     if (this.config.systemSandbox) {
+      if (thread.approvalPolicy !== "never") throw new Error("Codex did not keep the system resident's approval policy at never.");
       const problem = codexSystemSandboxProblem(thread.sandbox);
       if (problem) throw new Error(problem);
     }
     this.appliedSandbox = null;
-    this.workspaceVerified = false;
-    if (this.config.residentWorkspace) {
-      const { roots, enforce } = this.config.residentWorkspace;
-      // Validate the applied policy before turn/start. Managed settings may
-      // override a requested sandbox or route approvals to another reviewer.
-      const sandbox = thread.sandbox;
-      if (sandbox?.type !== "workspaceWrite" || sandbox.networkAccess !== false
-        || !Array.isArray(sandbox.writableRoots) || sandbox.writableRoots.some(root => !roots.includes(root))
-        || roots.slice(1).some(root => !sandbox.writableRoots.some(path => path === root))) {
-        if (enforce) throw new Error("Codex could not confirm workspace-only writes and restricted network. Check sandbox_workspace_write and the resident's attached directories.");
-      } else if (thread.approvalPolicy !== CODEX_POSTURES.approveForMe.approvalPolicy
-        || thread.approvalsReviewer !== CODEX_POSTURES.approveForMe.approvalsReviewer) {
-        if (enforce) throw new Error("Codex could not confirm on-request automatic review. Restore Approve for me before moving.");
-      } else {
-        this.workspaceVerified = true;
-      }
-    }
     const activeTurn = [...thread.thread.turns]
       .reverse()
       .find((turn) => turn.status === "inProgress");
@@ -928,6 +928,7 @@ class CodexSdkSession implements SdkSessionHandle {
       throw new Error(`Codex reported active thread ${thread.thread.id} without an active turn`);
     }
     this.threadId = thread.thread.id;
+    this.lastCompletion = null;
     this.activeTurnId = activeTurn?.id ?? null;
     this.statusActiveTurnId = thread.thread.status.type === "active" ? this.activeTurnId : null;
     this.lastUsage = null;
@@ -968,6 +969,7 @@ class CodexSdkSession implements SdkSessionHandle {
       await this.startTurn(threadId, input);
     }
     this.acceptedPromptFingerprint = injectionFingerprint(prompt);
+    this.acceptedPromptText = prompt;
   }
 
   /**
@@ -978,7 +980,7 @@ class CodexSdkSession implements SdkSessionHandle {
    * would take the whole session down AND leave the turn hanging - two failures for one
    * unexpected payload, on a protocol whose own docs call several of these params unstable.
    */
-  onRequest = (method: string, id: RequestId, params: unknown): void => {
+  onRequest = async (method: string, id: RequestId, params: unknown): Promise<void> => {
     const threadId = frameThreadId(params);
     const kind = pendingKind(method);
     // A retired TREE, not just the retired root: a subagent of the thread we abandoned is
@@ -987,6 +989,37 @@ class CodexSdkSession implements SdkSessionHandle {
     if (this.isRetired(threadId) && kind) {
       this.client.respond(id, cancelResponse(kind));
       return;
+    }
+    if (method === "item/commandExecution/requestApproval") {
+      const approval = params as CommandExecutionRequestApprovalParams | null;
+      // Keep the full shell command when Codex wraps it. Parsed actions can omit directory changes.
+      const command = approval?.command;
+      const shellBody = typeof command === "string" ? /^(?:\/bin\/)?(?:zsh|bash|sh) -lc "([\s\S]*)"$/.exec(command)?.[1] : undefined;
+      let edit = pullRequestEdit(shellBody ?? command);
+      if (!edit && Array.isArray(approval?.commandActions)) {
+        const parsedEdit = pullRequestEdit(approval.commandActions.map(action => action?.command).join("\n"));
+        if (parsedEdit) edit = { ...parsedEdit, checkout: null };
+      }
+      if (edit && this.threadId) {
+        // Subagents have their own turn ids. Their approvals are bounded by the parent turn.
+        const originatingTurn = threadId === this.threadId ? (approval?.turnId ?? this.activeTurnId) : this.activeTurnId;
+        if (this.stopped || this.activeTurnId !== originatingTurn) {
+          this.client.respond(id, cancelResponse("commandExecution"));
+          return;
+        }
+        this.checkingEditRequests.add(id);
+        const refusal = await checkPullRequestEdit(edit, "codex", this.threadId, approval?.cwd ?? this.config.cwd);
+        // Auto-review can settle the request before it has an approval card.
+        if (!this.checkingEditRequests.delete(id)) return;
+        if (this.stopped || this.isRetired(threadId) || this.activeTurnId !== originatingTurn) {
+          this.client.respond(id, cancelResponse("commandExecution"));
+          return;
+        }
+        if (refusal) {
+          this.client.respondError(id, -32000, refusal);
+          return;
+        }
+      }
     }
     let projected: Pending | null = null;
     try {
@@ -1100,6 +1133,7 @@ class CodexSdkSession implements SdkSessionHandle {
       case "turn/started": {
         if (!this.isCurrentThread(params)) return;
         const turnId = (params as TurnStartedNotification).turn.id;
+        if (this.completedTurns.has(turnId)) return;
         if (this.activeTurnId !== turnId) {
           this.lastUsage = null;
           this.statusActiveTurnId = null;
@@ -1117,7 +1151,12 @@ class CodexSdkSession implements SdkSessionHandle {
         // over an earlier capacity notice. The held `error` frame fills in only when the
         // completed turn carries no error at all.
         let failure: SdkTurnFailure | null | undefined = null;
-        if (turn.status === "failed") failure = turn.error ? codexTurnFailure(turn.error) : undefined;
+        if (turn.status === "failed") {
+          failure = turn.error
+            ? codexTurnFailure(turn.error, this.modelId) ?? codexFailedTurn(turn.error)
+            // No error of its own: the held `error` frame decides, and without one it still failed.
+            : this.turnFailure?.turnId === turn.id ? undefined : codexFailedTurn(null);
+        }
         this.finishTurn(turn.id, failure);
         return;
       }
@@ -1133,7 +1172,9 @@ class CodexSdkSession implements SdkSessionHandle {
           const pairedTurnId = this.statusActiveTurnId;
           this.statusActiveTurnId = null;
           this.finishTurn(pairedTurnId);
-        } else if (status.type === "active") {
+        } else if (status.type === "active" && this.activeTurnId) {
+          // An unpaired status has no turn for the idle backstop to finish. Only
+          // a start or a resumed turn can establish that identity.
           this.statusActiveTurnId = this.activeTurnId;
           this.out.emit({ kind: "state", state: "working", activity: null });
         }
@@ -1209,6 +1250,7 @@ class CodexSdkSession implements SdkSessionHandle {
         // The server settled a request without us - an auto-review approved it, or the turn
         // that raised it was interrupted. The card has to lose the ask either way.
         const resolved = params as { requestId?: RequestId };
+        if (resolved.requestId !== undefined) this.checkingEditRequests.delete(resolved.requestId);
         for (const [key, held] of this.pending) {
           if (held.id !== resolved.requestId) continue;
           this.forgetPending(key, held);
@@ -1217,9 +1259,10 @@ class CodexSdkSession implements SdkSessionHandle {
       }
       case "error": {
         const err = params as ErrorNotification;
+        if (!this.isCurrentThread(params) || !this.activeTurnId || err.turnId !== this.activeTurnId) return;
         const message = err.error?.message?.trim();
-        const failure = err.willRetry ? null : codexTurnFailure(err.error);
-        if (failure && this.isCurrentThread(params) && err.turnId) {
+        const failure = err.willRetry ? null : codexTurnFailure(err.error, this.modelId) ?? codexFailedTurn(err.error);
+        if (failure) {
           this.turnFailure = { turnId: err.turnId, failure };
         }
         if (message) {
@@ -1371,8 +1414,11 @@ class CodexSdkSession implements SdkSessionHandle {
       this.finalAnswerCompletion = null;
     }
     if (this.statusActiveTurnId === turnId) this.statusActiveTurnId = null;
+    this.completedTurns.set(turnId, true);
+    capped(this.completedTurns, COMPLETED_TURN_CAP);
     this.activeTurnId = null;
-    this.out.emit({ kind: "turn_done", usage: this.lastUsage, ...(failure ? { failure } : {}) });
+    this.lastCompletion = { kind: "turn_done", usage: this.lastUsage, ...(failure ? { failure } : {}) };
+    this.out.emit(this.lastCompletion);
     this.compaction.finish();
     return true;
   }
@@ -1534,9 +1580,28 @@ export function codexExhaustionFailure(error: TurnError | null | undefined): Sdk
   return null;
 }
 
-/** What a Codex turn error lets the daemon act on: capacity first, then usage exhaustion. */
-export function codexTurnFailure(error: TurnError | null | undefined): SdkTurnFailure | null {
-  return codexCapacityFailure(error) ?? codexExhaustionFailure(error);
+/**
+ * A Codex turn refused as larger than the model's context window, or null: the structured
+ * `contextWindowExceeded`, or wording `isPromptOverflow` reads as one ("Codex ran out of room in
+ * the model's context window"). Codex sends no MCP tool definitions up front, so the conversation
+ * is what grew; the message says so in plain words on every such turn.
+ */
+export function codexOverflowFailure(error: TurnError | null | undefined, model: string | null = null): SdkTurnFailure | null {
+  if (!error) return null;
+  const said = error.message?.trim() ?? "";
+  const info = typeof error.codexErrorInfo === "string" ? error.codexErrorInfo : null;
+  if (info !== "contextWindowExceeded" && !(said && isPromptOverflow(said, info))) return null;
+  return { kind: "context_overflow", message: turnOverflowMessage({ fit: null, figures: providerOverflowFigures(said), model }) };
+}
+
+/** What a Codex turn error lets the daemon act on: capacity first, then usage exhaustion, then an overflow. */
+export function codexTurnFailure(error: TurnError | null | undefined, model: string | null = null): SdkTurnFailure | null {
+  return codexCapacityFailure(error) ?? codexExhaustionFailure(error) ?? codexOverflowFailure(error, model);
+}
+
+/** A failed turn no kind above names: still unsuccessful, in Codex's own words when it gave some. */
+function codexFailedTurn(error: TurnError | null | undefined): SdkTurnFailure {
+  return { kind: "failed", message: clip(error?.message?.trim() || "") ?? "Codex ended the turn with an error." };
 }
 
 function frameThreadId(params: unknown): string | null {
@@ -1725,6 +1790,9 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
   return {
     clientMessageIds: true,
     answersRequests: CODEX_ANSWERS_REQUESTS,
+    async accountProblem(): Promise<string | null> {
+      return deps.authProblem ? deps.authProblem().catch(() => null) : null;
+    },
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // Launch-scoped `-c` config, in the SAME grammar a dispatched terminal Codex takes,
       // from the same descriptor: all three MCP keys or none is `mission-mcp.ts`'s rule and
@@ -1745,6 +1813,22 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
       const args = opts.mcp && !native
         ? (await import("../../mission-mcp.ts")).codexMissionMcpArgs(opts.mcp)
         : [];
+      // A pinned home strips the operator's MCP trust settings too. "never" cannot
+      // prompt, so pass only the supervisor's restricted Mission tools on this launch.
+      const approvals = opts.systemSandbox ? opts.preapprovedMissionTools ?? [] : [];
+      if (opts.systemSandbox && (resident || approvals.length)) {
+        if (!opts.mcp || !pinned || pinned.names.length) {
+          throw new Error("Copilot's sandboxed fallback requires a Mission-only MCP snapshot.");
+        }
+        const calls = parseMissionMcpAllowedCalls(opts.mcp.env[MISSION_MCP_ALLOWED_CALLS_ENV]);
+        const allowed = new Set(calls?.map(call => call.split(":")[0]));
+        if (!approvals.length || approvals.some(tool => !allowed.has(tool))) {
+          throw new Error("Copilot's launch approvals must be restricted to its Mission Control tools.");
+        }
+        const key = `mcp_servers.${opts.mcp.serverName}`;
+        args.push("-c", `${key}.required=true`);
+        for (const tool of approvals) args.push("-c", `${key}.tools.${tool}.approval_mode="approve"`);
+      }
       // The multi-repo write grant rides the SAME `-c` channel, from the same measured
       // capability the terminal launch renders - `codex app-server` documents the identical
       // `-c <key=value>` override flag. Reusing that spelling is what keeps a Codex session
@@ -1791,7 +1875,6 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         },
       );
       const config: LaunchConfig = {
-        ...(opts.residentWorkspace ? { residentWorkspace: { roots: [opts.cwd, ...writableDirs], enforce: opts.residentWorkspace === true } } : {}),
         residentCompactionTokenLimit: compactLimit,
         cwd: opts.cwd,
         model: opts.model,
@@ -1896,7 +1979,7 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
             }
             unusable("config/read failed", err instanceof Error ? err.message : String(err));
           }
-          if (opts.mcp) requireCodexInputTools(read, opts.mcp.serverName);
+          if (opts.mcp) requireCodexInputTools(read, opts.mcp.serverName, approvals.length ? { systemTools: approvals } : undefined);
           if (read) {
             const configured = configuredDeveloperInstructions(read);
             if (configured === undefined) {
@@ -1988,7 +2071,10 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         const turnOne = standingFellBackToPrompt ? opts.standingInstructionsPrompt : opts.prompt;
         const seeded = routingFellBackToPrompt ? appendBeforeRequestLine(turnOne ?? "", MISSION_CONTROL_REVIEW_INSTRUCTION) : turnOne;
         if (seeded && opts.deferResidentOpening) opts.deferResidentOpening(seeded);
-        else if (seeded) await session.seed(seeded);
+        else if (seeded) {
+          opts.assertCanStart?.();
+          await session.seed(seeded);
+        }
         if (unexpectedServer) {
           throw new Error(`this resident's Codex session started the MCP server ${unexpectedServer}, which is not in its snapshot`);
         }

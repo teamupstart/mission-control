@@ -29,6 +29,9 @@ const { NO_MISTAKES_REVIEW_WORKFLOW_ID } = await import("../src/shared/builtin-w
 const { buildApp } = await import("../src/server/routes.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { ENSEMBLE_LIVE_REVIEW_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 
 function discovered(over: Partial<DiscoveredSession> = {}): DiscoveredSession {
   return {
@@ -1431,4 +1434,97 @@ test("resubmit fingerprints are durable, unchanged confirmation reuses its trigg
   assert.equal(overLimit.status, 409);
   assert.equal((await overLimit.json() as { code: string }).code, "workflow_round_limit");
   await workflows.stop();
+});
+
+test("Gemini (Antigravity) SDK sessions allow Foreman Complete dispatch, binding, and external policy checks", async () => {
+  const graph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 100, y: 0 } },
+    ],
+    edges: [
+      {
+        id: "end",
+        source: "session",
+        sourcePort: "submitted",
+        target: "end",
+        targetPort: "terminal",
+      },
+    ],
+  };
+  seedRuntimeVersion("gemini-fc", graph);
+  setForemanConfig({ enabled: true });
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: ENSEMBLE_LIVE_REVIEW_FLAG_ID, enabled: true }).ok, true);
+  const registry = new Registry();
+  const workflows = new WorkflowManager(registry, new PersonaManager(registry).store);
+  workflows.start();
+  try {
+    // Gemini has hooks: null and runs SDK-only over Antigravity ACP; its driver emits turn_done.
+    assert.equal(workflows.dispatchWorkflowBlock("w-gemini-fc", "gemini"), null);
+    assert.equal(
+      workflows.externalBindingIssue(
+        { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 1 },
+        "/repo",
+        ["gemini"],
+      ),
+      null,
+    );
+
+    registry.registerSdkSession({
+      id: "sdk:gemini-fc",
+      agent: "gemini",
+      name: "gemini-work",
+      cwd: "/repo",
+      gitBranch: "feature",
+      gitRoot: "/repo",
+      repoRoot: "/repo",
+    });
+    registry.applyDriverEvent("sdk:gemini-fc", {
+      kind: "bound",
+      agentSessionId: "agy-conv-fc",
+      transcriptPath: null,
+      modelId: "gemini-4-neon-high",
+      pid: 4242,
+    });
+
+    registry.upsertTask(mkTask({
+      id: "task-gemini-fc",
+      agent: "gemini",
+      status: "running",
+      sessionId: "sdk:gemini-fc",
+      workflowId: "w-gemini-fc",
+    }));
+
+    const binding = workflows.store.activeBindingForNote("agy-conv-fc");
+    assert.ok(binding, "expected dispatched Gemini SDK task to arm its Foreman Complete workflow");
+    assert.equal(binding.workflowVersionId, "v-gemini-fc");
+    assert.equal(binding.triggerMode, "foreman_complete");
+
+    // A terminal session on a hookless harness still cannot detect the Foreman Complete boundary.
+    registry.applyDiscovery([
+      discovered({
+        syntheticId: "session-gemini-terminal",
+        agent: "gemini",
+        tty: "ttys-gemini",
+      }),
+    ]);
+    const terminalBinding = workflows.createBinding({
+      workflowVersionId: "v-gemini-fc",
+      sessionId: "session-gemini-terminal",
+      triggerMode: "foreman_complete",
+    });
+    assert.equal(terminalBinding.ok, false);
+    if (!terminalBinding.ok) {
+      assert.equal(terminalBinding.reason, "unsupported_mode");
+      assert.match(terminalBinding.message, /Foreman Complete requires a work queue and completion boundary detection/);
+    }
+
+    assert.equal(workflows.archiveBinding(binding.id).ok, true);
+  } finally {
+    await workflows.stop();
+    applyFeatureFlagIntent({ kind: "flag", id: ENSEMBLE_LIVE_REVIEW_FLAG_ID, enabled: false });
+    setWorkflowPolicy({ liveEnabled: false, repoAllowlist: [] });
+    setForemanConfig({ enabled: false });
+  }
 });

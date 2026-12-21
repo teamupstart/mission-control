@@ -1,5 +1,7 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { Check, ListTodo } from "lucide-react";
 import type { BacklogBlocker } from "@shared/backlog.ts";
+import { Icon } from "../Icon.tsx";
 import type { AssignResetConfirm, BacklogPlan, Session, Task, TaskPriority } from "@shared/types.ts";
 import type { ReorderTask } from "@shared/protocol.ts";
 import type { WorkflowRunSummary, WorkflowSummary } from "@shared/workflow.ts";
@@ -13,7 +15,9 @@ import {
 } from "@shared/backlog.ts";
 import { workflowRunIsOpen } from "@shared/workflow.ts";
 import { PRIORITY_LABELS, TASK_PRIORITIES } from "@shared/task.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { api } from "../../lib/api.ts";
+import { useFeatureFlag } from "../../useFeatureFlag.ts";
 // The words and the tone rule for a blocked item, shared with the Line's Backlog drawer so
 // the board and the drawer cannot describe one task two ways.
 import {
@@ -30,6 +34,7 @@ import type { ColumnWidth } from "../../lib/column-width.ts";
 import { relativeTime, stateDisplay } from "../../lib/format.ts";
 import { boxFrom, boxesOverlap, rangeBetween, toggled } from "../../lib/backlog-selection.ts";
 import { BacklogBulkEditModal } from "../BacklogBulkEditModal.tsx";
+import { BacklogDeleteModal } from "../BacklogDeleteModal.tsx";
 import {
   CollapsedColumnStrip,
   ColumnWidthControl,
@@ -51,7 +56,11 @@ import {
   backlogShownCount,
   useBacklogFilter,
 } from "../BacklogFilterControls.tsx";
-import { backlogFacetCounts, matchesBacklogFilter } from "../../lib/backlog-filter.ts";
+import {
+  backlogFacetCounts,
+  matchesBacklogFilter,
+  matchesHibernatedBacklogFilter,
+} from "../../lib/backlog-filter.ts";
 
 /**
  * The backlog as a board column you dispatch OUT of by dragging.
@@ -133,8 +142,9 @@ export function BacklogColumn({
   tasks: Task[];
   /**
    * Hibernated tasks, drawn as their own section above the queued work (`HibernatedSection`).
-   * Not part of `tasks`: they are not backlog work, so nothing that orders, selects, filters
-   * or schedules the backlog may see them.
+   * Not part of `tasks`: they are not queued backlog work, so nothing that orders, selects
+   * or schedules the backlog may see them. They are still narrowed by the column's search
+   * and filter controls.
    */
   hibernated?: Task[];
   /** Every task, not just the backlog - dependencies point at tasks that already left it. */
@@ -178,6 +188,9 @@ export function BacklogColumn({
 }): React.JSX.Element {
   const nextUp = nextUpTaskId(allTasks, plan);
   const index = backlogIndex(allTasks, plan);
+  const closeSourceOnDelete = useFeatureFlag(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
+  const [recoverTaskId, setRecoverTaskId] = useState<string | null>(null);
+  const recoverTask = recoverTaskId ? allTasks.find((t) => t.id === recoverTaskId) ?? null : null;
   /**
    * Search and filters only HIDE cards (see lib/backlog-filter.ts). Everything below that
    * draws, selects, or anchors a move reads `shown`, so a hidden card can be neither aimed at
@@ -188,6 +201,12 @@ export function BacklogColumn({
   const shown = filtering.active
     ? subjects.filter((s) => matchesBacklogFilter(s, filtering.filter)).map((s) => s.task)
     : tasks;
+  const shownHibernated = filtering.active
+    ? hibernated.filter((t) => matchesHibernatedBacklogFilter(t, filtering.filter))
+    : hibernated;
+  const totalCount = tasks.length + hibernated.length;
+  const shownCount = shown.length + shownHibernated.length;
+  const hasItems = totalCount > 0;
   const facetCounts = backlogFacetCounts(subjects, filtering.filter);
   /**
    * The selection, by id. Read through `selectedTasks` below, never directly: a selected card
@@ -467,7 +486,9 @@ export function BacklogColumn({
     >
       {/* The same two ways in as every other column head - see BoardView. */}
       <header className="board-col-head" onDoubleClick={toggleWide}>
-        <span className="board-swatch" aria-hidden />
+        <span className="board-lane-icon" aria-hidden="true">
+          <Icon icon={ListTodo} size="sm" />
+        </span>
         <h2>Backlog</h2>
         {/* Before the count, for the reason BoardView's head states. */}
         {width && onWidthChange && (
@@ -475,12 +496,14 @@ export function BacklogColumn({
         )}
         <span className="board-col-n">
           {/* Hibernated tasks are in this column too, so the head counts them with the queue. */}
-          {backlogShownCount(shown.length + hibernated.length, tasks.length + hibernated.length, filtering.active)}
+          {backlogShownCount(shownCount, totalCount, filtering.active)}
         </span>
         {/* Last, so on a column too narrow for one line they are what wraps, never the count. */}
-        {tasks.length > 0 && <BacklogFilterButtons state={filtering} counts={facetCounts} />}
+        {hasItems && (
+          <BacklogFilterButtons state={filtering} counts={facetCounts} showFacets={tasks.length > 0} />
+        )}
       </header>
-      {tasks.length > 0 && <BacklogFilterStrip state={filtering} />}
+      {hasItems && <BacklogFilterStrip state={filtering} />}
       <div
         className="board-col-body"
         ref={body}
@@ -496,8 +519,8 @@ export function BacklogColumn({
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverGap(null);
         }}
       >
-        <HibernatedSection tasks={hibernated} />
-        {hibernated.length > 0 && tasks.length > 0 && <h3 className="bl-queued-head">Queued</h3>}
+        <HibernatedSection tasks={shownHibernated} highlight={filtering.filter.query} />
+        {shownHibernated.length > 0 && shown.length > 0 && <h3 className="bl-queued-head">Queued</h3>}
         {tasks.length === 0 ? (
           // The message IS the target when there is nothing to drop between, so the first
           // card of an empty backlog has somewhere to land. `bottom` and `top` mean the
@@ -545,6 +568,11 @@ export function BacklogColumn({
                 scheduleNameById={scheduleNameById}
                 notice={backlogTaskNotice(t, backlogTrust)}
                 onManageTrust={onManageTrust}
+                onRecoverSourceClose={
+                  (closeSourceOnDelete || Boolean(t.sourceClose)) && t.source
+                    ? () => setRecoverTaskId(t.id)
+                    : undefined
+                }
                 highlight={filtering.filter.query}
               />
               {i === shown.length - 1 && (
@@ -558,8 +586,8 @@ export function BacklogColumn({
           ))
         )}
         <BacklogFilterEmpty
-          hidden={tasks.length - shown.length}
-          shown={shown.length}
+          hidden={totalCount - shownCount}
+          shown={shownCount}
           onClear={filtering.clear}
         />
         {marquee && <div className="bl-marquee" aria-hidden style={marquee} />}
@@ -570,6 +598,9 @@ export function BacklogColumn({
             <>
               <span className="bl-selbar-n">
                 Delete {selectedTasks.length} {selectedTasks.length === 1 ? "task" : "tasks"}?
+                {closeSourceOnDelete && selectedTasks.some((t) => t.source !== null)
+                  ? " Linked source items stay open."
+                  : ""}
               </span>
               <Tooltip label="Delete the selected tasks from the backlog for good">
                 <button
@@ -632,6 +663,13 @@ export function BacklogColumn({
           sessions={sessions}
           workflowSummaries={workflowSummaries}
           onClose={() => setBulkIds(null)}
+        />
+      )}
+      {recoverTask && (
+        <BacklogDeleteModal
+          task={recoverTask}
+          onDeleted={() => setRecoverTaskId(null)}
+          onClose={() => setRecoverTaskId(null)}
         />
       )}
       {/* Only once there IS a plan: before autopilot has ever run, this line would be
@@ -735,6 +773,7 @@ function BacklogCard({
   scheduleNameById,
   notice,
   onManageTrust,
+  onRecoverSourceClose,
   selected,
   onSelect,
   cardRef,
@@ -772,6 +811,7 @@ function BacklogCard({
   scheduleNameById?: ReadonlyMap<string, string>;
   notice: BacklogTaskNoticeView | null;
   onManageTrust?: () => void;
+  onRecoverSourceClose?: () => void;
   /** Whether this card is in the column's selection. */
   selected: boolean;
   /** A modifier click or a checkbox press: toggle this card, or take the range to it. */
@@ -996,7 +1036,7 @@ function BacklogCard({
             onSelect(e.shiftKey ? "range" : "toggle");
           }}
         >
-          <span aria-hidden>✓</span>
+          <Icon icon={Check} size="xs" />
         </button>
       </Tooltip>
       {/* The real, focusable control behind the card-wide click: a card is not a button
@@ -1143,6 +1183,7 @@ function BacklogCard({
         notice={notice}
         className="bl-recovery"
         onManageTrust={onManageTrust}
+        onRecoverSourceClose={onRecoverSourceClose}
       />
       {/* Put back here by a dispatch that failed while provisioning: the reason is the notice
           above, and these are the ways to act on it. */}

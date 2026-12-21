@@ -8,7 +8,7 @@ import { SpokenReplies } from "../src/web/components/SpokenReplies.tsx";
 
 function render(voice = voiceStateOff(), selected: VoiceSpeechVoice | null = null, playback = true) {
   return renderToStaticMarkup(createElement(SpokenReplies, { voice, state: {
-    config: { ...VOICE_CONFIG_DEFAULTS, speech: { voice: selected, playback } }, update: async () => true,
+    config: { ...VOICE_CONFIG_DEFAULTS, speech: { ...VOICE_CONFIG_DEFAULTS.speech, voice: selected, playback } }, update: async () => true,
   } }));
 }
 

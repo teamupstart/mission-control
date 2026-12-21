@@ -63,6 +63,7 @@ test("the built-in sentence names Duplicate and takes precedence over an archive
   }));
   assert.match(builtin, /class="wf-state builtin"/);
   assert.match(builtin, /ships with Mission Control/);
+  assert.match(builtin, /Only its repair settings can be/);
   assert.match(builtin, /Duplicate it to make a copy you own/);
 
   const archived = renderToStaticMarkup(createElement(WorkflowStateNotice, {
@@ -175,13 +176,17 @@ test("a built-in's settings rail leaves only the repair rounds editable", async 
   }));
 
   const html = render(shipped);
-  const inputs = [...html.matchAll(/<(input|select|textarea)\b[^>]*>/g)].map((match) => match[0]);
+  // Radio buttons inherit disabled from their fieldset.
+  assert.match(html, /<fieldset [^>]*disabled=""><legend>Evidence preflight<\/legend>/);
+  const enabledGroups = html.replace(/<fieldset [^>]*disabled="">.*?<\/fieldset>/gs, "");
+  const inputs = [...enabledGroups.matchAll(/<(input|select|textarea)\b[^>]*>/g)].map((match) => match[0]);
   const live = inputs.filter((tag) => !/\bdisabled=""/.test(tag));
-  assert.equal(live.length, 1, "exactly one field is live");
-  assert.match(live[0]!, /type="number"/);
-  assert.match(live[0]!, new RegExp(`value="${shipped.bindingDefaults.maxRepairRounds}"`));
-  assert.match(html, /Save rounds/);
-  assert.doesNotMatch(html, /Reset to/, "an unchanged built-in has nothing to reset");
+  assert.equal(live.length, 4, "only the two budgets and exhaustion choices are editable");
+  assert.match(live[0]!, new RegExp(`type="number"[^>]*value="${shipped.bindingDefaults.maxRepairRounds}"`));
+  assert.match(live[1]!, /type="number"[^>]*value="5"/);
+  assert.ok(live.slice(2).every((choice) => /type="radio"/.test(choice)));
+  assert.match(html, /Save repair settings/);
+  assert.doesNotMatch(html, /Reset repair settings/, "an unchanged built-in has nothing to reset");
 
   const changed = render({
     ...shipped,
@@ -189,7 +194,7 @@ test("a built-in's settings rail leaves only the repair rounds editable", async 
     shippedMaxRepairRounds: shipped.bindingDefaults.maxRepairRounds,
   });
   assert.match(changed, /value="9"/);
-  assert.match(changed, new RegExp(`Reset to ${shipped.bindingDefaults.maxRepairRounds}`));
+  assert.match(changed, /Reset repair settings/);
 
   // While the hook reports a request in flight, nothing in the field can start another one.
   const inFlight = renderToStaticMarkup(createElement(WorkflowSettingsFields, {
@@ -203,9 +208,10 @@ test("a built-in's settings rail leaves only the repair rounds editable", async 
     roundLimit: { ...roundLimit, saving: true },
   }));
   assert.match(inFlight, /Saving…/);
+  assert.match(inFlight, /<fieldset [^>]*disabled=""><legend>When a judge reaches its limit<\/legend>/);
   assert.equal(
     [...inFlight.matchAll(/<(input|select|textarea|button)\b[^>]*>/g)]
-      .filter((match) => !/\bdisabled=""/.test(match[0])).length,
+      .filter((match) => !/\bdisabled=""|type="radio"/.test(match[0])).length,
     0,
     "every control, Reset included, is disabled while a save is in flight",
   );
@@ -216,7 +222,7 @@ test("a built-in's settings rail leaves only the repair rounds editable", async 
     readOnly: false,
     onUpdate: () => {},
   }));
-  assert.doesNotMatch(custom, /Save rounds/);
+  assert.doesNotMatch(custom, /Save repair settings/);
 
   assert.equal(parseRoundLimit("8"), 8);
   for (const bad of ["", "0", String(WORKFLOW_LIMITS.repairRoundsMax + 1), "2.5", "-1", "x"]) {

@@ -134,7 +134,7 @@ test("Library search filters cards across every shelf and clears without losing 
     ["pastes the output", "Shelf action"], // description
     ["paused", "Shelf mission"], // tag
     ["0 3 * * *", "Shelf mission"], // fact, treated as literal text
-    ["new persona", "＋ New Persona"], // creation cards filter too
+    ["new persona", "New Persona"], // creation cards filter too
   ] as const) {
     await search.fill(query);
     await expect(cards).toHaveCount(1);

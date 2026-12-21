@@ -140,7 +140,7 @@ test("answering a three-option question puts the choice in the conversation", as
   // would look correct for any answer, so the spec picks the one nothing would default to.
   const form = dashboard.locator(".review-modal");
   await form.getByRole("radio", { name: /Single shared ring buffer/ }).check();
-  await form.getByPlaceholder("Other answer, or add context…").fill("cap it at 200 turns per session");
+  await form.getByPlaceholder("Add constraints, tweaks, or a note for the agent (optional)…").fill("cap it at 200 turns per session");
   await form.getByRole("button", { name: "Submit" }).click();
   await expect(form).toBeHidden();
 
@@ -368,9 +368,11 @@ test("Foreman's own resolution is not shown as yours", async ({ dashboard, daemo
   // answered, so a regression that stopped honouring the actor would make this entry appear
   // and fail the test. An assertion over a review that was never resolved would pass either
   // way (see the standing rule in e2e/README.md).
+  // The route records `foreman` only with the machine token, which the worker sends on this request.
   const res = await fetch(`${daemon.baseURL}/api/reviews/${review.id}/resolve`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-mission-operation-actor": "foreman",
+      "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
     body: JSON.stringify({ action: "answer", response: "yes, retry once", by: "foreman" }),
   });
   expect(res.status).toBe(200);

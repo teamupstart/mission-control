@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { VoiceCard } from "../src/shared/voice-routing.ts";
-import { receiveVoiceCard, refineVoiceCardClock, VOICE_CARD_CLOCK_TIGHT_MS, VoiceCardClock } from "../src/web/lib/voice-card-clock.ts";
+import { SPEAKER_FADE_MS, SPEAKER_HOLD_MS } from "../src/shared/voice-speech.ts";
+import { probeVoiceCardClock, receiveVoiceCard, refineVoiceCardClock, streamClockSample, VOICE_CARD_CLOCK_TIGHT_MS, VoiceCardClock, voiceCountdownSeconds } from "../src/web/lib/voice-card-clock.ts";
 
 test("a reconnect and a clock refinement share the first receipt's cap for the same window", () => {
   const card: VoiceCard = { id: "one", state: "pending", deadline: 24_000, windowMs: 4000,
@@ -25,8 +26,34 @@ test("a stream spanning a backward daemon clock step moves its bounds while a ne
   assert.equal(reconnect.offset, afterStep.offset);
 });
 
+test("a probe across a backward step of the page clock is dropped and a forward probe is kept", async t => {
+  // A replaced or reset monotonic clock (Playwright installing its fake clock under a probe in
+  // flight) can read lower at the response than at the request. Handed to a calibrated clock,
+  // such a sample reads as a clock step and moves the offset seconds early, so a speaker fade
+  // deadline lands in the past. The probe returns null for it and the full sample otherwise.
+  let now = 2500;
+  t.mock.method(performance, "now", () => now);
+  const signal = new AbortController().signal;
+  assert.equal(await probeVoiceCardClock(async () => { now = 40; return 10_510; }, signal), null);
+  now = 3000;
+  assert.deepEqual(await probeVoiceCardClock(async () => { now = 3004; return 11_002; }, signal),
+    { sent: 3000, received: 3004, stamp: 11_002 });
+});
+
 // The daemon's monotonic clock reads 8000 ms ahead of this page's in every sample below.
 const fastSample = (at: number) => ({ sent: at, received: at + 2, stamp: at + 1 + 8000 });
+
+test("a delayed snapshot's offset is refined before translating late caption progress", async () => {
+  const clock = new VoiceCardClock();
+  const initial = clock.observe(1000, 1700, 9000, 9000);
+  assert.equal(initial.uncertain, true);
+  const offsets: number[] = [];
+  await refineVoiceCardClock(clock, async () => fastSample(1800), estimate => offsets.push(estimate.offset),
+    new AbortController().signal, [0, 100]);
+  // Sampled at local time 2400, received at 3100. The conservative bound
+  // includes the fast probe's return trip and a millisecond of rounding.
+  assert.deepEqual(offsets.map(offset => 10_400 + offset), [2402]);
+});
 
 test("a slow first clock sample is narrowed so a later focus observation is tight", async () => {
   const clock = new VoiceCardClock();
@@ -94,4 +121,71 @@ test("an abort during a refinement pause ends it without another sample or repor
   assert.equal(ended, true, "the pause outlived its abort");
   assert.equal(samples, 1);
   assert.equal(reports, 1);
+});
+
+test("voiceCountdownSeconds caps fractional windows at their length while retaining whole-second behavior", () => {
+  assert.equal(voiceCountdownSeconds(500, 500), 0.5);
+  assert.equal(voiceCountdownSeconds(250, 500), 0.5);
+  assert.equal(voiceCountdownSeconds(1, 500), 0.5);
+  assert.equal(voiceCountdownSeconds(900, 500), 0.5);
+  assert.equal(voiceCountdownSeconds(0, 500), 0);
+  assert.equal(voiceCountdownSeconds(-50, 500), 0);
+
+  assert.equal(voiceCountdownSeconds(1000, 1000), 1);
+  assert.equal(voiceCountdownSeconds(500, 1000), 1);
+  assert.equal(voiceCountdownSeconds(1, 1000), 1);
+  assert.equal(voiceCountdownSeconds(0, 1000), 0);
+
+  assert.equal(voiceCountdownSeconds(1500, 1500), 1.5);
+  assert.equal(voiceCountdownSeconds(1001, 1500), 1.5);
+  assert.equal(voiceCountdownSeconds(1000, 1500), 1);
+  assert.equal(voiceCountdownSeconds(500, 1500), 1);
+  assert.equal(voiceCountdownSeconds(0, 1500), 0);
+
+  assert.equal(voiceCountdownSeconds(4500, 4000), 4);
+  assert.equal(voiceCountdownSeconds(3001, 4000), 4);
+  assert.equal(voiceCountdownSeconds(3000, 4000), 3);
+  assert.equal(voiceCountdownSeconds(500, 4000), 1);
+  assert.equal(voiceCountdownSeconds(0, 4000), 0);
+
+  assert.equal(voiceCountdownSeconds(500), 1);
+  assert.equal(voiceCountdownSeconds(1500), 2);
+  assert.equal(voiceCountdownSeconds(0), 0);
+});
+
+test("receiveVoiceCard caps a half-second cancel window at 500 ms from first receipt", () => {
+  const card: VoiceCard = { id: "half", state: "pending", deadline: 20_500, windowMs: 500,
+    parts: [], candidates: [], openQuestions: 0, reason: "exact" };
+  const first = receiveVoiceCard(card, { receivedAt: 1000, offset: -19_000, uncertain: true });
+  assert.equal(first.localDeadline, 1500);
+  const refined = receiveVoiceCard(first, { receivedAt: 1100, offset: -19_150, uncertain: false }, first);
+  assert.equal(refined.localDeadline, 1350);
+});
+
+test("a stream handshake across a backward step of the page clock gives no sample, so a stop fades from receipt", () => {
+  // The page's clock restarts near zero when Playwright installs its fake clock under a handshake
+  // in flight: the connection opened at 2250 ms of page age and its snapshot read 40 ms. Adopted,
+  // that sample puts the offset a whole page age low, and a stop 1.9 s later translates to
+  // 1955 ms on a clock now at 3039 ms: past the hold and fade before it is drawn.
+  assert.equal(streamClockSample(2250, 40, 10_510), undefined);
+  assert.equal(streamClockSample(2250, 2331, undefined), undefined);
+  assert.deepEqual(streamClockSample(2250, 2331, 10_510), { sent: 2250, received: 2331, stamp: 10_510 });
+  // A clock that did not advance across the handshake (paused) is dropped too.
+  assert.equal(streamClockSample(2250, 2250, 10_510), undefined);
+  assert.deepEqual(streamClockSample(2250, 2251, 10_510), { sent: 2250, received: 2251, stamp: 10_510 });
+  const adopted = new VoiceCardClock().observe(2250, 40, 10_510, 10_510);
+  const stoppedAt = 10_510 + 1900;
+  const now = 3039;
+  assert.ok(now - (stoppedAt + adopted.offset) >= SPEAKER_HOLD_MS + SPEAKER_FADE_MS, "the dropped sample would have expired the fade at once");
+});
+
+test("an overlay probe on a paused page clock is dropped, however late the daemon stamped it", async t => {
+  // Playwright's paused clock holds `performance.now()` while the daemon's time moves on. A probe
+  // sent and read at the same reading claims a two millisecond interval, yet the daemon stamped
+  // it 590 ms later, so adopted it puts the offset 590 ms low and the next stop's fade deadline
+  // lands in the past. The cancel-window cards keep taking it.
+  t.mock.method(performance, "now", () => 3973);
+  const signal = new AbortController().signal;
+  assert.equal(await probeVoiceCardClock(async () => 11_000, signal, true), null);
+  assert.deepEqual(await probeVoiceCardClock(async () => 11_000, signal), { sent: 3973, received: 3973, stamp: 11_000 });
 });

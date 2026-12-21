@@ -1,3 +1,4 @@
+import { FORM_RUN_REPLY_LIMIT, PRIVATE_CLAUDE_SETTINGS, privateClaudeFailure, privateFormFailure, type FormSubscriptionAccount } from "./llm/form-subscription.ts";
 import { claudeInitVersion } from "./harness/claude/envelope.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -16,6 +17,7 @@ import type { LlmImageInput } from "@shared/llm.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 import { setAwakeTimeout, type AwakeTimeout } from "./host-suspend.ts";
+import { liveRun } from "./live-run.ts";
 
 // Runs ONE headless `claude -p` and hands back its output, so every caller starts
 // from a clean context. Two very different callers share it, which is why it lives
@@ -97,6 +99,47 @@ const CLAUDE_AI_CONNECTOR_TOOL_PREFIX = "mcp__claude_ai_";
 /** Whether a comma-separated `--tools` list names a claude.ai connector tool. */
 export function namesClaudeAiConnectorTool(tools: string | undefined): boolean {
   return (tools ?? "").split(",").some((tool) => tool.trim().startsWith(CLAUDE_AI_CONNECTOR_TOOL_PREFIX));
+}
+
+/**
+ * Whether a headless run's tool list names any MCP tool. One that names none gets
+ * `--strict-mcp-config` with no config, so it loads no MCP server at all. `--tools ""` also
+ * removes ToolSearch, so whatever server did load would send every definition eagerly: the
+ * operator's user and plugin servers measured 466K tokens on one run that asked for no tool.
+ */
+export function namesMcpTool(tools: string | undefined): boolean {
+  return (tools ?? "").split(",").some((tool) => tool.trim().startsWith("mcp__"));
+}
+
+/** Whether a comma-separated tool list names Claude Code's tool-search built-in. */
+function namesToolSearch(tools: string | undefined): boolean {
+  const toolSearch = capabilitiesFor("claude").builtinToolAllowlist?.toolSearch;
+  return !!toolSearch && (tools ?? "").split(",").some((tool) => tool.trim() === toolSearch);
+}
+
+/**
+ * Whether a headless run selects MCP tools, so their native servers must load. `--tools` limits
+ * only Claude Code's built-in tools, so a caller may name an MCP tool in its tool list, in its
+ * pre-approvals, or in both. A caller that names tool search alone is asking to discover MCP
+ * tools, which needs the servers too.
+ */
+export function selectsMcpTool(opts: { tools?: string; allowedTools?: string }): boolean {
+  return namesMcpTool(opts.tools) || namesMcpTool(opts.allowedTools)
+    || namesToolSearch(opts.tools) || namesToolSearch(opts.allowedTools);
+}
+
+/**
+ * The `--tools` value a headless run sends. A run that selects an MCP tool keeps the native
+ * servers, so it always keeps Claude Code's tool search too, whether or not the caller listed it:
+ * without it every one of those servers' definitions is sent on every request. Tool search only
+ * loads definitions, so adding it grants no ability to act.
+ */
+export function headlessToolList(opts: { tools?: string; allowedTools?: string }): string {
+  const list = opts.tools ?? "";
+  if (!selectsMcpTool(opts)) return list;
+  const toolSearch = capabilitiesFor("claude").builtinToolAllowlist?.toolSearch;
+  const names = list.split(",").map((tool) => tool.trim()).filter(Boolean);
+  return toolSearch && !names.includes(toolSearch) ? [...names, toolSearch].join(",") : list;
 }
 
 /** Children we spawned, so a process exit doesn't leave them burning tokens. */
@@ -184,6 +227,8 @@ export interface ClaudeRunOptions {
   settings?: string;
   /** Ordered native images. Omit or pass empty to retain the historical text input. */
   images?: readonly LlmImageInput[];
+  /** Strictly isolated tool-free, non-persistent call with content-free error handling. */
+  isolated?: boolean;
 }
 
 type ClaudeOutputFormat = "json" | "stream-json";
@@ -192,8 +237,11 @@ async function runClaudeRaw(
   prompt: string,
   opts: ClaudeRunOptions,
   outputFormat: ClaudeOutputFormat,
+  form?: FormSubscriptionAccount,
 ): Promise<{ stdout: string; envelope: Record<string, unknown> | null; cliVersion?: string }> {
-  const executable = await locateExecutable("claude");
+  liveRun.assertCanStart();
+  using _operation = liveRun.track();
+  const executable = form ? { path: form.executable } : await locateExecutable("claude");
   if (!executable) throw new Error('agent binary "claude" not found in the executable environment');
   return await new Promise((resolve, reject) => {
     let images: ReturnType<typeof validateLlmImages>;
@@ -250,29 +298,40 @@ async function runClaudeRaw(
     // answer, and this flag would quietly make it dead code. (A caller that overrides
     // `cwd` writes outside what that sweep walks, which is a gap in the pruner rather
     // than an argument for this flag.)
+    const isolated = opts.isolated === true;
     const args = ["-p", "--output-format", outputFormat];
+    if (form || isolated) args.push("--no-session-persistence", "--setting-sources", "", "--strict-mcp-config",
+      "--disable-slash-commands", "--no-chrome", "--max-turns", "3", "--settings", PRIVATE_CLAUDE_SETTINGS);
     if (opts.reviewResumeId) args.push("--resume", opts.reviewResumeId);
     // Claude Code requires verbose mode when stream-json is used with `-p`. The stream provides tool events or
     // the CLI version for review corrections. Ordinary text callers retain the
     // historical JSON envelope byte for byte.
     if (outputFormat === "stream-json") args.push("--verbose");
     if (images.length > 0) args.push("--input-format", "stream-json");
-    args.push("--tools", opts.tools ?? "");
-    if (opts.allowedTools) args.push("--allowed-tools", opts.allowedTools);
-    if (opts.settingSources?.length) {
+    args.push("--tools", isolated ? "" : headlessToolList(opts));
+    // The form/isolated transport above is already strict.
+    if (!form && !isolated && !selectsMcpTool(opts)) args.push("--strict-mcp-config");
+    if (opts.allowedTools && !isolated) args.push("--allowed-tools", opts.allowedTools);
+    if (opts.settingSources?.length && !isolated) {
       args.push("--setting-sources", opts.settingSources.join(","));
     }
     if (opts.schema) args.push("--json-schema", opts.schema);
     if (opts.model) args.push("--model", opts.model);
     if (opts.effort) args.push(...(capabilitiesFor("claude").effort?.launchArgs(opts.effort) ?? []));
-    if (opts.settings) args.push("--settings", opts.settings);
+    if (opts.settings && !isolated) args.push("--settings", opts.settings);
     if (opts.systemPrompt !== undefined) args.push("--system-prompt", opts.systemPrompt);
-    const env = headlessEnv();
-    if (!namesClaudeAiConnectorTool(opts.tools)) env[CLAUDE_AI_CONNECTORS_ENV] = "false";
+    const env = form ? { ...form.env } : headlessEnv();
+    if (isolated) {
+      env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+      env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
+      env.ENABLE_TOOL_SEARCH = "false";
+    }
+    if (!namesClaudeAiConnectorTool(opts.tools) && !namesClaudeAiConnectorTool(opts.allowedTools)) env[CLAUDE_AI_CONNECTORS_ENV] = "false";
     // The CLI reads this before any settings layer, and zero turns extended thinking off.
     if (opts.thinking === "off") env.MAX_THINKING_TOKENS = "0";
     const child = (() => {
       try {
+        liveRun.assertCanStart();
         return spawn(executable.path, args, {
           ...processLifetime.treeRootOptions,
           cwd: opts.cwd ?? HEADLESS_CWD,
@@ -318,8 +377,21 @@ async function runClaudeRaw(
     // stream's own StringDecoder, which holds the partial bytes until the rest lands.
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (d: string) => (out += d));
-    child.stderr.on("data", (d: string) => (err += d));
+    const cap = () => {
+      if (!form || Buffer.byteLength(out) + Buffer.byteLength(err) <= FORM_RUN_REPLY_LIMIT) return;
+      processLifetime.killTree(child);
+      if (done()) reject(new Error("Form subscription reply exceeds the limit"));
+    };
+    child.stdout.on("data", (d: string) => {
+      if (settled) return;
+      out += d;
+      cap();
+    });
+    child.stderr.on("data", (d: string) => {
+      if (settled) return;
+      err += d;
+      cap();
+    });
     child.on("error", (e) => {
       if (done()) reject(e);
     });
@@ -331,16 +403,20 @@ async function runClaudeRaw(
       for (const frame of frames) {
         const parsed = parseReplyObject(frame);
         if (!parsed) continue;
+        if ((form || isolated) && parsed.is_error === true) {
+          reject(privateClaudeFailure(parsed));
+          return;
+        }
         const failure = claudeProviderFailure(parsed);
         if (failure) {
-          reject(failure);
+          reject(isolated ? privateFormFailure("", failure) : failure);
           return;
         }
         if (outputFormat === "json" || (!envelope && parsed.type === "result")) envelope = parsed;
         cliVersion ??= claudeInitVersion(parsed);
       }
       if (code === 0) resolve({ stdout: out, envelope, cliVersion });
-      else reject(new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
+      else reject(form || isolated ? privateFormFailure(err) : new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
     });
     // `child.on("error")` above is the ChildProcess's (spawn failures); stdin is a
     // separate Writable, and an unhandled `error` on it THROWS - taking the caller's
@@ -371,9 +447,9 @@ async function runClaudeRaw(
   });
 }
 
-export function runClaudePrint(prompt: string, opts: ClaudeRunOptions = {}) {
+export function runClaudePrint(prompt: string, opts: ClaudeRunOptions = {}, form?: FormSubscriptionAccount) {
   // The init frame identifies how this executable accounts for resumed usage.
-  return runClaudeRaw(prompt, opts, opts.reviewResumeId ? "stream-json" : "json");
+  return runClaudeRaw(prompt, opts, opts.reviewResumeId ? "stream-json" : "json", form);
 }
 
 export async function runClaudeText(prompt: string, opts: ClaudeRunOptions = {}): Promise<string> {

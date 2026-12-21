@@ -1,10 +1,10 @@
 // A resident's model fallback: the second harness, model and effort a run moves to when its
 // primary is unavailable at launch or out of usage mid-run, and the return to the primary.
 //
-// Behind the `resident-model-fallback` preview. A move never changes a run: it ends the run and
+// Behind the `resident-model-fallback` flag, on by default. A move never changes a run: it ends the run and
 // launches another through `ResidentManager.launch`, the one launch path, pinned to the same
 // profile revision. A conversation cannot move between harnesses, so the new run always starts
-// a new conversation. See `docs/residents.md#model-fallback-preview`.
+// a new conversation. See `docs/residents.md#model-fallback`.
 
 import { setTimeout as delay } from "node:timers/promises";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -27,10 +27,9 @@ import { daemonAuthorOf } from "../pending-turns.ts";
 import { listPendingTurns, loadPendingReviews } from "../db.ts";
 import { dispatchPermissionMode } from "../dispatcher.ts";
 import type { PermissionMode, ServerEvent, Session, Task } from "@shared/types.ts";
-import { reportBucket } from "@shared/session.ts";
+import { awaitsOperator } from "@shared/session.ts";
 import { locateExecutable } from "../executables/locator.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import type { SdkSpec } from "../harness/types.ts";
 import { harnessFor } from "../harness/index.ts";
 import { harnessUsageBlockedUntil } from "../harness/usage-windows.ts";
 import type { DriverTurnDone, TurnDelivered } from "../registry.ts";
@@ -72,7 +71,6 @@ const RESIDENT_EXECUTABLE = {
  * the real probes; a test passes its own, so it never runs `claude auth status` on the machine.
  */
 export interface ResidentHarnessAvailability {
-  verifyResidentWorkspace?(agent: ResidentAgent, input: Parameters<NonNullable<SdkSpec["verifyResidentWorkspace"]>>[0]): Promise<boolean>;
   /** Setup's presence check: the harness's binary resolves. */
   present(agent: ResidentAgent): Promise<boolean>;
   /** The harness's account problem (Claude Code signed out), or null. See `SdkSpec.accountProblem`. */
@@ -85,7 +83,6 @@ export interface ResidentHarnessAvailability {
 }
 
 export const defaultResidentHarnessAvailability: ResidentHarnessAvailability = {
-  verifyResidentWorkspace: async (agent, input) => (await harnessFor(agent).sdk?.verifyResidentWorkspace?.(input)) === true,
   present: async (agent) => (await locateExecutable(RESIDENT_EXECUTABLE[agent])) !== null,
   accountProblem: async (agent) => (await harnessFor(agent).sdk?.accountProblem?.()) ?? null,
   usageBlockedUntil: async (agent, now, exhaustedAt) => harnessUsageBlockedUntil(agent, now, exhaustedAt),
@@ -106,15 +103,15 @@ export interface ResidentLaunchExecution {
   move?: ResidentMove;
 }
 
-/** Both SDKs must enforce the same workspace and review boundary. A harness's
- * auto-dispatch preference by itself promises neither a sandbox nor review. */
+/** Each harness runs under its own native sandbox and tool rules on failover,
+ * while keeping auto mode on dispatch and refusing moves from manually altered modes. */
 export function residentPermissionProblem(
   agent: ResidentAgent,
   mode: PermissionMode | null = dispatchPermissionMode(agent),
 ): string | null {
-  const supported = harnessFor(agent).permissionModes?.residentWorkspaceMode;
+  const supported = harnessFor(agent).permissionModes?.onDispatch;
   const label = AGENT_IDENTITY[agent].label;
-  if (!supported) return `${label} cannot enforce automatic review and a workspace command sandbox together. Choose a fallback with both capabilities.`;
+  if (!supported) return `${label} does not support an autonomous dispatch permission mode for automatic failover.`;
   if (mode !== supported || dispatchPermissionMode(agent) !== supported) {
     return `Cannot move with ${label} permission mode ${mode ?? "unknown"}. Enable auto mode on dispatch and restore ${supported} before moving.`;
   }
@@ -148,18 +145,57 @@ export async function residentHarnessUnavailable(
 }
 
 /**
- * Which execution a launch of these settings takes. The primary, unless the preview is on, the
+ * Why no harness can start a run of these settings right now, or null when one can. It reads the
+ * launch's own choice (`launchChoice`, behind `residentLaunchExecution`) and checks the harness of
+ * the execution a launch would take, so the answer never drifts from what a launch would do: the
+ * primary, or while `fallbackEnabled` its `harness-unavailable` fallback when the primary cannot
+ * start. Asked before anything is reserved, so a resident that cannot run is not launched only to
+ * fail. Never throws.
+ */
+export async function residentHarnessesUnavailable(
+  settings: Pick<ResidentProfileRevision, "execution">,
+  availability: ResidentHarnessAvailability,
+  fallbackEnabled: boolean,
+): Promise<string | null> {
+  const { execution, primaryProblem } = await launchChoice(settings, availability, fallbackEnabled);
+  const fallback = execution.slot === "fallback" ? settings.execution.fallback : undefined;
+  if (fallback) {
+    const problem = await residentHarnessUnavailable(fallback.agent, availability);
+    return problem ? `${execution.reason}, and its fallback ${problem}` : null;
+  }
+  // The choice already found the primary ready when it weighed the fallback.
+  if (primaryProblem !== undefined) return null;
+  return residentHarnessUnavailable(settings.execution.agent, availability);
+}
+
+/**
+ * Which execution a launch of these settings takes. The primary, unless the flag is on, the
  * profile's fallback answers `harness-unavailable`, and the primary harness is missing or
  * signed out.
  */
 export async function residentLaunchExecution(
-  settings: ResidentProfileRevision,
+  settings: Pick<ResidentProfileRevision, "execution">,
   availability: ResidentHarnessAvailability,
   enabled: boolean = featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID),
 ): Promise<ResidentLaunchExecution> {
-  if (!enabled || !residentFallbackFor(settings.execution, "harness-unavailable")) return PRIMARY;
+  return (await launchChoice(settings, availability, enabled)).execution;
+}
+
+/**
+ * The one rule for which execution a launch takes, with the primary's check when the rule had to
+ * ask it (`undefined` when it did not), so a caller that also needs the primary's state does not
+ * ask twice.
+ */
+async function launchChoice(
+  settings: Pick<ResidentProfileRevision, "execution">,
+  availability: ResidentHarnessAvailability,
+  enabled: boolean,
+): Promise<{ execution: ResidentLaunchExecution; primaryProblem: string | null | undefined }> {
+  if (!enabled || !residentFallbackFor(settings.execution, "harness-unavailable")) {
+    return { execution: PRIMARY, primaryProblem: undefined };
+  }
   const reason = await residentHarnessUnavailable(settings.execution.agent, availability);
-  return reason ? { slot: "fallback", reason } : PRIMARY;
+  return { execution: reason ? { slot: "fallback", reason } : PRIMARY, primaryProblem: reason };
 }
 
 /** The launch-path surface this module drives. */
@@ -169,7 +205,7 @@ export interface ResidentFallbackLauncher {
   launchProblem(profileId: string, execution: ResidentLaunchExecution, additionalRepoCount: number): string | null;
   /** The launch's answer once it has settled. See `ResidentManager.settledLaunch`. */
   settledLaunch(runId: string): Promise<ResidentLaunchOutcome>;
-  refreshMovePermissions: ResidentManager["refreshMovePermissions"];
+  reportFallbackProblem: ResidentManager["reportFallbackProblem"];
   movePermissionProblem: ResidentManager["movePermissionProblem"];
   moveAuthority: ResidentManager["moveAuthority"];
   moveGrant: ResidentManager["moveGrant"];
@@ -196,6 +232,8 @@ export interface ResidentFallbackDeps {
   enabled?: () => boolean;
   now?: () => number;
 }
+
+const REPLACEMENT_FAILED = "The replacement could not start. Check the failed launch and daemon log before retrying.";
 
 type RelaunchOutcome = ResidentLaunchOutcome | { ok: false; refused: string };
 
@@ -337,6 +375,7 @@ export class ResidentFallback {
     // A scheduled wake can finish while the primary is unavailable. It did
     // not answer the operator's exhausted turn, which still belongs on return.
     if (reason === "answer" && residentTurnOrigin(run.id) === "wake") return;
+    if (reason === "answer" && run.fallbackProblem) this.deps.residents.reportFallbackProblem(run.id, null);
     retireResidentMessage(run.id, reason, {
       sessionId, conversation: session.agentSessionId, cwd: session.cwd,
       sourceEpisode: this.deps.residents.moveAuthority(sessionId).sourceEpisode,
@@ -403,14 +442,16 @@ export class ResidentFallback {
   // ---- the mid-run trigger ----
 
   private turnDone(event: DriverTurnDone): void {
-    if (event.failure?.kind !== "exhausted") {
+    // A turn that failed for no reason the fallback acts on ends like any other here.
+    if (!event.failure || event.failure.kind === "failed") {
       if (this.turnSeq.has(event.sessionId)) this.advance(event.sessionId);
       this.exhaustedBeforeDelivery.delete(event.sessionId);
       this.retireMessage(event.sessionId, "answer");
-      // An ordinary end, or one no fallback answers: the last message had its turn.
       this.unanswered.delete(event.sessionId);
       return;
     }
+    // Capacity retries continue the unanswered turn on the same session.
+    if (event.failure.kind !== "exhausted") return;
     const session = this.deps.registry.getSession(event.sessionId);
     const run = session?.task?.kind === "resident" ? residentRunForTask(session.task.id)?.run : undefined;
     if (!session || !run || run.endedAt !== null || run.launchState !== "launched") return;
@@ -448,19 +489,33 @@ export class ResidentFallback {
     const requestId = residentMoveAttempt(run.id, "fallback", run.loopState !== "paused");
     const launch = this.fallbackAttempt(run.id, requestId, residentUsageLimitReason(run.settings.execution.agent), unanswered, this.now());
     this.unanswered.delete(event.sessionId);
-    void launch
-      .then((outcome) => {
-        // No move to hand a late message to: the next delivery is an ordinary one.
-        if (!outcome.ok && this.exhaustedBeforeDelivery.get(event.sessionId)?.runId === run.id) {
-          this.exhaustedBeforeDelivery.delete(event.sessionId);
-        }
-        // Refused or failed: the run stays here, and the message it held back is its own again.
-        if (!outcome.ok && unanswered !== undefined && this.matchesSource(run, source)) {
-          this.restoreUnanswered(event.sessionId, unanswered, seq);
-        }
-        if (!outcome.ok) console.error(`[residents] could not move run ${run.id} to its fallback: ${moveFailureReason(outcome)}`);
-      })
-      .catch((error: unknown) => console.error(`[residents] could not move run ${run.id} to its fallback:`, error));
+    const refused = (problem: string) => {
+      if (this.exhaustedBeforeDelivery.get(event.sessionId)?.runId === run.id) {
+        this.exhaustedBeforeDelivery.delete(event.sessionId);
+      }
+      if (!this.matchesSource(run, source)) return;
+      if (unanswered !== undefined) this.restoreUnanswered(event.sessionId, unanswered, seq);
+      this.reportCurrentRefusal(run.id, event.sessionId, seq, problem);
+    };
+    const message = `[residents] could not move ${JSON.stringify(run.settings.identity.name)} (run ${run.id}) to its fallback:`;
+    void launch.then((outcome) => {
+      if (outcome.ok) return;
+      console.error(`${message} ${moveFailureReason(outcome)}`);
+      // Dispatch errors can include subprocess output. Only forward our
+      // own refusal messages to the live summary.
+      refused("refused" in outcome ? outcome.refused : REPLACEMENT_FAILED);
+    }, (error: unknown) => {
+      console.error(message, error);
+      refused("The handoff failed. Check the daemon log before retrying.");
+    }).catch(error => console.error("[residents] could not record the fallback refusal:", error));
+  }
+
+  // A later answer retires the request even while a replacement starts or
+  // checks permissions. A newer exhausted request can still be returned to us.
+  private reportCurrentRefusal(runId: string, sessionId: string, seq: number, problem: string): void {
+    if ((this.turnSeq.get(sessionId) ?? 0) === seq || returnedResidentMessage(runId)) {
+      this.deps.residents.reportFallbackProblem(runId, problem);
+    }
   }
 
   /**
@@ -485,6 +540,9 @@ export class ResidentFallback {
       slot: "fallback",
       reason,
       exhaustedAt,
+      reportRefusal: (primary, problem) => {
+        if (sessionId) this.reportCurrentRefusal(primary.id, sessionId, seq, problem);
+      },
       ...(unansweredMessage !== undefined && sessionId
         ? { restore: () => this.restoreUnanswered(sessionId, unansweredMessage, seq) }
         : {}),
@@ -593,6 +651,8 @@ export class ResidentFallback {
     ready?: () => string | null;
     /** Put the held-back message back when the move does not launch. */
     restore?: () => void;
+    /** Only a move away from an exhausted primary publishes a blocked notice. */
+    reportRefusal?: (primary: ResidentRun, problem: string) => void;
     pauseReason: string;
     message?: string;
     eligible(run: ResidentRun): string | null;
@@ -655,8 +715,7 @@ export class ResidentFallback {
       if (execution.move && plan.message !== undefined && plan.slot === "fallback" && run.executionSlot === "primary") {
         holdResidentMessage(run.id, { ...execution.move, message: plan.message });
       }
-      const refresh = !system && this.deps.residents.refreshMovePermissions(origin.id);
-      const permissions = (refresh ? await refresh : null) ?? this.deps.residents.movePermissionProblem(run, origin);
+      const permissions = this.deps.residents.movePermissionProblem(run, origin);
       if (permissions) return { ok: false, refused: permissions };
       const ineligible = plan.eligible(run);
       if (ineligible) return { ok: false, refused: ineligible };
@@ -738,15 +797,8 @@ export class ResidentFallback {
         plan.restore?.();
       }
       if (replaced.pauseReason === plan.pauseReason) this.resumeAfterMove(replaced);
+      plan.reportRefusal?.(replaced, REPLACEMENT_FAILED);
       return;
-    }
-    // An operator decision during startup may have changed tool rules.
-    // Refresh before re-reading both identities, pending input and the grant.
-    const pending = residentMove(next.id);
-    let policyError: string | null | undefined;
-    if (!isSystemResident(run) && pending?.sourceId === run.id && !pending.settled && pending.targetSession) {
-      const checks = [pending.sessionId, pending.targetSession].map(id => this.deps.residents.refreshMovePermissions(id));
-      if (checks.some(Boolean)) policyError = (await Promise.all(checks)).find(Boolean);
     }
     const source = getResidentRun(run.id)?.run;
     const target = getResidentRun(next.id)?.run;
@@ -773,6 +825,7 @@ export class ResidentFallback {
       if (sameSource) this.restoreReturnedMessage(source);
       console.error(`[residents] cancelled handoff of ${source.id}: ${reason}`);
       this.resumeAfterMove(source);
+      if (sameSource) plan.reportRefusal?.(source, reason);
       return reason;
     };
     if (target.endedAt !== null || replacement?.status !== "running" || to?.state === "exited" || to?.state === "stopping") {
@@ -795,7 +848,7 @@ export class ResidentFallback {
     if (!from || !to || !idle(from) || from.pendingReviews || from.openQuestions || from.sessionControlRequest || loadPendingReviews(from.id).length) return retry();
     // Startup can replay the reservation before the session view refreshes.
     if (listPendingTurns(move.conversation ?? from.id).length) return retry();
-    const problem = policyError ?? this.deps.residents.movePermissionProblem(source, from)
+    const problem = this.deps.residents.movePermissionProblem(source, from)
       ?? this.deps.residents.movePermissionProblem(target, to);
     if (problem) return abandon(problem);
     const join = this.deps.residents.moveGrant(source, target, from.id, to.id);
@@ -1076,5 +1129,5 @@ export class ResidentFallback {
 /** No turn in progress, no queued human message and nothing waiting on the operator. */
 function idle(session: Session): boolean {
   return session.state === "idle" && !session.workCycle?.active && session.pendingTurns.length === 0
-    && !session.pause && reportBucket(session) !== "needs-you";
+    && !session.pause && !awaitsOperator(session);
 }

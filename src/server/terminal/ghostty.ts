@@ -219,15 +219,15 @@ export function ghosttyEmulator(exec: TerminalExec = defaultExec): TerminalEmula
    * let `spawn`'s synchronous E2BIG escape as a promise rejection, and now reports it as an
    * ordinary refusal that delivered nothing.
    */
-  const osa = (script: string, timeoutMs: number) =>
-    exec(FIXED_OS_EXECUTABLES.osascript, ["-e", script], { timeoutMs });
+  const osa = (script: string, timeoutMs: number, beforeSpawn?: () => void) =>
+    exec(FIXED_OS_EXECUTABLES.osascript, ["-e", script], { timeoutMs, ...(beforeSpawn ? { beforeSpawn } : {}) });
 
   /** A surface, addressed at application level - `terminal` is an element of `application`. */
   const surface = (t: EmulatorTarget) =>
     `(first terminal of application id "${BUNDLE_ID}" whose id is ${asQuote(t.paneId)})`;
 
-  const cmd = async (script: string, fail: string) =>
-    toResult(await osa(script, WRITE_TIMEOUT_MS), fail);
+  const cmd = async (script: string, fail: string, beforeSpawn?: () => void) =>
+    toResult(await osa(script, WRITE_TIMEOUT_MS, beforeSpawn), fail);
 
   /**
    * Type `text` literally, where a newline SUBMITS - `PaneWrite.text`'s contract.
@@ -300,11 +300,12 @@ export function ghosttyEmulator(exec: TerminalExec = defaultExec): TerminalEmula
       // `input text` is a real bracketed paste, verified against a pty with paste mode on,
       // so a multi-line prompt reaches the composer as one block instead of being shredded
       // into a submission per line.
-      paste: async (t, text) =>
+      paste: async (t, text, beforePaste) =>
         heldInComposer(
           await cmd(
             `tell application id "${BUNDLE_ID}" to input text ${asQuote(text)} to ${surface(t)}`,
             "ghostty input text failed",
+            beforePaste,
           ),
         ),
     },
@@ -347,7 +348,7 @@ export function ghosttyEmulator(exec: TerminalExec = defaultExec): TerminalEmula
           `set w to new window with configuration cfg\n` +
           `return id of (first terminal of (first tab of w)) & "${US}" & id of (first tab of w)\n` +
           `end tell`;
-        const r = await osa(script, WRITE_TIMEOUT_MS);
+        const r = await osa(script, WRITE_TIMEOUT_MS, spec.beforeSpawn);
         if (r.code !== 0) {
           return { ...toResult(r, "ghostty could not open a window"), target: null };
         }

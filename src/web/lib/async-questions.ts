@@ -7,6 +7,7 @@
 
 import { createContext, useContext } from "react";
 import { agentKeepsWorking, isFiledGate, openQuestionCount } from "@shared/async-input.ts";
+import { isReviewDismissed } from "@shared/inbox/index.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
 import {
   asQuestionAgent,
@@ -34,6 +35,17 @@ export {
 
 /** The paused residents' session ids, provided once by App for every component below it. */
 export const PausedResidentsContext = createContext<ReadonlySet<string>>(NO_PAUSED_RESIDENTS);
+
+/**
+ * The effective attention dismissals (`useAttentionDismissals().dismissed`), provided once by App
+ * so session-page conversation cards and review surfaces stay in step with Inbox dismissals.
+ *
+ * `undefined` means no provider is mounted (static rendering tests default to known-empty).
+ * `null` means the provider is live inside App and `GET /api/attention/dismissals` has not
+ * succeeded yet, so pending questions hold their actionable controls rather than flashing Answer
+ * on a refreshed client before stored dismissals arrive.
+ */
+export const AttentionDismissalsContext = createContext<ReadonlyMap<string, string> | null | undefined>(undefined);
 
 /** `asQuestionAgent` for a component, from `PausedResidentsContext`. */
 export function useQuestionAgent<T extends Pick<Session, "id">>(session: T): T & { residentPaused?: boolean };
@@ -132,6 +144,28 @@ export function questionBadge(
 }
 
 /**
+ * Pending reviews to display inside `ReviewModal` for one session.
+ *
+ * - When `questionId` is specified, returns that targeted pending review regardless of dismissal
+ *   state (an explicit deep link to one review).
+ * - Otherwise (session-level queue from `StateBadge`, `AskTileFlag`, or the review chord), holds
+ *   back all entries while `dismissed` is `null` (loading) and excludes Inbox-dismissed questions
+ *   once `dismissed` has loaded.
+ */
+export function selectSessionModalReviews<T extends Pick<ReviewItem, "id" | "sessionId" | "snooze">>(
+  pendingReviews: readonly T[],
+  sessionId: string,
+  dismissed: ReadonlyMap<string, string> | null,
+  questionId?: string,
+): T[] {
+  return pendingReviews.filter((r) =>
+    r.sessionId === sessionId
+    && (questionId
+      ? r.id === questionId
+      : dismissed !== null && !isReviewDismissed(r, dismissed)));
+}
+
+/**
  * Whether a session has something the review chord and the review modal can open: a review its
  * agent waits on, or a pending message-mode question.
  */
@@ -158,9 +192,18 @@ export type QuestionOutcome =
   | { state: "open"; text: string }
   | { state: "snoozed" | "answered" | "dismissed" | "closed" | "withdrawn"; text: string; detail: string | null };
 
-export function questionOutcome(review: Pick<ReviewItem, "status" | "closedReason" | "resolvedBy" | "response">): QuestionOutcome {
+export function questionOutcome(
+  review: Pick<ReviewItem, "status" | "closedReason" | "resolvedBy" | "response">,
+  options: { dismissedFromInbox?: boolean; dismissalsUnknown?: boolean } = {},
+): QuestionOutcome {
   switch (review.status) {
     case "pending":
+      if (options.dismissedFromInbox) {
+        return { state: "dismissed", text: "Dismissed from inbox, not answered", detail: null };
+      }
+      if (options.dismissalsUnknown) {
+        return { state: "dismissed", text: "Checking inbox status…", detail: null };
+      }
       return { state: "open", text: "Open, not answered yet" };
     case "snoozed":
       return { state: "snoozed", text: "Snoozed: it comes back to you later", detail: null };
@@ -182,6 +225,16 @@ export function questionOutcome(review: Pick<ReviewItem, "status" | "closedReaso
       return { state: "closed", text: "Closed unanswered: the agent asked a newer question", detail: null };
   }
 }
+
+/**
+ * The Remind me later button's and sheet's hints on a filed plan form. Its agent has stopped on the
+ * form, and a snooze approves nothing and tells it to keep holding, whatever the session is doing:
+ * one set of words, not one per `QuestionWait`.
+ */
+export const PLAN_FORM_SNOOZE_COPY: Pick<(typeof QUESTION_ACTION_COPY)[QuestionWait], "remindLater" | "snooze"> = {
+  remindLater: "Not ready to decide? This plan comes back to you later. It stays unapproved, and its agent keeps holding the work it gates",
+  snooze: "Park this plan. Nothing is approved; the agent is told so and keeps holding",
+};
 
 export const QUESTION_ACTION_COPY: Record<QuestionWait, { dismissRow: string; remindLater: string; snooze: string }> = {
   call: {

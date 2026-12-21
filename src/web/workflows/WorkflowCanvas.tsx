@@ -1,3 +1,4 @@
+import { Maximize2, Minus, Plus } from "lucide-react";
 import {
   forwardRef,
   useCallback,
@@ -39,6 +40,7 @@ import type {
 } from "@shared/workflow.ts";
 import { connectionAllowed } from "@shared/workflow-graph.ts";
 import { checkLabel } from "@shared/workflow-stages.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { personaRoutingLabel } from "../library/library-model.ts";
 import { nodeRoutingLabel, snapshotRoutingLabel } from "./node-execution.ts";
@@ -124,7 +126,7 @@ function WorkflowControls(): React.JSX.Element {
             if (!maxZoomReached) void zoomIn();
           }}
         >
-          <span aria-hidden>＋</span>
+          <Icon icon={Plus} size="sm" />
         </ControlButton>
       </Tooltip>
       <Tooltip label={minZoomReached ? "Already at minimum zoom" : "Zoom out"}>
@@ -135,12 +137,12 @@ function WorkflowControls(): React.JSX.Element {
             if (!minZoomReached) void zoomOut();
           }}
         >
-          <span aria-hidden>−</span>
+          <Icon icon={Minus} size="sm" />
         </ControlButton>
       </Tooltip>
       <Tooltip label="Fit the graph to view">
         <ControlButton aria-label="Fit the graph to view" onClick={() => void fitView()}>
-          <span aria-hidden>□</span>
+          <Icon icon={Maximize2} size="sm" />
         </ControlButton>
       </Tooltip>
       <Tooltip label="Reset the canvas to 100% zoom">
@@ -330,50 +332,6 @@ export function reconcileCanvasEdges(
     const previous = currentById.get(edge.id);
     return previous ? { ...edge, selected: previous.selected } : edge;
   });
-}
-
-/** Deterministic visual-only layout. Node and edge identities and semantics stay unchanged. */
-export function autoLayoutWorkflow(graph: WorkflowDraftGraph): WorkflowDraftGraph {
-  const layer = new Map<string, number>();
-  const incoming = new Map(graph.nodes.map((node) => [node.id, 0]));
-  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
-  // A fail edge back to the one Session node is a repair loop, not a forward layout
-  // dependency. Counting it made Kahn's walk revisit Session and place it after its
-  // reviewers in every valid workflow.
-  const layoutEdges = graph.edges.filter((edge) => byId.get(edge.target)?.kind !== "session");
-  for (const edge of layoutEdges) {
-    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
-  }
-  const ready = graph.nodes.filter((node) => (incoming.get(node.id) ?? 0) === 0).map((node) => node.id);
-  for (const node of graph.nodes) if (node.kind === "session" && !ready.includes(node.id)) ready.unshift(node.id);
-  const outgoing = new Map<string, WorkflowEdge[]>();
-  for (const edge of layoutEdges) {
-    outgoing.set(edge.source, [...(outgoing.get(edge.source) ?? []), edge]);
-  }
-  while (ready.length > 0) {
-    const id = ready.shift()!;
-    const currentLayer = layer.get(id) ?? 0;
-    layer.set(id, currentLayer);
-    for (const edge of outgoing.get(id) ?? []) {
-      layer.set(edge.target, Math.max(layer.get(edge.target) ?? 0, currentLayer + 1));
-      incoming.set(edge.target, (incoming.get(edge.target) ?? 1) - 1);
-      if (incoming.get(edge.target) === 0) ready.push(edge.target);
-    }
-  }
-  const fallbackLayer = Math.max(0, ...layer.values()) + 1;
-  const rows = new Map<number, number>();
-  return {
-    ...graph,
-    nodes: graph.nodes.map((node) => {
-      const column = layer.get(node.id) ?? fallbackLayer;
-      const row = rows.get(column) ?? 0;
-      rows.set(column, row + 1);
-      return {
-        ...node,
-        position: { x: 60 + column * 280, y: 60 + row * 170 },
-      };
-    }),
-  };
 }
 
 export const WorkflowCanvas = forwardRef<WorkflowCanvasHandle, {

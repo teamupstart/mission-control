@@ -1,10 +1,12 @@
 import { injectionFingerprint } from "../../injections.ts";
+import { LiveRunDraining } from "../../live-run.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 import { resolveTranscriptPath } from "./transcript.ts";
+import { RemoteTurnTracker } from "./remote-turn.ts";
 import { CompactionCompletion } from "../compaction.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { defaultWindowForModel } from "@shared/model.ts";
-import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type {
@@ -17,11 +19,16 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
+import { REMOTE_INBOX_TOOLS, remoteApprovalRelay } from "@shared/remote-inbox.ts";
 import type {
   SdkEvent,
   ResidentMcpEntry,
   SdkLaunchOptions,
   LaunchedSdkSession,
+  RemoteApprovalGate,
+  SdkRemoteControlResult,
+  SdkRemoteTurn,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -30,10 +37,26 @@ import type {
   SessionRequest,
   SessionRequestAnswer,
 } from "../types.ts";
-import { claudeProviderFailure, isContextExhaustion, isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
+import { claudeProviderFailure, isContextExhaustion, isPromptOverflow, isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
+import {
+  estimateRequestFit,
+  preflightOutcome,
+  toolNameTokens,
+  withOpening,
+  providerOverflowFigures,
+  turnOverflowMessage,
+  type ContextFit,
+  type UnmeasuredConnector,
+  type ContextFixPlace,
+  type ProviderOverflowFigures,
+} from "@shared/context-fit.ts";
+import { estimateCopilotTokens } from "@shared/copilot.ts";
+import type { SessionContextNotice } from "@shared/types.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { claudeEnvelopeModels, claudeEnvelopeTurnId } from "./envelope.ts";
 import type {
+  ClaudeSdkContextUsage,
+  ClaudeSdkMcpStatus,
   ClaudeSdkDeps,
   ClaudeSdkQuery,
   ClaudeSdkQueryOptions,
@@ -41,18 +64,24 @@ import type {
   ClaudeSdkPermissionMode,
   ClaudeSdkPermissionResult,
   ClaudeSdkPermissionUpdate,
+  ClaudeSdkRemoteControlResponse,
   ClaudeSdkUsageResponse,
   ClaudeSdkUsageWindow,
   ClaudeSdkUserMessage,
 } from "./sdk-types.ts";
 import { defaultClaudeSdkDeps } from "./sdk-deps.ts";
+import {
+  REMOTE_CONTROL_SDK_MISSING,
+  REMOTE_CONTROL_TIMEOUT_MESSAGE,
+  REMOTE_CONTROL_TIMEOUT_MS,
+} from "@shared/remote-control.ts";
 import { boundedAuthDetail, claudeAuthProblem, isClaudeAuthFailureText } from "./auth-diagnosis.ts";
 import { withAgentTraceContext } from "../../agent-trace-context.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { CLAUDE_PROJECTS_DIR } from "./project-dir.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
-import { sdkAskChannel } from "../../ask-channel-prompt.ts";
+import { remoteControlGuidance, sdkAskChannel } from "../../ask-channel-prompt.ts";
 import { SubagentEmitter } from "../../sdk/subagent-emitter.ts";
 import {
   claudeSubagentSummary,
@@ -314,6 +343,11 @@ class TurnStream {
     this.queued.push(message);
   }
 
+  /** Whether a pushed message is still waiting for the CLI to read it. */
+  hasQueued(): boolean {
+    return this.queued.length > 0;
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -354,28 +388,6 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private readonly out = new EventStream();
   private turns = new TurnStream();
   private query: ClaudeSdkQuery | null = null;
-  private workspaceCheck = 0;
-  private checkedWorkspace: ClaudeSdkQuery | null = null;
-  get residentWorkspaceApplied(): boolean {
-    return !this.stopped && !this.queryEnded && !!this.query && this.query === this.checkedWorkspace;
-  }
-
-  refreshResidentWorkspace?: () => Promise<void>;
-
-  async checkWorkspace(query: ClaudeSdkQuery, writeDirs: string[], options: ClaudeSdkQueryOptions): Promise<void> {
-    const check = ++this.workspaceCheck;
-    this.checkedWorkspace = null;
-    const report = Promise.all([query.getSettings?.(), query.listPermissionRules?.()]);
-    const [applied, rules] = await settlesWithin(report, 5000) ? await report.catch(() => []) : [];
-    if (!applied || applied.errors?.length || !residentSandboxMatches(applied.effective?.sandbox, options.cwd, writeDirs)) {
-      throw new Error("Claude Code could not confirm the applied command sandbox. Check sandbox overrides and update Claude Code before relaunching.");
-    }
-    if (!workspaceRulesMatch(rules?.state, options)) {
-      throw new Error("Claude Code could not confirm equivalent tool permissions. Check for missing tool approvals, a missing AskUserQuestion denial, custom permission rules or extra workspace directories. Update Claude Code and relaunch.");
-    }
-    if (check !== this.workspaceCheck || this.query !== query) throw new Error("Claude permissions changed during verification. Retry the move.");
-    this.checkedWorkspace = query;
-  }
   private latestQueryStart?: Promise<ClaudeSdkQuery | null>;
   private priorQueryClosure: Promise<void> | undefined = Promise.resolve();
   private queryPump: Promise<void> | null = null;
@@ -422,6 +434,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private readonly prPending = new Set<string>();
   /** Asked before every tool call (`SdkLaunchOptions.refuseToolCall`); set once at launch. */
   refuseToolCall: ((toolName: string) => string | null) | null = null;
+  /** The phone inbox's approval gate (`SdkLaunchOptions.remoteApprovals`); set once at launch. */
+  remoteApprovals: RemoteApprovalGate | null = null;
   /** Armed by `clearContext`, spent by the next `bind` - see both for why it must exist. */
   private clearing = false;
   /**
@@ -449,8 +463,83 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * closes the turn on the next `result`, so the two have to be joined here.
    */
   private turnFailure: SdkTurnFailure | null = null;
+  /**
+   * The latest measurement of this session's request (`claudeContextFit`): taken by the start
+   * preflight, or after a turn the provider refused when no preflight ran. Read by every refused
+   * turn's message, because Claude Code explains only the first refusal of a conversation.
+   */
+  contextFit: ContextFit | null = null;
+  /** Where the operator fixes an overflow, from the launch's preflight. */
+  contextPlace: ContextFixPlace | null = null;
+  /**
+   * Mission Control's own server for this launch, left out of the connectors every measurement
+   * names (`claudeContextFit`): its tokens count, but it is never advice to remove.
+   */
+  missionServer: string | null = null;
+  /** The standing instructions this launch carries, so a measurement can name their share. */
+  standingInstructions: string | null = null;
+  /** Whether the launch's opening has been handed to the CLI, so a later check never adds it twice. */
+  openingSent = false;
+  /** The figures the first refusal of this conversation spelled out, for the bare ones after it. */
+  private overflowFigures: ProviderOverflowFigures | null = null;
+  /** Turns handed to the CLI so far, the opening included. */
+  private turnsGiven = 0;
+  /** A measurement after a refused turn is already on its way. */
+  private overflowMeasuring = false;
+  /**
+   * A refusal that ended while a measurement was out, by the turn count it ended at: measured
+   * once that one settles, only if it is still the latest turn.
+   */
+  private overflowMeasureAgain: number | null = null;
+  /** Turns the CLI has closed, so a late measurement can tell whether a turn ended since. */
+  private turnsEnded = 0;
+  /**
+   * Set once the start preflight restarted this session with Mission Control's server alone,
+   * and held by every relaunch of it: a system resident whose connectors would not fit.
+   */
+  missionOnly = false;
+  /** The notice that restart reported, re-sent by every later start of the session. */
+  droppedNotice: SessionContextNotice | null = null;
+  /** What the latest start's preflight counted as sent before any conversation. */
+  contextFixedTokens: number | undefined = undefined;
   /** Serialize the experimental control so a slow older reading cannot land after a newer one. */
   private rateLimitRefresh: Promise<void> = Promise.resolve();
+  /**
+   * What the operator asked of Remote Control, held across every query this session object owns
+   * (`remoteControlStarted` re-enables on each), and seeded by a relaunch (`restoreRemoteControl`). `bridgeId` is
+   * the remote session a later query reattaches; `url` is the operator's private link.
+   */
+  private remote: { wanted: boolean; name: string; bridgeId: string | null; url: string | null } = {
+    wanted: false, name: "", bridgeId: null, url: null,
+  };
+  /** Bumped by every operator change, so the answer to an earlier request never overrides a later one. */
+  private remoteGeneration = 0;
+  /**
+   * Set when the last operator request failed or timed out, so this object cannot know whether the
+   * CLI holds a remote session open; the next disable then asks the CLI rather than assuming off.
+   */
+  private remoteUncertain = false;
+  /**
+   * Disables sent and not yet answered. A disable that arrives meanwhile (a session end over an
+   * operator's off) asks the CLI itself rather than reading the cleared state as already off.
+   */
+  private remoteClosing = 0;
+  /**
+   * Remote sessions this object let go of to a resident's replacement run (`releaseRemoteControl`).
+   * A late answer to an enable of this object's on one of them leaves it open: it is not this
+   * session's to close.
+   */
+  private transferredBridges = new Set<string>();
+  /** How long one enable may take (`ClaudeSdkDeps.remoteControlTimeoutMs`). */
+  remoteControlTimeoutMs = REMOTE_CONTROL_TIMEOUT_MS;
+  /**
+   * Which turns a Remote Control prompt started (plan section 4): every frame this driver writes
+   * is recorded in it, so a `command_lifecycle` frame naming any other command is the phone's.
+   */
+  private readonly remoteTurns = new RemoteTurnTracker({
+    emit: (event) => { if (!this.stopped) this.out.emit(event); },
+    transcriptPath: () => this.agentSessionId ? claudeSdkTranscriptPath(this.cwd, this.agentSessionId) : null,
+  });
   private stopped = false;
   /**
    * This CLI process's background sub-agents, and the coalescing door their summary leaves
@@ -526,9 +615,10 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * Run the start check on a query that is already attached, so its pump is reading the
    * process's own output and the check can see an authentication failure in it. A refusal ends
    * the session with the check's reason BEFORE the process is closed: closing first would let the
-   * pump end the session with a generic reason of its own.
+   * pump end the session with a generic reason of its own. A replacement recovery may retain
+   * a drain-refused query for daemon shutdown; an initial unadopted launch still closes it.
    */
-  async checkStart(query: ClaudeSdkQuery): Promise<void> {
+  async checkStart(query: ClaudeSdkQuery, retainOnDrain = false): Promise<void> {
     if (!this.startCheck) return;
     try {
       await this.startCheck(query, {
@@ -536,6 +626,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
         outcome: this.startOutcome(query).settled,
       });
     } catch (error) {
+      // Timed refusal ends admission, not ownership. Shutdown still owns this query.
+      if (retainOnDrain && error instanceof LiveRunDraining) throw error;
       this.finish(error instanceof Error ? error.message : String(error));
       await query.return(undefined).catch(() => {});
       throw error;
@@ -572,11 +664,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * one-completion reservation on `steered` and holds it on `queued`, so calling a steer a
    * queue leaves the supervisor waiting for a second `result` the CLI will never send.
    */
-  async send(turn: SdkTurn): Promise<SdkSendDisposition> {
+  async send(turn: SdkTurn, assertCanSubmit?: () => void): Promise<SdkSendDisposition> {
     if (this.stopped) throw new Error("this session's driver has stopped");
     await this.recoverIfAuthenticationFailed();
     const steering = this.turnActive;
-    this.acceptTurn(turn);
+    this.acceptTurn(turn, assertCanSubmit);
     return steering ? "steered" : "started";
   }
 
@@ -593,11 +685,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
     return completed;
   };
 
-  async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
+  async sendIfIdle(turn: SdkTurn, assertCanSubmit?: () => void): Promise<"started" | null> {
     if (this.stopped) throw new Error("this session's driver has stopped");
     await this.recoverIfAuthenticationFailed();
     if (this.turnActive) return null;
-    this.acceptTurn(turn);
+    this.acceptTurn(turn, assertCanSubmit);
     return "started";
   }
 
@@ -660,6 +752,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.turns = new TurnStream();
     this.authenticationFailed = false;
     this.turnActive = false;
+    // The stale process's turn is over, a Remote Control one included.
+    this.remoteTurns.reset();
     // Resuming the same conversation retains its cumulative counters and baseline.
     try {
       const staleClosure = stale.runtimeClosed;
@@ -682,21 +776,36 @@ class ClaudeSdkSession implements SdkSessionHandle {
       this.attach(fresh);
       // Attached first, so the replacement's own output - an authentication failure included -
       // is read while it is checked, exactly as the first start's is.
-      await this.checkStart(fresh);
+      await this.checkStart(fresh, true);
+      // A new process has no Remote Control of its own: reattach the remote session (D5).
+      this.remoteControlStarted();
     } catch (error) {
-      this.finish(error instanceof Error ? error.message : String(error));
+      if (error instanceof LiveRunDraining) {
+        // No new turn was accepted. Keep the query owned, including an already-started
+        // replacement, so daemon shutdown suspends rather than evicts the conversation.
+        this.authenticationFailed = true;
+      } else {
+        this.finish(error instanceof Error ? error.message : String(error));
+      }
       throw error;
     }
   }
 
-  private acceptTurn(turn: SdkTurn): void {
-    this.turns.push({
+  private acceptTurn(turn: SdkTurn, assertCanSubmit?: () => void): void {
+    // Every frame carries an id this driver knows, so the CLI's lifecycle frames for it are never
+    // read as a Remote Control prompt (`remoteTurns`).
+    const uuid = turn.clientMessageId ?? randomUUID();
+    const message: ClaudeSdkUserMessage = {
       type: "user",
       message: { role: "user", content: turnContent(turn) },
-      ...(turn.clientMessageId && { uuid: turn.clientMessageId }),
+      uuid,
       parent_tool_use_id: null,
       ...(this.agentSessionId ? { session_id: this.agentSessionId } : {}),
-    });
+    };
+    assertCanSubmit?.();
+    this.turnsGiven += 1;
+    this.remoteTurns.noteSent(uuid);
+    this.turns.push(message);
     this.turnActive = true;
     // Accepting a turn IS the transition to working, and saying so here rather than waiting
     // for the first assistant frame is what keeps the card honest during the seconds a
@@ -827,8 +936,6 @@ class ClaudeSdkSession implements SdkSessionHandle {
     if (row.label === ALLOW_ALWAYS_LABEL) {
       // The suggestions ARE what "don't ask again" means - the CLI's own rule set for this
       // exact tool call. Returning them is how the answer persists past this one prompt.
-      this.workspaceCheck++;
-      this.checkedWorkspace = null;
       return { behavior: "allow", updatedPermissions: [...held.suggestions] };
     }
     return { behavior: "allow" };
@@ -837,9 +944,6 @@ class ClaudeSdkSession implements SdkSessionHandle {
   setPermissionMode = async (mode: PermissionMode): Promise<void> => {
     const value = sdkPermissionMode(mode);
     if (!value) throw new Error(`Claude has no permission mode called "${mode}"`);
-    this.workspaceCheck++;
-    this.refreshResidentWorkspace = undefined;
-    this.checkedWorkspace = null;
     await this.requireQuery().setPermissionMode(value);
   };
 
@@ -852,6 +956,263 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.modelOverride = model;
     this.modelId = model;
   };
+
+  /**
+   * Turn Remote Control on or off on the live query (`SdkSessionHandle.setRemoteControl`).
+   *
+   * An enable is kept: every later query of this session object re-enables it with the same
+   * remote session (`attach`), and the supervisor seeds the next object with it. A disable clears
+   * the bridge id, so the next enable makes a new link; nothing relies on reattaching a disabled
+   * remote session.
+   */
+  setRemoteControl = async (enabled: boolean, name: string): Promise<SdkRemoteControlResult> => {
+    const query = this.requireQuery();
+    const generation = ++this.remoteGeneration;
+    // What stands if the CLI does not accept this change: the caller persists nothing on a
+    // failure, so this object must go back to what the stored row still says.
+    const before = this.remote;
+    if (!enabled) {
+      const askCli = before.wanted || this.remoteKnownOn() || this.remoteClosing > 0;
+      // Cleared before the call so an enable still connecting reads as overtaken (`stale`).
+      this.remote = { wanted: false, name: before.name, bridgeId: null, url: null };
+      if (typeof query.enableRemoteControl === "function" && askCli) {
+        this.remoteClosing += 1;
+        try {
+          await this.callRemoteControl(query, false);
+          this.remoteUncertain = false;
+        } catch (error) {
+          if (generation === this.remoteGeneration) {
+            // The CLI was not told: keep what was asked for, so a retry asks it again rather
+            // than reporting off over a remote session that may still be open. No state event:
+            // the session's Remote Control is what it was, and the refusal goes to the caller.
+            this.remote = before;
+            this.remoteUncertain = true;
+          } else if (!this.remote.wanted) {
+            // Overtaken by a later request, which owns the state; while that is an off, the
+            // CLI's refusal here still means a remote session may be open.
+            this.remoteUncertain = true;
+          }
+          throw error;
+        } finally {
+          this.remoteClosing -= 1;
+        }
+      }
+      if (generation === this.remoteGeneration) this.out.emit({ kind: "remote_control", state: "off" });
+      return { state: "off" };
+    }
+    if (typeof query.enableRemoteControl !== "function") throw new Error(REMOTE_CONTROL_SDK_MISSING);
+    this.remote = { ...before, wanted: true, name };
+    try {
+      return await this.enableRemoteControlOn(query, generation);
+    } catch (error) {
+      if (generation === this.remoteGeneration) {
+        // A refused or unanswered enable is not wanted: the next query must not turn it on
+        // without the operator's confirmation. A timed-out request may still open a remote
+        // session, so the next disable asks the CLI.
+        this.remote = before;
+        this.remoteUncertain = true;
+      }
+      throw error;
+    }
+  };
+
+  /**
+   * Seed what a previous run of this session asked for, before the first query is attached, so
+   * `attach` re-enables it (reattaching `bridgeId`) with no confirmation (D5, D18).
+   */
+  restoreRemoteControl(wanted: { wanted: boolean; bridgeId?: string; name?: string }): void {
+    if (!wanted.wanted) return;
+    this.remote = { wanted: true, name: wanted.name ?? "", bridgeId: wanted.bridgeId ?? null, url: null };
+  }
+
+  /**
+   * Let go of the remote session without telling the CLI: a resident's replacement run reattached
+   * it (`SdkSessionHandle.releaseRemoteControl`). Nothing is closed, so the replacement keeps it,
+   * and this session neither re-enables it on a later query nor closes it when it ends. Its own
+   * Remote Control reads off; turning it on again starts a new remote session.
+   */
+  releaseRemoteControl = (bridgeId: string): void => {
+    this.transferredBridges.add(bridgeId);
+    // A request still in flight on this session is overtaken, so it reports nothing as on.
+    this.remoteGeneration += 1;
+    this.remote = { wanted: false, name: this.remote.name, bridgeId: null, url: null };
+    this.remoteUncertain = false;
+    this.out.emit({ kind: "remote_control", state: "off" });
+  };
+
+  get remoteControlAvailable(): boolean {
+    return typeof this.query?.enableRemoteControl === "function";
+  }
+
+  /** The Remote Control turn running now (`SdkSessionHandle.currentRemoteTurn`), or null. */
+  get currentRemoteTurn(): SdkRemoteTurn | null {
+    return this.remoteTurns.current;
+  }
+
+  /** Whether a remote session may be open: the last answer left one, or the last request failed. */
+  private remoteKnownOn(): boolean {
+    return this.remoteUncertain || this.remote.url !== null || this.remote.bridgeId !== null;
+  }
+
+  /**
+   * One control request, bounded: a CLI that never answers must not hold the caller forever. The
+   * SDK takes no abort signal, so a request that timed out is still pending; `onLate` is handed
+   * its answer if one ever arrives.
+   */
+  private async callRemoteControl(
+    query: ClaudeSdkQuery,
+    enabled: boolean,
+    name?: string,
+    opts?: { reattachSessionId?: string; keepSessionOnExit?: boolean },
+    onLate?: (answer: ClaudeSdkRemoteControlResponse) => void,
+  ): Promise<ClaudeSdkRemoteControlResponse> {
+    const call = query.enableRemoteControl;
+    if (typeof call !== "function") throw new Error(REMOTE_CONTROL_SDK_MISSING);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new RemoteControlTimeout()), this.remoteControlTimeoutMs);
+      timer.unref?.();
+    });
+    try {
+      // Positional: an absent name with opts must still hold the name slot, or opts would be read as the name.
+      const args: [boolean, string?, { reattachSessionId?: string; keepSessionOnExit?: boolean }?] =
+        opts ? [enabled, name, opts] : name === undefined ? [enabled] : [enabled, name];
+      const pending = Promise.resolve(call.call(query, ...args));
+      const answer = await Promise.race([pending, timeout]).catch((error: unknown) => {
+        if (error instanceof RemoteControlTimeout && onLate) {
+          pending.then((late) => onLate(late && typeof late === "object" ? late : {}), () => {});
+        }
+        throw error;
+      });
+      return answer && typeof answer === "object" ? answer : {};
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Enable on `query`, reattaching the known remote session when there is one. A refused reattach
+   * starts a new remote session and reports it as moved (D16). A timeout is reported as itself and
+   * never falls back, since the first request may still be connecting. Results that arrive after
+   * the query was replaced, the session stopped, or the operator changed their mind are dropped.
+   */
+  private async enableRemoteControlOn(query: ClaudeSdkQuery, generation: number): Promise<SdkRemoteControlResult> {
+    const stale = () => this.stopped || this.query !== query || generation !== this.remoteGeneration || !this.remote.wanted;
+    const reattach = this.remote.bridgeId;
+    const name = this.remote.name || undefined;
+    const late = (answer: ClaudeSdkRemoteControlResponse) => this.settleLateEnable(query, generation, reattach, answer);
+    this.out.emit({ kind: "remote_control", state: "connecting" });
+    try {
+      let answer: ClaudeSdkRemoteControlResponse;
+      try {
+        answer = await this.callRemoteControl(query, true, name, {
+          keepSessionOnExit: true,
+          ...(reattach ? { reattachSessionId: reattach } : {}),
+        }, late);
+      } catch (error) {
+        if (!reattach || error instanceof RemoteControlTimeout || stale()) throw error;
+        console.warn(`[claude-sdk] Remote Control could not reattach for ${this.agentSessionId ?? "a new session"}; starting a new remote session`);
+        answer = await this.callRemoteControl(query, true, name, { keepSessionOnExit: true }, late);
+      }
+      const url = typeof answer.session_url === "string" && answer.session_url ? answer.session_url : null;
+      const bridgeId = typeof answer.bridge_session_id === "string" && answer.bridge_session_id ? answer.bridge_session_id : null;
+      // A disable that overtook this enable wins: the caller must not persist it as on.
+      if (stale()) return this.remote.wanted && generation === this.remoteGeneration ? { state: "on", url, bridgeId } : { state: "off" };
+      const moved = reattach !== null && bridgeId !== reattach;
+      this.remote = { ...this.remote, bridgeId, url };
+      this.remoteUncertain = false;
+      this.out.emit({
+        kind: "remote_control",
+        state: "on",
+        ...(url ? { url } : {}),
+        ...(bridgeId ? { bridgeId } : {}),
+        ...(moved ? { moved: true as const } : {}),
+      });
+      // Never the link: it is the operator's alone (`SessionRemoteControl.url`).
+      console.log(`[claude-sdk] Remote Control on for ${this.agentSessionId ?? "a new session"}${moved ? " (new remote session)" : ""}`);
+      return { state: "on", url, bridgeId };
+    } catch (error) {
+      if (!stale()) this.out.emit({ kind: "remote_control", state: "error", error: remoteControlError(error) });
+      throw error;
+    }
+  }
+
+  /**
+   * An enable the CLI answered after this object stopped waiting for it. A remote session it opened
+   * must never stay open unknown to Mission Control: while that same request is still what is
+   * wanted it is adopted (and reported, so the supervisor keeps it); otherwise it is closed. With
+   * the query gone there is nothing left to tell, so the next disable asks the CLI.
+   */
+  private settleLateEnable(
+    query: ClaudeSdkQuery,
+    generation: number,
+    reattach: string | null,
+    answer: ClaudeSdkRemoteControlResponse,
+  ): void {
+    const url = typeof answer.session_url === "string" && answer.session_url ? answer.session_url : null;
+    const bridgeId = typeof answer.bridge_session_id === "string" && answer.bridge_session_id ? answer.bridge_session_id : null;
+    if (!url && !bridgeId) return;
+    if (this.stopped || this.query !== query) {
+      this.remoteUncertain = true;
+      return;
+    }
+    if (generation === this.remoteGeneration && this.remote.wanted) {
+      // The same comparison as an answer in time: a fallback after a refused reattach moved it (D16).
+      const moved = reattach !== null && bridgeId !== reattach;
+      this.remote = { ...this.remote, bridgeId, url };
+      this.remoteUncertain = false;
+      this.out.emit({
+        kind: "remote_control",
+        state: "on",
+        ...(url ? { url } : {}),
+        ...(bridgeId ? { bridgeId } : {}),
+        ...(moved ? { moved: true as const } : {}),
+      });
+      return;
+    }
+    if (this.remote.wanted) return; // A newer enable owns the remote session now.
+    // Handed to a resident's replacement run, which reattached it: closing it here would close theirs.
+    if (bridgeId && this.transferredBridges.has(bridgeId)) {
+      console.log(`[claude-sdk] Remote Control answered after it timed out for ${this.agentSessionId ?? "a new session"}; its remote session belongs to the replacement run, so it stays open`);
+      return;
+    }
+    console.warn(`[claude-sdk] Remote Control answered after it timed out for ${this.agentSessionId ?? "a new session"}; turning it off`);
+    this.callRemoteControl(query, false).catch(() => { this.remoteUncertain = true; });
+  }
+
+  /** Re-enable on a query this object just attached, when the operator wants Remote Control on. */
+  private resumeRemoteControl(query: ClaudeSdkQuery): void {
+    if (!this.remote.wanted) return;
+    if (typeof query.enableRemoteControl !== "function") {
+      this.out.emit({ kind: "remote_control", state: "error", error: REMOTE_CONTROL_SDK_MISSING });
+      return;
+    }
+    // Errors are reported on the event stream; nothing waits on an automatic re-enable.
+    void this.enableRemoteControlOn(query, this.remoteGeneration).catch(() => {});
+  }
+
+  /**
+   * The CLI's own Remote Control frames, while the operator wants it on: the bridge losing or
+   * regaining its connection, failing, or being shut down. `wanted` is unchanged, so the next
+   * query re-enables whatever these say.
+   */
+  private observeRemoteControlFrame(message: ClaudeSdkMessage): void {
+    if (message.type !== "system" || !this.remote.wanted || this.remote.url === null) return;
+    if (message.subtype === "bridge_state") {
+      const state = typeof message.state === "string" ? message.state : "";
+      if (state === "ready" || state === "connected") {
+        this.out.emit({ kind: "remote_control", state: "on", url: this.remote.url, ...(this.remote.bridgeId ? { bridgeId: this.remote.bridgeId } : {}) });
+      } else if (state === "failed" || state === "policy_disabled") {
+        const detail = typeof message.detail === "string" && message.detail.trim() ? message.detail.trim() : `Remote Control ${state.replace("_", " ")}`;
+        this.out.emit({ kind: "remote_control", state: "error", error: detail });
+      } else if (state) {
+        this.out.emit({ kind: "remote_control", state: "connecting" });
+      }
+    } else if (message.subtype === "worker_shutting_down" && message.reason === "remote_control_disabled") {
+      this.remote = { ...this.remote, url: null };
+      this.out.emit({ kind: "remote_control", state: "off" });
+    }
+  }
 
   /**
    * Clear the conversation, and expect a new identity for it.
@@ -886,6 +1247,9 @@ class ClaudeSdkSession implements SdkSessionHandle {
       this.finish("Mission Control stopped this session.");
       return;
     }
+    // A Remote Control turn's ending, and any still being confirmed, must leave before `stopped`
+    // silences the driver's events.
+    this.remoteTurns.reset();
     this.stopped = true;
     // Deny what is still parked BEFORE closing the input, or the CLI shuts down with a
     // control request it will never get an answer to and the subprocess hangs on exit.
@@ -938,9 +1302,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
 
   /** The first turn, queued before the query starts consuming - it is turn one by construction. */
   seed(prompt: string): void {
+    this.turnsGiven += 1;
+    this.openingSent = true;
+    const uuid = randomUUID();
+    this.remoteTurns.noteSent(uuid);
     this.turns.push({
       type: "user",
       message: { role: "user", content: prompt },
+      uuid,
       parent_tool_use_id: null,
     });
     this.acceptedPromptFingerprint = injectionFingerprint(prompt);
@@ -975,6 +1344,18 @@ class ClaudeSdkSession implements SdkSessionHandle {
     });
   }
 
+
+  /**
+   * Re-enable Remote Control on the query that just passed its start check: the first launch
+   * (`launch`, after any preflight restart `replaceUntouched` made) and every relaunch after a lost
+   * login (`recoverAuthentication`). After the check rather than in `attach`, so a start the check
+   * replaces is never asked first.
+   */
+  remoteControlStarted(): void {
+    const query = this.query;
+    if (query && !this.stopped && !this.queryEnded) this.resumeRemoteControl(query);
+  }
+
   /**
    * The permission callback: everything the CLI cannot settle on its own arrives here.
    *
@@ -995,6 +1376,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
   ): Promise<ClaudeSdkPermissionResult> => {
     const id = options.requestId || randomUUID();
     const request = this.projectRequest(id, toolName, input, options);
+    // Decline-and-relay (D22): a call the operator already allowed once runs, and one asked in a
+    // Remote Control turn is filed as an inbox card and declined at once, so the phone turn is
+    // never held on a prompt only the dashboard could see. Anything else is held as before.
+    const relay = toolName === ASK_USER_QUESTION || options.signal.aborted ? null : this.remoteApprovals?.decide({
+      toolName, input, prompt: request.prompt, remoteTurn: this.remoteTurns.current,
+    }) ?? null;
+    if (relay?.kind === "allow") return Promise.resolve({ behavior: "allow", updatedInput: input });
+    if (relay?.kind === "relayed") return Promise.resolve({ behavior: "deny", message: remoteApprovalRelay(relay.cardId) });
     return new Promise<ClaudeSdkPermissionResult>((resolve) => {
       /**
        * Give up on this ask - and RESOLVE it, which is the part that is not optional.
@@ -1111,6 +1500,12 @@ class ClaudeSdkSession implements SdkSessionHandle {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal } };
       }
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
+      const editRefusal = input.tool_name === "Bash"
+        ? await pullRequestEditRefusal(toolInput.command, "claude", input.session_id ?? this.agentSessionId, this.cwd)
+        : null;
+      if (editRefusal) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: editRefusal } };
+      }
       const toolUseId = typeof input.tool_use_id === "string" ? input.tool_use_id : null;
       if (input.tool_name === "Bash" && toolUseId && opensPullRequest(toolInput.command)) {
         this.prPending.add(toolUseId);
@@ -1126,9 +1521,16 @@ class ClaudeSdkSession implements SdkSessionHandle {
       if (urls.length > 0) this.out.emit({ kind: "pr_created", urls });
       return {};
     };
+    // Every prompt the CLI takes, its own and the host's: the remote-turn tracker pairs the text
+    // and `prompt_id` with a Remote Control turn that just started, and ignores the rest.
+    const submit = async (input: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      this.remoteTurns.promptSubmitted(input);
+      return {};
+    };
     return {
       PreToolUse: [{ hooks: [pre] }],
       PostToolUse: [{ hooks: [post] }],
+      UserPromptSubmit: [{ hooks: [submit] }],
     };
   }
 
@@ -1185,6 +1587,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.subagentEvents.dispose();
     this.compaction.fail(reason);
     if (this.stopped && this.query === null) return;
+    // A Remote Control turn cannot outlive the session, and its ending must precede `exited`.
+    this.remoteTurns.reset();
     this.stopped = true;
     this.query = null;
     this.queryEnded = false;
@@ -1254,6 +1658,16 @@ class ClaudeSdkSession implements SdkSessionHandle {
     // the conversation instead of stranding them on a dead key.
     if (typeof message.session_id === "string") this.bind(message.session_id);
     if (initialized) this.refreshRateLimits();
+    this.observeRemoteControlFrame(message);
+    if (message.type === "command_lifecycle") {
+      // A prompt typed on the phone or claude.ai/code started a turn this driver never sent. It is
+      // a running turn like any other: working now, and `result` ends it.
+      if (this.remoteTurns.observe(message)) {
+        this.turnActive = true;
+        this.out.emit({ kind: "state", state: "working", activity: null });
+      }
+      return;
+    }
     if (message.type === "assistant") {
       // A sub-agent's own frame. A background agent keeps talking after the parent's turn
       // has ended, and reading its frames as the parent's would flip an idle card back to
@@ -1269,12 +1683,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
       // to dequeue after a `result` we had already read as the end of the work - re-arms the
       // flag here, on its own first frame, without the driver having to predict it.
       this.turnActive = true;
-      const failure = claudeAssistantExhaustion(message) ?? claudeCapacityFailure(message);
+      const failure = claudeAssistantExhaustion(message) ?? claudeCapacityFailure(message) ?? this.assistantOverflow(message);
       if (failure) this.turnFailure = failure;
       this.out.emit({ kind: "state", state: "working", activity: assistantActivity(message) });
       return;
     }
     if (message.type === "result") {
+      // Whatever closed it, the turn is over, a Remote Control one included (plan section 4).
+      this.remoteTurns.end();
       this.disarmAuthenticationStall();
       if (this.authenticationClosedTurn !== null && this.authenticationClosedTurn === this.query) {
         // The late close of a turn the stall already reported done. Its usage snapshot is
@@ -1285,9 +1701,18 @@ class ClaudeSdkSession implements SdkSessionHandle {
         return;
       }
       this.turnActive = false;
+      this.turnsEnded += 1;
       const capacity = this.turnFailure?.kind === "capacity" ? this.turnFailure : null;
-      const failure = claudeResultExhaustion(message, this.turnFailure) ?? capacity ?? claudeResultCapacityFailure(message);
+      const failure = this.resultOverflow(message, this.turnFailure)
+        ?? claudeResultExhaustion(message, this.turnFailure) ?? capacity ?? claudeResultCapacityFailure(message)
+        ?? claudeResultFailed(message);
       this.turnFailure = null;
+      // A turn that ended cleanly fit: the figures an earlier refusal spelled out describe a
+      // request that is gone, and a later bare refusal must not repeat them as its own.
+      if (!failure) {
+        this.overflowFigures = null;
+        this.contextFit = null;
+      }
       const cumulative = claudeTurnUsage(message, this.modelId);
       const usage = cumulative ? claudeUsageDelta(cumulative, this.cumulativeUsage) : null;
       // Advance only from a snapshot the ledger can actually accept. Otherwise a result
@@ -1306,8 +1731,122 @@ class ClaudeSdkSession implements SdkSessionHandle {
       });
       this.compaction.finish();
       this.refreshRateLimits();
+      if (failure?.kind === "context_overflow") this.measureAfterOverflow();
       return;
     }
+  }
+
+  /** The plain message for a refused turn, from what this session knows of its request. */
+  private overflowFailure(text: string): SdkTurnFailure {
+    const figures = providerOverflowFigures(text);
+    if (figures) this.overflowFigures = figures;
+    return {
+      kind: "context_overflow",
+      message: turnOverflowMessage({ fit: this.contextFit, figures: this.overflowFigures, model: this.modelId, place: this.contextPlace }),
+    };
+  }
+
+  /** Claude Code's synthetic "Prompt is too long" assistant frame, tagged `invalid_request`. */
+  private assistantOverflow(message: ClaudeSdkMessage): SdkTurnFailure | null {
+    if (message.error !== "invalid_request") return null;
+    const text = assistantText(message);
+    return isPromptOverflow(text) ? this.overflowFailure(text) : null;
+  }
+
+  /**
+   * A turn closed as too long: `terminal_reason: "prompt_too_long"`, or an error result whose text
+   * says so, which Claude Code can also close as `blocking_limit`.
+   */
+  private resultOverflow(message: ClaudeSdkMessage, assistantFailure: SdkTurnFailure | null): SdkTurnFailure | null {
+    if (message.is_error !== true) return null;
+    const reason = typeof message.terminal_reason === "string" ? message.terminal_reason : null;
+    // The result's text, or its `errors` when it carries no result: Claude Code can close an
+    // over-limit turn on `blocking_limit` with `errors: ["Prompt is too long"]` alone.
+    const errors = Array.isArray(message.errors) ? message.errors.filter((value): value is string => typeof value === "string") : [];
+    const text = [typeof message.result === "string" ? message.result : "", ...errors].filter(Boolean).join("; ");
+    if (reason === "prompt_too_long" || isPromptOverflow(text, reason)) return this.overflowFailure(text);
+    return assistantFailure?.kind === "context_overflow" ? assistantFailure : null;
+  }
+
+  /**
+   * After a refused turn, measure the request now, so the card names what is large in the request
+   * that was refused, not in an earlier one: a start's measurement describes the start, and a
+   * conversation that grew past the window since has a different largest part. On every refusal,
+   * one measurement at a time, with Mission Control's own server left out of the names.
+   */
+  private measureAfterOverflow(): void {
+    const query = this.query;
+    if (!query?.getContextUsage) return;
+    // One at a time: a refusal that ends while one is out is measured once it settles.
+    if (this.overflowMeasuring) {
+      this.overflowMeasureAgain = this.turnsEnded;
+      return;
+    }
+    this.overflowMeasuring = true;
+    const refusedTurn = this.turnsEnded;
+    const settle = () => {
+      this.overflowMeasuring = false;
+      const queued = this.overflowMeasureAgain;
+      this.overflowMeasureAgain = null;
+      // A later turn, clean or refused, has said how it went since: nothing to measure for this one.
+      if (queued === null || queued !== this.turnsEnded || this.stopped) return;
+      this.measureAfterOverflow();
+    };
+    void claudeContextFit(query, { settleMs: 0, missionServer: this.missionServer, instructions: this.standingInstructions }).then((fit) => {
+      // A turn that ended while this was measured has already said how it went: one that fit
+      // cleared the notice, and a later refusal is measured on its own. Either way this result
+      // is stale, for the notice and for the measurement later refusals read.
+      if (fit && !this.stopped && this.query === query && this.turnsEnded === refusedTurn) {
+        this.contextFit = fit;
+        const message = turnOverflowMessage({ fit, figures: this.overflowFigures, model: this.modelId, place: this.contextPlace });
+        this.out.emit({ kind: "context_notice", notice: { kind: "turn_overflow", message, at: Date.now() } });
+      }
+      settle();
+    }).catch((error) => {
+      console.warn("[claude-sdk] could not measure a refused turn's request:", error);
+      settle();
+    });
+  }
+
+  /** Report what the start preflight decided. */
+  emitContextNotice(notice: SessionContextNotice | null): void {
+    this.out.emit({ kind: "context_notice", notice });
+  }
+
+  /** Whether this session has not been given a turn yet, so its start can be replaced unseen. */
+  get untouched(): boolean {
+    return this.turnsGiven === 0 && !this.turnActive && !this.turns.hasQueued();
+  }
+
+  /**
+   * Replace the attached query before its first turn, with a fresh input stream: the preflight's
+   * restart with Mission Control's server alone. The stale process's pump is ignored from here
+   * (`pump` skips a query that is no longer attached), and it is closed.
+   */
+  async replaceUntouched(start: (prompt: AsyncIterable<ClaudeSdkUserMessage>) => Promise<ClaudeSdkQuery>): Promise<ClaudeSdkQuery> {
+    if (!this.untouched) throw new Error("this session already has a turn, so its start cannot be replaced");
+    const stale = this.query;
+    // Retired before its input closes, as authentication recovery retires one (`pump`): a stale
+    // process that exits while the replacement starts must not end the session. Its closure is
+    // kept, so `runtimeClosed` waits for it whether or not it drains in time.
+    if (stale) {
+      this.recoveringQuery = stale;
+      const staleClosure = stale.runtimeClosed;
+      this.priorQueryClosure = this.priorQueryClosure && staleClosure
+        ? Promise.all([this.priorQueryClosure, staleClosure]).then(() => {})
+        : undefined;
+    }
+    this.turns.close();
+    this.turns = new TurnStream();
+    this.remoteTurns.reset();
+    const fresh = await start(this.turns);
+    if (this.stopped) {
+      await fresh.return(undefined).catch(() => {});
+      throw new Error("this session's driver has stopped");
+    }
+    this.attach(fresh);
+    if (stale) await settlesWithin(Promise.resolve().then(() => stale.return(undefined)), this.authTiming.drainMs);
+    return fresh;
   }
 
   private armAuthenticationStall(): void {
@@ -1465,6 +2004,13 @@ export function claudeCapacityFailure(message: ClaudeSdkMessage): SdkTurnFailure
   return null;
 }
 
+/** Any other error `result`: the turn still ended unsuccessfully (`SdkTurnFailure` `failed`). */
+function claudeResultFailed(message: ClaudeSdkMessage): SdkTurnFailure | null {
+  if (message.is_error !== true) return null;
+  const text = typeof message.result === "string" ? message.result.trim() : "";
+  return { kind: "failed", message: text || "Claude Code ended the turn with an error." };
+}
+
 /** The same verdict read off an error `result`, for a stream that carried no error frame. */
 function claudeResultCapacityFailure(message: ClaudeSdkMessage): SdkTurnFailure | null {
   if (message.is_error !== true || typeof message.result !== "string") return null;
@@ -1534,8 +2080,8 @@ function assistantText(message: ClaudeSdkMessage): string {
 const CLAUDE_ANSWERS_REQUESTS = true;
 
 /**
- * Opt the embedded session in to Claude Code's `Artifact` tool, which the Files tab's
- * Publish control asks it to call.
+ * Opt the embedded session in to Claude Code's `Artifact` tool, one of the tools that can
+ * carry out the Files tab's Publish request (the prompt names no tool).
  *
  * The CLI withholds that tool from every `sdk-ts` entrypoint unless `CLAUDE_CODE_ARTIFACT`
  * is truthy (its own withheld reason is `sdk_default_off`), while an interactive pane has
@@ -1592,11 +2138,22 @@ function claudeResidentServer(entry: ResidentMcpEntry): Record<string, unknown> 
  * without strict config, so Claude Code also loads its own configuration. Cloud connectors
  * remain enabled unless the profile explicitly opts out to work around plugin deduplication.
  */
-function claudeMcpOptions(opts: SdkLaunchOptions): Pick<ClaudeSdkQueryOptions, "mcpServers" | "strictMcpConfig" | "settings"> {
+function claudeMcpOptions(opts: SdkLaunchOptions, missionOnly = false): Pick<ClaudeSdkQueryOptions, "mcpServers" | "strictMcpConfig" | "settings"> {
   // No prototype, so every server name - whatever a configuration used - is an own entry.
   const servers: Record<string, unknown> = Object.create(null);
   if (opts.mcp) {
-    servers[opts.mcp.serverName] = { type: "stdio", command: opts.mcp.command, args: opts.mcp.args, env: opts.mcp.env };
+    servers[opts.mcp.serverName] = {
+      type: "stdio", command: opts.mcp.command, args: opts.mcp.args, env: opts.mcp.env,
+      // A system resident keeps tool search so its connectors load on demand, which would defer
+      // its own Mission tools too. They stay in the prompt instead: a wake turn refuses every
+      // tool but Mission Control's own, ToolSearch included, and still has to reach them.
+      ...(opts.builtinTools ? { alwaysLoad: true } : {}),
+    };
+  }
+  if (missionOnly) {
+    // The start preflight found a system resident's connectors would not fit: Mission Control's
+    // own server alone, pinned, with claude.ai's cloud connectors kept out as a pinned run's are.
+    return { mcpServers: servers, strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } };
   }
   if (opts.residentMcp) for (const entry of opts.residentMcp.forStart()) servers[entry.name] = claudeResidentServer(entry);
   const listed = Object.keys(servers).length > 0 ? { mcpServers: servers } : {};
@@ -1626,8 +2183,8 @@ function claudeMcpOptions(opts: SdkLaunchOptions): Pick<ClaudeSdkQueryOptions, "
  * spreading the two separately would let whichever came second erase the other. Inherit adds
  * nothing, so an unpinned launch's options are exactly what they were before the pin existed.
  */
-function claudeFlagOptions(opts: SdkLaunchOptions): Pick<ClaudeSdkQueryOptions, "mcpServers" | "strictMcpConfig" | "settings"> {
-  const mcp = claudeMcpOptions(opts);
+function claudeFlagOptions(opts: SdkLaunchOptions, missionOnly = false): Pick<ClaudeSdkQueryOptions, "mcpServers" | "strictMcpConfig" | "settings"> {
+  const mcp = claudeMcpOptions(opts, missionOnly);
   const advisor = opts.advisorModel ? capabilitiesFor("claude").advisor?.sdkSettings(opts.advisorModel) ?? {} : {};
   const memory = opts.residentStateDir ? { autoMemoryDirectory: opts.residentStateDir, autoMemoryEnabled: true } : {};
   if (Object.keys(advisor).length === 0 && !opts.residentStateDir) return mcp;
@@ -1672,6 +2229,194 @@ async function settlesWithin(promise: Promise<unknown> | null, ms: number): Prom
   }
 }
 const RESIDENT_MCP_POLL_MS = 200;
+
+/**
+ * How long the start preflight waits for native servers and claude.ai connectors still connecting
+ * before it measures. Claude Code connects them without blocking its start, so without the wait a
+ * remote connector would be missing from the measurement and the preflight would say it fits.
+ */
+const CONTEXT_PREFLIGHT_SETTLE_MS = 30_000;
+/** How long one reading of the servers' names may take, when the measurement waits for none. */
+const CONTEXT_STATUS_READ_MS = 5_000;
+
+/**
+ * The documented estimate of a start Claude Code could not measure: its own base, the standing
+ * instructions, an entry per MCP server this start names, the names of every connected server's
+ * listed tools, and on a resume the conversation the transcript last recorded
+ * (`SdkContextPreflight.resumedRequestTokens`).
+ *
+ * That is only what is known to be sent. Claude Code's MCP status lists tools without their
+ * schemas, and neither it nor its `init` tool list says which tools tool search defers, so every
+ * server besides Mission Control's that is connected or still connecting is `unmeasured`: a
+ * floor, never shown to fit (`contextDecision`). A resident whose status could not be read at all
+ * never gets here: its MCP check (`verifyResidentMcp`) refuses it first.
+ */
+function claudeEstimatedFit(opts: SdkLaunchOptions, missionOnly: boolean, read: readonly ClaudeSdkMcpStatus[] | null): ContextFit {
+  const report = capabilitiesFor("claude").contextReport;
+  const mission = opts.mcp?.serverName ?? null;
+  const statuses = read ?? [];
+  const others = statuses.filter((status) => status.name !== mission && (status.status === "connected" || status.status === "pending"));
+  const fit = estimateRequestFit({
+    baseTokens: report?.baseTokens ?? 0,
+    perServerTokens: report?.perServerTokens ?? 0,
+    model: opts.model ?? null,
+    standingInstructions: opts.standingInstructions ?? null,
+    servers: [...(mission ? [mission] : []), ...(missionOnly ? [] : opts.residentMcp?.names ?? [])],
+    missionServer: mission,
+    resumedRequestTokens: opts.contextPreflight?.resumedRequestTokens ?? null,
+    resumedFixedTokens: opts.contextPreflight?.resumedFixedTokens ?? null,
+    resumedUnreadable: opts.contextPreflight?.resumedUnreadable === true,
+    harness: CLAUDE_CONTEXT_HARNESS,
+    listedConnectors: others.filter((status) => status.tools)
+      .map((status) => ({ name: status.name, tokens: report!.perServerTokens + toolNameTokens(status.tools!) })),
+  });
+  // A server that listed no tools at all sends none.
+  // A connected server that listed no tools sends none; one still connecting may list them later,
+  // whatever it lists now.
+  const unmeasured: UnmeasuredConnector[] = others.filter((status) => status.status === "pending" || status.tools?.length !== 0)
+    .map((status) => status.status === "pending"
+      ? { name: status.name, tools: null, connecting: true as const }
+      : { name: status.name, tools: status.tools?.length ?? null });
+  return {
+    ...fit,
+    ...(unmeasured.length ? { unmeasured } : {}),
+    ...(read === null && othersPossible(opts, missionOnly) ? { statusUnread: true as const } : {}),
+  };
+}
+
+/**
+ * How long one context-breakdown read may take: Claude Code counts it locally, so a read that has
+ * not answered by then is a stalled control, retried and then estimated instead.
+ */
+const CONTEXT_USAGE_READ_MS = 15_000;
+
+/** `promise`, or a rejection with `message` once `ms` pass. */
+async function beforeDeadline<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+      timer.unref?.();
+    })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** How many times the start check reads Claude Code's context breakdown before estimating instead. */
+const CONTEXT_USAGE_READS = 2;
+/** The pause between those reads. */
+const CONTEXT_USAGE_RETRY_MS = 500;
+
+/** The servers' statuses once none is pending, or as they stand at `settleMs`; read at least once. */
+async function settledMcpStatuses(query: ClaudeSdkQuery, settleMs: number): Promise<ClaudeSdkMcpStatus[] | null> {
+  // Null until one read answers: no status says nothing about which servers are connecting.
+  let statuses: ClaudeSdkMcpStatus[] | null = null;
+  if (!query.mcpServerStatus) return statuses;
+  const settleBy = Date.now() + settleMs;
+  const readBy = Date.now() + Math.max(settleMs, CONTEXT_STATUS_READ_MS);
+  for (;;) {
+    const answer = await statusesBefore(query, readBy);
+    if (answer === "rejected" || answer === "timeout") break;
+    statuses = answer;
+    if (!answer.some((status) => status.status === "pending") || Date.now() + RESIDENT_MCP_POLL_MS >= settleBy) break;
+    await new Promise((resolve) => setTimeout(resolve, RESIDENT_MCP_POLL_MS));
+  }
+  return statuses;
+}
+
+/** Claude Code's spelling of a server name inside tool names (`mcp__<name>__<tool>`). */
+function normalizedMcpName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+/**
+ * Claude Code's own measurement of the request this query would send, or null when it cannot say
+ * (`docs/residents.md#when-a-launch-would-not-fit`).
+ *
+ * Waits, at most `settleMs`, for every server still `pending`, then asks for the `summary`
+ * breakdown, which Claude Code counts locally from each part's length without a token-count call.
+ * The window is the larger of the two Claude Code reports (`rawMaxTokens`, `maxTokens`). Everything it counts as in
+ * use except the conversation is the fixed part; tool definitions it defers behind tool search are
+ * not in use and are not counted. MCP servers are grouped by the name their status reports, with
+ * Mission Control's own server left out of the connectors it names.
+ */
+export async function claudeContextFit(
+  query: ClaudeSdkQuery,
+  input: {
+    settleMs: number;
+    missionServer: string | null;
+    instructions: string | null;
+    /**
+     * Whether the start may carry servers besides Mission Control's: then a status that could not be
+     * read leaves the measurement unresolved (`ContextFit.statusUnread`), since a server still
+     * connecting would be missing from it.
+     */
+    othersPossible?: boolean;
+    /** How long one breakdown read may take (`CONTEXT_USAGE_READ_MS` unless given). */
+    readMs?: number;
+  },
+): Promise<ContextFit | null> {
+  if (!query.getContextUsage) return null;
+  // Read at least once, for the servers' own names, even when nothing is waited for.
+  const read = await settledMcpStatuses(query, input.settleMs);
+  const statuses = read ?? [];
+  let usage: ClaudeSdkContextUsage | null = null;
+  // Read twice before giving up: a current CLI whose one read failed would otherwise fall to the
+  // estimate, which refuses an ordinary resident with connectors it cannot size.
+  for (let attempt = 1; !usage && attempt <= CONTEXT_USAGE_READS; attempt += 1) {
+    try {
+      usage = await beforeDeadline(query.getContextUsage({ detail: "summary" }), input.readMs ?? CONTEXT_USAGE_READ_MS, "Claude Code did not answer its context breakdown in time");
+    } catch (error) {
+      console.warn(`[claude-sdk] could not read the session's context breakdown (attempt ${attempt} of ${CONTEXT_USAGE_READS}):`, error);
+      if (attempt < CONTEXT_USAGE_READS) await new Promise((resolve) => setTimeout(resolve, CONTEXT_USAGE_RETRY_MS));
+    }
+  }
+  if (!usage) return null;
+  // The larger of the two: Claude Code describes `rawMaxTokens` as the model's own window, but the
+  // `/context` twin of this answer says it may be a smaller compaction-policy window. Measuring
+  // against the larger never refuses a request the model would take.
+  const window = Math.max(usage.rawMaxTokens || 0, usage.maxTokens || 0);
+  if (!window) return null;
+  const isConversation = (category: ClaudeSdkContextUsage["categories"][number]) =>
+    category.id === "messages" || (category.id === undefined && category.name === "Messages");
+  const used = usage.categories.filter((category) => category.kind === "used");
+  const conversationTokens = used.filter(isConversation).reduce((sum, category) => sum + category.tokens, 0);
+  const fixedTokens = used.filter((category) => !isConversation(category)).reduce((sum, category) => sum + category.tokens, 0);
+  const display = new Map(statuses.map((status) => [normalizedMcpName(status.name), status.name]));
+  const mission = input.missionServer ? normalizedMcpName(input.missionServer) : null;
+  const byServer = new Map<string, number>();
+  const add = (server: string, tokens: number) => {
+    const key = normalizedMcpName(server);
+    if (key === mission || tokens <= 0) return;
+    byServer.set(key, (byServer.get(key) ?? 0) + tokens);
+  };
+  for (const tool of usage.mcpTools ?? []) if (tool.isLoaded !== false) add(tool.serverName, tool.tokens);
+  for (const entry of usage.mcpInstructions ?? []) add(entry.serverName, entry.tokens);
+  const connectors = [...byServer].map(([key, tokens]) => ({ name: display.get(key) ?? key, tokens }))
+    .sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
+  return {
+    source: "harness",
+    model: usage.model || null,
+    window,
+    fixedTokens,
+    conversationTokens,
+    connectors,
+    instructionsTokens: input.instructions ? estimateCopilotTokens(input.instructions) : null,
+    pendingConnectors: statuses.filter((status) => status.status === "pending" && normalizedMcpName(status.name) !== mission).map((status) => status.name),
+    ...(read === null && input.othersPossible ? { statusUnread: true as const } : {}),
+    harness: CLAUDE_CONTEXT_HARNESS,
+  };
+}
+
+/** Claude Code, as a fit names it (`ContextFit.harness`). */
+const CLAUDE_CONTEXT_HARNESS = { name: AGENT_IDENTITY.claude.label, alwaysLoad: capabilitiesFor("claude").contextReport?.alwaysLoad ?? true };
+
+/** Whether a resident's start may carry MCP servers besides Mission Control's. */
+function othersPossible(opts: SdkLaunchOptions, missionOnly: boolean): boolean {
+  if (missionOnly || !opts.residentMcp) return false;
+  return opts.residentMcp.names.length > 0 || opts.residentMcp.nativeSources === "all";
+}
 
 /**
  * What is wrong with the servers Claude reports for a resident's start, or null. Every server in
@@ -1862,90 +2607,9 @@ async function refuseUnauthenticatedResident(
   if (problem) throw new Error(`${RESIDENT_SUBJECT} ${claudeAuthProblem(problem, "login-status")}`);
 }
 
-/** Only the exact Mission tool approvals and question redirect injected by
- * this launch are portable. An identical spelling from user settings is not. */
-function workspaceRulesMatch(
-  state: import("@anthropic-ai/claude-agent-sdk").SDKControlPermissionRulesState | undefined,
-  options: Pick<ClaudeSdkQueryOptions, "cwd" | "additionalDirectories" | "allowedTools" | "disallowedTools">,
-): boolean {
-  if (!state || state.withheld || state.errors?.length || state.originalCwd !== options.cwd
-    || !Array.isArray(state.rules) || !Array.isArray(state.workspaceDirectories)) return false;
-  const dirs = options.additionalDirectories ?? [];
-  const roots = new Set(state.workspaceDirectories.map(dir => dir.path));
-  if (dirs.some(dir => !roots.has(dir)) || [...roots].some(dir => dir !== options.cwd && !dirs.includes(dir))) return false;
-  // Consume each required rule once. A repeated approval cannot stand in
-  // for an omitted restriction, and an inactive rule proves nothing.
-  const allowances = new Set(options.allowedTools);
-  const denials = new Set(options.disallowedTools);
-  for (const { source, behavior, rule, notInEffect } of state.rules) {
-    if (source !== "cliArg" || notInEffect) return false;
-    const expected = behavior === "allow" ? allowances : behavior === "deny" ? denials : undefined;
-    if (!expected?.delete(rule)) return false;
-  }
-  return allowances.size === 0 && denials.size === 0;
-}
-
-function residentSandbox(allowWrite: string[]): NonNullable<ClaudeSdkQueryOptions["sandbox"]> {
-  return {
-    enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
-    allowUnsandboxedCommands: false, excludedCommands: [],
-    network: { allowedDomains: [], strictAllowlist: true },
-    filesystem: { allowWrite },
-  };
-}
-
-// Claude includes cwd by default. Every additional write root must be explicit.
-function residentSandboxMatches(sandbox: unknown, cwd: string, dirs: string[]): boolean {
-  return isDeepStrictEqual(sandbox, residentSandbox(dirs))
-    || isDeepStrictEqual(sandbox, residentSandbox([cwd, ...dirs]));
-}
-
-/** Ask the configured CLI, even when signed out. Never inject the sandbox
- * being measured or give this process a turn, connector or session grant. */
-async function verifyNativeWorkspace(deps: ClaudeSdkDeps, input: Parameters<NonNullable<SdkSpec["verifyResidentWorkspace"]>>[0]): Promise<boolean> {
-  const prompt = new TurnStream();
-  const controller = new AbortController();
-  const dirs = [...input.extraDirs, input.residentStateDir];
-  const inspect = async () => {
-    const executable = await deps.executable();
-    if (controller.signal.aborted) return false;
-    const query = await deps.query({ prompt, options: {
-      cwd: input.cwd, pathToClaudeCodeExecutable: executable, abortController: controller,
-      env: { ...deps.env(input.cwd, undefined, input.namedEnvironment), RESIDENT_STATE_DIR: input.residentStateDir },
-      ...(input.model ? { model: input.model } : {}),
-      settingSources: ["user", "project", "local"], additionalDirectories: dirs,
-      permissionMode: "auto", tools: [], hooks: {}, strictMcpConfig: true, mcpServers: {},
-      settings: { disableClaudeAiConnectors: true, disableAllHooks: true },
-      canUseTool: async () => ({ behavior: "deny", message: "Policy inspection only" }),
-      persistSession: false, includePartialMessages: false,
-    } });
-    try {
-      if ((await query.setPermissionMode("auto"))?.mode !== "auto") return false;
-      const rules = (await query.listPermissionRules?.())?.state;
-      const settings = await query.getSettings?.();
-      if (settings?.errors?.length || !workspaceRulesMatch(rules, { cwd: input.cwd, additionalDirectories: dirs })) return false;
-      return residentSandboxMatches(settings?.effective?.sandbox, input.cwd, dirs);
-    } finally {
-      prompt.close();
-      await query.return();
-    }
-  };
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([inspect(), new Promise<false>(resolve => {
-      timer = setTimeout(() => resolve(false), 5000);
-    })]);
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-    prompt.close();
-    controller.abort();
-  }
-}
-
 export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSpec {
   const settleMs = deps.residentMcpSettleMs ?? RESIDENT_MCP_SETTLE_MS;
+  const preflightSettleMs = deps.contextPreflightSettleMs ?? CONTEXT_PREFLIGHT_SETTLE_MS;
   const outcomeMs = deps.residentAuthOutcomeMs ?? RESIDENT_AUTH_OUTCOME_MS;
   const authTiming: ClaudeAuthTiming = {
     turnGraceMs: deps.authFailureTurnGraceMs ?? DEFAULT_AUTH_TIMING.turnGraceMs,
@@ -1954,7 +2618,6 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
   return {
     clientMessageIds: true,
     answersRequests: CLAUDE_ANSWERS_REQUESTS,
-    verifyResidentWorkspace: input => verifyNativeWorkspace(deps, input),
     async accountProblem(): Promise<string | null> {
       if (!deps.authProblem) return null;
       let executable: string;
@@ -1968,7 +2631,13 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // REFUSED rather than started: keeping the built-in would let the session ask a
       // decision with no room for its context, and removing it with no replacement would
       // leave the agent no way to ask at all. Checked before anything is started.
-      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null, opts.preapprovedMissionTools ?? []);
+      // A launch given the phone inbox's approval gate (Remote Control preview on) pre-approves
+      // its two tools: were they asked about in a phone turn, the answer tool itself would be
+      // declined and relayed, and the phone could never answer anything.
+      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null, [
+        ...(opts.preapprovedMissionTools ?? []),
+        ...(opts.remoteApprovals ? REMOTE_INBOX_TOOLS : []),
+      ]);
       if (!askChannel) {
         throw new Error(
           "Claude sessions on the Agent SDK runtime ask every decision through Mission Control's " +
@@ -1978,19 +2647,25 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       }
       const session = new ClaudeSdkSession(opts.cwd, opts.resume, authTiming);
       if (opts.refuseToolCall) session.refuseToolCall = opts.refuseToolCall;
+      if (opts.remoteApprovals) session.remoteApprovals = opts.remoteApprovals;
+      if (deps.remoteControlTimeoutMs !== undefined) session.remoteControlTimeoutMs = deps.remoteControlTimeoutMs;
+      if (opts.remoteControl) session.restoreRemoteControl(opts.remoteControl);
       // Turn one is queued before the query is constructed, so the first thing the CLI
       // reads is the intent - there is no separate "type the prompt" step to race.
       // Claude normally reports the conversation on turn one. Pin a fresh SDK
       // UUID instead so takeover can bind it before any work enters the stream.
       const openingId = opts.deferResidentOpening && !opts.resume ? randomUUID() : undefined;
-      if (opts.prompt && !opts.deferResidentOpening) session.seed(opts.prompt);
+      // A launch the start preflight measures holds its opening turn until the check passes:
+      // sent first, it would reach a request that does not fit, and a restart with Mission
+      // Control's server alone would start without it.
+      const preflight = opts.contextPreflight;
+      const holdOpening = !!preflight && !!opts.prompt && !opts.deferResidentOpening;
+      if (opts.prompt && !opts.deferResidentOpening && !holdOpening) session.seed(opts.prompt);
       const permissionMode = sdkPermissionMode(opts.permissionMode);
-      if (opts.residentWorkspace && permissionMode !== "auto") {
-        throw new Error("Resident handoff requires Claude automatic review. Restore auto mode before moving.");
-      }
       // The ask redirect leads and the operator's standing instructions follow, the order the
       // terminal launch joins them in (`systemPromptAppendArgs`).
-      const systemPromptAppend = [askChannel.redirect, opts.standingInstructions]
+      const remoteSection = opts.remoteApprovals && opts.mcp?.serverName ? remoteControlGuidance(opts.mcp.serverName) : null;
+      const systemPromptAppend = [askChannel.redirect, remoteSection, opts.standingInstructions]
         .filter((part): part is string => !!part)
         .join("\n\n");
       // A voice practice task runs the scripted player instead of `claude`; every other launch
@@ -2013,7 +2688,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // A resident's login is checked before anything is started or any MCP credential issued,
       // so an expired login is reported as itself and never as a server that did not appear.
       if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
-      const writeDirs = [...opts.extraDirs, ...(opts.residentStateDir ? [opts.residentStateDir] : [])];
+      opts.assertCanStart?.();
       const options: ClaudeSdkQueryOptions = {
         cwd: opts.cwd,
         pathToClaudeCodeExecutable: executable,
@@ -2021,7 +2696,6 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
         ...(permissionMode ? { permissionMode } : {}),
-        ...(opts.residentWorkspace === true ? { sandbox: residentSandbox([opts.cwd, ...writeDirs]) } : {}),
         // The ask-channel redirect and the operator's repository standing instructions, as
         // a NON-DESTRUCTIVE append.
         //
@@ -2041,7 +2715,9 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         allowedTools: askChannel.allowedTools,
         disallowedTools: askChannel.disallowedTools,
         // A system resident keeps only the built-ins it was launched with (`builtinTools`), so
-        // Bash, file edits, web fetches, subagents and skills are not offered to it at all.
+        // Bash, file edits, web fetches, subagents and skills are not offered to it at all. The
+        // list carries ToolSearch: without it Claude Code turns tool search off and sends every
+        // connector's full definition on every request.
         // Spread conditionally so every other session's options object is what it always was.
         ...(opts.builtinTools ? { tools: [...opts.builtinTools] } : {}),
         // The secondary worktrees of a multi-repo task. Spread conditionally so an
@@ -2104,35 +2780,93 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         // The relaunch after a lost login is a start like any other: an operator who has not
         // signed in again is told so before a replacement process is started.
         if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
+        opts.assertCanStart?.();
         // A resident's launcher credentials are single-use and were spent by the process being
         // replaced, so the replacement mints its own.
-        const fresh = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), onFailedStartClosure, prompt, options: {
-          ...base,
-          ...claudeFlagOptions(opts),
-          // The original options predate any accepted live model change.
-          ...(modelOverride ? { model: modelOverride } : {}),
-          resume,
-        } });
+        const fresh = await deps.query({
+          childOwner: opts.childOwner,
+          ...(scriptedRuntime ? { scriptedRuntime } : {}),
+          assertCanStart: opts.assertCanStart,
+          onFailedStartClosure,
+          prompt,
+          options: {
+            ...base,
+            ...claudeFlagOptions(opts, session.missionOnly),
+            // The original options predate any accepted live model change.
+            ...(modelOverride ? { model: modelOverride } : {}),
+            resume,
+          },
+        });
         // The replacement starts its servers again, so the session holds it to the same start
         // check as the first, once it is attached; a refusal there ends the session with its reason.
         return fresh;
       });
-      if (opts.residentMcp || opts.residentWorkspace) {
+      if (preflight) session.contextPlace = preflight.place;
+      session.missionServer = opts.mcp?.serverName ?? null;
+      session.standingInstructions = opts.standingInstructions ?? null;
+      if (opts.residentMcp || preflight) {
         session.configureStartCheck(async (query, observed) => {
-          const check = () => session.checkWorkspace(query, writeDirs, options);
-          if (opts.residentWorkspace) session.refreshResidentWorkspace = check;
-          if (opts.residentWorkspace === "observe") {
-            // A missing or slow settings report cannot block the primary.
-            // Only a verified query can later participate in a handoff.
-            void check().catch(() => {});
-          } else if (options.sandbox) await check();
-          if (opts.residentMcp) await verifyResidentMcp(query, opts, settleMs, outcomeMs, observed);
+          // Started with Mission Control's server alone, the run's own snapshot is not in its set.
+          if (opts.residentMcp) await verifyResidentMcp(query, session.missionOnly ? { ...opts, residentMcp: undefined } : opts, settleMs, outcomeMs, observed);
+          if (!preflight) return;
+          const measured = await claudeContextFit(query, {
+            settleMs: preflightSettleMs,
+            missionServer: opts.mcp?.serverName ?? null,
+            instructions: opts.standingInstructions ?? null,
+            othersPossible: othersPossible(opts, session.missionOnly),
+            readMs: deps.contextUsageReadMs,
+          });
+          // Claude Code could not say, as an older CLI or a transport without the control cannot:
+          // the documented estimate stands in (`estimateRequestFit`), from what this start names.
+          // The first request also carries the opening this start holds until the check passes.
+          // Only while it is still waiting: a check run again after authentication recovery
+          // measures a conversation that already holds it.
+          // A resume's first turn is the continuation an interrupted restore sends, if any.
+          const firstTurn = opts.resume
+            ? (session.untouched ? preflight.continuationPrompt ?? null : null)
+            : (session.openingSent ? null : opts.prompt);
+          const fit = withOpening(
+            measured ?? claudeEstimatedFit(opts, session.missionOnly, await settledMcpStatuses(query, preflightSettleMs)),
+            firstTurn,
+          );
+          session.contextFit = measured;
+          // An estimate counts only what is known to be sent, so this never overstates the fixed
+          // part: a resume that takes it off its last request counts the conversation in full.
+          session.contextFixedTokens = fit.fixedTokens;
+          const outcome = preflightOutcome(fit, { ...preflight, canDropConnectors: !session.missionOnly && session.untouched });
+          if (outcome.kind === "fits") {
+            // The query was admitted to measure context, not to send its held opening turn.
+            const releaseOpening = holdOpening && !session.openingSent;
+            if (releaseOpening) opts.assertCanStart?.();
+            session.emitContextNotice(session.missionOnly ? session.droppedNotice : null);
+            if (releaseOpening) session.seed(opts.prompt);
+            return;
+          }
+          if (outcome.kind === "refuse") throw new Error(outcome.message);
+          // A system resident: start again with Mission Control's own server only, for this start
+          // and every resume of it, then hold the replacement to this same check.
+          opts.assertCanStart?.();
+          session.missionOnly = true;
+          session.droppedNotice = { kind: "connectors_dropped", message: outcome.message, at: Date.now() };
+          console.warn(`[claude-sdk] ${session.droppedNotice.message}`);
+          const fresh = await session.replaceUntouched(prompt => deps.query({
+            childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), prompt,
+            assertCanStart: opts.assertCanStart,
+            options: { ...(openingId ? { ...options, sessionId: openingId } : options), ...claudeFlagOptions(opts, true) },
+          }));
+          await session.checkStart(fresh);
         });
       }
-      const query = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), prompt: session.input(),
-        options: openingId ? { ...options, sessionId: openingId } : options });
+      const query = await deps.query({
+        childOwner: opts.childOwner,
+        ...(scriptedRuntime ? { scriptedRuntime } : {}),
+        assertCanStart: opts.assertCanStart,
+        prompt: session.input(),
+        options: openingId ? { ...options, sessionId: openingId } : options,
+      });
       session.attach(query);
       await session.checkStart(query);
+      session.remoteControlStarted();
       if (openingId) {
         try {
           session.bindOpening(openingId);
@@ -2145,6 +2879,19 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       return session;
     },
   };
+}
+
+/** The 60-second limit on one Remote Control request, told apart from the CLI's own refusals. */
+class RemoteControlTimeout extends Error {
+  constructor() {
+    super(REMOTE_CONTROL_TIMEOUT_MESSAGE);
+  }
+}
+
+/** The CLI's own message, verbatim, for the error state. Never carries the link: none is sent back on failure. */
+function remoteControlError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.trim() || "Remote Control could not start.";
 }
 
 /** The shipped driver. See `HARNESSES.claude.sdk`. */

@@ -1,5 +1,5 @@
 import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
-import { resolveFeatureFlag, type FeatureFlagDefinition } from "@shared/feature-flags.ts";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
 export * from "@shared/settings-controls.ts";
@@ -43,7 +43,7 @@ export function buildSettingsBindings(sources: {
   featureFlags?: FeatureFlagsSettings;
   /**
    * The Settings → Inbox categories, browser-local `UiConfig` booleans with shipped defaults.
-   * Passed only while the `inbox-title-bar` preview is on, because the controls are listed
+   * Passed only while the `inbox-title-bar` flag is on, because the controls are listed
    * only then.
    */
   inboxCategories?: {
@@ -77,7 +77,7 @@ export function buildSettingsBindings(sources: {
   }
   if (sources.featureFlags?.ready && !sources.featureFlags.pending) {
     const state = sources.featureFlags;
-    for (const flag of FEATURE_FLAGS as readonly FeatureFlagDefinition[]) {
+    for (const flag of FEATURE_FLAGS) {
       map.set(`feature-flag-${flag.id}`, { get: () => resolveFeatureFlag(flag.id, state.config),
         set: enabled => { void state.set({ kind: "flag", id: flag.id, enabled }); } });
     }

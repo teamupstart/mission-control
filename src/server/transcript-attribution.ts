@@ -1,5 +1,7 @@
 import { operatorRequestDisclosure, writtenReplyDisclosure } from "./voice/direct-answer-records.ts";
+import { parseRequestLine } from "@shared/voice-direct-answers.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
+import { REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SpokenTranscriptChanged, SpokenTranscriptUnavailable, spokenLedger, withSpokenReadProofs, type SpokenPageAnchor } from "./delivery-ledgers.ts";
 import { residentWakePresentation } from "./residents/loop-store.ts";
 import type { TranscriptMessage } from "@shared/types.ts";
@@ -56,8 +58,13 @@ export function attributeTranscript(
    * otherwise match. Claiming locally is what makes the repeat render as the message it is.
    */
   let anchor = launch?.messageId ?? null;
+  const remoteControl = featureEnabled(REMOTE_CONTROL_FLAG_ID);
   return messages.map((message) => {
     if (message.role !== "user" || !message.text) return message;
+    // A Remote Control prompt is the operator's, as Claude Code recorded it on the row itself
+    // (`origin: "remote"` from the parser). No delivery of the daemon's can be that row, so nothing
+    // below re-attributes it. With the preview off it reads as the operator's, untagged (plan 9.2).
+    if (message.origin === "remote") return remoteControl ? message : withoutRemoteTag(message);
     const voice = spoken?.get(message.id);
     if (voice) return { ...message, presentation: { kind: "spoken", displayText: voice.spokenWords, received: voice.received } };
     const residentText = residentWakePresentation(message, conversation);
@@ -105,6 +112,12 @@ export function attributeTranscript(
   });
 }
 
+/** A Remote Control turn as the operator's plain turn, for a daemon with the preview off. */
+function withoutRemoteTag(message: TranscriptMessage): TranscriptMessage {
+  const { origin: _origin, clientPlatform: _platform, ...rest } = message;
+  return rest;
+}
+
 /** Both dashboard views and their backward pages verify visible spoken receipts off the daemon thread. */
 export async function attributeTranscriptPage(sessionId: string | undefined, messages: TranscriptMessage[], launch: LaunchTurnMarker | null,
   onLaunchTurnIdentified: (id: string) => void, conversation: DelegatedConversation | null, anchor: SpokenPageAnchor
@@ -117,7 +130,10 @@ export async function attributeTranscriptPage(sessionId: string | undefined, mes
     const receipt = writtenReplyDisclosure(sessionId, message);
     if (receipt === "pending") pending = true;
     else if (receipt) return { ...message, verifiedReplyReceipt: receipt };
-    return message;
+    // A delivery this daemon made, still awaiting its record: its request line is hidden from the
+    // first draw. `pending` keeps the page deferred, so the record is confirmed on a later read.
+    const line = request === "pending" ? parseRequestLine(message.text) : null;
+    return line ? { ...message, pendingRequestId: line.requestId } : message;
   }) : messages;
   const project = (source: DelegatedConversation | null) => attributeTranscript(sessionId, annotated, launch, onLaunchTurnIdentified, source);
   try {

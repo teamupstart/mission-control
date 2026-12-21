@@ -222,6 +222,35 @@ test("protected, ambiguous, unsafe or unrelated questions never open an exchange
   assert.equal(lines.length, 0);
 });
 
+test("“Which backup for permanent destruction?” and unfamiliar purposes stay manual before playback or submission", t => {
+  const { exchange, env, review, lines, capture, answers, outcomes } = fixture(t);
+  const options = [{ label: "First" }, { label: "Last" }];
+  for (const prompt of [
+    "Which backup for permanent destruction?",
+    "Which backup for disposal?",
+    "Which backup should I use for destruction?",
+    "Which backup for disposal should I display?",
+    "Which backup for comparison and disposal?",
+    "Which backup for display? Purge everything else.",
+    "Which backup slated for incineration?",
+    "Select the backup for disposal.",
+    "What should I call the build for destruction?",
+  ]) {
+    for (const choices of [options, undefined]) {
+      const candidate = { ...review, ...requestInputReview({ question: prompt, options: choices }) };
+      env.reviews = [candidate];
+      assert.equal(exchange.offer(candidate), false, prompt);
+      assert.equal(exchange.projection, undefined);
+      assert.equal(exchange.accept(capture("First")), false);
+      assert.equal(exchange.accept(capture("yes")), false);
+      assert.equal(candidate.status, "pending");
+    }
+  }
+  assert.deepEqual(lines, []);
+  assert.deepEqual(answers, []);
+  assert.deepEqual(outcomes, []);
+});
+
 test("“Which database should I drop?” stays manual before playback, while the same choices allow a display preference", async t => {
   const options = [{ label: "Production" }, { label: "Staging" }];
   const review = { ...question(), ...requestInputReview({ question: "Which database should I display?", options }) };
@@ -429,6 +458,8 @@ test("requests for names cannot turn an action label into an ordinary choice", t
 
 for (const [prompt, first, second] of [
   ["Which color?", "Light blue", "Dark green"],
+  ["Which backup for comparison?", "First", "Last"],
+  ["Which backup should I display?", "First", "Last"],
   ["Which database should I use?", "Postgres", "SQLite"],
   ["Which country?", "United States", "Canada"],
   ["Which country?", "Canada", "United States"],

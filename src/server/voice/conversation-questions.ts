@@ -77,18 +77,6 @@ function requiresManualDecision(text: string) {
     permissionRequest.test(words) || asksToAct.test(words);
 }
 
-// A choice can supply the target of an operation. Check the whole action
-// clause, so an unfamiliar verb cannot inherit authority from "Which ...?".
-function asksForValue(words: string) {
-  if (!/^(?:what(?! (?:if|about)\b)|which|when|where|who|whose|why|how(?! about\b)|pick|choose|select|name|tell me)\b/iu.test(words)) return false;
-  const action = words.search(/\b(?:should|shall|must|will|would|could|can|may|might|do|does|to|gets?|being|(?:is|are) (?:going|we|you))\b/iu);
-  if (action < 0) return true;
-  const clause = clean(words.slice(action));
-  return /^(?:should|shall|could|can) (?:i|we|you) (?:use|pick|choose|select|display|show|list|read|compare)(?: for (?:the |our )?[\p{L}\p{N}-]+)?$/u.test(clause) ||
-    /^(?:should|shall) (?:i|we) (?:call|name|label) [\p{L}\p{N} -]+$/u.test(clause) ||
-    /^(?:do|would) you (?:prefer|like|want|choose|pick)$/u.test(clause);
-}
-
 // request_input labels have no value/action tag. Generic questions require
 // self-contained values. Only a direct request for a name can supply its type.
 const valueForms = [
@@ -139,9 +127,11 @@ function ordinaryDescription(text?: string) {
     /^the (?:selected |chosen )?[\p{L}-]+ (?:is|will be) (?:displayed|shown|listed|read aloud)$/u.test(description);
 }
 
-// A direct preference supplies the kind of name. A technical noun alone
-// cannot authorize an operation.
-const nameRequest = /^(?:which|what|(?:choose|pick|select) (?:a|the)) ([\p{L}-]+(?: [\p{L}-]+){0,2})(?: (?:should (?:i|we) (?:use|choose|pick|select)|do you prefer|would you like))?\??$/iu;
+// Recognize the whole request. A purpose can make even a bare choice a
+// protected decision. Only remove a complete, known presentation purpose.
+const presentationPurpose = / for (?:display|comparison|preview|reference|room \d+|(?:the |our )?(?:dashboard|report|chart|screen|page|header|footer|logo|app|project))$/u;
+const fieldRequest = /^(?:which|what|(?:choose|pick|select|tell me) (?:a|the)) ([\p{L}-]+(?: [\p{L}-]+){0,2}?)(?: (?:should|shall|could|can) (?:i|we|you) (?:use|pick|choose|select|display|show|list|read|compare)| (?:do|would) you (?:prefer|like|want|choose|pick))?$/u;
+const valueField = /^(?:backup|database|version|file|table|workspace|country|region|size|format|layout|style|mode|option|choice|one|date|day|time|duration|number|priority|order|direction|position|title|label|description|summary|message|text)$/u;
 const namedField = /^(?:city|town|location|name|font|colou?r|theme)$/iu;
 const softwareField = /^(?:(?:front-?end|back-?end|web|ui|css|test|testing|build|programming) )?(?:framework|library|language|tool|runtime|compiler|bundler|package manager|test runner|database|editor|formatter|linter|parser|engine)$/iu;
 const simpleName = /^(?:(?:new|san|los|north|south|east|west) )?\p{L}+(?:['’-]\p{L}+)*$/iu;
@@ -171,22 +161,28 @@ function ordinaryOption({ label, detail }: PlanDecisionOption, field: string) {
   return ordinaryDescription(detail) || (software && !!detail && softwareDescription(detail));
 }
 
-// Absence of a known action verb is not evidence of an ordinary question.
-// Only a direct preference can ask for assent. A preference about someone
-// performing an action ("would you prefer that I ...") still needs the inbox.
+function requestedField(words: string) {
+  const request = words.replace(presentationPurpose, "");
+  const field = fieldRequest.exec(request)?.[1];
+  if (field && (valueField.test(field) || namedField.test(field) || softwareField.test(field))) return field;
+  if (/^what (?:should|shall) (?:i|we) (?:call|name|label) (?:the |our |this )?(?:build|project|app|file|folder|branch|report|version|workspace|session)$/u.test(request)) return "name";
+  if (/^(?:what|which) (?:do|would) you (?:prefer|like|want|choose|pick)$/u.test(request)) return "choice";
+}
+
 function ordinaryQuestion(text: string, options: readonly PlanDecisionOption[]) {
-  const words = questionWords(text);
-  const field = nameRequest.exec(words)?.[1] ?? "";
+  const words = clean(questionWords(text));
+  const preference = /^(?:do you (?:prefer|like|want)|would you (?:prefer|like)) (.+)$/u.exec(words);
+  const field = preference ? "choice" : requestedField(words);
   // Never omit an unsafe option and change the meaning of the remaining choices.
-  if (/\b(?:actions?|operations?|commands?)\b/iu.test(words) || !options.every(o => ordinaryOption(o, field))) return false;
-  const preference = /^(?:do you (?:prefer|like|want)|would you (?:prefer|like)) ([\p{L}\p{N} -]+)\??$/iu.exec(words);
+  if (!field || !options.every(o => ordinaryOption(o, field))) return false;
+  // Only direct preferences about recognized values can ask for assent.
   if (preference) {
-    return !/\b(?:to|if|that|i|we|me|us|you|they|he|she|it|[\p{L}]{3,}(?:ing|ed))\b/iu.test(preference[1]!);
+    const subject = preference[1]!;
+    return isValue(subject) || /^(?:larger|smaller|bold|plain) text$/u.test(subject);
   }
   // A lone option called Yes can be a value in a non-binary choice.
   const choices = options.map(o => clean(o.label));
-  if (choices.includes("yes") && choices.includes("no")) return false;
-  return asksForValue(words);
+  return !(choices.includes("yes") && choices.includes("no"));
 }
 
 /** Snoozable identifies request_input. Other input rows can perform writes on selection.

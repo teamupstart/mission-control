@@ -4526,27 +4526,34 @@ test("a confirmed drain retires surplus work without synthesizing a second compl
   assert.equal(getSdkSession(id)?.turnInProgress, false);
 });
 
-for (const earlyFinish of [true, false]) {
-  test(`a confirmed drain during acceptance protects the send until acknowledgement (finished early: ${earlyFinish})`, async t => {
-    const { handle, registry, supervisor, session: { id } } = await startWorking(t);
-    const done = { kind: "turn_done" as const, usage: null };
-    let drained = true;
-    handle.isDrainedAfter = event => drained && event === done;
-    handle.send = async () => {
-      handle.push(done);
+for (const path of ["send", "sendWhenIdle"] as const) {
+  for (const earlyFinish of [true, false]) {
+    test(`a confirmed drain during acceptance protects ${path} until acknowledgement (finished early: ${earlyFinish})`, async t => {
+      const { handle, registry, supervisor, session: { id } } = await startWorking(t);
+      t.after(() => supervisor.stopAll());
+      const done = { kind: "turn_done" as const, usage: null };
+      let drained = true;
+      handle.isDrainedAfter = event => drained && event === done;
+      const start = async () => {
+        handle.push(done);
+        await drain();
+        assert.equal(supervisor.hasOutstandingTurn(id), true);
+        assert.equal(getSdkSession(id)?.turnInProgress, true);
+        assert.equal(registry.getSession(id)?.state, "working");
+        // A turn started since the drain invalidates it before acknowledgement.
+        drained = earlyFinish;
+        return "started" as const;
+      };
+      if (path === "send") handle.send = start;
+      else handle.sendIfIdle = start;
+      assert.equal(await supervisor[path](id, { text: "repair" }), "started");
       await drain();
-      assert.equal(supervisor.hasOutstandingTurn(id), true);
-      assert.equal(getSdkSession(id)?.turnInProgress, true);
-      assert.equal(registry.getSession(id)?.state, "working");
-      drained = earlyFinish;
-      return "started";
-    };
-    await supervisor.send(id, { text: "repair" });
-    await drain();
-    assert.equal(supervisor.hasOutstandingTurn(id), !earlyFinish);
-    assert.equal(getSdkSession(id)?.turnInProgress, !earlyFinish);
-    assert.equal(registry.getSession(id)?.state, earlyFinish ? "idle" : "working");
-  });
+      assert.equal(supervisor.hasOutstandingTurn(id), !earlyFinish);
+      assert.equal(supervisor.hasInFlightWork(), !earlyFinish);
+      assert.equal(getSdkSession(id)?.turnInProgress, !earlyFinish);
+      assert.equal(registry.getSession(id)?.state, earlyFinish ? "idle" : "working");
+    });
+  }
 }
 
 for (const later of ["absent", "running", "finished"] as const) {
@@ -4678,22 +4685,37 @@ test("a confirmed drain with surplus work schedules the capacity retry and holds
   assert.equal(continuations(), 1);
 });
 
-test("a completed cycle with real queued work stays busy without a confirmed drain", async t => {
-  const { handle, registry, supervisor, session: { id } } = await startWorking(t);
-  handle.send = async () => "queued";
-  Object.assign(handle, { hasActiveTurn: false });
-  await supervisor.send(id, { text: "queued" });
-  handle.push({ kind: "turn_done", usage: null });
-  await drain();
-  assert.equal(registry.getSession(id)?.workCycle?.active, false);
-  assert.equal(registry.getSession(id)?.state, "working");
-  assert.equal(supervisor.hasOutstandingTurn(id), true);
-  assert.equal(getSdkSession(id)?.turnInProgress, true);
-  handle.push({ kind: "turn_done", usage: null });
-  await drain();
-  assert.equal(registry.getSession(id)?.state, "idle");
-  assert.equal(getSdkSession(id)?.turnInProgress, false);
-});
+for (const confirmation of ["unsupported", "explicit false"] as const) {
+  test(`a completed cycle with real queued work stays busy without a confirmed drain (${confirmation})`, async t => {
+    const { handle, registry, supervisor, session: { id } } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    handle.send = async () => "queued";
+    Object.assign(handle, { hasActiveTurn: false });
+    const done = { kind: "turn_done" as const, usage: null };
+    let checked: SdkEvent | undefined;
+    if (confirmation === "explicit false") {
+      handle.isDrainedAfter = event => {
+        checked = event;
+        return false;
+      };
+    }
+    assert.equal(await supervisor.send(id, { text: "queued" }), "queued");
+    handle.push(done);
+    await drain();
+    if (confirmation === "explicit false") assert.equal(checked, done);
+    assert.equal(registry.getSession(id)?.workCycle?.active, false);
+    assert.equal(registry.getSession(id)?.state, "working");
+    assert.equal(supervisor.hasOutstandingTurn(id), true);
+    assert.equal(supervisor.hasInFlightWork(), true);
+    assert.equal(getSdkSession(id)?.turnInProgress, true);
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    assert.equal(registry.getSession(id)?.state, "idle");
+    assert.equal(supervisor.hasOutstandingTurn(id), false);
+    assert.equal(supervisor.hasInFlightWork(), false);
+    assert.equal(getSdkSession(id)?.turnInProgress, false);
+  });
+}
 
 test("a capacity failure holds the turn open and retries with progressive backoff", async (t) => {
   const { handle, registry, supervisor, session, continuations } = await startWorking(t);

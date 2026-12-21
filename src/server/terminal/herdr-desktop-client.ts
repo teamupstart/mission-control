@@ -53,6 +53,8 @@ const ListSchema = z.object({
 
 const ReadSchema = z.object({ text: z.string() }).passthrough();
 const TurnSchema = z.object({ turn: z.number().int().nonnegative() }).passthrough();
+// `started`: whether the program went to work within a few seconds; null when it reports no status.
+const SendSchema = TurnSchema.extend({ started: z.boolean().nullable().optional() });
 
 const HelloSchema = z.object({
   generation: z.number().int().nonnegative(),
@@ -418,7 +420,7 @@ export interface CoreSessionOps {
   get(address: string): Promise<DesktopResult<CoreTerminal | null>>;
   read(address: string): Promise<DesktopResult<string>>;
   keys(address: string, keys: readonly string[]): Promise<DesktopResult<true>>;
-  send(address: string, text: string, beforeWrite?: () => void): Promise<DesktopResult<true>>;
+  send(address: string, text: string, beforeWrite?: () => void): Promise<DesktopResult<{ started: boolean }>>;
 }
 
 export interface DesktopClient {
@@ -483,11 +485,11 @@ export function createDesktopClient(
     },
     send: async (address, text, beforeWrite) => {
       const sent = await session.request({
-        method: "terminal.send", params: { terminal: address, text }, schema: TurnSchema,
+        method: "terminal.send", params: { terminal: address, text }, schema: SendSchema,
         mutation: true, operation: `paste to ${address}`, timeoutMs: deps.sendTimeoutMs,
         ...(beforeWrite ? { beforeWrite } : {}),
       });
-      return sent.ok ? ok(true) : sent;
+      return sent.ok ? ok({ started: sent.value.started === true }) : sent;
     },
   });
 

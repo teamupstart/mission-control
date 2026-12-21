@@ -622,8 +622,10 @@ Settings > Setup, then try again.** The side pane is best effort.
 
 Paste uses `terminal.send`, which pastes (bracketed when the program enabled bracketed paste) and
 then presses Enter. No parameter holds the text unsent, so the paste reports that it submitted, as
-cmux's does. The core has no write that types without pressing Enter, so plain text is typed key
-by key, and only text made of ASCII letters, digits, spaces, tabs, newlines and the punctuation
+cmux's does. The submit counts as verified only when the core reports that the program went to
+work within a few seconds, which needs a program that reports its status, as Claude Code does.
+Otherwise it stays unverified and pickup waits for the agent's hook. The core has no write that
+types without pressing Enter, so plain text is typed key by key, and only text made of ASCII letters, digits, spaces, tabs, newlines and the punctuation
 `'`, `,`, `-`, `.`, `/`, `;`, `=`, `[`, `]`, `\` and `` ` `` is accepted. Anything else is refused rather than approximated,
 because a shifted symbol's key depends on a keyboard layout the core does not know. Named keys
 map to the core's names (Escape is `esc`, Shift-Tab is `shift+tab`). Capture reads the visible

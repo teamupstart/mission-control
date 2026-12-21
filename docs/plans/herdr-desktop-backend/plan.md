@@ -47,7 +47,7 @@ Control runs inside an hc terminal; they would make requests on that terminal's 
 | --- | --- |
 | `list` | Live terminals labelled `herdr.space`. `panePid` is the terminal's root pid, `tty` null (shell-ancestry join). Unlabelled hc workers are not listed: Herdr Desktop does not show them, so Mission Control could not focus them. |
 | `write.keys` | `terminal.keys` with a `Record<Key, string>`. |
-| `write.paste` | `terminal.send`, reported as `submitted: true` (the cmux rule), so prompt delivery skips its own Enter. A `blocked` program is refused, never forced. |
+| `write.paste` | `terminal.send`, reported as `submitted: true` (the cmux rule), so prompt delivery skips its own Enter. `submitVerified` is true only when the reply's `started` says the program went to work. A `blocked` program is refused, never forced. |
 | `write.text` | `terminal.keys`, typed key by key, with no Enter added. Only ASCII letters, digits, spaces, tabs, newlines and unshifted punctuation are accepted; anything else is refused with a reason, because a shifted symbol's key depends on a keyboard layout the core does not know. |
 | `capture` | `terminal.read`, visible screen. |
 | `paneMode` | null. hc owns the pty and Herdr Desktop has no copy mode. |

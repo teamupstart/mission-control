@@ -65,6 +65,8 @@ interface FakeCoreOptions {
   generation?: number;
   dropAfterWrite?: boolean;
   unanswered?: readonly string[];
+  /** The `started` field of a `terminal.send` reply; omitted when undefined. */
+  sendStarted?: boolean | null;
 }
 
 function helloReply(id: unknown, generation = HERDR_CORE_GENERATION) {
@@ -104,8 +106,10 @@ async function fakeCore(terminals: FakeTerminal[], options: FakeCoreOptions = {}
         send(socket, { jsonrpc: "2.0", id, result: { text: "screen text" } });
         return;
       case "terminal.keys":
-      case "terminal.send":
         send(socket, { jsonrpc: "2.0", id, result: { turn: 1 } });
+        return;
+      case "terminal.send":
+        send(socket, { jsonrpc: "2.0", id, result: options.sendStarted === undefined ? { turn: 1 } : { turn: 1, started: options.sendStarted } });
         return;
       default:
         send(socket, { jsonrpc: "2.0", id, error: { code: -32601, message: "unknown method" } });
@@ -340,6 +344,17 @@ test("a finished terminal is refused, and a missing one says it no longer exists
   });
 });
 
+test("a paste is verified only when herdr-core saw the program start its turn", async () => {
+  for (const [started, verified] of [[true, true], [false, false], [null, false]] as const) {
+    await withFakeCore([terminal()], async (core) => {
+      const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
+      const pasted = await asMac(() => mux.write.paste!(TARGET, "hello"));
+      assert.equal(pasted.submitted, true);
+      assert.equal(pasted.submitVerified, verified, `started: ${String(started)}`);
+    }, { sendStarted: started });
+  }
+});
+
 test("keys are sent by herdr-core name, and paste reports that it submitted", () =>
   withFakeCore([terminal()], async (core) => {
     const mux = herdrDesktopMultiplexer(fakeApp({}), deps(core.path));
@@ -349,7 +364,7 @@ test("keys are sent by herdr-core name, and paste reports that it submitted", ()
 
     let admitted = 0;
     const pasted = await asMac(() => mux.write.paste!(TARGET, "multi\nline", () => { admitted += 1; }));
-    assert.deepEqual(pasted, { ok: true, outcomeUnknown: false, submitted: true });
+    assert.deepEqual(pasted, { ok: true, outcomeUnknown: false, submitted: true, submitVerified: false });
     assert.equal(admitted, 1, "the admission guard runs once, before the send");
     const sent = core.requests.find((request) => request.method === "terminal.send");
     assert.deepEqual(sent?.params, { terminal: "t3", text: "multi\nline" });

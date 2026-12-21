@@ -322,10 +322,11 @@ export function herdrDesktopMultiplexer(
       keys: (target, keys) => sendKeys(target, keys.map((key) => KEY_NAMES[key])),
       // `terminal.send` always presses Enter after the paste, so the paste reports submitted.
       paste: async (target, text, beforePaste) => {
-        const sent = asTerminal(await withVerifiedPane(target, (core, address) =>
-          core.send(address, text, beforePaste),
-        ));
-        return { ...sent, submitted: sent.ok };
+        const sent = await withVerifiedPane(target, (core, address) => core.send(address, text, beforePaste));
+        // `terminal.send` presses Enter itself; the program going to work is the evidence it took the turn.
+        return sent.ok
+          ? { ok: true, outcomeUnknown: false, submitted: true, submitVerified: sent.value.started }
+          : { ...asTerminal(sent), submitted: false };
       },
     },
 

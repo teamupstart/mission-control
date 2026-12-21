@@ -1192,8 +1192,8 @@ async function injectPromptLocked(
   // whatever the turn it just started has put on screen - a permission dialog answered on
   // the operator's behalf. Reported unverified because it is: the backend's word that it
   // wrote a CR is the same class of evidence as `ok`, and nothing here watched the paste
-  // leave the composer.
-  if (pasted.submitted) return { ok: true, pasted: true, submitVerified: false };
+  // leave the composer. A backend that saw the program start the turn says so itself.
+  if (pasted.submitted) return { ok: true, pasted: true, submitVerified: pasted.submitVerified === true };
   await deps.sleep(settleMs);
   const wasPending = await pasteIsCollapsed(session, text, control, deps);
   // Re-probed per Enter rather than trusting the pre-paste check: the settle window and

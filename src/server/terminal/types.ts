@@ -231,6 +231,9 @@ export interface HostProcessSpec {
  */
 export interface PasteResult extends TerminalResult {
   submitted: boolean;
+  /** A submitting backend's own evidence that the program took the turn, such as herdr-core
+   *  seeing it go to work. Absent or false leaves the submit unverified. */
+  submitVerified?: boolean;
 }
 
 /**

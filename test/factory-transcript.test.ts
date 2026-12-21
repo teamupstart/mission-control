@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, linkSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { FactoryEvidence, MAX_FACTORY_PROSE, MAX_FACTORY_TOOLS } from "../src/server/factory-droid/evidence.ts";
+import { factoryProse, FactoryEvidence, MAX_FACTORY_PROSE, MAX_FACTORY_TOOLS } from "../src/server/factory-droid/evidence.ts";
 import { factoryMessages, openFactoryTranscript } from "../src/server/factory-droid/transcript.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -138,4 +138,50 @@ test("Factory refuses links and public files before writing transcript data", ()
   symlinkSync(file, join(linked, "mission-transcript.jsonl"));
   assert.throws(() => openFactoryTranscript(linked, key), { code: "ELOOP" });
   assert.equal(readFileSync(file, "utf8"), "existing");
+});
+
+test("factory prose redacts Basic credentials and generic token fields but keeps ordinary prose", () => {
+  const mark = "[Factory output redacted]";
+  const secrets = [
+    "Basic dXNlcjpwYXNzd29yZDEyMw==",
+    "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ",
+    'curl -H "X: Basic dXNlcjpwYXNz"',
+    '{"token": "synthetic-value"}',
+    '{"authToken":"synthetic-value"}',
+    "{'token' = 'synthetic-value'}",
+    '"sessionToken": "synthetic-value"',
+    "Basic YTpi",
+    "Basic dGVzdDoxMjPCow==",
+    "Basic OnA=",
+    "Basic OnA",
+    "Basic YTpi.",
+    "Basic dXNlcjo=",
+    "Basic dXNlcjpwYXNzd29yZDEyMw",
+    "Basic Zm9vOmJhcg",
+  ];
+  for (const secret of secrets) {
+    assert.equal(factoryProse(secret, key), mark, secret);
+    assert.equal(factoryProse(`before\n${secret}\nafter`, key), `before\n${mark}\nafter`, secret);
+    // A streamed snapshot ends mid-value: the held last word must not let the line through.
+    assert.equal(factoryProse(`${secret} tail`, key, true), mark, secret);
+  }
+  assert.equal(factoryProse('{"token": "synthetic-value', key, true), mark);
+  const prose = [
+    "Basic authentication is discouraged.",
+    "Basic Authentication overview",
+    "This is a basic configuration of the token bucket.",
+    "Basic TypeScript tips",
+    "Basic XMLHttpRequest usage",
+    "Basic HTTPS",
+    "Basic HTTP auth with OAuth",
+    "Basic JavaScript",
+    "Basic Zm9v",
+    "Basic abcd efgh",
+    "The token: a short explanation without quotes.",
+    "Use the word \"token\" sparingly in prose.",
+  ];
+  for (const line of prose) {
+    assert.equal(factoryProse(line, key), line);
+    assert.equal(factoryProse(line + " done", key, true), line + " ");
+  }
 });

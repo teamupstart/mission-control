@@ -4,7 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
+import { displayItemsShowing, openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -119,12 +119,12 @@ async function askForReview(daemon: DaemonHandle, cwd: string): Promise<void> {
     .toBe(200);
 }
 
-/** Put the dashboard in the Board layout, where the cards this spec is about are drawn. */
+/** Put the dashboard in the Board layout with Permission mode opted in so both Branch and Permission mode can be unchecked and restored. */
 async function useBoardLayout(page: Page, daemon: DaemonHandle): Promise<void> {
   const response = await fetch(`${daemon.baseURL}/api/ui/config`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ layout: "board" }),
+    body: JSON.stringify({ layout: "board", hiddenDisplayItems: displayItemsShowing("mode") }),
   });
   expect(response.ok, "the daemon accepted the Board layout").toBe(true);
   // A RELOAD, not a hash navigation: the web store hydrates from `GET /api/ui/config` at

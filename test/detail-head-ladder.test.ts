@@ -42,6 +42,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DETAIL_HEAD_RUNGS } from "../src/web/detailHeadLadder.ts";
 import { ConsoleDetail } from "../src/web/components/layouts/ConsoleDetail.tsx";
 import { RemoteControlTerminalButton, type RemoteControlController } from "../src/web/components/RemoteControl.tsx";
+import { updateUiConfig } from "../src/web/lib/uiConfig.ts";
+import { UI_CONFIG_DEFAULTS } from "../src/shared/protocol.ts";
 import { meta, mkSession } from "./helpers/session-fixture.ts";
 import { mkSessionView } from "./helpers/session-view.ts";
 
@@ -496,11 +498,30 @@ test("the pickers only go once the readouts have, and they go last", () => {
   }
 });
 
-test("every control the ladder strips to a mark still draws one, and still says what it is", () => {
+test("every control the ladder strips to a mark still draws one, and still says what it is", async () => {
   // The visually-hidden word covers it only if a MARK is left behind to click, and only if the
   // control still names itself. Each of these is inside a `Tooltip`, which always renders its
   // sentence into a hidden `aria-describedby` node.
-  const html = head();
+  // Opt into `detailMode` (hidden by default) so the header exercises the mode picker that rung 6 sheds.
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, "fetch", {
+    configurable: true,
+    value: async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  });
+  let html: string;
+  try {
+    await updateUiConfig({
+      hiddenDisplayItems: UI_CONFIG_DEFAULTS.hiddenDisplayItems.filter((id) => id !== "detailMode"),
+    });
+    html = head();
+  } finally {
+    await updateUiConfig({ hiddenDisplayItems: [...UI_CONFIG_DEFAULTS.hiddenDisplayItems] });
+    Object.defineProperty(globalThis, "fetch", { configurable: true, value: prevFetch });
+  }
   for (const [mark, word, what] of [
     ["runtime-glyph", "runtime-name", "the runtime chip"],
     ["rt-think-glyph", "rt-think-word", "the effort picker"],

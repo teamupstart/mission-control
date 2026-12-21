@@ -4881,6 +4881,12 @@ export const DISPLAY_ITEM_SEEDS: readonly DisplayItemSeed[] = [
   // among them the operator who asked for the marks on, whose own install must get them.
   // Unchecking either mark after this rung has run sticks like any other choice.
   { show: ["workingPinned", "workingProgressBar"] },
+  // Hide the permission/auto mode indicator by default on both board cards (`mode`) and the
+  // conversation header (`detailMode`). Auto mode is the default across supported harnesses,
+  // so showing the mode badge everywhere by default adds noise; operators who want to inspect
+  // or change a session's permission mode from the card or conversation header can re-enable
+  // either item in Settings > Display, and this rung will not run again once counted.
+  { hide: ["mode", "detailMode"] },
 ];
 
 /**

@@ -369,6 +369,29 @@ async function readyToStart(baseURL: string, home: string, repo: string, prs: Pa
   expect(live.ok).toBe(true);
 }
 
+test("a Start whose answer is lost after the daemon filed the task shows the task, not 'did not go through'", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "repo-setup", true);
+  await readyToStart(daemon.baseURL, daemon.home, daemon.repo);
+  await page.reload();
+  const dialog = await openForm(page, daemon.repo, "my own task stays mine");
+  // The request reaches the daemon and files the task; the answer never reaches the page.
+  await page.route("**/api/repos/setup", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fetch();
+    await route.abort();
+  });
+  await note(dialog, "demo-repo").getByRole("button", { name: "Start agent setup" }).click();
+
+  const tasks = await expect.poll(async () => (await tasksOf(daemon.baseURL)).length).toBe(1).then(() => tasksOf(daemon.baseURL));
+  const open = dialog.getByRole("link", { name: /^Open the setup task: / });
+  await expect(open).toBeVisible();
+  await expect(open).toHaveAttribute("href", `#/fleet?task=${tasks[0]!.id}`);
+  const receipt = dialog.getByRole("status").filter({ hasText: "is already open" });
+  await expect(receipt).toBeVisible();
+  await expect(dialog.getByText("the request did not go through")).toHaveCount(0);
+  await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("my own task stays mine");
+});
+
 test("a second form's Start finds the first form's open setup task and shows the existing receipt", async ({ dashboard: page, daemon }) => {
   await setFeatureFlag(daemon.baseURL, "repo-setup", true);
   await readyToStart(daemon.baseURL, daemon.home, daemon.repo);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   REPO_SETUP_FLAG_ID,
   repoSetupCopy,
+  repoSetupReceipt,
   type RepoSetupChoice,
   type RepoSetupReason,
   type RepoSetupView,
@@ -79,7 +80,11 @@ function RepoSetupRows({ repoRoots, onNavigate }: { repoRoots: readonly string[]
 /** One repository's note. Keyed by its path, so a different repository is a different row. */
 function RepoSetupRow({ repoRoot, onNavigate }: { repoRoot: string; onNavigate?: () => void }): React.JSX.Element | null {
   const [view, setView] = useState<RepoSetupView | null>(null);
-  const [receipt, setReceipt] = useState<RepoSetupReceiptView | null>(null);
+  /**
+   * `outcomeUnknown` marks a Start whose answer never arrived (a dropped connection or the
+   * deadline): the daemon may have filed the task all the same, so the next read settles it.
+   */
+  const [receipt, setReceipt] = useState<(RepoSetupReceiptView & { outcomeUnknown?: boolean }) | null>(null);
   const [busy, setBusy] = useState<RepoSetupChoice | null>(null);
   /**
    * The read generation. Anything that makes a held answer out of date (a `repo_setup_changed`, a
@@ -131,6 +136,18 @@ function RepoSetupRow({ repoRoot, onNavigate }: { repoRoot: string; onNavigate?:
     reread();
   }), [reread]);
 
+  // A Start with no answer is settled by the view: a setup task that exists is the one this Start
+  // filed (or one another form did first), so say so with its Open link rather than "did not go
+  // through". With none, the unavailable receipt stands.
+  useEffect(() => {
+    const task = view?.prompt.setupTask;
+    if (!receipt?.outcomeUnknown || !view || !task) return;
+    setReceipt({
+      text: repoSetupReceipt({ kind: "existing", repoName: view.repoName, task: { id: task.id, title: task.title } }),
+      link: { kind: "task", id: task.id, title: task.title },
+    });
+  }, [receipt, view]);
+
   const choose = async (choice: RepoSetupChoice) => {
     if (busy || !view) return;
     setBusy(choice);
@@ -154,6 +171,7 @@ function RepoSetupRow({ repoRoot, onNavigate }: { repoRoot: string; onNavigate?:
     setReceipt({
       text: result.receipt,
       link: url ? { kind: "pull-request", url } : null,
+      ...(choice === "start" && refusal === null ? { outcomeUnknown: true } : {}),
     });
     // A refusal may mean the view moved on (the files were committed, a pull request opened).
     reread();

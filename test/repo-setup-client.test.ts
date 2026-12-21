@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { repoSetupReceipt } from "../src/shared/repo-setup.ts";
 import { chooseRepoSetup, REPO_SETUP_REQUEST_TIMEOUT_MS } from "../src/web/lib/api.ts";
 
@@ -9,21 +9,41 @@ import { chooseRepoSetup, REPO_SETUP_REQUEST_TIMEOUT_MS } from "../src/web/lib/a
 const realFetch = globalThis.fetch;
 test.afterEach(() => {
   globalThis.fetch = realFetch;
+  mock.restoreAll();
 });
 
 const UNAVAILABLE = repoSetupReceipt({ kind: "unavailable", repoName: "orders-api", reason: "the request did not go through" });
 
-test("a choice request carries a deadline, so a hung request cannot leave the choices disabled", async () => {
-  let seen: AbortSignal | null | undefined;
-  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
-    seen = init?.signal;
-    throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+test("a choice request is bounded by a deadline: when it expires the pending request ends in the shared unavailable receipt", async () => {
+  // A deadline the test controls: `AbortSignal.timeout` hands back this controller's signal, and the
+  // request stays pending until that signal aborts. A request with no deadline would never settle.
+  const deadline = new AbortController();
+  const asked: number[] = [];
+  mock.method(AbortSignal, "timeout", (ms: number) => {
+    asked.push(ms);
+    return deadline.signal;
+  });
+  let sent: AbortSignal | null | undefined;
+  globalThis.fetch = ((_input: unknown, init?: RequestInit) => {
+    sent = init?.signal;
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("The operation timed out", "TimeoutError")));
+    });
   }) as typeof fetch;
-  const result = await chooseRepoSetup("/work/orders-api", "orders-api", "start");
-  assert.ok(seen instanceof AbortSignal, "the POST has a signal");
+
+  let settled = false;
+  const pending = chooseRepoSetup("/work/orders-api", "orders-api", "start").then((result) => {
+    settled = true;
+    return result;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, "still pending before the deadline");
+  assert.deepEqual(asked, [REPO_SETUP_REQUEST_TIMEOUT_MS]);
   assert.equal(REPO_SETUP_REQUEST_TIMEOUT_MS, 90_000);
-  // A deadline that fires is a failure like any other, worded once.
-  assert.deepEqual(result, { ok: false, refusal: null, receipt: UNAVAILABLE });
+  assert.equal(sent, deadline.signal, "the POST carries the deadline's own signal");
+
+  deadline.abort();
+  assert.deepEqual(await pending, { ok: false, refusal: null, receipt: UNAVAILABLE });
 });
 
 test("every failure that is not the contract's refusal gets the shared unavailable receipt for the repository", async () => {

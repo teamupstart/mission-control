@@ -82,10 +82,13 @@ import {
 import { advertisedDaemonCapabilities } from "../../src/shared/daemon-protocol.ts";
 import {
   HomeRepoSetupAnswerSchema,
+  HomeRepoSetupPendingAnswerSchema,
+  HomeRepoSetupPendingRequestSchema,
   HomeRepoSetupRequestSchema,
   repoSetupCopy,
   repoSetupReceipt,
   type HomeRepoSetupAnswer,
+  type HomeRepoSetupPendingAnswer,
 } from "../../src/shared/repo-setup.ts";
 import type {
   ModAskAnswer,
@@ -141,6 +144,24 @@ export const CANNED_REGISTRATION_WITH_REPO_SETUP: HomeSessionRegistrationAnswer 
     line: repoSetupCopy({ repoName: FAKE_REPO_NAME, reasons: ["no-agents-md", "no-memory-index"] }).line,
   },
 };
+
+/**
+ * A registration answer for a new interactive `startup` session whose setup view was still running
+ * at the daemon's 500 ms deadline: `repoSetupPending` stands in for the block, and the mod reads
+ * it once from `POST /dispatch/repo-setup/pending` (`CANNED_REPO_SETUP_PENDING_ANSWER`).
+ */
+export const CANNED_REGISTRATION_WITH_REPO_SETUP_PENDING: HomeSessionRegistrationAnswer = {
+  ...CANNED_REGISTRATION,
+  repoSetupPending: true,
+};
+
+/** The pending read's answer when the view finished and says `show`: the same block a registration carries. */
+export const CANNED_REPO_SETUP_PENDING_ANSWER: HomeRepoSetupPendingAnswer = {
+  repoSetup: CANNED_REGISTRATION_WITH_REPO_SETUP.repoSetup!,
+};
+
+/** The pending read's answer for everything else (hidden, unfinished, expired or ineligible): no block. */
+export const CANNED_REPO_SETUP_PENDING_EMPTY_ANSWER: HomeRepoSetupPendingAnswer = {};
 
 /** A recorded Not now from `POST /dispatch/repo-setup`. */
 export const CANNED_REPO_SETUP_ANSWER: HomeRepoSetupAnswer = {
@@ -410,6 +431,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/workflow-runs/:id": json({ runId: "run-1", rounds: [1], round: { number: 1, inspectorOnly: false }, stages: [], current: null, pullRequest: null }),
   "GET /dispatch/retros": json({ retros: [], history: [], others: [] }),
   "POST /dispatch/repo-setup": json(CANNED_REPO_SETUP_ANSWER),
+  "POST /dispatch/repo-setup/pending": json(CANNED_REPO_SETUP_PENDING_ANSWER),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */
@@ -460,6 +482,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/workflow-runs/:id": HomeDispatchWorkflowBandViewSchema,
   "GET /dispatch/retros": HomeDispatchRetroBandSchema,
   "POST /dispatch/repo-setup": HomeRepoSetupAnswerSchema,
+  "POST /dispatch/repo-setup/pending": HomeRepoSetupPendingAnswerSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */
@@ -481,6 +504,7 @@ export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/tasks/:taskId/adopt-intent": DispatchIntentAdoptSchema,
   "POST /dispatch/workflow-fixes": HomeDispatchFixRequestSchema,
   "POST /dispatch/repo-setup": HomeRepoSetupRequestSchema,
+  "POST /dispatch/repo-setup/pending": HomeRepoSetupPendingRequestSchema,
 };
 
 /**

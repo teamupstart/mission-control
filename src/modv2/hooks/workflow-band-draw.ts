@@ -1,9 +1,10 @@
 import { plain } from "../../mod/pane/text.ts";
-import { GLYPH, HISTORY_DIVIDER, LEGEND, ROLE, TAB_NAME_COLUMNS, allRuns, clip, memberLabel, runMark, tabWindow, type Band, type BandRuns } from "./workflow-band-model.ts";
+import { fitCells } from "../../mod/pane/workflow-block.ts";
+import { GLYPH, HISTORY_DIVIDER, LEGEND, ROLE, SESSION_GONE_GLYPH, TAB_NAME_COLUMNS, clip, memberLabel, runMark, tabWindow, type Band, type BandTab } from "./workflow-band-model.ts";
 
 /**
  * The workflow band as elements (`/mission-control-workflows`), in the question picker's frame: an
- * accent rule, the runs as tabs (live ones, then a divider and the finished ones, dim), the run's title and round, its stages as a numbered list with the
+ * accent rule, the tabs for live sessions, open runs and dim history, the run's title and round, its stages as a numbered list with the
  * chosen one opened under its row, and a hint line with the glyphs' legend. Pure: the elements and the
  * callback come in, so the markup is tested with a recorder. Every colour is a theme key, and a glyph
  * or a word carries each meaning too. Claude Code refuses a tree whose text holds an escape, which would
@@ -50,20 +51,17 @@ export interface WorkflowBandFrame {
 /** What one drawing shows: the band for the chosen run, every run with a tab, and how the last poll went. */
 export interface WorkflowBandDrawing {
   band: Band | null;
-  runs: BandRuns;
+  tabs: readonly BandTab[];
   problem: string | null;
   loaded: boolean;
 }
 
-export const HINT_FOCUSED = "←/→ run · ↑/↓ stage · r round · esc close";
-export const HINT_AT_PROMPT = "←/→ run · ↑/↓ stage · tab round · /mission-control-workflows to close";
+export const HINT_FOCUSED = "←/→ tabs · ↑/↓ stages · r rounds · Esc close";
+export const HINT_AT_PROMPT = "←/→ tabs · ↑/↓ stages · Tab rounds · /mission-control-workflows to close";
 
 /** Draws one band. Pure: the elements and the callback come in, so the markup is tested with a recorder. */
 export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFrame, drawing: WorkflowBandDrawing, onPickStage: (stage: number) => void): unknown {
-  const { band, problem, loaded } = drawing;
-  const runs = allRuns(drawing.runs);
-  /** Where the finished runs start, or null when the band lists none. */
-  const dividerAt = drawing.runs.history.length > 0 ? drawing.runs.live.length : null;
+  const { band, tabs, problem, loaded } = drawing;
   const t = (key: string, children: unknown, props: Record<string, unknown> = {}) => ui.Text({ key: `${KEY}:${key}`, ...props, children });
   const inner = Math.max(10, frame.columns - 2);
 
@@ -71,6 +69,9 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     t(`legend:${tone}:glyph`, `${i > 0 ? "  " : ""}${GLYPH[tone]}`, { color: ROLE[tone] }),
     t(`legend:${tone}:words`, ` ${words}`, { dimColor: true }),
   ]);
+  if (tabs.some((tab) => tab.group === "gone")) {
+    legend.push(t("legend:gone", `  ${SESSION_GONE_GLYPH} session gone`, { color: "inactive" }));
+  }
   const hint = ui.Box({
     key: `${KEY}:hint`,
     justifyContent: "space-between",
@@ -89,47 +90,65 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
   });
 
   if (!band) {
-    const words = problem ?? (loaded ? "No workflow run has a live session right now, and none has finished." : "Loading workflow runs…");
+    const words = problem ?? (loaded ? "No live bound sessions or workflow runs to show." : "Loading workflow runs…");
     return framed([t("empty", words, problem ? { color: "error" } : { dimColor: true })]);
   }
 
-  const { run, round, stages, stage } = band;
-  const names = runs.map((r) => plain(r.sessionName ?? r.workflowName));
-  const { start, end } = tabWindow(names, band.index, inner, dividerAt);
-  const tabs = ui.Box({
+  const { tab, round, stages, stage } = band;
+  const names = tabs.map((item) => plain(item.name));
+  const groupLabels: Record<BandTab["group"], string | null> = {
+    session: "│ live sessions",
+    open: tabs[0]?.group === "session" ? "│ open runs" : null,
+    gone: null,
+    history: HISTORY_DIVIDER,
+  };
+  const dividers = tabs.map((item, i) => tabs[i - 1]?.group === item.group ? null : groupLabels[item.group]);
+  const { start, end, selectedName, showSelectedDivider, before, after } = tabWindow(names, band.index, inner, dividers);
+  const strip = ui.Box({
     key: `${KEY}:tabs`,
     gap: 1,
     children: [
-      t("tabs:before", start > 0 ? `← +${start}` : "←", { dimColor: true }),
-      ...runs.slice(start, end).flatMap((r, i) => {
+      t("tabs:before", before, { dimColor: true }),
+      ...tabs.slice(start, end).flatMap((item, i) => {
         const at = start + i;
-        const mark = runMark(r.status);
-        const name = clip(names[at]!, TAB_NAME_COLUMNS);
-        const finished = dividerAt !== null && at >= dividerAt;
+        const mark = runMark(item);
+        const selected = at === band.index;
+        const name = selected ? selectedName : fitCells(names[at]!, TAB_NAME_COLUMNS);
+        const finished = item.group === "history";
         // The selected run is a filled chip; the others are padded the same, so the strip does not shift. A
         // finished run is drawn dim, glyph and name, so history never reads as live work.
-        const tab = at === band.index
-          ? t(`tab:${r.id}`, ` ${mark.glyph} ${name} `, { backgroundColor: "suggestion", color: "inverseText", bold: true })
-          : t(`tab:${r.id}`, [
-            t(`tab:${r.id}:pad`, " "),
-            t(`tab:${r.id}:glyph`, mark.glyph, finished ? { dimColor: true } : { color: mark.role }),
-            t(`tab:${r.id}:name`, ` ${name} `, finished ? { dimColor: true } : {}),
+        const chip = selected
+          ? t(`tab:${item.id}`, ` ${mark.glyph} ${name} `, { backgroundColor: "suggestion", color: "inverseText", bold: true })
+          : t(`tab:${item.id}`, [
+            t(`tab:${item.id}:pad`, " "),
+            t(`tab:${item.id}:glyph`, mark.glyph, finished ? { dimColor: true } : { color: mark.role }),
+            t(`tab:${item.id}:name`, ` ${name} `, finished ? { dimColor: true } : {}),
           ]);
-        return at === dividerAt ? [t("tabs:history", HISTORY_DIVIDER, { dimColor: true }), tab] : [tab];
+        const divider = selected && !showSelectedDivider ? null : dividers[at];
+        return divider ? [t(`tabs:${item.group}`, divider, { dimColor: true }), chip] : [chip];
       }),
-      t("tabs:after", end < runs.length ? `+${runs.length - end} →` : "→", { dimColor: true }),
+      t("tabs:after", after, { dimColor: true }),
     ],
   });
 
-  const repo = plain(run.repoRoot?.split("/").filter(Boolean).at(-1) ?? "");
+  const repo = plain(tab.repoRoot?.split("/").filter(Boolean).at(-1) ?? "");
+  const status = plain(tab.run?.status ?? "").replaceAll("_", " ");
+  const about = [
+    repo,
+    tab.session ? plain(tab.session.state) : null,
+    status && (tab.session ? `run ${status}` : status),
+    tab.group === "gone" ? "session gone" : null,
+    tab.group === "history" ? "finished" : null,
+    problem ? "stale" : null,
+  ].filter(Boolean);
   const title = ui.Box({
     key: `${KEY}:title`,
     justifyContent: "space-between",
     gap: 2,
     children: [
       t("title:run", [
-        t("title:workflow", plain(run.workflowName), { bold: true }),
-        t("title:about", ` · ${[repo, plain(run.status).replaceAll("_", " "), band.finished ? "finished" : ""].filter(Boolean).join(" · ")}${problem ? " · stale" : ""}`, { dimColor: true }),
+        t("title:workflow", plain(tab.workflowName), { bold: true }),
+        t("title:about", ` · ${about.join(" · ")}`, { dimColor: true }),
       ], { wrap: "truncate" }),
       // The round as the dashboard says it, and the round the run is on when this is an earlier one.
       round
@@ -140,13 +159,13 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
         : null,
     ].filter(Boolean),
   });
-  const head = [tabs, t("gap:tabs", " "), title, t("gap:title", " ")];
+  const head = [strip, t("gap:tabs", " "), title, t("gap:title", " ")];
 
   if (!stages || stage === null) {
     if (!round && problem) return framed([...head, t("none", problem, { color: "error" })]);
-    const why = !round
-      ? "Loading this run…"
-      : `Round ${round.number} runs no stages${round.inspectorOnly ? " (GitHub Inspector only)" : ""}. Tab or r for another round.`;
+    let why = "No workflow run yet.";
+    if (round) why = `Round ${round.number} runs no stages${round.inspectorOnly ? " (GitHub Inspector only)" : ""}. Tab or r for another round.`;
+    else if (tab.run) why = band.detailLoaded ? "This run has no rounds yet." : "Loading this run…";
     return framed([...head, t("none", why, { dimColor: true })]);
   }
 

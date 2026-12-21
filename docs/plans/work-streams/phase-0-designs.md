@@ -58,3 +58,9 @@ Check additional surfaces such as settings search and separate layout variants a
 - Open a reviewable PR only after all rows and successor updates are complete. Its merge releases Phase 1. Phase 2 and Phase 3 retain their other merge waits. Later discoveries of a new view must receive the same five-way selection and plan update before that view is built.
 
 **Cross-phase audit.** D22 covers all eleven original views and every additional surface. D23 makes both the picks and the backlog edits mandatory. Every successor directly waits on this merge, including the foundation. The source's section 5 remains provisional until this task replaces it.
+
+## Completed outcome (2026-12-21)
+
+- Audited `main` after both Orca merges (`#2562`, `#2566`) and the planning merge (`#2563`), extending the 28-row floor to **30 views** by adding two companion layouts discovered in the repository: **Board drill-in rail** (`05-board-drill-in-rail`) and **Top bar & left-rail display settings** (`22-topbar-display-settings`).
+- Produced five distinct Orca Dark & Light designs for every view (ten for View 01 after adding five thin left-column alternatives per Jordan's review) under git-ignored `docs/mockups/work-streams/`.
+- Collected Jordan's explicit selection for all 30 views through `request_input`, extracted only the 30 self-contained winners into `docs/plans/work-streams/mockups/`, recorded the full selection ledger and decisions D27-D29 in [plan.md](plan.md), reconciled [phase-1-foundation.md](phase-1-foundation.md), [phase-2-dashboard.md](phase-2-dashboard.md), and [phase-3-automation.md](phase-3-automation.md), and updated and verified all three waiting backlog tasks.

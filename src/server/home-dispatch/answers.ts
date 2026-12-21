@@ -34,7 +34,7 @@ import {
   type ReviewShape,
 } from "./approval.ts";
 import { resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
-import { UNATTRIBUTED_ITEM_PREFIX } from "./inbox.ts";
+import { SESSION_ASK_PREFIX, UNATTRIBUTED_ITEM_PREFIX } from "./inbox.ts";
 import { canAnswerTask, canMessageTask, canReadTask, taskCanMessage } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -309,6 +309,10 @@ function answer(
     }
     if (body.action === "chat_first") return refuse(403, "mctl never starts a chat; chat_first is for the home session only");
   }
+
+  // A session-derived ask (a permission prompt on a pane, a state that needs input) has no review
+  // behind it: it is the dashboard's, and nothing is delivered for it from here.
+  if (body.reviewId.startsWith(SESSION_ASK_PREFIX)) return refuse(409, ANSWER_IN_DASHBOARD);
 
   const review = deps.registry.getReview(body.reviewId);
   const prior = receiptRow(body.reviewId);

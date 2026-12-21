@@ -1,6 +1,7 @@
 import {
   ACHIEVEMENTS_FLAG_ID,
   COPILOT_FLAG_ID,
+  GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
   INBOX_TITLE_BAR_FLAG_ID,
   RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
   WORKFLOW_MCP_AUTHORING_FLAG_ID,
@@ -10,6 +11,14 @@ import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
 export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
+  {
+    id: "github-kind-mapping-preview",
+    introducedIn: "2.8.0",
+    featureFlag: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+    title: "Turn GitHub issue labels into task kinds",
+    body: "GitHub Issues sources use labels to file bug fixes, feature work, and documentation tasks. Edit the rules under Advanced settings for each source.",
+    action: { label: "Open Task sources", target: "settings/task-sources" },
+  },
   {
     id: "resident-standing-instructions-preview",
     introducedIn: "2.8.0",

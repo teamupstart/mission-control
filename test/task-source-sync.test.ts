@@ -4,19 +4,24 @@ import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TaskSourceInstanceSchema, GithubIssuesConfigSchema, JiraConfigSchema, sameSourceRef } from "../src/shared/task-source.ts";
 import type { TaskCandidate, TaskSourceInstance, TaskSourceRef } from "../src/shared/task-source.ts";
-import { sourceContent } from "../src/shared/task-source-sync.ts";
+import type { TaskManagerStartupDeps } from "../src/server/tasks.ts";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
+import { localSourceContent, sourceContent } from "../src/shared/task-source-sync.ts";
 import { dependencyInputOf } from "../src/shared/task-dependency.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager, TaskDependencyError } = await import("../src/server/tasks.ts");
-const { getTask, listTasks, deleteTask, openDb, countTaskSourceSeen, inTransaction } = await import("../src/server/db.ts");
+const { getTask, listTasks, deleteTask, openDb, countTaskSourceSeen, inTransaction, deleteAppConfig } = await import("../src/server/db.ts");
 const { setTaskSourcesConfig } = await import("../src/server/task-sources/config.ts");
 const { ingestSweep } = await import("../src/server/task-sources/ingest.ts");
 const { refreshSourceTasks, sourceSyncReviews, resolveSourceSync } = await import("../src/server/task-sources/sync.ts");
 const { getSourceSync, saveSourceSync } = await import("../src/server/task-sources/sync-store.ts");
 const { TASK_SOURCES, readLinkedSource } = await import("../src/server/task-sources/index.ts");
 const { sweepOnce } = await import("../src/server/task-sources/sweeper.ts");
-const { ghLinkedIssueArgs } = await import("../src/server/task-sources/github-issues.ts");
+const { ghLinkedIssueArgs, candidateFrom } = await import("../src/server/task-sources/github-issues.ts");
+const { resolveDispatchModel, setHarnessesConfig } = await import("../src/server/harnesses.ts");
+const { resolveTaskWorkflowId } = await import("../src/server/workflows/config.ts");
 const { linkedJiraConfig } = await import("../src/server/task-sources/jira.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
@@ -553,4 +558,430 @@ test("a stored parent with a null url is unchanged when the source reports it wi
   const noUrl={sourceId:"s",externalId:"acme/demo#2"} as unknown as TaskSourceRef;
   assert.equal((await refresh(src,tasks,[{...candidate(),parent:noUrl}])).unchanged,1);
   assert.equal(getTask(task.id)!.updatedAt,before);
+});
+
+function githubIssue(src: TaskSourceInstance, number: number, names: string[]) {
+  return candidateFrom({
+    number, title: `Issue ${number}`, body: "Remote details", url: candidate(number).ref.url,
+    labels: names.map(name => ({ name })),
+  }, GithubIssuesConfigSchema.parse(src.config), {
+    sourceId: src.id, repoRoot: src.repoRoot, signal: new AbortController().signal,
+  })!;
+}
+
+async function importGitHubIssues(
+  source: Partial<TaskSourceInstance> = {},
+  labels: string[][] = [[]],
+  missionTools: TaskManagerStartupDeps["missionTools"] = async () => ({ available: true, reason: null }),
+) {
+  const src = TaskSourceInstanceSchema.parse({
+    id: "s", kind: "github-issues", repoRoot: "/repo", keepUpdated: true,
+    config: { copyLabels: false }, ...source,
+  });
+  setTaskSourcesConfig({ sources: [src] });
+  const registry = new Registry();
+  const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, { missionTools });
+  const items = labels.map((names, index) => githubIssue(src, index + 1, names));
+  const result = await ingestSweep(src, { items, error: null }, tasks, {
+    resolveRepoRoot: async () => ({ ok: true, repoRoot: "/repo" }),
+  });
+  assert.equal(result.filed, items.length, JSON.stringify(result.refused));
+  const imported = items.map(item => tasks.list().find(task => task.source?.externalId === item.ref.externalId)!);
+  return { src, tasks, registry, imported };
+}
+
+test("GitHub classification follows labels, kind defaults and the captured source fallback without recreating tasks", async (t) => {
+  setHarnessesConfig({ kindDefaults: { bugfix: { agent: "codex", model: "gpt-5.4" } } });
+  t.after(() => setHarnessesConfig({ kindDefaults: { bugfix: { agent: null, model: null } } }));
+  const defaults = TaskSourceInstanceSchema.parse({ id: "s", kind: "github-issues", repoRoot: "/repo",
+    defaults: { kind: "document", labels: ["triage"] } }).defaults;
+  const { src, tasks, imported: [bug, plain] } = await importGitHubIssues({ defaults }, [["BUG"], []]);
+  assert.equal(bug!.kind, "bugfix");
+  assert.equal(bug!.agent, "codex");
+  assert.equal(bug!.workflowId, resolveTaskWorkflowId(undefined, "bugfix"));
+  assert.equal(bug!.model, null);
+  assert.equal(resolveDispatchModel(bug!.agent, bug!.model, null, bug!.kind), "gpt-5.4");
+  assert.deepEqual(bug!.labels, ["triage"]);
+  assert.equal(plain!.kind, "document");
+
+  const changed = { ...src, defaults: { ...src.defaults, kind: "ship" as const } };
+  setTaskSourcesConfig({ sources: [changed] });
+  const switched = [githubIssue(changed, 1, []), githubIssue(changed, 2, ["bug"])];
+  assert.equal((await ingestSweep(changed, { items: switched, error: null }, tasks)).alreadySeen, 2);
+  assert.equal((await refresh(changed, tasks, switched)).updated, 2);
+  assert.equal(getTask(bug!.id)!.kind, "document");
+  assert.equal(getTask(bug!.id)!.workflowId, resolveTaskWorkflowId(undefined, "document"));
+  const promoted = getTask(plain!.id)!;
+  assert.equal(promoted.kind, "bugfix");
+  assert.equal(promoted.workflowId, bug!.workflowId);
+  assert.equal(promoted.agent, "codex");
+  assert.equal(resolveDispatchModel(promoted.agent, promoted.model, null, promoted.kind), "gpt-5.4");
+  assert.equal(promoted.backlogRank, plain!.backlogRank);
+  assert.equal(listTasks().length, 2);
+  assert.equal((await refresh(changed, tasks, switched)).unchanged, 2);
+});
+
+test("reordering rules and removing the winning label automatically refresh the same GitHub task", async () => {
+  const labels = ["bug", "documentation"];
+  const { src, tasks, imported: [task] } = await importGitHubIssues({}, [labels]);
+  assert.equal(task!.kind, "bugfix");
+  const config = GithubIssuesConfigSchema.parse(src.config);
+  const reordered = {
+    ...src, config: { ...config, kindMapping: { ...config.kindMapping, rules: [...config.kindMapping.rules].reverse() } },
+  };
+  setTaskSourcesConfig({ sources: [reordered] });
+  assert.deepEqual(await refresh(reordered, tasks, [githubIssue(reordered, 1, labels)]),
+    { updated: 1, unchanged: 0, conflicted: 0, skipped: 0 });
+  assert.equal(getTask(task!.id)!.kind, "document");
+  assert.equal(getSourceSync(task!.id)!.baseline!.kind, "document");
+
+  assert.deepEqual(await refresh(reordered, tasks, [githubIssue(reordered, 1, ["bug"])]),
+    { updated: 1, unchanged: 0, conflicted: 0, skipped: 0 });
+  assert.equal(getTask(task!.id)!.kind, "bugfix");
+  assert.equal(getSourceSync(task!.id)!.baseline!.kind, "bugfix");
+  assert.deepEqual(listTasks().map(item => item.id), [task!.id]);
+});
+
+test("kind refresh protects local pins, reports conflicts, and invalidates reviews after rule edits", async () => {
+  const { src, tasks, imported: [task] } = await importGitHubIssues({}, [["BUG"]]);
+  assert.ok((await tasks.update(task!.id, { kind: "document", workflowId: null, model: "local-model" })).ok);
+  assert.equal((await refresh(src, tasks, [githubIssue(src, 1, ["feature"])])).conflicted, 1);
+  const review = sourceSyncReviews([src])[0]!;
+  assert.equal(review.local.kind, "document");
+  assert.equal(review.remote?.kind, "ship");
+  assert.deepEqual(review.conflicts, ["kind"]);
+
+  const config = GithubIssuesConfigSchema.parse(src.config);
+  const changed = { ...src, config: { ...config, kindMapping: { enabled: true, rules: [{ label: "feature", kind: "scout" }] } } };
+  setTaskSourcesConfig({ sources: [changed] });
+  const originalBaseline = getSourceSync(task!.id)!.baseline;
+  const viewAfterEdit = sourceSyncReviews([changed])[0]!;
+  assert.equal(viewAfterEdit.remote, null);
+  assert.deepEqual(viewAfterEdit.conflicts, []);
+  for (const version of [review.version, viewAfterEdit.version]) {
+    assert.equal((await resolveSourceSync(changed, task!.id, version, "source", tasks)).ok, false);
+  }
+  assert.equal(getTask(task!.id)!.kind, "document");
+  assert.deepEqual(getSourceSync(task!.id)!.baseline, originalBaseline);
+
+  const paused = { ...src, config: { ...config, kindMapping: { ...config.kindMapping, enabled: false } } };
+  setTaskSourcesConfig({ sources: [paused] });
+  assert.equal(sourceSyncReviews([paused])[0]!.remote, null);
+  assert.equal((await resolveSourceSync(paused, task!.id, review.version, "source", tasks)).ok, false);
+  assert.equal((await refresh(paused, tasks, [githubIssue(paused, 1, ["bug"])])).unchanged, 1);
+  assert.equal(getTask(task!.id)!.kind, "document");
+
+  setTaskSourcesConfig({ sources: [changed] });
+  assert.equal((await refresh(changed, tasks, [githubIssue(changed, 1, ["feature"])])).conflicted, 1);
+  const current = sourceSyncReviews([changed])[0]!;
+  assert.equal(current.remote?.kind, "scout");
+  assert.ok((await resolveSourceSync(changed, task!.id, current.version, "local", tasks)).ok);
+  assert.equal((await refresh(changed, tasks, [githubIssue(changed, 1, ["feature"])])).unchanged, 1);
+
+  const another = githubIssue(changed, 1, []);
+  assert.equal((await refresh(changed, tasks, [another])).conflicted, 1);
+  assert.ok((await resolveSourceSync(changed, task!.id, sourceSyncReviews([changed])[0]!.version, "source", tasks)).ok);
+  const resolved = getTask(task!.id)!;
+  assert.equal(resolved.kind, "ship");
+  assert.equal(resolved.workflowId, null);
+  assert.equal(resolved.model, "local-model");
+  assert.equal(resolved.agent, task!.agent);
+});
+
+test("pausing and re-enabling identical rules retires the old kind proposal until the next sweep", async () => {
+  const { src, tasks, imported: [task] } = await importGitHubIssues({}, [["bug"]]);
+  assert.ok((await tasks.update(task!.id, { kind: "document" })).ok);
+  const remote = githubIssue(src, 1, ["feature"]);
+  assert.equal((await refresh(src, tasks, [remote])).conflicted, 1);
+  const review = sourceSyncReviews([src])[0]!;
+  assert.deepEqual(review.conflicts, ["kind"]);
+  const before = getSourceSync(task!.id)!;
+
+  const config = GithubIssuesConfigSchema.parse(src.config);
+  const paused = { ...src, config: { ...config, kindMapping: { ...config.kindMapping, enabled: false } } };
+  setTaskSourcesConfig({ sources: [paused] });
+  setTaskSourcesConfig({ sources: [src] });
+  const resumed = sourceSyncReviews([src])[0]!;
+  assert.deepEqual(resumed.conflicts, []);
+  assert.equal(resumed.remote, null);
+  assert.equal((await resolveSourceSync(src, task!.id, review.version, "source", tasks)).ok, false);
+  assert.equal(getTask(task!.id)!.kind, "document");
+  assert.deepEqual(getSourceSync(task!.id)!.baseline, before.baseline);
+
+  assert.equal((await refresh(src, tasks, [remote])).conflicted, 1);
+  const fresh = sourceSyncReviews([src])[0]!;
+  assert.deepEqual(fresh.conflicts, ["kind"]);
+  assert.ok((await resolveSourceSync(src, task!.id, fresh.version, "source", tasks)).ok);
+  assert.equal(getTask(task!.id)!.kind, "ship");
+});
+
+test("an enabled rule edit leaves a brief conflict actionable while retiring its stale kind proposal", async () => {
+  const { src, tasks, imported: [task] } = await importGitHubIssues({}, [["bug"]]);
+  const localBrief = { title: "Local title", intent: "Local investigation notes" };
+  assert.ok((await tasks.update(task!.id, { ...localBrief, kind: "document" })).ok);
+  const remote = { ...githubIssue(src, 1, ["feature"]), title: "Upstream title", intent: "Upstream details" };
+  assert.equal((await refresh(src, tasks, [remote])).conflicted, 1);
+  const originalReview = sourceSyncReviews([src])[0]!;
+  assert.deepEqual(originalReview.conflicts, ["brief", "kind"]);
+  assert.equal(originalReview.remote?.kind, "ship");
+  const originalKind = getSourceSync(task!.id)!.baseline!.kind;
+  assert.equal(originalKind, "bugfix");
+  const config = GithubIssuesConfigSchema.parse(src.config);
+  const changed = {
+    ...src, config: { ...config, kindMapping: { enabled: true, rules: [{ label: "feature", kind: "scout" }] } },
+  };
+  setTaskSourcesConfig({ sources: [changed] });
+
+  const briefReview = sourceSyncReviews([changed])[0]!;
+  assert.deepEqual(briefReview.conflicts, ["brief"]);
+  assert.equal(briefReview.remote?.title, remote.title);
+  assert.equal(briefReview.remote?.intent, remote.intent);
+  assert.ok((await resolveSourceSync(changed, task!.id, briefReview.version, "source", tasks)).ok);
+  const updated = getTask(task!.id)!;
+  assert.equal(updated.title, remote.title);
+  assert.equal(updated.intent, remote.intent);
+  assert.equal(updated.kind, "document");
+  const accepted = getSourceSync(task!.id)!;
+  assert.equal(accepted.baseline!.title, remote.title);
+  assert.equal(accepted.baseline!.intent, remote.intent);
+  assert.equal(accepted.baseline!.kind, originalKind);
+  assert.equal(accepted.pending, null);
+});
+
+test("TaskManager refuses a source kind change without kind provenance before persisting content", async (t) => {
+  const { tasks, imported: [task] } = await importGitHubIssues();
+  const stored = getTask(task!.id);
+  const before = getSourceSync(task!.id);
+  const local = localSourceContent(task!, null, true);
+  const persist = t.mock.fn();
+  const result = await tasks.applySourceContent(task!.id, task!.source!, local, {
+    ...local, title: "Updated source title", kind: "bugfix",
+  }, persist, () => true);
+
+  assert.deepEqual(result, { ok: false, kindRefusal: true, error: "the source did not supply kind provenance" });
+  assert.equal(persist.mock.callCount(), 0);
+  assert.deepEqual(getTask(task!.id), stored);
+  assert.deepEqual(getSourceSync(task!.id), before);
+});
+
+test("kind preparation refusal reports the reason and preserves the task and accepted baseline", async () => {
+  const reason = "Mission Control tools are unavailable";
+  const { src, tasks, imported: [task] } = await importGitHubIssues({}, [[]],
+    async () => ({ available: false, reason }));
+  const local = getTask(task!.id);
+  const before = getSourceSync(task!.id)!;
+  const remote = { ...githubIssue(src, 1, ["bug"]), title: "Updated source title" };
+  assert.deepEqual(await refresh(src, tasks, [remote]), { updated: 0, unchanged: 0, conflicted: 0, skipped: 1 });
+  assert.deepEqual(getTask(task!.id), local);
+  const after = getSourceSync(task!.id)!;
+  assert.deepEqual(after.baseline, before.baseline);
+  assert.deepEqual(after.kindDefaults, before.kindDefaults);
+  assert.equal(after.appliedAt, before.appliedAt);
+  assert.equal(sourceSyncReviews([src])[0]!.error,
+    `The source's task kind could not be applied: ${reason}. The task was kept as it is.`);
+});
+
+test("invalid Skills settings refuse a mapped plan kind and preserve the accepted baseline", async (t) => {
+  const config = GithubIssuesConfigSchema.parse({
+    copyLabels: false, kindMapping: { rules: [{ label: "proposal", kind: "plan" }] },
+  });
+  const { src, tasks, imported: [task] } = await importGitHubIssues({ config });
+  const local = getTask(task!.id);
+  const before = getSourceSync(task!.id)!;
+  openDb().prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+    .run(APP_CONFIG_ENTRIES.skills.key, JSON.stringify({ planStorage: "invalid" }));
+  t.after(() => deleteAppConfig(APP_CONFIG_ENTRIES.skills));
+
+  const remote = { ...githubIssue(src, 1, ["proposal"]), title: "Proposed plan" };
+  assert.deepEqual(await refresh(src, tasks, [remote]), { updated: 0, unchanged: 0, conflicted: 0, skipped: 1 });
+  assert.deepEqual(getTask(task!.id), local);
+  const after = getSourceSync(task!.id)!;
+  assert.deepEqual(after.baseline, before.baseline);
+  assert.deepEqual(after.kindDefaults, before.kindDefaults);
+  assert.match(sourceSyncReviews([src])[0]!.error ?? "", /The source's task kind could not be applied: Stored Skills settings are invalid/);
+});
+
+test("Use source reports a kind preparation refusal and preserves the pending review and baseline", async () => {
+  const reason = "Mission Control tools are unavailable";
+  const { src, tasks, imported: [task] } = await importGitHubIssues({}, [[]],
+    async () => ({ available: false, reason }));
+  assert.ok((await tasks.update(task!.id, { kind: "document" })).ok);
+  assert.equal((await refresh(src, tasks, [githubIssue(src, 1, ["bug"])])).conflicted, 1);
+  const review = sourceSyncReviews([src])[0]!;
+  assert.deepEqual(review.conflicts, ["kind"]);
+  assert.equal(review.remote?.kind, "bugfix");
+  const local = getTask(task!.id);
+  const before = getSourceSync(task!.id)!;
+
+  assert.deepEqual(await resolveSourceSync(src, task!.id, review.version, "source", tasks), {
+    ok: false, error: `The source's task kind could not be applied: ${reason}. The task was kept as it is.`,
+  });
+  assert.deepEqual(getTask(task!.id), local);
+  assert.deepEqual(getSourceSync(task!.id), before);
+  assert.deepEqual(sourceSyncReviews([src])[0], review);
+});
+
+test("a task that starts during kind preparation keeps its local kind and accepted baseline", async () => {
+  const entered = deferred();
+  const resume = deferred();
+  const { src, tasks, registry, imported: [task] } = await importGitHubIssues({}, [[]], async () => {
+    entered.resolve();
+    await resume.promise;
+    return { available: true, reason: null };
+  });
+  const before = getSourceSync(task!.id)!;
+  const result = refresh(src, tasks, [{ ...githubIssue(src, 1, ["bug"]), title: "Updated source title" }]);
+  try {
+    const reachedProbe = await Promise.race([entered.promise.then(() => true), result.then(() => false)]);
+    assert.equal(reachedProbe, true, "kind preparation reached the tools probe before refresh settled");
+    registry.upsertTask({ ...task!, status: "running", dispatchedAt: Date.now() });
+  } finally {
+    resume.resolve();
+  }
+  assert.deepEqual(await result, { updated: 0, unchanged: 0, conflicted: 0, skipped: 1 });
+  const running = getTask(task!.id)!;
+  assert.equal(running.status, "running");
+  assert.equal(running.kind, task!.kind);
+  assert.equal(running.workflowId, task!.workflowId);
+  assert.equal(running.title, task!.title);
+  const after = getSourceSync(task!.id)!;
+  assert.deepEqual(after.baseline, before.baseline);
+  assert.deepEqual(after.kindDefaults, before.kindDefaults);
+  assert.equal(after.appliedAt, before.appliedAt);
+});
+
+test("a mapping edit during kind preparation preserves the task and accepted baseline", async () => {
+  const entered = deferred();
+  const resume = deferred();
+  const { src, tasks, imported: [task] } = await importGitHubIssues({}, [[]], async () => {
+    entered.resolve();
+    await resume.promise;
+    return { available: true, reason: null };
+  });
+  const before = getSourceSync(task!.id)!;
+  const local = getTask(task!.id);
+  const config = GithubIssuesConfigSchema.parse(src.config);
+  const edited = {
+    ...src,
+    config: { ...config, kindMapping: { enabled: true, rules: [{ label: "bug", kind: "document" }] } },
+  };
+  const result = refresh(src, tasks, [{ ...githubIssue(src, 1, ["bug"]), title: "Updated source title" }]);
+  try {
+    const reachedProbe = await Promise.race([entered.promise.then(() => true), result.then(() => false)]);
+    assert.equal(reachedProbe, true, "kind preparation reached the tools probe before refresh settled");
+    setTaskSourcesConfig({ sources: [edited] });
+  } finally {
+    resume.resolve();
+  }
+
+  assert.deepEqual(await result, { updated: 0, unchanged: 0, conflicted: 0, skipped: 1 });
+  assert.deepEqual(getTask(task!.id), local);
+  const after = getSourceSync(task!.id)!;
+  assert.deepEqual(after.baseline, before.baseline);
+  assert.deepEqual(after.kindDefaults, before.kindDefaults);
+  assert.equal(after.appliedAt, before.appliedAt);
+
+  assert.equal((await refresh(edited, tasks, [githubIssue(edited, 1, ["bug"])])).updated, 1);
+  assert.equal(getTask(task!.id)!.kind, "document");
+  assert.equal(getSourceSync(task!.id)!.baseline!.kind, "document");
+});
+
+test("legacy GitHub adoption without a saved baseline proposes kind only when a rule matches", async () => {
+  const { src, tasks, imported: [matched, unmatched] } = await importGitHubIssues({}, [[], []]);
+  assert.ok((await tasks.update(unmatched!.id, { kind: "document" })).ok);
+  const clearHistory = openDb().prepare("DELETE FROM task_source_sync WHERE task_id = ?");
+  clearHistory.run(matched!.id);
+  clearHistory.run(unmatched!.id);
+  const items = [
+    { ...githubIssue(src, 1, ["BUG"]), title: "Matched legacy issue" },
+    { ...githubIssue(src, 2, ["Type: Bug"]), title: "Unmatched legacy issue" },
+  ];
+  assert.deepEqual(await refresh(src, tasks, items), { updated: 0, unchanged: 0, conflicted: 2, skipped: 0 });
+  assert.equal(getTask(matched!.id)!.kind, "ship");
+  assert.equal(getTask(unmatched!.id)!.kind, "document");
+
+  const reviews = sourceSyncReviews([src]);
+  const matchedReview = reviews.find(review => review.taskId === matched!.id)!;
+  const unmatchedReview = reviews.find(review => review.taskId === unmatched!.id)!;
+  assert.equal(matchedReview.adoption, true);
+  assert.equal(unmatchedReview.adoption, true);
+  assert.deepEqual(matchedReview.conflicts, ["brief", "priority", "labels", "dependencies", "kind"]);
+  assert.deepEqual(unmatchedReview.conflicts, ["brief", "priority", "labels", "dependencies"]);
+  assert.equal(matchedReview.remote?.kind, "bugfix");
+
+  for (const review of [matchedReview, unmatchedReview]) {
+    assert.equal((await resolveSourceSync(src, review.taskId, review.version, "source", tasks)).ok, true);
+    assert.equal(getSourceSync(review.taskId)!.origin, "imported");
+    assert.equal(getTask(review.taskId)!.title, review.remote!.title);
+  }
+  assert.equal(getTask(matched!.id)!.kind, "bugfix");
+  assert.equal(getTask(unmatched!.id)!.kind, "document");
+  assert.equal(getSourceSync(matched!.id)!.baseline!.kind, "bugfix");
+  assert.equal(getSourceSync(unmatched!.id)!.baseline!.kind, undefined);
+});
+
+test("old GitHub imports need kind review for existing matches and keep local choices when unlabeled", async () => {
+  const { src, tasks, imported: [matched, plain] } = await importGitHubIssues({}, [[], []]);
+  for (const task of [matched!, plain!]) {
+    const record = getSourceSync(task.id)!;
+    delete record.kindDefaults;
+    delete record.baseline!.kind;
+    saveSourceSync(task.id, src.id, record);
+  }
+  const items = [githubIssue(src, 1, ["bug"]), githubIssue(src, 2, [])];
+  await tasks.update(plain!.id, { kind: "document" });
+  const result = await refresh(src, tasks, items);
+  assert.equal(result.conflicted, 1);
+  assert.equal(result.unchanged, 1);
+  assert.equal(getTask(plain!.id)!.kind, "document");
+  assert.equal(getTask(matched!.id)!.kind, "ship");
+  const review = sourceSyncReviews([src]).find(item => item.taskId === matched!.id)!;
+  assert.deepEqual(review.conflicts, ["kind"]);
+  assert.ok((await resolveSourceSync(src, matched!.id, review.version, "source", tasks)).ok);
+  assert.equal(getTask(matched!.id)!.kind, "bugfix");
+  assert.equal(getTask(matched!.id)!.workflowId, matched!.workflowId);
+});
+
+test("kind mapping does not rewrite running, completed, or pushed tasks, or affect Jira refresh", async () => {
+  const { src, tasks, registry, imported: [running, completed] } = await importGitHubIssues({}, [[], []]);
+  registry.upsertTask({ ...running!, status: "running", dispatchedAt: Date.now() });
+  registry.upsertTask({ ...completed!, status: "done", dispatchedAt: Date.now() });
+  const pushed = mkTask({ id: "new-push", kind: "document", source: null });
+  registry.upsertTask(pushed);
+  assert.ok(tasks.attachSource(pushed.id, candidate(3).ref).ok);
+  const items = [1, 2, 3].map(number => githubIssue(src, number, ["BUG"]));
+  assert.equal((await refresh(src, tasks, items)).updated, 0);
+  assert.deepEqual([running!, completed!, pushed].map(task => getTask(task.id)!.kind), ["ship", "ship", "document"]);
+
+  const jira = TaskSourceInstanceSchema.parse({ id: "s", kind: "jira", repoRoot: "/repo",
+    keepUpdated: true, config: { site: "acme.atlassian.net", jql: "project = MC" } });
+  setTaskSourcesConfig({ sources: [jira] });
+  const initial = { ...candidate(4), labels: ["bug"] };
+  await ingestSweep(jira, { items: [initial], error: null }, tasks, {
+    resolveRepoRoot: async () => ({ ok: true, repoRoot: "/repo" }),
+  });
+  const task = tasks.list().find(task => task.source?.externalId === initial.ref.externalId)!;
+  assert.equal(task.kind, "ship");
+  assert.equal((await refresh(jira, tasks, [{ ...initial, kind: "bugfix", labels: ["bug", "new"] }])).updated, 1);
+  assert.equal(getTask(task.id)!.kind, "ship");
+});
+
+test("a disabled mapping uses the source kind and an enabled mapping keeps the source's agent pin", async () => {
+  const defaults = TaskSourceInstanceSchema.parse({ id: "s", kind: "github-issues", repoRoot: "/repo",
+    defaults: { kind: "document", agent: "pi", labels: ["bug"] } }).defaults;
+  const { src, tasks, imported: [task] } = await importGitHubIssues({
+    defaults, config: { copyLabels: true, kindMapping: { enabled: false } },
+  }, [["bug"]]);
+  assert.equal(task!.kind, "document");
+  assert.deepEqual(task!.labels, ["bug"]);
+  assert.equal((await refresh(src, tasks, [githubIssue(src, 1, ["bug"])])).unchanged, 1);
+
+  const active = { ...src, config: GithubIssuesConfigSchema.parse({ copyLabels: true }) };
+  setTaskSourcesConfig({ sources: [active] });
+  assert.equal((await refresh(active, tasks, [githubIssue(active, 1, ["bug"])])).updated, 1);
+  const updated = getTask(task!.id)!;
+  assert.equal(updated.kind, "bugfix");
+  assert.equal(updated.agent, "pi");
+  assert.equal(updated.workflowId, resolveTaskWorkflowId(undefined, "bugfix"));
+  assert.deepEqual(updated.labels, ["bug"]);
 });

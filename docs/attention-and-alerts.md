@@ -56,6 +56,11 @@ obligation:
    ownerless leftovers, unknown-repository folders, or stuck holding entries). Counts `1` in
    **to answer** while issues remain and no read-only Q&A investigation is in flight, and
    auto-withdraws as soon as the last item is resolved.
+   With [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview) enabled,
+   **Dismiss** hides just the displayed cases. Use a row's **Dismiss** or **Dismiss selected**
+   for a subset. The Inbox and desktop count one ask while any case is visible and zero when
+   all are hidden. **Show in Inbox** in Settings > Worktrees reverses a dismissal. The Inbox
+   category can still hide the whole group.
 12. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
@@ -170,10 +175,8 @@ With Voice enabled, the footer of an open report or Stuck row lists the
 
 ### Agent reports
 
-An agent can post a report with the
-[`post_report`](sessions.md#agent-reports) tool when it has finished something you need to read in
-order to act. The tool returns at once and the agent carries on: a report is not a question and
-nothing waits on it.
+An agent can post a report with the [`post_report`](sessions.md#agent-reports) tool.
+The tool returns at once so the agent can carry on.
 
 - **Reports** in the inbox lists every report waiting to be read, one row per agent, agents in
   the order of their oldest report. A resident is one agent across all of its runs. Each report's
@@ -275,7 +278,7 @@ Three controls:
 
 - **Report guidance.** Settings > **Reports** holds the text that tells agents when to post a
   report, in a box with **Save** and **Reset to default**, up to 2,000 characters. It replaces
-  only the when-to-report sentence of `post_report`'s description; the rest (progress goes to
+  only the editable guidance in `post_report`'s description. The rest (unsolicited progress goes to
   `report_status`, and anything urgent or anything you must decide is a question) is fixed and
   shown beneath the box. A session reads the guidance once, when its Mission Control tools
   start, so a change reaches sessions started afterwards and a session already running keeps the
@@ -578,7 +581,7 @@ back only when it reports something new, and what counts as new depends on the r
 | Stuck | a different rule fires, what it found changes (another open task, a different number of open queue items, a new round or status of the parked run, a different number of unpushed commits), or the session moved and then stalled again, or Foreman escalated again, even with the same words; minutes passing do not count |
 | Did not fit | the provider refuses another turn as too long |
 | Stuck finalizations | the finalization stops on a different error |
-| Worktree cleanup | a new flagged worktree arrives, a skip reason or cleanable state changes, or a read-only Q&A answer returns |
+| Worktree cleanup | In the recovery preview, a new case appears, you reopen a case, or a dismissed case meets the [rules for a new occurrence](worktrees-and-checks.md#when-a-dismissed-cleanup-case-returns). With the preview off, a new flagged worktree arrives, a skip reason or cleanable state changes, or a read-only Q&A answer returns |
 
 A question's own **Dismiss**, on its card, is a different button: it resolves the question and
 tells the agent it was dismissed. The row's **Dismiss** hides the questions from the inbox and

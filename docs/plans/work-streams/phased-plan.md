@@ -1,6 +1,6 @@
 # Work streams delivery map
 
-Group tasks across repositories, keep attention visible and archive finished work. The first usable release is the Phase 2 dashboard behind the `work-streams` preview. Phase 3 extends that release to automation. This planning change contains no implementation or design selections.
+Group tasks across repositories, keep attention visible and archive finished work. The first usable release is the Phase 2 dashboard behind the `work-streams` preview. Phase 3 extends that release to automation. Phase 0 design selection completed on 2026-12-21 with all 30 Orca Dark & Light winners published in `docs/plans/work-streams/mockups/` and all three waiting successor intents updated; merging the Phase 0 change releases Phase 1.
 
 [Product plan](plan.md) · [Design gate](phase-0-designs.md) · [Foundation](phase-1-foundation.md) · [Dashboard](phase-2-dashboard.md) · [Automation](phase-3-automation.md)
 
@@ -15,7 +15,7 @@ Both are direct prerequisites on every row so the mock-ups and shipped UI use th
 
 | Phase and task suffix | Additional direct merges | Result that unlocks the next step | Gross production lines |
 |---|---|---|---:|
-| [0 · Operator-selected Orca designs](phase-0-designs.md) | None | A pick for every view, selected files and revised plan merged, all three waiting intents verified | 0 |
+| [0 · Operator-selected Orca designs](phase-0-designs.md) | None | **Selections complete (2026-12-21); merge required to release Phase 1:** 30 picks published in `mockups/`, selected files and revised plan merged (D27-D29), all three waiting intents verified | 0 |
 | [1 · Membership and lifecycle](phase-1-foundation.md) | 0 | Complete daemon contract and automatic inheritance, gated, no dashboard workflow yet | 2,000–3,100 |
 | [2 · Dashboard and voice](phase-2-dashboard.md) | 0, 1 | First usable preview, including spoken selection | 2,100–3,300 |
 | [3 · Automation and command line](phase-3-automation.md) | 0, 2 | Agents, CLI, scheduled and imported work, palette provider | 1,100–1,900 |
@@ -39,9 +39,9 @@ The 471-line source at [#2520](https://github.com/teamupstart/mission-control/pu
 
 | Owner | Decisions and acceptance boundary |
 |---|---|
-| 0 | D22, D23. Jordan picks every view, including later settings. The picks replace section 5 placeholders and constrain every successor. |
-| 1 | D1, D2, D4–D8, D13, D15, D16, D18, D19, D21. One mutable membership, lifecycle rules, names and colours, history, completion and inherited reopen. Own automatic assignment on all current paths. |
-| 2 | D3, D9–D11, D14, D17, D20, D25, D26. First usable release, dashboard interactions, attention, navigation to All across filters and voice selection of an existing stream or Default. |
+| 0 | D22, D23, D27-D29. Jordan picked all 30 views (including thin 44px left-column rail, clean Session detail without chip, and expandable completed history). Winners published under `mockups/` and all three successors updated. |
+| 1 | D1, D2, D4-D8, D13, D15, D16, D18, D19, D21, D29. One mutable membership, lifecycle rules, names and colours, history, completion, inherited reopen, and on-demand `GET /api/work-streams/:id/tasks` archived history read. Own automatic assignment on all current paths. |
+| 2 | D3 (superseded by D27), D9-D11, D14, D17, D20, D25-D28. First usable release: 44px left-column hover-expand rail, neutral hairline card markers, clean Session detail with toolbar/context Move, collapsible Completed history accordions, voice selection, and fleet-wide attention. |
 | 3 | D12, D24. Expose agent choice with operator-only lifecycle, CLI and automation controls, block referenced deletion and show what to reassign. Consume Phase 1 inheritance and access policy. |
 
 ### Contract corrections

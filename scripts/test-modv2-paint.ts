@@ -23,6 +23,7 @@ import {
   createFakeDaemon,
 } from "../test/helpers/home-dispatch-fakes.ts";
 import { besideColumns, packButtons, repoSetupRowModel, ROW_INDENT } from "../src/modv2/hooks/repo-setup-row.ts";
+import { bandWidth, waitForPaint } from "./modv2-paint-screen.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PLUGIN_DIR = resolve(ROOT, "dist/modv2/mission-controller");
@@ -83,7 +84,7 @@ const unsetInherited = (): string[] =>
 
 const tmux = (...args: string[]) => spawnSync("tmux", ["-S", SOCKET, "-f", "/dev/null", ...args], { encoding: "utf8" });
 
-/** The screen as painted, waiting until the row's last button has drawn and the screen holds still. */
+/** The screen as painted, waiting until the banner and the row's last button have drawn and the screen holds still. */
 async function paint(width: number, port: number): Promise<string[]> {
   const session = `w${width}`;
   tmux("kill-session", "-t", session);
@@ -92,27 +93,16 @@ async function paint(width: number, port: number): Promise<string[]> {
     `MISSION_PORT=${port}`, `MISSION_API_TOKEN=${FAKE_TOKEN}`,
     "claude", "--plugin-dir", PLUGIN_DIR);
   if (started.status !== 0) throw new Error(`tmux could not start Claude Code: ${started.stderr.trim()}`);
-  const deadline = Date.now() + PAINT_DEADLINE_MS;
-  let last = "";
   try {
-    while (Date.now() < deadline) {
-      await sleep(1000);
-      const screen = tmux("capture-pane", "-t", session, "-p").stdout;
-      if (screen.includes(painted(labels.at(-1)!)) && screen === last) return screen.split("\n");
-      last = screen;
-    }
-    throw new Error(`the row did not paint within ${PAINT_DEADLINE_MS / 1000} s. The screen was:\n${last}`);
+    return await waitForPaint({
+      capture: () => tmux("capture-pane", "-t", session, "-p").stdout,
+      lastButton: painted(labels.at(-1)!),
+      deadlineMs: PAINT_DEADLINE_MS,
+      pause: () => sleep(1000),
+    });
   } finally {
     tmux("kill-session", "-t", session);
   }
-}
-
-/** The band's width, from the banner card Claude Code painted across it. */
-function bandWidth(screen: string[]): number {
-  const top = screen.find((line) => line.startsWith("╭"));
-  if (!top) throw new Error("no banner card was painted, so the band's width is unknown");
-  // Box-drawing characters are one UTF-16 unit and one column each.
-  return top.slice(0, top.indexOf("╮") + 1).length;
 }
 
 /** The painted rows of the setup row: from the line's first row to the row of its last button. */

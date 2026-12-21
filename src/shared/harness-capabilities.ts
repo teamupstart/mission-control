@@ -893,6 +893,10 @@ export type HarnessCapabilities = HarnessCapabilitiesBase & ModelDiscoverySpec;
 export const CLAUDE_SKILLS: SkillsSpec & { reloadCommand: string } = {
   reloadCommand: "/reload-skills",
   reloadIdleSource: "hooks",
+  // Terminal sessions take `/reload-skills` via the pane reloader. Embedded SDK sessions watch
+  // their `--add-dir` / skills folders live (measured on Claude Code 2.1.341+) and never receive
+  // keystroke or turn-injected `/reload-skills` commands.
+  reloadRuntimes: ["terminal"],
   // The shipped spelling, unchanged: a skill is a slash command, and the bare command
   // submits. Claude also verifies its own submits (`pastePlaceholder` is non-null here),
   // so this line does not have to survive a single unverified Enter the way Codex's does.
@@ -1357,6 +1361,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     skills: {
       reloadCommand: "/reload",
       reloadIdleSource: "transcript",
+      // Embedded Pi's SDK `prompt()` runs only extension commands, not `/reload`, so only
+      // terminal Pi sessions receive the reload nudge (`sessionSkills.delivery.sdk.liveReload: false`).
+      reloadRuntimes: ["terminal"],
       // Verified against pi 0.81.0: a skill is a NAMESPACED slash command, `/skill:<name>`
       // (its own completion menu offers `skill:probe-echo` for a skill named
       // `probe-echo`), and the bare command submits - pi's completion menu opens on typed
@@ -2044,6 +2051,40 @@ export function supportsSdkSkillInvocation(agent: AgentType, name: string): bool
  */
 export function skillsAgents(): AgentType[] {
   return AGENT_TYPES.filter((a) => !!HARNESS_CAPABILITIES[a].skills?.reloadCommand);
+}
+
+/**
+ * The reload command owed to a live session on `(agent, runtime)`, or null when this runtime
+ * watches its skills directory itself (Codex; Claude Code SDK) or loads skills only at launch
+ * (Gemini; Pi SDK).
+ *
+ * The single reader of `SkillsSpec.reloadCommand` and `SkillsSpec.reloadRuntimes`, shared by
+ * the reload loop (`src/server/skills/reload.ts`) and the required-skill gate
+ * (`src/server/skills/invoke.ts`) so the gate never waits on a reload the loop will not send.
+ */
+export function skillReloadCommand(agent: AgentType, runtime: SessionRuntime): string | null {
+  const skills = HARNESS_CAPABILITIES[agent].skills;
+  if (!skills?.reloadCommand) return null;
+  if (skills.reloadRuntimes && !skills.reloadRuntimes.includes(runtime)) return null;
+  return skills.reloadCommand;
+}
+
+/**
+ * Whether a live session on `(agent, runtime)` loads skills only at launch (neither watches
+ * its skill folder live nor accepts a reload command).
+ *
+ * Read from `sessionSkills.delivery[runtime].liveReload` when declared, falling back to
+ * `skills.loadsAtLaunchOnly`. The reload loop never targets these sessions, and if skills
+ * change after the session started, `requiredSkillCommand` asks for a session restart instead
+ * of waiting for a reload command that cannot run or sending an unloaded skill.
+ */
+export function skillLoadsAtLaunchOnly(agent: AgentType, runtime: SessionRuntime): boolean {
+  const caps = HARNESS_CAPABILITIES[agent];
+  if (!caps.skills) return false;
+  if (skillReloadCommand(agent, runtime) !== null) return false;
+  const delivery = caps.sessionSkills?.delivery[runtime];
+  if (delivery) return !delivery.liveReload;
+  return caps.skills.loadsAtLaunchOnly === true;
 }
 
 /**

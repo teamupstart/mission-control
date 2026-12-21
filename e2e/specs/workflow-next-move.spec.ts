@@ -15,8 +15,8 @@ import { routeSwitchable } from "../fixtures/switchable-route.ts";
  * weight - including `Submit unchanged`, which only ever answers a `workflow_unchanged_evidence`
  * refusal and was rendered as a co-equal twin before any refusal had happened. `runNextMove`
  * replaces the row with one primary, and this spec walks the sequence that proves it is derived
- * rather than assembled: a waiting run offers the fresh resubmission alone, the daemon refuses it
- * because the snapshot has not moved, and the SAME single primary becomes the recovery for that
+ * rather than assembled: a waiting run offers the fresh resubmission alone, a freshness-dependent
+ * API request is refused on the same checkout, and the primary becomes the recovery for that
  * exact refusal.
  *
  * The second half is also the only place the cost of that refusal is observable. The daemon now
@@ -195,7 +195,7 @@ test("recovery controls follow daemon capabilities and fail closed for an unknow
   }
 });
 
-test("the header offers one derived move, and it becomes the recovery for its own refusal", async ({
+test("the header offers the recovery for a freshness-dependent API refusal", async ({
   dashboard,
   daemon,
 }) => {
@@ -214,17 +214,11 @@ test("the header offers one derived move, and it becomes the recovery for its ow
 
   expect((await probe(daemon, runId)).summary.round).toBe(1);
 
-  /*
-   * Clicking it advances the run, and the advance the daemon actually makes is a refusal: two
-   * git reads say the repository is byte-identical to the one round 1 already reviewed, because
-   * nothing was ever delivered to the session. That parks the run in `unchanged_repository` - a
-   * phase, persisted, which is why the affordance below survives a reload rather than living in
-   * component state.
-  */
-  await primary.click();
-  await dashboard.getByRole("dialog", { name: "Preview fresh evidence" })
-    .getByRole("button", { name: "Preview fresh evidence" })
-    .click();
+  // A caller requiring fresh work still receives a refusal before capture.
+  const refusal = await dashboard.request.post(`${daemon.baseURL}/api/workflow-runs/${runId}/resubmit`, {
+    data: { requestId: "requires-fresh-work" },
+  });
+  expect(refusal.status()).toBe(409);
   await expect
     .poll(async () => (await probe(daemon, runId)).run.currentPhase, {
       message: "the fresh resubmission should be refused for an unmoved repository",

@@ -4846,6 +4846,8 @@ export interface WorkflowRunRecovery {
     refusal: string | null;
     unchanged: "repository" | "snapshot" | null;
     requestId: string | null;
+    /** The submission a fresh review action was offered for. */
+    expectedSubmissionId?: WorkflowSubmissionId;
     /** Explicit retry of this submission's reserved repository capture. */
     captureSubmissionId?: WorkflowSubmissionId;
     /** A fresh round with new evidence is also available beside this reserved capture. */

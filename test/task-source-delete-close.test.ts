@@ -8,6 +8,7 @@ import type { ReviewManager } from "../src/server/reviews.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import {
+  GithubIssuesConfigSchema,
   TaskSourcesConfigSchema,
   type TaskSourceCloseInspection,
   type TaskSourceCloseRecovery,
@@ -1758,7 +1759,7 @@ test("diagnostic redaction scrubs bare Basic credentials and authToken fields", 
 });
 
 test("GitHub delete-close preserves Enterprise host and ignores 'already closed' in issue titles", () => {
-  const cfg = {
+  const cfg = GithubIssuesConfigSchema.parse({
     repo: "acme/demo",
     labelsAny: [],
     assignedToMe: false,
@@ -1767,8 +1768,8 @@ test("GitHub delete-close preserves Enterprise host and ignores 'already closed'
     priorityFrom: {},
     copyLabels: false,
     limit: 20,
-    closeReason: "not-planned" as const,
-  };
+    closeReason: "not-planned",
+  });
   const gheRef = {
     sourceId: "src-ghe",
     externalId: "acme/demo#42",

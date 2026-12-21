@@ -27175,6 +27175,48 @@ button.wf-carried.is-link:focus-visible {
 .ts-defaults {
   margin-top: 14px;
 }
+.ts-kind-mapping {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.ts-kind-mapping summary,
+.ts-kind-mapping-body {
+  padding: 10px 12px;
+}
+.ts-kind-mapping summary {
+  cursor: pointer;
+}
+.ts-kind-mapping summary .settings-hint {
+  float: inline-end;
+}
+.ts-kind-mapping-body {
+  border-top: 1px solid var(--border-soft);
+}
+.ts-kind-mapping fieldset {
+  border: 0;
+  margin: 0;
+  min-inline-size: 0;
+  padding: 0;
+}
+.ts-kind-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(5rem, .8fr) auto;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ts-kind-rule :is(input, select) {
+  width: 100%;
+  min-width: 0;
+}
+.ts-kind-rule-actions {
+  display: flex;
+  gap: 4px;
+}
+.ts-kind-rule-actions .btn {
+  padding: 5px;
+}
 /* ---- the write-back block ----
    Set apart from the sweep settings above it with a rule rather than only with a heading,
    because the boundary it marks is the one that matters on this card: everything above

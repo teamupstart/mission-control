@@ -10,6 +10,7 @@ import {
 } from "./types.ts";
 import {
   MAX_LABELS,
+  BACKLOG_TASK_KINDS,
   TASK_PRIORITIES,
   normalizeLabels,
   taskKindAllowsBacklog,
@@ -696,6 +697,36 @@ export interface TaskSourceImpl<C> extends TaskSourceKindInfo<C> {
 
 // ---- github-issues: the first kind's config ----
 
+export const DEFAULT_GITHUB_KIND_RULES = [
+  { label: "bug", kind: "bugfix" },
+  { label: "feature", kind: "ship" },
+  { label: "enhancement", kind: "ship" },
+  { label: "documentation", kind: "document" },
+] as const;
+
+export const MAX_GITHUB_KIND_RULES = 100;
+export const MAX_GITHUB_KIND_LABEL_LENGTH = 100;
+
+/** Compare full GitHub label names. The rules schema trims input when saving a rule. */
+export function githubLabelKey(label: string): string {
+  return label.toLowerCase();
+}
+
+export const GithubKindRulesSchema = z.array(z.object({
+  label: z.string().trim()
+    .min(1, "Enter a GitHub label name.")
+    .max(MAX_GITHUB_KIND_LABEL_LENGTH, `Use at most ${MAX_GITHUB_KIND_LABEL_LENGTH} characters for a GitHub label.`),
+  kind: z.enum(BACKLOG_TASK_KINDS),
+})).max(MAX_GITHUB_KIND_RULES, `Use at most ${MAX_GITHUB_KIND_RULES} GitHub label rules.`)
+  .refine(rules => new Set(rules.map(rule => githubLabelKey(rule.label))).size === rules.length, {
+    message: "This label already has a rule.",
+  });
+
+const GithubKindMappingSchema = z.object({
+  enabled: z.boolean().default(true),
+  rules: GithubKindRulesSchema.default(() => DEFAULT_GITHUB_KIND_RULES.map(rule => ({ ...rule }))),
+});
+
 /**
  * The GitHub issues sweep, as configured.
  *
@@ -730,6 +761,8 @@ export const GithubIssuesConfigSchema = z
     priorityFrom: boundedRecord(z.string(), z.enum(TASK_PRIORITIES), 100).default({}),
     /** Copy the issue's GitHub labels onto the task. */
     copyLabels: z.boolean().default(true),
+    /** Rules in priority order, independent of discovery filters and copied task labels. */
+    kindMapping: GithubKindMappingSchema.prefault({}),
     limit: z.number().int().min(1).max(200).default(50),
     /**
      * How `resolve` closes an issue, when the source's write-back consent says to.

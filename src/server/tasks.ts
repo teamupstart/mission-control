@@ -35,7 +35,8 @@ import { localWorkflowProblem, localPlanRecoveryPending } from "./plans/publicat
 import type { ManagedPlanPolicy, TaskPlanInput } from "@shared/managed-plans.ts";
 import { transferForSource, transferForTask, unresolvedSessionTransfers } from "./session-transfers/store.ts";
 import {
-  canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers, type SourceBlocker, type SourceContent,
+  canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers,
+  type SourceBlocker, type SourceContent, type SourceKindDefaults,
 } from "@shared/task-source-sync.ts";
 import { saveSourceSync } from "./task-sources/sync-store.ts";
 import { isTaskSourceCloseInFlight } from "./task-sources/delete-close.ts";
@@ -5602,7 +5603,7 @@ export class TaskManager {
     source: TaskSourceRef,
     expected: SourceContent,
     content: SourceContent,
-    persist: () => void,
+    persist: (kindDefaults: SourceKindDefaults | undefined) => void,
     stillCurrent: () => boolean,
     relates = false,
     /**
@@ -5611,21 +5612,51 @@ export class TaskManager {
      * leaves the stored parent as it is.
      */
     parent?: TaskSourceRef | null,
-  ): Promise<Ok & { refused?: boolean; cycle?: boolean }> {
+    /** A different kind requires the source defaults that describe its current provenance. */
+    kindDefaults?: SourceKindDefaults,
+  ): Promise<Ok & { refused?: boolean; cycle?: boolean; kindRefusal?: boolean }> {
     await this.titling.get(id);
     const task = this.registry.getTask(id);
     if (!task || !canRefreshSourceTask(task) || this.assigningTasks.has(id)
       || taskWorkEpisodeForTask(id) || historicalTaskWorkEpisodeBindingsForTask(id).length > 0) {
       return { ok: false, error: "the task has started, is being assigned, or is no longer in the backlog" };
     }
-    const local = localSourceContent(task, relates ? { sourceId: source.sourceId, tasks: this.sourceRelationTasks(task) } : null);
-    if (task.source?.sourceId !== source.sourceId || task.source.externalId !== source.externalId
+    const readLocal = () => localSourceContent(task,
+      relates ? { sourceId: source.sourceId, tasks: this.sourceRelationTasks(task) } : null,
+      expected.kind !== undefined);
+    const local = readLocal();
+    if (!sameSourceRef(task.source, source)
       || !sameSourceContent(local, expected) || !stillCurrent()) {
       return { ok: false, error: "the task or source changed; sweep again before applying this update" };
     }
     const sourceParent = parent === undefined ? task.sourceParent : parent;
     const changed = !sameSourceContent(local, content)
       || !sameSourceRef(sourceParent, task.sourceParent);
+    const { blockedBy: _blockedBy, kind, ...fields } = content;
+    let kindEdit = task;
+    if (kind !== undefined && kind !== task.kind) {
+      if (!kindDefaults) {
+        return { ok: false, kindRefusal: true, error: "the source did not supply kind provenance" };
+      }
+      const inheritsAgent = kindDefaults.agent === task.agent
+        && task.model === null && task.effort === null && task.advisorModel === null;
+      const inheritsWorkflow = kindDefaults.workflowId === task.workflowId;
+      const agent = inheritsAgent ? resolveTaskAgent(kind) : task.agent;
+      const workflowId = inheritsWorkflow ? this.prepareCreationPolicy({ kind }).workflowId : task.workflowId;
+      const prepared = await this.prepareUpdate(id, { kind, agent, workflowId });
+      if (this.registry.getTask(id) !== task || this.assigningTasks.has(id)
+        || taskWorkEpisodeForTask(id) || historicalTaskWorkEpisodeBindingsForTask(id).length > 0
+        || !sameSourceContent(readLocal(), expected) || !stillCurrent()) {
+        return { ok: false, error: "the task or source changed; sweep again before applying this update" };
+      }
+      if (!prepared.ok) return { ...prepared, kindRefusal: true };
+      kindEdit = prepared.task;
+      kindDefaults = {
+        fallback: kindDefaults.fallback,
+        ...(inheritsAgent && { agent }),
+        ...(inheritsWorkflow && { workflowId }),
+      };
+    }
     let dependencies = task.dependencies;
     if (relates && content.blockedBy && !sameSourceContent({ ...local, blockedBy: content.blockedBy }, local)) {
       try {
@@ -5638,10 +5669,9 @@ export class TaskManager {
         throw error;
       }
     }
-    const { blockedBy: _blockedBy, ...fields } = content;
-    const next: Task = { ...task, ...fields, dependencies, sourceParent, updatedAt: Date.now() };
+    const next: Task = { ...kindEdit, ...fields, dependencies, sourceParent, updatedAt: Date.now() };
     const displaced = inTransaction(() => {
-      persist();
+      persist(kindDefaults);
       return changed ? dbUpsertTask(next) : [];
     });
     if (changed) this.registry.publishPersistedTask(next, displaced);

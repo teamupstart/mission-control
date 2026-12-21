@@ -20,10 +20,17 @@ import type {
   WritebackNotice,
   WritebackResult,
 } from "@shared/task-source.ts";
-import { TASK_SOURCE_KINDS, TASK_SOURCE_KIND_INFO } from "@shared/task-source.ts";
+import { GithubIssuesConfigSchema, TASK_SOURCE_KINDS, TASK_SOURCE_KIND_INFO } from "@shared/task-source.ts";
 import type { CheckoutRepository } from "@shared/github-repository.mjs";
 import { githubIssues } from "./github-issues.ts";
 import { jira } from "./jira.ts";
+
+/** Only GitHub currently supplies a task kind that can be refreshed. */
+export function sourceKindMapping(inst: TaskSourceInstance) {
+  if (inst.kind !== "github-issues") return null;
+  const parsed = GithubIssuesConfigSchema.safeParse(inst.config);
+  return parsed.success ? parsed.data.kindMapping : null;
+}
 
 // The registry of implementations - the server half of the split
 // `HARNESS_CAPABILITIES` / `HARNESSES` makes: `TASK_SOURCE_KIND_INFO`

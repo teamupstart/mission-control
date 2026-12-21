@@ -9,6 +9,7 @@ function Content({ value, review }: { value: SourceContent; review: SourceSyncRe
     {review.conflicts.includes("brief") && <><strong>{value.title}</strong><pre>{value.intent}</pre></>}
     {review.conflicts.includes("priority") && <p>Priority: {value.priority ?? "none"}</p>}
     {review.conflicts.includes("labels") && <p>Labels: {value.labels.join(", ") || "none"}</p>}
+    {review.conflicts.includes("kind") && <p>Kind: {value.kind}</p>}
     {review.conflicts.includes("dependencies") && <p>Blocked by: {value.blockedBy?.length
       ? value.blockedBy.map((blocker) => blocker.externalId).join(", ") : "none"}</p>}
   </>;
@@ -45,7 +46,9 @@ export function TaskSourceSync({ src, state, onChange }: {
       <p className="settings-hint">{review.externalId}{review.checkedAt ? ` · Checked ${new Date(review.checkedAt).toLocaleString()}` : ""}</p>
       {review.error && <p className="settings-error">{review.error}</p>}
       {review.remote && <>
-        <p>{review.adoption ? "Review this older task before enabling updates for it." : "Local edits overlap with source changes."}</p>
+        <p>{review.adoption ? "Review this older task before enabling updates for it."
+          : review.conflicts.includes("kind") ? "Review the source’s proposed changes to this task."
+          : "Local edits overlap with source changes."}</p>
         <div className="ts-sync-comparison">
           <div><h5>Local task</h5><Content value={review.local} review={review} /></div>
           <div><h5>Source item</h5><Content value={review.remote} review={review} /></div>

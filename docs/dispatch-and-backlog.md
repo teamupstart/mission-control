@@ -1845,6 +1845,33 @@ works in that checkout, the source works.
 | **Copy labels** | put the issue's GitHub labels on the task, case intact |
 | **Priority from a label** | map a GitHub label to a [priority](#priority-and-labels), e.g. `P0` → Blocker. The first mapped label the issue carries wins |
 
+#### Task kind from a GitHub label
+
+Label mapping starts enabled for GitHub Issues sources. Rules run in the order shown below.
+
+| GitHub label | Task kind |
+|---|---|
+| `bug` | `bugfix` |
+| `feature` | `ship` |
+| `enhancement` | `ship` |
+| `documentation` | `document` |
+
+The first matching rule wins regardless of the label order GitHub returns. Full names match
+case-insensitively, so `BUG` matches `bug`. A label such as `Type: Bug` needs its own rule.
+Classification reads the issue's GitHub labels even with **Copy labels** off. The source's
+**Kind** supplies the fallback for issues with no matching rule. A label added locally or set
+as a source default has no effect on classification.
+
+Enable the **GitHub task kind mapping editor** preview to use **Advanced** on a GitHub Issues
+source. Add, edit, reorder, or remove rules, or reset the list to the starter rules. Each label
+can appear once regardless of case. Turning mapping off gives new imports the source kind
+and pauses kind refresh for existing tasks. The source keeps using its saved mapping when
+the preview editor is hidden.
+
+New imports use the selected kind's [After work workflow](workflows.md#built-in-workflows) and the kind's
+agent unless the source names an agent. [Model and effort defaults](models.md#task-kinds)
+resolve at launch from the task's kind and harness, with the usual task and launch overrides.
+
 #### Which repository a source names
 
 Every `gh` call the source makes names its repository with `--repo`: the sweep, **Check it
@@ -2448,9 +2475,9 @@ and a `source` edge otherwise, exactly as on import. Every other edge (a session
 link to this source, another source's item) is local and never touched. A synced edge that a hand
 edit would refuse, most often one that would close a cycle, is refused the same way: the whole
 update is held, the task is kept as it is, and the reason is shown beside it until a later sweep
-no longer meets it. Agent, model, task
-kind, workflow, repositories, backlog position and autopilot eligibility remain local. Source defaults are captured when an item is imported; changing those defaults
-does not rewrite previously imported tasks. The item's **parent** (a GitHub sub-issue's parent
+no longer meets it. Repositories, backlog position, and autopilot eligibility remain local.
+Source defaults are captured when an item is imported. Editing those defaults applies to
+future imports. The item's **parent** (a GitHub sub-issue's parent
 issue) is source-owned display data outside every group: each refresh overwrites it from the
 source, with no baseline and no review, and it never becomes a dependency. The existing description limit still applies:
 GitHub and Jira carry at most 4,000 characters of the issue description into the intent.
@@ -2462,11 +2489,25 @@ acknowledges that source revision. Another remote edit to those fields can requi
 Independent, nonconflicting fields can still update. A review that changed while it was open is
 refused so an old click cannot overwrite newer work.
 
+For GitHub Issues, the task kind is also eligible for refresh when mapping is on. A label or
+rule change can move the task to another kind. If the winning label is removed, the next
+matching rule wins, or the task returns to its captured fallback kind. Local kind edits take
+the same three-way review path as other synced fields. Tasks imported before kind mapping
+use the source fallback from their first mapping refresh. When a rule then proposes a
+different kind and the saved baseline lacks kind, review the proposal before applying it.
+
+A kind change refreshes the workflow when it still matches what import or an earlier kind
+update applied. An edited workflow, including **None**, stays in place. The agent follows the
+new kind's default only if it still matches the last inherited agent and the task has no model,
+effort, or advisor model override. Any of those overrides preserves the current agent, as does a
+source-selected or locally changed agent. Older tasks with unknown workflow or agent provenance
+retain those selections. The new kind's launch defaults apply to fields that still inherit.
+
 Tasks imported before this feature have no baseline or reliable import-versus-push provenance.
 Sweep once, then review each older task before adopting it. A task imported before dependencies
 joined the sync has no dependencies baseline: when its local and source blockers already agree
 they become the baseline, and otherwise that group alone is flagged for review and never applied.
-Newly pushed tasks take only the dependencies group: their title, intent, priority and labels
+Newly pushed tasks take only the dependencies group: their title, intent, priority, labels, and kind
 were written here and stay local. A push writes no blocking links, so it records an empty
 dependencies baseline, in the same transaction as the ledger row and the link, and a blocker added
 upstream later is applied without review. A blocker the task already had locally never went out:

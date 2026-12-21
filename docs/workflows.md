@@ -860,6 +860,8 @@ before a Persona or Check runs. The choice autosaves in both Pipeline and Graph.
 to apply it to a new version. Earlier versions and their bindings keep their original policy.
 To change this setting on a built-in, duplicate it first. Restore an archived workflow to edit it.
 
+If the evidence tray is full, see [text limits and withdrawal rules](#workflow-text-withdrawals).
+
 ### Per-node provider and model
 
 A Persona carries a *recommended* provider and model. A workflow can override that pair for
@@ -1806,9 +1808,35 @@ its exact output directly through the existing evidence tool, so normalized tran
 ordinary tool-result bodies do not lose the proof. This is a bounded evidence intake, not a daemon
 command-execution endpoint; Check nodes remain the server-observed execution path.
 
+<a id="workflow-text-withdrawals"></a>
+
 Text artifacts and completed-command outputs share a 48-item limit, with at most 64 KiB
-per artifact and 384 KiB combined. Command and exit-code framing counts toward these byte
-limits. The complete serialized workflow context must also fit its 2,000,000-byte limit.
+per artifact and 384 KiB (393,216 bytes) combined. Command and exit-code framing counts
+toward both byte limits. These limits apply to the conversation's staged text across intent
+episodes and to each submission. The complete serialized workflow context must also fit its
+2,000,000-byte limit.
+
+Superseding or withdrawing a claim leaves its files available for other claims. To free space,
+pass the obsolete text or command `clientItemId` values in `withdrawClientItemIds` on
+`submit_workflow_evidence`. For example, when registering the next plan revision, include
+`"withdrawClientItemIds": ["plan-21-a", "plan-21-b"]` and update the existing claim to link
+the new files. You can also withdraw claims with `withdrawClientCriterionIds`.
+
+Do not register and withdraw the same `clientItemId` in one request. If an ID in
+`withdrawClientItemIds` also appears in `images`, `artifacts` or `commandOutputs`, the
+protocol rejects the entire request, even if the ID is unknown or already reserved.
+Otherwise, the daemon ignores unknown and already reserved IDs in the withdrawal list.
+
+If the withdrawal list includes a staged image, the daemon rejects the entire request
+with `invalid_text_withdrawal`. A surviving staged link, including one retained for
+another repository, also prevents removal. The daemon applies all changes in one
+transaction, so a refusal leaves the tray and claims unchanged. Files on disk and
+frozen submissions stay intact.
+
+A 409 `artifact_aggregate` reports the current usage, byte limit, proposed size and staged text
+IDs with their byte counts. A request that exceeds the limit by itself must be reduced. When
+a request fits on its own but conflicts with staged text, the daemon records that refusal for
+[Foreman's completion review](foreman.md).
 
 The same tool and dashboard composer accept `coverage` claims. Each claim carries a stable
 caller-owned criterion id, the criterion text, an author-selected proof class, an issued

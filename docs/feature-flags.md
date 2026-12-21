@@ -54,6 +54,9 @@ The workflow flags [Live review for ensemble winners](ensembles.md#the-workflow-
 [Persona repository access](#persona-repository-access) (`persona-repository-access`) and
 [Inspector review recovery](inspector-and-shipping.md#recover-an-exhausted-review-allowance) (`inspector-review-recovery`)
 are on by default. See [Inbox and workflow flags on by default](#inbox-and-workflow-flags-on-by-default).
+The [Workflow infrastructure auto-retry preview](workflows.md#workflow-infrastructure-auto-retry-preview)
+uses the setting `featureFlags.workflow-infrastructure-auto-retry`. Only the operator can
+change this flag because it authorizes additional Persona calls.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`.
 `lease-owned-slot-state`, `pooled-ignored-sweep` and `workflow-judge-repair-limits` are retired.
@@ -133,7 +136,9 @@ The preview needs Voice addressing, Spoken inbox announcements, playback, an ava
 speaker and a connected listener. Push-to-talk works with the current desktop listener.
 [Always-on](voice.md#always-on-listener-qualification) requires a separately qualified audio route.
 While connected, holds bypass dictation and the send countdown. The active session can
-receive a live steer when supported and announce work milestones. Switching the preview
+receive a live steer when supported and announce work milestones.
+[Spoken answers](voice.md#spoken-answers-in-a-conversation) require a separate yes
+after readback starts. Protected decisions stay manual. Switching the preview
 off restores ordinary spoken delivery and announcement preferences. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
 the written transcript and inbox items in place. Turning it on again requires a new start.

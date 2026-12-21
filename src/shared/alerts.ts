@@ -720,7 +720,8 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
       };
     } else if (
       (run.status === "blocked" || run.status === "failed")
-      && run.status !== beforeRun?.status
+      && run.infrastructureFailure?.retryAt == null
+      && (run.status !== beforeRun?.status || beforeRun.infrastructureFailure?.retryAt != null)
     ) {
       transition = {
         className: run.status,
@@ -731,7 +732,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
         // keeps the same `replaceAll` fallback for a phase no map entry names, so nothing
         // here degrades to `undefined` and this body and the triage column cannot disagree
         // about one field - which they did for as long as the map lived in `src/web/`.
-        body: blockedPhaseClause(run.phase),
+        body: run.infrastructureFailure?.cause ?? blockedPhaseClause(run.phase),
         severity: "attention",
       };
     // NOTE: there is deliberately no arm here for entering `waiting_for_session`.
@@ -769,6 +770,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
     } else if (
       ["capturing", "running", "waiting_for_inspector"].includes(run.status)
       && beforeRun?.status === "blocked"
+      && beforeRun.infrastructureFailure?.retryAt == null
     ) {
       transition = {
         className: "resumed",

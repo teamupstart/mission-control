@@ -9,7 +9,7 @@
 import type { InboxMessageKind } from "./inbox.ts";
 import type { WorkflowDelivery, WorkflowRecoveryOperation, WorkflowRunDetail } from "./workflow.ts";
 import { workflowRunGaveUp } from "./workflow.ts";
-import { workflowInspectorOnlyRepair, BLOCKED_PHASE_SETTINGS, workflowRunPhaseRecognized, WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE, blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowPreparationRecovery, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
+import { workflowInspectorOnlyRepair, BLOCKED_PHASE_SETTINGS, workflowRunPhaseRecognized, WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE, blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowInfrastructureFailure, workflowPreparationRecovery, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
 import { orderedSubmissions } from "./workflow-stage-status.ts";
 
 export type RunActionId = string;
@@ -333,8 +333,12 @@ const RESUBMIT_MOVES = {
   fresh: "resubmit",
 } as const;
 
-export function resubmitMoveName(input: { resubmitUnchanged?: boolean; captureSubmissionId?: string }) {
-  return input.resubmitUnchanged ? RESUBMIT_MOVES.unchanged
+export function freshReviewParameters(expectedSubmissionId: string | undefined) {
+  return { resubmitUnchanged: true, ...(expectedSubmissionId ? { expectedSubmissionId } : {}) };
+}
+
+export function resubmitMoveName(input: { resubmitUnchanged?: boolean; captureSubmissionId?: string; expectedSubmissionId?: string }) {
+  return input.resubmitUnchanged && !input.expectedSubmissionId ? RESUBMIT_MOVES.unchanged
     : input.captureSubmissionId ? RESUBMIT_MOVES.capture : RESUBMIT_MOVES.fresh;
 }
 
@@ -412,6 +416,9 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
         confirm: null,
       };
     }
+    const infrastructure = workflowInfrastructureFailure({
+      status: detail.run.status, phase: detail.run.currentPhase, gateState: detail.run.gateState,
+    });
     return {
       id: "retry",
       kind: "retry",
@@ -420,7 +427,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
         ? "Resolve the reported Command problem before retrying this check on the same snapshot"
         : "The provider call failed rather than the review - try it again",
       path: runPath(detail, "retry"),
-      body: {},
+      body: infrastructure ? { nodeAttemptId: infrastructure.failedAttemptId } : {},
       confirm: null,
     };
   }
@@ -564,10 +571,8 @@ function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMo
   const nextRound = detail.summary.round + 1;
   const needsFreshReview = detail.inspectorGate?.state.waitReason === "reviewed_tree_changed";
   return {
-    // One action-store intent per repair round. A fresh capture that is refused as unchanged
-    // must retain its request id for the exact replay, but once that replay runs the NEXT fresh
-    // capture cannot reuse the old id and be answered with the previous submission.
-    id: `resubmit:${nextRound}`,
+    // A new submission, including a refinement in the same round, gives the action a new key.
+    id: `resubmit:${detail.summary.recovery?.resubmit?.expectedSubmissionId ?? nextRound}`,
     kind: "resubmit",
     /*
      * It opens the NEXT round. It does not resume the one that stopped, and saying so was a
@@ -582,7 +587,7 @@ function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMo
     label: needsFreshReview ? "Review pushed head" : preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
     tooltip: "Re-read the session's current diff and run every reviewer again from the top",
     path: runPath(detail, "resubmit"),
-    body: {},
+    body: freshReviewParameters(detail.summary.recovery?.resubmit?.expectedSubmissionId),
     confirm: {
       title: needsFreshReview ? "Review pushed head" : preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
       body: "This re-reads the bound session, takes a fresh immutable evidence submission,"
@@ -594,7 +599,7 @@ function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMo
           ? " The pushed head needs fresh review even though the checkout has not changed since publication."
           : workflowResubmitRerunsWithheldChecks(detail.run)
             ? " The checks withheld for worktree cleanup run again even if the repository has not moved."
-            : " If the repository has not moved since the last round, it will say so instead of spending one."),
+            : " The review runs even if the repository has not moved since the last round."),
       confirmLabel: preview ? "Preview fresh evidence" : `Start round ${nextRound}`,
       confirmHint: "Captures the session again with this image evidence packet",
       captureEvidence: true,
@@ -684,6 +689,9 @@ const ACTION_BY_KIND: Record<RunNextMove["kind"], RecoveryMoveRequest["action"] 
  * read clean is a different offer once a push changes it, even though both are the same grant.
  */
 export function recoveryOfferTag(detail: WorkflowRunDetail): string {
+  const { status, currentPhase: phase, gateState } = detail.run;
+  const infrastructure = workflowInfrastructureFailure({ status, phase, gateState });
+  if (infrastructure) return infrastructure.failedAttemptId;
   const condition = spentInspectorGateCondition(detail);
   if (!condition) return "";
   return condition.kind === "clean_exact_head"
@@ -804,6 +812,7 @@ function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): Recover
  */
 export function recoveryChoicesFor(detail: WorkflowRunDetail, inboxCards = false): RecoveryChoices | null {
   if (detail.run.status !== "blocked") return null;
+  if (detail.summary.infrastructureFailure?.retryAt != null) return null;
   // A second question can hold the very session whose repair the engine is awaiting.
   if (workflowPreparationRecovery({ status: detail.run.status, phase: detail.run.currentPhase,
     gateState: detail.run.gateState ?? null })?.state === "pending") return null;

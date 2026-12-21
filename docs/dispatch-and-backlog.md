@@ -1049,9 +1049,14 @@ and timeout, unknown-outcome, and output-overflow flags. A killed child has a nu
 rather than the executor's synthetic exit 1. If an attached repository fails, the record names
 that repository. These local diagnostics do not require telemetry to be enabled.
 
-The fetch budget remains 30 seconds. Timeouts, signals, and ordinary remote refusals are not
-automatically retried; only the existing bounded retry for a remote-tracking ref update race
-applies. A failed base freeze still provisions nothing and can be retried manually.
+If the default branch advances between a successful fetch and the remote HEAD check,
+dispatch fetches and checks that repository again, up to two more times. It proceeds only
+when the advertised commit matches the fetched branch. After three mismatches, the card
+shows the last pair of commit IDs. Nothing was provisioned. Once the branch settles,
+select **launch new agent** on the Backlog card to retry.
+
+Each fetch still has a 30-second limit and its own bounded retry for a concurrent
+remote-tracking ref update. Timeouts, signals, and ordinary remote refusals stop immediately.
 
 ### Hibernated tasks wait at the top of the backlog
 
@@ -1066,14 +1071,17 @@ them, and both the fleet filter and the backlog's own search narrow them like an
 The Board's Backlog column and the Line's **Backlog** drawer both carry a search button and a
 **Filter** menu in their header.
 
-- **Search** opens a field that matches every word you type against a task's title, task text,
-  labels, and repository name (plus branch, blocker, and resume-failure details on hibernated
-  tasks), ignoring case. Both queued and hibernated tasks are narrowed by the search, and matching
-  words are highlighted in each title.
-  A task whose title lacks a word the search found in its task text shows that text around the
-  match, under **Task text**. A match in another field, such as a label past the card's third,
-  shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and age
-  line on queued rows.
+- **Search** opens a field that matches every word or quoted phrase you type against a task's
+  title, task text, labels, and repository name (plus branch, blocker, and resume-failure details
+  on hibernated tasks), ignoring case. Unquoted words match independently across any field; wrap
+  words in double quotes (for example `"auth refresh"`) to require that exact phrase within a
+  single field, and combine quoted phrases with unquoted keywords in the same query. Both queued
+  and hibernated tasks are narrowed by the search, and matching words and phrases are highlighted
+  in each title.
+  A task whose title lacks a word or phrase the search found in its task text shows that text
+  around the match, under **Task text**. A match in another field, such as a label past the card's
+  third, shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and
+  age line on queued rows.
   `Esc` in the field, or the search button again, clears the search and hides the field.
 - **Filter** opens a menu with two groups. **Dependencies** offers **Ready to start** (no unmet
   dependency) and **Blocked** (at least one). **Autopilot** offers **Autopilot on** and

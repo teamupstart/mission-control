@@ -7934,6 +7934,10 @@ export const WorkflowUploadEvidenceLocatorsSchema = z
     message: `Workflow evidence locators exceed ${WORKFLOW_IMAGE_LIMITS.locatorJsonBytes} UTF-8 bytes`,
   });
 
+export const WorkflowTextWithdrawalIdsSchema = z.array(
+  z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars),
+).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount);
+
 export const SubmitWorkflowEvidenceSchema = z.object({
   env: EnvSchema,
   sessionId: z.string().nullable().optional().default(null),
@@ -7954,6 +7958,7 @@ export const SubmitWorkflowEvidenceSchema = z.object({
       message: "Workflow evidence client item ids must be unique",
     }).optional().default([]),
   coverage: WorkflowEvidenceCoverageClaimsSchema.optional().default([]),
+  withdrawClientItemIds: WorkflowTextWithdrawalIdsSchema.optional().default([]),
   withdrawClientCriterionIds: z.array(z.string().min(1).max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.clientCriterionIdChars))
     .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims).optional().default([]),
 }).superRefine((value, ctx) => {
@@ -7962,6 +7967,7 @@ export const SubmitWorkflowEvidenceSchema = z.object({
     && value.artifacts.length === 0
     && value.commandOutputs.length === 0
     && value.coverage.length === 0
+    && value.withdrawClientItemIds.length === 0
     && value.withdrawClientCriterionIds.length === 0
   ) {
     ctx.addIssue({
@@ -7971,6 +7977,13 @@ export const SubmitWorkflowEvidenceSchema = z.object({
   }
   const ids = [...value.images, ...value.artifacts, ...value.commandOutputs]
     .map((item) => item.clientItemId);
+  if (value.withdrawClientItemIds.some(id => ids.includes(id))) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["withdrawClientItemIds"],
+      message: "A workflow evidence item cannot be registered and withdrawn in the same call",
+    });
+  }
   if (new Set(ids).size !== ids.length) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -8023,6 +8036,7 @@ export type SubmitWorkflowEvidence = z.infer<typeof SubmitWorkflowEvidenceSchema
 
 export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewInput, WorkflowPersonaReviewInput> = z.object({
   fallbackRunner: z.literal("codex").optional(),
+  autoInfrastructureRetry: z.literal(true).optional(),
   version: z.literal(1),
   citationManifest: z.object({
     images: z.array(WorkflowEvidenceImageSchema.shape.id).max(WORKFLOW_IMAGE_LIMITS.maxCount),
@@ -8600,6 +8614,7 @@ export const ManualWorkflowSubmitSchema = SubmitWorkflowSchema;
 export const ResubmitWorkflowSchema = z.object({
   requestId: z.string().min(1).max(200),
   captureSubmissionId: WorkflowIdSchema.optional(),
+  expectedSubmissionId: WorkflowIdSchema.optional(),
   resubmitUnchanged: z.boolean().optional().default(false),
   evidence: WorkflowUploadEvidenceLocatorsSchema
     .optional()

@@ -340,10 +340,11 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
       // bundles, and recovery refuses to relaunch until the target's launch record appears.
       if (plan.kind !== "in-place") {
         if (journal.stage !== "target-launching") return;
-        const recorded = readLaunchRecord(plan);
-        if (!recorded) throw new Error("The personal app launch has no recorded process identity yet. Close the personal app, then reopen the retained system app to recover.");
-        if (recorded.obsolete || recorded.abandoned) throw new Error("The personal app launch identity does not match this attempt.");
-        return stopMigrationProcess(recorded, plan);
+        const path = join(plan.stateDirectory, MIGRATION_LAUNCH);
+        if (!existsSync(path)) throw new Error("The personal app launch has no recorded process identity yet. Close the personal app, then reopen the retained system app to recover.");
+        const record = readMigrationJson(path);
+        if (record.nonce !== plan.nonce || record.bundle !== plan.target || record.commit !== plan.targetIdentity.commit || record.stateDirectory !== plan.stateDirectory || !Number.isInteger(record.pid) || record.pid < 1 || typeof record.identity !== "string" || !record.identity) throw new Error("The personal app launch identity does not match this attempt.");
+        return stopMigrationProcess(record, plan);
       }
       // Before the new build is in place there is nothing of this attempt to launch.
       if (!LAUNCHABLE_STAGES.includes(journal.stage)) return;

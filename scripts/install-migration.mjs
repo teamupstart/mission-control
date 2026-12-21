@@ -499,7 +499,10 @@ export function claimInstallReceiptWriter(stateDirectory) {
     if (pending) {
       rmSync(join(stateDirectory, MIGRATION_JOURNAL), { force: true });
       rmSync(join(stateDirectory, MIGRATION_ACK), { force: true });
-      removeLaunchRecords(stateDirectory);
+      // Only the in-place update publishes through private siblings; every other transaction
+      // removes its one record, as it always did.
+      if (pending.plan?.kind === "in-place") removeLaunchRecords(stateDirectory);
+      else rmSync(join(stateDirectory, MIGRATION_LAUNCH), { force: true });
     }
     return release;
   } catch (error) {
@@ -532,7 +535,8 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
     if (previous && previous.stage !== "restored" && previous.stage !== "complete") throw new Error("An earlier migration needs recovery before another update.");
     if (plan.kind !== "in-place" && lstatSync(plan.target, { throwIfNoEntry: false })) throw new Error("The personal migration destination is occupied.");
     if (plan.kind) validateStagedInstall(plan.descriptor);
-    removeLaunchRecords(plan.stateDirectory);
+    if (plan.kind === "in-place") removeLaunchRecords(plan.stateDirectory);
+    else rmSync(join(plan.stateDirectory, MIGRATION_LAUNCH), {force: true});
     const journal = { plan, owner, ownerRole: "helper", stage: "prepared", repairs: [], inventory: ports.inventory, targetProcess: null };
     const publish = (stage) => {
       journal.stage = stage;

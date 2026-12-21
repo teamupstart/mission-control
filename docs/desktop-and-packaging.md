@@ -652,7 +652,9 @@ bundle process whose arguments cannot be read refuses recovery without signallin
 In an in-place update, both writers of the launch record, the target recording
 itself and recovery claiming it, publish it whole and exclusively. The record is written to a private sibling and hard-linked into place,
 which fails when another owner published first, so an interrupted writer never leaves a partial
-record. The restore removes any sibling a killed writer left. A record that names another attempt,
+record. The restore, the next in-place attempt and the installer's cleanup of a finished in-place
+journal remove any sibling a killed writer left; every other transaction removes only its one
+record, and reads it as it always did. A record that names another attempt,
 or cannot be parsed, is obsolete: a late startup of an earlier attempt that published after the
 next update cleared the path and died before its journal check, or an older build killed while it
 wrote. It cannot vouch for this attempt, so either writer of this attempt clears it once before

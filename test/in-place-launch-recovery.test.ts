@@ -25,7 +25,7 @@ import fs, { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { inspectBundle } from '../scripts/install-staged-app.mjs';
-import { MIGRATION_ACK, MIGRATION_JOURNAL, MIGRATION_LAUNCH, atomicMigrationJson, prepareInPlaceInstall, readMigrationJournal, readMigrationJson, recoverMigration, runMigration, type MigrationJournal, type MigrationPlan } from '../scripts/install-migration.mjs';
+import { MIGRATION_ACK, MIGRATION_JOURNAL, MIGRATION_LAUNCH, atomicMigrationJson, claimInstallReceiptWriter, prepareInPlaceInstall, readMigrationJournal, readMigrationJson, recoverMigration, runMigration, type MigrationJournal, type MigrationPlan } from '../scripts/install-migration.mjs';
 import { MIGRATION_RECOVERY_NOTICE, migrationRuntimePorts, migrationStartupGate, recordMigrationLaunch } from '../scripts/migration-runtime.mjs';
 import { findMigrationLaunches, prepareAppLaunch, type MacAppOps } from '../scripts/mac-app-lifecycle.mjs';
 import type { Launchd } from '../scripts/launchd-service.mjs';
@@ -942,6 +942,40 @@ test('an app-name migration still waits out a LaunchServices row whose process e
   assert.equal(result.committed, false);
   assert.equal(opens(), 0, 'the rename opened its target past the stale row');
   assert.match(result.error ?? '', /^LaunchServices still lists an old instance\. The app was not relaunched\. Restart macOS if Finder and other apps also cannot open\./);
+});
+
+test('an app-name migration clears only its launch record, as before; the in-place update also clears what a killed writer left beside it', async (t) => {
+  const sweep = async (f: ReturnType<typeof inPlaceFixture>) => {
+    const sibling = join(f.stateDirectory, `${MIGRATION_LAUNCH}.${'e'.repeat(32)}.tmp`);
+    writeFileSync(sibling, '', {mode: 0o600});
+    const result = await runMigration(f.plan, f.ports);
+    assert.equal(result.committed, true, result.error);
+    const afterStart = existsSync(sibling);
+    writeFileSync(sibling, '', {mode: 0o600});
+    // The installer's cleanup of the journal once the transaction has finished.
+    const journal = readMigrationJournal(f.stateDirectory) as MigrationJournal;
+    atomicMigrationJson(join(f.stateDirectory, MIGRATION_JOURNAL), {...journal, stage: 'complete'});
+    claimInstallReceiptWriter(f.stateDirectory)();
+    assert.equal(existsSync(join(f.stateDirectory, MIGRATION_JOURNAL)), false, 'the finished journal was not cleared');
+    return {afterStart, afterInstaller: existsSync(sibling)};
+  };
+  assert.deepEqual(await sweep(inPlaceFixture(t, {rename: true})), {afterStart: true, afterInstaller: true}, 'the rename cleared more than its launch record');
+  assert.deepEqual(await sweep(inPlaceFixture(t)), {afterStart: false, afterInstaller: false}, 'the in-place update left a killed writer\'s file behind');
+});
+
+test('an app-name migration whose launch record cannot be parsed fails recovery on that parse error, as before', async (t) => {
+  const f = inPlaceFixture(t, {rename: true});
+  await interruptedAtLaunch(f);
+  const record = join(f.stateDirectory, MIGRATION_LAUNCH);
+  writeFileSync(record, '{"nonce":"', {mode: 0o600});
+  let parse: unknown;
+  try { readMigrationJson(record); } catch (error) { parse = error; }
+  assert.ok(parse instanceof SyntaxError);
+  const {mac} = scriptedMac({apps: () => ''});
+  // Recovery reports the parse failure itself, not a launch identity that does not match.
+  await assert.rejects(recoverMigration(f.stateDirectory, launchPorts(f, mac)),
+    (error: Error) => error.message.startsWith(`Recovery failed: ${parse.message}`) || assert.fail(error.message));
+  assert.ok(existsSync(join(f.stateDirectory, MIGRATION_JOURNAL)), 'the rename was restored past a launch record it could not read');
 });
 
 test('outside the in-place update, a deadline-starved last probe still reports its own time limit, as before', async (t) => {

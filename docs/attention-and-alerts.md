@@ -170,10 +170,8 @@ With Voice enabled, the footer of an open report or Stuck row lists the
 
 ### Agent reports
 
-An agent can post a report with the
-[`post_report`](sessions.md#agent-reports) tool when it has finished something you need to read in
-order to act. The tool returns at once and the agent carries on: a report is not a question and
-nothing waits on it.
+An agent can post a report with the [`post_report`](sessions.md#agent-reports) tool.
+The tool returns at once so the agent can carry on.
 
 - **Reports** in the inbox lists every report waiting to be read, one row per agent, agents in
   the order of their oldest report. A resident is one agent across all of its runs. Each report's
@@ -275,7 +273,7 @@ Three controls:
 
 - **Report guidance.** Settings > **Reports** holds the text that tells agents when to post a
   report, in a box with **Save** and **Reset to default**, up to 2,000 characters. It replaces
-  only the when-to-report sentence of `post_report`'s description; the rest (progress goes to
+  only the editable guidance in `post_report`'s description. The rest (unsolicited progress goes to
   `report_status`, and anything urgent or anything you must decide is a question) is fixed and
   shown beneath the box. A session reads the guidance once, when its Mission Control tools
   start, so a change reaches sessions started afterwards and a session already running keeps the

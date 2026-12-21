@@ -640,7 +640,7 @@ export type SessionFigureKind = (typeof SESSION_FIGURE_KINDS)[number];
  * bar's `sessions` segment less the sessions that have exited but are not removed yet. `kinds` splits
  * it and always sums to it: every key is present, so a reader never invents a zero.
  */
-const HomeDispatchSessionFiguresSchema = z.object({
+export const HomeDispatchSessionFiguresSchema = z.object({
   total: Count,
   kinds: z.record(z.enum(SESSION_FIGURE_KINDS), Count),
 });

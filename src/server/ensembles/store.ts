@@ -1008,13 +1008,18 @@ export class EnsembleStore {
    * Idempotent on `(source_kind, source_key)`. A create that lost its response returns the
    * run it already made, which is what stops one retry from launching another N agents.
    */
-  createRun(input: EnsembleRunInsert, now = Date.now()): EnsembleCreateWrite {
+  createRun(
+    input: EnsembleRunInsert,
+    now = Date.now(),
+    beforeInsert?: (d: DatabaseSync) => void,
+  ): EnsembleCreateWrite {
     const sourceKey = identityKey(input.sourceKey, ENSEMBLE_LIMITS.sourceKey, "source key");
     return this.inTransaction(() => {
       const existing = this.runBySource(input.sourceKind, sourceKey);
       if (existing) {
         return { run: existing, members: this.listMembers(existing.id), created: false };
       }
+      beforeInsert?.(this.db);
       const id = randomUUID();
       this.db
         .prepare(

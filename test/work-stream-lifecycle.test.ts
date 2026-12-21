@@ -951,3 +951,178 @@ test("TaskManager.update revalidates workStreamId right before commit if destina
     ws.dispose();
   }
 });
+
+test("retention settlement preserves concurrent stream move, create refusal leaves legacy parent workUnitId untouched, and persisted partial cancellations are reported", async () => {
+  resetTables();
+  setFlag(true);
+
+  const registry = new Registry();
+  let failSnapOnce = false;
+  let clock = 10_000;
+  const ws = new WorkStreamManager(registry, {
+    now: () => clock,
+    beforeSnapshotCompute() {
+      if (failSnapOnce) {
+        failSnapOnce = false;
+        throw new Error("simulated post-reconcile snapshot failure");
+      }
+    },
+  });
+  registry.setWorkStreams(ws);
+  const tasks = new TaskManager(registry);
+  tasks.setWorkStreams(ws);
+  const { taskResourceGeneration } = await import("../src/server/task-resource-generation.ts");
+
+  try {
+    ws.reconcileOnStartup();
+    const sA = ws.create({ name: "Settle A", color: REPO_PALETTE[0] });
+    const sB = ws.create({ name: "Settle B", color: REPO_PALETTE[1] });
+    assert.equal(sA.ok && sB.ok, true);
+    if (!sA.ok || !sB.ok) return;
+
+    // 1. Retention settlement preserves operator's concurrent stream move from sA -> sB
+    const staleSnapshot = seedTaskRow(sA.stream.id, "running", "Settling task");
+    registry.upsertTask(staleSnapshot);
+    const movedRes = await tasks.update(staleSnapshot.id, { workStreamId: sB.stream.id });
+    assert.equal(movedRes.ok, true);
+    const settleOut = db.settleTaskWithRetentionAdoption({
+      settled: { ...staleSnapshot, status: "failed", sessionId: null, updatedAt: Date.now() + 50 },
+      expectedStatus: "running",
+      expectedGeneration: taskResourceGeneration(staleSnapshot),
+      now: Date.now() + 50,
+    });
+    assert.equal(settleOut.committed, true);
+    assert.equal(settleOut.task?.workStreamId, sB.stream.id, "settlement must return current stream B");
+    assert.equal(db.getTask(staleSnapshot.id)?.workStreamId, sB.stream.id, "SQLite must keep operator move to stream B");
+
+    // 2. Refused stream in TaskManager.create must NOT stamp workUnitId onto a legacy parent task
+    const legacyParent: Task = { ...seedTaskRow(null, "running", "Legacy Parent"), workUnitId: null };
+    registry.upsertTask(legacyParent);
+    assert.equal(db.getTask(legacyParent.id)?.workUnitId, null);
+    assert.throws(() => {
+      tasks.create(
+        {
+          repoRoot: repo,
+          intent: "child with bad stream",
+          title: "Child bad stream",
+          kind: "ship",
+          agent: "claude",
+          workflowId: null,
+          backlog: true,
+          workStreamId: "ws_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        },
+        undefined,
+        undefined,
+        undefined,
+        { inherit: [legacyParent.id] },
+      );
+    });
+    assert.equal(
+      db.getTask(legacyParent.id)?.workUnitId,
+      null,
+      "refused creation must not mutate legacy parent's workUnitId",
+    );
+
+    // 3. Complete reports a persisted cancellation even when cancelTask returns { ok: false } for cleanup error
+    const sPartial = ws.create({ name: "Persisted Cancel Partial", color: REPO_PALETTE[2] });
+    assert.equal(sPartial.ok, true);
+    if (!sPartial.ok) return;
+    const bTask = tasks.create({
+      repoRoot: repo,
+      intent: "cancel cleanup fails",
+      title: "Cleanup fails after cancel",
+      kind: "ship",
+      agent: "claude",
+      workflowId: null,
+      backlog: true,
+      workStreamId: sPartial.stream.id,
+    });
+    const detailPartial = ws.getDetail(sPartial.stream.id)!;
+    const partialOut = await ws.complete(
+      sPartial.stream.id,
+      { revision: detailPartial.completion.revision, backlog: "cancel", closeSessions: false },
+      {
+        cancelTask: async (taskId) => {
+          const live = registry.getTask(taskId)!;
+          registry.upsertTask({ ...live, status: "cancelled", updatedAt: Date.now() + 100 });
+          return { ok: false, error: "worktree cleanup failed after cancel persisted" };
+        },
+        closeSession: async () => ({ ok: true }),
+      },
+    );
+    assert.equal(partialOut.ok, false);
+    if (!partialOut.ok) {
+      assert.equal(partialOut.reason, "partial_cancel_failure");
+      assert.deepEqual(partialOut.cancelledTasks, [bTask.id], "persisted cancellation must be included in cancelledTasks");
+      assert.equal(partialOut.failedCancellations?.length, 1);
+    }
+
+    // 4. Pruned terminal bound session preserves workStreamId when work-streams toggles off -> on
+    const prunedSessId = `sdk:pruned-${randomUUID()}`;
+    const prunedTask: Task = {
+      ...seedTaskRow(sA.stream.id, "done", "Pruned terminal task"),
+      sessionId: prunedSessId,
+      completedAt: Date.now(),
+    };
+    db.upsertTask(prunedTask);
+    assert.equal(registry.getTask(prunedTask.id), undefined, "pruned terminal task is in SQLite only, not Registry.tasks");
+    registry.registerSdkSession({ id: prunedSessId, agent: "claude", name: "Pruned Bound", cwd: repo });
+    const prunedSessLive = registry.getSession(prunedSessId)!;
+    (prunedSessLive as { task: unknown }).task = {
+      id: prunedTask.id,
+      title: prunedTask.title,
+      fullTitle: prunedTask.title,
+      kind: prunedTask.kind,
+      workflowId: null,
+      status: "done",
+      outcome: "shipped",
+      outcomeUrl: null,
+      pipelineRun: null,
+      scheduleId: null,
+      scheduleOccurrenceId: null,
+      scheduledFor: null,
+      ensemble: null,
+      repoPrs: [],
+      boundToSession: true,
+      workStreamId: sA.stream.id,
+    };
+    setFlag(false);
+    ws.handleFeatureFlagChanged();
+    assert.equal(registry.getSession(prunedSessId)?.task?.workStreamId, undefined, "flag off strips workStreamId");
+
+    // 5. Committed reconciliation transitions survive a post-commit snapshot failure and emit once recovered via session event
+    // Seed archived stream + non-terminal task while flag is OFF so reconcileNow transitions it on re-enable.
+    const archivedStreamId = seedArchivedStream("Survive Snapshot Fail", 3);
+    const nonTermTask = seedTaskRow(archivedStreamId, "running", "Keep alive across snapshot fail");
+    const events: ServerEvent[] = [];
+    const unsub = registry.subscribe((ev) => events.push(ev));
+    try {
+      events.length = 0;
+      setFlag(true);
+      failSnapOnce = true;
+      assert.throws(() => ws.handleFeatureFlagChanged(), /simulated post-reconcile snapshot failure/);
+      assert.equal(getWorkStreamRow(archivedStreamId)?.status, "open", "reconcile tx already committed");
+      assert.equal(events.filter((e) => e.type === "work_stream_upsert").length, 0);
+
+      // Session observation recovers the projection after cooldown and emits the preserved reconciled notice
+      clock += 3_000;
+      const sessId = `sdk:recover-${randomUUID()}`;
+      registry.registerSdkSession({ id: sessId, agent: "claude", name: "Recover Sess", cwd: repo });
+      const reopenedUpsert = events.find(
+        (e): e is Extract<ServerEvent, { type: "work_stream_upsert" }> =>
+          e.type === "work_stream_upsert" && e.autoReopen?.streamId === archivedStreamId,
+      );
+      assert.ok(reopenedUpsert?.autoReopen, "session-triggered recovery must emit preserved reconciled autoReopen notice");
+      assert.equal(reopenedUpsert.autoReopen.taskId, nonTermTask.id);
+      assert.equal(
+        registry.getSession(prunedSessId)?.task?.workStreamId,
+        sA.stream.id,
+        "resyncAllSessionTasks must restore pruned terminal task workStreamId from SQLite",
+      );
+    } finally {
+      unsub();
+    }
+  } finally {
+    ws.dispose();
+  }
+});

@@ -14338,14 +14338,14 @@ interface TaskRetentionSettlement {
  *    external-generation rule rather than having this settlement adopt someone else's clock.
  */
 export function settleTaskWithRetentionAdoption(input: TaskRetentionSettlement) {
-  const { applied, adopted, displaced } = inTransaction(() =>
+  const { applied, adopted, displaced, task } = inTransaction(() =>
     applyTaskSettlementInTransaction(openDb(), input));
-  return { committed: applied, adopted, displaced };
+  return { committed: applied, adopted, displaced, task };
 }
 
 /** Apply the handoff under the caller's write transaction. Publish only after its commit. */
 export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRetentionSettlement): {
-  applied: boolean; adopted: boolean; displaced: readonly string[];
+  applied: boolean; adopted: boolean; displaced: readonly string[]; task?: Task;
 } {
   if (!d.isTransaction || d !== openDb()) throw new Error("task settlement requires the active daemon transaction");
   const { settled, expectedStatus, expectedGeneration, now } = input;
@@ -14363,10 +14363,13 @@ export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRet
   if (input.fingerprintProjection && existing && existing.fingerprint !== input.fingerprintProjection.before) {
     return { applied: false, adopted: false, displaced: [] };
   }
+  // Preserve the transaction's authoritative `workStreamId` so an operator's concurrent stream
+  // move between the caller's snapshot and this settlement transaction is never reversed.
+  const settledToWrite: Task = { ...settled, workStreamId: current.workStreamId };
   // `upsertTask` joins this transaction rather than opening its own - see its
   // `ownsTransaction` guard - which is what makes the pair atomic.
-  const displaced = upsertTask(settled);
-  const after = taskResourceGeneration(settled);
+  const displaced = upsertTask(settledToWrite);
+  const after = taskResourceGeneration(settledToWrite);
   let adopted = false;
   if (existing && existing.generation === expectedGeneration) {
     adopted = true;
@@ -14377,7 +14380,7 @@ export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRet
       ).run(after, input.fingerprintProjection?.after ?? existing.fingerprint, now, settled.id, expectedGeneration);
     }
   }
-  return { applied: true, adopted, displaced };
+  return { applied: true, adopted, displaced, task: settledToWrite };
 }
 
 // ---- closing a concluded recurring mission's agent session ----

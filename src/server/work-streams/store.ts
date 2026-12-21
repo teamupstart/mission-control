@@ -434,18 +434,24 @@ export interface StreamTaskMemberRow {
   updatedAt: number;
 }
 
-export function listStreamTaskMembers(
+/**
+ * List only non-terminal tasks belonging to a stream (blockers + backlog), avoiding full
+ * historical scans on `GET /api/work-streams/:id` and `POST /api/work-streams/:id/complete`.
+ */
+export function listStreamNonTerminalTaskMembers(
   streamId: string,
   d: DatabaseSync = openDb(),
 ): StreamTaskMemberRow[] {
+  const placeholders = TERMINAL_TASK_STATUSES.map(() => "?").join(", ");
   const rows = d
     .prepare(
       `SELECT id, title, status, repo_root, session_id, updated_at
        FROM tasks
        WHERE work_stream_id = ?
+         AND status NOT IN (${placeholders})
        ORDER BY id ASC`,
     )
-    .all(streamId) as Array<{
+    .all(streamId, ...TERMINAL_TASK_STATUSES) as Array<{
     id: string;
     title: string;
     status: string;
@@ -660,49 +666,51 @@ export function reconcileNonTerminalArchivedStreamsInTx(
   now: number,
 ): ReconciledArchiveTransition[] {
   const placeholders = TERMINAL_TASK_STATUSES.map(() => "?").join(", ");
+  // Single batched query picks one deterministic representative non-terminal task per
+  // qualifying archived stream (no per-stream N+1 lookup).
   const qualifying = d
     .prepare(
-      `SELECT DISTINCT ws.id, ws.name
-       FROM work_streams ws
-       INNER JOIN tasks t ON t.work_stream_id = ws.id
-       WHERE ws.status = 'archived'
-         AND t.status NOT IN (${placeholders})
-       ORDER BY ws.id ASC`,
+      `SELECT stream_id, stream_name, task_id, task_title
+       FROM (
+         SELECT ws.id AS stream_id,
+                ws.name AS stream_name,
+                t.id AS task_id,
+                t.title AS task_title,
+                ROW_NUMBER() OVER (
+                  PARTITION BY ws.id
+                  ORDER BY CASE t.status
+                    WHEN 'running' THEN 0
+                    WHEN 'dispatching' THEN 1
+                    WHEN 'hibernated' THEN 2
+                    ELSE 3
+                  END ASC, t.updated_at DESC, t.id ASC
+                ) AS rn
+         FROM work_streams ws
+         INNER JOIN tasks t ON t.work_stream_id = ws.id
+         WHERE ws.status = 'archived'
+           AND t.status NOT IN (${placeholders})
+       )
+       WHERE rn = 1
+       ORDER BY stream_id ASC`,
     )
-    .all(...TERMINAL_TASK_STATUSES) as Array<{ id: string; name: string }>;
+    .all(...TERMINAL_TASK_STATUSES) as Array<{
+    stream_id: string;
+    stream_name: string;
+    task_id: string;
+    task_title: string;
+  }>;
 
   if (qualifying.length === 0) return [];
 
-  const pickTask = d.prepare(
-    `SELECT id, title
-     FROM tasks
-     WHERE work_stream_id = ? AND status NOT IN (${placeholders})
-     ORDER BY CASE status
-       WHEN 'running' THEN 0
-       WHEN 'dispatching' THEN 1
-       WHEN 'hibernated' THEN 2
-       ELSE 3
-     END ASC, updated_at DESC, id ASC
-     LIMIT 1`,
-  );
-
   const transitions: ReconciledArchiveTransition[] = [];
-  for (const stream of qualifying) {
-    const task = pickTask.get(stream.id, ...TERMINAL_TASK_STATUSES) as
-      | { id: string; title: string }
-      | undefined;
-    if (!task) {
-      throw new Error(
-        `Invariant violation: archived work stream ${stream.id} matched reconciliation without a qualifying non-terminal task`,
-      );
-    }
-    const reopened = reopenWorkStreamRow(d, stream.id, now);
+  for (const row of qualifying) {
+    const reopened = reopenWorkStreamRow(d, row.stream_id, now);
     if (!reopened) continue;
     transitions.push({
-      streamId: stream.id,
-      streamName: stream.name,
-      taskId: task.id,
-      taskTitle: task.title,
+      streamId: row.stream_id,
+      streamName: row.stream_name,
+      taskId: row.task_id,
+      taskTitle: row.task_title,
     });
   }
   return transitions;

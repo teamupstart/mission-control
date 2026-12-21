@@ -1179,6 +1179,75 @@ test("EnsembleEngine carries persisted workStreamId across waves, moved-member r
         "winner replacement must preserve Default (null) when winning task was moved to Default",
       );
     }
+
+    // 8. EnsembleManager.createAndLaunch revalidates workStreamId inside the insert tx if archived mid-preflight,
+    //    while idempotent replay of an already-committed run still succeeds after its stream is archived.
+    {
+      const raceStream = ws.create({ name: "Ensemble Preflight Race", color: REPO_PALETTE[5] });
+      assert.equal(raceStream.ok, true);
+      if (!raceStream.ok) return;
+      const raceStore = new EnsembleStore();
+      const raceGateway = new FakeGateway();
+      const raceFinalize = new FakeFinalize();
+      let archiveDuringPreflight = false;
+      const raceManager = new EnsembleManager(registry, raceStore, {
+        tasks: raceGateway,
+        finalize: raceFinalize,
+        adapters: stubAdapters(repo),
+        agentBinPresent: async () => {
+          if (archiveDuringPreflight) {
+            archiveDuringPreflight = false;
+            archiveWorkStreamRow(db.openDb(), raceStream.stream.id, Date.now());
+          }
+          return true;
+        },
+        missionMcpAvailable: async () => true,
+      });
+
+      // First commit a run while the stream is open, then archive during a new run's async preflight.
+      const committedKey = `ws-race-committed-${randomUUID()}`;
+      const committedInput = {
+        sourceKey: committedKey,
+        title: "Committed before archive",
+        intent: "Keep replayable",
+        repoRoot: repo,
+        strategyId: "best_of_n" as const,
+        strategyConfig: { count: 2 },
+        workStreamId: raceStream.stream.id,
+      };
+      const committedOut = await raceManager.createAndLaunch(committedInput);
+      assert.equal(committedOut.ok, true);
+
+      archiveDuringPreflight = true;
+      const racedKey = `ws-race-new-${randomUUID()}`;
+      const racedOut = await raceManager.createAndLaunch({
+        sourceKey: racedKey,
+        title: "Archived mid-preflight",
+        intent: "Must refuse insert",
+        repoRoot: repo,
+        strategyId: "best_of_n",
+        strategyConfig: { count: 2 },
+        workStreamId: raceStream.stream.id,
+      });
+      assert.equal(racedOut.ok, false);
+      if (!racedOut.ok) {
+        assert.equal(racedOut.reason, "invalid_config");
+        assert.match(racedOut.issues[0]?.message ?? "", /archived/i);
+      }
+      assert.equal(
+        raceStore.listRuns().find((r) => r.sourceKey === racedKey),
+        undefined,
+        "raced run must not be inserted",
+      );
+
+      // Idempotent replay of the already-committed run still succeeds even though its stream is now archived.
+      const replayOut = await raceManager.createAndLaunch(committedInput);
+      assert.equal(replayOut.ok, true);
+      if (replayOut.ok && committedOut.ok) {
+        assert.equal(replayOut.run.id, committedOut.run.id);
+        assert.equal(replayOut.created, false);
+      }
+    }
   } finally {
     reports.stop();
     ws.dispose();

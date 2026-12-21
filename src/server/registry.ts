@@ -8,6 +8,7 @@ import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } f
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { WorkStreamSnapshot } from "@shared/work-stream.ts";
 import type { WorkStreamManager } from "./work-streams/manager.ts";
+import { getSessionBoundTask } from "./work-streams/store.ts";
 import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { whatsNewSnapshot } from "./whats-new.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
@@ -2240,7 +2241,14 @@ export class Registry extends EventEmitter {
 
   /** Re-project `Session.task` for every live session (e.g. when `work-streams` toggles live). */
   resyncAllSessionTasks(): void {
-    for (const id of this.sessions.keys()) {
+    for (const [id, observed] of this.sessions) {
+      if (observed.task?.boundToSession && !this.tasks.has(observed.task.id)) {
+        const durable = getSessionBoundTask(id);
+        if (durable && durable.taskId === observed.task.id) {
+          this.refreshSessionWorkStream(id, durable.taskId, durable.workStreamId);
+          continue;
+        }
+      }
       this.resyncSessionTask(id);
     }
   }

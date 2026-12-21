@@ -35,6 +35,7 @@ import {
   type WorkStreamTaskHistoryPage,
 } from "@shared/work-stream.ts";
 import {
+  getTask,
   inTransaction,
   mutateTaskWorkStreamInTx,
   openDb,
@@ -59,8 +60,8 @@ import {
   listOpenWorkStreamIds,
   listOpenWorkStreamsPage,
   listSessionBoundTasks,
+  listStreamNonTerminalTaskMembers,
   listStreamTaskHistoryPage,
-  listStreamTaskMembers,
   listTouchedReposForStream,
   mintWorkStreamId,
   movePrunedTaskMembership,
@@ -167,6 +168,8 @@ export class WorkStreamManager {
 
   private projectionReady = false;
   private pendingLiveSeed = false;
+  private reconciling = false;
+  private lastSessionRecoveryAttemptAt = -Infinity;
   private deferredReopens = new Map<string, WorkStreamAutoReopenReason>();
   private cachedSnapshot: WorkStreamSnapshot | null = null;
   private lastPublishedSnapshot: WorkStreamSnapshot | null = null;
@@ -256,6 +259,7 @@ export class WorkStreamManager {
           reason: "flag_disabled",
         });
       }
+      this.registry.resyncAllSessionTasks?.();
       return;
     }
     if (this.projectionReady) return;
@@ -284,59 +288,65 @@ export class WorkStreamManager {
   private reconcileNow(emitLiveSeed: boolean): void {
     const shouldEmitLiveSeed = emitLiveSeed || this.pendingLiveSeed;
     const now = this.now();
-    const transitions = inTransaction(() => {
-      const d = openDb();
-      const reopened = reconcileNonTerminalArchivedStreamsInTx(d, now);
-      this.beforeReconcileCommit?.(d);
-      return reopened;
-    });
-
-    this.boundBySessionCache = null;
-    if (shouldEmitLiveSeed) {
-      this.registry.resyncAllSessionTasks?.();
-    }
-    const prevPublished = this.lastPublishedSnapshot;
-    const next = this.computeSnapshot();
-    this.projectionReady = true;
-    this.pendingLiveSeed = false;
-    const committedReopens = new Map(this.deferredReopens);
-    this.deferredReopens.clear();
-    this.cachedSnapshot = next;
-    this.lastPublishedSnapshot = next;
-
-    const reopenMap = new Map<string, WorkStreamAutoReopenReason>(committedReopens);
-    for (const item of transitions) {
-      if (reopenMap.has(item.streamId)) continue;
-      reopenMap.set(item.streamId, {
-        kind: "reconciled",
-        streamId: item.streamId,
-        streamName: item.streamName,
-        taskId: item.taskId,
-        taskTitle: item.taskTitle,
-        message: formatAutoReopenMessage(item.streamName, item.taskTitle, "reconciled"),
+    this.reconciling = true;
+    try {
+      const transitions = inTransaction(() => {
+        const d = openDb();
+        const reopened = reconcileNonTerminalArchivedStreamsInTx(d, now);
+        this.beforeReconcileCommit?.(d);
+        return reopened;
       });
-    }
 
-    if (!shouldEmitLiveSeed) {
-      if (reopenMap.size === 0) return;
-      const windowById = new Map<string, WorkStreamSummary>();
-      for (const s of [...next.open, ...next.archived]) windowById.set(s.id, s);
-      const envelope = this.windowEnvelope(next);
-      for (const autoReopen of reopenMap.values()) {
-        const summary = windowById.get(autoReopen.streamId);
-        this.registry.emitWorkStreamEvent({
-          type: "work_stream_upsert",
-          ...(summary ? { stream: summary } : {}),
-          affectedId: autoReopen.streamId,
-          ...envelope,
-          invalidatePages: true,
-          autoReopen,
+      // Stage committed reconciliation transitions BEFORE resync/snapshot computation so a
+      // post-commit failure cannot lose their one-time auto-reopen notices on a later retry.
+      for (const item of transitions) {
+        if (this.deferredReopens.has(item.streamId)) continue;
+        this.deferredReopens.set(item.streamId, {
+          kind: "reconciled",
+          streamId: item.streamId,
+          streamName: item.streamName,
+          taskId: item.taskId,
+          taskTitle: item.taskTitle,
+          message: formatAutoReopenMessage(item.streamName, item.taskTitle, "reconciled"),
         });
       }
-      return;
-    }
 
-    this.publishWindowDiff(prevPublished, next, reopenMap, { fullWindow: true });
+      this.boundBySessionCache = null;
+      if (shouldEmitLiveSeed) {
+        this.registry.resyncAllSessionTasks?.();
+      }
+      const prevPublished = this.lastPublishedSnapshot;
+      const next = this.computeSnapshot();
+      this.projectionReady = true;
+      this.pendingLiveSeed = false;
+      const reopenMap = new Map(this.deferredReopens);
+      this.deferredReopens.clear();
+      this.cachedSnapshot = next;
+      this.lastPublishedSnapshot = next;
+
+      if (!shouldEmitLiveSeed) {
+        if (reopenMap.size === 0) return;
+        const windowById = new Map<string, WorkStreamSummary>();
+        for (const s of [...next.open, ...next.archived]) windowById.set(s.id, s);
+        const envelope = this.windowEnvelope(next);
+        for (const autoReopen of reopenMap.values()) {
+          const summary = windowById.get(autoReopen.streamId);
+          this.registry.emitWorkStreamEvent({
+            type: "work_stream_upsert",
+            ...(summary ? { stream: summary } : {}),
+            affectedId: autoReopen.streamId,
+            ...envelope,
+            invalidatePages: true,
+            autoReopen,
+          });
+        }
+        return;
+      }
+
+      this.publishWindowDiff(prevPublished, next, reopenMap, { fullWindow: true });
+    } finally {
+      this.reconciling = false;
+    }
   }
 
   // ---- transactional task write observer ----
@@ -477,9 +487,15 @@ export class WorkStreamManager {
   /**
    * Called by Registry on `session_upsert`. Performs O(1) check against cached session facts
    * so unchanged session heartbeats never touch SQLite or emit SSE frames.
+   * When projection is unready after a failed refresh, triggers a rate-limited recovery retry
+   * so open-session and needs-you counts do not stay stale until the next task write.
    */
   observeSessionUpsert(session: Session): void {
-    if (!this.isEnabled() || !this.projectionReady) return;
+    if (!this.isEnabled()) return;
+    if (!this.projectionReady) {
+      this.tryBoundedSessionRecovery();
+      return;
+    }
     if (session.state === "exited" || isSystemResidentSession(session, this.registry)) {
       this.observeSessionRemove(session.id);
       return;
@@ -500,14 +516,27 @@ export class WorkStreamManager {
 
   /** Called by Registry on `session_remove`. */
   observeSessionRemove(sessionId: string): void {
-    if (!this.isEnabled() || !this.projectionReady) {
+    if (!this.isEnabled()) {
       this.liveSessions.delete(sessionId);
+      return;
+    }
+    if (!this.projectionReady) {
+      this.liveSessions.delete(sessionId);
+      this.tryBoundedSessionRecovery();
       return;
     }
     const prev = this.liveSessions.get(sessionId);
     if (!prev) return;
     this.liveSessions.delete(sessionId);
     this.tryRefreshAndEmit(new Set<string | null>([prev.streamId]), new Map());
+  }
+
+  private tryBoundedSessionRecovery(): void {
+    if (this.reconciling) return;
+    const now = this.now();
+    if (now - this.lastSessionRecoveryAttemptAt < 2_000) return;
+    this.lastSessionRecoveryAttemptAt = now;
+    this.tryRefreshAndEmit(new Set(), new Map());
   }
 
   private boundBySession(): Map<string, BoundTaskSessionRow> {
@@ -949,10 +978,10 @@ export class WorkStreamManager {
     };
 
     const touchedRepos = listTouchedReposForStream(id, d);
-    const members = listStreamTaskMembers(id, d);
+    const nonTerminalMembers = listStreamNonTerminalTaskMembers(id, d);
     const blockers: WorkStreamCompletionBlocker[] = [];
     const backlogTasks: WorkStreamBacklogTaskRef[] = [];
-    for (const member of members) {
+    for (const member of nonTerminalMembers) {
       if (member.status === "running" || member.status === "dispatching" || member.status === "hibernated") {
         blockers.push({
           taskId: member.id,
@@ -969,7 +998,7 @@ export class WorkStreamManager {
       }
     }
 
-    const openSessions = this.boundOpenSessionsForStream(id, members);
+    const openSessions = this.boundOpenSessionsForStream(id);
     const readiness = workStreamCompletionReadiness({
       running: detailedCounts.running,
       dispatching: detailedCounts.dispatching,
@@ -981,7 +1010,7 @@ export class WorkStreamManager {
       openSessions: openSessions.length,
     });
 
-    const revision = computeCompletionRevision(record, members, openSessions);
+    const revision = computeCompletionRevision(record, detailedCounts, nonTerminalMembers, openSessions);
 
     return {
       stream: summary,
@@ -997,27 +1026,21 @@ export class WorkStreamManager {
     };
   }
 
-  private boundOpenSessionsForStream(
-    streamId: string,
-    members: ReturnType<typeof listStreamTaskMembers>,
-  ): WorkStreamOpenSession[] {
-    const memberById = new Map(members.map((m) => [m.id, m]));
+  private boundOpenSessionsForStream(streamId: string): WorkStreamOpenSession[] {
     const sessions: WorkStreamOpenSession[] = [];
     for (const session of this.registry.sessionList()) {
       if (session.state === "exited") continue;
       const binding = this.resolveVerifiedSessionBinding(session);
       if (!binding || binding.workStreamId !== streamId) continue;
-      const matched = memberById.get(binding.taskId);
-      if (!matched) continue;
       sessions.push({
         sessionId: session.id,
         name: session.name,
         agent: session.agent,
         state: session.state,
-        taskId: matched.id,
-        taskTitle: matched.title,
-        taskStatus: matched.status,
-        repoRoot: binding.repoRoot ?? matched.repoRoot ?? null,
+        taskId: binding.taskId,
+        taskTitle: binding.taskTitle,
+        taskStatus: binding.taskStatus,
+        repoRoot: binding.repoRoot,
       });
     }
     sessions.sort((a, b) => a.sessionId.localeCompare(b.sessionId));
@@ -1402,6 +1425,11 @@ export class WorkStreamManager {
 
         const cancelled = await deps.cancelTask(item.taskId);
         if (!cancelled.ok) {
+          // `TaskManager.cancelReserved` can persist `cancelled` before reporting a cleanup failure.
+          const persisted = this.registry.getTask(item.taskId) ?? getTask(item.taskId);
+          if (persisted?.status === "cancelled") {
+            cancelledTasks.push(item.taskId);
+          }
           failedCancellations.push({
             taskId: item.taskId,
             title: item.title,
@@ -1466,7 +1494,7 @@ export class WorkStreamManager {
           error: `Work stream "${current.name}" is already archived.`,
         };
       }
-      const members = listStreamTaskMembers(id, d);
+      const nonTerminalMembers = listStreamNonTerminalTaskMembers(id, d);
       const counts = aggregateTaskCountsForStream(id, d);
       const readiness = workStreamCompletionReadiness({
         running: counts.running,
@@ -1486,7 +1514,7 @@ export class WorkStreamManager {
         };
       }
 
-      const currentBacklog = members.filter((m) => m.status === "backlog");
+      const currentBacklog = nonTerminalMembers.filter((m) => m.status === "backlog");
       if (input.backlog === "move-to-default" && expectedBacklogIds.size > 0) {
         const currentIds = new Set(currentBacklog.map((m) => m.id));
         const sameSet =
@@ -1623,14 +1651,24 @@ export class WorkStreamManager {
 
 function computeCompletionRevision(
   record: WorkStreamRecord,
-  members: ReturnType<typeof listStreamTaskMembers>,
+  counts: DetailedTaskCounts,
+  nonTerminalMembers: ReturnType<typeof listStreamNonTerminalTaskMembers>,
   openSessions: WorkStreamOpenSession[],
 ): string {
   const payload = JSON.stringify({
     id: record.id,
     status: record.status,
     updatedAt: record.updatedAt,
-    tasks: members.map((m) => [m.id, m.status, m.updatedAt, m.sessionId]),
+    counts: [
+      counts.backlog,
+      counts.running,
+      counts.dispatching,
+      counts.hibernated,
+      counts.done,
+      counts.failed,
+      counts.cancelled,
+    ],
+    tasks: nonTerminalMembers.map((m) => [m.id, m.status, m.updatedAt, m.sessionId]),
     sessions: openSessions.map((s) => [s.sessionId, s.taskId, s.taskStatus, s.state]),
   });
   return createHash("sha256").update(payload).digest("hex").slice(0, 32);

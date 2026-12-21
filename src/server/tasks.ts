@@ -4136,10 +4136,11 @@ export class TaskManager {
     // would put a number in the column that means nothing. `reschedule` is what gives one
     // to a task that arrives in the backlog later.
     const backlogRank = backlogged ? this.allocateBacklogRank("bottom") : null;
-    // Last, after every refusal above: inheriting can give an older parent its id, and a
-    // creation that is then refused should not have written to another task.
-    const workUnitId = taskKindHasWorkUnit(input.kind) ? this.creationWorkUnitId(workUnit) : null;
+    // Last, after every refusal above: resolve/validate stream membership BEFORE assigning an
+    // inherited work unit, since `creationWorkUnitId` can write `work_unit_id` onto an older
+    // parent task and a refused creation must not mutate another task.
     const workStreamId = this.creationWorkStreamId(input.kind, workStream, input.workStreamId);
+    const workUnitId = taskKindHasWorkUnit(input.kind) ? this.creationWorkUnitId(workUnit) : null;
     const task: Task = {
       id,
       workUnitId,
@@ -8141,7 +8142,7 @@ export class TaskManager {
               const result = applyTaskSettlementInTransaction(db, { settled, expectedStatus: original.status,
                 expectedGeneration: generation, now, fingerprintProjection: projection });
               if (!result.applied) throw new Error("terminal task changed before prune intent");
-              return () => this.registry.publishPersistedTask(settled, result.displaced);
+              return () => this.registry.publishPersistedTask(result.task ?? settled, result.displaced);
             },
           },
         });
@@ -9292,7 +9293,7 @@ export class TaskManager {
       // A refusal means the task moved under this job between the re-read above and the
       // transaction. Nothing was written at all - not half a task update, not a stranded
       // ledger row - and the next pass or the next event reconciles whatever it became.
-      if (result.committed) this.registry.publishPersistedTask(settled, result.displaced);
+      if (result.committed) this.registry.publishPersistedTask(result.task ?? settled, result.displaced);
       return;
     }
 

@@ -4,7 +4,7 @@
 // cancelled or retried. Every surface (the first-run card, the Repo field, the GitHub group in the
 // picker, `mctl clone`) is a client of the routes these types describe; none clones or trusts on
 // its own. Browser-safe: no `node:` imports. Later phases add fields here and never rename one.
-// See `docs/configuration.md#clone-repositories-from-github-preview`.
+// See `docs/configuration.md#clone-repositories-from-github`.
 import { z } from "zod";
 
 /**
@@ -21,6 +21,13 @@ export const REPO_CLONE_LAYOUTS = ["name", "owner-name"] as const;
 export type RepoCloneLayout = (typeof REPO_CLONE_LAYOUTS)[number];
 
 const ReferenceSchema = z.string().trim().min(1, "Name a GitHub repository as owner/name.").max(500);
+/**
+ * A client-chosen id for one start request. It lets a client that never received the answer find
+ * the job its request made, or cancel it before it exists, without guessing from the job list.
+ */
+export const REPO_CLONE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{8,100}$/;
+export const RepoCloneRequestIdSchema = z.string().regex(REPO_CLONE_REQUEST_ID_PATTERN, "A request id is 8 to 100 letters, digits, dots, dashes or underscores.");
+
 const DirectorySchema = z.string().trim().min(1, "Name a folder.").max(4096);
 
 /**
@@ -45,6 +52,8 @@ export const RepoCloneStartSchema = z.strictObject({
   directory: DirectorySchema.optional(),
   layout: z.enum(REPO_CLONE_LAYOUTS).default("name"),
   trust: z.enum(REPO_CLONE_TRUSTS).default("none"),
+  /** Optional. Starting twice with the same id answers the job the first start made. */
+  requestId: RepoCloneRequestIdSchema.optional(),
 });
 export type RepoCloneStart = z.input<typeof RepoCloneStartSchema>;
 
@@ -88,9 +97,13 @@ export const REPO_CLONE_ERROR_CODES = [
   "index-full",
   "collision",
   "trust-folders-off",
+  "cancelled",
   "network",
   "disk-full",
   "timeout",
+  // An indexed checkout's git origin could not be read, so whether this repository is already on
+  // the machine is unknown. Never treated as "not there": that would clone a duplicate.
+  "origin-unread",
   "unknown",
 ] as const;
 export type RepoCloneErrorCode = (typeof REPO_CLONE_ERROR_CODES)[number];
@@ -203,6 +216,8 @@ export interface RepoCloneJob {
   error: RepoCloneError | null;
   /** What the clone configures, listed on success (guard rail G6). */
   agentConfig: RepoCloneAgentConfig[];
+  /** The request ids of every start that made this job or joined it, so a client can tell its own job in the list. */
+  requestIds: string[];
   startedAt: number;
   endedAt: number | null;
 }
@@ -212,10 +227,75 @@ export interface RepoClonesView {
   jobs: RepoCloneJob[];
 }
 
+/**
+ * What `POST /api/repos/clone/requests/:requestId/cancel` answers. `job` is the job that request made
+ * (or joined), as it stood when the route returned. With no such job yet, the id is remembered for a
+ * while and a start that arrives with it is refused (`cancelled`): `marked` is then true.
+ */
+export interface RepoCloneRequestCancelled {
+  job: RepoCloneJob | null;
+  cancelled: boolean;
+  marked: boolean;
+}
+
 /** What `POST /api/repos/clone` answers: the job, and whether it joined one already running. */
 export interface RepoCloneStarted {
   job: RepoCloneJob;
   joined: boolean;
+}
+
+/** Fewest characters of a name before the picker asks GitHub to search for it. */
+export const GITHUB_SEARCH_MIN_CHARS = 2;
+/** Rows the picker's GitHub group draws; the daemon returns more, and the group says "keep typing to narrow". */
+export const GITHUB_GROUP_ROWS = 8;
+
+/**
+ * One repository in the picker's GitHub group. `onDisk` is the checkout among the indexed ones
+ * whose folder is named for the repository and whose git origin is it (a folder-name comparison
+ * only, never a pass over the index); null means "not found there", and a pick is still resolved
+ * in full by the Repo field's clone row.
+ */
+export interface GitHubRepositoryRow {
+  owner: string;
+  name: string;
+  visibility: "public" | "private" | "internal";
+  isFork: boolean;
+  archived: boolean;
+  /** ISO time of the last push, or null when GitHub has none. */
+  pushedAt: string | null;
+  diskUsageKb: number;
+  onDisk: { path: string } | null;
+}
+
+/** An organization whose repositories the signed-in token may not read until it is authorized for SAML SSO. */
+export interface GitHubSsoNote {
+  org: string | null;
+  authorizeUrl: string | null;
+}
+
+/**
+ * `GET /api/github/repositories`: the signed-in account's most recently pushed repositories
+ * (`mode: "recent"`, no `q`), or a scoped name search (`mode: "search"`). Small and capped by
+ * design: the daemon never lists everything an account can see.
+ */
+export interface GitHubRepositoriesView {
+  /** The signed-in account, for "signed in as <login>". */
+  login: string;
+  mode: "recent" | "search";
+  /** The normalized search text, for `search`. */
+  query: string | null;
+  repositories: GitHubRepositoryRow[];
+  /** GitHub holds more than these rows (a search matched more than it returned, or the recent list is full). */
+  hasMore: boolean;
+  /** Set while GitHub's rate-limit budget is nearly spent: no call is made until `until` (ISO time). */
+  paused: { until: string } | null;
+  /** Organizations that withheld repositories until the token is authorized for them. */
+  sso: GitHubSsoNote[];
+  /**
+   * Owners (the account's organizations) a search did not cover, because they do not fit in three
+   * search strings; typing `owner/name` searches one of them. Zero for the recent list.
+   */
+  omittedOwners: number;
 }
 
 function parentOf(path: string): string {

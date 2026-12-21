@@ -7,9 +7,8 @@ import {
 } from "./lib/api.ts";
 import { readIsCurrent } from "./harnesses-reconcile.ts";
 import {
-  DEFAULT_CARD,
+  MACHINE_WIDE_FIELDS,
   cardsOf,
-  dirtyCards,
   draftValue,
   isDirty,
   hasRepositoryEntry,
@@ -36,7 +35,7 @@ import {
 const POLL_MS = 4000;
 
 export interface StandingInstructionsCard {
-  /** The repository key, or `DEFAULT_CARD` for the machine-wide box. */
+  /** The repository key or one of the two machine-wide cards. */
   key: string;
   /** What the textarea shows right now. */
   value: string;
@@ -50,7 +49,7 @@ export interface StandingInstructionsCard {
 
 export interface StandingInstructionsState {
   view: StandingInstructionsView | null;
-  /** Every card to draw: the default first, then repositories in stored order. */
+  /** The machine-wide cards, then repositories in stored order. */
   cards: StandingInstructionsCard[];
   /** Type into one card. Never reaches the daemon on its own. */
   edit: (card: string, text: string) => void;
@@ -168,9 +167,11 @@ export function useStandingInstructions(active: boolean): StandingInstructionsSt
     async (card: string, value: string | null, retried = false): Promise<boolean> => {
       const before = stateRef.current;
       if (!before) return false;
-      const update: StandingInstructionsUpdate = card === DEFAULT_CARD
-        ? { expectedEtag: before.loaded.etag, default: value ?? "" }
-        : { expectedEtag: before.loaded.etag, repositories: { [card]: value } };
+      const expectedEtag = before.loaded.etag;
+      const field = MACHINE_WIDE_FIELDS.get(card);
+      const update: StandingInstructionsUpdate = field
+        ? { expectedEtag, [field]: value ?? "" }
+        : { expectedEtag, repositories: { [card]: value } };
       const submitted = { [card]: value };
 
       setSaving(card);
@@ -221,7 +222,7 @@ export function useStandingInstructions(active: boolean): StandingInstructionsSt
 
   const removeRepository = useCallback(
     async (card: string): Promise<boolean> => {
-      if (card === DEFAULT_CARD) return false;
+      if (MACHINE_WIDE_FIELDS.has(card)) return false;
       // `null` removes the key; an empty string retains it with no repository addition.
       // Both keep the default, but removal can reveal a shorter matching repository key.
       return submit(card, null);
@@ -255,7 +256,7 @@ export function useStandingInstructions(active: boolean): StandingInstructionsSt
   );
 
   const cards: StandingInstructionsCard[] = state
-    ? [DEFAULT_CARD, ...cardsOf(state)].map((key) => ({
+    ? [...MACHINE_WIDE_FIELDS.keys(), ...cardsOf(state)].map((key) => ({
       key,
       value: draftValue(state, key),
       dirty: isDirty(state, key),
@@ -288,4 +289,4 @@ export function useStandingInstructions(active: boolean): StandingInstructionsSt
   };
 }
 
-export { DEFAULT_CARD, dirtyCards };
+export { DEFAULT_CARD, dirtyCards } from "./standing-instructions-reconcile.ts";

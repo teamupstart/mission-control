@@ -2,7 +2,7 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, On, PluginOptions } from "claude-code";
 import { fetchInbox, registerSession } from "../../mod/client.ts";
 import { MOD_VERSION } from "../../mod/constants.ts";
-import { answerButton, bannerModel, bannerTree, launcherButton, workflowsButton, type BannerActions, type CommandButton, type PaneToggle } from "./banner.ts";
+import { answerButton, bannerModel, bannerTree, launcherButton, retrosButton, workflowsButton, type BannerActions, type CommandButton, type PaneToggle } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
 import type { InboxElements } from "./inbox-draw.ts";
 import {
@@ -13,7 +13,6 @@ import {
   followInboxFocused,
   inboxAvailable,
   inboxJump,
-  inboxRetro,
   inboxToList,
   refreshInbox,
   refreshInboxChords,
@@ -25,10 +24,10 @@ import {
   syncInbox,
   type InboxSession,
 } from "./inbox-pane.ts";
-import { readMctlRuns, runHint } from "@shared/headless-run-gate.ts";
-import { resetRunGate, runGatePrompt, runGateRefusal, runGateSpend, runGateTurnComplete } from "./run-gate.ts";
+import { RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
+import { resetRunGate, runGateBashRefusal, runGatePrompt, runGateTaskRefusal, runGateTaskResult, runGateTurnComplete } from "./run-gate.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
-import { CONTROL_DISPATCH_COMMAND, LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
+import { CONTROL_DISPATCH_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import { isPersonReply } from "./launcher-tool.ts";
 import { WORKFLOW_FIX_TOOL_ID, dropPendingWorkflowFix, startWorkflowFix, stopWorkflowFix, workflowFixPromptSubmitted, workflowFixRegistered, workflowFixTool } from "./workflow-fix.ts";
@@ -37,6 +36,7 @@ import {
   launcherKey,
   launcherRegistered,
   launcherSubmit,
+  launcherKnownOff,
   launcherLive,
   launcherMenuUp,
   launcherSessionId,
@@ -48,12 +48,35 @@ import {
   summonLauncher,
   toggleLauncher,
 } from "./launcher.ts";
-import { RETRO_COMMAND, RETRO_FLAG_OFF, RETRO_UNAVAILABLE } from "./retro-command.ts";
+import {
+  RETRO_ALIAS_COMMAND,
+  RETRO_BAND_COMMAND,
+  closeRetroBand,
+  openRetroBand,
+  renderRetroBand,
+  renderRetroReader,
+  retroBandAvailable,
+  retroBandCount,
+  retroBandFocus,
+  retroBandKey,
+  retroBandPromptKey,
+  retroBandRead,
+  retroBandRegistered,
+  retroReaderClosed,
+  startRetroBand,
+  stopRetroBand,
+  toggleRetroBand,
+} from "./retro-band.ts";
+import type { RetroBandElements } from "./retro-band-draw.ts";
+import { RETRO_READER_PANE, type RetroReaderElements } from "./retro-reader-draw.ts";
 import { noticeText, type Notice } from "./notices.ts";
 import { ADDED_COMMAND, resetBands, showDetails } from "./launch-band.ts";
+import type { BandElements } from "./launch-band-draw.ts";
+import { emptiedResult, launchContextRow, LAUNCH_CONTEXT_TOOL } from "./launch-context-row.ts";
 import { trustToasts } from "./trust-notice.ts";
 import {
   WORKFLOW_BAND_COMMAND,
+  closeWorkflowBand,
   renderWorkflowBand,
   startWorkflowBand,
   stopWorkflowBand,
@@ -149,6 +172,7 @@ function stopWiring(): void {
   stopInbox();
   stopWorkflowFix();
   stopWorkflowBand();
+  stopRetroBand();
 }
 
 /**
@@ -239,6 +263,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
       if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
       await workflowBandRegistered($, answer);
+      await retroBandRegistered($, answer);
       return answer;
     }).finally(() => {
       inFlight = null;
@@ -250,6 +275,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   freshStart = false;
   startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
   startWorkflowBand({ fetcher, sessionId, register });
+  startRetroBand({ fetcher, sessionId, register, answer: answerClient({ fetcher, sessionId, cwd }) });
   startInbox($, { fetcher, sessionId, cwd, register });
   startAnswerDialog($, {
     inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
@@ -271,7 +297,10 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       await update($, statusAtom, () => status);
     },
     notify: (notices) => toastNotices($, notices),
-    read: (inbox) => answerDialogRead(inbox),
+    read: (inbox) => {
+      answerDialogRead(inbox);
+      retroBandRead(inbox);
+    },
     newAsks: () => void openInboxForAsk($).catch((error: unknown) => $.ui.log(`mission-controller inbox: opening for a new ask failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" })),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
@@ -313,7 +342,8 @@ function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined 
 /**
  * The Health row's buttons: the inbox toggle, then, while Headless mode answers, the launcher toggle
  * (the menu `/mission-control-dispatch` opens, closed again while it is up untouched), Answer
- * (what `/mission-control-answer` opens) and Workflows (what `/mission-control-workflows` shows or hides).
+ * (what `/mission-control-answer` opens), Workflows (what `/mission-control-workflows` shows or hides) and
+ * Retros (what `/mission-control-retros` shows or hides, with the reviews waiting plus the retros worth running).
  */
 function bannerActions($: EngineInterface, inboxOpen: boolean): BannerActions {
   const pane = inboxToggle($, inboxOpen);
@@ -323,6 +353,7 @@ function bannerActions($: EngineInterface, inboxOpen: boolean): BannerActions {
   if (headlessOn && launcherSessionId() !== null) commands.push(launcherButton({ open: launcherMenuUp(), onToggle: () => void pressLauncher($) }));
   if (headlessOn && answer) commands.push(answerButton({ waiting: answer.waiting, onPress: () => void pressAnswer($) }));
   if (headlessOn && workflowBandAvailable()) commands.push(workflowsButton({ onPress: () => void pressWorkflows($) }));
+  if (headlessOn && retroBandAvailable()) commands.push(retrosButton({ count: retroBandCount(), onPress: () => void pressRetros($) }));
   return { ...(pane ? { pane } : {}), commands };
 }
 
@@ -340,7 +371,13 @@ async function pressAnswer($: EngineInterface): Promise<void> {
 
 /** The banner's Workflows button: `/mission-control-workflows` alone, its line shown only when it refuses. */
 async function pressWorkflows($: EngineInterface): Promise<void> {
-  const { text, exitCode } = await toggleWorkflowBand($, "");
+  const { text, exitCode } = await toggleWorkflowBand($, "", () => closeRetroBand($));
+  if (exitCode) toastRefusal($, text);
+}
+
+/** The banner's Retros button: `/mission-control-retros` alone, its line shown only when it refuses. */
+async function pressRetros($: EngineInterface): Promise<void> {
+  const { text, exitCode } = await toggleRetroBand($, "", () => closeWorkflowBand($));
   if (exitCode) toastRefusal($, text);
 }
 
@@ -466,36 +503,18 @@ async function saved(write: Promise<unknown>, text: string): Promise<{ text: str
   }
 }
 
-/**
- * `/mission-retro`: the retro for the worker the pane follows, or a picker when none is followed. The
- * flag is read fresh from a registration. A refusal says why in a toast and changes nothing, so the
- * conversation gets no line from it either way; the result is a line on the task's row.
- */
-async function retroCommand($: EngineInterface): Promise<{ text?: string; exitCode?: number }> {
-  const register = registerNow;
-  if (!register || !inboxAvailable()) return { text: RETRO_UNAVAILABLE, exitCode: 1 };
-  const answer = await register();
-  if (answer.kind !== "ok") return toastRefusal($, answer.kind === "off" ? RETRO_FLAG_OFF : registrationFailedLine(answer));
-  if (answer.value.keyboardShortcuts !== true) return toastRefusal($, RETRO_FLAG_OFF);
-  // The result is drawn on the pane, so it is shown first; the keyboard stays where it is for a followed worker.
-  await showInbox($);
-  const outcome = await inboxRetro($);
-  if (!outcome) return { text: RETRO_UNAVAILABLE, exitCode: 1 };
-  return outcome.kind === "refused" ? toastRefusal($, outcome.text) : {};
-}
-
-/** `/mission-dispatch`: the launcher at any point in the session (`launcher-command.ts`). */
-async function dispatchCommand($: EngineInterface, args: string, requireLauncherFlag = true): Promise<{ text?: string; exitCode?: number }> {
+/** `/mission-control-dispatch`: the launcher at any point in the session (`launcher-command.ts`). It rides on Headless mode alone, not on the launcher's own flag. */
+async function dispatchCommand($: EngineInterface, args: string): Promise<{ text?: string; exitCode?: number }> {
   const command = parseLauncherCommand(args);
-  if (!requireLauncherFlag && command.type !== "launcher") {
-    // Behind Headless mode alone: `inbox` and `pane` check it live too. The launcher arguments register
+  if (command.type !== "launcher") {
+    // `inbox` and `pane` check Headless mode live too. The launcher arguments register
     // inside `summonLauncher`, so they are not asked twice.
     const refused = await headlessRefusal();
     if (refused !== null) return { text: refused, exitCode: 1 };
   }
   if (command.type === "inbox") return focusInboxCommand($);
   if (command.type === "pane") return toggleComponent($, "inbox");
-  const refused = await summonLauncher($, command, { requireLauncherFlag });
+  const refused = await summonLauncher($, command, { requireLauncherFlag: false });
   // An opened launcher answers nothing: the menu or the steps above the prompt are the answer.
   return refused === null ? {} : { text: refused, exitCode: 1 };
 }
@@ -512,11 +531,11 @@ export function register(on: On, options: PluginOptions): void {
         ...SHORTCUT_COMMANDS.map((shortcut) => ({ name: shortcut.command, description: shortcut.description, isHidden: true as const, immediate: true as const, isTerminalOnly: true as const })),
       ].map((command) => $.command.register(command)),
     );
-    await $.command.register(LAUNCHER_COMMAND);
     await $.command.register(CONTROL_DISPATCH_COMMAND);
     await $.command.register(ANSWER_COMMAND);
     await $.command.register(ADDED_COMMAND);
-    await $.command.register(RETRO_COMMAND);
+    await $.command.register(RETRO_ALIAS_COMMAND);
+    await $.command.register(RETRO_BAND_COMMAND);
     await $.command.register(WORKFLOW_BAND_COMMAND);
     // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
     freshStart = true;
@@ -562,48 +581,58 @@ export function register(on: On, options: PluginOptions): void {
     const taken = isPersonReply(e) ? await launcherSubmit($, e.text) : null;
     if (taken) return taken;
     // The gate opens only for a prompt the operator typed that asks for Mission Control work; that prompt
-    // also carries the hint that tells Claude to run `mctl run` itself, naming this session.
-    const intent = runGatePrompt(e);
+    // also carries the hint that tells Claude to preview with `run_task` and wait for the reply.
+    // With Headless mode known to be off none of this applies: the gate stays closed and Claude's tools behave as before.
+    const intent = launcherKnownOff() ? null : runGatePrompt(e);
     // A new dispatch request moves the conversation on: a fix the operator declined must not be approved by the reply to it.
     if (intent) dropPendingWorkflowFix();
-    const sessionId = launcherSessionId();
-    if (intent && sessionId !== null && launcherLive()) return next({ ...e, context: [...(e.context ?? []), runHint(intent, sessionId)] });
+    if (intent && launcherLive()) return next({ ...e, context: [...(e.context ?? []), runHint(intent)] });
     return next(e);
   });
 
   // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the steps. The launcher
   // answers first: with the workflow band open too, the arrows lent to the band are what the menu leaves.
   on("ui.key", { component: "Prompt" }, async ($, e, next) => {
-    const taken = (await launcherKey($, e)) || (await workflowBandPromptKey($, e));
+    const taken = (await launcherKey($, e)) || (await retroBandPromptKey($, e)) || (await workflowBandPromptKey($, e));
     return taken ? {} : next(e);
   });
 
-  // The workflow band's own keys, once the ring is on one of its rows.
-  on("ui.key", { component: "AbovePrompt" }, async ($, e, next) => ((await workflowBandKey($, e)) ? {} : next(e)));
+  // The workflow band's and the retro band's own keys, once the ring is on one of their rows.
+  on("ui.key", { component: "AbovePrompt" }, async ($, e, next) => ((await workflowBandKey($, e)) || (await retroBandKey($, e)) ? {} : next(e)));
   on("ui.focus", { component: "AbovePrompt" }, async ($, e, next) => {
     await workflowBandFocus($, e.element, e.origin);
+    retroBandFocus(e.element, e.origin);
     return next(e);
   });
 
-  // Claude starts a task by running `mctl run` itself: this lets one through only in a turn the operator opened.
-  on("tool.call", { tool: "Bash" }, async ($, e, next) => {
-    const refusal = runGateRefusal(e.command, launcherSessionId());
+  // Claude starts a task with `run_task`: a preview in a turn the operator opened, then one real call after their typed
+  // reply, with the previewed values. The gate reads the result, so only a call that filed a task spends the request.
+  on("tool.call", { tool: RUN_TASK_TOOL }, async ($, e, next) => {
+    if (launcherKnownOff()) return next(e);
+    const call = e as unknown as Record<string, unknown>;
+    const refusal = runGateTaskRefusal(call);
     if (refusal !== null) return { deny: refusal };
-    // One request starts one task: a live run spends the turn's authority for good. A failed shell call is
-    // not proof that no task was filed (a later command may have failed, or the launch timed out), so
-    // nothing is given back: the operator asks again.
-    if (readMctlRuns(e.command).runs.some((run) => !run.dryRun)) runGateSpend();
-    return next(e);
+    const answered = await next(e);
+    // A veto by another hook, or a call the operator declined at a permission prompt, answers with no result.
+    runGateTaskResult(call, "deny" in answered && answered.deny !== undefined ? null : (answered.text ?? null), answered.isError === true);
+    return answered;
+  });
+
+  // Claude no longer starts a task from the shell: every `mctl run` it attempts, dry run or not, is refused.
+  on("tool.call", { tool: "Bash" }, async ($, e, next) => {
+    // Not behind the Headless flag: `mctl setup`'s Bash pre-approval still applies with it off, so the shell stays refused.
+    const refusal = runGateBashRefusal(e.command);
+    return refusal !== null ? { deny: refusal } : next(e);
   });
 
   // The same two-call rule for a fix to a blocked workflow run: a first call proposes, a confirm runs it after the person's reply.
   on("tool.run", { tool: WORKFLOW_FIX_TOOL_ID }, async ($, e) => ({ result: await workflowFixTool($, e as unknown as Record<string, unknown>) }));
 
-  on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
   on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherLive() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
-  on("command.run", { command: RETRO_COMMAND.name }, async ($) => retroCommand($));
-  on("command.run", { command: WORKFLOW_BAND_COMMAND.name }, async ($, e) => toggleWorkflowBand($, typeof e.args === "string" ? e.args : ""));
-  on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
+  on("command.run", { command: RETRO_ALIAS_COMMAND.name }, async ($) => openRetroBand($, () => closeWorkflowBand($)));
+  on("command.run", { command: RETRO_BAND_COMMAND.name }, async ($, e) => toggleRetroBand($, typeof e.args === "string" ? e.args : "", () => closeWorkflowBand($)));
+  on("command.run", { command: WORKFLOW_BAND_COMMAND.name }, async ($, e) => toggleWorkflowBand($, typeof e.args === "string" ? e.args : "", () => closeRetroBand($)));
+  on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
   // Part of Headless mode, read live when it runs (`answer-dialog.ts`); the only way the dialog opens, with the banner's Answer button.
   on("command.run", { command: ANSWER_COMMAND.name }, async () => answerCommand());
 
@@ -654,15 +683,44 @@ export function register(on: On, options: PluginOptions): void {
       opensLinks: e.surface === "terminal",
     }, bannerActions($, visibility?.inbox ?? false));
     const workflows = await renderWorkflowBand($, els as unknown as WorkflowBandElements, { columns: e.props.bodyColumns, maxRows: e.props.maxRows });
-    const drawn = [banner, launcher, workflows].filter((tree) => tree !== null && tree !== undefined);
+    const retros = await renderRetroBand($, els as unknown as RetroBandElements, e.props.bodyColumns, e.surface === "terminal");
+    const drawn = [banner, launcher, workflows, retros].filter((tree) => tree !== null && tree !== undefined);
     if (drawn.length === 0) return next(e);
     if (drawn.length === 1) return drawn[0]!;
     return els.Box({ key: "mission-control", flexDirection: "column", children: drawn });
   });
 
+  // The `get_launch_context` tool's row: one collapsed line per part (display only; the model reads the
+  // whole result). Anything unreadable falls through to Claude Code's own drawing.
+  on("ui.render", { component: "ToolUse" }, async ($, e, next) => {
+    if (e.props.tool !== LAUNCH_CONTEXT_TOOL) return next(e);
+    const p = e.props;
+    const row = await launchContextRow($, $.ui.resolve(e) as unknown as BandElements, {
+      tool: p.tool, toolUseId: p.tool_use_id, isRunning: p.isRunning, isErrored: p.isErrored,
+      isInterrupted: p.isInterrupted, isExpanded: p.isExpanded === true, output: p.output,
+    });
+    return row ?? next(e);
+  });
+
+  on("ui.render", { component: "ToolResult" }, async ($, e, next) => {
+    if (e.props.tool !== LAUNCH_CONTEXT_TOOL) return next(e);
+    const empty = emptiedResult($.ui.resolve(e) as unknown as BandElements, { tool: e.props.tool, isErrored: e.props.isErrored, output: e.props.output });
+    return empty ?? next(e);
+  });
+
   on("ui.render", { component: "Pane", requestId: INBOX_PANE_ID }, async ($, e, next) => {
     const drawn = renderInbox($, $.ui.resolve(e) as unknown as InboxElements, e.props.bodyColumns);
     return drawn ?? next(e);
+  });
+
+  // The retro band's reader, docked beside the chat: one memory, decided here, then closed.
+  on("ui.render", { component: "Pane", requestId: RETRO_READER_PANE }, async ($, e) =>
+    renderRetroReader($, $.ui.resolve(e) as unknown as RetroReaderElements, e.viewport?.rows ?? 40));
+
+  // Esc or the pane's own close empties the reader, so the band stops marking its row.
+  on("ui.close", { id: RETRO_READER_PANE }, async ($, e, next) => {
+    await retroReaderClosed($);
+    return next(e);
   });
 
   // Esc while following a session goes back to the list and keeps the pane; any other close stands.

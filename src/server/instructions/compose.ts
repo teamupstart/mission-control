@@ -45,7 +45,7 @@ export interface StandingInstructionsCandidate {
  * prompt and argv are byte-identical to what they were before this feature existed.
  */
 export function composeStandingInstructions(
-  config: StandingInstructionsConfig,
+  config: Pick<StandingInstructionsConfig, "default" | "repositories">,
   candidates: readonly StandingInstructionsCandidate[],
   agent: AgentType,
   runtime: SessionRuntime,

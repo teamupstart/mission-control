@@ -1,4 +1,6 @@
 import type { Page } from "@playwright/test";
+import { resolvedSessionIntent } from "../../src/shared/goal.ts";
+import type { SessionGoal, SessionIntentGuard } from "../../src/shared/types.ts";
 import { expect } from "./test.ts";
 import type { DaemonHandle } from "./daemon.ts";
 import { withDaemonDb } from "./daemon-db.ts";
@@ -61,6 +63,23 @@ export async function dispatch(page: Page, daemon: DaemonHandle, objective: stri
   await expect.poll(async () => (await intentRead(daemon, sessionId)).goal.objectiveVersion,
     { message: "the opening instruction should become the intent" }).toBe(1);
   return sessionId;
+}
+
+/**
+ * Wait until the session's intent is resolved, and return the guard a request must echo back.
+ *
+ * `dispatch` returns once the opening instruction is the objective, but the prompt revision is
+ * judged a moment later. Until then `resolvedSessionIntent` is null, and routes that take an
+ * `expectedIntent` (a Foreman mismatch, a workflow completion) refuse the request with a 400.
+ * Read the goal once right after `dispatch` and that window decides whether the spec passes.
+ */
+export async function resolvedIntent(daemon: DaemonHandle, sessionId: string): Promise<SessionIntentGuard> {
+  let intent: SessionIntentGuard | null = null;
+  await expect.poll(async () => {
+    intent = resolvedSessionIntent(await api<SessionGoal>(daemon, `/api/sessions/${encodeURIComponent(sessionId)}/goal`));
+    return intent !== null;
+  }, { message: "the session's intent should resolve" }).toBe(true);
+  return intent!;
 }
 
 export function intentRead(daemon: DaemonHandle, sessionId: string): Promise<IntentRead> {

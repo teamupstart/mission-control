@@ -2,6 +2,8 @@ import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
 import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
 import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
+import { RepoSetupRegistrationBlockSchema } from "./repo-setup.ts";
+import { ShapingShaperSummarySchema, ShapingSkillSummarySchema, TaskSkillPromptSchema } from "./shaping.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
@@ -116,6 +118,19 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
   trust: HomeSessionTrustSchema.optional(),
+  /**
+   * The repository's agent setup nudge (`docs/repo-setup.md`), present only while the `repo-setup`
+   * flag is on, the setup view says `show`, and this registration created the session's row from
+   * an interactive `startup` before its first prompt. Additive: an older mod ignores it.
+   */
+  repoSetup: RepoSetupRegistrationBlockSchema.optional(),
+  /**
+   * True instead of `repoSetup` when the setup view was still running at the registration's
+   * 500 ms deadline for a registration that would carry the block. The daemon lets the view
+   * finish and keeps its result briefly, so a mod that draws the row reads it once from
+   * `POST /dispatch/repo-setup/pending`. Additive: an older mod ignores it and draws no row.
+   */
+  repoSetupPending: z.literal(true).optional(),
 });
 export type HomeSessionRegistrationAnswer = z.infer<typeof HomeSessionRegistrationAnswerSchema>;
 
@@ -130,16 +145,61 @@ export const HOME_DISPATCH_MIN_MOD_API = 2;
 export type DispatchIntent = "now" | "backlog";
 
 const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/gi;
-const SCHEDULE_WORD = /\b(?:schedule|backlog|later|queue|park)\b/gi;
-const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate)\b/gi;
+/**
+ * Verbs that hand work over by themselves: with Mission Control named as the destination, any of them
+ * asks for a task. `schedule` is one of them: it is a backlog request only with a time word after it.
+ */
+const WORK_VERB = /\b(?:run|start|kick\s+off|spin\s+up|launch|fire\s+off|send|dispatch|hand|delegate|schedule|assign|submit|offload)\b/i;
+/** Verbs that only ask for a task when the sentence names one: "create a task", "file a ticket", never "add a button". */
+const CREATE_VERB = /\b(?:create|add|file|open|make|raise|log|set\s+up)\b/i;
+/** The task noun a creation verb needs, unless it is the start of a screen ("a task view") and not a task. */
+const TASK_NOUN = /\b(?:tasks?|tickets?|jobs?|to-?dos?|sub-?agents?)\b(?!\s+(?:view|list|page|tab|column|card|panel|filter|detail|row|menu|field|button|table|board|sidebar|drawer|modal))/i;
 /** `ship` and `scout` also ask for a task, but only said as an order: "Ship this in Mission Control", never a question about shipping. */
-const ORDER_VERB = /\b(?:ship|scout)\b/gi;
+const ORDER_VERB = /\b(?:ship|scout)\b/i;
 /** A sentence that asks or wonders rather than orders: a question mark, an opening question word or auxiliary, or a "when I ship". */
 const ASKS = /\?\s*$|^\W*(?:what|when|where|why|how|which|who|does|do|did|is|are|was|were|can|could|will|would|should|if|whether|explain|tell me|describe)\b|\b(?:when|if|whether|what happens)\b/i;
 const WORD = /[\p{L}\p{N}_'-]+/gu;
 
-/** The most words that may sit between the Mission Control name and its trigger word. */
-export const DISPATCH_INTENT_MAX_WORD_GAP = 6;
+/** The operator names the backlog: a destination ("to the Mission Control backlog"), a backlog task, `shelve`, or `queue` or `park` with an object. */
+const BACKLOG_NAMED = new RegExp(
+  // A preposition after a state word is a report, not a destination: "nothing is in the backlog".
+  String.raw`(?<!\b(?:is|are|was|were|nothing|not|already)\s)\b(?:to|in|into|on|onto)\s+(?:(?:the|my|our)\s+)?(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b(?!\s+(?:view|page|tab|column|ui|screen|code|logic|bugs?|issues?|filters?|list|panel))` +
+    String.raw`|\bbacklog\s+(?:tasks?|items?|tickets?|it|this|that)\b|\bsave\b[^.!?]*\bfor\s+later\b|\bshelv(?:e|es|ed|ing)\b|\b(?:queue|park)\s+(?:it|this|that|these|them|up|a|an|the|my)\b`,
+  "i",
+);
+/** A backlog phrase the operator rules out: "instead of saving it to the backlog", "not the backlog", "don't shelve it". */
+const NEGATED_BACKLOG = /\b(?:instead of|rather than)\b[^.!?,;]*\bbacklog\b|\bnot\s+(?:(?:to|in|into|on|onto)\s+)?(?:the|my|our)\s+(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b|\b(?:don'?t|do not)\s+(?:shelve|save|queue|park)\b(?![^.!?]*\b(?:yet|for now)\b)/i;
+/** A reply that asks to start now, or to leave the backlog. "No need to start it now" declines the start, so a negation before the verb does not count. */
+const START_NOW = new RegExp(String.raw`${NEGATED_BACKLOG.source}|(?<!\b(?:no need to|need not|not|don'?t|do not|never|without)\s+)\b(?:start|run|launch)\b[^.!?]*\b(?:now|immediately)\b`, "i");
+
+/** Whether the text asks for the backlog and does not rule it out. */
+const asksBacklog = (text: string): boolean => BACKLOG_NAMED.test(text) && !NEGATED_BACKLOG.test(text);
+
+/** The start mode a typed reply asks for: starting now, the backlog (the same words the matcher reads, and a timed `schedule`), or neither. */
+export function startModeIn(text: string): DispatchIntent | null {
+  if (START_NOW.test(text)) return "now";
+  return asksBacklog(text) || scheduledForLater(text) || /\blater\W*$/i.test(text.trimEnd()) ? "backlog" : null;
+}
+
+/** A clock time: "3 pm", "3:30", "noon". It sits apart from the word list because "p.m." ends in a dot. */
+const CLOCK_TIME = /\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)(?!\w)|\b\d{1,2}:\d{2}\b|\b(?:noon|midnight)\b/i;
+/** A sentence that asks how, whether or where instead of handing work over: "How do I create a task in Mission Control?". "Could you create a task ..." is a request and stays eligible. */
+const INSTRUCTION_QUESTION = /^\W*(?:(?:how|what|where|why|which|who|when|does|did|is|are|was|were|explain|describe|if|whether)\b|do\s+(?:i|we|you|they|one|people|users)\b|tell me (?:how|what|where|why|whether)\b|(?:can|could|would|will|should|may|might)\s+(?:i|we|one|someone|anyone|it)\b)/i;
+/** A time word: it makes "schedule" a request for later, and "later" itself is one. */
+const TIME_WORD = /\b(?:later|tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:evening|afternoon|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tue|wed|thu|fri|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{1,2}\.\d{1,2}\.\d{2,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\d{1,2}(?:st|nd|rd|th)|in\s+\d+\s+(?:minutes?|hours?|days?|weeks?))\b/i;
+/** Whether `schedule` is followed, in its own clause, by a time or a clock time: "schedule it for tomorrow". */
+function scheduledForLater(text: string): boolean {
+  const scheduled = /\bschedule\b/i.exec(text);
+  if (scheduled === null) return false;
+  const rest = text.slice(scheduled.index);
+  const stop = rest.search(new RegExp(CLAUSE_BREAK.source, "i"));
+  const own = stop < 0 ? rest : rest.slice(0, stop);
+  return TIME_WORD.test(own) || CLOCK_TIME.test(own);
+}
+/** Where one clause of a sentence ends and the next begins. */
+const CLAUSE_BREAK = /[,;\u2013\u2014]|:(?=\s|$)|\s+-\s+|\s+(?:then|and then|after that|afterwards|but|so)\s+/gi;
+/** Words that make "Mission Control" the name of an app being worked on ("the Mission Control Electron app") and not a place to send work. */
+const APP_PART = /^\s+(?:app|application|dashboard|ui|daemon|server|code|codebase|repo|repository|view|page|tab|mod|plugin|poller|settings|window|electron|extension|cli|api|docs|documentation|project|source|frontend|backend)\b/i;
 
 /** Drops text that quotes or mentions things instead of asking: fenced code, inline code and `>` quoted lines. */
 function withoutQuotedText(prompt: string): string {
@@ -178,43 +238,63 @@ function addressed(sentence: string, start: number, end: number): boolean {
   return before.trim() === "" && /^\s*,/.test(sentence.slice(end));
 }
 
-/** Whether a name and a trigger in one sentence sit within the word gap of each other, in either order. */
-function nearby(sentence: string, trigger: RegExp): boolean {
-  const spans = (re: RegExp): Array<[number, number]> => [...sentence.matchAll(re)].map((m) => [m.index, m.index + m[0].length]);
-  const names = spans(NAMES_MISSION_CONTROL);
-  const triggers = spans(trigger);
-  for (const [ns, ne] of names) {
-    if (!addressed(sentence, ns, ne)) continue;
-    for (const [ts, te] of triggers) {
-      const between = ne <= ts ? sentence.slice(ne, ts) : te <= ns ? sentence.slice(te, ns) : "";
-      if ((between.match(WORD)?.length ?? 0) <= DISPATCH_INTENT_MAX_WORD_GAP) return true;
+/** The clause of a sentence that holds a name, or the whole sentence when the name opens it ("In Mission Control, create a task ..."). */
+function clauseOf(sentence: string, start: number, end: number): string {
+  if ((sentence.slice(0, start).match(WORD)?.length ?? 0) <= 2) return sentence;
+  let from = 0;
+  let to = sentence.length;
+  for (const m of sentence.matchAll(CLAUSE_BREAK)) {
+    if (m.index + m[0].length <= start) from = m.index + m[0].length;
+    else if (m.index >= end) {
+      to = m.index;
+      break;
     }
   }
-  return false;
+  return sentence.slice(from, to);
+}
+
+/** Whether a sentence asks to run or to save for later: the first name that is a destination decides, whatever its distance from the verb. */
+function sentenceIntent(sentence: string): DispatchIntent | null {
+  for (const name of sentence.matchAll(NAMES_MISSION_CONTROL)) {
+    const start = name.index;
+    const end = start + name[0].length;
+    const after = sentence.slice(end);
+    if (!addressed(sentence, start, end) || APP_PART.test(after) || /^['\u2019]s\s+(?!backlog)/i.test(after)) continue;
+    const clause = clauseOf(sentence, start, end);
+    if (INSTRUCTION_QUESTION.test(clause)) continue;
+    if (asksBacklog(clause)) return "backlog";
+    const asks = WORK_VERB.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
+    if (!asks) continue;
+    // `schedule` alone starts the task now; a time word after it puts it off. So does "later" that ends the dispatch
+    // instruction. Both are read in the clause that names Mission Control, so the task's own description
+    // ("fix the error shown when the client reconnects later") cannot change when it starts.
+    return scheduledForLater(clause) || /\blater\W*$/i.test(clause.trimEnd()) ? "backlog" : "now";
+  }
+  return null;
 }
 
 /**
  * Whether a prompt asks to run a task in Mission Control now or to save it for later (7.20).
  *
  * Pure and case-insensitive. Fenced code, inline code and `>` quoted lines are ignored. The rest is
- * split into sentences on `.`, `!` or `?` followed by whitespace, and on newlines (so periods in
- * file names and versions stay inside a sentence). A sentence matches only when it names
- * Mission Control (`mission control`, `mission-control`, or `MC` as a whole word) as the place the
- * work goes (after in, into, to, via, through, ask, tell, have or let, or as an opening address
- * such as "Mission Control, run this") and has a trigger word at most {@link DISPATCH_INTENT_MAX_WORD_GAP} words away, in either order. A schedule word gives
- * `backlog`, else a run verb gives `now`, else null. Work that merely concerns Mission Control, such
- * as building it, does not match. It lives here, in browser-safe shared code, because the mod runs it
- * on the prompt as typed and sends nothing to the daemon. P3 owns it; the home-session rules in
- * `src/server/home-dispatch/sessions.ts` re-export it.
+ * split into sentences after `.`, `!` or `?` followed by whitespace, and on newlines (so periods in
+ * file names and versions stay inside a sentence). The destination is the requirement: a sentence
+ * matches only when it names Mission Control (`mission control`, `mission-control`, or `MC` as a whole
+ * word) as the place the work goes (after in, into, to, via, through, ask, tell, have or let, or as an
+ * opening address such as "Mission Control, run this"), and the sentence's clause asks for work with any
+ * task verb: run, start, kick off, spin up, launch, send, dispatch, hand, delegate, schedule, or
+ * create, add, file, open or make with a task noun. How far the verb is from the name does not matter,
+ * so a long request still matches. A bare "create a task" or "spin up a subagent" never matches.
+ * A named backlog (backlog, shelve, queue or park an object), "later" ending the dispatch clause, or `schedule` followed by a
+ * time word or clock time in its clause gives `backlog`; otherwise a match is `now`. Work that merely concerns
+ * Mission Control, such as building it, does not match. It lives here, in browser-safe shared code,
+ * because the mod runs it on the prompt as typed and sends nothing to the daemon. P3 owns it; the
+ * home-session rules in `src/server/home-dispatch/sessions.ts` re-export it.
  */
 export function dispatchIntentFor(prompt: string): DispatchIntent | null {
-  const sentences = withoutQuotedText(prompt).split(/[.!?]+(?=\s|$)|\n+/);
-  if (sentences.some((sentence) => nearby(sentence, SCHEDULE_WORD))) return "backlog";
-  if (sentences.some((sentence) => nearby(sentence, RUN_VERB))) return "now";
-  // Kept with their terminators, so a question mark still marks the sentence a question.
-  const ordered = (withoutQuotedText(prompt).match(/[^.!?\n]+[.!?]*/g) ?? []).filter((sentence) => !ASKS.test(sentence));
-  if (ordered.some((sentence) => nearby(sentence, ORDER_VERB))) return "now";
-  return null;
+  const found = withoutQuotedText(prompt).split(/(?<=[.!?])(?=\s)|\n+/).map(sentenceIntent);
+  if (found.includes("backlog")) return "backlog";
+  return found.includes("now") ? "now" : null;
 }
 
 /* -------------------------------------------------------------------- inbox (7.7) */
@@ -284,7 +364,7 @@ export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;
  * the options' own ids and labels. `revisionHash` names exactly this version of it, and an answer
  * for any other version is refused.
  */
-const HomeDispatchDecisionFormSchema = z.object({
+export const HomeDispatchDecisionFormSchema = z.object({
   revisionHash: z.string(),
   body: z.string(),
   decisions: z.array(z.object({
@@ -298,8 +378,7 @@ const HomeDispatchDecisionFormSchema = z.object({
 export type HomeDispatchDecisionForm = z.infer<typeof HomeDispatchDecisionFormSchema>;
 
 /**
- * One recovery fix a blocked workflow run offers, as the dashboard words it (the label,
- * explanation and confirmation come from `recoveryChoicesFor`, never from a copy). `requestId` is
+ * One recovery fix a workflow run offers, in the order and words of the shared move builder. `requestId` is
  * the identity the daemon offered: a client runs a fix by sending back its `id` and `requestId`,
  * and nothing else names it. `runnable` is false for a move only the dashboard can perform, with
  * the plain-English `reason`.
@@ -309,6 +388,8 @@ export const HomeDispatchFixSchema = z.object({
   /** Absent for a fix only the dashboard can run, which has nothing to send. */
   requestId: Text.optional(),
   role: z.enum(["primary", "alternative"]),
+  input: z.enum(["grant-count", "evidence-packet"]).nullable().optional(),
+  link: Text.optional(),
   label: Text,
   explanation: z.string(),
   confirmation: z.object({
@@ -433,6 +514,10 @@ export const HomeDispatchInboxItemSchema = z.object({
       state: z.enum(["passed", "running", "failed", "pending"]),
     })),
     blockedReason: z.string().nullable(),
+    attention: z.object({
+      need: z.enum(["hard", "owed", "stall", "failed"]),
+      since: z.number(), cause: Text, stopKey: Text,
+    }).optional(),
     /**
      * The run's repair rounds, counted as the dashboard counts them. Present only while headless mode
      * is on. The pane draws these and does no round arithmetic of its own. `actionable` is true when
@@ -508,6 +593,13 @@ export const HomeDispatchInboxItemSchema = z.object({
      * to the dashboard; a mod that reads it answers here instead. Absent for every other request.
      */
     form: HomeDispatchDecisionFormSchema.optional(),
+    /**
+     * True when this is the memory review of a retro (`request_plan_decisions` filed by a retro the
+     * daemon started, with the retro skill's add or skip decisions). The retro band above the Claude Code
+     * prompt answers it, so the pane leaves it out of Needs you; the dashboard still answers it.
+     * Optional and additive, so an older mod's parse ignores it.
+     */
+    retroReview: z.literal(true).optional(),
   }).optional(),
   resident: z.object({ runId: Text, name: z.string() }).optional(),
   /**
@@ -882,18 +974,46 @@ export const HomeDispatchLaunchContextSchema = z.object({
 export type HomeDispatchLaunchContext = z.infer<typeof HomeDispatchLaunchContextSchema>;
 
 /**
- * `GET /dispatch/launch-context?task=&session=&cwd=`: the operator's read of what Mission Control
- * injected into any task at launch, named by call sign, title or id. `mctl describe` and the
- * `get_launch_context` MCP tool both print `launch.sections` as the daemon wrote them.
+ * The named parts of a launch-context answer, in the order they are drawn. Each can be asked for
+ * alone or with others; naming none returns every part. The first four are the card's sections; the
+ * rest come from the task's stored shaping record, the same one the dashboard's task context card
+ * reads (`GET /api/tasks/:id/shaping`).
+ */
+export const LAUNCH_CONTEXT_PARTS = ["standing", "skill", "contract", "context", "shapers", "skills", "after-work", "text"] as const;
+export type LaunchContextPart = (typeof LAUNCH_CONTEXT_PARTS)[number];
+
+/** The parts that are card sections (`launch.sections`); every other part is read from the shaping record. */
+export const LAUNCH_SECTION_PARTS: readonly LaunchContextPart[] = ["standing", "skill", "contract", "context"];
+/** The parts read from the task's stored shaping record, derived so the two lists cannot drift. */
+export const LAUNCH_SHAPING_PARTS: readonly LaunchContextPart[] = LAUNCH_CONTEXT_PARTS.filter((part) => !LAUNCH_SECTION_PARTS.includes(part));
+
+/**
+ * `GET /dispatch/launch-context?task=&part=&shaper=&session=&cwd=`: the operator's read of what
+ * Mission Control injected into any task at launch, named by call sign, title or id. `task` may be
+ * left out: the answer is then the candidates. `part` is one or more part names, comma separated or
+ * repeated; none means every part. `shaper` narrows `shapers` and `skills` to one shaper.
  */
 export const HomeDispatchTaskLaunchContextQuerySchema = z.object({
-  task: Text,
+  task: Text.optional(),
+  /** Part names, comma separated. Validated against `LAUNCH_CONTEXT_PARTS` by `parseLaunchContextParts`. */
+  part: z.string().max(200).optional(),
+  /** A shaper's id or label, or part of its label. */
+  shaper: Text.optional(),
   /** The asking session's id, when it has one: a Mission Control worker is refused. */
   session: Text.optional(),
   /** The asking process's working directory: a task's worktree is refused. */
   cwd: Text.optional(),
 });
 export type HomeDispatchTaskLaunchContextQuery = z.infer<typeof HomeDispatchTaskLaunchContextQuerySchema>;
+
+/** The parts a `part` value names, in drawing order and without repeats, or the names that are not parts. */
+export function parseLaunchContextParts(raw: string | undefined): { ok: true; parts: LaunchContextPart[] } | { ok: false; unknown: string[] } {
+  const named = (raw ?? "").split(",").map((word) => word.trim().toLowerCase()).filter((word) => word !== "");
+  if (named.length === 0) return { ok: true, parts: [...LAUNCH_CONTEXT_PARTS] };
+  const unknown = named.filter((word) => !(LAUNCH_CONTEXT_PARTS as readonly string[]).includes(word));
+  if (unknown.length > 0) return { ok: false, unknown };
+  return { ok: true, parts: LAUNCH_CONTEXT_PARTS.filter((part) => named.includes(part)) };
+}
 
 /** One task as the operator's read names it, enough to tell two of the same name apart. */
 export const HomeDispatchLaunchContextTaskSchema = z.object({
@@ -906,21 +1026,103 @@ export const HomeDispatchLaunchContextTaskSchema = z.object({
 });
 export type HomeDispatchLaunchContextTask = z.infer<typeof HomeDispatchLaunchContextTaskSchema>;
 
+/** The stored shaping record's totals, as the dashboard's viewer words them. */
+export const LaunchContextShapingRecordSchema = z.object({
+  state: z.enum(["ok", "degraded"]),
+  at: Count,
+  entries: Count,
+  bytes: Count,
+  durationMs: Count,
+  truncated: z.boolean(),
+  /** Why the section had less room than the configured total, when it did. */
+  limit: z.object({ bytes: Count, reason: z.string() }).nullable(),
+});
+export type LaunchContextShapingRecord = z.infer<typeof LaunchContextShapingRecordSchema>;
+
+/** Why a shaping part has nothing to show, in the daemon's words. Null when it has. */
+const Unavailable = { available: z.boolean(), reason: z.string().nullable() };
+
+/** `shapers`: every shaper that ran, exactly as `TaskShaping.shapers` stores it. */
+export const LaunchContextShapersPartSchema = z.object({
+  ...Unavailable,
+  record: LaunchContextShapingRecordSchema.nullable(),
+  shapers: z.array(ShapingShaperSummarySchema),
+});
+export type LaunchContextShapersPart = z.infer<typeof LaunchContextShapersPartSchema>;
+
+/** `skills`: every routed skill as `TaskShaping.skills` stores it, with the label of the shaper that routed it. */
+export const LaunchContextSkillsPartSchema = z.object({
+  ...Unavailable,
+  skills: z.array(ShapingSkillSummarySchema.extend({ routedBy: z.string() })),
+});
+export type LaunchContextSkillsPart = z.infer<typeof LaunchContextSkillsPartSchema>;
+
+/** `after-work`: the announced skills that chose the After work, and the launch's After work prompt row. */
+export const LaunchContextAfterWorkPartSchema = z.object({
+  ...Unavailable,
+  skills: z.array(z.string()),
+  prompt: TaskSkillPromptSchema.nullable(),
+});
+export type LaunchContextAfterWorkPart = z.infer<typeof LaunchContextAfterWorkPartSchema>;
+
+/**
+ * `text`: the delivered task context, as the one stored section turn one carried. Never split by
+ * shaper: a shaper's body is untrusted and may hold any heading.
+ */
+export const LaunchContextTextPartSchema = z.object({
+  ...Unavailable,
+  text: z.string().nullable(),
+  bytes: Count.nullable(),
+  note: z.string().nullable(),
+});
+export type LaunchContextTextPart = z.infer<typeof LaunchContextTextPartSchema>;
+
 export const HomeDispatchTaskLaunchContextSchema = z.object({
   task: HomeDispatchLaunchContextTaskSchema,
   /** Whether the task's worker session was still live, so the transcript could be read. */
   liveSession: z.boolean(),
   /** Set when parts of the record were not kept, in the daemon's words. */
   notice: z.string().nullable(),
+  /** The parts this answer carries, in drawing order. */
+  parts: z.array(z.enum(LAUNCH_CONTEXT_PARTS)),
+  /** The card's sections among `parts` (standing, skill, contract, context). `context` carries no text: `text` does. */
   launch: HomeDispatchLaunchContextSchema,
+  shapers: LaunchContextShapersPartSchema.optional(),
+  skills: LaunchContextSkillsPartSchema.optional(),
+  afterWork: LaunchContextAfterWorkPartSchema.optional(),
+  text: LaunchContextTextPartSchema.optional(),
 });
 export type HomeDispatchTaskLaunchContext = z.infer<typeof HomeDispatchTaskLaunchContextSchema>;
 
-/** Why `GET /dispatch/launch-context` refused. A name that fits several tasks answers 409 with `candidates`. */
+/** A task the operator may mean: running tasks, newest launch first, or the latest finished ones. */
+export const HomeDispatchLaunchCandidateSchema = HomeDispatchLaunchContextTaskSchema.extend({
+  /** When the task launched (epoch ms), or null when it has no launch time. */
+  launchedAt: Count.nullable(),
+  /** True for a task that is no longer running; only shown when nothing is running. */
+  finished: z.boolean(),
+});
+export type HomeDispatchLaunchCandidate = z.infer<typeof HomeDispatchLaunchCandidateSchema>;
+
+/** The answer to a read that named no task, or a name that fits several: who it may be, never a guess. */
+export const HomeDispatchLaunchContextCandidatesSchema = z.object({
+  reason: z.enum(["missing", "ambiguous"]),
+  /** True when nothing is running and these are the most recently finished tasks. */
+  finished: z.boolean(),
+  notice: z.string(),
+  candidates: z.array(HomeDispatchLaunchCandidateSchema),
+});
+export type HomeDispatchLaunchContextCandidates = z.infer<typeof HomeDispatchLaunchContextCandidatesSchema>;
+
+/** How many candidates one answer lists. A caller offers the first few of them. */
+export const LAUNCH_CONTEXT_CANDIDATE_LIMIT = 8;
+
+/**
+ * Why `GET /dispatch/launch-context` refused: 403 `worker_refused`, 404 `no_such_task`, 409 `not_launched`.
+ * A missing or ambiguous name is not a refusal: it answers 200 with the candidates.
+ */
 export const TASK_LAUNCH_CONTEXT_CODES = {
   workerRefused: "worker_refused",
   noSuchTask: "no_such_task",
-  ambiguousTask: "ambiguous_task",
   notLaunched: "not_launched",
 } as const;
 export type TaskLaunchContextCode = (typeof TASK_LAUNCH_CONTEXT_CODES)[keyof typeof TASK_LAUNCH_CONTEXT_CODES];
@@ -1152,12 +1354,19 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/intent-stop-asking", owner: "editable-intent" },
   // Phase 3: Apply to this run, for every run in progress of the task's conversation that is behind.
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
-  // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
+  // Run one fix a workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
   // The workflow band above the Claude Code prompt: the runs it tabs, and one run's stages at one round
   // (`src/shared/home-dispatch-workflow-band.ts`).
   { method: "GET", path: "/dispatch/workflow-runs", owner: "workflow-band" },
   { method: "GET", path: "/dispatch/workflow-runs/:id", owner: "workflow-band" },
+  // The retro band above the Claude Code prompt: the retros it tabs, from offer to history
+  // (`src/shared/home-dispatch-retro-band.ts`).
+  { method: "GET", path: "/dispatch/retros", owner: "retro-band" },
+  // A choice pressed on the Claude Code agent setup row (docs/repo-setup.md); `start` by phase 2.
+  { method: "POST", path: "/dispatch/repo-setup", owner: "repo-setup" },
+  // The one read after a registration answered `repoSetupPending` (docs/repo-setup.md).
+  { method: "POST", path: "/dispatch/repo-setup/pending", owner: "repo-setup" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

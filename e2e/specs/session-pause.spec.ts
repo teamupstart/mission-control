@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -151,6 +152,7 @@ test("every pause control is a Display choice with its own preview, and the boar
   await page.evaluate(() => {
     window.location.hash = "#/settings/display";
   });
+  await openDisplaySection(page, "Pause controls");
   const panel = page.locator('[data-anchor="display/pause-controls"]');
   await panel.scrollIntoViewIfNeeded();
   await expect(panel.getByRole("heading", { name: "Pause controls" })).toBeVisible();

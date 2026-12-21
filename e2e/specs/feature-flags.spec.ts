@@ -145,24 +145,25 @@ test("Feature flags omits the retired Codex resident native MCP preview", async 
   }
 });
 
-test("Feature flags hides the unreleased Independent voice surface placement preview even with Enable all on", async ({ dashboard: page, daemon }) => {
+test("Feature flags shows Independent voice surface placement as an opt-in preview that stays off with Enable all", async ({ dashboard: page, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flags = page.getByRole("region", { name: "Feature flags", exact: true });
   const master = flags.getByRole("checkbox", { name: /Enable all feature flags/ });
   const signIn = flags.getByRole("button", { name: /^Shaper sign-in:/ });
+  const placement = flags.getByRole("button", { name: /^Independent voice surface placement:/ });
 
   await expect(master).not.toBeChecked();
+  await expect(placement).toHaveAttribute("aria-pressed", "false");
   await master.check();
   await expect(master).toBeChecked();
 
-  // Existing shipped preview controls remain visible and usable while the unreleased toggle is absent.
+  // Ordinary previews turn on with Enable all, while opt-in Independent voice surface placement stays off until chosen.
   await expect(signIn).toHaveAttribute("aria-pressed", "true");
   await signIn.click();
   await expect(signIn).toHaveAttribute("aria-pressed", "false");
   await signIn.click();
   await expect(signIn).toHaveAttribute("aria-pressed", "true");
-  await expect(flags.getByRole("button", { name: /^Independent voice surface placement:/ })).toHaveCount(0);
-  await expect(flags.getByText("Independent voice surface placement", { exact: true })).toHaveCount(0);
+  await expect(placement).toHaveAttribute("aria-pressed", "false");
 
   const apiConfig = await (await fetch(`${daemon.baseURL}/api/feature-flags`)).json() as {
     config: { enableAll: boolean; overrides: Record<string, boolean> };
@@ -170,16 +171,11 @@ test("Feature flags hides the unreleased Independent voice surface placement pre
   expect(apiConfig.config.enableAll).toBe(true);
   expect(Object.hasOwn(apiConfig.config.overrides, "voice-surface-placement")).toBe(false);
 
-  if (process.env.MC_E2E_EVIDENCE) {
-    mkdirSync(artifactsDir("feature-flags"), { recursive: true });
-    await master.scrollIntoViewIfNeeded();
-    await page.mouse.move(0, 0);
-    await page.screenshot({ path: `${artifactsDir("feature-flags")}voice-surface-placement-hidden.png`, animations: "disabled" });
-  }
-
   const filter = flags.getByRole("textbox", { name: "Filter feature flags" });
   await filter.fill("Independent voice surface placement");
-  await expect(flags.getByText("No feature flags match your filter.", { exact: true })).toBeVisible();
+  await expect(placement).toBeVisible();
+  await placement.click();
+  await expect(placement).toHaveAttribute("aria-pressed", "true");
 });
 
 test("a failed Enable all write keeps alpha on and offers a retry that survives navigation and never locks alpha", async ({ dashboard: page, context, daemon }) => {

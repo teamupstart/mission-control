@@ -2,6 +2,7 @@ import type { HomeDispatchInbox, HomeDispatchReceipt } from "@shared/home-dispat
 import { HOME_DISPATCH_ALREADY_SETTLED } from "@shared/home-dispatch-inbox.ts";
 import type { DaemonResult } from "../../mod/client.ts";
 import { refusalText } from "../../mod/pane/controller.ts";
+import { plain } from "../../mod/pane/text.ts";
 import {
   FIRST_PAGE,
   HEADLESS_OFF,
@@ -14,6 +15,8 @@ import {
   routeOf,
   sentLine,
   settledLine,
+  retroReviewItems,
+  retroReviewLine,
   waitingItems,
   type DialogAnswer,
   type DialogQuestion,
@@ -101,6 +104,8 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
       if (route?.kind === "ask") asked.push(route.question.reviewId);
       else if (route) dashboard.push(dashboardLine(route.title, route.link));
     }
+    // A retro's review is the retro band's: named here with where to answer it, never lined up as a question.
+    for (const item of retroReviewItems(inbox)) dashboard.push(retroReviewLine(plain(item.title)));
     return { asked, dashboard };
   }
 

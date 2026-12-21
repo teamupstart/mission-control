@@ -2,8 +2,10 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
-import { expect, test } from "../fixtures/test.ts";
+import { expect, test, waitForSeededFlags } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 
 /**
  * Picking a style in Settings > Display leaves the page where it was, on every picker.
@@ -22,6 +24,25 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 
 const EVIDENCE = artifactsDir("display-choice-scroll");
 
+/**
+ * Open Settings > Display on the section a picker lives in, once the daemon's flags are in force.
+ *
+ * The raw `page` fixture does not wait for the first event-stream snapshot, and until it lands the
+ * dashboard resolves every flag from its registry stage. Voice ships default-on, so the Board
+ * card preview first draws a second, call-sign card that the fixture's seeded `voice: false` then
+ * removes. A locator over the preview's tiles is a strict-mode violation for as long as both are
+ * drawn, and the card the picker moves is not the one that stays. Waiting for the snapshot makes
+ * the picture the one the operator picks styles against.
+ */
+async function openDisplay(page: Page, baseURL: string, section: "Board cards" | "Conversation"): Promise<void> {
+  // Short enough that Display scrolls, which is the only condition the jump needs.
+  await page.setViewportSize({ width: 1400, height: 800 });
+  await page.goto(`${baseURL}/#/settings/display`);
+  await expectDashboardReady(page);
+  await waitForSeededFlags(page);
+  await openDisplaySection(page, section);
+}
+
 /** Settings' scroller offset and the document's, which should never scroll at all. */
 async function scrollOffsets(page: Page): Promise<{ settings: number; document: number }> {
   return page.evaluate(() => ({
@@ -39,30 +60,36 @@ async function scrollOffsets(page: Page): Promise<{ settings: number; document: 
 const PICKERS = [
   {
     name: "Board card: Task type",
+    section: "Board cards",
+    anchor: "display/board-card",
     styles: ["Medallion", "Name chip", "Top band", "Off", "Edge tab"],
     preview: ".board-card-preview-stage .tile",
   },
   {
     name: "Board card: Background sub-agents",
+    section: "Board cards",
+    anchor: "display/board-card",
     styles: ["Chip and popover", "Nested sub-cards"],
     preview: ".board-card-preview-stage .tile",
   },
   {
     name: "Conversation header: Task type",
+    section: "Conversation",
+    anchor: "display/conversation-header",
     styles: ["Eyebrow", "Kind tile", "Tab strip", "Off", "Title badge"],
     preview: ".conversation-header-preview",
   },
 ] as const;
 
-for (const { name, styles, preview } of PICKERS) {
+for (const { name, section, anchor, styles, preview } of PICKERS) {
   test(`picking a style in "${name}" keeps the picker and its preview in view`, async ({ page, daemon }) => {
-    // Short enough that Display scrolls, which is the only condition the jump needs.
-    await page.setViewportSize({ width: 1400, height: 800 });
-    await page.goto(`${daemon.baseURL}/#/settings/display`);
+    await openDisplay(page, daemon.baseURL, section);
 
-    const panel = page.locator('[data-anchor="display/board-card"]');
+    const panel = page.locator(`[data-anchor="${anchor}"]`);
     const picker = panel.getByRole("radiogroup", { name });
     const picture = panel.locator(preview);
+    // One picture, as the seeded flags draw it: two would make the viewport check ambiguous.
+    await expect(picture).toHaveCount(1);
     await picker.scrollIntoViewIfNeeded();
     await expect(picker).toBeInViewport();
     await expect(picture).toBeInViewport();
@@ -82,11 +109,11 @@ for (const { name, styles, preview } of PICKERS) {
 }
 
 test("the board card style lands on the preview the operator stayed to look at", async ({ page, daemon }) => {
-  await page.setViewportSize({ width: 1400, height: 800 });
-  await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplay(page, daemon.baseURL, "Board cards");
   const panel = page.locator('[data-anchor="display/board-card"]');
   const picker = panel.getByRole("radiogroup", { name: "Board card: Task type" });
   const card = panel.locator(".board-card-preview-stage .tile");
+  await expect(card).toHaveCount(1);
   await picker.scrollIntoViewIfNeeded();
   await picker.getByText("Medallion", { exact: true }).click();
   await expect(card.locator(".tk-medallion")).toBeVisible();

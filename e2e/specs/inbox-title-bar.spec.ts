@@ -9,6 +9,7 @@ import { connect, dispatch } from "../fixtures/session-control.ts";
 import type { ReportItem } from "../../src/shared/reports.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
+import { DASHBOARD_REQUEST_HEADERS } from "../fixtures/dashboard-request.ts";
 
 /**
  * What is at stake: with the `inbox-title-bar` flag on, the title bar ends in one Inbox mark
@@ -48,7 +49,7 @@ const token = (daemon: DaemonHandle) => readFileSync(join(daemon.home, "token"),
 async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
   const response = await fetch(`${daemon.baseURL}${path}`, {
     method: method ?? (body === undefined ? "GET" : "POST"),
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...DASHBOARD_REQUEST_HEADERS },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);

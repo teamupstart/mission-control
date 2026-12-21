@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { followUpTitle, replyRefusal, replyTarget, reportAgeText, reportAuthorLabel, type ReplyTarget, type ReportAuthor } from "@shared/reports.ts";
+import {
+  followUpTitle,
+  replyRefusal,
+  replyTarget,
+  reportAgeText,
+  reportAuthorLabel,
+  type ReplyTarget,
+  type ReportAuthor,
+} from "@shared/reports.ts";
 import { STORED_AUTHOR_NAME_FALLBACK } from "@shared/display-name.ts";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { PendingTurn } from "@shared/types.ts";
@@ -17,9 +25,11 @@ import {
   type SpokenAnswerLevel,
 } from "@shared/voice-direct-answers.ts";
 import {
+  isVerifiedReplyConversationKey,
   replyBatchSnapshotToken,
   voiceReplyGroupKey,
 } from "@shared/inbox/reply-groups.ts";
+import { conversationsShareContinuity } from "@shared/inbox/report-pairs.ts";
 import {
   boundedReplyText,
   longestSuppliedVersion,
@@ -48,9 +58,20 @@ import type { VoiceSpeechJob } from "@shared/voice-speech.ts";
 import { openDb } from "./db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { FollowUps, type FollowUpOwner, type FollowUpRun, type FollowUpStanding, type FollowUpTaskPort } from "./follow-ups.ts";
+import { harnessFor } from "./harness/index.ts";
+import { configuredAgentEnvNames } from "./agent-environment.ts";
+import { resolveSessionReplyProvider } from "./harness/reply-provider.ts";
+import { geminiTransportChoice } from "./llm/config.ts";
+import type { LlmRunnerId } from "@shared/llm.ts";
 import type { Registry } from "./registry.ts";
-import { sessionReportAuthor, type SubmitOperatorTurn } from "./reports.ts";
-import { getUiConfig } from "./ui-config.ts";
+import {
+  listVisibleVerifiedReportsForRequest,
+  sessionReportAuthor,
+  type PairReplyInspection,
+  type ResolvedReportRequest,
+  type SubmitOperatorTurn,
+} from "./reports.ts";
+import { getUiConfig, onUiConfigChanged } from "./ui-config.ts";
 import { unref } from "./util/timers.ts";
 import { resolveSpeaker } from "./voice/announcements.ts";
 import { heldRenderFingerprint, type CallHoldQueue, type HeldLineProof } from "./voice/call-holds.ts";
@@ -154,6 +175,9 @@ interface Row {
   coverage_complete: number | null;
   delivery_reason: string | null;
   held_line_id: string | null;
+  summary_epoch: number | null;
+  provider_provenance: string | null;
+  provider_runner: string | null;
 }
 
 interface PendingHeldFiling {
@@ -314,6 +338,74 @@ export function voiceRepliesEnabled(): boolean {
 /** Whether the Focused Inbox preview is live. */
 export function focusedInboxEnabled(): boolean {
   return featureEnabled(FOCUSED_INBOX_FLAG_ID);
+}
+
+/** Whether automatic Inbox summaries are currently active (`focused-inbox` ON and opt-out not set). */
+export function automaticSummariesActive(): boolean {
+  if (!focusedInboxEnabled()) return false;
+  return getUiConfig(false).inbox.automaticSummaries === true;
+}
+
+export interface SummaryActivationState {
+  activeEpoch: number;
+  recordingActive: boolean;
+}
+
+/** Read the current durable automatic-summary activation boundary without modifying it. */
+export function readSummaryActivationState(): SummaryActivationState {
+  const row = openDb()
+    .prepare("SELECT active_epoch, recording_active FROM inbox_summary_state WHERE id = 1")
+    .get() as { active_epoch: number; recording_active: number } | undefined;
+  if (!row) return { activeEpoch: 0, recordingActive: false };
+  return { activeEpoch: Number(row.active_epoch), recordingActive: Number(row.recording_active) === 1 };
+}
+
+/**
+ * Synchronize the durable activation boundary (`inbox_summary_state`) with current flags and
+ * `ui.inbox.automaticSummaries`.
+ *
+ * - Turning recording ON (initial enable or re-enable after opt-out/rollback) mints a fresh
+ *   `active_epoch = active_epoch + 1`, so pre-activation and pre-opt-out Replies are never
+ *   sent retroactively or combined with later filings.
+ * - Staying ON across a daemon restart preserves `active_epoch` (still without backfilling).
+ * - Turning recording OFF marks `recording_active = 0` so the next re-enable gets a fresh epoch.
+ */
+export function syncSummaryActivationState(now = Date.now()): SummaryActivationState {
+  const active = automaticSummariesActive();
+  const d = openDb();
+  const row = d
+    .prepare("SELECT active_epoch, recording_active FROM inbox_summary_state WHERE id = 1")
+    .get() as { active_epoch: number; recording_active: number } | undefined;
+  if (active) {
+    if (!row) {
+      d.prepare("INSERT INTO inbox_summary_state (id, active_epoch, recording_active, updated_at) VALUES (1, 1, 1, ?)")
+        .run(now);
+      return { activeEpoch: 1, recordingActive: true };
+    }
+    if (Number(row.recording_active) !== 1 || Number(row.active_epoch) < 1) {
+      const nextEpoch = Math.max(0, Number(row.active_epoch)) + 1;
+      d.prepare("UPDATE inbox_summary_state SET active_epoch = ?, recording_active = 1, updated_at = ? WHERE id = 1")
+        .run(nextEpoch, now);
+      return { activeEpoch: nextEpoch, recordingActive: true };
+    }
+    return { activeEpoch: Number(row.active_epoch), recordingActive: true };
+  }
+  if (!row) {
+    return { activeEpoch: 0, recordingActive: false };
+  }
+  if (Number(row.recording_active) === 1) {
+    d.prepare("UPDATE inbox_summary_state SET recording_active = 0, updated_at = ? WHERE id = 1")
+      .run(now);
+  }
+  return { activeEpoch: Number(row.active_epoch), recordingActive: false };
+}
+
+/** Server-only per-Reply eligibility metadata used by the Phase 5 automatic summary scheduler. */
+export interface ReplySummaryMetadata {
+  requestId: string;
+  summaryEpoch: number | null;
+  providerProvenance: string | null;
+  providerRunner: LlmRunnerId | null;
 }
 
 function settings(): VoiceConfig["spokenReplies"] {
@@ -605,6 +697,8 @@ export class ReplyManager {
   /** Start a follow-up task, on the state machine Replies share with reports. */
   private readonly followUps: FollowUps<Row>;
   private readonly stopTasks: () => void;
+  private readonly stopUiConfig: () => void;
+  private readonly replyFiledListeners = new Set<(reply: VoiceReplyItem) => void>();
 
   constructor(private readonly registry: Registry, private readonly options: ReplyManagerOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -618,6 +712,7 @@ export class ReplyManager {
     // outcome when the daemon stopped was not fully spoken, so it files. A checkpoint still pending
     // or blocked when the last daemon stopped is lost with it, so one is always scheduled here.
     this.guard("startup", () => {
+      syncSummaryActivationState(this.now());
       this.sweep();
       if (this.wasEnabled) {
         const deferred = this.wasFocusedInbox ? this.reconcileVerifiedHeldAtStartup() : new Set<string>();
@@ -632,6 +727,9 @@ export class ReplyManager {
       onProofRemoved: heldLineIds => this.clearHeldLinks(heldLineIds),
     });
     this.stopFlags = onFeatureFlagsChanged(() => this.flagsChanged());
+    this.stopUiConfig = onUiConfigChanged(() => {
+      this.guard("summary-epoch-sync", () => { syncSummaryActivationState(this.now()); });
+    });
     this.stopConfig = onVoiceConfigChanged(config => {
       const days = config.spokenReplies.replyRetentionDays;
       if (days === this.retentionDays) return;
@@ -649,8 +747,10 @@ export class ReplyManager {
   stop(): void {
     this.options.callHolds?.().setReplyHooks(null);
     this.stopFlags();
+    this.stopUiConfig();
     this.stopConfig();
     this.stopTasks();
+    this.replyFiledListeners.clear();
     this.timers.clear(this.sweepTimer);
     if (this.walTimer !== undefined) this.timers.clear(this.walTimer);
     this.walTimer = undefined;
@@ -790,18 +890,8 @@ export class ReplyManager {
   }
 
   private visibleBoundReport(requestId: string): boolean {
-    if (!focusedInboxEnabled()) return false;
     try {
-      const report = openDb().prepare(
-        "SELECT author_key FROM reports WHERE request_id = ? AND read_at IS NULL AND superseded_by IS NULL LIMIT 1",
-      ).get(requestId) as { author_key: string } | undefined;
-      if (!report) return false;
-      const ui = getUiConfig(false);
-      // Under inbox-title-bar, report mutes silence notifications/announcements only and do not
-      // hide reports from the Inbox (matching src/web/App.tsx); only the Reports category hides them.
-      if (featureEnabled(INBOX_TITLE_BAR_FLAG_ID)) return ui.inbox.categories.reports !== false;
-      if (ui.alerts.reportsInInbox === false) return false;
-      return !openDb().prepare("SELECT 1 FROM report_mutes WHERE author_key = ? LIMIT 1").get(report.author_key);
+      return listVisibleVerifiedReportsForRequest(requestId).length > 0;
     } catch {
       return false;
     }
@@ -863,40 +953,58 @@ export class ReplyManager {
       who.residentProfileId !== null,
     );
     const originalPolicy: ReplyFilingMode = settings().replyFiling;
+    const summaryActivation = syncSummaryActivationState(now);
+    const verifiedProvider = summaryActivation.recordingActive
+      ? resolveSessionReplyProvider(
+          harnessFor(session.agent).replyProvider,
+          session,
+          final.generation ?? null,
+          final.mixedProviders === true,
+          process.env,
+          geminiTransportChoice(),
+          configuredAgentEnvNames(),
+        )
+      : null;
+    const summaryEpoch = summaryActivation.recordingActive ? summaryActivation.activeEpoch : null;
+    const providerProvenance = verifiedProvider?.provenanceKey ?? null;
+    const providerRunner = verifiedProvider?.runner ?? null;
     const stored = d.prepare(`INSERT INTO voice_replies (request_id, session_id, caller_identity, speaker_key, voice_id,
         author_name, author_spoken_name, author_is_reference_name, author_resident_profile_id, task_id, repository, channel,
-        written_text, truncated, state, confirmed_at, conversation_key, filing_policy)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', ?, ?, ?)
+        written_text, truncated, state, confirmed_at, conversation_key, filing_policy,
+        summary_epoch, provider_provenance, provider_runner)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO UPDATE SET caller_identity = excluded.caller_identity, speaker_key = excluded.speaker_key,
         voice_id = excluded.voice_id, author_name = excluded.author_name, author_spoken_name = excluded.author_spoken_name,
         author_is_reference_name = excluded.author_is_reference_name, author_resident_profile_id = excluded.author_resident_profile_id,
         task_id = excluded.task_id, repository = excluded.repository, channel = excluded.channel,
         written_text = excluded.written_text, truncated = excluded.truncated, confirmed_at = excluded.confirmed_at,
-        conversation_key = excluded.conversation_key, filing_policy = excluded.filing_policy
+        conversation_key = excluded.conversation_key, filing_policy = excluded.filing_policy,
+        summary_epoch = excluded.summary_epoch, provider_provenance = excluded.provider_provenance,
+        provider_runner = excluded.provider_runner
       WHERE voice_replies.state = 'staged' AND voice_replies.confirmed_at IS NULL AND voice_replies.session_id = excluded.session_id
       RETURNING takeaway, spoken_answer, spoken_level, covers`)
       .get(requestId, sessionId, callerIdentity, speaker.sourceKey, speaker.voiceId,
         who.labels?.fallback ?? who.name, who.labels?.spoken ?? null, Number(who.referenceNameActive !== undefined),
         who.residentProfileId, session.task?.id ?? null, session.repoRoot ?? null, delivery.channel,
-        written.text, Number(written.truncated), now, conversationKey, originalPolicy) as
+        written.text, Number(written.truncated), now, conversationKey, originalPolicy,
+        summaryEpoch, providerProvenance, providerRunner) as
         { takeaway: string | null; spoken_answer: string | null; spoken_level: string | null; covers: number } | undefined;
     // Confirmed once already (a retried notification) or past staging: the first decision stands.
     if (!stored) return { kind: "dropped" };
-    // `covers` attests the takeaway it was staged with. Phase 1 keeps the first takeaway it was
-    // given, which may predate this row (staged while the preview was off): the attestation counts
-    // only when the line queued is that takeaway's. Conversation mode attests the validated <spoken>
-    // paragraph (1-3 short sentences, checked via `conversationLine`).
+    // `covers` attests the spoken version it was staged with. Phase 1 keeps the first spoken text
+    // it was given, which may predate this row (staged while the preview was off): the attestation
+    // counts only when the line queued matches what was staged (including `spoken_answer`-only
+    // staging when no separate `takeaway` was supplied). Conversation mode attests the validated
+    // <spoken> paragraph (1-3 short sentences, checked via `conversationLine`).
     const attested = options.conversation
       ? stored.takeaway !== null && queuedLine !== "" && conversationLine(stored.takeaway) === queuedLine
-      : stored.takeaway !== null && directAnswerLine(stored.takeaway) === queuedLine
-        && (stored.spoken_answer === null || stored.spoken_answer === queuedAnswer);
+      : stored.spoken_answer !== null
+        ? stored.spoken_answer === queuedAnswer
+          && (stored.takeaway === null || directAnswerLine(stored.takeaway) === queuedLine)
+        : stored.takeaway !== null && directAnswerLine(stored.takeaway) === queuedLine;
     const versions = { takeaway: stored.takeaway, spokenAnswer: stored.spoken_answer, covers: !!stored.covers && attested };
     const coverageText = options.coverageText ?? final.text;
-    // Preserve strict coverage through settlement for any Reply confirmed while Focused Inbox was
-    // active, so rolling back Focused Inbox mid-playback cannot downgrade coverage and drop a caveat.
-    const strictAtConfirm = focusedInboxEnabled();
-    const isComplete = (version: ReplySpokenVersion) =>
-      replyComplete(versions, version, coverageText, { strict: strictAtConfirm || focusedInboxEnabled() });
+    const isComplete = (version: ReplySpokenVersion) => replyComplete(versions, version, coverageText);
     const visible = () => this.repliesVisibleInInbox(speaker.sourceKey);
     const visibleReport = () => this.visibleBoundReport(requestId);
     const deadline = now + ANNOUNCEMENT_FRESH_MS + REPLY_OUTCOME_MARGIN_MS;
@@ -1015,9 +1123,12 @@ export class ReplyManager {
         if (focusedInboxEnabled() && visibleReport()) return REPLY_IN_INBOX;
         return REPLY_IN_CONVERSATION;
       },
-      // "More" only when the additional Reply itself will be listed visibly in the inbox.
-      // Completeness is judged on the whole written final, not the stored 64 KiB.
-      tail: version => fileable() && version !== "cue" && visible() && !isComplete(version) ? REPLY_MORE_IN_INBOX : null,
+      // "More" when additional visible content (the filed Reply or a visible verified bound Report)
+      // will be in the inbox. Completeness is judged on the whole written final, not the stored 64 KiB.
+      tail: version => version !== "cue" && !isComplete(version)
+        && ((fileable() && visible()) || (focusedInboxEnabled() && visibleReport()))
+        ? REPLY_MORE_IN_INBOX
+        : null,
       wait: () => {
         if (decided) return;
         this.guard("wait", () => openDb().prepare(`UPDATE voice_replies SET state = 'awaiting-outcome', outcome_deadline = ?
@@ -1226,8 +1337,16 @@ export class ReplyManager {
     if (deleted) this.emptyWalSoon();
   }
 
+  /**
+   * Whether a legacy substitution candidate report (written with `request_link_source IS NULL`
+   * when `focused-inbox` is off) stands in for this request. Verified Phase 4 links carry
+   * `request_link_source IS NOT NULL` and never suppress a pending supplemental Reply even if
+   * `focused-inbox` is later turned off before that Reply settles.
+   */
   private reportBound(requestId: string): boolean {
-    return !!openDb().prepare("SELECT 1 FROM reports WHERE request_id = ? LIMIT 1").get(requestId);
+    return !!openDb()
+      .prepare("SELECT 1 FROM reports WHERE request_id = ? AND request_link_source IS NULL LIMIT 1")
+      .get(requestId);
   }
 
   /**
@@ -1263,6 +1382,46 @@ export class ReplyManager {
     return !!parent && this.inScope(parent.request_id, parent.channel, parent.speaker_key, depth + 1);
   }
 
+  /**
+   * Subscribe to newly filed Replies (never fires on startup restore, restart recovery, unmute,
+   * or feature-flag re-enable). Used by the Phase 5 automatic summary scheduler.
+   */
+  onReplyFiled(listener: (reply: VoiceReplyItem) => void): () => void {
+    this.replyFiledListeners.add(listener);
+    return () => { this.replyFiledListeners.delete(listener); };
+  }
+
+  /**
+   * Read server-only summary eligibility metadata (`summary_epoch`, opaque `provider_provenance`,
+   * `provider_runner`) for a bounded set of Reply request IDs. Never sent to the browser.
+   */
+  replySummaryMetadata(requestIds: readonly string[]): Map<string, ReplySummaryMetadata> {
+    const out = new Map<string, ReplySummaryMetadata>();
+    if (!requestIds.length) return out;
+    const placeholders = requestIds.map(() => "?").join(", ");
+    const rows = openDb().prepare(
+      `SELECT request_id, summary_epoch, provider_provenance, provider_runner
+       FROM voice_replies WHERE request_id IN (${placeholders})`,
+    ).all(...requestIds) as Array<{
+      request_id: string;
+      summary_epoch: number | null;
+      provider_provenance: string | null;
+      provider_runner: string | null;
+    }>;
+    for (const row of rows) {
+      const runner = row.provider_runner === "claude" || row.provider_runner === "codex" || row.provider_runner === "gemini"
+        ? row.provider_runner
+        : null;
+      out.set(row.request_id, {
+        requestId: row.request_id,
+        summaryEpoch: row.summary_epoch === null ? null : Number(row.summary_epoch),
+        providerProvenance: row.provider_provenance,
+        providerRunner: runner,
+      });
+    }
+    return out;
+  }
+
   /** File a confirmed row, or discard it when it is out of scope or (with Focused Inbox off) a report stands in. */
   private fileRow(
     requestId: string,
@@ -1271,6 +1430,7 @@ export class ReplyManager {
       filingPolicy?: ReplyFilingMode;
       coverageComplete?: boolean;
       heldLineId?: string | null;
+      triggerSummary?: boolean;
     } = {},
   ): void {
     const row = readRow(requestId);
@@ -1307,8 +1467,15 @@ export class ReplyManager {
       this.clearFailurePersistRetry(requestId);
       clearPendingSaveFailureFence(requestId);
       this.registry.removeVoiceReplyFailure(requestId);
-      this.registry.upsertVoiceReply(item(filed));
+      const published = item(filed);
+      this.registry.upsertVoiceReply(published);
       recordDiagnostic(requestId, heldLineId ? "filed-held" : "filed", now);
+      if (meta.triggerSummary !== false && reason !== "restart-recovery") {
+        for (const listener of this.replyFiledListeners) {
+          try { listener(published); }
+          catch (error) { console.warn("[voice-replies] replyFiled listener failed:", error instanceof Error ? error.message : String(error)); }
+        }
+      }
     }
   }
 
@@ -1915,6 +2082,7 @@ export class ReplyManager {
           ...(filingPolicy !== undefined ? { filingPolicy } : {}),
           ...(coverageComplete !== undefined ? { coverageComplete } : {}),
           ...(heldLineId !== undefined ? { heldLineId } : {}),
+          triggerSummary: false,
         });
       } catch (error) {
         console.warn("[voice-replies] startup file failed:", error instanceof Error ? error.message : String(error));
@@ -1952,6 +2120,7 @@ export class ReplyManager {
               ...(filingPolicy !== undefined ? { filingPolicy } : {}),
               ...(coverageComplete !== undefined ? { coverageComplete } : {}),
               ...(heldFiling ? { heldLineId: liveHeldLineId } : {}),
+              triggerSummary: false,
             });
             return true;
           },
@@ -2236,6 +2405,170 @@ export class ReplyManager {
       WHERE session_id = ? AND caller_identity = ? AND final_record_id IS NULL AND cancelled_at IS NULL AND delivered_at >= ?
       LIMIT 2`).all(sessionId, identity, this.now() - REPORT_BINDING_WINDOW_MS) as Array<{ request_id: string }>;
     return open.length === 1 ? open[0]!.request_id : null;
+  }
+
+  /**
+   * Focused Inbox Phase 4: validate an originating request correlation for a Report posted by
+   * `sessionId`.
+   *
+   * - Explicit `explicitRequestId`: validates against a delivered, uncancelled request within 24h
+   *   belonging to the caller's verified conversation and resident run (allowing a final already
+   *   confirmed for late posts, and resolving multiple open candidates). Rejects forged or
+   *   unverifiable IDs by returning null without falling back or leaking other sessions.
+   * - `inherited` (from `replaces`): carries the verified link only when the same uncancelled
+   *   request within 24h, verified conversation, and resident run continue.
+   * - Omitted `requestId`: links only when uniquely established by a single open uncancelled
+   *   request within 24h for this caller in the episode that started the post.
+   */
+  resolveReportRequest(
+    sessionId: string,
+    options: {
+      explicitRequestId?: string;
+      inherited?: { requestId: string; conversationKey: string | null };
+      startingEpisode?: { identity: string | null; residentRunId: string | null };
+    } = {},
+  ): ResolvedReportRequest | null {
+    if (!this.enabled || !focusedInboxEnabled()) return null;
+    const session = this.registry.getSession(sessionId);
+    const liveIdentity = this.registry.operatorReplyIdentity(sessionId);
+    if (!session || !liveIdentity) return null;
+    const who = sessionReportAuthor(this.registry, session);
+    const isResident = who.residentProfileId !== null;
+    const liveRun = session.task?.id
+      ? this.registry.listResidentRuns().find((run) => run.taskId === session.task!.id)
+      : undefined;
+    const liveResidentRunId = liveRun?.id ?? null;
+    if (isResident && !liveResidentRunId) return null;
+    const currentConvKey = deriveConversationKey(
+      sessionId,
+      "__report__",
+      liveIdentity,
+      liveResidentRunId,
+      isResident,
+    );
+    const cutoff = this.now() - REPORT_BINDING_WINDOW_MS;
+
+    interface DeliveryRow {
+      request_id: string;
+      session_id: string;
+      caller_identity: string | null;
+      resident_run_id: string | null;
+      delivered_at: number;
+      final_record_id: string | null;
+      cancelled_at: number | null;
+    }
+
+    const verifyDelivery = (delivery: DeliveryRow, requireWindow: boolean): string | null => {
+      if (delivery.cancelled_at !== null) return null;
+      if (requireWindow && Number(delivery.delivered_at) < cutoff) return null;
+      if (isResident) {
+        if (delivery.resident_run_id !== liveResidentRunId) return null;
+      } else if (delivery.resident_run_id !== null) {
+        return null;
+      }
+      const callerConvKey = isVerifiedReplyConversationKey(currentConvKey)
+        ? currentConvKey
+        : deriveConversationKey(sessionId, delivery.request_id, liveIdentity, liveResidentRunId, isResident);
+      const deliveryConvKey = deriveConversationKey(
+        delivery.session_id,
+        delivery.request_id,
+        delivery.caller_identity,
+        delivery.resident_run_id,
+        isResident,
+      );
+      if (!conversationsShareContinuity(
+        { conversationKey: callerConvKey, sessionId, ownerIdentity: liveIdentity },
+        { conversationKey: deliveryConvKey, sessionId: delivery.session_id, ownerIdentity: delivery.caller_identity },
+      )) {
+        return null;
+      }
+      return deliveryConvKey;
+    };
+
+    const d = openDb();
+    if (options.explicitRequestId !== undefined) {
+      const delivery = d.prepare(
+        `SELECT request_id, session_id, caller_identity, resident_run_id, delivered_at, final_record_id, cancelled_at
+         FROM operator_request_deliveries WHERE request_id = ?`,
+      ).get(options.explicitRequestId) as DeliveryRow | undefined;
+      if (!delivery) return null;
+      const convKey = verifyDelivery(delivery, true);
+      return convKey ? { requestId: delivery.request_id, source: "explicit", conversationKey: convKey } : null;
+    }
+
+    if (options.inherited !== undefined) {
+      const delivery = d.prepare(
+        `SELECT request_id, session_id, caller_identity, resident_run_id, delivered_at, final_record_id, cancelled_at
+         FROM operator_request_deliveries WHERE request_id = ?`,
+      ).get(options.inherited.requestId) as DeliveryRow | undefined;
+      if (!delivery) return null;
+      const convKey = verifyDelivery(delivery, true);
+      if (!convKey) return null;
+      if (options.inherited.conversationKey && options.inherited.conversationKey !== convKey) return null;
+      return { requestId: delivery.request_id, source: "inherited", conversationKey: convKey };
+    }
+
+    if (
+      options.startingEpisode !== undefined
+      && (
+        options.startingEpisode.identity !== liveIdentity
+        || options.startingEpisode.residentRunId !== liveResidentRunId
+      )
+    ) {
+      return null;
+    }
+
+    const open = d.prepare(
+      `SELECT request_id, session_id, caller_identity, resident_run_id, delivered_at, final_record_id, cancelled_at
+       FROM operator_request_deliveries
+       WHERE session_id = ? AND caller_identity = ? AND final_record_id IS NULL AND cancelled_at IS NULL AND delivered_at >= ?
+       LIMIT 2`,
+    ).all(sessionId, liveIdentity, cutoff) as unknown as DeliveryRow[];
+    if (open.length !== 1) return null;
+    const convKey = verifyDelivery(open[0]!, true);
+    return convKey ? { requestId: open[0]!.request_id, source: "unique-open", conversationKey: convKey } : null;
+  }
+
+  /**
+   * Inspect one Reply row inside an active SQLite transaction for `ReportManager.markReadWithReply`.
+   * Performs no writes and publishes no events.
+   */
+  inspectReplyForPair(requestId: string): PairReplyInspection {
+    if (!this.enabled || !focusedInboxEnabled()) return { status: "hidden" };
+    const row = readRow(requestId);
+    if (!row || (row.state !== "filed" && row.state !== "handled")) return { status: "missing" };
+    const cutoff = this.now() - settings().replyRetentionDays * REPLY_DAY_MS;
+    if (row.filed_at === null || Number(row.filed_at) <= cutoff) return { status: "expired" };
+    if (row.state === "handled") return { status: "already-handled", reply: item(row) };
+    if (!row.speaker_key || !this.repliesVisibleInInbox(row.speaker_key)) return { status: "hidden" };
+    if (row.follow_up_task_id !== null || row.reply_request_id !== null || (this.protectedActionIds.get(requestId) ?? 0) > 0) {
+      return { status: "protected" };
+    }
+    return { status: "ready", reply: item(row) };
+  }
+
+  /**
+   * Guarded owner-level DB write for clearing one Reply inside a caller-managed joint transaction.
+   * Never publishes SSE events or clears call-hold proof until the caller commits and calls
+   * `publishReplyHandled`. Preserves the first `handled_at` / `handled_by`.
+   */
+  handleReplyForPairInTransaction(requestId: string, at: number): boolean {
+    const cutoff = this.now() - settings().replyRetentionDays * REPLY_DAY_MS;
+    return openDb().prepare(
+      `UPDATE voice_replies
+       SET state = 'handled', handled_at = ?, handled_by = 'read', held_line_id = NULL
+       WHERE request_id = ?
+         AND state = 'filed'
+         AND follow_up_task_id IS NULL
+         AND reply_request_id IS NULL
+         AND filed_at > ?`,
+    ).run(at, requestId, cutoff).changes > 0;
+  }
+
+  /** Post-commit publication for a Reply handled inside a joint transaction. */
+  publishReplyHandled(requestId: string, by: ReplyHandledBy): void {
+    this.options.callHolds?.().clearProofForRequests([requestId]);
+    this.registry.removeVoiceReply(requestId, by);
   }
 
   /**
@@ -2861,6 +3194,7 @@ export class ReplyManager {
     if (!enabledChanged && !focusedChanged) return;
     this.wasEnabled = enabled;
     this.wasFocusedInbox = focused;
+    this.guard("summary-epoch-sync", () => { syncSummaryActivationState(this.now()); });
     if (!enabled) {
       this.generation++;
       this.proofGeneration++;

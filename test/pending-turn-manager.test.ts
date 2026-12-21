@@ -5,12 +5,15 @@ import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { InjectResult } from "../src/server/actions.ts";
-import type { PaneDialog, SessionState, TranscriptMessage } from "../src/shared/types.ts";
+import type { BoundPane } from "../src/server/terminal/registry.ts";
+import type { PasteResult } from "../src/server/terminal/types.ts";
+import type { PaneDialog, Session, SessionState, TranscriptMessage } from "../src/shared/types.ts";
 import type { TranscriptMessages } from "../src/server/harness/types.ts";
 import type { SessionMessages } from "../src/server/harness/index.ts";
 import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import type { VoiceConversationCoordinator } from "../src/server/voice/conversation.ts";
 import { activePaneDialog } from "../src/shared/session.ts";
+import { WORKFLOW_PUBLISH_TURN_PREFIX } from "../src/shared/workflow-recovery-moves.ts";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -160,22 +163,22 @@ function discovered(name: string): DiscoveredSession {
   } as DiscoveredSession;
 }
 
-function stopHook(registry: InstanceType<typeof Registry>, name: string): void {
+function stopHook(registry: InstanceType<typeof Registry>, name: string, sessionId = `agent:${name}`): void {
   registry.applyHook({
     agent: "claude",
     event: "Stop",
-    sessionId: `agent:${name}`,
+    sessionId,
     cwd: `/repo/${name}`,
     transcriptPath: null,
     env: { tmuxPane: `%${name}` },
   });
 }
 
-function userPromptHook(registry: InstanceType<typeof Registry>, name: string): void {
+function userPromptHook(registry: InstanceType<typeof Registry>, name: string, sessionId = `agent:${name}`): void {
   registry.applyHook({
     agent: "claude",
     event: "UserPromptSubmit",
-    sessionId: `agent:${name}`,
+    sessionId,
     cwd: `/repo/${name}`,
     transcriptPath: null,
     env: { tmuxPane: `%${name}` },
@@ -184,7 +187,7 @@ function userPromptHook(registry: InstanceType<typeof Registry>, name: string): 
 
 function terminalFixture(
   name: string,
-  inject: (text: string, beforeWrite: () => string | null) => Promise<InjectResult>,
+  inject: (text: string, beforeWrite: () => string | null, beforePaste?: (phase: "prepare" | "write") => void) => Promise<InjectResult>,
   pickupTimeoutMs = 15,
   beforeBoundary: (text: string) => Promise<void> = async () => {},
   conversationDelivery?: () => VoiceConversationCoordinator | undefined,
@@ -208,7 +211,7 @@ function terminalFixture(
       idleSettleMs: 0,
       pickupTimeoutMs,
       conversationDelivery,
-      inject: async (_session, text, _deps, beforeWrite) => {
+      inject: async (_session, text, _deps, beforeWrite, beforePaste) => {
         await beforeBoundary(text);
         const guard = beforeWrite ?? (() => null);
         const blocker = guard();
@@ -216,7 +219,7 @@ function terminalFixture(
           return { ok: false, error: blocker, pasted: false, submitVerified: false };
         }
         injected.push(text);
-        return inject(text, guard);
+        return inject(text, guard, beforePaste);
       },
     },
   );
@@ -231,6 +234,565 @@ function terminalFixture(
   };
 }
 
+test("live expiry during terminal buffer preparation keeps the unsent outbox row queued", async (t) => {
+  const liveRun = await enableTerminalDrainHolds(t);
+  let admitting = true;
+  let pasted = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = terminalFixture("outbox-paste-drain", async (_text, _beforeWrite, beforePaste) => {
+    beforePaste?.("prepare");
+    assert.equal(f.manager.hasInFlightTerminalWork(), true, "the admitted attempt already holds drain");
+    admitting = false;
+    beforePaste?.("write");
+    pasted = true;
+    return { ok: true, pasted: true, submitVerified: true };
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  const queued = f.manager.submit(f.id, "keep this buffered prompt").pendingTurn!;
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key)[0]?.state === "queued", "the refused claim to return to its queue");
+  assert.equal(listPendingTurns(f.key)[0]?.id, queued.id);
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /draining/);
+  assert.equal(pasted, false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+async function enableTerminalDrainHolds(t: TestContext) {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
+  return liveRun;
+}
+
+test("an unconfirmed terminal display state does not hold drain without a work cycle", () => {
+  const registry = new Registry();
+  const name = "presumed-working-drain";
+  registry.applyDiscovery([discovered(name)]);
+  const session = registry.snapshot().sessions[0]!;
+  assert.equal(session.stateConfirmed, false);
+  assert.equal(session.state, "working");
+  assert.equal(registry.hasInFlightTerminalWork(), false);
+  userPromptHook(registry, name);
+  assert.equal(registry.hasInFlightTerminalWork(), true);
+  stopHook(registry, name);
+  assert.equal(registry.hasInFlightTerminalWork(), false);
+});
+
+for (const outcome of ["pickup timeout", "unknown paste"] as const) test(`timed ownership survives an outbox ${outcome}`, async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const name = `outbox-drain-${outcome}`;
+  const f = terminalFixture(name, async (_text, beforeWrite) => {
+    assert.equal(beforeWrite(), null, "the submission guard ignores only this delivery's own hold");
+    return outcome === "pickup timeout"
+      ? { ok: true, pasted: true, submitVerified: false }
+      : { ok: false, pasted: true, submitVerified: false, error: "write outcome unknown" };
+  }, 10_000);
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "keep the submitted prompt owned");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(f.injected.length, 1, "the pane write reached its scripted result");
+  if (outcome === "pickup timeout") t.mock.timers.tick(10_000);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain", "uncertain without replay");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain");
+  assert.equal(f.injected.length, 1);
+});
+
+for (const retryAccepted of [false, true]) test(`one completion cannot release both timed submissions after an uncertain retry (accepted=${retryAccepted})`, async t => {
+  const liveRun = await enableTerminalDrainHolds(t);
+  const { LiveRun, watchLiveRun } = await import("../src/server/live-run.ts");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 100_000 });
+  const run = new LiveRun(10, () => Date.now() - 100_000, 0);
+  t.mock.method(liveRun, "allowsStart", () => run.allowsStart());
+  const name = `two-submission-drain-${retryAccepted}`;
+  let writes = 0;
+  const f = terminalFixture(name, async () => ++writes === 2 && retryAccepted
+    ? { ok: true, pasted: true, submitVerified: true }
+    : { ok: false, pasted: true, submitVerified: false, error: "write outcome unknown" });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  const shutdown = t.mock.fn();
+  const stopWatching = watchLiveRun(run, () => f.manager.hasInFlightTerminalWork() || f.registry.hasInFlightTerminalWork(),
+    shutdown, () => {});
+  t.after(stopWatching);
+  f.manager.submit(f.id, "same prompt, separate submission");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const first = listPendingTurns(f.key)[0]!;
+  assert.equal(first.state, "uncertain");
+  assert.equal(f.injected.length, 1);
+  assert.ok(f.manager.retry(f.id, first.id, first.revision));
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(f.injected.length, 2, "both transport attempts reached the pane");
+  assert.equal(listPendingTurns(f.key)[0]?.state, retryAccepted ? undefined : "uncertain",
+    "a confirmed retry retires the row; an unknown retry cannot replay automatically");
+
+  t.mock.timers.tick(1);
+  userPromptHook(f.registry, name);
+  t.mock.timers.tick(1);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.generation, 1);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the second submission still owes its own completion");
+  t.mock.timers.tick(100);
+  assert.equal(run.state, "draining");
+  assert.equal(shutdown.mock.callCount(), 0, "timed shutdown cannot spend the first completion twice");
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "duplicate Stop is not another work cycle");
+  t.mock.timers.tick(100);
+  assert.equal(shutdown.mock.callCount(), 0);
+
+  t.mock.timers.tick(1);
+  userPromptHook(f.registry, name);
+  t.mock.timers.tick(1);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.generation, 2);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+  assert.equal(f.injected.length, 2);
+  t.mock.timers.tick(500);
+  assert.equal(shutdown.mock.callCount(), 1, "the existing watcher completes shutdown once both turns settle");
+});
+
+for (const action of ["retry", "resolve"] as const) test(`explicit ${action} preserves drain ownership of the earlier uncertain terminal attempt`, async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = terminalFixture(`uncertain-hold-${action}`, async () => ({
+    ok: false, pasted: true, submitVerified: false, error: "write outcome unknown",
+  }));
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "uncertain prompt");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const row = listPendingTurns(f.key)[0]!;
+  assert.equal(row.state, "uncertain");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  const releaseOther = f.manager.retainTerminalSubmission(f.id, Date.now());
+  assert.ok(releaseOther);
+  assert.ok(f.manager[action](f.id, row.id, row.revision));
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the unrelated submission still holds drain");
+  releaseOther();
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "operator resolution is not completion evidence");
+  assert.equal(listPendingTurns(f.key)[0]?.state, action === "retry" ? "queued" : undefined);
+  if (action === "retry") {
+    const scheduling = f.manager as unknown as { nextDelivery(session: Session): { turn: { id: string } } | null };
+    const current = f.registry.getSession(f.id)!;
+    const unrelated = { ...current.pendingTurns[0]!, id: "unrelated-older-row" };
+    assert.equal(scheduling.nextDelivery({ ...current, pendingTurns: [unrelated, ...current.pendingTurns] })?.turn.id,
+      row.id, "retry selects its authorized row without admitting the unrelated older row");
+    assert.equal(scheduling.nextDelivery(current)?.turn.id, row.id);
+    t.mock.timers.tick(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(f.injected.length, 2, "the explicit retry is not blocked by its earlier hold");
+    assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain");
+    assert.equal(f.manager.hasInFlightTerminalWork(), true, "both possible submissions remain owned");
+  }
+  userPromptHook(f.registry, `uncertain-hold-${action}`);
+  stopHook(f.registry, `uncertain-hold-${action}`);
+  if (action === "retry") {
+    assert.equal(f.manager.hasInFlightTerminalWork(), true, "the retry owes a second completion");
+    userPromptHook(f.registry, `uncertain-hold-${action}`);
+    stopHook(f.registry, `uncertain-hold-${action}`);
+  }
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "only observed completions release the submitted turns");
+});
+
+test("rekeying a terminal hold does not credit the destination's earlier completions", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  const owner = "rekey-generation-owner";
+  const sibling = "rekey-generation-sibling";
+  const destination = "agent:rekey-generation-destination";
+  const f = await directTimedTerminal(t, owner);
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  f.registry.applyDiscovery([discovered(owner), { ...discovered(sibling), agentSessionId: destination }]);
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(1);
+    userPromptHook(f.registry, sibling, destination);
+    t.mock.timers.tick(1);
+    stopHook(f.registry, sibling, destination);
+  }
+  const rebound = f.registry.bindLaunchedAgentSession(f.id, "claude", destination);
+  assert.equal(rebound?.agentSessionId, destination);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the physical owner's hold gets no destination credit");
+  t.mock.timers.tick(1);
+  userPromptHook(f.registry, owner, destination);
+  t.mock.timers.tick(1);
+  stopHook(f.registry, owner, destination);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "a fresh owner completion settles the moved hold");
+});
+
+test("a repeated passive completion cannot settle a second retained terminal write", async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const registry = new Registry();
+  const name = "passive-two-submission-drain";
+  const terminal = { ...discovered(name), agent: "codex" as const, agentSessionId: `agent:${name}` };
+  registry.applyDiscovery([terminal]);
+  const observe = (turnStartedAt: number, lastActivity: number) => {
+    registry.applyPassiveActivity(registry.getSession(terminal.syntheticId)!, { state: "idle", turnStartedAt, lastActivity });
+    registry.applyDiscovery([terminal]);
+  };
+  observe(99_000, 99_900);
+  const manager = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("no SDK delivery"),
+  }, { idleSettleMs: 0 });
+  t.after(() => manager.stop());
+  manager.start();
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_000));
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_001));
+  observe(100_010, 100_020);
+  assert.equal(manager.hasInFlightTerminalWork(), true);
+  observe(100_010, 100_020);
+  observe(100_010, 100_020);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "polling the same native turn supplies no second completion");
+  observe(100_030, 100_040);
+  assert.equal(manager.hasInFlightTerminalWork(), false);
+});
+
+test("a late hook does not spend a passive completion twice on retained writes", async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const registry = new Registry();
+  const name = "mixed-two-submission-drain";
+  const key = `agent:${name}`;
+  const terminal = { ...discovered(name), agent: "codex" as const, agentSessionId: key };
+  registry.applyDiscovery([terminal]);
+  const passive = (turnStartedAt: number, lastActivity: number) => {
+    registry.applyPassiveActivity(registry.getSession(terminal.syntheticId)!, { state: "idle", turnStartedAt, lastActivity });
+    registry.applyDiscovery([terminal]);
+  };
+  const hook = (event: "UserPromptSubmit" | "Stop") => registry.applyHook({
+    agent: "codex", event, sessionId: key, cwd: `/repo/${name}`, transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  passive(99_000, 99_900);
+  const manager = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("no SDK delivery"),
+  }, { idleSettleMs: 0 });
+  t.after(() => manager.stop());
+  manager.start();
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_000));
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_001));
+  passive(100_010, 100_020);
+  assert.equal(manager.hasInFlightTerminalWork(), true);
+  t.mock.timers.tick(50);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 1);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "the late hook describes the already-credited turn");
+  t.mock.timers.tick(1);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 2);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "the old passive start cannot identify a second submitted turn");
+  passive(100_052, 100_053);
+  // The hook already published this idle timestamp. A later observation makes the
+  // newly available native start visible without manufacturing another work cycle.
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 2);
+  assert.equal(manager.hasInFlightTerminalWork(), false, "the second native start and completion supply fresh evidence");
+});
+
+for (const initialPassive of [false, true]) test(`a late transcript cannot reuse a hook completion (prior passive=${initialPassive})`, async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const registry = new Registry();
+  const name = `hook-then-passive-drain-${initialPassive}`;
+  const key = `agent:${name}`;
+  const terminal = { ...discovered(name), agent: "codex" as const, agentSessionId: key };
+  registry.applyDiscovery([terminal]);
+  const passive = (turnStartedAt: number, lastActivity: number) => {
+    registry.applyPassiveActivity(registry.getSession(terminal.syntheticId)!, { state: "idle", turnStartedAt, lastActivity });
+    registry.applyDiscovery([terminal]);
+  };
+  const hook = (event: "UserPromptSubmit" | "Stop") => registry.applyHook({
+    agent: "codex", event, sessionId: key, cwd: `/repo/${name}`, transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  if (initialPassive) passive(99_000, 99_900);
+  else hook("Stop");
+  const manager = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("no SDK delivery"),
+  }, { idleSettleMs: 0 });
+  t.after(() => manager.stop());
+  manager.start();
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_000));
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_001));
+  t.mock.timers.tick(10);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(10);
+  hook("Stop");
+  assert.equal(manager.hasInFlightTerminalWork(), true);
+  passive(100_010, 100_020);
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 1);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "the late transcript describes the already-credited completion");
+  passive(100_030, 100_040);
+  t.mock.timers.tick(30);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 2);
+  assert.equal(manager.hasInFlightTerminalWork(), false);
+});
+
+test("a confirmed refusal leaves no phantom completion debt for the surviving write", async t => {
+  const name = "refused-first-submission-drain";
+  await enableTerminalDrainHolds(t);
+  const f = terminalFixture(name, async () => assert.fail("no outbox delivery"));
+  t.after(() => f.manager.stop());
+  const releaseFirst = f.manager.retainTerminalSubmission(f.id, Date.now());
+  assert.ok(releaseFirst);
+  assert.ok(f.manager.retainTerminalSubmission(f.id, Date.now()));
+  releaseFirst();
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a timed outbox hold settled during injection is not recreated at pickup", async t => {
+  const name = "outbox-fast-completion-drain";
+  await enableTerminalDrainHolds(t);
+  const f = terminalFixture(name, async () => {
+    userPromptHook(f.registry, name);
+    stopHook(f.registry, name);
+    return { ok: true, pasted: true, submitVerified: true };
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "finish during injection");
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key).length === 0, "fast submission to retire");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+async function directTimedTerminal(t: TestContext, name: string) {
+  const liveRun = await enableTerminalDrainHolds(t);
+  const { injectPromptForRuntime } = await import("../src/server/sdk/deliver.ts");
+  const f = terminalFixture(name, async () => assert.fail("no outbox delivery"));
+  t.after(() => f.manager.stop());
+  const inject = (paste: (text: string, beforePaste?: () => void) => Promise<PasteResult>) => {
+    const pane: BoundPane = {
+      kind: "multiplexer", backend: "tmux", label: "tmux", token: "direct-submit", capture: null, mode: null,
+      write: {
+        text: async () => assert.fail("direct inject uses paste"),
+        keys: async () => assert.fail("the paste already submitted"),
+        paste,
+      },
+    };
+    return injectPromptForRuntime(undefined, f.registry.getSession(f.id)!, "direct prompt", {
+      pane: () => pane, capture: async () => null, sleep: async () => {},
+    }, undefined, "human", (id, boundaryAt) => f.manager.retainTerminalSubmission(id, boundaryAt));
+  };
+  return { ...f, liveRun, inject };
+}
+
+const submitDirectPaste = async (_text: string, beforePaste?: () => void) => {
+  beforePaste?.();
+  return { ok: true, outcomeUnknown: false, submitted: true } as const;
+};
+
+test("a direct terminal submit holds timed drain open through pickup and completion", async (t) => {
+  const f = await directTimedTerminal(t, "direct-inject-drain");
+  assert.equal(f.registry.getSession(f.id)?.state, "idle");
+  const result = await f.inject(submitDirectPaste);
+  assert.equal(result.ok, true, result.error);
+  assert.equal(f.liveRun.inFlight, 0, "the transport has returned");
+  assert.equal(f.registry.getSession(f.id)?.state, "idle", "discovery has not observed pickup yet");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  userPromptHook(f.registry, "direct-inject-drain");
+  assert.equal(f.registry.getSession(f.id)?.state, "working");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, "direct-inject-drain");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a direct terminal turn can finish before paste returns", async (t) => {
+  const name = "direct-inject-fast-completion";
+  const f = await directTimedTerminal(t, name);
+  const result = await f.inject(async (text, beforePaste) => {
+    const submitted = await submitDirectPaste(text, beforePaste);
+    userPromptHook(f.registry, name);
+    assert.equal(f.registry.getSession(f.id)?.state, "working");
+    stopHook(f.registry, name);
+    assert.equal(f.registry.getSession(f.id)?.state, "idle");
+    assert.equal(f.liveRun.inFlight, 1, "transport still owns the operation");
+    return submitted;
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(f.liveRun.inFlight, 0);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "the already-completed turn cannot hold drain open");
+});
+
+test("a second terminal sharing the conversation cannot settle the submitting terminal's hold", async (t) => {
+  const owner = "direct-inject-shared-owner";
+  const other = "direct-inject-shared-other";
+  const f = await directTimedTerminal(t, owner);
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  f.registry.applyDiscovery([
+    { ...discovered(owner), agentSessionId: f.key },
+    { ...discovered(other), agentSessionId: f.key },
+  ]);
+  const siblingId = `terminal:${other}`;
+  assert.equal(f.registry.getSession(siblingId)?.agentSessionId, f.key);
+  userPromptHook(f.registry, other, f.key);
+  assert.equal(f.registry.getSession(siblingId)?.state, "working");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, other, f.key);
+  assert.equal(f.registry.getSession(siblingId)?.state, "idle");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  userPromptHook(f.registry, owner);
+  stopHook(f.registry, owner);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("pickup evidence still settles an outbox row with a retained terminal submission", async (t) => {
+  await enableTerminalDrainHolds(t);
+  const name = "pickup-with-retained-submit";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: false }), 10_000);
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "await terminal pickup");
+  await until(() => f.injected.length === 1, "the unverified paste");
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+
+  assert.ok(f.manager.retainTerminalSubmission(f.id, Date.now()));
+  userPromptHook(f.registry, name);
+  assert.equal(f.registry.getSession(f.id)?.state, "working");
+  assert.equal(listPendingTurns(f.key).length, 0, "the retained submission did not hide pickup");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the work is still active");
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the separately retained submission still owes a completion");
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a retained submission blocks dequeue onto a surviving terminal on the same key", async (t) => {
+  await enableTerminalDrainHolds(t);
+  const owner = "direct-inject-exited-owner";
+  const sibling = "direct-inject-surviving-sibling";
+  const f = terminalFixture(owner, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  const release = f.manager.retainTerminalSubmission(f.id, Date.now());
+  assert.ok(release);
+  f.registry.applyDiscovery([{ ...discovered(sibling), agentSessionId: f.key }]);
+  stopHook(f.registry, sibling, f.key);
+  const siblingId = `terminal:${sibling}`;
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.registry.sessionForNoteKey(f.key)?.id, siblingId);
+  assert.ok(f.manager.submit(siblingId, "wait for the retained submission").pendingTurn);
+  await tick();
+  assert.deepEqual(f.injected, []);
+  release();
+  await until(() => f.injected.length === 1, "delivery after the shared hold is released");
+});
+
+test("reset clears only the resetting terminal's hold on a shared conversation", async (t) => {
+  const owner = "direct-inject-reset-owner";
+  const other = "direct-inject-reset-other";
+  const f = await directTimedTerminal(t, owner);
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  f.registry.applyDiscovery([
+    { ...discovered(owner), agentSessionId: f.key },
+    { ...discovered(other), agentSessionId: f.key },
+  ]);
+  const otherId = `terminal:${other}`;
+  assert.ok(f.manager.retainTerminalSubmission(otherId, Date.now()));
+  await f.manager.invalidateForReset(otherId);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the submitting terminal still owns its hold");
+  userPromptHook(f.registry, owner);
+  stopHook(f.registry, owner);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "the reset terminal no longer owns a hold");
+});
+
+test("a failed queue rekey preserves the moving terminal's drain hold", async (t) => {
+  const name = "rekey-busy-terminal";
+  const f = await directTimedTerminal(t, name);
+  const target = "agent:rekey-busy-target";
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  for (const key of [f.key, target]) {
+    t.after(() => { clearPendingTurns(key); });
+    createPendingTurn({ id: key, noteKey: key, text: "sending", now: 1 });
+    assert.ok(claimNextPendingTurn(key, 2));
+  }
+  assert.equal(f.registry.bindLaunchedAgentSession(f.id, "claude", target)?.agentSessionId, target);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  f.registry.applyHook({
+    agent: "claude", event: "UserPromptSubmit", sessionId: target, cwd: `/repo/${name}`,
+    transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  f.registry.applyHook({
+    agent: "claude", event: "Stop", sessionId: target, cwd: `/repo/${name}`,
+    transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a rekeyed terminal can release its hold while another terminal owns pickup", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  const owner = "rekey-pickup-owner";
+  const other = "rekey-pickup-other";
+  let finishInjection!: () => void;
+  const injectionMayFinish = new Promise<void>(resolve => { finishInjection = resolve; });
+  let startInjection!: () => void;
+  const started = new Promise<void>(resolve => { startInjection = resolve; });
+  const f = terminalFixture(owner, async () => {
+    startInjection();
+    await injectionMayFinish;
+    return { ok: true, pasted: true, submitVerified: true };
+  });
+  t.after(() => {
+    finishInjection();
+    f.manager.stop();
+    clearPendingTurns(f.key);
+    Object.defineProperty(liveRun, "deadline", deadline);
+  });
+  f.manager.submit(f.id, "outbox pickup");
+  await started;
+  f.registry.applyDiscovery([
+    { ...discovered(owner), agentSessionId: f.key },
+    { ...discovered(other), agentSessionId: f.key },
+  ]);
+  const otherId = `terminal:${other}`;
+  assert.equal(f.registry.getSession(otherId)?.agentSessionId, f.key);
+  const release = f.manager.retainTerminalSubmission(otherId, Date.now());
+  assert.ok(release);
+  const rebound = f.registry.bindLaunchedAgentSession(otherId, "claude", `agent:${other}`);
+  assert.equal(rebound?.agentSessionId, `agent:${other}`);
+  release();
+
+  finishInjection();
+  await until(() => listPendingTurns(f.key)[0]?.state === "uncertain", "the original pickup to settle");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "releasing the sibling cannot remove the original write boundary");
+  userPromptHook(f.registry, owner);
+  stopHook(f.registry, owner);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a confirmed direct paste refusal removes only its own hold", async (t) => {
+  const name = "direct-inject-refused";
+  const f = await directTimedTerminal(t, name);
+  const refuse = async (_text: string, beforePaste?: () => void): Promise<PasteResult> => {
+    beforePaste?.();
+    return { ok: false, outcomeUnknown: false, submitted: false, error: "pane refused the write" };
+  };
+  assert.equal((await f.inject(refuse)).pasted, false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  assert.equal((await f.inject(refuse)).pasted, false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the first submission still awaits pickup");
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
 const { openDb } = await import("../src/server/db.ts");
 const { parseReviewEnvelope } = await import("../src/shared/review-message-envelope.ts");
 
@@ -1113,6 +1675,52 @@ test("an SDK error after the acceptance boundary remains uncertain", async () =>
   clearPendingTurns(f.key);
 });
 
+test("a typed SDK drain refusal with the same owner keeps the message queued for next startup", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const name = "sdk-definite-drain-refusal";
+  const f = sdkFixture(name, async () => {
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  const text = "send exactly once after restart";
+  const queued = f.manager.submit(f.id, text).pendingTurn!;
+  await until(() => f.calls.length === 1 && listPendingTurns(f.key)[0]?.state === "queued", "the drain refusal to be released");
+  assert.equal(listPendingTurns(f.key)[0]?.id, queued.id);
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /draining/);
+  assert.equal(f.registry.getGoal(f.id), null);
+
+  f.manager.stop();
+  admitting = true;
+  const restarted = sdkFixture(name, async () => "started");
+  t.after(() => restarted.manager.stop());
+  idle(restarted.registry, restarted.id);
+  await until(() => listPendingTurns(f.key).length === 0, "the restored conversation to accept the queued turn");
+  assert.deepEqual(restarted.calls, [text]);
+});
+
+test("a typed SDK drain refusal after a conversation-owner change remains uncertain", async (t) => {
+  const { LiveRunDraining } = await import("../src/server/live-run.ts");
+  const f = sdkFixture("sdk-drain-owner-race", async () => {
+    f.registry.registerSdkSession({
+      id: "sdk:other-drain-owner",
+      name: "Other owner",
+      agent: "claude",
+      cwd: "/repo/other-drain-owner",
+      agentSessionId: f.key,
+    });
+    throw new LiveRunDraining();
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  f.manager.submit(f.id, "this row's owner changed");
+  await until(() => listPendingTurns(f.key)[0]?.state === "uncertain", "the ownership race to be recorded");
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /ownership changed/);
+});
+
 test("an SDK failure before the acceptance boundary remains safely retryable", async () => {
   const registry = new Registry();
   const id = "sdk:pre-boundary-error";
@@ -1144,6 +1752,32 @@ test("an SDK failure before the acceptance boundary remains safely retryable", a
   assert.equal(turn?.lastError, "supervisor refused before acceptance");
   manager.stop();
   clearPendingTurns(key);
+});
+
+test("a publication follows the first native binding but cannot cross a rebind at SDK acceptance", async t => {
+  const accepted: string[] = [];
+  const nextKey = "conversation:replacement-publication";
+  const { registry, manager, id, key } = sdkFixture("publish-before-acceptance", async text => {
+    accepted.push(text);
+    return "started";
+  }, {
+    unbound: true,
+    beforeBoundary: async () => {
+      registry.applyDriverEvent(id, { kind: "bound", agentSessionId: nextKey, transcriptPath: null, modelId: null, pid: null });
+    },
+  });
+  t.after(() => manager.stop());
+  working(registry, id);
+  const packet = manager.submitDaemonTurn(id, (noteKey, now) => createPendingTurn({
+    id: WORKFLOW_PUBLISH_TURN_PREFIX + "before-acceptance", noteKey, text: "publish", now,
+  })).pendingTurn!;
+  registry.applyDriverEvent(id, { kind: "bound", agentSessionId: key, transcriptPath: null, modelId: null, pid: null });
+  assert.equal(listPendingTurns(key)[0]?.id, packet.id);
+  idle(registry, id);
+  await until(() => registry.getSession(id)?.agentSessionId === nextKey, "rebind before SDK acceptance");
+  assert.deepEqual(accepted, []);
+  assert.deepEqual(listPendingTurns(nextKey), []);
+  assert.equal(listPendingTurns(key)[0]?.state, "uncertain");
 });
 
 test("SDK ownership changes before acceptance preserve uncertainty", async (t) => {
@@ -1404,9 +2038,13 @@ test("terminal rows remain sending until a hook proves prompt pickup", async () 
   await tick();
   assert.deepEqual(f.injected, ["terminal follow up"]);
   assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.state, "sending");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
   userPromptHook(f.registry, "pickup");
   await tick();
   assert.deepEqual(f.registry.getSession(f.id)?.pendingTurns, []);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, "pickup");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
   f.manager.stop();
 });
 
@@ -1453,6 +2091,44 @@ test("a verified terminal submit waits for fresh activity and idle before draini
   assert.deepEqual(f.injected, ["first terminal turn", "second terminal turn"]);
   assert.deepEqual(f.registry.getSession(f.id)?.pendingTurns, []);
   f.manager.stop();
+});
+
+test("a verified submission permits escalation only after its owner's pickup is observed", async t => {
+  const name = "pickup-before-escalation";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "first terminal turn");
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key).length === 0, "the first paste to settle");
+  const next = f.manager.submit(f.id, "interrupt the active terminal turn").pendingTurn!;
+  assert.equal(f.manager.expedite(f.id, next.id, next.revision, "interrupt"), false);
+  userPromptHook(f.registry, name);
+  assert.ok(f.manager.expedite(f.id, next.id, next.revision, "interrupt"));
+});
+
+test("terminal work keeps timed shutdown draining through a provisional discovery exit", async (t) => {
+  const name = "provisional-drain";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => f.manager.stop());
+  f.manager.submit(f.id, "terminal turn submitted before expiry");
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key).length === 0, "the verified submission to settle");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+
+  f.registry.applyDiscovery([]);
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the verified submission still awaits pickup");
+  f.registry.applyDiscovery([discovered(name)]);
+  userPromptHook(f.registry, name);
+
+  f.registry.applyDiscovery([]);
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.active, true);
+  assert.equal(f.registry.hasInFlightTerminalWork(), true);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+
+  f.registry.applyDiscovery([discovered(name)]);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.hasInFlightTerminalWork(), false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
 for (const runtime of ["sdk", "terminal"] as const) test(runtime + " refusal retries only the atomic spoken settlement after SQLite recovers", async t => {
@@ -1667,6 +2343,7 @@ test("an unconfirmed terminal success becomes uncertain instead of duplicating",
   const turn = f.registry.getSession(f.id)?.pendingTurns[0];
   assert.equal(turn?.state, "uncertain");
   assert.match(turn?.lastError ?? "", /could not confirm/);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
   f.manager.stop();
   clearPendingTurns(f.key);
 });
@@ -3450,6 +4127,21 @@ test("a timed steer refused by a newly opened review resumes automatically after
   t.mock.timers.tick(120000);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(f.sends.length, 1, "accepted steering is never replayed");
+});
+
+test("a serialized interruption refused at live expiry leaves the replacement queued", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = steeringFixture("draining-interrupt", { beforeInterrupt: async () => { admitting = false; } });
+  t.after(() => f.manager.stop());
+  const row = f.manager.submit(f.id, "replacement").pendingTurn!;
+  assert.ok(f.manager.expedite(f.id, row.id, row.revision, "interrupt"));
+  await until(() => !admitting && f.registry.getSession(f.id)?.pendingTurns[0]?.state === "queued", "the replacement to be released");
+  assert.equal(f.interrupts(), 0);
+  assert.deepEqual(f.sends, []);
+  assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.id, row.id);
+  assert.equal(listPendingTurns(row.noteKey)[0]?.interruptAttemptedAt, null, "no interrupt was sent");
 });
 
 test("a serialized interruption that outlives its watchdog cannot stop a later turn", async () => {

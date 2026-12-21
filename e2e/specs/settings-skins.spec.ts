@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { dispatchedSdkHookIdentity } from "../fixtures/sdk-hook-identity.ts";
 
 /**
@@ -35,11 +36,13 @@ const SKINS = {
   Paper: { id: "paper", bg: "rgb(242, 235, 222)", fg: "rgb(42, 35, 24)", scheme: "light", minimap: "rgb(108, 95, 74)" },
   Blueprint: { id: "blueprint", bg: "rgb(11, 37, 71)", fg: "rgb(238, 245, 255)", scheme: "dark", minimap: "rgb(118, 132, 155)" },
   "Neon Dusk": { id: "neon-dusk", bg: "rgb(18, 10, 31)", fg: "rgb(244, 236, 255)", scheme: "dark", minimap: "rgb(118, 132, 155)" },
+  "Graphite Dark": { id: "orca-dark", bg: "rgb(10, 10, 10)", fg: "rgb(240, 240, 240)", scheme: "dark", minimap: "rgb(118, 132, 155)" },
+  "Graphite Light": { id: "orca-light", bg: "rgb(245, 245, 245)", fg: "rgb(10, 10, 10)", scheme: "light", minimap: "rgb(94, 94, 94)" },
 } as const;
 
-/** The skins that go beyond colour - a display face, a backdrop, a glow - and so must be shown
- *  to leave the layout where Default put it. */
-const DECORATED_SKINS = ["Paper", "Blueprint", "Neon Dusk"] as const;
+/** The skins that go beyond colour - a display face, a backdrop, a glow, re-rounded radii -
+ *  and so must be shown to leave the layout where Default put it. */
+const DECORATED_SKINS = ["Paper", "Blueprint", "Neon Dusk", "Graphite Dark", "Graphite Light"] as const;
 
 const BUILTIN_BUTTON = /^No-Mistakes Review \(High Rigor\)\s*built-in\b/i;
 
@@ -113,6 +116,7 @@ test("a skin repaints the dashboard behind Settings at once, persists, and a ref
 
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Display" }).click();
+  await openDisplaySection(page, "Theme & layout");
   const picker = page.getByRole("radiogroup", { name: "Skin" });
   await expect(picker).toBeVisible();
   await expect(picker.getByRole("radio")).toHaveCount(Object.keys(SKINS).length);
@@ -140,6 +144,7 @@ test("a skin repaints the dashboard behind Settings at once, persists, and a ref
   // ---- a reload comes back in it, from the first paint ----
   await page.reload();
   await expectPainted(page, "Daylight");
+  await openDisplaySection(page, "Theme & layout");
   await expect(page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true }))
     .toBeChecked();
   observed("Daylight survived a reload");
@@ -232,12 +237,13 @@ async function chrome(page: Page): Promise<{
 async function openDisplaySettings(page: Page): Promise<ReturnType<Page["getByRole"]>> {
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Display" }).click();
+  await openDisplaySection(page, "Theme & layout");
   const picker = page.getByRole("radiogroup", { name: "Skin" });
   await expect(picker).toBeVisible();
   return picker;
 }
 
-test("Paper, Blueprint and Neon Dusk each apply live, persist, and leave the topbar, the Line and Dispatch where Default put them", async ({
+test("Paper, Blueprint, Neon Dusk, Graphite Dark and Graphite Light each apply live, persist, and leave the topbar, the Line and Dispatch where Default put them", async ({
   page,
   daemon,
 }) => {
@@ -297,6 +303,7 @@ test("Paper, Blueprint and Neon Dusk each apply live, persist, and leave the top
     // ---- persisted: a reload comes back in it ----
     await page.reload();
     await expectPainted(page, name);
+    await openDisplaySection(page, "Theme & layout");
     await expect(page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name, exact: true }))
       .toBeChecked();
     const settingsHeading = page.getByRole("heading", { name: "Settings", level: 2 });
@@ -384,6 +391,194 @@ test("Paper, Blueprint and Neon Dusk each apply live, persist, and leave the top
   }
 });
 
+// ---- The shared primitives the Orca restyle repaints ----
+
+/** A colour written in the page's own terms (a token, a `color-mix()`), computed the way the
+ *  browser computes a background, so a token-built fill compares with a rendered one. */
+async function computedFill(page: Page, value: string): Promise<string> {
+  return page.evaluate((fill) => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = fill;
+    document.body.append(probe);
+    const out = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return out;
+  }, value);
+}
+
+interface DialogPaint {
+  surface: string;
+  border: string;
+  radius: string;
+  primaryFill: string;
+  primaryInk: string;
+  ghostFill: string;
+}
+
+async function dispatchDialogPaint(page: Page): Promise<DialogPaint> {
+  await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expect(dialog).toBeVisible();
+  const primary = dialog.getByRole("button", { name: "Dispatch now" });
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  await expect(primary).toBeVisible();
+  const box = await dialog.evaluate((el) => {
+    const css = getComputedStyle(el);
+    return { surface: css.backgroundColor, border: css.borderTopColor, radius: css.borderTopLeftRadius };
+  });
+  const fill = await primary.evaluate((el) => ({ bg: getComputedStyle(el).backgroundColor, ink: getComputedStyle(el).color }));
+  const ghostFill = await cancel.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const paint = { ...box, primaryFill: fill.bg, primaryInk: fill.ink, ghostFill };
+  await shoot(page, `${await page.evaluate(() => document.documentElement.getAttribute("data-skin") ?? "default")}-dispatch-modal`);
+  // Cancel, not Escape: the form opens with its repo picker focused, and Escape closes that first.
+  await cancel.click();
+  await expect(dialog).toBeHidden();
+  return paint;
+}
+
+test("the Graphite skins repaint the shared dialog, buttons and type, Default keeps its blue primary, and Geist loads from the dashboard itself", async ({
+  page,
+  daemon,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.evaluate(() => window.localStorage.clear());
+  await page.reload();
+  await expectPainted(page, "Default");
+
+  // ---- Geist is the face in every skin, and it came from this origin, not a CDN ----
+  await expect(page.locator("body")).toHaveCSS("font-family", /^Geist,/);
+  const font = await page.evaluate(async () => {
+    await document.fonts.load('500 12px "Geist"');
+    const files = performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .filter((name) => /\.woff2(?:$|\?)/.test(name));
+    return {
+      loaded: document.fonts.check('500 12px "Geist"'),
+      geist: files.filter((name) => /Geist-Variable/.test(name)).length,
+      foreign: files.filter((name) => new URL(name).origin !== location.origin),
+    };
+  });
+  expect(font.loaded, "the bundled Geist face did not load").toBe(true);
+  expect(font.geist, "Geist-Variable.woff2 was never requested").toBeGreaterThan(0);
+  expect(font.foreign, "a font came from another origin").toEqual([]);
+  observed("Geist loaded from the dashboard's own origin; no font request left it");
+
+  // ---- Default: the same 10px dialog and quiet ghost, and its primary is still blue ----
+  const defaults = await dispatchDialogPaint(page);
+  expect(defaults.radius).toBe("10px");
+  expect(defaults.ghostFill, "the ghost Cancel draws a box at rest").toBe("rgba(0, 0, 0, 0)");
+  expect(defaults.primaryFill).toBe(await computedFill(page, "color-mix(in oklab, var(--working) 82%, var(--working-deep))"));
+  expect(defaults.primaryInk).toBe("rgb(255, 255, 255)");
+  observed(`Default: dialog radius ${defaults.radius}, primary ${defaults.primaryFill} (blue kept), ghost transparent`);
+
+  // ---- each Orca skin: its own surface and an inverted monochrome primary ----
+  const orca = {
+    "Graphite Dark": { surface: "rgb(23, 23, 23)", border: "rgb(56, 56, 56)", primaryFill: "rgb(229, 229, 229)", primaryInk: "rgb(23, 23, 23)" },
+    "Graphite Light": { surface: "rgb(255, 255, 255)", border: "rgb(212, 212, 212)", primaryFill: "rgb(23, 23, 23)", primaryInk: "rgb(250, 250, 250)" },
+  } as const;
+  /** Each skin's --panel: the settings page itself repaints onto it. */
+  const panel = { "Graphite Dark": "rgb(23, 23, 23)", "Graphite Light": "rgb(255, 255, 255)" } as const;
+  for (const [name, want] of Object.entries(orca) as [keyof typeof orca, (typeof orca)[keyof typeof orca]][]) {
+    const picker = await openDisplaySettings(page);
+    await expect(picker.getByRole("radio", { name: /orca/i })).toHaveCount(0);
+    await expect(picker.getByText(name, { exact: true })).toBeVisible();
+    await picker.getByRole("radio", { name, exact: true }).check();
+    await expectPainted(page, name);
+    await expect.poll(() => storedSkin(daemon.baseURL)).toBe(SKINS[name].id);
+    // The settings page is part of the dashboard that repaints: an unselected skin tile settles
+    // on this skin's --panel (after its colour transition) before the page is captured.
+    await expect(picker.locator("label").filter({ has: page.getByRole("radio", { name: "Default", exact: true }) }))
+      .toHaveCSS("background-color", panel[name]);
+    await shoot(page, `${SKINS[name].id}-settings`);
+    await page.getByRole("button", { name: "All Display", exact: true }).click();
+    const themeCard = page.getByRole("region", { name: "Display sections" })
+      .getByRole("button", { name: "Theme & layout", exact: true });
+    await expect(themeCard.getByText(name, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "← Fleet" }).click();
+    // The fleet draws no `main` landmark (only Settings and the other pages do), so the page
+    // reached is named by its own words: the empty fleet's title, set in this skin's --fg.
+    await expect(page.getByText("No agent sessions detected", { exact: true })).toHaveCSS("color", SKINS[name].fg);
+
+    const paint = await dispatchDialogPaint(page);
+    expect(paint, `${name} painted the Dispatch dialog wrong`).toEqual({ ...want, radius: "10px", ghostFill: "rgba(0, 0, 0, 0)" });
+    observed(`${name}: dialog ${paint.surface} with ${paint.border} hairline, primary ${paint.primaryFill} on ${paint.primaryInk}`);
+  }
+});
+
+/** What the shared controls resolve to in each skin, as computed colours: the fill and hairline an
+ *  outline `.btn` draws, and the dialog surface a floating tooltip sits on. Daylight and Paper
+ *  restate the control fill (white and paper rather than their `--panel-2`), so a token that
+ *  resolved to the shared default would fail here. */
+const CONTROLS = {
+  Default: { fill: "rgb(23, 28, 35)", hairline: "rgb(47, 55, 66)", floating: "rgb(20, 24, 30)" },
+  Daylight: { fill: "rgb(255, 255, 255)", hairline: "rgb(188, 197, 208)", floating: "rgb(255, 255, 255)" },
+  Paper: { fill: "rgb(251, 247, 239)", hairline: "rgb(194, 178, 148)", floating: "rgb(251, 247, 239)" },
+  "Graphite Dark": { fill: "rgb(20, 20, 20)", hairline: "rgb(56, 56, 56)", floating: "rgb(23, 23, 23)" },
+  "Graphite Light": { fill: "rgb(255, 255, 255)", hairline: "rgb(212, 212, 212)", floating: "rgb(255, 255, 255)" },
+} as const;
+
+async function putJson(url: string, body: unknown): Promise<void> {
+  const res = await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  expect(res.ok, `PUT ${url} answered ${res.status}`).toBe(true);
+}
+
+test("shared controls resolve per skin: a small button's fill and hairline, its tooltip on the dialog surface, and 28px and 24px button heights", async ({
+  page,
+  daemon,
+}) => {
+  // Five skins, each repainted, measured and hovered in turn.
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Settings > Achievements draws a real `.btn-sm` ("Hear it") inside a tooltip. The fixture
+  // daemon starts with the Achievements flag off.
+  await putJson(`${daemon.baseURL}/api/feature-flags`, { kind: "flag", id: "achievements", enabled: true });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.evaluate(() => window.localStorage.clear());
+  await page.goto(`${daemon.baseURL}/#/settings/achievements`);
+  await page.reload();
+  const hear = page.getByRole("region", { name: "Achievements" }).getByRole("button", { name: "Hear it" });
+  await expect(hear).toBeVisible();
+
+  for (const [name, want] of Object.entries(CONTROLS) as [keyof typeof CONTROLS, (typeof CONTROLS)[keyof typeof CONTROLS]][]) {
+    // The daemon pushes a stored skin to the open page, which repaints without a reload.
+    await putJson(`${daemon.baseURL}/api/ui/config`, { skin: SKINS[name].id ?? "default" });
+    await expectPainted(page, name);
+    await page.mouse.move(0, 0);
+
+    // The small button at rest: the skin's control fill and strong hairline, 6px corners, 24px tall.
+    await expect(hear).toHaveCSS("background-color", want.fill);
+    await expect(hear).toHaveCSS("border-top-color", want.hairline);
+    await expect(hear).toHaveCSS("border-top-left-radius", "6px");
+    await expect(hear).toHaveCSS("min-height", "24px");
+    expect((await hear.boundingBox())?.height ?? 0, `${name}: Hear it is shorter than 24px`).toBeGreaterThanOrEqual(24);
+
+    // Its tooltip floats on the dialog surface with the dialog hairline.
+    await hear.hover();
+    const tip = page.locator(".tooltip").filter({ hasText: "Play the unlock chime once" });
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveCSS("background-color", want.floating);
+    await expect(tip).toHaveCSS("border-top-color", want.hairline);
+    await expect(tip).toHaveCSS("border-top-left-radius", "6px");
+    await shoot(page, `${SKINS[name].id ?? "default"}-controls`);
+    observed(`${name}: Hear it ${want.fill} with ${want.hairline} hairline, its tooltip on ${want.floating}`);
+  }
+
+  // A full-size `.btn` holds 28px, whatever its variant: the Dispatch dialog's ghost Cancel and primary.
+  await page.mouse.move(0, 0);
+  await page.getByRole("button", { name: "← Fleet" }).click();
+  await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  for (const label of ["Cancel", "Dispatch now"]) {
+    const button = dialog.getByRole("button", { name: label, exact: true });
+    await expect(button).toHaveCSS("min-height", "28px");
+    expect((await button.boundingBox())?.height ?? 0, `${label} is shorter than 28px`).toBeGreaterThanOrEqual(28);
+  }
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test("a workflow canvas minimap shows the skin chosen while it was off screen", async ({ page, daemon }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${daemon.baseURL}/#/fleet`);
@@ -406,6 +601,7 @@ test("a workflow canvas minimap shows the skin chosen while it was off screen", 
   // Settings is its own route, so the canvas is not on screen while the skin is chosen.
   await page.getByRole("button", { name: /^Settings(?:$| -)/ }).click();
   await page.getByRole("tab", { name: "Display" }).click();
+  await openDisplaySection(page, "Theme & layout");
   await page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true }).check();
   await expectPainted(page, "Daylight");
   await expect.poll(() => storedSkin(daemon.baseURL)).toBe("daylight");

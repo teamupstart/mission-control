@@ -3,16 +3,17 @@ import type { EngineInterface, RenderElement, UiFocusOrigin } from "claude-code"
 import { WORKFLOW_BAND_HISTORY_DEFAULT, type HomeDispatchWorkflowBandView } from "@shared/home-dispatch-workflow-band.ts";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { fetchWorkflowBandRuns, fetchWorkflowBandView, type DaemonResult } from "../../mod/client.ts";
+import { exclusively } from "./band-lock.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { registrationFailedLine } from "./launcher-command.ts";
-import { BAND_COMMAND_USAGE, CLOSED_VIEW, NO_RUNS, allRuns, bandKeyChange, buildBand, parseBandCommand, type Band, type BandChange, type BandKey, type BandRuns } from "./workflow-band-model.ts";
+import { BAND_COMMAND_USAGE, CLOSED_VIEW, bandKeyChange, bandTabs, buildBand, parseBandCommand, selectedTab, type BandChange, type BandKey, type BandTab } from "./workflow-band-model.ts";
 import { WORKFLOW_BAND_KEY, WORKFLOW_BAND_STAGE_KEY, drawWorkflowBand, stageChosenByFocus, type WorkflowBandElements, type WorkflowBandFrame } from "./workflow-band-draw.ts";
 
 /**
  * The workflow band (`/mission-control-workflows [history N]`): an on-demand band above the prompt that
- * cycles the open workflow runs of live sessions, then the newest finished runs (3 unless `history N`
- * says otherwise), and shows each stage of the chosen run, its rounds, and the commands and model calls
- * each stage ran. It is part of Headless mode, and it polls the daemon only while it is open.
+ * cycles live bound sessions, other open runs and the newest finished runs (3 unless `history N`
+ * says otherwise). It shows each stage of the chosen tab's run, when there is one, and the commands
+ * and model calls each stage ran. It polls only while open and Headless mode is enabled.
  *
  * Its own row of keys: ←/→ run, ↑/↓ stage, `r`/`R` round, Esc close, on the band once the ring is on it
  * (Claude Code's `abovePrompt:focus` chord or a click), and the arrows and Tab at an empty prompt, where
@@ -28,13 +29,13 @@ export const WORKFLOW_BAND_COMMAND = {
 export const WORKFLOW_BAND_FLAG_OFF = "Mission Control's workflow band is part of Headless mode, a preview that is turned off. Turn on Headless mode in Mission Control under Settings > Feature flags, then try again.";
 export const WORKFLOW_BAND_UNAVAILABLE = "Mission Control's workflow band needs an interactive session.";
 export const workflowBandOpened = (history: number): string =>
-  `Workflow band open${history === WORKFLOW_BAND_HISTORY_DEFAULT ? "" : `, with the last ${history} finished run${history === 1 ? "" : "s"}`}. ←/→ run · ↑/↓ stage · tab round at an empty prompt.`;
+  `Workflow band open${history === WORKFLOW_BAND_HISTORY_DEFAULT ? "" : `, with the last ${history} finished run${history === 1 ? "" : "s"}`}. ←/→ tabs · ↑/↓ stages · Tab rounds at an empty prompt.`;
 export const WORKFLOW_BAND_CLOSED = "Workflow band closed.";
 
 const POLL_MS = 3_000;
 
-/** What the person chose: the run, stage, round and history. The fetched runs and detail live in the module: a reload fetches them again. */
-const viewAtom = atom({ plugin: "mission-controller", key: "workflow-band" } as const, CLOSED_VIEW, { shape: "workflow-band-2" });
+/** What the person chose. The fetched tabs and detail live in the module and reload fetches them again. */
+const viewAtom = atom({ plugin: "mission-controller", key: "workflow-band" } as const, CLOSED_VIEW, { shape: "workflow-band-3" });
 
 interface BandSession {
   fetcher: DaemonFetcher;
@@ -43,7 +44,7 @@ interface BandSession {
 }
 
 let session: BandSession | null = null;
-let runs: BandRuns = NO_RUNS;
+let tabs: BandTab[] = [];
 /** The chosen run's stages at the chosen round, as the daemon walked them. */
 let detail: HomeDispatchWorkflowBandView | null = null;
 /** Why the last poll failed, said in the band instead of its runs; null after one that answered. */
@@ -70,7 +71,7 @@ export function stopWorkflowBand(): void {
   poller?.cancel();
   poller = null;
   session = null;
-  runs = NO_RUNS;
+  tabs = [];
   detail = null;
   problem = null;
   loaded = false;
@@ -121,21 +122,26 @@ async function refresh($: EngineInterface): Promise<void> {
       if (listed.kind === "off") await setOpen($, false);
       return;
     }
-    runs = { live: listed.value.runs, history: listed.value.history ?? [] };
-    const { isOpen: stillOpen, runId, round } = await read($, viewAtom);
+    const { isOpen: stillOpen, tabId, runId, round } = await read($, viewAtom);
     // Closed while the daemon answered, or the session ended while this read waited: nothing of the answer is kept.
     if (session !== current || !stillOpen) return;
-    const tabs = allRuns(runs);
-    const selected = tabs.find((run) => run.id === runId) ?? tabs[0];
+    tabs = bandTabs(listed.value);
+    const selected = selectedTab(tabs, tabId, runId);
+    const run = selected?.run;
+    const sameRun = (run?.id ?? null) === runId;
     loaded = true;
-    // The chosen run is gone and another stands in: the round and stage chosen were that run's, not this one's.
-    if (selected && selected.id !== runId) await update($, viewAtom, (view) => ({ ...view, runId: selected.id, stageIndex: null, round: null }));
-    if (!selected) {
+    // A run can move tabs when its session exits. Keep its stage and round in that case.
+    if (selected && (selected.id !== tabId || !sameRun)) {
+      await update($, viewAtom, (view) => view.isOpen && view.tabId === tabId && view.runId === runId
+        ? { ...view, tabId: selected.id, runId: run?.id ?? null, ...(sameRun ? {} : { stageIndex: null, round: null }) }
+        : view);
+    }
+    if (!run) {
       detail = null;
       problem = null;
       return;
     }
-    const answer = await fetchWorkflowBandView(current.fetcher, { sessionId: current.sessionId, runId: selected.id, round: selected.id === runId ? round : null });
+    const answer = await fetchWorkflowBandView(current.fetcher, { sessionId: current.sessionId, runId: run.id, round: sameRun ? round : null });
     // The same holds across this answer: a band closed meanwhile keeps no stages and says nothing of a problem.
     const { isOpen: openAfterView } = await read($, viewAtom);
     if (session !== current || !openAfterView) return;
@@ -146,7 +152,7 @@ async function refresh($: EngineInterface): Promise<void> {
     }
     // The list stands; the run's stages say why they are missing. What was drawn of this run stays, as stale.
     problem = problemOf(answer);
-    if (detail?.runId !== selected.id) detail = null;
+    if (detail?.runId !== run.id) detail = null;
     if (answer.kind === "off") await setOpen($, false);
   } finally {
     inFlight = false;
@@ -185,7 +191,11 @@ export function workflowBandAvailable(): boolean {
  * Headless mode is read fresh from a registration, because flags apply live; turned off, it says so
  * plainly and opens nothing.
  */
-export async function toggleWorkflowBand($: EngineInterface, args: string): Promise<{ text: string; exitCode?: number }> {
+export function toggleWorkflowBand($: EngineInterface, args: string, beforeOpen: () => Promise<void> = async () => undefined): Promise<{ text: string; exitCode?: number }> {
+  return exclusively(() => toggleWorkflowBandNow($, args, beforeOpen));
+}
+
+async function toggleWorkflowBandNow($: EngineInterface, args: string, beforeOpen: () => Promise<void>): Promise<{ text: string; exitCode?: number }> {
   const command = parseBandCommand(args);
   if (command.kind === "invalid") return { text: BAND_COMMAND_USAGE, exitCode: 2 };
   const current = session;
@@ -196,20 +206,23 @@ export async function toggleWorkflowBand($: EngineInterface, args: string): Prom
   }
   const answer = await current.register();
   if (answer.kind !== "ok") return { text: answer.kind === "off" ? WORKFLOW_BAND_FLAG_OFF : registrationFailedLine(answer), exitCode: 1 };
+  // The retro band shares the space above the prompt, so it closes first: one band at a time.
+  await beforeOpen();
   const history = command.kind === "history" ? command.count : WORKFLOW_BAND_HISTORY_DEFAULT;
   await setOpen($, true, history);
   return { text: workflowBandOpened(history) };
 }
 
-async function currentBand($: EngineInterface): Promise<Band | null> {
-  return buildBand(runs, detail, await read($, viewAtom));
+/** Closes the band, as `/mission-control-retros` does before it opens: one band is above the prompt at a time. */
+export async function closeWorkflowBand($: EngineInterface): Promise<void> {
+  if ((await read($, viewAtom)).isOpen) await setOpen($, false);
 }
 
 /** Applies what a key changed. A run or round the daemon has not walked yet is fetched at once. */
 async function applyChange($: EngineInterface, change: BandChange): Promise<void> {
   switch (change.kind) {
-    case "run":
-      await update($, viewAtom, (view) => ({ ...view, runId: change.runId, stageIndex: null, round: null }));
+    case "tab":
+      await update($, viewAtom, (view) => ({ ...view, tabId: change.tab.id, runId: change.tab.run?.id ?? null, stageIndex: null, round: null }));
       detail = null;
       void refresh($);
       return;
@@ -217,9 +230,7 @@ async function applyChange($: EngineInterface, change: BandChange): Promise<void
       await update($, viewAtom, (view) => ({ ...view, stageIndex: change.index }));
       return;
     case "round": {
-      // The run's id is pinned with the round, so the round is never read against another run's.
-      const band = await currentBand($);
-      await update($, viewAtom, (view) => ({ ...view, runId: band?.run.id ?? view.runId, round: change.round, stageIndex: null }));
+      await update($, viewAtom, (view) => ({ ...view, round: change.round, stageIndex: null }));
       void refresh($);
       return;
     }
@@ -228,7 +239,8 @@ async function applyChange($: EngineInterface, change: BandChange): Promise<void
 
 /** Works out what `key` changes in the band now, and applies it. Null when it changes nothing. */
 async function takeKey($: EngineInterface, key: BandKey): Promise<BandChange | null> {
-  const change = bandKeyChange(await currentBand($), allRuns(runs), key);
+  const choice = await read($, viewAtom);
+  const change = bandKeyChange(buildBand(tabs, detail, choice), tabs, key);
   if (change) await applyChange($, change);
   return change;
 }
@@ -286,8 +298,8 @@ export async function workflowBandFocus($: EngineInterface, element: string | un
 export async function renderWorkflowBand($: EngineInterface, ui: WorkflowBandElements, size: Omit<WorkflowBandFrame, "isFocused">): Promise<RenderElement | null> {
   const view = await read($, viewAtom);
   if (!view.isOpen || !session) return null;
-  const band = buildBand(runs, detail, view);
+  const band = buildBand(tabs, detail, view);
   // The draw is pure and its elements are the engine's, so what it builds is the engine's element.
-  return drawWorkflowBand(ui, { ...size, isFocused: ringOnBand }, { band, runs, problem, loaded }, (stage) => void update($, viewAtom, (v) => ({ ...v, stageIndex: stage }))) as RenderElement;
+  return drawWorkflowBand(ui, { ...size, isFocused: ringOnBand }, { band, tabs, problem, loaded }, (stage) => void update($, viewAtom, (v) => ({ ...v, stageIndex: stage }))) as RenderElement;
 }
 

@@ -253,7 +253,7 @@ test("a plan in Needs you opens its changes field and is approved in place, thro
   await ui.unmount();
 });
 
-test("a retro's memory review is answered in Needs you one memory at a time, and sent together as one reply", async ($, on) => {
+test("a multi-decision review is answered in Needs you one decision at a time, and sent together as one reply", async ($, on) => {
   const asked: string[] = [];
   const posted: unknown[] = [];
   const opened: unknown[] = [];
@@ -263,7 +263,7 @@ test("a retro's memory review is answered in Needs you one memory at a time, and
     body: "## memory-one\nFirst memory text in full.\n\n## memory-two\nSecond memory text in full.",
     decisions: slugs.map((id) => ({ id, question: `Commit ${id}?`, allowsText: true, options: [{ id: "add", label: "Commit this memory" }, { id: "skip", label: "Skip it" }] })),
   };
-  const retro = {
+  const withForm = {
     ...INBOX,
     items: INBOX.items.map((row) =>
       row.taskId === "ask" ? { ...row, pending: { reviewId: "rf", kind: "plan-decisions", question: "Retro", allowsText: false, dashboardOnly: true, decisions: 2, form } } : row,
@@ -274,7 +274,7 @@ test("a retro's memory review is answered in Needs you one memory at a time, and
       posted.push(JSON.parse(e.init.body));
       return { reviewId: "rf", taskId: "ask", sent: "1. Commit this memory | 2. my words", at: 3 };
     }
-    return e.url.includes("/dispatch/inbox") ? retro : answer(e.url);
+    return e.url.includes("/dispatch/inbox") ? withForm : answer(e.url);
   });
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
@@ -304,6 +304,33 @@ test("a retro's memory review is answered in Needs you one memory at a time, and
     answers: [{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", option: "skip" }],
   }]);
   expect(await ui.find({ type: "Text", text: /Memory 1 of 2/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a retro's memory review, which the daemon marks, is the retro band's: Needs you does not list it and no Run retro button is drawn", async ($, on) => {
+  const form = {
+    revisionHash: "h1",
+    body: "## memory-one\nFirst memory text in full.",
+    decisions: [{ id: "memory-one", question: "Commit memory-one?", allowsText: true, options: [{ id: "add", label: "Commit this memory" }, { id: "skip", label: "Skip it" }] }],
+  };
+  const retro = {
+    ...INBOX,
+    items: INBOX.items.map((row) =>
+      row.taskId === "ask"
+        ? { ...row, retro: { reasons: ["steered"], because: ["you steered it"] }, pending: { reviewId: "rf", kind: "plan-decisions", question: "Retro", allowsText: false, dashboardOnly: true, decisions: 1, form, retroReview: true } }
+        : row,
+    ),
+  };
+  const clock = world(on, [], [], (e) => (e.url.includes("/dispatch/inbox") ? retro : answer(e.url)));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:needs-you" });
+  expect(await ui.find({ type: "Text", text: /Memory 1 of 1/ })).toBeUndefined();
+  expect(await ui.find({ type: "Text", text: /First memory text in full/ })).toBeUndefined();
+  expect(await ui.find({ key: "retro:ask" })).toBeUndefined();
   await ui.unmount();
 });
 
@@ -533,9 +560,9 @@ test("the inbox pane survives /clear, and a session that exits tears it down", a
 
 // The launcher's own command carries the inbox words: `inbox` and `check` open the pane and put the
 // keyboard on it, `pane` shows or hides it, and none of them touches the daemon's launcher routes.
-const DISPATCH = (args: string) => ({ command: "mission-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
+const DISPATCH = (args: string) => ({ command: "mission-control-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
 
-test("/mission-dispatch inbox and check open the pane with the keyboard on it, and pane shows it", async ($, on) => {
+test("/mission-control-dispatch inbox and check open the pane with the keyboard on it, and pane shows it", async ($, on) => {
   const opened: { focus?: boolean }[] = [];
   const clock = world(on, [], opened);
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
@@ -662,5 +689,34 @@ test("a spent run draws the daemon's round figures, as the dashboard counts them
   await clock.settle();
   const ui = await $.ui.mount(pane("terminal"));
   expect(await ui.find({ type: "Text", text: /R16\/15/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("Needs you shows the stall and runs the daemon's Cancel and open PR in one press", async ($, on) => {
+  const posted: unknown[] = [];
+  const fix = { id: "cancel-and-publish", requestId: "cancel-stop", label: "Cancel and open PR", role: "primary",
+    input: null, confirmation: null, runnable: true, explanation: "" };
+  const run = { ...INBOX.items[1].run, runId: "stalled", status: "waiting_for_pr",
+    attention: { need: "stall", stopKey: "stall", since: 0, cause: "waiting for the pull request" }, fixes: [fix] };
+  const inbox = { ...INBOX, items: [{ ...INBOX.items[0], state: "blocked", pending: undefined, run }] };
+  const clock = world(on, [], [], e => {
+    if (e.url.includes("/dispatch/sessions")) return { ...REGISTRATION, keyboardShortcuts: true };
+    if (e.url.includes("/dispatch/workflow-fixes")) {
+      posted.push(JSON.parse(e.init.body));
+      return { ok: true, fixId: fix.id, runId: run.runId, idempotent: false, status: "cancelled", phase: null };
+    }
+    return e.url.includes("/dispatch/inbox") && !posted.length ? inbox : answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:needs-you" });
+  expect(await ui.find({ type: "Text", text: /waiting for the pull request for .+/ })).toBeDefined();
+  await ui.press({ key: "fix:ask:cancel-and-publish" });
+  await clock.settle();
+  expect(posted).toEqual([{ taskId: "ask", runId: "stalled", fixId: fix.id, requestId: fix.requestId, sessionId: "s1", cwd: "/repo" }]);
+  expect(await ui.find({ type: "Text", text: /waiting for the pull request/ })).toBeUndefined();
   await ui.unmount();
 });

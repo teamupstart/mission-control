@@ -33,6 +33,7 @@ import {
   pipelineVerdictStatus,
 } from "../src/web/pipelines/pipeline-run-model.ts";
 import { resolvePipelineFeatureSelection } from "../src/web/pipelines/pipeline-feature-selection.ts";
+import { PipelineActions } from "../src/web/pipelines/PipelineActions.tsx";
 import { PipelineRunView } from "../src/web/pipelines/PipelineRunView.tsx";
 import { PipelineRuns } from "../src/web/pipelines/PipelineRuns.tsx";
 import { fetchPipelineRepos, fetchPipelineRunDetail } from "../src/web/lib/api.ts";
@@ -1300,5 +1301,58 @@ test("the shared strip is re-aligned for this surface only, never globally", () 
     shared,
     /align-items:\s*stretch/,
     "the workflow strip must keep stretching; only the pipelines surface opts out",
+  );
+});
+
+test("Pipelines empty state, linked row, PR link, and action menus use decorative Lucide SVG icons", () => {
+  const emptyHtml = renderToStaticMarkup(createElement(PipelineRuns, {
+    runs: [],
+    commissions: [],
+    selectedCommissionId: null,
+    onSelectCommission: () => undefined,
+    selected: null,
+    onSelect: () => undefined,
+    onOpenSettings: () => undefined,
+  }));
+  assert.match(emptyHtml, /<span class="workflow-empty-mark" aria-hidden="true"><svg\b[^>]*aria-hidden="true"/);
+  assert.match(emptyHtml, /No pipelines yet/);
+  assert.match(emptyHtml, /Conductor settings\s*<svg\b[^>]*aria-hidden="true"/);
+
+  const implementation = run({ prUrl: "https://github.com/acme-demo/workbench/pull/77" });
+  const populatedHtml = renderToStaticMarkup(createElement(PipelineRuns, {
+    runs: [implementation],
+    commissions: [commission()],
+    selectedCommissionId: null,
+    onSelectCommission: () => undefined,
+    selected: {
+      repoKey: pipelineRepoKey(implementation.provider, implementation.repoRoot),
+      slug: implementation.slug,
+    },
+    onSelect: () => undefined,
+    onOpenSettings: () => undefined,
+  }));
+  assert.match(
+    populatedHtml,
+    /aria-label="Open implementation run add-widgets"[^>]*><svg\b[^>]*aria-hidden="true"/,
+  );
+
+  const prViewHtml = renderToStaticMarkup(createElement(PipelineRunView, {
+    run: implementation,
+    detail: { state: "loading" },
+  }));
+  assert.match(prViewHtml, /Pull request\s*<svg\b[^>]*aria-hidden="true"/);
+
+  const actionsHtml = renderToStaticMarkup(createElement(PipelineActions, {
+    run: run({ halt: { class: "needs-human", reason: "awaiting review" } }),
+    actions: ["daemon-pause", "park", "grant"],
+    consoles: ["daemon"],
+  }));
+  assert.match(
+    actionsHtml,
+    /Grant DECIDE re-entry<span class="launch-caret" aria-hidden="true"><svg\b[^>]*aria-hidden="true"/,
+  );
+  assert.match(
+    actionsHtml,
+    /Open daemon console<span class="launch-caret" aria-hidden="true"><svg\b[^>]*aria-hidden="true"/,
   );
 });

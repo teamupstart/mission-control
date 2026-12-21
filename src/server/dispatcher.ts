@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
 import { connectFactoryDispatch } from "./harness/factory.ts";
 import { dispatchHarnessUnavailable } from "./harness/dispatch-availability.ts";
@@ -25,7 +26,7 @@ import {
   type PendingTerminalLaunch,
   type TaskLaunchFailure,
 } from "@shared/launch-failure.ts";
-import { TerminalLaunchError } from "./terminal/launch-error.ts";
+import { TerminalLaunchDrainCleanupError, TerminalLaunchError } from "./terminal/launch-error.ts";
 import type { NamedAgentEnvironment } from "./executables/named-variable.ts";
 import { terminalLaunchEnvironment } from "./agent-environment.ts";
 import { discardTerminalReceipt } from "./terminal/dispatch-observation.ts";
@@ -140,6 +141,7 @@ import {
 import { isSystemResidentTask } from "./residents/store.ts";
 import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
+import { REPO_SETUP_SKILL_ID, repoSetupLaunchRecheck } from "./repo-setup/guards.ts";
 import { grillAction, grillFirstForAgent, grillSkillId } from "./grill-first.ts";
 import { withTaskKindContract } from "./task-contract.ts";
 import type { shapeTask } from "./shaping/engine.ts";
@@ -176,7 +178,7 @@ import {
   getTask as getDurableTask, reserveOperatorDispatch, confirmOperatorDispatch, pendingTerminalSubmissions, recordTaskRepoChanges,
   recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery, managedRemovalPendingAt,
 } from "./db.ts";
-import { taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
+import { taskHoldsLaunchResources, taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
 import type {
   PipelineEngineerLifecycle,
   PipelineEngineerRunSnapshot,
@@ -366,6 +368,11 @@ export class Dispatcher {
        * construction: this launch's conversation does not exist yet.
        */
       planSkills?: typeof planSkillsForAgent;
+      /**
+       * An agent setup task's launch recheck (`docs/repo-setup.md`). A seam so a test can drive
+       * the previous-run lookup with a fake `gh`; production takes `repoSetupLaunchRecheck`.
+       */
+      repoSetupRecheck?: typeof repoSetupLaunchRecheck;
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
       workflowPullRequestDraftEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean | undefined;
@@ -500,8 +507,14 @@ export class Dispatcher {
   }
 
   async dispatch(taskId: string, options: TaskDispatchOptions = {}): Promise<void> {
+    using _admission = liveRun.track();
     const task = this.registry.getTask(taskId);
     if (!task) return;
+    if (task.status === "backlog" && taskHoldsLaunchResources(task)) return;
+    if (!liveRun.allowsStart()) {
+      if (task.status === "dispatching") this.recordDeferredLaunch(task, task, task.error);
+      return;
+    }
     using worktreeUse = reserveWorktreeUse(taskRepoRefs(task).flatMap((ref) => ref.worktreePath ? [ref.worktreePath] : []));
     if (!worktreeUse) return;
     // This attempt's identity, for the shaping commit: a later dispatch of the same task
@@ -516,10 +529,12 @@ export class Dispatcher {
     // retries. Earlier refusals describe a task or launch configuration that must change,
     // while anything after this phase may have crossed into an agent runtime.
     let backlogRecoveryEligible = false;
+    let provisionedWorktrees = false;
     let pendingAgentStateHome: string | null = null;
     // Closes this attempt's own terminal home, once it has one. A replaced attempt calls it to
     // retire its worker without touching the task row, which belongs to its successor.
     let retireOwnHome: (() => Promise<void>) | null = null;
+    let terminalSessionId: string | null = null;
     // The state home whose `turnOneOutcomePath` a Pi wrapper with a fallback writes, if any.
     let outcomeStateHome: string | null = null;
     // What this launch RESOLVED, frozen at the resolver's own boundary and carried to
@@ -548,15 +563,21 @@ export class Dispatcher {
       recordTerminalSubmission(taskId, record);
       submitted = record;
     };
-    const ownsLaunch = () => currentAttempt() && this.stillDispatching(taskId);
+    const ownsLaunch = () => {
+      liveRun.assertCanStart();
+      return currentAttempt() && this.stillDispatching(taskId);
+    };
     const spawnTerminal = (label: string, cwd: string, command: string, args: readonly string[], options?: {
       stateHome: string; backend: string | null; extraEnv: Record<string, string>;
       fallback: readonly string[] | null; named?: NamedAgentEnvironment;
-    }) => (this.deps.spawn ?? spawnUniquely)(
-      label, taskId.slice(0, 6), cwd, command, args,
-      options?.stateHome, options?.backend, options?.extraEnv, options?.fallback, options?.named,
-      this.deps.homeDeps, ownsLaunch, beforeSubmit,
-    );
+    }) => {
+      liveRun.assertCanStart();
+      return (this.deps.spawn ?? spawnUniquely)(
+        label, taskId.slice(0, 6), cwd, command, args,
+        options?.stateHome, options?.backend, options?.extraEnv, options?.fallback, options?.named,
+        this.deps.homeDeps, ownsLaunch, beforeSubmit,
+      );
+    };
     const recordHome = (home: SpawnedHome) => {
       this.patch(taskId, homeRecord(home));
       if (submitted) discardTerminalReceipt(submitted.receipt);
@@ -764,12 +785,18 @@ export class Dispatcher {
         : null;
       const grillFirst = grillFirstAction ? grillFirstForAgent(task.agent, grillFirstAction) : null;
       if (grillFirst && !grillFirst.ok) throw new Error(grillFirst.message);
+      // An agent setup task asks again at every launch, in the same place and for the same
+      // reason: its skill gate, another open setup task, an earlier run's open pull request or a
+      // GitHub that cannot answer throws here, before any worktree, and lands the task in
+      // `failed` with the reason on its card. Null for every other task.
+      const repoSetup = await (this.deps.repoSetupRecheck ?? repoSetupLaunchRecheck)(task);
       // The skills turn one will tell the agent to run. Under session-scoped skills the checks
       // above could only ask the catalog; once the launch has prepared its skill folder,
       // `undeliveredSkillProblem` asks whether each one actually reaches the session.
       const requiredSkillIds = [
         ...(planSkills ? [PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID] : []),
         ...(grillFirstAction ? [grillSkillId(grillFirstAction)] : []),
+        ...(repoSetup ? [REPO_SETUP_SKILL_ID] : []),
       ];
       // `multiRepoDispatch`, enforced ONCE here for BOTH runtimes rather than per launch
       // path. A task that attaches repositories and cannot be given write access to them
@@ -824,6 +851,7 @@ export class Dispatcher {
           { primary: task.repoRoot, extras: task.extraRepos.map((entry) => entry.repoRoot) },
           baseSha,
         );
+        liveRun.assertCanStart();
         ({ primary: wt, extras, claimWarnings } = await this.provisionAll(task, taskId, slug, shortId, bases));
         backlogRecoveryEligible = false;
         // Record every worktree BEFORE spawning, so a spawn failure can still tear them down.
@@ -843,6 +871,7 @@ export class Dispatcher {
               ? { claimWarnings: claimWarnings.map(({ repoRoot, warning }) => taskClaimWarning(repoRoot, warning)) }
               : {}),
           });
+          provisionedWorktrees = true;
         } catch (recordError) {
           const paths = [wt.path, ...extras.flatMap((entry) => entry.worktreePath ?? [])];
           let reclaimed: readonly string[] = [];
@@ -963,6 +992,7 @@ export class Dispatcher {
         withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock), {
           planSkills: planSkills?.ok ? planSkills.commands : null,
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
+          repoSetupFirstStep: repoSetup?.firstStepBlock ?? null,
           workflowEvidence,
           workflowPullRequestDraft,
           planDiscovery,
@@ -1422,6 +1452,7 @@ export class Dispatcher {
         ? this.registry.bindLaunchedAgentSession(ready.session.id, task.agent, piLaunch.sessionId)
         : ready.session;
       if (!session) throw new Error("agent session changed before its launch identity was recorded");
+      terminalSessionId = session.id;
       // Pi's launch marker was recorded before the spawn, under this exact key. Nothing to do
       // here - see the note at that call site for why the ordering is not deferred to now.
 
@@ -1516,6 +1547,10 @@ export class Dispatcher {
       noteLaunchedFromBacklog();
     } catch (err) {
       if (err instanceof UnconfirmedDispatchError) uncertainTerminal = err;
+      const drainCleanupFailure = err instanceof TerminalLaunchDrainCleanupError ? err : null;
+      if (drainCleanupFailure) {
+        retireOwnHome = () => this.retireSupersededHome(drainCleanupFailure.home, drainCleanupFailure.cleanupError);
+      }
       cleanupDisposableAgentStateHome(pendingAgentStateHome ?? undefined);
       pendingAgentStateHome = null;
       // A replaced attempt's failure is its own: the task row, its status and its resources
@@ -1524,8 +1559,15 @@ export class Dispatcher {
         await retireOwnHome?.();
         return;
       }
-      const cur = this.registry.getTask(taskId);
-      if (!cur) return;
+      let cur = this.registry.getTask(taskId);
+      if (!cur) {
+        if (drainCleanupFailure) await retireOwnHome?.();
+        return;
+      }
+      if (drainCleanupFailure) {
+        recordHome(drainCleanupFailure.home);
+        cur = this.registry.getTask(taskId)!;
+      }
       // A cancel/complete that settled the task in flight owns its terminal state
       // (and outcome) - don't overwrite it to `failed`. Only a cancel tears down;
       // a mid-flight complete keeps its worktree (Mark done must not discard work),
@@ -1543,6 +1585,31 @@ export class Dispatcher {
         if (cur.status === "cancelled") {
           await this.teardownTaskResources(taskId, cur, cur.error);
         }
+        return;
+      }
+      if (err instanceof LiveRunDraining) {
+        // Keep a recorded workspace whose close failed, or a terminal that accepted operator
+        // work while dispatch waited, along with its checkout.
+        const ownsAttempt = () => currentAttempt() && this.stillDispatching(taskId);
+        const preservesTerminal = () => {
+          if (drainCleanupFailure) return true;
+          const terminal = terminalSessionId ? this.registry.getSession(terminalSessionId) : undefined;
+          return terminal?.state === "working" || terminal?.workCycle?.active === true
+            || (terminal?.workCycle?.generation ?? 0) > 0;
+        };
+        const returned = !preservesTerminal() && (task.kind === "pipeline" || await this.teardownTaskResources(
+          taskId, cur, cur.error, ownsAttempt, undefined, {
+            deleteFallbackBranch: provisionedWorktrees,
+            beforeHomeClose: () => ownsAttempt() && !preservesTerminal(),
+          },
+        ));
+        const latest = this.registry.getTask(taskId);
+        if (currentAttempt() && latest?.status === "dispatching") {
+          const keepsHome = preservesTerminal();
+          const error = drainCleanupFailure?.cleanupError ?? (returned || keepsHome ? task.error : latest.error);
+          this.recordDeferredLaunch(task, latest, error, keepsHome);
+        }
+        observeDispatchFinished({ taskId, workUnitId, ...dispatchFacts(resolution, task), outcome: "superseded" });
         return;
       }
       observeDispatchFinished({
@@ -1794,6 +1861,7 @@ export class Dispatcher {
             );
           }
         } else {
+          liveRun.assertCanStart();
           const created = await lifecycle.create({
             repoRoot: task.repoRoot,
             idea: task.intent,
@@ -2082,41 +2150,39 @@ export class Dispatcher {
       const personaStanding = pipelineHostStanding(persona, task.agent, "agent-sdk");
       const personaInTurn = personaStanding.mechanism === "prompt-prefix";
       const hostPrompt = markPrompt(personaInTurn ? `${engineerPrompt}\n\n${personaStanding.text}` : engineerPrompt);
-      if ("provider" in launch) {
-        while (true) {
-          const cancellation = this.registry.claimPipelineEngineerHostLaunch(taskId);
-          if (!cancellation) break;
-          await cancellation;
-          if (await this.abortIfSettled(taskId)) {
-            cleanupDisposableAgentStateHome(stateHome);
-            return;
+      let session: Session & SdkLaunchReceipt;
+      let supervisorOwnsLaunch = false;
+      try {
+        if ("provider" in launch) {
+          while (true) {
+            const cancellation = this.registry.claimPipelineEngineerHostLaunch(taskId);
+            if (!cancellation) break;
+            await cancellation;
+            if (await this.abortIfSettled(taskId)) {
+              cleanupDisposableAgentStateHome(stateHome);
+              return;
+            }
+          }
+          liveRun.assertCanStart();
+          if (engineerCommissionId && engineerRecoveryAttempt !== null) {
+            const launching = updatePipelineCommissionRecovery({
+              commissionId: engineerCommissionId,
+              attempt: engineerRecoveryAttempt,
+              state: "launching_host",
+              error: null,
+            });
+            if (launching) this.registry.upsertPipelineCommission(launching);
           }
         }
-        if (engineerCommissionId && engineerRecoveryAttempt !== null) {
-          const launching = updatePipelineCommissionRecovery({
-            commissionId: engineerCommissionId,
-            attempt: engineerRecoveryAttempt,
-            state: "launching_host",
-            error: null,
-          });
-          if (launching) this.registry.upsertPipelineCommission(launching);
-        }
-      }
-      // Persist the exact host identity before launch. The driver can invoke MCP before
-      // `start` returns, so assigning it afterward would create a valid-tool race window.
-      this.patch(taskId, { sessionId });
-      this.registry.registerManagedPipelineCaller(
-        taskId,
-        sessionId,
-        launch.cwd,
-        callerCredential,
-      );
-      let session: Session & SdkLaunchReceipt;
-      try {
+        // Persist the exact host identity before launch. The driver can invoke MCP before
+        // `start` returns, so assigning it afterward would create a valid-tool race window.
+        this.patch(taskId, { sessionId });
+        this.registry.registerManagedPipelineCaller(taskId, sessionId, launch.cwd, callerCredential);
+        liveRun.assertCanStart();
         this.registry.beginManagedPipelineLaunch(taskId, sessionId, launch.cwd);
         const problem = taskPlanInputProblem(task);
         if (problem) throw new Error(problem);
-        session = await supervisor.start({
+        const startInput: Parameters<typeof supervisor.start>[0] = {
           sessionId,
           workUnitId,
           agent: task.agent,
@@ -2147,10 +2213,21 @@ export class Dispatcher {
           gitBranch: null,
           gitRoot: launch.cwd,
           repoRoot: launch.cwd,
-        });
+        };
+        // Once the handshake is invoked, the supervisor owns any runtime it may
+        // have adopted even if the reply fails. Pre-launch setup still owns this home.
+        supervisorOwnsLaunch = true;
+        session = await supervisor.start(startInput);
         engineerHostStarted = true;
       } catch (error) {
         this.registry.endManagedPipelineCaller(taskId, sessionId, callerCredential);
+        if (!supervisorOwnsLaunch || error instanceof LiveRunDraining) {
+          try {
+            cleanupDisposableAgentStateHome(stateHome);
+          } catch (cleanupError) {
+            console.warn(`[dispatch] ${taskId}: could not clean up refused Pipeline launch state:`, cleanupError);
+          }
+        }
         const current = this.registry.getTask(taskId);
         // This preallocated ID never became a registered session. A concurrent
         // completion owns every settlement field, but not this failed launch's
@@ -2225,6 +2302,16 @@ export class Dispatcher {
     // for tasks created before provider identity was known at launch.
       this.patch(taskId, { status: "running", sessionId: null });
     } catch (error) {
+      // The bound provider reservation is the retry identity. Cancelling it would make the
+      // commission terminal even though no Engineer host crossed the launch boundary.
+      if (error instanceof LiveRunDraining) {
+        if (engineerCommissionId && engineerRecoveryAttempt !== null && engineerProviderBound && !engineerHostStarted) {
+          const deferred = updatePipelineCommissionRecovery({ commissionId: engineerCommissionId,
+            attempt: engineerRecoveryAttempt, state: "host_launch_failed", error: error.message });
+          if (deferred) this.registry.upsertPipelineCommission(deferred);
+        }
+        throw error;
+      }
       if (engineerCommissionId && engineerRecoveryAttempt !== null) {
         const originalMessage = error instanceof Error ? error.message : String(error);
         const failed = updatePipelineCommissionRecovery({
@@ -2490,6 +2577,7 @@ export class Dispatcher {
     // Asked once more at the start itself: preparing the launch above awaits, and a later attempt
     // that took the task meanwhile must not have this attempt's turn one handed to a worker.
     if (!currentAttempt()) return null;
+    liveRun.assertCanStart();
     const session = await supervisor.start({
       ...(sessionId ? { sessionId } : {}),
       agent: task.agent,
@@ -2534,6 +2622,19 @@ export class Dispatcher {
       repoRoot: taskHasRepository(task) ? task.repoRoot : null,
     });
     supervisorOwnsStateHome = true;
+    // An SDK startup question can publish a provisional card before turn one is accepted.
+    // In a timed run, keep the dispatch provisional through that question. The driver
+    // reports a typed drain refusal only after disposing the unstarted runtime.
+    if (liveRun.deadline !== null && session.acceptedPromptFingerprint instanceof Promise) {
+      try {
+        await session.acceptedPromptFingerprint;
+      } catch (error) {
+        if (error instanceof LiveRunDraining) await supervisor.stop(session.id).catch(cleanupError => {
+          console.warn("[dispatch] could not stop a drain-refused SDK launch:", cleanupError);
+        });
+        throw error;
+      }
+    }
     // A cancel and a redispatch while the driver started put the task back in `dispatching`
     // under a later attempt. That attempt owns the task row and its resources, so this worker
     // is stopped alone, before anything binds it, and nothing else is torn down.
@@ -2690,14 +2791,14 @@ export class Dispatcher {
    * free: if the paste reached the input box but the Enter did not, a second paste
    * concatenates onto the first and the agent reads its intent twice over. That is the
    * accepted cost - a garbled-but-visible prompt a human can fix beats a session that sits
-   * empty and calls itself `running`, and if neither attempt takes, the task now FAILS
-   * loudly instead of lying.
+   * empty and calls itself `running`. An unbounded run fails dispatch if neither attempt
+   * is acknowledged. A timed run keeps observing a submitted prompt after the last retry.
    *
    * None of this transfers to the wrap-up, whose instruction pushes: there a second
    * delivery is a second PR, so it never retries. See queue-apply's `auto-wrapup`.
    *
-   * Uninstrumented sessions get one best-effort send: with no hook there is no signal,
-   * and absence of evidence is not evidence.
+   * Uninstrumented sessions get one send, never a retry. A timed run waits for fresh
+   * pickup evidence from the terminal's transcript or a late hook, not mere discovery.
    */
   private async deliverIntent(
     sessionId: string,
@@ -2706,7 +2807,74 @@ export class Dispatcher {
     instrumented: boolean,
     task: Task,
   ): Promise<void> {
+    liveRun.assertCanStart();
+    const observation = new AbortController();
+    // A retry timeout cannot rule out pickup. Keep the enclosing dispatch in flight until
+    // this session acknowledges the submission, leaves the registry, or the task settles.
+    const timed = liveRun.deadline !== null;
+    let submission = instrumented && timed
+      ? this.registry.waitForPromptAcceptedAtCwd(cwd, null, observation.signal, sessionId, task.id)
+      : null;
+    const observeFallbackWrite = !instrumented && timed ? () => {
+      submission ??= this.waitForFallbackPromptPickup(sessionId, cwd, task.id, observation.signal);
+    } : undefined;
+    let submitted = false;
+    try {
+      // A refused retry says nothing about an earlier write that can still be picked up.
+      await this.retryIntentDelivery(sessionId, intent, cwd, instrumented, task, (sent) => { submitted ||= sent; }, observeFallbackWrite);
+      if (!instrumented && submission && !(await submission) && this.stillDispatching(task.id)) {
+        throw new Error("agent session left before the initial prompt was acknowledged");
+      }
+    } catch (error) {
+      if (!submitted || !submission) throw error;
+      if (await submission) return;
+      if (!(error instanceof LiveRunDraining)) throw error;
+      if (this.stillDispatching(task.id)) this.requireLiveSession(sessionId);
+    } finally {
+      observation.abort();
+    }
+  }
+
+  private waitForFallbackPromptPickup(sessionId: string, cwd: string, taskId: string, signal: AbortSignal): Promise<boolean> {
+    if (!this.stillDispatching(taskId) || signal.aborted) return Promise.resolve(false);
+    const boundaryAt = Date.now();
+    const previous = this.registry.getSession(sessionId);
+    const previousStart = previous ? this.registry.passiveTurnStartedAt(previous) : null;
+    return new Promise<boolean>(resolve => {
+      const finish = (pickedUp: boolean) => {
+        unsubscribe();
+        signal.removeEventListener("abort", abort);
+        resolve(pickedUp);
+      };
+      const abort = () => finish(false);
+      const unsubscribe = this.registry.subscribe(event => {
+        if ((event.type === "session_remove" && event.id === sessionId)
+          || (event.type === "task_remove" && event.id === taskId)
+          || (event.type === "task_upsert" && event.task.id === taskId && event.task.status !== "dispatching")) {
+          finish(false);
+          return;
+        }
+        if (event.type !== "session_upsert") return;
+        const { session } = event;
+        if (session.id !== sessionId || session.cwd !== cwd || !session.stateConfirmed || session.state === "exited") return;
+        // Discovery presumes working until confirmed. A transcript can also contain an
+        // entire fast turn, in which case its fresh start is evidence even on an idle card.
+        const startedAt = this.registry.passiveTurnStartedAt(session);
+        const freshWorking = session.state === "working" && (session.lastActivity ?? 0) >= boundaryAt &&
+          (previous?.state !== "working" || !previous.stateConfirmed || session.lastActivity !== previous.lastActivity);
+        if (freshWorking || (startedAt !== null && startedAt >= boundaryAt && startedAt !== previousStart)) finish(true);
+      });
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  }
+
+  private async retryIntentDelivery(
+    sessionId: string, intent: string, cwd: string, instrumented: boolean, task: Task,
+    recordSubmission: (sent: boolean) => void,
+    observeFallbackWrite?: () => void,
+  ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
+      liveRun.assertCanStart();
       // Preflight before subscribing. If the process already exited, there will be no
       // prompt acknowledgement and no reason to retain a listener until its timeout.
       const session = this.requireLiveSession(sessionId);
@@ -2718,23 +2886,43 @@ export class Dispatcher {
         : null;
 
       let sent: Awaited<ReturnType<typeof injectPrompt>>;
+      let fallbackWriteStarted = false;
       try {
         sent = await (this.deps.inject ?? injectPrompt)(
           session,
           intent,
           undefined,
-          () => taskPlanInputProblem(task) ?? this.registry.promptResourceBlockerForSession(session.id),
+          (phase) => {
+            // Once pasted, finish that admitted submission. A fresh paste or a full prompt
+            // retry must still fit the instance window, even after readiness awaited hooks.
+            if (phase !== "submit") liveRun.assertCanStart();
+            return taskPlanInputProblem(task) ?? this.registry.promptResourceBlockerForSession(session.id);
+          },
+          (phase) => {
+            liveRun.assertCanStart();
+            if (phase === "write" && observeFallbackWrite) {
+              observeFallbackWrite();
+              fallbackWriteStarted = true;
+            }
+          },
         );
       } catch (err) {
+        // After crossing the write boundary an exception cannot prove non-delivery.
+        recordSubmission(fallbackWriteStarted);
         acceptanceAbort?.abort();
         throw err;
       }
+      recordSubmission(sent.ok || (sent.pasted && !sent.submitRefused));
       if (!sent.ok) {
+        // A known refusal gets the bounded pickup window, then reports failure with the
+        // terminal retained. An unacknowledged write may still be picked up after that window.
+        if (sent.submitRefused && liveRun.deadline !== null && await accepted) return;
         acceptanceAbort?.abort();
         throw new Error(`could not send the initial prompt: ${sent.error ?? "unknown"}`);
       }
       if (!accepted) return;
       if (await accepted) return;
+      liveRun.assertCanStart();
 
       // Still idle after typing at it. Positive evidence the paste went nowhere - but
       // only if it's STILL idle now; a `working` we merely raced past means it landed.
@@ -2749,11 +2937,14 @@ export class Dispatcher {
   }
 
   /** A replacement can own the same display name. Only the returned resource identifies the old terminal. */
-  private async retireSupersededHome(home: SpawnedHome): Promise<void> {
+  private async retireSupersededHome(home: SpawnedHome, priorCleanupError?: string): Promise<void> {
     if (!home.terminalResourceId) return;
-    await (this.deps.killHome ?? killHome)(
+    const closed = await (this.deps.killHome ?? killHome)(
       home.homeName, this.deps.homeDeps, home.homeBackend ?? null, home.terminalResourceId,
-    ).catch(() => {});
+    ).catch(() => null);
+    if (priorCleanupError && !closed?.ok) {
+      console.warn(`[dispatch] Could not confirm cleanup of superseded workspace ${home.terminalResourceId}. ${priorCleanupError}`);
+    }
   }
 
   /**
@@ -3020,13 +3211,14 @@ export class Dispatcher {
     baseError: string | null,
     stillOwned?: () => boolean,
     checkWorktree?: (path: string) => Promise<string | null>,
+    extensions?: TeardownExtensions,
   ): Promise<boolean> {
     try {
       await this.teardown(task, undefined, undefined, undefined,
         stillOwned && (async (path) => {
           const blocked = await checkWorktree?.(path);
           return stillOwned() ? blocked ?? null : "task ownership changed before cleanup";
-        }));
+        }), extensions);
       if (stillOwned && !stillOwned()) return false;
       this.patch(taskId, {
         ...releasedTaskResources(task, null),
@@ -3052,7 +3244,25 @@ export class Dispatcher {
     }
   }
 
-  /** Merge fields onto the CURRENT registry task, never a stale local snapshot. */
+  private recordDeferredLaunch(before: Task, latest: Task, error: string | null, sessionKept = false): void {
+    if (before.status === "failed" || (before.kind === "pipeline" && before.status === "running")) {
+      this.patch(latest.id, { status: before.status, error, dispatchedAt: before.dispatchedAt,
+        ...(before.status === "failed" ? { launchFailure: before.launchFailure
+          ? { ...before.launchFailure, sessionKept: before.launchFailure.sessionKept || sessionKept }
+          : sessionKept ? this.launchFailureFor(latest, true) : null } : {}) });
+    } else if (taskAllowsBacklog(latest)) {
+      this.patch(latest.id, { status: "backlog", error, dispatchedAt: before.dispatchedAt });
+    } else {
+      const reason = new LiveRunDraining().message;
+      this.patch(latest.id, {
+        status: "failed",
+        error: error ? `${reason} ${error}` : reason,
+        launchFailure: this.launchFailureFor(latest, sessionKept),
+        dispatchedAt: before.dispatchedAt,
+      });
+    }
+  }
+
   /** This attempt's launch-failure record, as `cur` stood when it failed. */
   private launchFailureFor(cur: Task, sessionKept = false): TaskLaunchFailure {
     const resident = TASK_KIND_BEHAVIOR[cur.kind].launch === "resident";
@@ -3081,6 +3291,7 @@ export class Dispatcher {
     }
   }
 
+  /** Merge fields onto the CURRENT registry task, never a stale local snapshot. */
   private patch(taskId: string, fields: Partial<Task>): void {
     const cur = this.registry.getTask(taskId);
     if (!cur) return;
@@ -3536,6 +3747,7 @@ export async function teardownWorktree(
     branch: string | null;
     provider: WorktreeProvider | null;
     worktreeLeaseId?: string | null;
+    baseSha?: string | null;
     /** Position when this shape names one tree during provisioning unwind. */
     position?: number;
     homeName: string | null;
@@ -3553,6 +3765,7 @@ export async function teardownWorktree(
       branch: string | null;
       provider: WorktreeProvider | null;
       worktreeLeaseId?: string | null;
+      baseSha?: string | null;
     }[];
   },
   legacy: LegacyTreehouseService = new LegacyTreehouseService(),
@@ -3574,15 +3787,15 @@ export async function teardownWorktree(
   //
   // A single-repo task has no extras, so this is one entry and one error message, exactly
   // as it was before.
-  if (!taskHasRepository(task)) return;
   const taskId = task.taskId ?? task.id ?? null;
-  const trees = [
+  const trees = taskHasRepository(task) ? [
     {
       repoRoot: task.repoRoot,
       worktreePath: task.worktreePath,
       branch: task.branch,
       provider: task.provider,
       worktreeLeaseId: task.worktreeLeaseId ?? null,
+      baseSha: task.baseSha ?? null,
       taskId,
       position: task.position ?? 0,
     },
@@ -3592,10 +3805,12 @@ export async function teardownWorktree(
       branch: entry.branch,
       provider: entry.provider,
       worktreeLeaseId: entry.worktreeLeaseId ?? null,
+      baseSha: entry.baseSha ?? null,
       taskId,
       position: index + 1,
     })),
-  ];
+  ] : [];
+  // A repository-free resident can still own a terminal home.
   if (task.homeName) {
     // A newly unsafe tree keeps the home as well as the checkout. Check the whole
     // collection before closing their shared home, then check again at each provider.
@@ -3605,6 +3820,7 @@ export async function teardownWorktree(
       const blocked = await (sweep ? sweep.guard() : beforeReturn?.(tree.worktreePath));
       if (blocked) throw new Error(blocked);
     }
+    if (extensions.beforeHomeClose?.() === false) throw new Error("the terminal must be preserved");
     const killed = await killHome(task.homeName, undefined, task.homeBackend ?? null, task.terminalResourceId ?? null);
     if (!killed.ok) {
       // A refused close is harmless only when the recorded resource is proved absent.
@@ -3615,6 +3831,7 @@ export async function teardownWorktree(
       }
     }
   }
+  if (!trees.length) return;
   // Freeze change evidence after the agent is stopped, before any checkout is removed.
   // Resource cleanup may clear paths and baselines; that cannot make unshipped work vanish.
   const source = taskId ? getDurableTask(taskId) : undefined;
@@ -3653,6 +3870,10 @@ export async function teardownWorktree(
 
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
+  /** Recheck the caller's cleanup authority immediately before closing a terminal. */
+  beforeHomeClose?: () => boolean;
+  /** A deferred launch can delete an unused, unchanged fallback branch after returning the tree. */
+  deleteFallbackBranch?: boolean;
   /** Move the preflight's ignored entries to evidence before the strict removal guard. */
   disposableIgnored?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
   /** The exact reset plan used to exclude locally preserved files from the archive. */
@@ -3776,6 +3997,7 @@ async function teardownOneWorktree(
     branch: string | null;
     provider: WorktreeProvider | null;
     worktreeLeaseId: string | null;
+    baseSha: string | null;
   },
   legacy: LegacyTreehouseService,
   manager?: WorktreeManager,
@@ -3876,7 +4098,29 @@ async function teardownOneWorktree(
   manager?.reportCheckoutChange(worktreePath, "removed");
   // Our git-fallback trees sit on a throwaway `harness/…` branch; drop it so a
   // retry of the same task can recreate it. Never touch a non-harness branch.
-  if (!beforeReturn && task.branch && task.branch.startsWith("harness/")) {
+  if (!task.branch?.startsWith("harness/")) return;
+  if (extensions.deleteFallbackBranch) {
+    // A clean checkout can still have operator commits. Only delete this exact direct
+    // ref at the provisioning base, and only if Git lists no checkout using it.
+    if (task.provider !== "git" || !task.baseSha || !FULL_SHA.test(task.baseSha)) return;
+    const branchBlocked = await beforeReturn?.(worktreePath);
+    if (branchBlocked) throw new Error(branchBlocked);
+    const ref = `refs/heads/${task.branch}`;
+    const opts = { env: isolatedGitEnvironment(), timeoutMs: GIT_PREFLIGHT_TIMEOUT_MS };
+    const observed = await run("git", ["-C", task.repoRoot, "for-each-ref",
+      "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)", ref], opts);
+    if (observed.code !== 0 || observed.outcomeUnknown || observed.overflowed || observed.stderr ||
+        observed.stdout !== `${ref}\0${task.baseSha}\0\0\n`) return;
+    // Compare under Git's ref lock: a tip observed above is not authority to delete a
+    // commit which arrived after that observation. Never follow a substituted symref.
+    // As with `git branch -D`, the worktree check is a snapshot, not a checkout lock.
+    const deleted = await run("git", ["-C", task.repoRoot, "update-ref", "--no-deref", "-d", ref, task.baseSha], opts);
+    if (deleted.code !== 0 || deleted.outcomeUnknown || deleted.overflowed) {
+      console.warn(`[dispatch] could not delete deferred fallback branch ${task.branch}: ${deleted.stderr.trim() || `exit ${deleted.code}`}`);
+    }
+    return;
+  }
+  if (!beforeReturn) {
     const deleted = await run("git", ["-C", task.repoRoot, "branch", "-D", task.branch], {
       timeoutMs: 15000,
     });

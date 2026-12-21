@@ -3,21 +3,48 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
-import { VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "../../src/shared/voice-form-targets.ts";
+import { VoiceFormExchange, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "../../src/shared/voice-form-targets.ts";
 import type { VoiceFormCheck } from "../../src/shared/voice.ts";
 import { tempDir } from "../../test/temp-root.mjs";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { attachTrail, recordTrail, withState, type Trail } from "../fixtures/failure-trail.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { activityListener, formTurns, offered, releaseTurn } from "../fixtures/voice-form.ts";
 import { beListener, sayAccepted } from "../fixtures/voice.ts";
 import { setupCards } from "../fixtures/voice-cards.ts";
 
+let trail: Trail;
+const trailPaths = new Map<string, ReadonlySet<string> | null>([
+  ["/api/voice/forms", new Set(VoiceFormExchange.options.map(option => option.shape.kind.value))],
+  ["/api/tasks", null],
+]);
+
 test.beforeEach(async ({ dashboard: page, daemon }) => {
+  trail = recordTrail(page, trailPaths);
   await setupCards(page, daemon);
   expect((await page.request.put(daemon.baseURL + "/api/feature-flags", {
     data: { kind: "flag", id: "voice-form-fill", enabled: true },
   })).ok()).toBe(true);
+});
+
+// Stop is lost or never reached when the dialog is not in the state the spec expects. Record
+// what the dialog showed, not what it said.
+test.afterEach(async ({ dashboard: page }, testInfo) => {
+  await attachTrail(testInfo, "voice-form-trail", trail, () => page.evaluate(() => {
+    const dialog = document.querySelector('[role="dialog"]');
+    const stop = [...(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
+      .find(button => (button.getAttribute("aria-label") ?? button.textContent) === "Stop voice submission");
+    const box = stop?.getBoundingClientRect();
+    return {
+      dialogOpen: !!dialog,
+      stop: stop ? { disabled: stop.disabled, top: box!.top, bottom: box!.bottom, viewportHeight: innerHeight } : null,
+      voiceFillStatus: !!dialog?.querySelector('[role="status"][aria-label="Voice form fill"]'),
+      submissionStatus: !!dialog?.querySelector('[role="status"][aria-label="Dispatch voice submission"]'),
+      withoutWorkflowSelected: [...(dialog?.querySelectorAll("select") ?? [])].some(select => select.value === "__none"),
+      focused: document.hasFocus(),
+    };
+  }));
 });
 
 function observeDispatch(page: Page) {
@@ -41,14 +68,22 @@ async function openDispatch(page: Page, utterance: () => Promise<void>) {
   };
 }
 
-async function finishWithoutWorkflow(page: Page, dialog: Locator) {
+async function finishWithoutWorkflow(page: Page, dialog: Locator, evidence?: Trail) {
   const workflow = dialog.locator("select").filter({ hasText: "finish without a Workflow" });
-  if (await workflow.inputValue() === "__none") return;
+  evidence?.mark("workflow: reading selection");
+  if (await workflow.inputValue() === "__none") {
+    evidence?.mark("workflow: already without workflow; no edit expected");
+    return;
+  }
   const edited = page.waitForResponse(response => response.url().endsWith("/api/voice/forms") &&
     response.request().postDataJSON().kind === "edit");
+  evidence?.mark("workflow: edit response waiter armed; selecting without workflow");
   await workflow.selectOption("__none");
+  evidence?.mark("workflow: selection returned; awaiting edit response");
   // Begin the next capture after the daemon acknowledges the manual edit.
-  expect((await edited).ok()).toBe(true);
+  const response = await edited;
+  evidence?.mark(`workflow: edit response matched (${response.status()})`);
+  expect(response.ok()).toBe(true);
 }
 
 async function speak(listener: Awaited<ReturnType<typeof activityListener>>, text: string) {
@@ -390,7 +425,10 @@ for (const losesStop of [undefined, "before the countdown acknowledgment", "duri
     await ready;
     const posts = observeDispatch(page);
     const { dialog, task, submission, stop } = await openDispatch(page, () => listener.final("Dispatch"));
-    await finishWithoutWorkflow(page, dialog);
+    // The historical timeout was in the edit waiter, before the Stop scenario began.
+    const evidence = losesStop === "before the countdown acknowledgment" ? trail : undefined;
+    await finishWithoutWorkflow(page, dialog, evidence);
+    evidence?.mark("countdown: workflow precondition complete");
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const releaseStop = Promise.withResolvers<void>();
@@ -435,6 +473,7 @@ for (const losesStop of [undefined, "before the countdown acknowledgment", "duri
           if (clockChanged) await page.evaluate(() => new Promise<void>(resolve =>
             requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
         }
+        evidence?.mark("stop: moving button out of viewport");
         await page.setViewportSize({ width: 1280, height: 88 });
         await expect(stop).not.toBeInViewport();
         expect(await page.evaluate(() => document.hasFocus())).toBe(true);
@@ -449,6 +488,7 @@ for (const losesStop of [undefined, "before the countdown acknowledgment", "duri
         release.resolve();
         expect(await listener.acknowledge(check)).toBe(true);
         await tookExecute.promise;
+        evidence?.mark("stop: releasing interception gate");
         releaseStop.resolve();
         const stopped = await outcome;
         expect(stopped.url()).toMatch(/\/api\/voice\/forms$/);
@@ -1035,7 +1075,9 @@ test.describe("native dispatch preparation", () => {
         const outcome = page.waitForResponse(response =>
           response.url().endsWith("/api/tasks") && response.request().method() === "POST");
         await sayAccepted(daemon, "Add to backlog");
-        await expect.poll(() => existsSync(entered)).toBe(true);
+        await withState(() => expect.poll(() => existsSync(entered)).toBe(true), () => ({
+          taskPosts: posts.length, held: existsSync(hold), status,
+        }));
         await expect(submission).toContainText("Preparing Add to backlog");
 
         await stop.click();

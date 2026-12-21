@@ -140,14 +140,18 @@ export function bindTranscriptLayout({
   const backdrop = transcriptHost?.parentElement ?? null;
   let disposed = false;
   let lift = 0;
+  let zonedMaxHeight: number | null = null;
   let besideStack = false;
   let besideRight: number | null = null;
   let besideMaxWidth: number | null = null;
   let compactStack = false;
+  let compactCardMax: number | null = null;
+  let stackMax: number | null = null;
   let dialogTopInset: number | null = null;
   let dialogClearance: number | null = null;
   let dialogMaxHeight: number | null = null;
   let stack: HTMLElement | null = null;
+  let observedZonedStacks = new Set<HTMLElement>();
   let scheduled = 0;
 
   const clearStackOverrides = () => {
@@ -156,6 +160,12 @@ export function bindTranscriptLayout({
     stack.style.removeProperty("--voice-stack-card-max");
     stack.removeAttribute("data-compact");
     compactStack = false;
+    compactCardMax = null;
+    stackMax = null;
+  };
+  const clearObservedZonedStacks = () => {
+    for (const el of observedZonedStacks) observer.unobserve(el);
+    observedZonedStacks.clear();
   };
   const clearBeside = () => {
     if (!besideStack) return;
@@ -177,7 +187,85 @@ export function bindTranscriptLayout({
     // Cancel any queued frame before measuring synchronously so cleanup can never lose
     // track of an outstanding callback if the effect is replaced before the next paint.
     cancelScheduled();
-    const found = doc.querySelector<HTMLElement>(".voice-card-stack");
+
+    // Multi-zone independent placement mode: observe all `[data-zone]` stacks (ignoring
+    // `[data-compact-lane="true"]` so consolidated lanes layer above the passive transcript).
+    const zonedStacks = typeof doc.querySelectorAll === "function"
+      ? [...doc.querySelectorAll<HTMLElement>(".voice-card-stack[data-zone]")]
+      : [];
+    if (zonedStacks.length > 0 && !hostedInDialog) {
+      if (stack) {
+        observer.unobserve(stack);
+        clearStackOverrides();
+        stack = null;
+      }
+      clearBeside();
+      const nextObserved = new Set(zonedStacks);
+      for (const prev of observedZonedStacks) {
+        if (!nextObserved.has(prev)) observer.unobserve(prev);
+      }
+      for (const nextEl of nextObserved) {
+        if (!observedZonedStacks.has(nextEl)) observer.observe(nextEl);
+      }
+      observedZonedStacks = nextObserved;
+
+      const own = element.getBoundingClientRect();
+      const bottom = own.bottom + lift;
+      const minTranscriptHeight = TRANSCRIPT_MIN_HEIGHT;
+      let topBandBottom = 0;
+      for (const topStack of zonedStacks) {
+        const zone = topStack.getAttribute("data-zone") ?? "";
+        if (!zone.startsWith("top-")) continue;
+        const cards = visibleVoiceCards(topStack);
+        if (!cards.length) continue;
+        const rect = topStack.getBoundingClientRect();
+        if (rect.right > own.left && rect.left < own.right) {
+          topBandBottom = Math.max(topBandBottom, rect.bottom);
+        }
+      }
+      const ceilingTop = Math.max(2 * TRANSCRIPT_TOAST_GAP, topBandBottom > 0 ? topBandBottom + TRANSCRIPT_TOAST_GAP : 0);
+
+      let minBottomStackTop = Infinity;
+      for (const bottomStack of zonedStacks) {
+        const zone = bottomStack.getAttribute("data-zone") ?? "";
+        if (!zone.startsWith("bottom-")) continue;
+        const cards = visibleVoiceCards(bottomStack);
+        const overlapping = cards.filter((box) => box.right > own.left && box.left < own.right);
+        if (!overlapping.length) continue;
+        const stackRect = bottomStack.getBoundingClientRect();
+        const stackTop = Math.min(stackRect.top, ...overlapping.map((c) => c.top));
+        minBottomStackTop = Math.min(minBottomStackTop, stackTop);
+      }
+
+      let wanted = 0;
+      if (Number.isFinite(minBottomStackTop)) {
+        wanted = Math.ceil(Math.max(0, bottom + TRANSCRIPT_TOAST_GAP - minBottomStackTop));
+        const room = Math.floor(Math.max(0, bottom - ceilingTop - minTranscriptHeight));
+        if (wanted > room) wanted = Math.max(0, room);
+      }
+      const nextZonedMaxHeight = topBandBottom > 0 || wanted > 0
+        ? Math.max(minTranscriptHeight, Math.floor(bottom - wanted - ceilingTop))
+        : null;
+      if (nextZonedMaxHeight !== zonedMaxHeight) {
+        zonedMaxHeight = nextZonedMaxHeight;
+        if (zonedMaxHeight !== null) element.style.setProperty("--vt-max-height", zonedMaxHeight + "px");
+        else element.style.removeProperty("--vt-max-height");
+      }
+      if (wanted === lift) return;
+      lift = wanted;
+      if (lift) element.style.setProperty("--vt-lift", lift + "px");
+      else element.style.removeProperty("--vt-lift");
+      return;
+    }
+
+    if (zonedMaxHeight !== null) {
+      zonedMaxHeight = null;
+      element.style.removeProperty("--vt-max-height");
+    }
+    if (observedZonedStacks.size > 0) clearObservedZonedStacks();
+
+    const rawFound = doc.querySelector<HTMLElement>(".voice-card-stack");
+    const found = rawFound?.getAttribute?.("data-compact-lane") === "true" ? null : rawFound;
     if (found !== stack) {
       if (stack) { observer.unobserve(stack); clearStackOverrides(); }
       stack = found;
@@ -193,6 +281,7 @@ export function bindTranscriptLayout({
     if (compactStack && stack) {
       stack.style.removeProperty("--voice-stack-card-max");
       stack.removeAttribute("data-compact");
+      compactCardMax = null;
     }
 
     const own = element.getBoundingClientRect();
@@ -298,19 +387,30 @@ export function bindTranscriptLayout({
     }
 
     if (stack && nextCompactCardMax !== null) {
-      compactStack = true;
-      stack.setAttribute("data-compact", "true");
-      stack.style.setProperty("--voice-stack-card-max", nextCompactCardMax + "px");
+      if (!compactStack || stack.getAttribute?.("data-compact") !== "true") {
+        compactStack = true;
+        stack.setAttribute("data-compact", "true");
+      }
+      if (compactCardMax !== nextCompactCardMax) {
+        compactCardMax = nextCompactCardMax;
+        stack.style.setProperty("--voice-stack-card-max", nextCompactCardMax + "px");
+      }
     } else {
-      compactStack = false;
-      if (stack) {
-        stack.removeAttribute("data-compact");
-        stack.style.removeProperty("--voice-stack-card-max");
+      if (compactStack) {
+        compactStack = false;
+        stack?.removeAttribute("data-compact");
+      }
+      if (compactCardMax !== null) {
+        compactCardMax = null;
+        stack?.style.removeProperty("--voice-stack-card-max");
       }
     }
 
-    if (squeeze === null) stack?.style.removeProperty("--voice-stack-max");
-    else stack!.style.setProperty("--voice-stack-max", squeeze + "px");
+    if (squeeze !== stackMax) {
+      stackMax = squeeze;
+      if (squeeze === null) stack?.style.removeProperty("--voice-stack-max");
+      else stack!.style.setProperty("--voice-stack-max", squeeze + "px");
+    }
 
     const renderedHeight = nextBeside ? element.getBoundingClientRect().height : own.height;
 
@@ -359,8 +459,23 @@ export function bindTranscriptLayout({
 
   const observer = new ResizeObserverCtor(place);
   observer.observe(element);
-  const mutations = new MutationObserverCtor(schedule);
-  if (doc.body) mutations.observe(doc.body, { childList: true, subtree: true });
+  const isOwnStyleMutation = (record: MutationRecord): boolean => {
+    if (record.type !== "attributes" || record.attributeName !== "style") return false;
+    if (record.target === element || record.target === backdrop) return true;
+    return record.target === stack && stack !== null && !stack.hasAttribute?.("data-zone");
+  };
+  const mutations = new MutationObserverCtor((records?: MutationRecord[]) => {
+    if (Array.isArray(records) && records.length > 0 && records.every(isOwnStyleMutation)) return;
+    schedule();
+  });
+  if (doc.body) {
+    mutations.observe(doc.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style", "data-zone", "data-compact-lane"],
+    });
+  }
   view.addEventListener("resize", place);
   place();
 
@@ -368,11 +483,13 @@ export function bindTranscriptLayout({
     disposed = true;
     cancelScheduled();
     mutations.disconnect();
+    clearObservedZonedStacks();
     observer.disconnect();
     view.removeEventListener("resize", place);
     clearStackOverrides();
     clearBeside();
     element.style.removeProperty("--vt-lift");
+    element.style.removeProperty("--vt-max-height");
     element.style.removeProperty("--vt-inbox-max-height");
     backdrop?.style.removeProperty("--vt-inbox-top-inset");
     backdrop?.style.removeProperty("--vt-inbox-clearance");

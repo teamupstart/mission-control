@@ -7,8 +7,8 @@
 // Pure over its injected inputs, so a test can feed it a fixture and compare it with the
 // browser's assembly of the same fixture (`test/inbox-figures.test.ts`).
 
+import { titleBarBubbles, workflowNeedYou } from "@shared/inbox/figures.ts";
 import {
-  boardColumnCounts,
   foldAttention,
   foldWhileDismissalsUnknown,
   inboxFigures,
@@ -30,6 +30,7 @@ import { residentMarker, type ResidentRunSummary } from "@shared/residents.ts";
 import { isAwaiting } from "@shared/session.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { MissionReport, ReviewItem, Session, Task } from "@shared/types.ts";
+import type { WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { workflowRunIsOpen, type WorkflowRunSummary } from "@shared/workflow.ts";
 
 /** The figures `MissionReport.counts.inbox` publishes. */
@@ -58,6 +59,8 @@ export interface InboxFiguresInputs {
   focusedInbox?: boolean;
   /** The daemon's current stalls. Absent means not detected yet: no Stuck rows. */
   stalls?: readonly Stall[];
+  /** Live automatic worktree cleanup attention state. Absent means no worktree cleanup row. */
+  worktreeCleanupAttention?: WorktreeCleanupAttentionState;
   /** The UI config fields the fold and the Board order read. */
   ui: Pick<UiConfig, "inbox" | "residentPlacement" | "groupBoardByRepo" | "blockedPlacement">;
   /** The stored dismissals (`attention_dismissals`). A throw folds held. */
@@ -121,15 +124,15 @@ export function computeInboxFigures(inputs: InboxFiguresInputs): DaemonInboxFigu
   const { fold, held, orderInputs } = foldInbox(inputs);
   const figures = inboxFigures(fold);
   // Whole-fleet columns, drawer residents included, as the title bar's bubbles count them.
-  const columns = boardColumnCounts(inputs.sessions, orderInputs);
+  const bubbles = titleBarBubbles(inputs.sessions, orderInputs);
   return {
     asks: figures.asks,
     blocking: figures.blocking,
     stillWorking: figures.stillWorking,
     unreadReports: figures.unreadReports,
     held,
-    needYou: columns.attention.sessions,
-    working: columns.working.sessions,
+    needYou: workflowNeedYou(fold, bubbles.needYouIds),
+    working: bubbles.working,
   };
 }
 
@@ -192,6 +195,7 @@ function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boo
     const stalledDrawn = stalledInOrder(orderBoard(placedFleet(sessions, residents, ui.residentPlacement), orderInputs).groups);
     fold = foldAttention({
       sessions,
+      workflowRuns: inputs.workflowRuns,
       reviews: inputs.reviews,
       residentRuns: inputs.residentRuns,
       ensembles: inputs.ensembles,
@@ -207,6 +211,7 @@ function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boo
       snoozes,
       now,
       ...(inputs.stalls ? { stalls: inboxStalls(inputs.stalls, stalledDrawn) } : {}),
+      ...(inputs.worktreeCleanupAttention ? { worktreeCleanupAttention: inputs.worktreeCleanupAttention } : {}),
     });
   }
 

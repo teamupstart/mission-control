@@ -21,7 +21,7 @@ import type { LlmRunner } from "../src/shared/llm.ts";
 import { tempDir } from "./temp-root.mjs";
 import { requestInputReview } from "../src/shared/request-input.ts";
 import { recoveryQuestionMarker } from "../src/shared/workflow-recovery-moves.ts";
-import { HEADLESS_MODE_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { WORKFLOW_INBOX_CARDS_FLAG_ID, HEADLESS_MODE_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-mcp-workflow-");
 const successfulActions = new Set<string>();
@@ -37,6 +37,8 @@ await new Promise<void>((resolve, reject) => reservation.close((err) => err ? re
 process.env.MISSION_PORT = String(port);
 
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -760,7 +762,7 @@ test("a session inspects a repository without a Makefile, confirms its command t
   // form sends: the selections and the shared formatted response.
   const selections = [{ decisionId: decision.id, selected: ["configure"], other: null }];
   const resolved = await f.app.request(`/api/reviews/${encodeURIComponent(card.id)}/resolve`, { method: "POST",
-    headers: { host: "localhost", "content-type": "application/json" },
+    headers: { host: "localhost", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     body: JSON.stringify({ action: "answer", by: "human", selections,
       response: formatResponse(card.decisions!, selections, decisionLead(card.kind)) }) });
   assert.equal(resolved.status, 200, await resolved.clone().text());
@@ -990,9 +992,10 @@ test("MCP self-control covers bindings, submissions, deliveries and session targ
 
 test("every dashboard action denies unowned targets without delegation and retains its payload with delegation", async (t) => {
   const f = await fixture(t);
+  overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
   const parameters = { requestId: "action-intent" };
   const cases = [
-    ["grant-rounds", { rounds: 1 }, "grant-rounds"], ["cancel", {}, "cancel"],
+    ["grant-rounds", { rounds: 1 }, "grant-rounds"], ["cancel", {}, "cancel"], ["cancel-and-publish", { publish: false }, "cancel-and-publish"],
     ["retry", { nodeAttemptId: "attempt" }, "retry"],
     ["resubmit", { resubmitUnchanged: true, evidence: [] }, "resubmit"],
     ["restart-full", { confirmation: "RESTART FULL WORKFLOW" }, "restart-full"],
@@ -1341,6 +1344,12 @@ test("get_workflow_run returns recovery choices only with the preview flag on, f
   assert.equal(choices.choices[0].mode, "session");
   assert.match(choices.choices[0].label, /Grant \d+ more rounds?/);
   assert.equal(choices.ask.options.at(-1).label, "Leave blocked");
+  const cards = overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, true);
+  const preview = await f.call("get_workflow_run", { runId: own.run.id });
+  assert.equal(preview.recoveryChoices.ask, null);
+  assert.match(preview.recoveryChoices.instructions, /Do not file a recovery question/);
+  cards(false);
+  assert.deepEqual((await f.call("get_workflow_run", { runId: own.run.id })).recoveryChoices.ask, choices.ask);
   assert.ok(JSON.stringify(detail).length < STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024);
 
   // The exact request the choice carries runs through the existing action route, exactly once.
@@ -1397,6 +1406,25 @@ test("an oversized stopped run keeps its recovery choices in the too-large fallb
   assert.equal(on.recoveryChoices.runId, run.id);
   assert.equal(on.recoveryChoices.choices[0].mode, "session");
   assert.ok(Buffer.byteLength(JSON.stringify(on)) < 32_000, "the fallback stays small");
+});
+
+test("MCP cancel-and-publish checks the preview, ownership, stale offers and signed attribution", async t => {
+  const enable = overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, false);
+  const f = await fixture(t);
+  const own = f.seed(f.caller.id);
+  const request = { action: "cancel-and-publish", runId: own.run.id, parameters: { requestId: "detach", publish: false } };
+  await f.call("trigger_workflow_action", { request }, /feature_disabled/);
+  enable(true);
+  f.registry.setSessionControlEnabled(f.caller.id, false);
+  await f.call("trigger_workflow_action", { request: { ...request, runId: f.seed().run.id } }, /Control other sessions/);
+  // A matching event is a receipt for an ordinary grant, never proof of a publication handoff.
+  f.store.appendEvent(own.run.id, "repair_rounds_granted", { requestId: "recovery-stale", rounds: 1 });
+  await f.call("trigger_workflow_action", { request: { ...request, parameters: { requestId: "recovery-stale" } } }, /recovery_offer_stale/);
+  assert.equal(f.store.publishHandoff("recovery-stale"), null);
+  assert.equal((await f.call("trigger_workflow_action", { request })).outcome, "none");
+  assert.equal((await f.call("trigger_workflow_action", { request })).idempotent, true);
+  assert.deepEqual(f.store.listEvents(own.run.id).filter(e => e.kind === "recovery_move").map(e => e.payload),
+    [{ move: "cancel-and-publish", surface: "mcp", actor: `session:${f.caller.id}` }]);
 });
 
 test("valid-state scenarios successfully execute every advertised MCP workflow action", () => {

@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
 /**
@@ -202,9 +203,10 @@ test("Shift+L folds the Line from the fleet, and not from inside the composer", 
   observed("Shift+L folded and unfolded the strip from the fleet");
 
   // The chord is a bare letter, so the one thing it must never do is eat an L out of
-  // something being typed. The topbar filter is the text field every fleet page has.
+  // something being typed. The topbar filter is the text field every fleet page has;
+  // click the label box so a collapsed ladder filter opens and focuses the input.
   const filter = page.getByPlaceholder(/filter/i).first();
-  await filter.click();
+  await page.locator(".filter-box").click();
   await filter.fill("");
   await page.keyboard.press("Shift+L");
   await expect(line).toHaveClass(/is-condensed/);
@@ -278,6 +280,7 @@ test("the Settings picker sets the density, and the strip and the daemon both fo
   await page.goto(`${daemon.baseURL}/#/settings/display`);
   await page.evaluate(() => window.localStorage.clear());
   await page.reload();
+  await openDisplaySection(page, "Top bar & Line");
 
   const picker = page.getByRole("radiogroup", { name: "Line density" });
   await expect(picker).toBeVisible();
@@ -334,6 +337,7 @@ test("the Settings picker sets the density, and the strip and the daemon both fo
   // ---- and back again, so neither direction is a one-way door ----
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
   const backPicker = page.getByRole("radiogroup", { name: "Line density" });
   await expect(backPicker.getByRole("radio", { name: /^Expanded/ })).toBeChecked();
   await backPicker.getByRole("radio", { name: /^Condensed/ }).check();
@@ -354,6 +358,7 @@ test("the Settings picker sets the density, and the strip and the daemon both fo
   await backLine.getByRole("button", { name: "Expand the Line" }).click();
   await expect(backLine).not.toHaveClass(/is-condensed/);
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
   await expect(
     page.getByRole("radiogroup", { name: "Line density" }).getByRole("radio", { name: /^Expanded/ }),
   ).toBeChecked();
@@ -374,6 +379,7 @@ test("Disabled removes the strip, survives a reload and Shift+L, and the preview
   await page.goto(`${daemon.baseURL}/#/settings/display`);
   await page.evaluate(() => window.localStorage.clear());
   await page.reload();
+  await openDisplaySection(page, "Top bar & Line");
 
   const picker = page.getByRole("radiogroup", { name: "Line density" });
   await expect(picker).toBeVisible();
@@ -447,6 +453,7 @@ test("Disabled removes the strip, survives a reload and Shift+L, and the preview
 
   // ---- Settings is the way back ----
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
   await page.getByRole("radiogroup", { name: "Line density" }).getByRole("radio", { name: /^Condensed/ }).check();
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expect(page.getByRole("navigation", { name: "The Line" })).toHaveClass(/is-condensed/);
@@ -584,6 +591,7 @@ test("an upgraded profile with the Line enabled is reset to Disabled once, prese
 
   // Settings reflects Disabled after the one-time upgrade reset.
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
   const picker = page.getByRole("radiogroup", { name: "Line density" });
   await expect(picker.getByRole("radio", { name: /^Disabled/ })).toBeChecked();
   await shootPreview(page, "upgrade-reset-disabled");

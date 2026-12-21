@@ -144,7 +144,7 @@ large Codex logs do not substitute an older model from the start of the conversa
 Keyboard navigation, fleet search, one-key Sitrep, desktop alerts, Away mode, and macOS keep-awake
 support make the board useful whether you are watching closely or returning after hours away.
 **Settings > Display > Appearance** repaints the whole dashboard in another
-[skin](docs/ui.md#skins) - Daylight, Paper, Blueprint or Neon Dusk - the moment you pick it.
+[skin](docs/ui.md#skins) - Daylight, Paper, Blueprint, Neon Dusk, Orca Dark or Orca Light - the moment you pick it.
 
 Read more in [The Line and fleet UI](docs/ui.md) and
 [Attention, alerts, and Away mode](docs/attention-and-alerts.md).
@@ -236,8 +236,8 @@ Mission Control supports five kinds of work:
 
 **Residents** are long-running agents with a standing role. Author a resident profile once - a
 Persona, instructions, a harness, model and effort - on the Residents page, then launch it from
-**Dispatch > Resident**. It runs in the Agent SDK of Claude Code, Codex or, while the
-`gemini-integration` preview flag is on, Gemini on the Antigravity CLI, with its persona as standing instructions, and ends
+**Dispatch > Resident**. It runs in the Agent SDK of Claude Code, Codex or (while the
+default-on `gemini-integration` flag is on) Gemini on the Antigravity CLI, with its persona as standing instructions, and ends
 only when you choose **Complete & close**. Choose a repository for a task worktree, or **No repository**
 for a private working directory removed when the run ends. A profile can also let its resident
 control your other sessions; only a Launch click in the desktop app grants that, to that run. Read
@@ -280,14 +280,14 @@ preferences through their Settings owners. Trust grants, credentials and actions
 confirmation stay with the operator. Turn off access in Trust to revoke it for running sessions.
 [Skills and settings](docs/skills-and-settings.md#let-a-session-change-the-theme)
 
-With the [Resident loop settings preview](docs/residents.md#resident-loop-settings-preview), a
+With [Resident loop settings](docs/residents.md#resident-loop-settings) (on by default), a
 resident can find profiles by name and change its own active hours and default wake cadence.
 
 ## Mission Control skills
 
 On a new installation, Mission Control enables its shipped skills for Claude Code, Codex,
-and Pi sessions it starts or resumes, and for Gemini sessions on Antigravity while the Gemini preview
-is on. In Settings → Skills, switch off the whole catalog or individual skills, or turn on
+Pi and (while the default-on `gemini-integration` flag is on) Gemini sessions on Antigravity
+it starts or resumes. In Settings → Skills, switch off the whole catalog or individual skills, or turn on
 **Also install for sessions Mission Control didn't start** to include sessions you start yourself.
 The Mockups rollout enables that row once for existing installations, preserving the master
 switch. Later opt-outs stay in force after updates.
@@ -385,6 +385,8 @@ Evidence readiness allows six total evidence attempts in workflow round 1 and th
 round, with applicable evidence carried forward between submissions. Canonical criterion IDs bind
 claims directly; authors can replace or withdraw claims without losing prior proof. Duplicate
 valid coverage produces a warning while missing or invalid proof still blocks readiness.
+To free space in the 384 KiB text tray, pass obsolete staged text IDs in
+`withdrawClientItemIds` alongside new evidence and any claim updates.
 You can retry failed criterion mapping from the dashboard. See
 [workflow evidence recovery](docs/workflows.md) for retry and recovery behavior.
 
@@ -403,6 +405,10 @@ and `trigger_workflow_action` grants rounds, cancels, retries, restarts, and per
 dashboard recovery actions. Sessions can control their own workflows by default. Access to another
 session's workflows requires the operator's **Control other sessions** opt-in on the caller.
 Signed session identity, existing server checks, and explicit acknowledgements still apply.
+Behind the **Workflow authoring through MCP** preview, the `workflow_library` tool also lets a
+session read the workflow library and edit workflow drafts, Personas and Session Actions through
+the Library's own checks, with every write audited; see
+[Workflow authoring through MCP](docs/workflows.md#workflow-authoring-through-mcp).
 
 ![Mission Control workflow run](docs/images/workflows.png)
 
@@ -567,10 +573,10 @@ setting in the app or use the environment variable as a process-level fallback:
 | --- | --- | --- | --- | --- |
 | Claude | `sdk`, `print` | `llm.claudeTransport` | `MISSION_CLAUDE_TRANSPORT` | `sdk` |
 | Codex | `exec`, `sdk` | `llm.codexTransport` | `MISSION_CODEX_TRANSPORT` | `exec` |
-| Gemini (preview) | `headless`, `sdk` | `llm.geminiTransport` | `MISSION_GEMINI_TRANSPORT` | `headless` |
+| Gemini | `headless`, `sdk` | `llm.geminiTransport` | `MISSION_GEMINI_TRANSPORT` | `headless` |
 
 Gemini is offered as an offline provider (`MISSION_LLM_RUNNER=gemini`, or per job in
-**Settings > Models**) only while the `gemini-integration` preview flag is on. Turning the flag
+**Settings > Models**) while the default-on `gemini-integration` flag is on. Turning the flag
 off keeps every saved Gemini choice and runs the next provider down instead. The `sdk` transport
 reads `GEMINI_API_KEY` or Vertex AI settings from Mission Control's environment; Mission Control
 never prompts for or stores Google credentials.

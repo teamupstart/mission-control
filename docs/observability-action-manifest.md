@@ -23,6 +23,31 @@ flag](workflows.md#recovery-from-a-session) adds no route and no action: `recove
 a read on `get_workflow_run`, and each runnable choice carries the request that action takes. The hidden
 note and the question's withdrawal are not operator actions and emit no `mission.action.result`.
 
+## Workflow library MCP operations
+
+One route, `POST /mcp/workflow-library`, carries every operation of the `workflow_library` MCP
+tool, so a route-keyed manifest cannot name its actions. The route is listed in
+`ACTION_EXCLUSIONS`, and [`WORKFLOW_LIBRARY_ACTIONS`](../src/shared/workflow-library-mcp.ts) maps
+each write operation to the action the Library's own route of the same write records. The route
+records that action itself, once per write, applied or refused after its input parsed, with the
+surface `mcp` and an `agent` actor the daemon established from the signed session credential.
+Reads, `describe` and `validate` record none. See
+[Workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp).
+
+| Operation | Action | Feature |
+| --- | --- | --- |
+| `create_workflow`, `duplicate_workflow` | `workflow.create` | workflow |
+| `update_workflow` | `workflow.edit` | workflow |
+| `delete_workflow` | `workflow.delete` | workflow |
+| `archive_workflow` | `workflow.archive` | workflow |
+| `restore_workflow` | `workflow.unarchive` | workflow |
+| `create_persona` | `persona.create` | persona |
+| `update_persona`, `set_persona_repository_access` | `persona.edit` | persona |
+| `archive_persona` | `persona.archive` | persona |
+| `create_session_action` | `library.action_create` | library |
+| `update_session_action` | `library.action_edit` | library |
+| `archive_session_action` | `library.action_archive` | library |
+
 ## Earlier owners and explicit exclusions
 
 [`ACTION_EXCLUSIONS`](../src/shared/telemetry-sources/action-exclusions.ts) records each excluded mutation's method, endpoint and reason or existing phase owner. This includes earlier session/dispatch/telemetry observations, read-only handshakes, heartbeats and typing signals. The manifest test checks exclusions alongside the primary and Phase 4 registries, so every daemon mutation has exactly one declared owner or exclusion. An exclusion may also name a registered read that a feature keeps out of telemetry, such as `GET /api/achievements`; the test accepts a claim on any registered route.

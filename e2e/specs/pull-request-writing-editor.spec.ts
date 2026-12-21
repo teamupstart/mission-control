@@ -5,6 +5,7 @@ import { PULL_REQUEST_WRITING_MAX_BYTES } from "../../src/shared/pull-request-wr
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { seedRepo } from "../fixtures/daemon.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import { connect, dispatch } from "../fixtures/session-control.ts";
 import { expect, test } from "../fixtures/test.ts";
 
@@ -31,27 +32,20 @@ async function openEditor(page: Page, baseURL: string) {
 }
 
 async function togglePreview(page: Page, baseURL: string, enable: boolean) {
-  await page.goto(`${baseURL}/#/settings/feature-flags`);
+  await openFeatureFlagsAdvanced(page, baseURL);
   const toggle = page.getByRole("button", { name: /^Pull request writing instructions:/ });
-  await expect(toggle).toHaveAttribute("aria-pressed", String(!enable));
-  await toggle.click();
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-pressed")) !== String(enable)) {
+    await toggle.click();
+  }
   await expect(toggle).toHaveAttribute("aria-pressed", String(enable));
 }
 
-test("Settings search for SKILL.md offers a jump to the editor only with its preview enabled", async ({ dashboard, daemon }) => {
+test("Settings search for SKILL.md offers a jump to the editor by default and hides it when disabled", async ({ dashboard, daemon }) => {
   const palette = dashboard.getByRole("dialog", { name: "Search everything" });
   const search = palette.getByRole("combobox", { name: "Search everything" });
   const result = palette.getByRole("option", { name: /^Pull request writing instructions, setting/ });
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
-  await dashboard.keyboard.press("Meta+k");
-  await search.fill("Always create draft PRs");
-  await expect(palette.getByRole("option", { name: /^Always create draft PRs, setting/ })).toBeVisible();
-  await search.fill("SKILL.md");
-  await expect(result).toHaveCount(0);
-  await search.press("Escape");
-  await expect(palette).toBeHidden();
-
-  await togglePreview(dashboard, daemon.baseURL, true);
   await dashboard.keyboard.press("Meta+k");
   await search.fill("SKILL.md");
   await expect(result).toBeVisible();
@@ -62,6 +56,16 @@ test("Settings search for SKILL.md offers a jump to the editor only with its pre
   await expect(editor).toHaveClass(/settings-flash/);
   await editor.getByText(editorTitle, { exact: true }).click();
   await expect(editor.getByRole("textbox", { name: "Instruction Markdown" })).toHaveValue(/For Humans/);
+
+  await togglePreview(dashboard, daemon.baseURL, false);
+  await dashboard.goto(`${daemon.baseURL}/#/fleet`);
+  await dashboard.keyboard.press("Meta+k");
+  await search.fill("Always create draft PRs");
+  await expect(palette.getByRole("option", { name: /^Always create draft PRs, setting/ })).toBeVisible();
+  await search.fill("SKILL.md");
+  await expect(result).toHaveCount(0);
+  await search.press("Escape");
+  await expect(palette).toBeHidden();
 });
 
 test("keeps the disclosure open and the draft intact when the Skills catalog arrives", async ({ dashboard, daemon }) => {
@@ -95,8 +99,7 @@ test("keeps the disclosure open and the draft intact when the Skills catalog arr
 test("imports and previews Markdown locally, saves a personal copy for signed drafts in both repositories, and restores shipped instructions", async ({ dashboard, daemon }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/skills`);
   await expect(dashboard.getByRole("checkbox", { name: "Always create draft PRs" })).toBeVisible();
-  await expect(dashboard.getByText(editorTitle, { exact: true })).toHaveCount(0);
-  await togglePreview(dashboard, daemon.baseURL, true);
+  await expect(dashboard.getByText(editorTitle, { exact: true })).toBeVisible();
   const markdown = await openEditor(dashboard, daemon.baseURL);
   const shipped = await markdown.inputValue();
   expect(shipped).toContain("For Humans");

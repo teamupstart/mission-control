@@ -68,7 +68,7 @@ const tmux = fakeMultiplexer({
 });
 const focusTerminals = {
   ...configuredTerminalDeps,
-  multiplexers: { tmux, herdr: fakeMultiplexer({ id: "herdr" }), cmux: fakeMultiplexer({ id: "cmux" }) },
+  multiplexers: { tmux, herdr: fakeMultiplexer({ id: "herdr" }), "herdr-app": fakeMultiplexer({ id: "herdr-app" }), cmux: fakeMultiplexer({ id: "cmux" }) },
   emulators: { ...configuredTerminalDeps.emulators, wezterm: fakeIterm, ghostty: fakeIterm, iterm: fakeIterm },
   installed: () => true,
 };
@@ -453,7 +453,8 @@ test("a draft missing its words or its repository is refused and kept", async ()
 
   const noRepo = await confirm(draft.draftId, "backlog");
   assert.equal(noRepo.status, 400);
-  assert.equal((await noRepo.json() as any).error, "the task needs a repo");
+  // Cloning is on by default, so the refusal says how to get a repository.
+  assert.equal((await noRepo.json() as any).error, 'the task needs a repo: clone one with "mctl clone owner/name", or start Claude Code in a checkout');
   assert.equal((await post("/dispatch/drafts/" + draft.draftId, { sessionId: "s1", repo })).status, 200, "kept");
   assert.equal((await confirm(draft.draftId, "backlog")).status, 200);
 });
@@ -583,7 +584,7 @@ test("a startup registration with matching versions returns the daemon's counts 
   const expected = (menuOffered: boolean) =>
     dispatchBannerPlain({ harness: "claude", global: first.global!, menuOffered, versionMismatch: false })[0];
   assert.equal(first.banner![0], expected(true), "the banner shows the global counts and the launcher decision");
-  assert.doesNotMatch(first.banner![0]!, /\/mission-dispatch/);
+  assert.doesNotMatch(first.banner![0]!, /\/mission-control-dispatch/);
   const again = shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg()).json());
   assert.equal(again.offerLauncher, false);
   assert.equal(again.banner![0], expected(false));
@@ -850,4 +851,34 @@ test("a model update that overlaps a kind change is never stored against an agen
   assert.ok([200, 409].includes(kindChange.status) && [200, 409].includes(modelChange.status), "a stale check is refused to retry, never a server error");
   const after = await (await post("/dispatch/drafts/" + body.draftId, { sessionId: "s1", words: "y" })).json() as Record<string, unknown>;
   assert.ok(after.model === undefined || after.model === "claude-sonnet-5-5");
+});
+
+test("with cloning available, the repository refusal says how to get one, indexed repositories or not", async () => {
+  const { setRepoIndexConfig } = await import("../src/server/repo-index.ts");
+  const { invalidateReposCache, listReposScan } = await import("../src/server/repos.ts");
+  const ws = realpathSync(mkdtempSync(join(home, "ws-clone-")));
+  setRepoIndexConfig({ directories: [{ path: ws }] });
+  invalidateReposCache();
+  await register("s1", plain);
+  const refused = async (): Promise<unknown> => {
+    const draft = (await createDraft({ kind: "ship", words: "x", workflowId: "none" })).body;
+    const answer = await confirm(draft.draftId, "backlog");
+    assert.equal(answer.status, 400);
+    return (await answer.json() as any).error;
+  };
+  try {
+    // The flag is untouched (the default is on): the sentence says how to get a repository.
+    assert.equal(await refused(), 'the task needs a repo: clone one with "mctl clone owner/name", or start Claude Code in a checkout');
+
+    // A repository in the index and a draft that still names none: the way to get one is still said.
+    git(join(ws, "indexed"));
+    assert.equal((await listReposScan({ rescan: true })).repos.length, 1);
+    assert.equal(await refused(), 'the task needs a repo: clone one with "mctl clone owner/name", or start Claude Code in a checkout');
+
+    // An explicit off stays off: the short sentence, whatever is indexed.
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "repository-clone", enabled: false });
+    assert.equal(await refused(), "the task needs a repo");
+  } finally {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "repository-clone", enabled: true });
+  }
 });

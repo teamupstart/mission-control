@@ -1,4 +1,5 @@
 import { useContext, useEffect, useMemo, useRef } from "react";
+import { Sparkles } from "lucide-react";
 
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { MAX_LEVEL } from "@shared/achievements.ts";
@@ -6,6 +7,7 @@ import { VOICE_FLAG } from "@shared/voice.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { useUiConfig } from "../lib/uiConfig.ts";
+import { Icon } from "../components/Icon.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { useAchievements } from "./store.ts";
 import { AchievementEmblem } from "./AchievementEmblem.tsx";
@@ -112,7 +114,9 @@ function GroupSection({ group, target }: { group: AchievementGroupModel; target:
 function OffState(): React.JSX.Element {
   return (
     <div className="workflow-empty achievements-off">
-      <span className="workflow-empty-mark achievements-off-mark" aria-hidden>✦</span>
+      <span className="workflow-empty-mark achievements-off-mark" aria-hidden="true">
+        <Icon icon={Sparkles} size="lg" />
+      </span>
       <p>
         Achievements are off. Progress is still tracked on this machine.{" "}
         <Tooltip label="Turn achievements back on in Settings">

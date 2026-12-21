@@ -21,7 +21,7 @@ import {
   PROMPTED_DECISION_GAP_PATH_MAX,
   PROMPTED_DECISION_SUMMARY_MAX,
 } from "@shared/protocol.ts";
-import { taskCompletionContract } from "@shared/task-completion.ts";
+import { taskCompletionContract, workflowEvidenceRegistrationRequired } from "@shared/task-completion.ts";
 import { planPublicationStillCurrent, withPlanPublicationGuard } from "./plan-publication.ts";
 import { recordCompletionDecision } from "./decision-log.ts";
 import type {
@@ -48,6 +48,7 @@ import {
   flushPendingSpend,
   loadSpendOutbox,
   sweepSpendOutbox,
+  withForemanLiveSettlement,
 } from "./client.ts";
 import { setLlmSpendSink } from "../llm/spend.ts";
 import { ForemanHealthTracker, ForemanHealthPublisher } from "./health.ts";
@@ -84,6 +85,7 @@ import {
   hasPane,
   inFlightItem,
   planFromVerify,
+  queueDrained,
   reconcileGaps,
   tickTargets,
 } from "./queue-machine.ts";
@@ -127,7 +129,8 @@ import { BacklogPlannerCircuit } from "./planner-circuit.ts";
 import { verifyItem } from "./queue-verify.ts";
 import type { RegisteredEvidenceInput, RegisteredEvidenceItem } from "./queue-prompt.ts";
 import type { StandardsBundle } from "../standards.ts";
-import { DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
+import { configureLlmAdmission, DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
+import { LiveRunDraining } from "../live-run.ts";
 import { configureClaudeRunnerTransport } from "../llm/claude.ts";
 import { configureCodexRunnerTransport } from "../llm/codex.ts";
 import { configureGeminiRunnerTransport } from "../llm/gemini.ts";
@@ -147,12 +150,18 @@ import {
   tryWorkflowCompletionClaim,
 } from "./workflow-claim.ts";
 import { operatorAnswersDigest } from "../workflows/operator-answers.ts";
-import { automaticWrapupBlock, diffChangedPaths as changedPaths, diffReviewPaths } from "./wrapup-eligibility.ts";
+import {
+  automaticWrapupBlock,
+  diffChangedPaths as changedPaths,
+  diffReviewPaths,
+  kindRequiresExplicitWorkflow,
+} from "./wrapup-eligibility.ts";
 import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
 import { draftProposedIntent, intentDraftFallback } from "./intent-draft.ts";
-import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { unstartedAdmitsChat, type WorkflowUnstartedView } from "@shared/workflow-unstarted.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { IntentMismatchTrigger } from "@shared/intent.ts";
 import {
@@ -392,6 +401,7 @@ function noteDecisionLogWrite(error: string | null): void {
 const WORKER_ID = `${process.pid}-${randomUUID().slice(0, 8)}`;
 /** Whether we currently hold the worker lease. Owned by the renewal timer. */
 let isLeader = false;
+let foremanDraining = false;
 
 /**
  * Renew the lease on a BACKGROUND TIMER, not from the loop. This is the
@@ -413,6 +423,7 @@ function startLeaseRenewal(client: ForemanClient): void {
     // A daemon we cannot reach means we CANNOT claim leadership: assuming it
     // because the ask failed is exactly how two workers end up draining the queue.
     isLeader = r?.leader ?? false;
+    if (r) foremanDraining = r.liveRun === "draining";
     if (was && !isLeader) log("lost the lease - standing by");
     if (!was && isLeader) log("acquired the lease - this worker is the leader");
     // A heartbeat republishes even unchanged diagnostics after a daemon restart.
@@ -422,11 +433,21 @@ function startLeaseRenewal(client: ForemanClient): void {
   setInterval(() => void beat(), LEASE_RENEW_MS).unref?.();
 }
 
+async function runAdmittedForemanWork<T>(client: ForemanClient, run: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+  try {
+    return await client.runWithLiveAdmission(WORKER_ID, run);
+  } catch (error) {
+    if (error instanceof LiveRunDraining) foremanDraining = true;
+    throw error;
+  }
+}
+
 async function main(): Promise<void> {
   // A standalone Foreman has no Electron parent to enrich its environment. Initialize the
   // same contract before any model runner can resolve or launch an agent CLI.
   await initializeExecutableEnvironment();
   const client = new ForemanClient();
+  configureLlmAdmission((run) => runAdmittedForemanWork(client, run));
   healthPublisher = new ForemanHealthPublisher(workerHealth, async (snapshot) => {
     if (!isLeader) throw new Error("not the Foreman leader");
     await client.reportHealth(WORKER_ID, snapshot);
@@ -547,17 +568,17 @@ async function main(): Promise<void> {
     // workers double-answering a needs-you prompt is a real harm too, and
     // pendingStillLive narrows that window without closing it (both can pass the
     // re-check and then both send).
-    if (!isLeader) {
+    if (!isLeader || foremanDraining) {
       await sleep(IDLE_MS);
       continue;
     }
 
     // Once per pass, over HTTP like every other read: the worker never opens SQLite. An unread
     // flag is off, which is today's behaviour.
+    const flags = await client.featureFlags().catch(() => null);
     const previews: PassPreviews = {
-      editableIntent: await client.featureFlags()
-        .then((flags) => flags !== null && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, flags))
-        .catch(() => false),
+      editableIntent: flags !== null && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, flags),
+      workflowAutoSubmit: flags !== null && resolveFeatureFlag(WORKFLOW_AUTO_SUBMIT_FLAG_ID, flags),
     };
 
     let targets: Session[] = [];
@@ -594,12 +615,14 @@ async function main(): Promise<void> {
     // exactly backwards: the pass where the whole fleet is quiet is the pass most likely
     // to have capacity to launch into.
     try {
-      if (await workerHealth.observe({ operation: "autopilot" }, () => runBacklogAutopilot(client, cfg))) advanced = true;
+      if (await workerHealth.observe({ operation: "autopilot" }, () =>
+        withForemanLiveSettlement(() => runBacklogAutopilot(client, cfg)))) advanced = true;
     } catch (err) {
-      log(`backlog autopilot failed (${String(err)})`);
+      if (!(err instanceof LiveRunDraining)) log(`backlog autopilot failed (${String(err)})`);
     } finally {
       await publishBacklogPlannerHealth(client);
     }
+    if (foremanDraining) continue;
 
     // A fleet-level loop over external engine halts. The Conductor switch is independent of
     // backlog autopilot, but the worker lease and Foreman's own master switch still gate it.
@@ -634,11 +657,23 @@ async function main(): Promise<void> {
     // ownership/current-state check immediately before delivery and remains unknown on a
     // lost response, so a worker restart cannot turn uncertainty into a double-send.
     try {
-      const recovered = await workerHealth.observe({ operation: "ship-recovery" }, () => runShipShepherd(client, cfg, nudgedThisPass, previews));
+      const recovered = await workerHealth.observe({ operation: "ship-recovery" }, () =>
+        withForemanLiveSettlement(() => runShipShepherd(client, cfg, nudgedThisPass, previews)));
       for (const id of recovered) nudgedThisPass.add(id);
       if (recovered.size > 0) advanced = true;
     } catch (err) {
-      log(`pre-PR ship recovery failed (${String(err)})`);
+      if (!(err instanceof LiveRunDraining)) log(`pre-PR ship recovery failed (${String(err)})`);
+    }
+
+    // Beside the shepherd, the unstarted-workflow net's due-time pass: a bound workflow whose
+    // countdown ran out is submitted through the daemon's claim route, which re-checks everything
+    // and wins only the record the shepherd's send armed. It never types into a pane.
+    try {
+      const submitted = await workerHealth.observe({ operation: "ship-recovery" }, () => runUnstartedAutoSubmit(client, cfg, previews, nudgedThisPass));
+      for (const id of submitted) nudgedThisPass.add(id);
+      if (submitted.size > 0) advanced = true;
+    } catch (err) {
+      log(`unstarted-workflow auto-submit failed (${String(err)})`);
     }
 
     if (targets.length === 0) {
@@ -657,11 +692,13 @@ async function main(): Promise<void> {
       } catch {
         break;
       }
-      if (!cfg.enabled || !isLeader) break;
+      if (!cfg.enabled || !isLeader || foremanDraining) break;
 
       try {
-        if (await workerHealth.observe({ operation: "session", session }, () => processTarget(client, cfg, session, reviews, nudgedThisPass, previews))) advanced = true;
+        if (await workerHealth.observe({ operation: "session", session }, () =>
+          withForemanLiveSettlement(() => processTarget(client, cfg, session, reviews, nudgedThisPass, previews)))) advanced = true;
       } catch (err) {
+        if (err instanceof LiveRunDraining) break;
         log(`error processing ${session.name} (${session.id}): ${String(err)}`);
       }
       await sleep(BETWEEN_MS);
@@ -1379,10 +1416,87 @@ async function readReviewFindings(
  */
 export interface PassPreviews {
   editableIntent: boolean;
+  /**
+   * The `foreman-workflow-auto-submit` preview: the unstarted-workflow net's continuation and its
+   * due-time submit. Absent is off.
+   */
+  workflowAutoSubmit?: boolean;
 }
 
 /** Every preview off: today's behaviour, for a caller that read no flags. */
-export const PREVIEWS_OFF: PassPreviews = Object.freeze({ editableIntent: false });
+export const PREVIEWS_OFF: PassPreviews = Object.freeze({ editableIntent: false, workflowAutoSubmit: false });
+
+/** The unstarted-workflow views by session, for one pass. */
+export type UnstartedViews = ReadonlyMap<string, WorkflowUnstartedView>;
+
+const NO_UNSTARTED_VIEWS: UnstartedViews = new Map();
+
+/**
+ * Read the daemon's unstarted-workflow views once, when the net can act at all: the preview on and
+ * the setting on. Any failed read is no views, which sends no continuation and claims nothing.
+ */
+async function readUnstartedViews(
+  client: ForemanClient,
+  cfg: Pick<ForemanConfig, "autoSubmitUnstartedWorkflows">,
+  previews: PassPreviews,
+): Promise<UnstartedViews> {
+  if (!previews.workflowAutoSubmit || cfg.autoSubmitUnstartedWorkflows === false) return NO_UNSTARTED_VIEWS;
+  const views = await client.workflowUnstartedViews().catch(() => null);
+  if (!views || views === "disabled") return NO_UNSTARTED_VIEWS;
+  return new Map(views.map((view) => [view.sessionId, view]));
+}
+
+/**
+ * Submit every bound workflow whose countdown ran out, once, through the daemon's claim route.
+ *
+ * The view is advisory: it picks which sessions to ask about. The daemon recomputes the
+ * classification, re-reads Foreman's authority, the flag, the setting and the Hold, requires the
+ * session settled idle, and wins only an `armed` record, so a replay after a lost response
+ * answers with the run it already started. A refusal is logged once per session, episode,
+ * generation and code, because the next pass asks again.
+ */
+async function runUnstartedAutoSubmit(
+  client: ForemanClient,
+  cfg: ForemanConfig,
+  previews: PassPreviews,
+  alreadyTouched: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const submitted = new Set<string>();
+  if (cfg.mode !== "live") return submitted;
+  const views = await readUnstartedViews(client, cfg, previews);
+  const now = Date.now();
+  for (const view of views.values()) {
+    const result = view.result;
+    if (!result || alreadyTouched.has(view.sessionId)) continue;
+    if (result.mode !== "auto" || !result.armed || result.heldAt !== null || result.dueAt === null || result.dueAt > now) continue;
+    const expected = {
+      bindingId: result.bindingId,
+      workflowVersionId: result.workflowVersionId,
+      episodeKey: result.episodeKey,
+      generation: result.generation,
+    };
+    const claimed = await client.claimUnstartedWorkflow(view.sessionId, expected);
+    const key = `${view.sessionId}:${result.episodeKey}:${result.generation}`;
+    if (claimed.ok) {
+      unstartedRefusalsLogged.delete(key);
+      submitted.add(view.sessionId);
+      log(`${view.sessionId}: auto-submitted ${result.workflowName} v${result.workflowVersion} (${result.cause}), run ${claimed.runId}${claimed.idempotent ? " (already started)" : ""}`);
+      continue;
+    }
+    const code = claimed.code ?? `http_${claimed.status}`;
+    if (unstartedRefusalsLogged.get(key) !== code) {
+      unstartedRefusalsLogged.set(key, code);
+      log(`${view.sessionId}: unstarted-workflow auto-submit refused (${code}: ${claimed.error})`);
+    }
+  }
+  for (const key of unstartedRefusalsLogged.keys()) {
+    if (!views.has(key.slice(0, key.indexOf(":")))) unstartedRefusalsLogged.delete(key);
+  }
+  return submitted;
+}
+
+/** The last refusal code logged per session, episode and generation, so a repeated refusal logs once. */
+const unstartedRefusalsLogged = new Map<string, string>();
 
 /** One gap as a card line: its path, when it names one, and what is missing. */
 function intentGapLine(gap: { path?: string | null; detail: string }): string {
@@ -1493,6 +1607,7 @@ interface ShipRecoveryCandidate {
   diff: SessionDiff;
   decision: Exclude<ShipShepherdDecision, { kind: "skip" }>;
   workflowEvidenceEligible: boolean;
+  artifactAggregateBlocked?: boolean;
 }
 
 /** Resolve the worker's advisory recovery snapshot through one shared set of reads. */
@@ -1502,6 +1617,8 @@ async function resolveShipRecoveryCandidate(
   session: Session,
   sessions: Session[],
   deliveryRoute: ShipRecoveryDeliveryRoute,
+  /** The pass's unstarted-workflow views; empty when the net is off. */
+  views: UnstartedViews = NO_UNSTARTED_VIEWS,
 ): Promise<ShipRecoveryCandidate | null> {
   const task = session.task;
   if (!task) return null;
@@ -1512,7 +1629,10 @@ async function resolveShipRecoveryCandidate(
     const publication = await client.planPublicationContext(session.id).catch(() => null);
     planStartsWorkflow = planStartsWorkflowOnCompletion(task, publication);
   }
-  if (!heldGapRecoveryApplies(task.kind, planStartsWorkflow)) return null;
+  const unstarted = views.get(session.id) ?? null;
+  if (!heldGapRecoveryApplies(task.kind, planStartsWorkflow) && !unstartedAdmitsChat(task.kind, unstarted?.autoBound ?? false)) {
+    return null;
+  }
 
   // Queue and Workflow are durable owners outside the card snapshot. Failure to read
   // either holds this candidate: missing evidence can never become permission to type.
@@ -1539,12 +1659,14 @@ async function resolveShipRecoveryCandidate(
     humanOwnsSession: shipRecoveryHumanOwnsSession(session, sessions),
     workflowOwnsSession: activeWorkflowOwnsSession(workflowRuns),
     workflowEvidenceEligible: evidence.registrationEligible,
+    artifactAggregateBlocked: evidence.artifactAggregateBlocked,
     hasTaskOwnedOpenPr: followupPrs(session).length > 0,
     planStartsWorkflowOnCompletion: planStartsWorkflow,
     diffHasChanges: diff.filesChanged > 0 || diff.insertions > 0 || diff.deletions > 0,
     featureEnabled: cfg.keepShipTasksMoving,
     mayActLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
     recoveryMinutes: cfg.shipRecoveryMinutes,
+    unstarted,
     now: Date.now(),
   };
   const decision = deliveryRoute === "immediate-held"
@@ -1553,6 +1675,7 @@ async function resolveShipRecoveryCandidate(
   return decision.kind === "skip" ? null : {
     session, task, queue, diff, decision,
     workflowEvidenceEligible: evidence.registrationEligible,
+    artifactAggregateBlocked: evidence.artifactAggregateBlocked,
   };
 }
 
@@ -1565,6 +1688,7 @@ async function runShipShepherd(
   const touched = new Set<string>();
   const sessions = await client.sessions().catch(() => null);
   if (!sessions) return touched;
+  const views = await readUnstartedViews(client, cfg, previews);
   const liveNoteKeys = new Set(sessions.map(noteKeyOf));
   for (const [key, failure] of shipRecoveryReviewFailures) {
     if (!liveNoteKeys.has(failure.noteKey)) shipRecoveryReviewFailures.delete(key);
@@ -1581,6 +1705,7 @@ async function runShipShepherd(
       session,
       sessions,
       "shepherd",
+      views,
     );
     if (!candidate) continue;
     const { task, queue, diff } = candidate;
@@ -1621,6 +1746,7 @@ async function runShipShepherd(
               standardsTruncated: standards.truncated,
               completionContract: taskCompletionContract(task.kind, task.workflowId !== null, task.planPolicy?.storage)!,
               workflowEvidenceEligible: candidate.workflowEvidenceEligible,
+              artifactAggregateBlocked: candidate.artifactAggregateBlocked,
               idleMinutes: (Date.now() - (session.lastActivity ?? session.firstSeen)) / 60_000,
               priorRecoverySummary: queue?.promptedRecovery?.payloadSummary ?? null,
             }, ...roleModelOptions(cfg, "review")), "ship-recovery");
@@ -1751,6 +1877,7 @@ async function deliverShipRecovery(
     || !freshQueue
     || !freshEvidence
     || freshEvidence.registrationEligible !== candidate.workflowEvidenceEligible
+    || freshEvidence.artifactAggregateBlocked !== candidate.artifactAggregateBlocked
     || !isLeader
     || !freshCfg.enabled
     || !freshCfg.keepShipTasksMoving
@@ -2026,6 +2153,7 @@ function reasonLabel(reason: Exclude<ShipShepherdDecision, { kind: "skip" }>["re
     case "idle_ambiguous": return "ambiguous idle checkout";
     case "direct_handoff_missing_pr": return "missing direct-handoff PR";
     case "verification_failed": return "verification failure";
+    case "workflow_unstarted": return "unstarted bound workflow";
   }
 }
 
@@ -2062,6 +2190,96 @@ async function sweepOrphanedQueues(client: ForemanClient): Promise<void> {
 }
 
 /**
+ * Whether an active Foreman Complete binding stands in for this session's explicit Workflow
+ * (`AutomaticWrapupInput.automaticBinding`).
+ *
+ * The console bind chip attaches a binding in the workflow store and never writes
+ * `task.workflowId`, so a chip-bound chat or resident task reads as "no explicit Workflow"
+ * from the task row alone and was retired as human-ended before its Workflow could start.
+ * The daemon's publication-ownership answer is the one place that sees the binding, and it
+ * is the same read the plan path already makes.
+ *
+ * Answers `bound: false` without a read for every kind that does not need one, and for a task
+ * that already selected a Workflow, so only an unselected chat or resident pays for the request.
+ * Answers `unreadable` with its reason when ownership cannot be read: the daemon's own reason for
+ * a paused, orphaned or unreadable binding, or the failed request's error. Those need different
+ * fixes, so the reason is kept for the log. A `human_ended` block CONSUMES the completion, so
+ * every caller holds on `unreadable` and asks again next tick rather than retiring a completion
+ * whose binding might still own it.
+ */
+export type AutomaticBindingAnswer = { bound: boolean } | { unreadable: string };
+
+export async function automaticBindingFor(
+  client: Pick<ForemanClient, "planPublicationContext">,
+  session: Pick<Session, "id" | "task">,
+): Promise<AutomaticBindingAnswer> {
+  const task = session.task;
+  if (!task || !kindRequiresExplicitWorkflow(task.kind) || task.workflowId !== null) return { bound: false };
+  const read = await client.planPublicationContext(session.id).then(
+    (context) => ({ context }),
+    (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+  );
+  if ("error" in read) return { unreadable: `the ownership read failed (${read.error})` };
+  if (read.context.owner === "unavailable") return { unreadable: read.context.reason };
+  return { bound: read.context.owner === "workflow" && read.context.triggerMode === "foreman_complete" };
+}
+
+/**
+ * Whether this session's active binding is a Foreman Complete one that a review-artifact retire
+ * would leave waiting (`PromptedCompletionDecision.bindingPending`), for any task kind. Null when
+ * the ownership read failed. A paused or orphaned binding answers false: it starts nothing either
+ * way, and its own ownership notice is how the operator learns about it.
+ */
+export async function bindingPendingFor(
+  client: Pick<ForemanClient, "planPublicationContext">,
+  session: Pick<Session, "id">,
+): Promise<boolean | null> {
+  const context = await client.planPublicationContext(session.id).catch(() => null);
+  if (!context) return null;
+  return context.owner === "workflow" && context.triggerMode === "foreman_complete";
+}
+
+/** True only for an answer that names an active Foreman Complete binding. */
+function boundAnswer(answer: AutomaticBindingAnswer): boolean {
+  return "bound" in answer && answer.bound;
+}
+
+/** The reason a binding answer could not be read, or null when it was. */
+function unreadableReason(answer: AutomaticBindingAnswer): string | null {
+  return "unreadable" in answer ? answer.unreadable : null;
+}
+
+/**
+ * Whether a direct-ship latch must prove, in the daemon's own write, that no binding owns the
+ * session.
+ *
+ * A chat or resident can reach direct shipping only through an explicit Workflow, and a chip
+ * binding is one. The worker's reads of that binding are observations, not locks: a binding
+ * attached after the last read would otherwise get the direct-ship instruction typed beside
+ * it. Sending `owner: "skill"` makes the consume statement refuse the latch whenever any
+ * non-archived binding exists for the note (`consumePromptedGeneration` in `db.ts`), so a
+ * refused write types nothing. Only the direct-ship write carries it: a held consume records
+ * no handoff and must not be refused for a binding.
+ */
+function directShipNeedsUnboundOwner(session: Pick<Session, "task">, plan: "auto-wrapup" | "hold"): boolean {
+  return plan === "auto-wrapup" && kindRequiresExplicitWorkflow(session.task?.kind);
+}
+
+/** Logs a held binding read once per completed generation rather than once per tick. */
+const bindingHolds = new PromptedHoldLog();
+
+function noteBindingHold(session: Session, live: readonly Session[], reason: string | null): void {
+  bindingHolds.retainOnly(new Set(live.map((s) => s.agentSessionId ?? s.id)));
+  const key = session.agentSessionId ?? session.id;
+  if (reason === null) {
+    bindingHolds.forget(key);
+    return;
+  }
+  if (!bindingHolds.shouldLog(key, session.workCycle?.generation ?? 0)) return;
+  log(`${session.name}: automatic wrap-up held - the workflow binding's ownership could not be read: ${reason}`);
+}
+
+/**
  * The evidence read a drained queue's completion takes before any card or Workflow claim.
  *
  * The pure machines catch durable task kind and explicit output contracts before reaching
@@ -2077,6 +2295,7 @@ export async function drainCompletionEvidence(
   cfg: Pick<ForemanConfig, "skipScoutWrapup" | "skipReviewArtifactWrapup">,
   session: Pick<Session, "id" | "task">,
   objective: string | null,
+  automaticBinding: boolean,
 ): Promise<{ diff: SessionDiff | null; transcriptAnchor: number | null; block: AutomaticWrapupBlock | null }> {
   const [diff, transcriptAnchor] = await Promise.all([
     client.diff(session.id).catch(() => null),
@@ -2085,6 +2304,7 @@ export async function drainCompletionEvidence(
   const block = automaticWrapupBlock({
     taskKind: session.task?.kind ?? null,
     workflowId: session.task?.workflowId ?? null,
+    automaticBinding,
     objective,
     // A truncated patch is not a complete file list. Treating its visible prefix as
     // exhaustive could hide a later source file and incorrectly classify a mixed change.
@@ -2180,6 +2400,11 @@ async function processTarget(
   const goalRead = await client.goal(fresh.id).then((goal) => ({ goal }), () => null);
   const intent = goalRead?.goal ?? null;
   const actions = queueActions(client, cfg, resolvedSessionIntent(intent));
+  // Only the drained-queue wrap-up reads the binding, so only a drained queue pays for it.
+  const bindingAnswer: AutomaticBindingAnswer = queueDrained(queue.items) && queue.wrapupAskedAt === null
+    ? await automaticBindingFor(client, fresh)
+    : { bound: false };
+  const automaticBinding = boundAnswer(bindingAnswer);
 
   const action = decideQueueTick({
     session: fresh,
@@ -2189,6 +2414,7 @@ async function processTarget(
     cfg: qcfg,
     mayActLive: foremanMayActLive(cfg, fresh.cwd, fresh.repoRoot),
     now: Date.now(),
+    automaticBinding,
   });
 
   if (action.kind === "triage") {
@@ -2208,6 +2434,12 @@ async function processTarget(
   if (!goalRead && (action.kind === "ask-wrapup" || action.kind === "skip-wrapup" || action.kind === "auto-wrapup")) {
     return false;
   }
+  // An unreadable binding decides no wrap-up: a skip would consume the drain on a completion
+  // the binding may still own, and an ask or a direct instruction could race it.
+  const wrapupAction = action.kind === "ask-wrapup" || action.kind === "skip-wrapup" || action.kind === "auto-wrapup";
+  const bindingHold = wrapupAction ? unreadableReason(bindingAnswer) : null;
+  noteBindingHold(fresh, live, bindingHold);
+  if (bindingHold !== null) return false;
   if (action.kind === "ask-wrapup" || action.kind === "auto-wrapup") {
     const completionIntent = action.kind === "auto-wrapup"
       ? action.intentGuard
@@ -2217,6 +2449,7 @@ async function processTarget(
       cfg,
       fresh,
       completionIntent?.objective ?? null,
+      automaticBinding,
     );
     if (block) {
       // The same settled-idle evidence the queue machine's own retirement waits for: an
@@ -2252,6 +2485,13 @@ async function processTarget(
         log(`${fresh.name}: workflow claimed queue completion for run ${claim.result.runId}`);
         return true;
       }
+      // The binding was this chat's only explicit Workflow. Removed between the read and the
+      // claim, it leaves a human-ended task: hold, and the next tick's read retires it rather
+      // than typing a shipping instruction the operator never chose.
+      if (automaticBinding && claim.result.reason === "no_binding") {
+        log(`${fresh.name}: automatic wrap-up held - the workflow binding was removed before its claim`);
+        return false;
+      }
       if (claim.result.reason === "manual_trigger") {
         // A Manual binding is an existing operator choice. It may own PR creation itself,
         // so direct shipping must not race it on the same branch. Degrade to the Ship it?
@@ -2274,13 +2514,11 @@ async function processTarget(
     !sessionIntentMatches(await client.goal(fresh.id).catch(() => null), action.intentGuard)
   ) return false;
 
-  const outcome = await applyQueueAction(
-    actions,
-    fresh,
-    action,
-    qcfg,
-    Date.now(),
-  );
+  const apply = () => applyQueueAction(actions, fresh, action, qcfg, Date.now());
+  // Keep the grant through a delivery's receipt or the refund of a refused send.
+  const outcome = action.kind === "send" || action.kind === "resend" || action.kind === "auto-wrapup"
+    ? await runAdmittedForemanWork(client, apply)
+    : await apply();
   if (outcome.kind === "sent") log(`${fresh.name}: sent item "${oneLine(outcome.item.intent)}"`);
   else if (outcome.kind === "proposed")
     log(`${fresh.name}: drafted item "${oneLine(outcome.item.intent)}" (awaiting Approve)`);
@@ -2330,7 +2568,7 @@ function promptedEvidenceSnapshot(evidence: WorkflowSessionEvidenceList, episode
     .sort((a, b) => a.id.localeCompare(b.id))
     .map(({ updatedAt: _updatedAt, ...item }) => item);
   const excludedCount = items.length === 0 ? evidence.images.length + evidence.artifacts.length : 0;
-  return JSON.stringify([evidence.continuation, excludedCount, items]);
+  return JSON.stringify([evidence.continuation, evidence.artifactAggregateBlocked, excludedCount, items]);
 }
 
 /**
@@ -2386,6 +2624,7 @@ function promptedRegisteredEvidence(
   ].sort((a, b) => a.item.metadata.createdAt - b.item.metadata.createdAt || a.id.localeCompare(b.id));
   return {
     registrationEligible: staged.registrationEligible,
+    artifactAggregateBlocked: staged.artifactAggregateBlocked === true,
     excludedCount: staged.images.length + staged.artifacts.length - items.length,
     continuationStatus: staged.continuation?.episodeKey === episodeKey ? staged.continuation.status : undefined,
     items: items.map(({ item }) => item), totalCount: items.length, truncated: false,
@@ -2416,6 +2655,12 @@ async function refreshPromptedCandidate(
     client.goal(session.id).catch(() => null),
   ]);
   if (!queueRead) return null;
+  // Re-read, not carried: a binding detached while the verifier ran must turn a chip-bound
+  // chat back into a human-ended one here, or the no-binding claim below would fall through
+  // to direct shipping on a task the operator never sent to automatic shipping.
+  const bindingAnswer = await automaticBindingFor(client, session);
+  if (unreadableReason(bindingAnswer) !== null) return null;
+  const automaticBinding = boundAnswer(bindingAnswer);
   const current = decidePromptedWrapup({
     session,
     bucket: reportBucket(session, sessions),
@@ -2423,6 +2668,7 @@ async function refreshPromptedCandidate(
     intent,
     cfg: pcfg,
     now: Date.now(),
+    automaticBinding,
   });
   if (
     current.kind !== expected.kind ||
@@ -2478,6 +2724,15 @@ export async function processPromptedWrapup(
   // A failed read is not evidence of anything: decide nothing and retry next tick.
   const goal = await client.goal(session.id).catch(() => null);
 
+  // A chip-bound chat or resident task has no `workflowId`; its binding is its explicit
+  // Workflow. Resolved once here and handed to both eligibility asks below. An unreadable
+  // answer holds rather than letting the decision retire the completion as human-ended.
+  const bindingAnswer = await automaticBindingFor(client, session);
+  const bindingHold = unreadableReason(bindingAnswer);
+  noteBindingHold(session, live, bindingHold);
+  if (bindingHold !== null) return false;
+  const automaticBinding = boundAnswer(bindingAnswer);
+
   const candidate = decidePromptedWrapup({
     session,
     bucket: reportBucket(session, live),
@@ -2485,6 +2740,7 @@ export async function processPromptedWrapup(
     intent: goal,
     cfg: pcfg,
     now: Date.now(),
+    automaticBinding,
   });
   notePromptedHold(session, live, candidate);
   if (candidate.kind === "skip") return false;
@@ -2604,9 +2860,19 @@ export async function processPromptedWrapup(
     session,
     candidate.objective,
     cfg,
+    automaticBinding,
     diff.truncated ? null : diffReviewPaths(diff.patch),
   );
   if (block) {
+    // R2: a review-artifact retire on a session whose Foreman Complete binding is still waiting
+    // says so on the decision, which is what makes it visible as an unstarted workflow rather
+    // than a silent retire. Read for any task kind; a failed read holds and retries next tick,
+    // because the decision is written once and a missing mark would hide the workflow for good.
+    const pending = block.kind === "review_artifact" ? await bindingPendingFor(client, session) : false;
+    if (pending === null) {
+      log(`${session.name}: prompted wrap-up held - the workflow binding's ownership could not be read`);
+      return false;
+    }
     const current = await refreshPromptedCandidate(client, pcfg, candidate);
     if (
       !current ||
@@ -2614,11 +2880,12 @@ export async function processPromptedWrapup(
         outcome: "retired",
         summary: block.reason,
         gaps: [],
+        ...(pending ? { bindingPending: true as const } : {}),
       }))
     ) {
       return false;
     }
-    log(`${session.name}: prompted automatic wrap-up skipped - ${block.reason}`);
+    log(`${session.name}: prompted automatic wrap-up skipped - ${block.reason}${pending ? " (its bound workflow has not started)" : ""}`);
     return true;
   }
 
@@ -2747,8 +3014,11 @@ export async function processPromptedWrapup(
     return false;
   }
 
+  const registrationRequired = registeredEvidence && workflowEvidenceRegistrationRequired(
+    registeredEvidence.registrationEligible, registeredEvidence.artifactAggregateBlocked,
+  );
   // A clean model answer cannot turn excluded registrations into completion proof.
-  if (registeredEvidence?.registrationEligible && registeredEvidence.excludedCount &&
+  if (registrationRequired && registeredEvidence.excludedCount &&
       registeredEvidence.totalCount === 0 && !result.verdict.gaps.some(gap => gap.severity === "blocking")) {
     result.verdict.complete = false;
     result.verdict.summary = "Earlier registrations require verified evidence for the current completion contract.";
@@ -2766,9 +3036,9 @@ export async function processPromptedWrapup(
     result.verdict.complete
     && registeredEvidence
     && registeredEvidence.registrationEligible
-    && registeredEvidence.totalCount > 0
-    // A revalidated prior packet can support an ordinary clean verdict. Only registration
-    // in this episode authorizes the separate fallback for still-unverified work.
+    && (registeredEvidence.totalCount > 0 || !registrationRequired)
+    // A revalidated prior packet can support an ordinary clean verdict. The fallback
+    // needs a registration or a daemon-recorded capacity refusal in this episode.
     && registeredEvidence.continuationStatus !== "revalidated"
     && blockingGaps.length > 0
     && blockingGaps.every((gap) => gap.kind === "unverified"),
@@ -2815,6 +3085,10 @@ export async function processPromptedWrapup(
       }));
       log(`${session.name}: workflow claimed prompted completion for run ${claim.result.runId}`);
       return true;
+    }
+    if (registeredEvidence?.artifactAggregateBlocked && claim.result.reason === "no_binding") {
+      log(`${session.name}: prompted wrap-up held - the workflow owning the text refusal could not claim it`);
+      return false;
     }
     if (registeredEvidence?.continuationStatus === "revalidated" && claim.result.reason === "no_binding") {
       log(`${session.name}: prompted wrap-up held - the workflow owning the revalidated evidence could not claim it`);
@@ -2914,7 +3188,11 @@ export async function processPromptedWrapup(
         : { outcome: "held", summary: plan.why, gaps: blockingDecisionGaps(trackedDecisionGaps) },
       {
         ...(plan.kind === "auto-wrapup" ? { directHandoff: "direct-ship" as const } : {}),
-        ...(planPublication ? { expectedPlanPublication: planPublication } : {}),
+        ...(planPublication
+          ? { expectedPlanPublication: planPublication }
+          : directShipNeedsUnboundOwner(current.session, plan.kind)
+            ? { expectedPlanPublication: { owner: "skill" as const } }
+            : {}),
       },
     ))
   ) return false;
@@ -2934,14 +3212,21 @@ export async function processPromptedWrapup(
         return true;
       }
     }
+    // A bound chat session reaches its held-gap relay through the unstarted-workflow net, whose
+    // views are read only for it: the ordinary kinds never need them here.
+    const heldTask = current.session.task;
+    const ordinaryHeld = Boolean(heldTask) && heldGapRecoveryApplies(
+      heldTask!.kind,
+      planStartsWorkflowOnCompletion(heldTask!, planPublication),
+    );
+    const heldViews = cfg.keepShipTasksMoving && heldTask?.kind === "chat"
+      ? await readUnstartedViews(client, cfg, previews)
+      : NO_UNSTARTED_VIEWS;
     if (
       cfg.keepShipTasksMoving
-      && current.session.task
-      && heldGapRecoveryApplies(
-        current.session.task.kind,
-        planStartsWorkflowOnCompletion(current.session.task, planPublication),
-      )
-      && isActiveTask(current.session.task.status)
+      && heldTask
+      && (ordinaryHeld || unstartedAdmitsChat(heldTask.kind, heldViews.get(current.session.id)?.autoBound ?? false))
+      && isActiveTask(heldTask.status)
     ) {
       const latestSessions = await client.sessions().catch(() => null);
       const latest = latestSessions
@@ -2954,6 +3239,7 @@ export async function processPromptedWrapup(
           latest,
           latestSessions,
           "immediate-held",
+          heldViews,
         );
         if (recovery && await heldGapDeliveryProceeds(client, cfg, recovery, previews)) {
           const payload = recovery.decision.kind === "recover" ? recovery.decision.payload : null;
@@ -3050,6 +3336,7 @@ function boundedDecision(decision: PromptedCompletionDisposition): PromptedCompl
       detail: clamp(gap.detail, PROMPTED_DECISION_GAP_DETAIL_MAX),
       strikes: gap.strikes,
     })),
+    ...(decision.bindingPending ? { bindingPending: true as const } : {}),
   };
 }
 

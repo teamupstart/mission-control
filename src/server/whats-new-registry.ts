@@ -1,13 +1,48 @@
 import {
   ACHIEVEMENTS_FLAG_ID,
   COPILOT_FLAG_ID,
+  GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+  HERDR_DESKTOP_FLAG_ID,
   INBOX_TITLE_BAR_FLAG_ID,
+  RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+  WORKFLOW_MCP_AUTHORING_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
 export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
+  {
+    id: "herdr-desktop-backend-preview",
+    introducedIn: "2.8.0",
+    featureFlag: HERDR_DESKTOP_FLAG_ID,
+    title: "Run sessions in Herdr Desktop",
+    body: "On a Mac, choose Herdr Desktop as a harness's Terminal under Settings > Harnesses, and new sessions open as spaces in its window, where you can type to them, read them and focus them. Its Setup row checks that the window and its core are running and can open the app for you.",
+    illustration: "setup",
+    action: { label: "Open Setup", target: "settings/setup" },
+  },
+  {
+    id: "github-kind-mapping-preview",
+    introducedIn: "2.8.0",
+    featureFlag: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+    title: "Turn GitHub issue labels into task kinds",
+    body: "GitHub Issues sources use labels to file bug fixes, feature work, and documentation tasks. Edit the rules under Advanced settings for each source.",
+    action: { label: "Open Task sources", target: "settings/task-sources" },
+  },
+  {
+    id: "resident-standing-instructions-preview",
+    introducedIn: "2.8.0",
+    featureFlag: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+    title: "Give every resident shared instructions",
+    body: "Write shared guidance in Every Resident under Settings > Standing instructions. It reaches resident launches only, and you can restart a running resident to apply an edit.",
+    action: { label: "Open Standing instructions", target: "settings/standing-instructions" },
+  },
+  {
+    id: "daemon-timed-live-runs",
+    introducedIn: "2.7.0",
+    title: "Run for a set time, then finish safely",
+    body: "Set MISSION_LIVE_DURATION=1h30m when starting the daemon to limit how long it starts new work. At expiry, active work finishes before shutdown, queued work waits for the next startup, and work waiting for your input can keep the run open; leave the variable unset for an unbounded run.",
+  },
   {
     id: "copilot-default-on",
     introducedIn: "2.6.0",
@@ -40,6 +75,22 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     body: "Voice addressing is on by default on Mac. If you already downloaded the speech model and allowed microphone access, listening may resume after this update. Mute the microphone or turn off Voice addressing in Feature flags to stop listening.",
     illustration: "voice",
     action: { label: "Set up voice", target: "settings/setup" },
+  },
+  {
+    id: "workflow-library-mcp-reads-preview",
+    introducedIn: "2.7.0",
+    featureFlag: WORKFLOW_MCP_AUTHORING_FLAG_ID,
+    title: "Sessions can read your workflow library",
+    body: "With the Workflow authoring through MCP preview on, a session can list and inspect your workflows, published versions, Personas, Session Actions and Commands through one MCP tool, and check a draft for errors without saving it.",
+    illustration: "library",
+  },
+  {
+    id: "workflow-library-mcp-writes-preview",
+    introducedIn: "2.7.0",
+    featureFlag: WORKFLOW_MCP_AUTHORING_FLAG_ID,
+    title: "Sessions can draft workflows for you",
+    body: "With the Workflow authoring through MCP preview on, a session can create and edit workflow drafts, custom Personas that nothing uses, and custom Session Actions through the same MCP tool, and an open Workflow Builder shows its changes. Publishing a workflow is still yours to do.",
+    illustration: "library",
   },
 ];
 

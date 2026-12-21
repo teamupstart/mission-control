@@ -61,7 +61,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 43);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 46);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -108,6 +108,11 @@ const FILLED = new Set([
   // The workflow band's reads: 400 without a session or repository, never 501.
   "/dispatch/workflow-runs",
   "/dispatch/workflow-runs/:id",
+  // The retro band's read: 400 without a session or repository, never 501.
+  "/dispatch/retros",
+  // The agent setup row's door: 404 while `repo-setup` is off, never 501.
+  "/dispatch/repo-setup",
+  "/dispatch/repo-setup/pending",
 ]);
 
 test("flag on: every unfilled route is 501 with a token, 401 without one and 403 off loopback", async () => {

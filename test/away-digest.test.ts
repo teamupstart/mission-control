@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { workflowInboxRows } from "../src/shared/inbox/fold.ts";
+import { mkSession } from "./helpers/session-fixture.ts";
+import { LADDER_SUMMARY } from "./helpers/workflow-ladder.ts";
 import { buildDigest } from "../src/server/away/digest.ts";
 import { closeBuffer, emptyBuffer, foldAlerts, mergeBuffers } from "../src/shared/away-buffer.ts";
-import type { Alert } from "../src/shared/alerts.ts";
+import { detectAlerts, type Alert } from "../src/shared/alerts.ts";
 
 // The digest's two tiers. Only the deterministic one is exercised here
 // (`narrative: false`): the model tier spawns a real `claude -p`, which a unit test
@@ -138,4 +141,45 @@ test("the buffer's own achievement events never become string lines; the store's
     { id: "achievement:first-ship", kind: "achievement", title: "Achievement unlocked: First ship", body: "", sessionId: null, severity: "info" },
   ], 100);
   assert.equal((await buildDigest(onlyAchievements, 1000, NO_MODEL)).empty, true, "without store lines there is nothing to say");
+});
+
+test("open workflow cards appear once even in quiet windows and replace buffered waits", async () => {
+  const run = { ...LADDER_SUMMARY, workflowName: "Review",
+    attention: { need: "owed" as const, since: 1, stopKey: "key", cause: "waiting for resubmission" } };
+  const session = mkSession({ id: "session", name: "June" });
+  const sessions = new Map([[session.id, session]]);
+  const { workflowRows: workflowCards } = workflowInboxRows({ workflowRuns: [run, run] }, sessions);
+  const hidden = workflowInboxRows({ workflowRuns: [run], categories: { workflowRuns: false } }, sessions);
+  assert.equal(hidden.workflowRows.length, 0);
+  const quiet = emptyBuffer(0);
+  const waiting = foldAlerts(quiet, [mkAlert({ kind: "workflow-attention", id: "workflow-attention:key",
+    title: "Review needs your action", body: "waiting for resubmission" })], 12);
+  for (const buf of [quiet, waiting]) {
+    const digest = await buildDigest(buf, 20, { ...NO_MODEL, workflowCards });
+    assert.equal(digest.empty, false);
+    assert.deepEqual(digest.lines, ["Review (June): waiting for resubmission"]);
+    assert.equal(digest.rollup, "1 open workflow card");
+  }
+  // A hidden category or disabled preview no longer supplies a card, but the event still happened.
+  const history = await buildDigest(waiting, 20, { ...NO_MODEL, workflowCards: hidden.workflowRows });
+  assert.equal(history.empty, false);
+  assert.deepEqual(history.lines, ["Review needs your action - waiting for resubmission"]);
+  const newer = foldAlerts(waiting, [mkAlert({ kind: "workflow-attention", id: "workflow-attention:other",
+    title: "Another run stalled", body: "waiting for progress" })], 15);
+  assert.deepEqual((await buildDigest(newer, 20, { ...NO_MODEL, workflowCards })).lines,
+    ["Review (June): waiting for resubmission", "Another run stalled - waiting for progress"]);
+  assert.equal(waiting.events.length, 1);
+});
+
+test("the open Inspector card replaces its enablement alert but keeps unrelated history", async () => {
+  const run = { ...LADDER_SUMMARY, status: "blocked" as const, phase: "inspector_disabled",
+    attention: { need: "hard" as const, stopKey: "inspector", since: 1, cause: "Inspector disabled" } };
+  const session = mkSession({ id: "session", name: "June" });
+  const { workflowRows: workflowCards } = workflowInboxRows({ workflowRuns: [run] }, new Map([[session.id, session]]));
+  const scope = { sessions: [session], tasks: [], stalls: [] };
+  const alerts = detectAlerts({ ...scope, workflowRuns: [LADDER_SUMMARY] }, { ...scope, workflowRuns: [run] });
+  assert.equal(alerts[0]?.id, "workflow:run:inspector-enablement");
+  const buf = foldAlerts(emptyBuffer(0), [...alerts, mkAlert()], 12);
+  const digest = await buildDigest(buf, 20, { ...NO_MODEL, workflowCards });
+  assert.deepEqual(digest.lines, [`${run.workflowName} (June): Inspector disabled`, "auth went idle - idle"]);
 });

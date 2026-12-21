@@ -5,7 +5,7 @@ import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { InspectorSummary, Session } from "../src/shared/types.ts";
-import { mkSession } from "./helpers/session-fixture.ts";
+import { mkMuxHandle, mkSession } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -33,6 +33,7 @@ const { retroOffer } = await import("../src/web/lib/retro-offer.ts");
 const { HomeDispatchInboxItemSchema } = await import("../src/shared/home-dispatch.ts");
 const { HEADLESS_RETRO_REFUSALS, headlessRetroRefusal, isRetroResponse } = await import("../src/shared/home-dispatch-retro.ts");
 const { noteKeyFor } = await import("../src/server/registry.ts");
+const { retroTaskSessionId } = await import("../src/shared/retro-task.ts");
 
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
@@ -278,6 +279,61 @@ test("a worker that cannot receive text gets a retro task filed in the backlog, 
   assert.equal(f.typed.length, 0);
 });
 
+const postNow = (f: Fixture, taskId: string, body: unknown = { startNow: true }) =>
+  f.app.request(`/dispatch/tasks/${taskId}/retro`, { method: "POST", headers, body: JSON.stringify(body) });
+
+test("startNow dispatches the retro task of a worker that cannot receive text at once, and answers started", async () => {
+  const f = fixture();
+  const repo = gitRepo(`start-now-${f.serial}`);
+  const { task } = paneless(f, repo);
+  const launched: Array<{ id: string; tools: readonly string[] | undefined; hold: boolean | undefined }> = [];
+  f.tasks.dispatch = async (id, options) => {
+    launched.push({ id, tools: options?.missionMcp?.tools, hold: options?.overridePauseHold });
+    f.registry.upsertTask({ ...f.tasks.get(id)!, status: "dispatching", updatedAt: Date.now() });
+    return { ok: true as const, task: f.tasks.get(id)! };
+  };
+  const res = await postNow(f, task.id);
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as Body;
+  assert.equal(body.outcome, "started");
+  assert.ok(body.task);
+  assert.equal(f.tasks.get(body.task.id)?.status, "dispatching", "the retro is running, not filed in the backlog");
+  assert.deepEqual(launched, [{ id: body.task.id, tools: ["report_retro_outcome"], hold: false }]);
+  // The request carries the machine token, so it is an agent caller: it never lifts Pause all, whatever the forward drops.
+  assert.equal(f.typed.length, 0);
+});
+
+test("startNow does not change a live worker's retro: it is typed in as always", async () => {
+  const f = fixture();
+  const { task } = worker(f, "/repo/start-now-live");
+  const body = (await (await postNow(f, task.id)).json()) as Body;
+  assert.equal(body.outcome, "sent");
+  assert.equal(f.typed.length, 1);
+});
+
+test("a retro that cannot start now is refused and leaves nothing filed in the backlog", async () => {
+  const f = fixture();
+  const repo = gitRepo(`start-now-refused-${f.serial}`);
+  const { session, task } = paneless(f, repo);
+  f.tasks.dispatch = async () => ({ ok: false as const, error: "no free agent slot" });
+  const res = await postNow(f, task.id);
+  assert.equal(res.status, 409);
+  const body = (await res.json()) as Body;
+  assert.equal(body.ok, false);
+  assert.match(body.message, /could not start now: no free agent slot/);
+  assert.deepEqual(f.registry.listTasks().filter((candidate) => retroTaskSessionId(candidate) === session.id), [], "no retro task is left behind");
+});
+
+test("without startNow the same worker's retro is still filed in the backlog, and a bad body is refused", async () => {
+  const f = fixture();
+  const repo = gitRepo(`start-now-off-${f.serial}`);
+  const { task } = paneless(f, repo);
+  const body = (await (await postNow(f, task.id, { startNow: false })).json()) as Body;
+  assert.equal(body.outcome, "filed");
+  const bad = await postNow(f, task.id, { startNow: "yes" });
+  assert.equal(bad.status, 400);
+});
+
 test("a merged pull request starts the follow-up retro task, and asking again reuses it", async () => {
   const f = fixture();
   const repo = gitRepo(`merged-${f.serial}`);
@@ -353,10 +409,11 @@ test("with the retro skill off the route says to run `mctl setup`", async () => 
 });
 
 test("a skill refused for a live worker that predates it is coded, and worded for the headless caller", async () => {
-  // The reload watermark: the skill is on, but this conversation started before it was and never
-  // acknowledged the reload. The route's real config has no generation, so inject the gate.
+  // The reload watermark: the skill is on, but this terminal conversation started before it was
+  // and never acknowledged the reload. The route's real config has no generation, so inject the gate.
   const f = fixture();
   const { session } = worker(f, "/repo/predates");
+  const terminal = { ...session, runtime: "terminal" as const, terminals: [mkMuxHandle()], startedAt: 1 };
   const predates = (live: typeof session) =>
     requiredSkillCommand(live, RETRO_SKILL, {
       config: () => ({ enabled: true, skills: { [RETRO_SKILL]: true }, defaultSkillEnabled: false, generation: 5, generationAt: Date.now() + 10_000 }),
@@ -365,12 +422,12 @@ test("a skill refused for a live worker that predates it is coded, and worded fo
       installProblem: () => null,
       command: skillCommand,
     });
-  const refusal = predates({ ...session, startedAt: 1 });
+  const refusal = predates(terminal);
   assert.equal(refusal.ok, false);
-  const result = await runRetro({ ...session, startedAt: 1 }, {
+  const result = await runRetro(terminal, {
     tasks: f.tasks,
     promptBlocker: () => null,
-    requireSkill: () => predates({ ...session, startedAt: 1 }),
+    requireSkill: () => predates(terminal),
   });
   assert.equal(result.kind, "refused");
   assert.equal(result.kind === "refused" ? result.code : null, "worker-predates-skill");
@@ -379,14 +436,14 @@ test("a skill refused for a live worker that predates it is coded, and worded fo
   assert.match(worded.message, /Once the worker has ended, run the retro again and it will be filed as a task/);
 });
 
-test("the headless route words a worker that started before the skill was turned on", async () => {
+test("the headless route words a terminal worker that started before the skill was turned on, while an SDK worker delivers", async () => {
   const f = fixture();
   const { session, task } = worker(f, "/repo/predates-route");
-  // The skills generation moved after this worker began (what turning a skill on does to the
-  // disk), and the worker never acknowledged the reload.
+  // The skills generation moved after this terminal worker began (what turning a skill on does to
+  // the disk), and the worker never acknowledged the reload.
   const config = getSkillsConfig();
   setAppConfig(APP_CONFIG_ENTRIES.skills, { ...config, generation: config.generation + 1, generationAt: Date.now() });
-  patchSession(f, session.id, { startedAt: 1 });
+  patchSession(f, session.id, { runtime: "terminal", terminals: [mkMuxHandle()], startedAt: 1 });
   const res = await post(f, task.id);
   const body = (await res.json()) as Body;
   assert.equal(res.status, 409, body.message);
@@ -394,6 +451,12 @@ test("the headless route words a worker that started before the skill was turned
   assert.match(body.message, /started before the retro skill was on/);
   assert.match(body.message, /Once the worker has ended, run the retro again and it will be filed as a task/);
   assert.equal(f.typed.length, 0);
+
+  // An embedded Claude SDK worker watches its skills folders live and does not wait on `/reload-skills`.
+  patchSession(f, session.id, { runtime: "sdk", terminals: [], startedAt: 1 });
+  const sdkRes = await post(f, task.id);
+  assert.equal(sdkRes.status, 200);
+  assert.equal(f.typed.length, 1);
 });
 
 test("a missing skill link keeps its own diagnostic and is not called an old worker", async () => {

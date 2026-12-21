@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { Clock, Moon } from "lucide-react";
 import type { MissionSchedule } from "@shared/schedules.ts";
+import { Icon } from "../Icon.tsx";
 import { scheduleIsRunnable } from "@shared/schedules.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
 import { runScheduleNow, setScheduleEnabled } from "../../lib/api.ts";
@@ -110,7 +112,7 @@ export function ScheduleDetail({
     <div className="rm-detail">
       <div className="rm-detail-id">
         <span className="rm-row-icon" aria-hidden>
-          ◷
+          <Icon icon={Clock} size="md" />
         </span>
         <div className="rm-detail-name">
           <h3>{schedule.name}</h3>
@@ -280,7 +282,7 @@ export function ScheduleDetail({
 
         <div className="rm-guarantee">
           <span className="rm-guarantee-mark" aria-hidden>
-            ☾
+            <Icon icon={Moon} size="sm" />
           </span>
           <div>
             <strong>Durable local catch-up · best effort</strong>

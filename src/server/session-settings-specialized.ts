@@ -27,7 +27,7 @@ import type { SettingsChoice } from "@shared/settings-mcp.ts";
 import { ALL_SETTINGS_CONTROLS } from "@shared/settings-controls.ts";
 import { settingsCategory, settingsCategoryAvailable } from "@shared/settings-registry.ts";
 import { appConfigRevision } from "./db.ts";
-import { applyFeatureFlagIntent, featureEnabled, featureFlagGateOpen, getFeatureFlagsConfig } from "./feature-flags/index.ts";
+import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { getAwayConfig } from "./away/config.ts";
 import { launcherPromptEnabled, setLauncherPrompt } from "./home-dispatch/config.ts";
 import { getRepoIndexConfig, repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
@@ -97,7 +97,6 @@ export function flagSettings(): SettingDescriptor[] {
       const metadata = controlMetadata(control);
       return {
         ...metadata,
-        available: () => metadata.available() && featureFlagGateOpen(flag.id),
         key,
         access: "protected",
         reason: flag.sessionSetting ?? "This flag has no session access policy.",
@@ -184,8 +183,9 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         if (patch.spokenReplies?.speakerOverlay || patch.spokenReplies?.liveCaptions) {
           throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
         }
-        // Holding replies during calls stores their words until cleared: only the operator may turn it on.
-        if (patch.spokenReplies?.holdDuringCalls === true) {
+        // Playing during a call lets the call hear every reply, and holding muted replies stores
+        // their words until cleared: only the operator may choose either. Muting and not holding are open.
+        if (patch.spokenReplies?.muteDuringCalls === false || patch.spokenReplies?.holdDuringCalls === true) {
           throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
         }
         // The heard log keeps ambient speech as text: only the operator may turn it on.
@@ -225,10 +225,12 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         ["reports", "Announce reports aloud"],
         ["privateAnnouncements", "Private inbox announcements"],
         ["sayCallSign", "Always say the agent's call sign"],
-        ["holdDuringCalls", "Hold spoken replies during calls"],
+        ["holdDuringCalls", "Hold muted replies for after the call"],
       ] as const).map(([id, label]) => field("voice", `spokenReplies.${id}`, "voice-spoken-replies", {
         label, available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG),
       })),
+      // Muting gates every spoken line whether or not the Spoken inbox announcements preview is on, so a session can always read it.
+      field("voice", "spokenReplies.muteDuringCalls", "voice-spoken-replies", { label: "Mute spoken replies during calls" }),
       field("voice", "spokenReplies.speakerOverlay", "voice-spoken-replies", { label: "Speaker overlay", available: overlayAvailable }),
       field("voice", "spokenReplies.liveCaptions", "voice-spoken-replies", { label: "Live captions", available: overlayAvailable }),
       field("voice", "spokenReplies.scope", "voice-spoken-replies", { label: "Direct answer scope",

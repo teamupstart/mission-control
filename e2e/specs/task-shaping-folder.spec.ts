@@ -8,6 +8,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { openShaperDetails } from "../fixtures/shaping-details.ts";
 
 /**
  * A shaper installed by dropping a folder, from the filesystem to what the session received.
@@ -131,7 +132,7 @@ test("a folder dropped into the running daemon's shapers/ shapes the next dispat
 
   // The viewer names the folder shaper, where it came from and exactly which manifest ran.
   await sessionRail(dashboard, title).click();
-  const chip = dashboard.locator(".console-detail").getByRole("button", { name: "Context: 2 entries", exact: true });
+  const chip = dashboard.locator(".console-detail").getByRole("button", { name: "details", exact: true });
   await expect(chip).toBeVisible({ timeout: 30_000 });
   await chip.click();
   const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
@@ -152,6 +153,8 @@ test("a folder dropped into the running daemon's shapers/ shapes the next dispat
   const row = panel.getByRole("group", { name: "Folder notes", exact: true });
   await expect(row).toBeVisible({ timeout: 15_000 });
   await expect(row.getByText("Found on disk", { exact: true })).toBeVisible();
+  // What it runs, and where it was found, are under its Details.
+  await openShaperDetails(dashboard, "Folder notes");
   await expect(row.getByText(path, { exact: true })).toBeVisible();
   await expect(row.getByRole("button", { name: "Remove Folder notes" })).toHaveCount(0);
   await expect(panel.getByText(join(daemon.home, "shapers"), { exact: false }).first()).toBeVisible();

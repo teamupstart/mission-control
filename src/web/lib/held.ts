@@ -2,6 +2,13 @@ import { createContext, useContext } from "react";
 import type { Session } from "@shared/types.ts";
 import type { WorkflowBindingSummary, WorkflowRunSummary } from "@shared/workflow.ts";
 import { workflowRunIsOpen } from "@shared/workflow.ts";
+import { workflowUnstartedCauseText } from "@shared/workflow-unstarted.ts";
+import {
+  UNSTARTED_HELD_TEXT,
+  unstartedCountdownText,
+  unstartedCountingDown,
+  type UnstartedStallFacts,
+} from "./workflow-unstarted.ts";
 import type { Tone } from "./format.ts";
 
 /**
@@ -208,13 +215,33 @@ export function workflowBindChipTitle(
 export function workflowCompletionStallReason(
   session: Pick<Session, "goal" | "workCycle">,
   binding:
-    | Pick<WorkflowBindingSummary, "workflowName" | "workflowVersion" | "triggerMode" | "state">
+    | (Pick<WorkflowBindingSummary, "workflowName" | "workflowVersion" | "triggerMode" | "state"> & { id?: string })
     | null
     | undefined,
   runs: readonly WorkflowRunSummary[] | null | undefined,
+  /**
+   * The daemon's unstarted-workflow facts for this session (`foreman-workflow-auto-submit`), or
+   * null. When present they name the cause, for every cause the net covers; without them only the
+   * unresolved-goal case below can be read off the card.
+   */
+  unstarted:
+    | (Pick<UnstartedStallFacts, "bindingId" | "workflowName" | "workflowVersion" | "cause">
+      & Partial<Pick<UnstartedStallFacts, "mode" | "dueAt" | "heldAt">>)
+    | null = null,
+  /** The clock the countdown sentence reads. */
+  now: number = Date.now(),
 ): string | null {
   if (!binding || binding.triggerMode !== "foreman_complete" || binding.state !== "active") return null;
   if (runs?.some((run) => workflowRunIsOpen(run.status))) return null;
+  if (unstarted && (binding.id === undefined || binding.id === unstarted.bindingId)) {
+    const reason = `${unstarted.workflowName} v${unstarted.workflowVersion} has not started: `
+      + `${workflowUnstartedCauseText(unstarted.cause)}.`;
+    // The same sentence the inbox row draws: the countdown to Foreman's own start, or the Hold.
+    const timing = { mode: unstarted.mode ?? "notice", dueAt: unstarted.dueAt ?? null, heldAt: unstarted.heldAt ?? null };
+    if (timing.heldAt !== null) return `${reason} ${UNSTARTED_HELD_TEXT}.`;
+    if (unstartedCountingDown(timing) && timing.dueAt !== null) return `${reason} ${unstartedCountdownText(timing.dueAt, now)}.`;
+    return reason;
+  }
   const goal = session.goal;
   if (!goal) return null;
   const unresolved = (goal.resolvedPromptRevision ?? 0) < (goal.promptRevision ?? 0)

@@ -8,6 +8,7 @@ import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import type { ResetResult, Task } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { muxHandle } from "../src/shared/pane.ts";
+import { readyBacklog } from "../src/shared/backlog.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Throwaway state dir, set before anything reads config - see tasks-db.test.ts.
@@ -18,7 +19,8 @@ const { TaskManager } = await import("../src/server/tasks.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
-const { closeDb, openDb, getTask: getStoredTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTask: getStoredTask, createPendingTurn, listPendingTurns } = await import("../src/server/db.ts");
+const { resetSession } = await import("../src/server/reset.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 const { SessionActionManager } = await import("../src/server/workflows/session-actions.ts");
 const { GRILL_SESSION_ACTION_ID } = await import("../src/server/workflows/builtin-session-actions.ts");
@@ -108,6 +110,44 @@ test("a task that isn't in the backlog is refused", async () => {
   assert.equal(res.ok, false);
   assert.match(res.error!, /not in the backlog/);
 });
+
+for (const retainedHome of [true, false]) {
+  test(`assignment refuses a backlog task whose ${retainedHome ? "terminal" : "checkout"} survived drain`, async () => {
+    const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-retained-resources-");
+    gitIn(clone, "checkout", "-q", "--detach");
+    const task = mkTask({
+      repoRoot: clone,
+      homeName: retainedHome ? "retained-home" : null,
+      terminalResourceId: retainedHome ? "multiplexer:tmux:retained-home" : null,
+      worktreePath: retainedHome ? null : join(clone, "retained-checkout"),
+    });
+    r.upsertTask(task);
+    let delivered = 0;
+    const options = {
+      paneReady,
+      reset: cleanReset,
+      inject: async () => {
+        delivered += 1;
+        return { ok: true, pasted: true, submitVerified: true };
+      },
+    };
+
+    const result = await tasks.assign(task.id, sessionId, options);
+    assert.equal(result.ok, false);
+    assert.equal(result.scope, "task");
+    assert.match(result.error ?? "", /reclaim the retained terminal or worktrees/);
+    assert.equal(delivered, 0);
+    assert.equal(r.getTask(task.id)?.sessionId, null);
+    assert.equal(r.getTask(task.id)?.terminalResourceId, task.terminalResourceId);
+    assert.equal(r.getTask(task.id)?.worktreePath, task.worktreePath);
+    assert.equal((await tasks.dispatch(task.id)).ok, false);
+    assert.deepEqual(readyBacklog([r.getTask(task.id)!], null), []);
+
+    r.upsertTask({ ...r.getTask(task.id)!, homeName: null, terminalResourceId: null, worktreePath: null });
+    assert.equal((await tasks.assign(task.id, sessionId, options)).ok, true);
+    assert.equal(delivered, 1);
+  });
+}
 
 test("a pipeline task cannot be typed into an existing harness session", async () => {
   const { r, tasks, sessionId } = setup();
@@ -866,6 +906,67 @@ test("the same drop with the confirmation goes through", async () => {
   assert.equal(res.ok, true);
   assert.equal(r.getTask("t1")?.status, "running");
 });
+
+for (const expires of ["before reset", "during reset"] as const) {
+  test(`live expiry ${expires} respects the confirmed reset boundary`, async (t) => {
+    const { liveRun } = await import("../src/server/live-run.ts");
+    const { r, tasks, sessionId, agentSessionId, clone } = setupInRepo("mission-assign-confirmed-drain-");
+    const queues = new QueueManager(r);
+    const item = queues.add(sessionId, "finish the migration");
+    assert.ok(item);
+    const turn = createPendingTurn({ id: `${agentSessionId}-queued`, noteKey: agentSessionId, text: "old conversation follow-up", now: 1 });
+    r.refreshPendingTurns(agentSessionId);
+    r.upsertTask(mkTask({ repoRoot: clone }));
+    const oldEpisode = r.workEpisodeForSession(sessionId)?.episodeId;
+    const newAgentSessionId = `${agentSessionId}-after-clear`;
+    const inFlight = liveRun.inFlight;
+    let admitting = true;
+    let resetStarted = false;
+    let posted = false;
+    t.mock.method(liveRun, "allowsStart", () => admitting);
+
+    const result = await tasks.assign("t1", sessionId, {
+      confirmReset: true,
+      paneReady: async () => {
+        if (expires === "before reset") admitting = false;
+        return { ok: true };
+      },
+      reset: (session) => resetSession(r, session, true, async () => {
+        resetStarted = true;
+        assert.equal(liveRun.inFlight, inFlight + 1, "the admitted reset still has a drain owner");
+        admitting = false;
+        // The runtime clear has taken effect. Use real reset cleanup with a fake runtime.
+        r.applyHook({ agent: "claude", event: "Stop", sessionId: newAgentSessionId, cwd: clone, transcriptPath: null, env: {} });
+        return cleanReset();
+      }),
+      inject: async (_session, _text, _deps, beforeWrite) => {
+        const refused = beforeWrite?.("preflight");
+        if (refused) return { ok: false, error: refused, pasted: false, submitVerified: false };
+        posted = true;
+        return { ok: true, pasted: true, submitVerified: true };
+      },
+    });
+
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /draining/);
+    assert.equal(posted, false);
+    assert.equal(r.getTask("t1")?.status, "backlog");
+    assert.equal(r.getTask("t1")?.sessionId, null);
+    assert.equal(liveRun.inFlight, inFlight);
+    assert.equal(resetStarted, expires === "during reset");
+    if (expires === "before reset") {
+      assert.equal(r.workEpisodeForSession(sessionId)?.episodeId, oldEpisode);
+      assert.equal(queues.getItem(item.id)?.state, "queued");
+      assert.deepEqual(listPendingTurns(agentSessionId).map(({ id }) => id), [turn.id]);
+    } else {
+      assert.notEqual(r.workEpisodeForSession(sessionId)?.episodeId, oldEpisode);
+      assert.equal(r.getSession(sessionId)?.agentSessionId, newAgentSessionId);
+      assert.equal(queues.getItem(item.id), undefined);
+      assert.deepEqual(listPendingTurns(agentSessionId), []);
+      assert.deepEqual(listPendingTurns(newAgentSessionId), [], "old turns must not follow the new conversation");
+    }
+  });
+}
 
 test("a clean, queue-less agent takes the drop with no confirmation at all", async () => {
   // The gesture must stay one gesture where there is nothing to lose: a pooled worktree
@@ -2037,6 +2138,108 @@ test("a turn that starts during the handover's last pane probe is caught by the 
   }
 });
 
+test("live expiry during task prompt paste preparation refuses the pane write", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-draining-paste-");
+  r.upsertTask(mkTask({ repoRoot: clone }));
+  let admitting = true;
+  let pasted = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const res = await tasks.assign("t1", sessionId, {
+    paneReady,
+    reset: cleanReset,
+    inject: async (_session, _text, _deps, beforeWrite, beforePaste) => {
+      assert.equal(beforeWrite?.("preflight"), null);
+      beforePaste?.("prepare");
+      // tmux can cross the deadline while loading its buffer, before writing to the pane.
+      admitting = false;
+      beforePaste?.("write");
+      pasted = true;
+      return { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? "", /draining/);
+  assert.equal(pasted, false);
+  assert.equal(r.getTask("t1")?.status, "backlog");
+});
+
+test("live expiry after a task prompt paste does not refuse its Enter", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-draining-submit-");
+  r.upsertTask(mkTask({ repoRoot: clone }));
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const res = await tasks.assign("t1", sessionId, {
+    paneReady,
+    reset: cleanReset,
+    inject: async (_session, _text, _deps, beforeWrite, beforePaste) => {
+      assert.equal(beforeWrite?.("preflight"), null);
+      beforePaste?.("write");
+      admitting = false;
+      const refused = beforeWrite?.("submit");
+      return refused ? { ok: false, pasted: true, submitVerified: false, error: refused }
+        : { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(r.getTask("t1")?.status, "running");
+});
+
+for (const [outcome, released] of [
+  ["verified submit", false],
+  ["refused paste", true],
+  ["refused first Enter", true],
+  ["unknown Enter outcome", false],
+  ["later Enter refused", false],
+  ["throw after write", false],
+] as const) {
+  test(`terminal assignment drain ownership: ${outcome}`, async () => {
+    const { r, sessionId, clone } = setupInRepo("mission-assign-retain-");
+    r.upsertTask(mkTask({ repoRoot: clone }));
+    const retained: Array<{ sessionId: string; released: boolean }> = [];
+    const pendingTurns = {
+      invalidateForReset: async () => [],
+      finishReset: () => {},
+      retainTerminalSubmission: (id: string) => {
+        const entry = { sessionId: id, released: false };
+        retained.push(entry);
+        return () => { entry.released = true; };
+      },
+    };
+    const tasks = new TaskManager(r, undefined, undefined, pendingTurns);
+    const assignment = tasks.assign("t1", sessionId, {
+      paneReady,
+      reset: cleanReset,
+      inject: async (_session, _text, _deps, beforeWrite, beforePaste) => {
+        assert.equal(beforeWrite?.("preflight"), null);
+        beforePaste?.("prepare");
+        assert.deepEqual(retained, [], "nothing is retained before the pane write");
+        beforePaste?.("write");
+        assert.deepEqual(retained, [{ sessionId, released: false }], "the pane write already has a drain owner");
+        if (outcome === "throw after write") throw new Error("post-paste capture failed");
+        if (outcome === "verified submit") return { ok: true, pasted: true, submitVerified: true };
+        return {
+          ok: false,
+          pasted: outcome !== "refused paste",
+          submitVerified: false,
+          error: outcome,
+          // The pane action omits this proof if any earlier or unknown Enter could have landed.
+          ...(outcome === "refused first Enter" ? { submitRefused: true as const } : {}),
+        };
+      },
+    });
+    if (outcome === "throw after write") {
+      await assert.rejects(assignment, /post-paste capture failed/);
+    } else {
+      const res = await assignment;
+      assert.equal(res.ok, outcome === "verified submit", res.error);
+    }
+    assert.equal(r.getTask("t1")?.status, outcome === "verified submit" ? "running" : "backlog");
+    assert.deepEqual(retained, [{ sessionId, released }]);
+  });
+}
+
 test("an edit that lands during the handover's last pane probe is caught by the guard at delivery", async () => {
   setShaping(true);
   try {
@@ -2465,4 +2668,22 @@ test("a session whose pane changes while the handover is shaped is not pasted a 
   } finally {
     setShaping(false);
   }
+});
+
+test("draining refuses backlog assignment even with pause and disabled overrides", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  t.mock.method(liveRun, "allowsStart", () => false);
+  const registry = new Registry();
+  const task = mkTask({ id: "duration-assignment", status: "backlog", enabled: false });
+  registry.upsertTask(task);
+  const before = registry.getTask(task.id);
+  const manager = new TaskManager(registry, {}, undefined, undefined, undefined, {}, undefined, undefined, {
+    launchHoldReason: () => "Launches are held",
+    releaseNow: () => null,
+  });
+  t.after(() => manager.stop());
+  const result = await manager.assign(task.id, "idle-session", { overridePauseHold: true, overrideDisabled: true });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error ?? "", /draining/);
+  assert.deepEqual(registry.getTask(task.id), before);
 });

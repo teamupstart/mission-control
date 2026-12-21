@@ -75,7 +75,7 @@ Messages are still delivered and inbox items are still filed while muted. For el
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview).
 
 Pi is not offered: residents run on Claude Code, Codex and, while the `gemini-integration`
-[preview feature flag](feature-flags.md) is on, Gemini (Antigravity). A profile can only be saved for a
+[feature flag](feature-flags.md) (on by default) is on, Gemini (Antigravity). A profile can only be saved for a
 harness with an Agent SDK driver, and a Gemini profile cannot be saved or launched while the flag
 is off.
 
@@ -170,8 +170,8 @@ resident already running keeps the revision it launched with. Use **Restart on n
 pick up the update. In the desktop app, that Restart click authorizes session control for the
 new run when the new profile revision has **Control other sessions** on.
 
-The daemon refuses full profile edits and archives of a built-in. The
-[Resident loop settings preview](#resident-loop-settings-preview) lets a built-in resident save
+The daemon refuses full profile edits and archives of a built-in.
+[Resident loop settings](#resident-loop-settings) (on by default) lets a built-in resident save
 its own active hours and wake cadence as overrides on its shipped defaults.
 New profiles and renames cannot take a built-in's name. A profile you authored under that name
 before it shipped keeps the name and everything in it. Both stay listed: yours under **Yours**,
@@ -212,8 +212,8 @@ change some of its settings:
 **Save** stores only the fields you changed, as overrides on the settings it ships with, and each
 changed field is marked **Overridden** on its card. An upgrade updates every field you have not
 changed, so a new default model reaches it unless you chose one. Setting a field back to its
-shipped value removes that override. **Reset to defaults** removes them all. With the
-[Resident loop settings preview](#resident-loop-settings-preview) on, schedule-only saves apply
+shipped value removes that override. **Reset to defaults** removes them all. With
+[Resident loop settings](#resident-loop-settings) on, schedule-only saves apply
 to Copilot's running session. Other saves that change the profile restart Copilot when it is next idle.
 
 **View state** reads its durable notes like any resident's. Its run is always live while the flag
@@ -251,13 +251,18 @@ A launch is a task of kind `resident`:
   not apply, because the profile already answers them.
 - Its opening turn is "Begin your standing task." An [on-call](#on-call-residents) resident's
   opening turn adds that its loop is off. The Persona's guidance (when the profile names
-  one), the profile instructions and the run instructions travel as **standing instructions**, appended after any
-  [repository standing instructions](skills-and-settings.md), on the harness's own channel:
+  one), the profile instructions and the run instructions travel as **standing instructions**.
+  Mission Control sends [repository standing instructions](skills-and-settings.md) first,
+  the preview's **Every Resident** text next (including in residents without a repository),
+  and then the resident's role. These sections use the harness's own channel:
   `systemPrompt.append` for Claude Code and developer instructions for Codex. They are recorded
   once at launch, shown under the session's **See standing instructions** control, and replayed on
-  resume, so compaction or a daemon restart never loses who the agent is. After a compaction the
-  next wake also restates them in the conversation; see
+  resume, so compaction or a daemon restart never loses who the agent is. After a compaction, the
+  next wake restates the shared resident instructions and the role in the conversation. On-call
+  residents restate them with the next operator message. See
   [Keeping the mission through compaction](#keeping-the-mission-through-compaction).
+  To pick up an edit to **Every Resident**, use **Restart resident** in **Resident controls**.
+  **Restart on new profile** also picks up the edit when a newer revision is available.
 - It has no backlog, dependencies, schedule, autopilot, after-work Workflow or task-kind contract.
   Single agent Dispatch, MCP `create_task`, recurring missions and task sources do not offer it.
 
@@ -677,6 +682,48 @@ control for one conversation, as it can for any session, and that grant ends at 
 
 The exact rule, and what cannot create a grant, is in [security](security.md#resident-launch-grants).
 
+### Remote Control
+
+**Remote Control on while running**, under **Authority**, is off by default. It is a preview
+behind the `remote-control` [feature flag](feature-flags.md). Turned on, every run of the profile
+turns on [Remote Control](sessions.md#remote-control) as it starts, so you can reach the resident
+from [claude.ai/code](https://claude.ai/code) and the Claude app on your phone. The remote session
+is named `<resident name> · <profile>`: the resident's reference name, when it has one, then the
+profile's name.
+
+- **Only you turn it on.** Saving a profile with it newly on opens a confirmation, even for a new
+  or duplicated profile: anyone signed in to your claude.ai account can open and steer each run,
+  and the dialog shows the permission mode runs start in and what a phone user can do in it. With
+  live runs it offers **Save only** or **Save and restart**. A live run keeps the revision it
+  launched with. The profile routes refuse to turn it on for any caller that is not the
+  dashboard's own page, such as an agent, a tool or `mctl`. An edit that keeps it on, or turns it
+  off, is an ordinary save. Sessions read it through `mission_settings` as
+  `residents.remoteControl.onWhileRunning` and can never change it.
+- **Claude Code residents only.** A Codex profile shows it unavailable: "Remote Control is
+  available for Claude Code residents only." A run that falls back to a harness without Remote
+  Control starts without it. Copilot never offers it.
+- **No confirmation per run.** Each run turns it on at launch with no question; the profile save
+  was the confirmation.
+- **The per-run switch.** Any running resident's session has the same **Remote Control** switch
+  as a task session, in its header. Turning it on for one run asks for the usual confirmation.
+  Turning it off for a run whose profile turns it on lasts until that run ends; the next run
+  follows the profile again.
+- **Across restarts.** A daemon restart, a wake or a reopen of the same run reattaches the same
+  remote session. **Restart on new profile** and a [model fallback](#model-fallback) move or
+  return start a new run in a new conversation. The new run turns Remote Control on when its
+  profile does, or when the run it replaces had it on, and first tries to reattach that run's
+  remote session so the phone keeps the same link. Once the new run is back on that remote
+  session, the replaced session lets go of it without closing it. From the moment the new run
+  starts launching until its enable answers, including after that enable times out and may still
+  answer late, completing the replaced session leaves the remote session open for the new run. If the CLI refuses to
+  reattach, the new run starts a new remote session and shows the "Remote Control moved to a new
+  link" notice, and the replaced session keeps its own until it ends.
+- **Phone messages.** A message from the phone runs a turn now and is handled exactly like a
+  message from the dashboard. On a looping resident it takes precedence over the scheduled wake,
+  which waits for the turn and then counts a fresh cadence from its end. A message is never an
+  iteration. An on-call resident answers it and stands by again, compacting first if the turn
+  ended above the threshold.
+
 ### Blocked sessions
 
 A resident with session control can work the [blockers](sessions.md#blocked-sessions) other
@@ -895,7 +942,7 @@ you, or a compaction - Run now queues the iteration instead of refusing. The sta
 first; the queued iteration then runs once, on the next idle moment, without waiting for the
 cadence. The request is durable across reloads and daemon restarts. Pausing drops it, and Run
 now on a paused, busy resident resumes the loop and queues.
-With the [Resident loop settings preview](#resident-loop-settings-preview) on, edits to active
+With [Resident loop settings](#resident-loop-settings) on, edits to active
 hours and the default wake cadence apply to the running resident's next scheduled wake. Launch
 settings, such as instructions and permissions, take effect on the next launch.
 To apply those settings now, **Restart on new profile** ends the old run, so its session stops waking,
@@ -952,16 +999,16 @@ On a daylight-saving night that skips the chosen start time, the window opens wh
 jumps past it, never before: a 02:30 start on a spring-forward night opens at 03:00. A start
 time the clocks repeat in autumn opens at its first occurrence.
 
-With the [Resident loop settings preview](#resident-loop-settings-preview) off, a running resident
+With [Resident loop settings](#resident-loop-settings) off, a running resident
 adopts edited hours on **Restart on new profile**. A draft whose active hours cannot be saved, such as one with no
 day chosen, keeps the card on screen with the reason under the editor, and **Save** stays disabled
 until a day is chosen or active hours are turned off, so the problem stays reachable and the draft
 can still be fixed and saved.
 
-#### Resident loop settings preview
+#### Resident loop settings
 
-Turn on **Resident loop settings** in **Settings > Feature flags** and grant session settings
-access in the desktop app's **Settings > Trust**. In `mission_settings`, use `find` with the
+**Resident loop settings** (`resident-loop-settings`) is on by default (turn it off under **Settings > Feature flags > Advanced**). Grant session settings
+access in the desktop app's **Settings > Trust** to let sessions read and edit schedules. In `mission_settings`, use `find` with the
 profile name. The label names the profile, and the key `residents.<profile-id>.loopSchedule`
 survives renames. Registered sessions can read each available profile. A live resident can write
 its own schedule, including on a built-in profile. The tool follows the existing convention that
@@ -986,10 +1033,10 @@ Built-in profiles get a new revision when their effective settings change. Activ
 default cadence apply to running residents when saved. The scheduler recalculates the default
 wake from the same turn completion. Explicit pacing and compaction retry deadlines keep their
 timing, subject to the current active hours. The loop's on-call switch, guardrails, launch
-instructions and permissions keep their launch behavior. Disabling the preview stops new live
+instructions and permissions keep their launch behavior. Turning the flag off stops new live
 edits and keeps schedules already applied to a running resident.
 
-To apply a schedule saved while the preview was off, re-enable the preview and set the saved
+To apply a schedule saved while the flag was off, re-enable it and set the saved
 schedule through `mission_settings`. On a built-in profile, reapplying unchanged settings can
 catch up a running resident at the existing profile revision.
 
@@ -1046,8 +1093,8 @@ instead of its role. Two things keep it on its role:
   Claude Code uses the focus; Codex compacts without one.
 - **A restated wake.** The first wake after any compaction opens with **Your standing task,
   restated after compaction**: a line saying the summary is context rather than the mission,
-  then the run's resident section exactly as its launch composed it (Persona guidance, profile
-  instructions, run instructions and the durable-state note), then, for a resident with
+  then the run's resident section as its launch composed it (shared resident instructions,
+  Persona guidance, profile instructions, run instructions and the durable-state note), then, for a resident with
   [attached repositories](#attaching-more-than-one-repository), the repository manifest, then the
   loop prompt. That covers
   compactions the daemon did not start too: Claude Code's own auto-compact, Codex's native

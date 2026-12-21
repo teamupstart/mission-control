@@ -1,0 +1,100 @@
+import { z } from "zod";
+import { attentionDismissalKeys } from "@shared/inbox/fold.ts";
+import {
+  caseDismissed, cleanupCaseKey, holdingCleanupIssueId, WORKTREE_CLEANUP_ISSUE_LIMIT, WorktreeCleanupAttentionStateSchema,
+  RecoveryIssueSchema, type RecoveryIssue, type WorktreeCleanupAttentionState,
+} from "@shared/worktree-automatic-cleanup.ts";
+import { dismissAttentionItems, listAttentionDismissals } from "../attention-dismissals.ts";
+import { inTransaction, openDb } from "../db.ts";
+import type { StuckHoldingEntry } from "./holding.ts";
+
+const Projection = z.object({
+  state: WorktreeCleanupAttentionStateSchema.extend({
+    capability: z.literal("inspect"),
+    issues: z.array(RecoveryIssueSchema).max(WORKTREE_CLEANUP_ISSUE_LIMIT),
+  }),
+  cases: z.array(RecoveryIssueSchema),
+});
+export type CleanupProjection = z.infer<typeof Projection>;
+
+export function readCleanupProjection(): CleanupProjection | null {
+  const row = openDb().prepare("SELECT observations FROM worktree_cleanup_projection WHERE singleton = 1").get();
+  if (typeof row?.observations !== "string") return null;
+  try {
+    const parsed = Projection.safeParse(JSON.parse(row.observations));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface LegacyCleanupSnapshot {
+  attention: WorktreeCleanupAttentionState;
+  stuck: readonly StuckHoldingEntry[] | null;
+}
+
+/** The first projection owns the incident IDs referenced by migrated dismissals.
+ * Publish neither side until both writes commit. Later projections are a single write. */
+export function writeCleanupProjection(projection: CleanupProjection, legacy?: LegacyCleanupSnapshot) {
+  const save = (value: CleanupProjection) => {
+    openDb().prepare("INSERT OR REPLACE INTO worktree_cleanup_projection VALUES (1, ?)").run(JSON.stringify(value));
+  };
+  if (!legacy) {
+    save(projection);
+    return { projection, migrated: false };
+  }
+  return inTransaction(() => {
+    const migrated = importCleanupDismissal(legacy, projection.cases);
+    const committed = migrated ? {
+      cases: projection.cases,
+      state: { ...projection.state, ...cleanupFrontPage(projection.cases, cleanupDismissals()) },
+    } : projection;
+    save(committed);
+    return { projection: committed, migrated };
+  });
+}
+
+export function cleanupDismissals() {
+  return new Map(listAttentionDismissals().map(row => [row.itemId, row.occurrence]));
+}
+
+// Existing per-case decisions (including cleared markers) always take precedence.
+function importCleanupDismissal({ attention: legacy, stuck }: LegacyCleanupSnapshot, issues: RecoveryIssue[]): boolean {
+  // An archive failure never recorded presence or registration at dismissal.
+  // Slot and leftover paths can also be reused. Only a live holding manifest
+  // links a unique legacy entry and its original path to the current checkout.
+  if (!stuck?.length) return false;
+  const dismissed = cleanupDismissals();
+  const [key] = attentionDismissalKeys({ kind: "worktree_cleanup", id: "worktree-cleanup", state: legacy });
+  if (!key || !legacy.issues.length || dismissed.get(key.itemId) !== key.occurrence) return false;
+  const manifests = new Map(stuck.map(entry => [holdingCleanupIssueId(entry.id), entry]));
+  const matching = issues.flatMap(issue => {
+    const c = issue.recovery;
+    if (issue.targetKind !== "holding-entry" || c.presence !== "registered") return [];
+    const entry = manifests.get(c.sourceId);
+    const old = legacy.issues.find(item => item.id === c.sourceId);
+    if (entry?.kind !== "checkout" || old?.targetKind !== "holding-entry" || old.checkoutCount !== 1 ||
+        old.ownership.kind !== "unowned" || old.ownership.origin !== "holding" ||
+        old.path !== entry.originalPath || issue.path !== entry.contentPath ||
+        old.repoRoot !== entry.repoRoot || issue.repoRoot !== entry.repoRoot ||
+        old.sweepClass !== entry.class || old.reason !== issue.reason ||
+        issues.filter(other => other.recovery.sourceId === old.id).length !== 1) return [];
+    const item = cleanupCaseKey(c);
+    return dismissed.has(item.itemId) ? [] : [{ ...item, basis: 0 }];
+  });
+  if (!matching.length) return false;
+  const occurrences = new Map(matching.map(item => [item.itemId, item.occurrence]));
+  return dismissAttentionItems(matching, Date.now(), id => occurrences.get(id)).stored;
+}
+
+/** Keep a visible continuation at the front, even when an entire page was dismissed.
+ * The shared fold still applies the window's dismissal ledger before counting. */
+export function cleanupFrontPage(cases: RecoveryIssue[], dismissed: ReadonlyMap<string, string>) {
+  const visible: RecoveryIssue[] = [];
+  const hidden: RecoveryIssue[] = [];
+  for (const issue of cases) (caseDismissed(issue.recovery, dismissed) ? hidden : visible).push(issue);
+  return {
+    issues: [...visible, ...hidden].slice(0, WORKTREE_CLEANUP_ISSUE_LIMIT),
+    totalCases: cases.length, visibleCases: visible.length,
+  };
+}

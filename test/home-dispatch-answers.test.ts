@@ -370,16 +370,23 @@ test("a dashboard answer to the review means a home session's retry is 409, not 
 });
 
 test("bad answers are refused with the reason and settle nothing", async () => {
+  const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   const h = await homeIn("bad");
   const worker = addTask("t-bad", h.repo, "home-session");
   const options = reviews.create(worker, "input", "Opts", "Keep?", [QUESTION]);
   const send = (r: { id: string }, extra: Record<string, unknown>) => answer(h, { action: "answer", taskId: "t-bad", reviewId: r.id, ...extra });
 
   assert.equal((await send(options, { option: "Maybe" })).status, 400, "an option that is not a label");
-  assert.match(await errorOf(await send(options, { text: "keep it" })), /takes one of its options/, "text alone, no free-text field");
-  assert.equal((await send(options, { option: "Keep", text: "and more" })).status, 400, "text beside an option, no free-text field");
   assert.equal((await send(options, {})).status, 400, "nothing at all");
   assert.equal((await answer(h, { action: "approve_review", taskId: "t-bad", reviewId: options.id, revisionHash: "x" })).status, 400, "an action that does not fit");
+  // When inbox-direct-answers is explicitly turned off, text is refused on option-only decisions.
+  flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+  try {
+    assert.match(await errorOf(await send(options, { text: "keep it" })), /takes one of its options/, "text alone, no free-text field");
+    assert.equal((await send(options, { option: "Keep", text: "and more" })).status, 400, "text beside an option, no free-text field");
+  } finally {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
+  }
   assert.equal(row(options.id).status, "pending");
 
   const free = reviews.create(worker, "input", "Free", "What now?", null);
@@ -481,16 +488,17 @@ test("text on a question without a free-text field is accepted with Direct decis
   const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   // QUESTION has no `allowOther` and option ids that are not positional, so nothing restores text on it.
   const off = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
-  const refused = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
-  assert.equal(refused.status, 400);
-  assert.match(await errorOf(refused), /takes one of its options/);
   try {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+    const refused = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
+    assert.equal(refused.status, 400);
+    assert.match(await errorOf(refused), /takes one of its options/);
     flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
     const accepted = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
     assert.equal(accepted.status, 200);
     assert.equal((await receiptOf(accepted)).sent, "archive it");
   } finally {
-    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
   }
 });
 
@@ -802,7 +810,8 @@ test("the dashboard's own resolve route still settles as the human, unchanged", 
   const worker = liveSession("w-dashboard-resolve");
   const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
   const res = await app.request(`/api/reviews/${review.id}/resolve`, {
-    method: "POST", headers, body: JSON.stringify({ action: "answer", response: "Keep" }),
+    method: "POST", headers: { host: headers.host, "content-type": "application/json", "sec-fetch-site": "same-origin" },
+    body: JSON.stringify({ action: "answer", response: "Keep" }),
   });
   assert.equal(res.status, 200);
   assert.equal(row(review.id).resolvedBy, "human");
@@ -1005,23 +1014,51 @@ test("a form already answered in the dashboard is refused, not answered a second
   assert.equal(row(review.id).response, "from the dashboard");
 });
 
-test("text is refused for a decision that takes none, and an unknown decision is refused; nothing settles", async () => {
+test("direct text is allowed by default, refused when inbox-direct-answers is off, and unknown decisions are always refused", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
+
+  applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
   const { h, taskId, review, form } = await retroForm("form-notext", [MEMORY("memory-one"), { ...MEMORY("memory-two"), allowOther: false }]);
   assert.ok(form);
-  const send = (answers: unknown[]) => answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form.revisionHash, answers });
-  const text = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", text: "my own words" }]);
-  assert.equal(text.status, 400);
-  assert.match(await errorOf(text), /takes one of its options, not text/);
+  // Default-on: every plan decision permits direct text, while unknown decision ids are still refused.
+  assert.equal((form.decisions as Array<{ allowsText: boolean }>).every((d) => d.allowsText), true);
+  const send = (answers: unknown[], revisionHash = form.revisionHash) =>
+    answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash, answers });
   const unknown = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "nope", option: "add" }]);
   assert.equal(unknown.status, 400);
   assert.match(await errorOf(unknown), /not one of this review's decisions/);
   assert.equal(row(review.id).status, "pending");
 
-  // Enabling the Direct decision answers preview permits direct text on every plan decision live.
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
   try {
+    // Switching Direct decision answers explicitly off refuses direct text on allowOther: false decisions.
+    applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+    const offForm = decisionFormOf(row(review.id));
+    assert.ok(offForm);
+    const text = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", text: "my own words" }], offForm.revisionHash);
+    assert.equal(text.status, 400);
+    assert.match(await errorOf(text), /takes one of its options, not text/);
+    assert.equal(row(review.id).status, "pending");
+
+    // With the flag off, a legacy positional request_input stored without allowOther
+    // still includes its restored free-form text in the formatted response.
+    const legacyQuestion = reviews.create(review.sessionId, "input", "Legacy Q", "Pick one", [{
+      id: "q",
+      question: "Pick one",
+      options: [{ id: "o0", label: "First" }, { id: "o1", label: "Second" }],
+    }]);
+    const legacyRes = await answer(h, {
+      action: "answer",
+      taskId,
+      reviewId: legacyQuestion.id,
+      text: "Use a third approach",
+    });
+    assert.equal(legacyRes.status, 200);
+    assert.match(row(legacyQuestion.id).response ?? "", /Other: Use a third approach/);
+    assert.doesNotMatch(row(legacyQuestion.id).response ?? "", /\(no selection\)/);
+
+    // Turning Direct decision answers back on permits direct text on every plan decision live.
     applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
     const enabledForm = decisionFormOf(row(review.id));
     assert.ok(enabledForm);
@@ -1054,25 +1091,8 @@ test("text is refused for a decision that takes none, and an unknown decision is
     assert.match(row(directQuestion.id).response ?? "", /Other: Archive it instead/);
     assert.doesNotMatch(row(directQuestion.id).response ?? "", /\(no selection\)/);
   } finally {
-    applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+    applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
   }
-
-  // With the preview flag off, a legacy positional request_input stored without allowOther
-  // also includes its restored free-form text in the formatted response.
-  const legacyQuestion = reviews.create(review.sessionId, "input", "Legacy Q", "Pick one", [{
-    id: "q",
-    question: "Pick one",
-    options: [{ id: "o0", label: "First" }, { id: "o1", label: "Second" }],
-  }]);
-  const legacyRes = await answer(h, {
-    action: "answer",
-    taskId,
-    reviewId: legacyQuestion.id,
-    text: "Use a third approach",
-  });
-  assert.equal(legacyRes.status, 200);
-  assert.match(row(legacyQuestion.id).response ?? "", /Other: Use a third approach/);
-  assert.doesNotMatch(row(legacyQuestion.id).response ?? "", /\(no selection\)/);
 });
 
 test("the form is offered at 60,000 characters of body and withheld at 60,001, which keeps the dashboard link", async () => {

@@ -1,9 +1,10 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, VOICE_SURFACE_PLACEMENT_RELEASED } from "./voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "./voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { REPO_SETUP_FLAG_ID } from "./repo-setup.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
@@ -15,6 +16,7 @@ export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as 
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
+export const GITHUB_KIND_MAPPING_EDITOR_FLAG_ID = "github-kind-mapping-editor" as const;
 
 /**
  * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
@@ -26,6 +28,10 @@ export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
 export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
+
+/** The one owner of the task shaping preview's id. Every shaping surface rides it. */
+export const TASK_SHAPING_FLAG_ID = "task-shaping" as const;
+export const RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID = "resident-standing-instructions" as const;
 
 /**
  * The one owner of the shaper sign-in preview's id. A remote shaper whose server carries the
@@ -52,7 +58,15 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
  * `docs/sessions.md#the-intent-tab`.
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
+/**
+ * The one owner of the unstarted-workflow safety net's flag id: the daemon's stall projection, the
+ * Submit now and Accept intent and start workflow routes, the inbox row and the bind chip all gate
+ * on it. See `docs/workflows.md#when-a-bound-workflow-has-not-started`.
+ */
+export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
+export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
  * The one owner of the workflow session recovery flag's id (default-on): the daemon's hidden note,
@@ -61,6 +75,13 @@ export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
  */
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
+/**
+ * The one owner of the Workflow authoring through MCP preview's id: the `workflow_library` MCP
+ * tool's daemon route (`POST /mcp/workflow-library`). Off, every call from a signed session is
+ * refused with `flag_disabled`; the tool stays listed. See
+ * `docs/workflows.md#workflow-authoring-through-mcp`.
+ */
+export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
 /**
  * The one owner of the Leftover checkouts flag's id, on by default: Settings > Worktrees lists, and
  * previews removing, worktree directories, registrations and pool folders no owner holds.
@@ -71,13 +92,14 @@ export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
 
 /**
- * The one owner of the Automatic worktree cleanup preview's id: the background sweep over
+ * The one owner of the Automatic worktree cleanup flag's id (default-on): the background sweep over
  * finished task checkouts, idle pool leases, check residue and leftovers, its holding area, its
  * Settings > Worktrees status and its settings. Off, task worktree retention behaves as it always
  * has and nothing else is swept. See
- * `docs/worktrees-and-checks.md#automatic-worktree-cleanup-preview`.
+ * `docs/worktrees-and-checks.md#automatic-worktree-cleanup`.
  */
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+export const WORKTREE_CLEANUP_RECOVERY_FLAG_ID = "worktree-cleanup-recovery" as const;
 
 /**
  * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
@@ -107,15 +129,18 @@ export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
  */
 export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
 /**
- * Preview flag for direct multiline free-form answers on every request_input and plan decision,
+ * Default-on flag for direct multiline free-form answers on every request_input and plan decision,
  * plus the stacked free-text-only request_input composer.
  */
 export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
+/** Opt-in: Herdr Desktop is offered only while this flag is on, and Automatic dispatch never picks it. */
+export const HERDR_DESKTOP_FLAG_ID = "herdr-desktop" as const;
+
 /**
- * The one owner of the Gemini (Antigravity) preview's id. Persisted schemas and registries
+ * The one owner of the Gemini (Antigravity) flag's id (default-on). Persisted schemas and registries
  * accept `"gemini"` unconditionally so stored choices survive flag toggles, while new
  * dispatches, Setup checks, and dashboard pickers gate on this flag live.
  */
@@ -180,13 +205,45 @@ export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
 
 /**
- * The one owner of the Display settings hub preview's id. While on, Settings > Display opens
+ * The one owner of the Display settings hub flag's id (default-on). While on, Settings > Display opens
  * on the six-card overview hub and drills into focused sub-panels with a sibling tablist. Off,
  * Display keeps the stacked single-page layout with all saved preferences unchanged.
  */
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
+/**
+ * The one owner of the Remote Control preview's id. While on, the operator can turn Remote Control
+ * on and off for a running Claude Agent SDK session from its header, and a Claude terminal session
+ * offers Send /remote-control. Off, the routes answer 404 and nothing is drawn. See
+ * `docs/sessions.md#remote-control`.
+ */
+export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+    label: "GitHub task kind mapping editor",
+    description: "Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["github", "issues", "task source", "labels", "mapping", "bugfix", "task kind"],
+  },
+  {
+    id: REPO_SETUP_FLAG_ID,
+    label: "Agent setup prompts",
+    description: "Turn on the backend for agent setup prompts: a check of whether each repository has an AGENTS.md and a memory index, and the stored Not now and Never choices. Nothing is shown yet; the prompts that use it are still being built.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["agent setup", "repository", "AGENTS.md", "memory", "nudge", "not now", "never"],
+  },
+  {
+    id: WORKFLOW_MCP_AUTHORING_FLAG_ID,
+    label: "Workflow authoring through MCP",
+    description: "Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.",
+    stage: "preview",
+    sessionSetting: "Only the operator can let sessions use the workflow library through MCP.",
+    keywords: ["workflow", "mcp", "library", "authoring", "persona", "session action", "validate"],
+  },
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
@@ -231,7 +288,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_DIRECT_ANSWERS_FLAG_ID,
     label: "Direct decision answers",
     description: "Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "decisions", "plan", "request input", "free-form", "other", "textarea"],
   },
@@ -260,6 +317,22 @@ export const FEATURE_FLAGS = [
     keywords: ["workflow", "intent", "decision", "review"],
   },
   {
+    id: WORKFLOW_INBOX_CARDS_FLAG_ID,
+    label: "Workflow attention",
+    description: "Count live workflow blocks, failures and overdue waits under Needs you on the Line.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change which workflow runs call for attention.",
+    keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
+  },
+  {
+    id: WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID,
+    label: "Workflow infrastructure auto-retry",
+    description: "Retry Persona timeouts and connection failures after a cool-off.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable additional automatic Persona calls.",
+    keywords: ["workflow", "persona", "retry", "timeout", "connection"],
+  },
+  {
     id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,
     label: "Workflow recovery from sessions",
     description: "When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.",
@@ -271,7 +344,7 @@ export const FEATURE_FLAGS = [
     id: "storage-ledger",
     label: "Storage usage ledger",
     description: "Restore the last known storage usage and full-check schedule after restarting.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can change how storage measurements are persisted.",
     keywords: ["storage", "ledger", "disk", "measurement"],
   },
@@ -279,7 +352,7 @@ export const FEATURE_FLAGS = [
     id: RELAYED_GOAL_FLAG,
     label: "Relayed Goal amendments",
     description: "Confirm a change to an implementation session's Goal from the attention inbox.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can authorize a change to the human Goal.",
     keywords: ["goal", "relay", "amendment", "session control"],
   },
@@ -306,6 +379,15 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Only the operator can change the lifecycle of new sessions.",
     keywords: ["session", "complete", "resume", "checkout"],
+  },
+  {
+    id: HERDR_DESKTOP_FLAG_ID,
+    label: "Herdr Desktop",
+    description: "Use Herdr Desktop as a terminal backend: discover its panes, dispatch into a space you choose, and focus them.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can add Herdr Desktop as a terminal backend.",
+    keywords: ["herdr", "desktop", "terminal", "multiplexer", "hc", "herdr-core"],
   },
   {
     id: FACTORY_DROID_PREVIEW_FLAG_ID,
@@ -347,9 +429,17 @@ export const FEATURE_FLAGS = [
     id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
     label: "Automatic worktree cleanup",
     description: "Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
+  },
+  {
+    id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
+    label: "Worktree cleanup recovery",
+    description: "Inspect and dismiss individual cleanup cases. Reopen them in Worktrees. Disables direct Inbox removal.",
+    stage: "preview",
+    sessionSetting: "Requires automatic worktree cleanup. The Inbox supports inspection only.",
+    keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
@@ -363,8 +453,7 @@ export const FEATURE_FLAGS = [
     id: PULL_REQUEST_WRITING_FLAG_ID,
     label: "Pull request writing instructions",
     description: "Use personal pull request writing instructions and preserve the draft reviewed by a workflow.",
-    stage: "preview",
-    optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can enable personal pull request writing instructions.",
     keywords: ["skills", "github", "markdown", "pull request"],
   },
@@ -430,10 +519,17 @@ export const FEATURE_FLAGS = [
     id: RESIDENT_LOOP_SETTINGS_FLAG_ID,
     label: "Resident loop settings",
     description: "Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.",
-    stage: "preview",
-    optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can give residents access to live schedule edits.",
     keywords: ["resident", "loop", "active hours", "wake interval", "schedule"],
+  },
+  {
+    id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+    label: "Resident standing instructions",
+    description: "Write shared launch instructions for residents in Settings > Standing instructions.",
+    stage: "preview",
+    sessionSetting: "Controls whether operator-written instructions reach resident launches.",
+    keywords: ["resident", "standing instructions", "prompt"],
   },
   {
     id: HEADLESS_MODE_FLAG_ID,
@@ -444,7 +540,7 @@ export const FEATURE_FLAGS = [
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
   },
   {
-    id: "task-shaping",
+    id: TASK_SHAPING_FLAG_ID,
     label: "Task shaping",
     description: "Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.",
     stage: "preview",
@@ -561,7 +657,6 @@ export const FEATURE_FLAGS = [
     description: "Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.",
     stage: "preview",
     optIn: true,
-    released: VOICE_SURFACE_PLACEMENT_RELEASED,
     sessionSetting: "Only the operator can enable the independent voice surface placement preview.",
     keywords: ["voice", "placement", "countdown", "picker", "errors", "toast", "pill", "corner"],
   },
@@ -624,7 +719,7 @@ export const FEATURE_FLAGS = [
     id: GEMINI_INTEGRATION_FLAG_ID,
     label: "Gemini via Antigravity CLI",
     description: "Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can enable Gemini integration.",
     keywords: ["gemini", "google", "antigravity", "agy", "harness", "agent", "sdk", "cli"],
   },
@@ -648,7 +743,7 @@ export const FEATURE_FLAGS = [
     id: REPOSITORY_CLONE_FLAG_ID,
     label: "Clone repositories from GitHub",
     description: "Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can turn on cloning, which writes into folders that may be trusted.",
     keywords: ["clone", "github", "repository", "first run"],
   },
@@ -665,9 +760,25 @@ export const FEATURE_FLAGS = [
     id: DISPLAY_SETTINGS_HUB_FLAG_ID,
     label: "Display settings hub",
     description: "Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["display", "settings", "hub", "overview", "sub-panels", "tabs", "layout", "cards"],
+  },
+  {
+    id: REMOTE_CONTROL_FLAG_ID,
+    label: "Remote Control",
+    description: "Turn Remote Control on for a running Claude Agent SDK session, so you can open and steer it from claude.ai/code and the Claude phone app. Each switch-on asks you to confirm. Claude terminal sessions get a Send /remote-control button.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn Remote Control on for a session.",
+    keywords: ["remote control", "claude.ai", "phone", "mobile", "remote", "steer", "link", "/remote-control"],
+  },
+  {
+    id: WORKFLOW_AUTO_SUBMIT_FLAG_ID,
+    label: "Unstarted workflow notices",
+    description: "When a session's Foreman Complete workflow has not started after its work finished, show a Stuck row in the inbox and the same state on the bind chip, naming the workflow and the cause, with Submit now (or Accept intent and start workflow) to start it in one click.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on starting bound workflows from the unstarted-workflow notice.",
+    keywords: ["foreman", "workflow", "stuck", "inbox", "submit", "unstarted", "bind chip", "foreman complete"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

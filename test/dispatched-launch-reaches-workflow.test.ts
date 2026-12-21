@@ -44,6 +44,13 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+// The continuation receipt is witnessed by `sampleCheckoutBoundary`, which loads
+// `dist/native/state-lock.node`. `npm test` builds it in `pretest`; a single-file run does
+// not, and without it every registration silently earns no receipt, so the 18-item
+// continuation cases fail with `continuation` undefined. Provision it here, like every
+// other spec that reaches the addon.
+const { ensureNativeStateLockAddon } = await import("./helpers/native-state-lock.ts");
+ensureNativeStateLockAddon();
 const { closeDb, openDb, getSessionGoal, insertReview, updateReviewStatus } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -333,6 +340,7 @@ function wrapupDecision(
     intent: d.registry.getGoal(d.sessionId),
     cfg: WRAPUP_CFG,
     now,
+    automaticBinding: false,
   });
 }
 
@@ -2424,13 +2432,14 @@ test("confirmed SDK relay advances the exact task Goal through idle Foreman and 
       return "started";
     } } as Pick<import("../src/server/sdk/supervisor.ts").SdkSupervisor, "send"> as import("../src/server/sdk/supervisor.ts").SdkSupervisor,
   });
-  const post = (path: string, body: unknown, h = headers) => app.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
+  const post = (path: string, body: unknown, h: Record<string, string> = headers) => app.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
   const act = (command: unknown) => post("/mcp/session-control/act", { sessionId, command }, agent);
   const propose = () => act({ action: "propose_goal_amendment", text: instruction, edit: { replaces: "two minutes", replacement: "five minutes" } });
+  applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: false });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: true }));
   assert.equal((await propose()).status, 409);
   assert.deepEqual(turns, []);
   applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: false }));
   assert.equal((await act({ action: "message", text: instruction })).status, 200);
   assert.equal(registry.getGoal(sessionId)?.objective, original);
   assert.deepEqual(registry.pendingReviews(sessionId), []);
@@ -2448,7 +2457,8 @@ test("confirmed SDK relay advances the exact task Goal through idle Foreman and 
   assert.equal(d.workflows.store.latestRunForBinding(d.bindingId), null);
   assert.equal(registry.getGoal(sessionId)?.promptRevision, 1);
   const resolution = { action: "answer", by: "human", selections: [{ decisionId: GOAL_AMENDMENT_DECISION, selected: ["confirm"], other: null }] };
-  const resolve = (click?: string, reviewId = id) => post(`/api/reviews/${reviewId}/resolve`, { ...resolution, goalAmendmentClick: click });
+  const resolve = (click?: string, reviewId = id) => post(`/api/reviews/${reviewId}/resolve`, { ...resolution, goalAmendmentClick: click },
+    { ...headers, "sec-fetch-site": "same-origin" });
   assert.equal((await act({ action: "resolve_review", reviewId: id, resolution })).status, 403);
   assert.equal((await resolve(crypto.randomUUID())).status, 403);
   const confirm = (reviewId = id) => {

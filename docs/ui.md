@@ -12,7 +12,10 @@ cannot act on the shortcut.
 
 A text box can own the shortcut for its own button while it has focus: in the attention inbox an
 open report's default is **Mark read**, but **Cmd+Enter** typed in its reply box sends the reply
-(or does nothing while the box is empty) rather than marking the report read. Under
+(or does nothing while the box is empty) rather than marking the report read. On the
+[Worktree cleanup](worktrees-and-checks.md#operator-attention) inbox card, destructive cleanup
+buttons never bind **Cmd+Enter**; typing a non-empty question illuminates **Respond with question**
+and binds **Cmd+Enter** to start the read-only inspection. Under
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a grouped multi-reply summary
 never binds **Cmd+Enter** to bulk **Mark N read**: expand **Show N originals** and select one
 original reply to bind **Cmd+Enter** and singular voice commands to that individual item. A box names its
@@ -68,8 +71,8 @@ two is handed straight to the conversation pane below - about 11% more of the wi
 and each stage's sentence stays in its tooltip and in its accessible name.
 
 Fold it with the **caret at the right of the strip**, with <kbd>Shift+L</kbd> from the fleet,
-or from **Settings → Display → Top bar → The Line** (or **Settings → Display → Top bar & Line → The Line**
-when the **Display settings hub** preview flag is enabled). All three write one per-machine preference
+or from **Settings → Display → Top bar & Line → The Line** (or **Settings → Display → Top bar → The Line**
+when the default-on **Display settings hub** flag is switched off). All three write one per-machine preference
 (`app_config.ui.lineDensity`), so it survives a reload and cannot disagree with itself.
 The settings section draws a live preview of the strip at the selected density above the
 choices, so you can see what each one changes before leaving the page.
@@ -944,11 +947,11 @@ again for newly broken required rows. It links here, can be dismissed durably, a
 second probe or polling loop. The daemon binds dismissal to the displayed checks snapshot, so a
 tab cannot suppress a repair-regression sequence that another tab already observed.
 
-With the **Display settings hub** (`display-settings-hub`) preview flag enabled in **Settings → Feature flags**, **Settings → Display** opens on a six-card overview hub summarizing your saved choices across **Theme & layout**, **Placement**, **Board cards**, **Conversation**, **Pause controls**, and **Top bar & Line** (with the flag off, Display keeps the stacked single-page layout and preserves all saved settings). Opening any card shows that surface's controls, with an **All Display** back button and a sibling switcher tablist across the top; <kbd>⌘K</kbd> search and anchor deep links jump straight into the owning sub-panel. Sub-panels with live previews redraw them as you change controls (Board cards, Conversation header, Working indicator, Top bar, and The Line), with preview placement varying by control: for example, Top bar and The Line sit above their controls, while Conversation header sits beside its checklist on wide panes and stacks under its heading at narrow widths. In **Pause controls**, toggling a checkbox changes the option's selected state and updates the controls shown on real cards and in the console, while each option's running and paused examples stay visible so you can still see how that control looks.
+By default (**Display settings hub**, `display-settings-hub`, under **Settings → Feature flags → Advanced**), **Settings → Display** opens on a six-card overview hub summarizing your saved choices across **Theme & layout**, **Placement**, **Board cards**, **Conversation**, **Pause controls**, and **Top bar & Line** (with the flag off, Display keeps the stacked single-page layout and preserves all saved settings). Opening any card shows that surface's controls, with an **All Display** back button and a sibling switcher tablist across the top; <kbd>⌘K</kbd> search and anchor deep links jump straight into the owning sub-panel. Sub-panels with live previews redraw them as you change controls (Board cards, Conversation header, Working indicator, Top bar, and The Line), with preview placement varying by control: for example, Top bar and The Line sit above their controls, while Conversation header sits beside its checklist on wide panes and stacks under its heading at narrow widths. In **Pause controls**, toggling a checkbox changes the option's selected state and updates the controls shown on real cards and in the console, while each option's running and paused examples stay visible so you can still see how that control looks.
 
-The same fleet has two supported shapes. **Settings → Display** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>)
-under **Layout** - or **Settings → Display → Theme & layout** when the **Display settings hub**
-preview flag is enabled - lets you switch live between them, and the choice persists per machine.
+The same fleet has two supported shapes. **Settings → Display → Theme & layout** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>,
+or **Settings → Display** under **Layout** when the **Display settings hub**
+flag is off) lets you switch live between them, and the choice persists per machine.
 A fresh install opens on **Board**; an install that already stored a layout keeps it:
 
 | Layout | Shape | Good for |
@@ -1377,9 +1380,10 @@ available:
   The [Residents drawer](residents.md#the-residents-drawer)
   matches live cards by their text, including the latest message and pending questions. A fact is
   searched even while its card item is hidden in **Settings → Display**. Other session cards
-  exclude the live activity ticker ("running Bash"). Every word of the query must appear, each in
-  any field, so `codex mission-control`
-  finds Codex cards in that repository. Because the backlog is searched too, `ghostty` finds the
+  exclude the live activity ticker ("running Bash"). Every word or double-quoted phrase of the
+  query must appear, each in any field, so `codex mission-control`
+  finds Codex cards in that repository and `"auth refresh"` requires that exact phrase within one
+  field. Because the backlog is searched too, `ghostty` finds the
   queued *P5: Ghostty terminal emulator adapter* whether or not any live session matches, and
   the board stays on screen to show it. Console draws no tasks, so there a query
   matching only backlog items correctly reads as "nothing matches".
@@ -1464,16 +1468,21 @@ or refusal belongs to the file and session it was sent from: it is shown only wh
 file is open and stays with it until dismissed or published again, so a request still in
 flight when you move on, or publish a second file, never replaces another file's result.
 
-- **Claude Code publishes a Claude artifact.** The prompt tells Claude to call its
-  `Artifact` tool with `file_path` set to the open file, and not to edit, rewrite,
-  reformat or copy it first. That tool reads its content only from `file_path`, so the page
-  on claude.ai is the file on disk. A new artifact is private to you until you share it
-  from its page header. Artifacts need a Pro, Max, Team or Enterprise plan, a claude.ai
-  sign-in rather than an API key, and the Anthropic API rather than Bedrock or Vertex. The
-  Agent SDK has them off by default, so Mission Control launches embedded sessions with
-  `CLAUDE_CODE_ARTIFACT=1` unless you set that variable yourself; `enableArtifact: false`
-  in your Claude Code settings still turns the tool off. When the tool is not available,
-  the prompt asks Claude to say so and stop rather than publish something else.
+- **Claude Code publishes a Claude artifact.** The prompt asks Claude to create a Claude
+  artifact from the file at the open file's path, and not to edit, rewrite, reformat or
+  copy it first. It names no tool: Claude picks whichever of its available tools creates a
+  Claude artifact from a local file, which may be Claude Code's built-in `Artifact` tool or
+  an artifacts MCP server's publish-from-file tool. It asks for a tool that reads the file
+  from its path rather than one that takes the page's text as an argument, and forbids
+  pasting, retyping or copying the content, so the page on claude.ai is the file on disk.
+  A new artifact is private to you until you share it from its page header. Artifacts need
+  a Pro, Max, Team or Enterprise plan, a claude.ai sign-in rather than an API key, and the
+  Anthropic API rather than Bedrock or Vertex. The Agent SDK has the built-in tool off by
+  default, so Mission Control launches embedded sessions with `CLAUDE_CODE_ARTIFACT=1`
+  unless you set that variable yourself; `enableArtifact: false` in your Claude Code
+  settings still turns that tool off. Only when the session has no way at all to create a
+  Claude artifact does the prompt ask Claude to say so and stop rather than publish
+  something else.
 - **Codex and Pi cannot publish.** The button is drawn disabled with the reason. OpenAI's
   nearest equivalent, Sites, is managed only from ChatGPT on the web or the desktop app, and
   a Sites deploy may change a project to make it deployable.
@@ -1613,6 +1622,8 @@ when the skin was chosen in a browser tab and the desktop app has never run.
 | **Paper** | light | Warm cream and ink, tuned for long reading. Headings, card titles and the Line's stage names are set in a serif. |
 | **Blueprint** | dark | An engineering drawing: deep cobalt surfaces with a faint 20px drafting grid behind the panels, crisp light linework, and headings in upper-case monospace. |
 | **Neon Dusk** | dark | A late-night synth palette: violet surfaces on a violet-to-indigo backdrop, and a magenta glow on the board's keyboard cursor, on a session tile or Line stage that needs you, and on a focused text field. Some tiles keep what they already draw in place of it: a resident's tile its own marker glow, selected or not; an expanded workflow tile that needs you its ring; and the tile a drag is aimed at its drop highlight. The Dispatch button is a magenta-to-cyan gradient. Foreman, cost and held sessions read magenta. |
+| **Orca Dark** | dark | Quiet achromatic dark chrome after Orca IDE: near-black canvas, neutral grey panels and hairlines on a flat backdrop, and a light monochrome primary button. Colour is kept for session state. |
+| **Orca Light** | light | The same quiet chrome in light: white surfaces on a light grey frame, crisp grey hairlines, and an ink-black primary button. Its state colours are deepened so each still reads on white. |
 
 A skin is CSS only. It changes how the dashboard looks, never what it shows: no skin adds,
 hides or reorders a control, and every session-state colour keeps its meaning. A skin never
@@ -1626,6 +1637,13 @@ not followed; a skin is always an explicit choice. A skin chosen in one browser 
 another open tab on its next reload. Every skin's text and state colours meet WCAG contrast
 on the surfaces they are drawn on; [Adding a skin](agent-guides/change-contracts.md#adding-a-skin)
 states the contract.
+
+Every skin shares the same controls. Buttons, fields, dropdowns, context menus, tooltips,
+toasts and dialogs use neutral hairline borders and a neutral hover wash, and floating
+surfaces sit on one soft shadow. Each skin paints them in its own palette. The primary button
+takes its skin's primary colour: blue in Default, Daylight, Paper, Blueprint and Neon Dusk, and
+monochrome in the two Orca skins. Text is set in Geist, which ships with the dashboard, so it
+renders offline without requesting a font.
 
 ## Message formatting
 

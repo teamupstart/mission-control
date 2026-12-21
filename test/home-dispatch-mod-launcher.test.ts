@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { LAUNCHER_ENABLED, MOD_VERSION } from "../src/mod/constants.ts";
 import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
-import { launcherStarter, runDispatchCommand } from "../src/mod/flows/command.ts";
+import { launcherStarter } from "../src/mod/flows/command.ts";
 import { reportLauncherFailure } from "../src/mod/flows/failure.ts";
 import { bannerReasonLine } from "../src/shared/home-dispatch-banner.ts";
 import { createFlowGate } from "../src/mod/flows/gate.ts";
@@ -91,7 +91,7 @@ function world(options: { knownSession?: boolean; onError?: (error: unknown) => 
     },
   });
   const answers = options.answers ?? ((q: ModAskQuestion): ModAskAnswer =>
-    q.header === "Confirm" ? { kind: "pick", label: "Start now" } : { kind: "pick", label: q.options[0]!.label });
+    q.header === "Task" ? { kind: "other", text: "add retries to the webhook client" } : q.header === "Confirm" ? { kind: "pick", label: "Start now" } : { kind: "pick", label: q.options[0]!.label });
   const fake = createFakeModHost({ daemon, answers });
   const gate = createFlowGate();
   const session: FlowSession = { sessionId: facts.sessionId, cwd: facts.cwd };
@@ -212,14 +212,9 @@ test("Dispatch leads through kind, after work, description and summary, and crea
   const w = world();
   await w.core.start();
   await w.settle();
-  // Start (Dispatch), Kind (first option), After work (first option), then the description is asked in the prompt box.
-  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work"]);
-  assert.deepEqual(w.fake.prompts, ["/mission-dispatch "]);
-  assert.equal(w.state.filed.length, 0, "nothing is filed before the description");
-
-  // The person types the description; the command takes it word for word, and the summary is the confirm.
-  await runDispatchCommand(w.fake.host, w.session, "add retries to the webhook client");
-  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work", "Confirm"]);
+  // Start (Dispatch), Kind (first option), After work (first option), the description under Other, then the summary is the confirm.
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work", "Task", "Confirm"]);
+  assert.deepEqual(w.fake.prompts, []);
   assert.deepEqual(w.state.filed, ["start"]);
   assert.deepEqual(w.state.tasks, ["add retries to the webhook client"]);
   assert.match(w.fake.notices.at(-1)!, /^Started mc-new1: /);
@@ -267,7 +262,7 @@ test("end to end: a fresh interactive session with a reachable daemon shows the 
   assert.equal(w.daemon.requests.filter((r) => r.pattern === "/dispatch/drafts").length, 0);
 });
 
-test("a launcher that throws logs to debug and the core draws one line pointing to /mission-dispatch", async () => {
+test("a launcher that throws logs to debug and the core draws one line pointing to /mission-control-dispatch", async () => {
   const debug: string[] = [];
   const w = world({ daemonVersion: MOD_VERSION });
   const failing = launcherStarter(
@@ -282,7 +277,7 @@ test("a launcher that throws logs to debug and the core draws one line pointing 
   assert.equal(debug.length, 1);
   assert.match(debug[0]!, /the launcher threw: .*the dialog host failed/);
   assert.deepEqual(w.fake.hints, [bannerReasonLine("launcher-failed")]);
-  assert.match(w.fake.hints[0]!, /\/mission-dispatch/);
+  assert.match(w.fake.hints[0]!, /\/mission-control-dispatch/);
   // A session that ended in the meantime says nothing to whichever session is current now.
   reportLauncherFailure(() => w.core.launcherFailed(), () => {}, new Error("late"), { live: () => false });
   assert.equal(w.fake.hints.length, 1);

@@ -142,6 +142,10 @@ test("inboxStateFor maps task facts to the seven states and drops what has aged 
   assert.equal(f({ run: run("waiting_for_pr") }), "running", "a run in any other open status is still running");
   assert.equal(f({ hasPending: true, run: run("blocked") }), "waiting", "a pending question comes first");
   assert.equal(f({ taskStatus: "backlog" }), "queued");
+  assert.equal(f({ taskStatus: "backlog", run: run("blocked", { attention: null }) }), "queued");
+  assert.equal(f({ taskStatus: "backlog", run: run("blocked", { attention: {
+    need: "hard", cause: "repair limit", since: 1, stopKey: "limit",
+  } }) }), "blocked");
   assert.equal(f({ taskStatus: "backlog", enabled: false }), "shelved");
   assert.equal(f({ taskStatus: "hibernated" }), "shelved", "a hibernated task is parked until the operator resumes it");
   assert.equal(f({ taskStatus: "hibernated", hasPending: true }), "waiting");
@@ -880,4 +884,38 @@ test("the global block counts a task with several pending requests as one waitin
   const scoped = await inboxFor(h);
   assert.ok(scoped.items.filter((i) => i.state === "waiting").length >= 2, "the scoped inbox lists each request as its own item");
   assert.equal(globalNow().waiting, waitingBefore + 1, "the global block counts the task once");
+});
+
+test("Needs you counts each verdict once, including sibling repositories, pending questions and taskless runs", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  const h = await homeIn("attention");
+  const sid = liveSession("w-attention");
+  addTask({ id: "t-attention", status: "failed", sessionId: sid, updatedAt: 1, repoRoot: h.repo }, null);
+  const stop = (id: string, status: string, need: string, since: number, session = sid) =>
+    runSummary(session, { id, status, repoRoot: join(h.repo, id), updatedAt: since,
+      attention: { need, since, cause: `cause of ${id}`, stopKey: id } });
+  fakeRuns = [
+    stop("stall", "running", "stall", 1),
+    stop("failure", "failed", "failed", 3),
+    stop("owed", "waiting_for_session", "owed", 2),
+    stop("manual", "blocked", "hard", 4, liveSession("w-manual")),
+    runSummary(sid, { status: "blocked", attention: null }),
+  ];
+  const listed = async () => {
+    const inbox = await inboxFor(h);
+    return inbox.needsYou.flatMap(id => {
+      const item = inbox.items.find(i => i.taskId === id)!;
+      if (!item.run?.attention) return [];
+      assert.equal(item.changedAt, item.run.attention.since);
+      assert.equal(item.state, "blocked");
+      return [item.run.blockedReason];
+    });
+  };
+  const expected = ["cause of owed", "cause of failure", "cause of manual", "cause of stall"];
+  assert.deepEqual(await listed(), expected);
+  reviews.create(sid, "input", "Q", "Q?", [QUESTION]);
+  assert.deepEqual(await listed(), expected, "a question cannot hide a workflow");
+  fakeRuns = [runSummary(sid, { status: "blocked", attention: null })];
+  assert.deepEqual(await listed(), []);
 });

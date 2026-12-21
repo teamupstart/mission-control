@@ -192,7 +192,7 @@ const withOptions: ReviewItem = {
  * The question card. Voice card fill is on by default and drops the call sign from the hints; these
  * tests are about the named hints, so the card renders with it switched off unless `cardFill` is set.
  */
-function card(review: ReviewItem, flags: { voice?: boolean; resident?: boolean; namesAsker?: boolean; cardFill?: boolean } = {}): string {
+function card(review: ReviewItem, flags: { voice?: boolean; resident?: boolean; namesAsker?: boolean; cardFill?: boolean; directAnswers?: boolean } = {}): string {
   const session = mkSession({ id: "s1", name: "lint-session", task: mkTaskSummary({ id: "t1", title: "Add a linter" }) });
   const runs = flags.resident
     ? [{ taskId: "t1", settings: { identity: { name: "Linter watcher" }, board: { colorId: "violet" } } }]
@@ -201,8 +201,10 @@ function card(review: ReviewItem, flags: { voice?: boolean; resident?: boolean; 
     role: "Watch the linter", colorId: "violet", state: "running", sessionId: review.sessionId, taskId: "t1", agent: "claude" }] : [];
   const questionCard = createElement(VoiceRosterContext.Provider, { value: roster },
     createElement(VoiceAnswersContext.Provider, { value: flags.voice ? { answers: new Map() } : null }, createElement(ReviewCard, { review, session, namesAsker: flags.namesAsker })));
+  const overrides: Record<string, boolean> = { "voice-card-fill": flags.cardFill ?? false };
+  if (flags.directAnswers !== undefined) overrides["inbox-direct-answers"] = flags.directAnswers;
   return renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides: { "voice-card-fill": flags.cardFill ?? false } } },
+    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides } },
       createElement(ResidentNamesContext.Provider, { value: runs },
         voice(flags.voice ?? false, questionCard))),
   );
@@ -235,10 +237,12 @@ test("a question card's spoken hints address the agent, and stay hidden until vo
   assert.doesNotMatch(card(question, { voice: true, resident: true, cardFill: true }), /Linter watcher, my answer is/,
     "with card fill on, as it is by default, the hint drops the call sign");
   const options = card(withOptions, { voice: true, resident: true });
-  assert.match(options, /Say <q>Linter watcher, pick A<\/q> or <q>Linter watcher, select A<\/q>/);
-  assert.doesNotMatch(options, /in your own words|dictate your answer/);
+  assert.match(options, /Say <q>Linter watcher, pick A<\/q> or <q>Linter watcher, select A<\/q>\. Focus the answer field to dictate your answer\./);
+  const optionsDirectOff = card(withOptions, { voice: true, resident: true, directAnswers: false });
+  assert.match(optionsDirectOff, /Say <q>Linter watcher, pick A<\/q> or <q>Linter watcher, select A<\/q>/);
+  assert.doesNotMatch(optionsDirectOff, /in your own words|dictate your answer/);
   const other = { ...withOptions, decisions: withOptions.decisions!.map(d => ({ ...d, allowOther: true })) };
-  const withOther = card(other, { voice: true, resident: true });
+  const withOther = card(other, { voice: true, resident: true, directAnswers: false });
   assert.match(withOther, /<q>Linter watcher, select A<\/q>\. Focus the Other field to dictate your answer\./);
   assert.doesNotMatch(card(other), /dictate your answer/);
   assert.match(card(withOptions, { voice: true }), /With this card open, say <q>reply, pick A<\/q> or <q>reply, select A<\/q>/);

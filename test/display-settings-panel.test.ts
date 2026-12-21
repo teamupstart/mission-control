@@ -74,6 +74,11 @@ test("DisplaySettingsPanel opens on the six-card overview hub with live saved su
       );
     }
   }
+  assert.equal(
+    (html.match(/class="display-hub-card-icon" aria-hidden="true"><svg[^>]*class="lucide /g) ?? []).length,
+    DISPLAY_SETTINGS_SECTIONS.length,
+    "each Display hub card renders its registry Lucide icon",
+  );
   // Live default summary pills are rendered right on the hub cards.
   assert.match(html, /Default/);
   assert.match(html, /Board/);
@@ -310,23 +315,23 @@ test("each Display sub-panel renders its back button, sibling tablist, controls,
   }
 });
 
-test("ResidentDrawerInertNote points to Placement when display-settings-hub is on and Residents when off", () => {
-  const stackedHtml = renderToStaticMarkup(
+test("ResidentDrawerInertNote points to Placement by default and Residents when display-settings-hub is off", () => {
+  const hubHtml = renderToStaticMarkup(
     createElement(
       FeatureFlagsContext.Provider,
       { value: { enableAll: false, overrides: {} } },
       createElement(ResidentDrawerInertNote, { what: "Resident name with call sign" }),
     ),
   );
-  assert.match(stackedHtml, /Settings → Display → Residents\)/);
-  assert.doesNotMatch(stackedHtml, /Placement/);
+  assert.match(hubHtml, /Settings → Display → Placement → Where residents live\)/);
 
-  const hubHtml = renderToStaticMarkup(
+  const stackedHtml = renderToStaticMarkup(
     createElement(
       FeatureFlagsContext.Provider,
-      { value: { enableAll: false, overrides: { [DISPLAY_SETTINGS_HUB_FLAG_ID]: true } } },
+      { value: { enableAll: false, overrides: { [DISPLAY_SETTINGS_HUB_FLAG_ID]: false } } },
       createElement(ResidentDrawerInertNote, { what: "Resident name with call sign" }),
     ),
   );
-  assert.match(hubHtml, /Settings → Display → Placement → Where residents live\)/);
+  assert.match(stackedHtml, /Settings → Display → Residents\)/);
+  assert.doesNotMatch(stackedHtml, /Placement/);
 });

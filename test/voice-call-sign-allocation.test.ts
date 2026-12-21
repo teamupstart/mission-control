@@ -21,6 +21,7 @@ const { AUTO_CALL_SIGN_DICTIONARY, chooseAutoCallSign } = await import("../src/s
 const { answeringCallSign, heldPracticeCallSign, isReservedCallSign, VOICE_PRACTICE_LABEL, VOICE_PRACTICE_RESERVED_CALL_SIGNS, VOICE_PRACTICE_TITLES, voicePracticeIntent } =
   await import("../src/shared/voice-practice.ts");
 const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
+const { isVoiceInboxName } = await import("../src/shared/voice-inbox-command.ts");
 const { namesSoundAlike, validateSpokenName } = await import("../src/shared/voice-names.ts");
 const { allocateCallSign, callSignClaims } = await import("../src/server/voice/call-sign-allocation.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -43,9 +44,10 @@ function entry(over: Partial<SpokenName> & Pick<SpokenName, "name">): SpokenName
 
 const claim = (name: string, displaceable = false) => ({ name, displaceable });
 
-test("the dictionary holds a few dozen names, each distinctive alone and none heard as another", () => {
-  assert.ok(AUTO_CALL_SIGN_DICTIONARY.length >= 30 && AUTO_CALL_SIGN_DICTIONARY.length <= 60, `${AUTO_CALL_SIGN_DICTIONARY.length} names`);
+test("the dictionary holds at least 100 distinctive, unreserved names", () => {
+  assert.ok(AUTO_CALL_SIGN_DICTIONARY.length >= 100, `${AUTO_CALL_SIGN_DICTIONARY.length} names`);
   for (const name of AUTO_CALL_SIGN_DICTIONARY) {
+    assert.equal(isVoiceInboxName(name), false, `${name} is not a voice inbox name`);
     assert.deepEqual(validateSpokenName(name), [], `${name} draws no warning on its own`);
   }
   for (const [i, a] of AUTO_CALL_SIGN_DICTIONARY.entries()) {
@@ -78,6 +80,28 @@ test("with every name held, a finished task's exact name is reused before the ta
     "a finished task only heard like it keeps its own name, so reusing it would leave two on the roster");
   assert.equal(chooseAutoCallSign([claim("Atlas"), claim("Raven")], "seed", dictionary), null, "exhausted: no name at all");
   assert.equal(chooseAutoCallSign(AUTO_CALL_SIGN_DICTIONARY.map((name) => claim(name)), "seed"), null, "the whole dictionary held");
+});
+
+test("a long run allocates every safe name and keeps going as tasks finish", () => {
+  const claims: ReturnType<typeof claim>[] = [];
+  const capacity = AUTO_CALL_SIGN_DICTIONARY.length;
+  for (let i = 0; i < capacity; i++) {
+    const name = chooseAutoCallSign(claims, `task-${i}`);
+    assert.ok(name, `task ${i} receives a name before exhaustion`);
+    assert.deepEqual(validateSpokenName(name, claims), []);
+    claims.push(claim(name));
+  }
+  assert.equal(new Set(claims.map(({ name }) => name)).size, capacity);
+  assert.equal(chooseAutoCallSign(claims, "overflow"), null);
+
+  for (let i = 0; i < capacity; i++) {
+    const finished = claims[i]!;
+    finished.displaceable = true;
+    const replacement = chooseAutoCallSign(claims, `replacement-${i}`);
+    assert.equal(replacement, finished.name);
+    assert.deepEqual(validateSpokenName(replacement, claims.filter((holder) => !holder.displaceable)), []);
+    claims[i] = claim(replacement);
+  }
 });
 
 test("Inbox is skipped by automatic allocation even if it is the only free name", () => {

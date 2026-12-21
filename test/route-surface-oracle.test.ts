@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, URL } from "node:url";
@@ -42,6 +42,14 @@ process.env.MISSION_WORKSPACE_DIRS = repos;
 // The same for Claude's user settings, which `GET /api/harnesses/advisor` reads: a path that
 // does not exist, so the fixture records "no advisor configured" on every machine.
 process.env.CLAUDE_SETTINGS_PATH = join(repos, "no-claude-settings.json");
+// Cloning from GitHub is on by default, so `GET /api/github/repositories` would otherwise run the
+// operator's real `gh` and record their account in a committed fixture. A signed-out fake `gh`
+// answers the same on every machine.
+const fakeGh = join(repos, "gh");
+copyFileSync(new URL("./fixtures/fake-gh-clone.sh", import.meta.url), fakeGh);
+chmodSync(fakeGh, 0o755);
+process.env.MISSION_GH_BIN = fakeGh;
+process.env.FAKE_GH_SIGNED_OUT = "1";
 
 // Pin Voice off. Live voice routes share mutable listener state and advance revisions on reads and writes.
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
@@ -96,6 +104,9 @@ const HOST_PROBING = new Set([
   // configured directory itself is pinned by MISSION_WORKSPACE_DIRS and does appear.
   "GET /api/repo-index",
   "POST /api/repo-index/rescan",
+  // The suggested clone folder is the first of `~/workspace`, `~/code`, `~/dev` and `~/upstart`
+  // that exists in the real home, else `~/code`, so its `source` differs between a laptop and a runner.
+  "GET /api/repos/clone/config",
   // The resident catalog enumerates installed global and operator-registered skills.
   // Scanner values and bounds are pinned separately with disposable source fixtures.
   "GET /api/residents/skills",

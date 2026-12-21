@@ -466,7 +466,8 @@ test("a grill-first session's unbound round is accepted and returns the human's 
   ];
   const resolved = await app.request(`/api/reviews/${id}/resolve`, {
     method: "POST",
-    headers: authed,
+    // The operator's dashboard answers; the machine token would be refused as not the operator.
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json", "sec-fetch-site": "same-origin" },
     // What the decision form posts on Submit: the selections and the answer text built from them.
     body: JSON.stringify({ action: "answer", selections, response: formatResponse(decisions, selections, decisionLead("plan-decisions")) }),
   });

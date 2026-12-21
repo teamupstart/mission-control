@@ -33,9 +33,6 @@ declare const __MOD_VERSION__: string | undefined;
  */
 export const MOD_VERSION: string = typeof __MOD_VERSION__ === "string" ? __MOD_VERSION__ : "0.0.0-dev";
 
-/** The command the mod registers (spec 7.11). */
-export const DISPATCH_COMMAND = "mission-dispatch";
-
 /**
  * Whether the launcher (the Start dialog offered as a session opens, spec 7.4) may run. It is on
  * because its merge gate (spike S10 or S11) is met. The dated spike results, with their Commonroom

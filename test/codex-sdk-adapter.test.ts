@@ -25,9 +25,11 @@ import type { AppServerTransport } from "../src/server/harness/codex/app-server/
 import type { SdkEvent, LaunchedSdkSession } from "../src/server/harness/types.ts";
 import { CodexSubagents } from "../src/server/harness/codex/subagents.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
+import { LiveRun, LiveRunDraining, watchLiveRun } from "../src/server/live-run.ts";
 import { tempDir } from "./temp-root.mjs";
 import { deferred } from "./helpers/deferred.ts";
 import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
+import { settledIdle } from "../src/shared/session.ts";
 
 // What is at stake: this adapter is the only thing standing between `codex app-server` and
 // every surface in the app, and three of its decisions are the difference between an
@@ -206,6 +208,197 @@ async function launch(
 
 /** Let queued microtasks and the event pump settle. */
 const settle = () => new Promise((r) => setTimeout(r, 5));
+
+test("expiry during Codex thread startup closes the transport without submitting turn one", async () => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const server = new FakeServer(defaultReplies({
+    "thread/start": () => {
+      now = 1000;
+      return threadResponse(THREAD);
+    },
+  }));
+  await assert.rejects(launch(server, { assertCanStart: () => run.assertCanStart() }), LiveRunDraining);
+  assert.equal(server.calls("thread/start").length, 1);
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.equal(server.closed, true);
+});
+
+test("Codex checks admission before writing a start or steer request", async (t) => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, drained } = await launch(server, { prompt: "" });
+  t.after(async () => { await handle.stop(); await drained; });
+  const started = new LiveRun(1000, () => 1000, 0);
+  const assertCanSubmit = () => started.assertCanStart();
+  await assert.rejects(handle.sendIfIdle({ text: "must not start" }, assertCanSubmit), LiveRunDraining);
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.equal(await handle.send({ text: "admitted earlier" }), "started");
+  await assert.rejects(handle.send({ text: "must not steer" }, assertCanSubmit), LiveRunDraining);
+  assert.equal(server.calls("turn/start").length, 1, "the accepted turn is left active");
+  assert.equal(server.calls("turn/steer").length, 0);
+});
+
+test("Codex stray activity cannot strand a completed workflow repair or its follow-up", async (t) => {
+  const { HARNESSES } = await import("../src/server/harness/index.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+  const { getSdkSession } = await import("../src/server/sdk/store.ts");
+  const server = new FakeServer(defaultReplies({ "skills/extraRoots/set": {} }));
+  server.pid = 0;
+  const production = HARNESSES.codex.sdk;
+  HARNESSES.codex.sdk = codexSdkSpec({ connect: async () => server });
+  t.after(() => { HARNESSES.codex.sdk = production; });
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry);
+  t.after(() => supervisor.stopAll());
+  const { id } = await supervisor.start({
+    agent: "codex", name: "Preflight repair", cwd: tempDir("codex-repair-"),
+    prompt: "initial draft", model: null, effort: null, permissionMode: null, mcp: null, taskId: null,
+  });
+  const threadId = THREAD.id;
+  const complete = async (turnId: string) => {
+    server.notify("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+    await settle();
+    const card = registry.getSession(id)!;
+    assert.equal(card.workCycle?.active, false);
+    assert.equal(card.state, "idle");
+    assert.equal(getSdkSession(id)?.turnInProgress, false);
+    assert.equal(supervisor.hasOutstandingTurn(id), false);
+    assert.equal(settledIdle(card, card.lastActivity! + 9_999, 10_000), false);
+    assert.equal(settledIdle(card, card.lastActivity! + 10_000, 10_000), true);
+  };
+  await complete("turn-1");
+  server.notify("thread/status/changed", { threadId, status: { type: "active", activeFlags: [] } });
+  server.notify("thread/status/changed", { threadId, status: { type: "idle" } });
+  await settle();
+  assert.equal(supervisor.hasOutstandingTurn(id), false, "unpaired status must not reserve a turn");
+  assert.equal(await supervisor.send(id, { text: "repair draft" }), "started");
+  await complete("turn-2");
+  server.notify("error", { threadId, turnId: "turn-2", error: { message: "late" }, willRetry: false });
+  server.notify("error", { threadId: "child", turnId: "child-turn", error: { message: "child" } });
+  server.notify("turn/started", { threadId, turn: { id: "turn-2" } });
+  await settle();
+  assert.equal(supervisor.hasOutstandingTurn(id), false, "late frames must not restart completed work");
+  assert.equal(await supervisor.send(id, { text: "follow-up" }), "started");
+  await complete("turn-3");
+  assert.equal(await supervisor.interrupt(id), "idle");
+});
+
+test("Codex confirms only the latest drained completion and invalidates it on rebind", async t => {
+  let starts = 0;
+  const server = new FakeServer(defaultReplies({
+    "thread/start": () => threadResponse(++starts === 1 ? THREAD : SECOND_THREAD),
+  }));
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { await handle.stop(); await drained; });
+  const finish = async (id: string) => {
+    server.notify("turn/completed", { threadId: THREAD.id, turn: { id } });
+    await settle();
+    return events.filter(event => event.kind === "turn_done").at(-1)!;
+  };
+  const first = await finish("turn-1");
+  assert.equal(handle.isDrainedAfter?.(first), true);
+  await handle.send({ text: "next turn" });
+  assert.equal(handle.isDrainedAfter?.(first), false);
+  const second = await finish("turn-2");
+  assert.equal(handle.isDrainedAfter?.(first), false);
+  assert.equal(handle.isDrainedAfter?.(second), true);
+
+  await handle.clearContext!();
+  await settle();
+  assert.equal(events.filter(event => event.kind === "bound").at(-1)?.agentSessionId, SECOND_THREAD.id);
+  assert.equal(handle.hasActiveTurn, false);
+  assert.equal(handle.isDrainedAfter?.(second), false, "the idle replacement never owned this completion");
+});
+
+test("an active Codex turn takes errors only from its own thread and turn", async t => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { await handle.stop(); await drained; });
+  const threadId = THREAD.id;
+  const turnId = "turn-1";
+  const message = "Selected model is at capacity.";
+  server.notify("thread/status/changed", { threadId, status: { type: "active", activeFlags: [] } });
+  server.notify("error", {
+    threadId, turnId, willRetry: false, error: { message, codexErrorInfo: "serverOverloaded", additionalDetails: null },
+  });
+  await settle();
+  assert.equal(handle.hasActiveTurn, true);
+  assert.equal(events.filter(event => event.kind === "state").at(-1)?.activity, message);
+
+  // Vary one id at a time. Neither error may replace the held failure or update the ticker.
+  const before = events.length;
+  const error = { message: "Unrelated failure", codexErrorInfo: "badRequest", additionalDetails: null };
+  server.notify("error", { threadId: SECOND_THREAD.id, turnId, willRetry: false, error });
+  server.notify("error", { threadId, turnId: "older-turn", willRetry: false, error });
+  // An idle backstop supplies no final error of its own, so the held error decides.
+  server.notify("thread/status/changed", { threadId, status: { type: "idle" } });
+  await settle();
+  assert.deepEqual(events.slice(before).filter(event => event.kind === "state"), []);
+  assert.deepEqual(events.filter(event => event.kind === "turn_done").map(event => event.failure),
+    [{ kind: "capacity", message }]);
+});
+
+test("a Codex seed completed before its start response does not keep timed shutdown draining", async (t) => {
+  const { HARNESSES } = await import("../src/server/harness/index.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+  const { getSdkSession } = await import("../src/server/sdk/store.ts");
+  const server = new FakeServer(defaultReplies({
+    "turn/start": () => {
+      const turn = { id: "early-finish" };
+      server.notify("turn/started", { threadId: THREAD.id, turn });
+      server.notify("thread/status/changed", { threadId: THREAD.id, status: { type: "active", activeFlags: [] } });
+      server.notify("turn/completed", { threadId: THREAD.id, turn: { ...turn, status: "completed" } });
+      return { turn: { ...turn, status: "inProgress" } };
+    },
+  }));
+  server.pid = 0;
+  const production = HARNESSES.codex.sdk;
+  HARNESSES.codex.sdk = codexSdkSpec({ connect: async () => server });
+  t.after(() => { HARNESSES.codex.sdk = production; });
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({
+    agent: "codex", name: "Finish before acknowledgement", cwd: tempDir("codex-fast-seed-"),
+    prompt: "work once", model: null, effort: null, permissionMode: null, mcp: null, taskId: null,
+  });
+  await settle();
+  assert.equal(supervisor.handleFor(session.id)?.hasActiveTurn, false);
+  assert.equal(registry.getSession(session.id)?.state, "idle");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  assert.equal(supervisor.hasInFlightWork(), false);
+
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let now = 0;
+  const timedRun = new LiveRun(1000, () => now);
+  let shutdowns = 0;
+  const unwatch = watchLiveRun(timedRun, () => supervisor.hasInFlightWork(), () => { shutdowns++; }, () => {});
+  t.after(unwatch);
+  now = 1000;
+  t.mock.timers.tick(100);
+  assert.equal(shutdowns, 1);
+});
+
+test("expiry during an unseeded Codex reattach preserves the active native turn", async () => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const server = new FakeServer(defaultReplies({
+    "thread/resume": () => {
+      now = 1000;
+      const response = threadResponse(THREAD);
+      return { ...response, thread: { ...response.thread, status: { type: "active", activeFlags: [] },
+        turns: [{ id: "active-before-restore", status: "inProgress" }] } };
+    },
+  }));
+  const { handle, drained } = await launch(server, { resume: THREAD.id, prompt: "", assertCanStart: () => run.assertCanStart() });
+  assert.equal(handle.hasActiveTurn, true);
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.equal(server.calls("turn/steer").length, 0);
+  await handle.stop();
+  await drained;
+});
 
 test("a resumed resident retains its measured native backstop after the catalog disappears", async t => {
   const home = tempDir("codex-resident-backstop-");

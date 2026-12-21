@@ -1,5 +1,6 @@
 import type { ZodIssue, ZodTypeAny, TypeOf } from "zod";
 import { providerFailureKind, type ProviderFailureKind } from "./provider-failure.ts";
+import { LiveRunDraining } from "../live-run.ts";
 
 // Asking a model for a VALUE rather than for text, and the two helpers every caller that
 // does needs. Provider-neutral by construction: nothing here spawns anything, and nothing
@@ -49,7 +50,7 @@ export interface StructuredAttemptObserver {
   start(attempt: number, prompt: string): boolean | void;
   finish(
     attempt: number,
-    result: { parsed: boolean; raw: string | null; error: string | null; providerFailure?: ProviderFailureKind },
+    result: { parsed: boolean; raw: string | null; error: string | null; providerFailure?: ProviderFailureKind; draining?: true },
   ): void;
 }
 
@@ -87,7 +88,8 @@ export function createLimiter(concurrency: number): <T>(fn: () => Promise<T>) =>
  * Ask for a value matching `schema`, retrying once on a parse miss with a stricter
  * reminder (the model occasionally editorializes in prose instead of emitting the raw
  * object, or wraps it in a markdown fence despite being told not to - both observed).
- * Never throws.
+ * Transport errors become failure results. Callers that set `deferOnDrain` receive
+ * `LiveRunDraining` so they can defer without recording a provider failure.
  *
  * `run` is the already-bound call - a runner and its model and timeout, or the raw
  * `runClaudeText` a not-yet-migrated caller still holds. It is a parameter rather than
@@ -105,7 +107,12 @@ export async function runStructured<S extends ZodTypeAny = ZodTypeAny, T = TypeO
   extract: (raw: string) => T | ModelReplyMiss | null,
   label = "The model",
   observer?: StructuredAttemptObserver,
-  opts?: { shapeGuaranteed?: boolean; maxAttempts?: 1 | 2; preparePrompt?: (request: string) => string | null },
+  opts?: {
+    shapeGuaranteed?: boolean;
+    maxAttempts?: 1 | 2;
+    preparePrompt?: (request: string) => string | null;
+    deferOnDrain?: boolean;
+  },
 ): Promise<StructuredResult<T>> {
   // A provider-guaranteed INPUT shape makes a JSON-syntax re-prompt redundant. Extraction
   // still runs below on every path: callers consume Zod's OUTPUT type, including transforms
@@ -129,6 +136,10 @@ export async function runStructured<S extends ZodTypeAny = ZodTypeAny, T = TypeO
       }
       raw = await run(p);
     } catch (err) {
+      if (opts?.deferOnDrain && err instanceof LiveRunDraining) {
+        observer?.finish(attempt, { parsed: false, raw: null, error: err.message, draining: true });
+        throw err;
+      }
       const error = String(err);
       const providerFailure = providerFailureKind(err);
       observer?.finish(attempt, { parsed: false, raw: null, error, providerFailure: providerFailure ?? undefined });

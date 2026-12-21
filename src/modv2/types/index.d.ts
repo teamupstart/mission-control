@@ -40,11 +40,48 @@ declare module "claude-code" {
         issued: number;
       }>;
       /**
-       * The workflow band (hooks/workflow-band.ts): whether it is open, the run, stage and round the person
-       * chose (`null` follows the run), and how many finished runs it lists. The runs and the detail it
-       * draws live in the module.
+       * The parts a person opened in a `get_launch_context` row (hooks/launch-context-row.ts), by
+       * `<tool call id>:<part>`, oldest first and capped. Display only.
        */
-      "workflow-band": Shaped<{ isOpen: boolean; runId: string | null; stageIndex: number | null; round: number | null; history: number }>;
+      "launch-context-row": Shaped<{ open: string[] }>;
+      /**
+       * The workflow band (hooks/workflow-band.ts): whether it is open, the selected tab, its run and
+       * any stage or round choices for that run, and the history limit. The fetched tabs and detail
+       * live in the module.
+       */
+      "workflow-band": Shaped<{
+        isOpen: boolean;
+        tabId: string | null;
+        runId: string | null;
+        stageIndex: number | null;
+        round: number | null;
+        history: number;
+      }>;
+      /**
+       * The retro band (hooks/retro-band.ts): whether it is open, the tab and list cursors, the `+ Any task`
+       * filter, how many finished retros it lists, and the decisions held per review version until Submit.
+       */
+      "retro-band": Shaped<{
+        isOpen: boolean;
+        selected: string | null;
+        memoryAt: Record<string, number>;
+        filter: string;
+        anyAt: number;
+        history: number;
+        answers: Record<string, Record<string, { decision: "commit" | "skip" | "rewrite"; text: string | null; via: string | null }>>;
+      }>;
+      /** What the retro band draws of the daemon: the last answer of `GET /dispatch/retros`, how the poll went, and the note under each retro the person started. */
+      "retro-band-data": Shaped<{
+        band: import("../../shared/home-dispatch-retro-band.ts").HomeDispatchRetroBand;
+        loaded: boolean;
+        problem: string | null;
+        now: number;
+        notes: Record<string, { tone: "ok" | "error"; text: string; sticky: boolean }>;
+      }>;
+      /** The memory open in the retro reader pane (hooks/retro-band.ts), or null. */
+      "retro-reader": Shaped<{ retroId: string; memoryId: string; editing: boolean; note: string | null } | null>;
+      /** The editor the reader may hand the terminal to: how it was found, and whether the terminal has refused it. */
+      "retro-editor": Shaped<{ command: string[] | null; via: string; noHandoff: string | null }>;
     };
   }
 }

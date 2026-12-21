@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { Icon } from "./Icon.tsx";
 import type { Session } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { AgentDot } from "./session-bits.tsx";
@@ -94,7 +96,7 @@ export function RequeueModal({
               onClick={onClose}
               disabled={busy}
             >
-              ✕
+              <Icon icon={X} size="md" />
             </button>
           </Tooltip>
         </header>

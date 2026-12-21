@@ -618,19 +618,39 @@ so no picker offers a repository from a directory you just removed. The field re
 no list and no scan has answered yet.
 
 When the index has answered and holds no repository - a new install with nothing cloned into an
-indexed directory - the field reads **0 repos found** and says **No repositories on this machine
-yet.** under it, with **Set up repositories**, which closes the form (the draft survives) and opens
+indexed directory - the field reads **0 repos found** and the form shows the **Clone your first
+repository** card under it (see [Clone repositories from GitHub](configuration.md#clone-repositories-from-github)
+and [Your first repository](setup.md#your-first-repository)). With cloning switched off under
+**Settings > Feature flags > Advanced**, it says **No repositories on this machine
+yet.** under the field instead, with **Set up repositories**, which closes the form (the draft survives) and opens
 the Repositories family at its add-directory control. A GitHub repository typed or pasted where a
 checkout goes - `owner/name`, a `github.com` address (a copied `/tree/main/...` link included) or
-a `git@github.com:` clone address - is explained before submit, even while the picker lists checkouts it matches:
+a `git@github.com:` clone address - is explained before submit with cloning switched off, even while the picker lists checkouts it matches:
 **That is a GitHub repository. Mission Control dispatches into a checkout on this machine.**, with
-the same door. The one exception is text that is exactly an indexed checkout, surrounding spaces
+the same door (with cloning on, the clone row below replaces the note). The one exception is text that is exactly an indexed checkout, surrounding spaces
 aside: that is a checkout, so it gets no note. Taking a checkout from the list ends the note the
 same way. Nothing changes on submit, so the daemon still refuses a path that is not a
 checkout. A disabled **Dispatch now** or **Add to backlog** says what it is waiting for on hover
 and focus: **Choose a repository first**, then **Describe the task first**. The empty fleet,
 while Setup reports no repository, offers **Dispatch your first agent** and **Set up
-repositories** under its usual sentences.
+repositories** under its usual sentences. With cloning on (the default) both lead to the first-run card; with
+cloning switched off, **Dispatch your first agent** opens the form with the empty-index note and
+**Set up repositories** opens the add-directory control.
+
+[Cloning from GitHub](configuration.md#clone-repositories-from-github) is on by default, which
+adds three things to the Repo field. On a first run, the **Clone your first repository** card
+shows in the Repo step instead of the note: a GitHub name or address is cloned into a clone folder
+you confirm, trusted in the same click if you tick it, and the checkout then fills the Repo field
+with the clone's done row, and the agent configuration it carries, still under it (Guided resumes
+at Kind). On any install, a first run included, a GitHub name or address typed into the field gets
+a clone row under it in place of the GitHub-name note, and **Dispatch now** becomes **Clone and
+dispatch**: the repository is cloned first and the task is filed against the checkout it lands in;
+see [Clone from the Repo field](configuration.md#clone-repositories-from-github). And the list
+opens with **On this machine** first and **On GitHub** under it: your 30 most recently pushed
+repositories with nothing typed, a search of your account and organizations from two characters, a
+row already on disk marked **already on disk** and taking its checkout; see
+[The GitHub group in the picker](configuration.md#clone-repositories-from-github). Switching cloning
+off restores the flat local list, the notes and the plain button labels.
 
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,
@@ -1029,9 +1049,14 @@ and timeout, unknown-outcome, and output-overflow flags. A killed child has a nu
 rather than the executor's synthetic exit 1. If an attached repository fails, the record names
 that repository. These local diagnostics do not require telemetry to be enabled.
 
-The fetch budget remains 30 seconds. Timeouts, signals, and ordinary remote refusals are not
-automatically retried; only the existing bounded retry for a remote-tracking ref update race
-applies. A failed base freeze still provisions nothing and can be retried manually.
+If the default branch advances between a successful fetch and the remote HEAD check,
+dispatch fetches and checks that repository again, up to two more times. It proceeds only
+when the advertised commit matches the fetched branch. After three mismatches, the card
+shows the last pair of commit IDs. Nothing was provisioned. Once the branch settles,
+select **launch new agent** on the Backlog card to retry.
+
+Each fetch still has a 30-second limit and its own bounded retry for a concurrent
+remote-tracking ref update. Timeouts, signals, and ordinary remote refusals stop immediately.
 
 ### Hibernated tasks wait at the top of the backlog
 
@@ -1046,14 +1071,17 @@ them, and both the fleet filter and the backlog's own search narrow them like an
 The Board's Backlog column and the Line's **Backlog** drawer both carry a search button and a
 **Filter** menu in their header.
 
-- **Search** opens a field that matches every word you type against a task's title, task text,
-  labels, and repository name (plus branch, blocker, and resume-failure details on hibernated
-  tasks), ignoring case. Both queued and hibernated tasks are narrowed by the search, and matching
-  words are highlighted in each title.
-  A task whose title lacks a word the search found in its task text shows that text around the
-  match, under **Task text**. A match in another field, such as a label past the card's third,
-  shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and age
-  line on queued rows.
+- **Search** opens a field that matches every word or quoted phrase you type against a task's
+  title, task text, labels, and repository name (plus branch, blocker, and resume-failure details
+  on hibernated tasks), ignoring case. Unquoted words match independently across any field; wrap
+  words in double quotes (for example `"auth refresh"`) to require that exact phrase within a
+  single field, and combine quoted phrases with unquoted keywords in the same query. Both queued
+  and hibernated tasks are narrowed by the search, and matching words and phrases are highlighted
+  in each title.
+  A task whose title lacks a word or phrase the search found in its task text shows that text
+  around the match, under **Task text**. A match in another field, such as a label past the card's
+  third, shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and
+  age line on queued rows.
   `Esc` in the field, or the search button again, clears the search and hides the field.
 - **Filter** opens a menu with two groups. **Dependencies** offers **Ready to start** (no unmet
   dependency) and **Blocked** (at least one). **Autopilot** offers **Autopilot on** and
@@ -1171,6 +1199,10 @@ Only a launch failure carries this state. The dispatcher records it at the momen
 dispatch fails, in `tasks.launch_failure`; a session that ran and was later lost to a restart
 or an exit is described in the next section and is never drawn as **Did not start**. Failures
 recorded before this existed are not shown.
+
+An agent setup task asks more at every launch: whether another setup task for its repository is
+open, whether an earlier setup run's pull request is still open on GitHub, and whether its setup
+skill is still enabled. See [The setup task](repo-setup.md#the-setup-task).
 
 ### When a task's agent goes away
 
@@ -1821,6 +1853,33 @@ works in that checkout, the source works.
 | **Copy labels** | put the issue's GitHub labels on the task, case intact |
 | **Priority from a label** | map a GitHub label to a [priority](#priority-and-labels), e.g. `P0` → Blocker. The first mapped label the issue carries wins |
 
+#### Task kind from a GitHub label
+
+Label mapping starts enabled for GitHub Issues sources. Rules run in the order shown below.
+
+| GitHub label | Task kind |
+|---|---|
+| `bug` | `bugfix` |
+| `feature` | `ship` |
+| `enhancement` | `ship` |
+| `documentation` | `document` |
+
+The first matching rule wins regardless of the label order GitHub returns. Full names match
+case-insensitively, so `BUG` matches `bug`. A label such as `Type: Bug` needs its own rule.
+Classification reads the issue's GitHub labels even with **Copy labels** off. The source's
+**Kind** supplies the fallback for issues with no matching rule. A label added locally or set
+as a source default has no effect on classification.
+
+Enable the **GitHub task kind mapping editor** preview to use **Advanced** on a GitHub Issues
+source. Add, edit, reorder, or remove rules, or reset the list to the starter rules. Each label
+can appear once regardless of case. Turning mapping off gives new imports the source kind
+and pauses kind refresh for existing tasks. The source keeps using its saved mapping when
+the preview editor is hidden.
+
+New imports use the selected kind's [After work workflow](workflows.md#built-in-workflows) and the kind's
+agent unless the source names an agent. [Model and effort defaults](models.md#task-kinds)
+resolve at launch from the task's kind and harness, with the usual task and launch overrides.
+
 #### Which repository a source names
 
 Every `gh` call the source makes names its repository with `--repo`: the sweep, **Check it
@@ -2424,9 +2483,9 @@ and a `source` edge otherwise, exactly as on import. Every other edge (a session
 link to this source, another source's item) is local and never touched. A synced edge that a hand
 edit would refuse, most often one that would close a cycle, is refused the same way: the whole
 update is held, the task is kept as it is, and the reason is shown beside it until a later sweep
-no longer meets it. Agent, model, task
-kind, workflow, repositories, backlog position and autopilot eligibility remain local. Source defaults are captured when an item is imported; changing those defaults
-does not rewrite previously imported tasks. The item's **parent** (a GitHub sub-issue's parent
+no longer meets it. Repositories, backlog position, and autopilot eligibility remain local.
+Source defaults are captured when an item is imported. Editing those defaults applies to
+future imports. The item's **parent** (a GitHub sub-issue's parent
 issue) is source-owned display data outside every group: each refresh overwrites it from the
 source, with no baseline and no review, and it never becomes a dependency. The existing description limit still applies:
 GitHub and Jira carry at most 4,000 characters of the issue description into the intent.
@@ -2438,11 +2497,26 @@ acknowledges that source revision. Another remote edit to those fields can requi
 Independent, nonconflicting fields can still update. A review that changed while it was open is
 refused so an old click cannot overwrite newer work.
 
+For GitHub Issues, the task kind is also eligible for refresh when mapping is on. A label or
+rule change can move the task to another kind. If the winning label is removed, the next
+matching rule wins, or the task returns to its captured fallback kind. Local kind edits take
+the same three-way review path as other synced fields. A rule edit or pause retires existing
+kind proposals. Sweep again to review the current kind. Tasks imported before kind mapping
+use the source fallback from their first mapping refresh. When a rule then proposes a
+different kind and the saved baseline lacks kind, review the proposal before applying it.
+
+A kind change refreshes the workflow when it still matches what import or an earlier kind
+update applied. An edited workflow, including **None**, stays in place. The agent follows the
+new kind's default only if it still matches the last inherited agent and the task has no model,
+effort, or advisor model override. Any of those overrides preserves the current agent, as does a
+source-selected or locally changed agent. Older tasks with unknown workflow or agent provenance
+retain those selections. The new kind's launch defaults apply to fields that still inherit.
+
 Tasks imported before this feature have no baseline or reliable import-versus-push provenance.
 Sweep once, then review each older task before adopting it. A task imported before dependencies
 joined the sync has no dependencies baseline: when its local and source blockers already agree
 they become the baseline, and otherwise that group alone is flagged for review and never applied.
-Newly pushed tasks take only the dependencies group: their title, intent, priority and labels
+Newly pushed tasks take only the dependencies group: their title, intent, priority, labels, and kind
 were written here and stay local. A push writes no blocking links, so it records an empty
 dependencies baseline, in the same transaction as the ledger row and the link, and a blocker added
 upstream later is applied without review. A blocker the task already had locally never went out:

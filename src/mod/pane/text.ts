@@ -25,6 +25,21 @@ export function plain(text: string): string {
     .trim();
 }
 
+/**
+ * Multi-line text with escape sequences and control characters removed, keeping its line breaks and
+ * indentation: what a Markdown element is given, where `plain` would flatten a list or a code block.
+ */
+export function plainBlock(text: string): string {
+  return text
+    .replace(OSC, "")
+    .replace(CSI, "")
+    .replace(OTHER_ESC, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\t/g, "  ")
+    .replace(CONTROL, "")
+    .trim();
+}
+
 export function plainLines(text: string): string[] {
   return text
     .split(/\r?\n/)

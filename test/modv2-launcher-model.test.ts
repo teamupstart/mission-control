@@ -60,7 +60,7 @@ test("the first highlighted row is the first kind; Just chat closes the menu, a 
   });
 });
 
-test("/mission-dispatch opens the menu at any point in the session, not only on a fresh start", () => {
+test("/mission-control-dispatch opens the menu at any point in the session, not only on a fresh start", () => {
   assert.deepEqual(run(HIDDEN, { type: "summon" }), { state: MENU, effects: [] });
   assert.deepEqual(run(initialState(true), { type: "summon" }).state, MENU, "a summon before the daemon answers draws the menu");
   assert.deepEqual(run({ phase: "menu", highlight: 3 }, { type: "summon" }).state, MENU, "a second summon starts the menu over");
@@ -68,7 +68,7 @@ test("/mission-dispatch opens the menu at any point in the session, not only on 
   assert.deepEqual(run(HIDDEN, { type: "summon" }, { type: "typed" }).state, HIDDEN, "the first character typed is Just chat, as on the first menu");
 });
 
-test("/mission-dispatch with a kind opens the step launcher with that kind chosen, and its words go into the prompt", () => {
+test("/mission-control-dispatch with a kind opens the step launcher with that kind chosen, and its words go into the prompt", () => {
   const opened = { phase: "steps", flow: { kind: "bugfix", at: "loading", facts: null, filter: "", from: 1 } };
   assert.deepEqual(run(HIDDEN, { type: "summon", kind: "bugfix" }), { state: opened, effects: [] });
   assert.deepEqual(run(MENU, { type: "summon", kind: "bugfix", words: " the retry test flakes " }), {
@@ -94,7 +94,7 @@ test("Enter takes the box's text unless it holds a collapsed paste, which only t
 });
 
 test("a slash command in the box is never a description, so Enter goes on to the engine's command handling", () => {
-  assert.equal(takesPromptText("/mission-dispatch bugfix flaky"), false);
+  assert.equal(takesPromptText("/mission-control-dispatch bugfix flaky"), false);
   assert.equal(takesPromptText("  /clear"), false);
   assert.equal(takesPromptText("the / key is stuck"), true);
   assert.equal(takesPromptText("fix the retry test"), true);
@@ -122,7 +122,7 @@ test("a launcher summoned past the preview flag carries that on its task, and a 
   assert.equal(next.phase === "steps" && next.flow.skipsLauncherFlag, undefined);
 });
 
-test("a task being shaped or started holds the keys, and /mission-dispatch leaves it alone", () => {
+test("a task being shaped or started holds the keys, and /mission-control-dispatch leaves it alone", () => {
   const steps = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }).state;
   assert.equal(chipOwnsKeys(steps), true);
   assert.equal(chipOwnsKeys(MENU), false);

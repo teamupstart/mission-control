@@ -3,20 +3,21 @@ import { conversationLine } from "./conversation-answer.ts";
 import { VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
 import {
   VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS,
-  VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS, type SpeakDirective, type SpeakerOverlayState, type VoiceSpeechJob, type VoiceSpeechState,
+  VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS, synthesisTimeoutMs,
+  type SpeakDirective, type SpeakerOverlayState, type VoiceSpeechJob, type VoiceSpeechState,
   captionTiming, captionWordOffsets, SPEAKER_HOLD_MS, SPEAKER_FADE_MS, type SpeechPartId, type VoiceSpeechVoice,
 } from "@shared/voice-speech.ts";
 import { verifySupervisorReport, type SupervisorReportState } from "./supervisor-auth.ts";
 import { pcmCaptionStarts } from "./speech-caption-timing.ts";
 import { announcementName, SpeechHolds, SUPERVISOR_DIRECTORY, type Hold } from "./speech-holds.ts";
 import type { AnnouncementClaims } from "./announcement-claims.ts";
-import { boundedSpokenAnswer, boundedSpokenLine, spokenSentenceList, withCallSign } from "@shared/voice-announcements.ts";
+import { boundedSpokenAnswer, boundedSpokenLine, spokenSpeechParts, spokenWords, withCallSign } from "@shared/voice-announcements.ts";
 import type { LongAnswerLevel } from "@shared/voice-direct-answers.ts";
 import type { HeldLineKind } from "@shared/voice-call-holds.ts";
 import type { HeldLineProof } from "./call-holds.ts";
 
 export interface VoiceSynthesizer {
-  synthesize(text: string, voice: VoiceSpeechVoice, options?: { signal?: AbortSignal; speed?: number }):
+  synthesize(text: string, voice: VoiceSpeechVoice, options?: { signal?: AbortSignal; speed?: number; part?: { index: number; count: number } }):
     Promise<{ wav: Uint8Array<ArrayBuffer>; durationMs: number }>;
   warm(): void;
   stop(): void;
@@ -105,6 +106,8 @@ export interface AnnouncementJob {
    */
   speaker: string;
   conversation?: string;
+  /** Question exchanges never project review or proposal text into global captions. */
+  privateExchange?: boolean;
   playbackStarted?(id: string, atUs?: number): void;
   /** The speaker's display name, for the held list when the roster knows no call sign for it. */
   speakerName?: string;
@@ -268,6 +271,13 @@ const MAX_PENDING_JOBS = 2;
 const MAX_PENDING_ANNOUNCEMENTS = 3;
 /** Synthesis attempts for one announcement: a transient failure retries once, before handoff only. */
 const ANNOUNCEMENT_ATTEMPTS = 2;
+/** Synthesis attempts for each later part of a multi-part job while playback stays active. */
+const PART_SYNTHESIS_ATTEMPTS = 2;
+
+function synthesisFailureReason(error: unknown): "timeout" | "error" {
+  return typeof error === "object" && error !== null && "name" in error
+    && (error as { name?: unknown }).name === "TimeoutError" ? "timeout" : "error";
+}
 // The listener can buffer 330 seconds in a hold and retry its POST for another 55 seconds.
 const PLAYBACK_HISTORY_MS = 390_000;
 
@@ -383,13 +393,14 @@ export class VoiceSpeechManager {
       return { playbackRevision: this.playbackRevision, captions, current: null, ...stop };
     }
     const name = item.callSign ?? nameOf(item.announcement);
+    const showText = captions && !item.announcement.privateExchange;
     const id = speechPartId(item);
     // Analyse once, only for a captioned part with missing listener timings.
-    if (captions && item.wav && !item.pcmStartsMs) {
+    if (showText && item.wav && !item.pcmStartsMs) {
       const count = captionWordOffsets(partText(item)).length;
       item.pcmStartsMs = count > (item.wordStartsMs?.length ?? 0) ? pcmCaptionStarts(item.wav, count) : [];
     }
-    const caption = captions && job.durationMs !== null ? {
+    const caption = showText && job.durationMs !== null ? {
       ...id,
       text: partText(item),
       ...(item.pcmStartsMs && item.pcmStartsMs.length > (item.wordStartsMs?.length ?? 0) && { pcmStartsMs: item.pcmStartsMs }),
@@ -809,7 +820,18 @@ export class VoiceSpeechManager {
       const speed = item.speed ??= this.deps.speechSpeed?.() ?? 1;
       this.deps.changed();
       if (!this.jobs.has(job.id)) return;
-      const expire = () => this.finish(item, "failed");
+      let activePrepareAttempt: { text: string; startedAt: number; attempt: number } | undefined;
+      const expire = () => {
+        if (item.synthesis && activePrepareAttempt) {
+          this.logSynthesisFailure(item, {
+            part: 1, parts: item.parts?.length ?? 1, text: activePrepareAttempt.text, speed,
+            attempt: activePrepareAttempt.attempt, reason: "timeout",
+            elapsedMs: Math.max(0, Math.round(this.deps.now() - activePrepareAttempt.startedAt)),
+            limitMs: VOICE_SPEECH_PREPARE_LIMIT_MS, willRetry: false,
+          });
+        }
+        this.finish(item, "failed");
+      };
       this.arm(item, VOICE_SPEECH_PREPARE_LIMIT_MS, expire);
       for (let attempt = 1; ; attempt++) {
         if (announcement) {
@@ -821,24 +843,38 @@ export class VoiceSpeechManager {
           job.text = line;
           this.splitParts(item, announcement);
         }
+        const synthText = item.parts?.[0] ?? job.text;
+        const synthStart = this.deps.now();
+        activePrepareAttempt = { text: synthText, startedAt: synthStart, attempt };
         item.synthesis = new AbortController();
         try {
           // A multi-part job synthesizes its first part now, within the preparation deadline.
-          const audio = await this.synth.synthesize(item.parts?.[0] ?? job.text, target.voice, { signal: item.synthesis.signal, speed });
+          const audio = await this.synth.synthesize(synthText, target.voice, {
+            signal: item.synthesis.signal, speed, part: { index: 1, count: item.parts?.length ?? 1 },
+          });
           if (!this.jobs.has(job.id)) return;
           if (this.deps.now() >= deadline) return expire();
           delete item.synthesis;
+          activePrepareAttempt = undefined;
           announcement?.refreshPolicy?.();
           // A policy change during synthesis (private mode, a newer title) rebuilds the line once.
           if (announcement && announcement.valid() && spokenLine(announcement, this.callSign(announcement), item.partsAllowed) !== job.text && attempt < ANNOUNCEMENT_ATTEMPTS) continue;
           item.wav = audio.wav;
           job.durationMs = audio.durationMs;
           break;
-        } catch {
+        } catch (error) {
           delete item.synthesis;
+          activePrepareAttempt = undefined;
           if (!this.jobs.has(job.id)) return;
+          const willRetry = !!announcement && attempt < ANNOUNCEMENT_ATTEMPTS && announcement.valid() && this.deps.now() < deadline;
+          this.logSynthesisFailure(item, {
+            part: 1, parts: item.parts?.length ?? 1, text: synthText, speed, attempt,
+            reason: synthesisFailureReason(error),
+            elapsedMs: Math.max(0, Math.round(this.deps.now() - synthStart)),
+            limitMs: VOICE_SPEECH_PREPARE_LIMIT_MS, willRetry,
+          });
           // Nothing has reached a listener yet, so a fresh announcement may try once more.
-          if (announcement && attempt < ANNOUNCEMENT_ATTEMPTS && announcement.valid() && this.deps.now() < deadline) continue;
+          if (willRetry) continue;
           this.finish(item, "failed");
           return;
         }
@@ -908,11 +944,12 @@ export class VoiceSpeechManager {
   }
 
   /**
-   * A line under a longer budget, for a listener that plays parts, becomes one part per sentence.
-   * One sentence, or the shared budget, is a single-part job, exactly as before.
+   * A line under a longer budget, for a listener that plays parts, becomes one part per sentence
+   * (with overly long single sentences split into balanced clause chunks). One short sentence, or
+   * the shared budget, is a single-part job, exactly as before.
    */
   private splitParts(item: Playback, announcement: AnnouncementJob) {
-    const parts = item.partsAllowed && announcement.budget?.() ? spokenSentenceList(item.job.text) : [];
+    const parts = item.partsAllowed && announcement.budget?.() ? spokenSpeechParts(item.job.text) : [];
     if (parts.length > 1) {
       item.parts = parts;
       item.part = 1;
@@ -926,31 +963,58 @@ export class VoiceSpeechManager {
     }
   }
 
-  /** Synthesize the part after the current one, under its own deadline. */
-  private synthesizeNext(item: Playback) {
+  /** Synthesize the part after the current one, under its own per-attempt deadline with one retry. */
+  private synthesizeNext(item: Playback, attempt = 1) {
     const { job, parts } = item;
     const index = item.part ?? 0;
-    if (!parts || index >= parts.length || !job.voice) return;
+    if (!parts || index >= parts.length || !job.voice || job.state === "stopping" || item.endAfterPart || !this.jobs.has(job.id)) return;
+    const text = parts[index]!;
+    const partNumber = index + 1;
+    const totalParts = parts.length;
+    const speed = item.speed ?? 1;
+    const limitMs = Math.max(VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, synthesisTimeoutMs(text));
+    const startedAt = this.deps.now();
     const controller = new AbortController();
-    const failed = () => {
-      if (!("controller" in (item.next ?? {})) || (item.next as { controller: AbortController }).controller !== controller) return;
-      controller.abort();
+    let settled = false;
+    let timer: unknown;
+    const handleFailure = (reason: "timeout" | "error") => {
+      if (settled) return;
+      settled = true;
+      this.clearTimer(timer);
+      const pending = item.next;
+      if (!pending || !("controller" in pending) || pending.controller !== controller) return;
+      if (reason === "timeout") controller.abort(new DOMException("Part synthesis timed out", "TimeoutError"));
+      if (!this.jobs.has(job.id) || job.state === "stopping") return;
+      const active = !item.endAfterPart && (!item.announcement || item.announcement.valid(item.delivered));
+      const willRetry = active && attempt < PART_SYNTHESIS_ATTEMPTS;
+      this.logSynthesisFailure(item, {
+        part: partNumber, parts: totalParts, text, speed, attempt, reason,
+        elapsedMs: Math.max(0, Math.round(this.deps.now() - startedAt)),
+        limitMs, willRetry,
+      });
+      if (willRetry) {
+        this.synthesizeNext(item, attempt + 1);
+        return;
+      }
       item.next = { failed: true };
       // The answer ends after the last good part.
       if (item.awaitingNext) this.stop(job.id, "stopped", "next-part-failed");
     };
-    const timer = this.deps.setTimer ? this.deps.setTimer(failed, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS)
-      : setTimeout(failed, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS).unref();
+    timer = this.deps.setTimer ? this.deps.setTimer(() => handleFailure("timeout"), limitMs)
+      : setTimeout(() => handleFailure("timeout"), limitMs).unref();
     item.next = { controller, timer };
-    this.synth.synthesize(parts[index]!, job.voice, { signal: controller.signal, speed: item.speed }).then(audio => {
+    this.synth.synthesize(text, job.voice, {
+      signal: controller.signal, speed: item.speed, part: { index: partNumber, count: totalParts },
+    }).then(audio => {
+      if (settled) return;
+      settled = true;
       const pending = item.next;
       if (!pending || !("controller" in pending) || pending.controller !== controller || !this.jobs.has(job.id)) return;
       this.clearTimer(timer);
       item.next = { audio };
       if (item.awaitingNext) this.advance(item);
-    }, () => {
-      this.clearTimer(timer);
-      failed();
+    }, error => {
+      handleFailure(synthesisFailureReason(error));
     });
   }
 
@@ -989,12 +1053,12 @@ export class VoiceSpeechManager {
 
   private abandonNext(item: Playback) {
     const next = item.next;
+    delete item.next;
+    item.awaitingNext = false;
     if (next && "controller" in next) {
       this.clearTimer(next.timer);
       next.controller.abort();
     }
-    delete item.next;
-    item.awaitingNext = false;
   }
 
   private clearAlignment() {
@@ -1185,6 +1249,37 @@ export class VoiceSpeechManager {
     const next = this.jobs.values().next().value;
     if (wasFirst && this.enabled && !this.held && next?.job.state === "preparing" && !next.started) void this.prepare(next);
     return true;
+  }
+
+  /**
+   * Diagnostic line when neural synthesis fails or times out (and whether a retry will follow).
+   * Records counts, timings, speed, part index/count and failure reason only: never spoken words.
+   */
+  private logSynthesisFailure(
+    item: Playback,
+    info: {
+      part: number;
+      parts: number;
+      text: string;
+      speed: number;
+      attempt: number;
+      reason: "timeout" | "error";
+      elapsedMs: number;
+      limitMs: number;
+      willRetry: boolean;
+    },
+  ) {
+    const { job, announcement } = item;
+    const fields = [
+      `purpose=${job.purpose}`, `part=${info.part}/${info.parts}`, `attempt=${info.attempt}`,
+      `reason=${info.reason}`, `retrying=${info.willRetry ? "yes" : "no"}`,
+      `elapsedMs=${info.elapsedMs}`, `limitMs=${info.limitMs}`,
+      `textChars=${info.text.length}`, `words=${spokenWords(info.text)}`, `speed=${info.speed}`,
+      `voice=${job.voice?.id ?? "-"}`,
+      ...(announcement ? [`kind=${announcement.kind ?? "-"}`, `speaker=${announcement.speaker}`] : []),
+      `job=${job.id}`,
+    ];
+    console.warn(`[voice] speech synthesis ${fields.join(" ")}`);
   }
 
   /**

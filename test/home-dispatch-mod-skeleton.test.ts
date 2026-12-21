@@ -108,6 +108,8 @@ test("the packaged launch context follows changes to the shared section type", a
   mkdirSync(join(dir, "modv2/types"), { recursive: true });
   mkdirSync(join(dir, "shared"));
   writeFileSync(contract, readFileSync(join(root, "src/modv2/types/index.d.ts")));
+  // The contract also imports the retro band; a one-line stand-in keeps that import resolvable.
+  writeFileSync(join(dir, "shared/home-dispatch-retro-band.ts"), "export type HomeDispatchRetroBand = { retros: string[] };");
   // Change only the imported type, as a developer would during a watch build.
   writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "first" };');
   assert.match(renderPluginState(contract), /state: "first"/);
@@ -134,6 +136,7 @@ test("watch mode restages the plugin declaration when only the shared launch typ
   const shared = join(dir, "src/shared/home-dispatch.ts");
   const staged = join(dir, "dist/modv2/mission-controller/types/index.d.ts");
   writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "initial" };');
+  writeFileSync(join(dir, "src/shared/home-dispatch-retro-band.ts"), "export type HomeDispatchRetroBand = { retros: string[] };");
 
   const watcher = spawn(process.execPath, ["--import", "tsx", "scripts/build-modv2.ts", "--watch"], {
     cwd: dir, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000,
@@ -285,10 +288,10 @@ test("build:mod builds the retired v1 bundle, unlisted, only when its tests ask 
     const built = (await import(pathToFileURL(join(out, "mission-control/hooks/register.js")).href)) as {
       renderPane: typeof renderPane;
       PANE_TABS: Record<string, unknown>;
-      runDispatchCommand: unknown;
+      runDispatchFlow: unknown;
     };
     assert.deepEqual(Object.keys(built.PANE_TABS).sort(), ["needs-you", "residents", "tasks", "workflows"]);
-    assert.equal(typeof built.runDispatchCommand, "function");
+    assert.equal(typeof built.runDispatchFlow, "function");
     const fake = createFakeModHost();
     for (const tab of ["workflows", "residents"] as const) {
       const built2 = built.renderPane(fake.host, { tab, placement: "dock", bodyColumns: 50 });

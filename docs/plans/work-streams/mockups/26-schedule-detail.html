@@ -364,7 +364,7 @@ html, body {
       <span class="eyebrow-pill">Owner: Phase 3</span>
     </div>
     <h1>Schedule detail: Option A (Header chip in .rm-detail-chips + attention banner on archived reference)</h1>
-    <p class="page-desc">Required states: Active schedule with open stream chip, archived-stream retained reference warning + recovery actions (Reopen stream / Edit mission), configuration disclosure row, and archived mission detail state.</p>
+    <p class="page-desc">Required states: Active schedule with open stream chip, archived-stream retained reference warning + recovery actions (Reassign in Edit to open the recurring mission editor focused on Work stream; View stream to open the archived stream in Completed history on the Work streams page), configuration disclosure row, and archived mission detail state.</p>
   </header>
   <section class="opt-section">
     <header class="opt-head">
@@ -374,7 +374,7 @@ html, body {
           <h2 class="opt-title">Header chip in .rm-detail-chips + attention banner on archived reference</h2>
           <span class="rec-tag">Selected</span>
         </div>
-        <p class="opt-summary">Adds the Work stream chip right inside `.rm-detail-chips` beside repo/agent/kind (and in `dl.rm-kv` under Configuration). When the saved stream is archived, renders a standard `.rm-banner.rm-banner-attention` explaining the retained reference with direct 'Edit mission' and 'Open Work streams' recovery buttons.</p>
+        <p class="opt-summary">Adds the Work stream chip right inside `.rm-detail-chips` beside repo/agent/kind (and in `dl.rm-kv` under Configuration). When the saved stream is archived, renders a standard `.rm-banner.rm-banner-attention` explaining the retained reference with direct 'Reassign in Edit' (opens the recurring mission editor focused on Work stream) and 'View stream' (opens the archived stream in Completed history on the Work streams page) recovery buttons.</p>
       </div>
       <div class="opt-tradeoff">
         <div><strong>Design intent:</strong> 100% native to ScheduleDetail.tsx's existing `.rm-detail-chips` and `.rm-banner-attention` patterns (identical to unavailable Workflow handling).</div>

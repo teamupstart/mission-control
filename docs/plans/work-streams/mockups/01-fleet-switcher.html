@@ -499,6 +499,15 @@ html, body {
 .lc-exp-list {
   padding:5px; display:flex; flex-direction:column; gap:2px; flex:1;
 }
+.sw-pop-search:focus-within {
+  outline:2px solid var(--focus-ring); outline-offset:-2px;
+}
+.lc-search-in {
+  appearance:none; border:0; background:transparent; color:var(--fg); font:inherit; width:100%; min-width:0; padding:0; outline:none;
+}
+.lc-search-in::placeholder {
+  color:var(--dim);
+}
 .lc-fly-btn {
   appearance:none; border:0; background:transparent; width:100%; text-align:left; font-family:inherit; cursor:pointer;
 }
@@ -547,7 +556,7 @@ html, body {
       <span class="eyebrow-pill">Owner: Phase 2</span>
     </div>
     <h1>Fleet switcher (thin left-column rail): Option F (Thin 44px swatch rail + hover-expand flyout overlay)</h1>
-    <p class="page-desc">Required states: Unfiltered (All), active filter with clear, searchable popover (Default first, open streams, needs-you badges, off-page attention count beyond 50), and compact topbar ladder rung. Operator refinements: Supersedes D3 top-bar placement per D22: uses thin 44px left-column swatch rail on Fleet expanding on hover/focus to a 228px floating flyout overlay (zero layout shift).</p>
+    <p class="page-desc">Required states: Resting 44px left-column swatch rail on Fleet (All, Default, open streams with live needs-you dots/counts, overflow indicator, New/Manage footer), expanded 228px hover/focus floating overlay (searchable input, Default first, open streams, needs-you badges, off-page attention count beyond 50, zero canvas reflow), active filter + clear, and narrow-width coexistence with the Console session rail. Operator refinements: Supersedes D3 top-bar placement per D22: uses thin 44px left-column swatch rail on Fleet expanding on hover/focus to a 228px floating flyout overlay (zero layout shift).</p>
   </header>
   <section class="opt-section">
     <header class="opt-head">
@@ -593,7 +602,7 @@ html, body {
                     </div>
                     <nav class="lc-flyout lc-hover-panel" aria-label="Work streams">
                       <div class="lc-exp-head"><span>Work streams</span><span class="dim num">54 open</span></div>
-                      <div class="sw-pop-search" style="padding:6px 9px"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> <span>Search streams…</span></div>
+                      <label class="sw-pop-search" style="padding:6px 9px"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> <input type="search" class="lc-search-in" placeholder="Search streams…" aria-label="Search work streams"></label>
                       <div class="lc-exp-list">
                         <button type="button" class="sw-row lc-fly-btn"><span class="sw-row-l"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg> All streams</span><span class="sw-row-r">14</span></button>
                         <button type="button" class="sw-row lc-fly-btn"><span class="sw-row-l"><span class="ws-ring" style="--ws-c:var(--dim)"></span> Default</span><span class="sw-row-r">5</span></button>
@@ -687,7 +696,7 @@ html, body {
                     </div>
                     <nav class="lc-flyout lc-hover-panel" aria-label="Work streams">
                       <div class="lc-exp-head"><span>Work streams</span><span class="dim num">54 open</span></div>
-                      <div class="sw-pop-search" style="padding:6px 9px"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> <span>Search streams…</span></div>
+                      <label class="sw-pop-search" style="padding:6px 9px"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> <input type="search" class="lc-search-in" placeholder="Search streams…" aria-label="Search work streams"></label>
                       <div class="lc-exp-list">
                         <button type="button" class="sw-row lc-fly-btn"><span class="sw-row-l"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg> All streams</span><span class="sw-row-r">14</span></button>
                         <button type="button" class="sw-row lc-fly-btn"><span class="sw-row-l"><span class="ws-ring" style="--ws-c:var(--dim)"></span> Default</span><span class="sw-row-r">5</span></button>

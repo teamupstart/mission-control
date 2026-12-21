@@ -310,6 +310,12 @@ html, body {
 .sn-card {
   background:var(--dialog-surface); border:1px solid var(--dialog-border); border-radius:8px; box-shadow:inset 0 1px 0 var(--dialog-rim), var(--elevation-floating); padding:10px 12px; display:flex; align-items:flex-start; justify-content:space-between; gap:12px; max-width:440px;
 }
+button.btn {
+  font-family:inherit; cursor:pointer;
+}
+button.btn:focus-visible {
+  outline:2px solid var(--focus-ring); outline-offset:1px;
+}
 </style>
 </head>
 <body>
@@ -348,13 +354,13 @@ html, body {
               <div style="display:flex;flex-direction:column;gap:3px">
                 <div style="font-size:12px;font-weight:600"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg> Showing All streams</div>
                 <div class="muted" style="font-size:11.5px;user-select:text"><strong>Payments v2</strong> was archived. Switched this window back to All streams.</div>
-                <div style="margin-top:4px"><span class="btn btn-sm">View in Completed</span></div>
+                <div style="margin-top:4px"><button type="button" class="btn btn-sm">View in Completed</button></div>
               </div>
-              <span class="btn btn-sm btn-ghost">Dismiss ×</span>
+              <button type="button" class="btn btn-sm btn-ghost" title="Dismiss (Tab-reachable)">Dismiss ×</button>
             </div>
             <div class="sn-card">
               <div style="font-size:11.5px"><strong>Showing All streams</strong> - That work stream link no longer exists (deleted or unknown).</div>
-              <span class="btn btn-sm btn-ghost">Dismiss</span>
+              <button type="button" class="btn btn-sm btn-ghost" title="Dismiss (Tab-reachable)">Dismiss</button>
             </div>
           </div>
       </div>
@@ -366,13 +372,13 @@ html, body {
               <div style="display:flex;flex-direction:column;gap:3px">
                 <div style="font-size:12px;font-weight:600"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg> Showing All streams</div>
                 <div class="muted" style="font-size:11.5px;user-select:text"><strong>Payments v2</strong> was archived. Switched this window back to All streams.</div>
-                <div style="margin-top:4px"><span class="btn btn-sm">View in Completed</span></div>
+                <div style="margin-top:4px"><button type="button" class="btn btn-sm">View in Completed</button></div>
               </div>
-              <span class="btn btn-sm btn-ghost">Dismiss ×</span>
+              <button type="button" class="btn btn-sm btn-ghost" title="Dismiss (Tab-reachable)">Dismiss ×</button>
             </div>
             <div class="sn-card">
               <div style="font-size:11.5px"><strong>Showing All streams</strong> - That work stream link no longer exists (deleted or unknown).</div>
-              <span class="btn btn-sm btn-ghost">Dismiss</span>
+              <button type="button" class="btn btn-sm btn-ghost" title="Dismiss (Tab-reachable)">Dismiss</button>
             </div>
           </div>
       </div>

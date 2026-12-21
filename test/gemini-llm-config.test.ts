@@ -302,8 +302,12 @@ test("voice routing on Gemini ships off, and the roster sentence is unchanged", 
   assert.doesNotMatch(voiceRoutingWithoutProvider(), /Gemini/);
 });
 
-test("only Claude Code and Codex can run a repository-reading review", () => {
+test("only Claude Code and Codex can run a repository-reading Persona review, while Local Inspector allows Gemini", () => {
   assert.equal(isRepositoryReviewProvider("claude"), true);
   assert.equal(isRepositoryReviewProvider("codex"), true);
   assert.equal(isRepositoryReviewProvider("gemini"), false);
+  assert.equal(isRepositoryReviewProvider("gemini", "persona_review"), false);
+  assert.equal(isRepositoryReviewProvider("gemini", "inspector_review"), true);
+  assert.equal(isRepositoryReviewProvider("claude", "inspector_review"), true);
+  assert.equal(isRepositoryReviewProvider("codex", "inspector_review"), true);
 });

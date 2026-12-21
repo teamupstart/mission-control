@@ -5,26 +5,33 @@ import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import type { WorkloadProvider } from "@shared/repository-access.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import type { ReviewCredentials } from "./contracts.ts";
 
-const credentialKeys = {
+// Phase 3 populates Gemini SDK credential keys here alongside its SDK provider adapter.
+const credentialKeys: Record<WorkloadProvider, readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
   codex: ["OPENAI_API_KEY"],
-} as const;
-type Provider = keyof typeof credentialKeys;
+  gemini: [],
+};
+type Provider = WorkloadProvider;
 
 export function repositoryCredentialKeys(provider: Provider): readonly string[] {
   return credentialKeys[provider];
 }
 
 export function credentialRepair(provider: Provider): string {
-  return provider === "claude"
-    ? "Sign in to Claude or configure CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY for the daemon, then retry."
-    : "Sign in to Codex or configure OPENAI_API_KEY for the daemon, then retry.";
+  if (provider === "claude") {
+    return "Sign in to Claude or configure CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY for the daemon, then retry.";
+  }
+  if (provider === "codex") {
+    return "Sign in to Codex or configure OPENAI_API_KEY for the daemon, then retry.";
+  }
+  return "Sign in to Antigravity with `agy login` for the headless transport, or configure GEMINI_API_KEY (or Vertex AI credentials) for the Gemini SDK transport, then retry.";
 }
 
-const providerName = { claude: "Claude", codex: "Codex" } as const;
+const providerName: Record<Provider, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /** The provider refused a credential this review copied, and a fresh resolution returned the same one. */
 function rejectedCredentialRepair(provider: Provider, source: CredentialSource): string {
@@ -34,14 +41,22 @@ function rejectedCredentialRepair(provider: Provider, source: CredentialSource):
       + "Configure a valid credential for the daemon, then retry.";
   }
   return `${name} rejected the login this review copied, and a fresh read of the ${name} login returned the same rejected credential. `
-    + (provider === "claude" ? "Open Claude Code and sign in again with /login, then retry." : "Run codex login, then retry.");
+    + (provider === "claude"
+      ? "Open Claude Code and sign in again with /login, then retry."
+      : provider === "codex"
+        ? "Run codex login, then retry."
+        : "Run agy login, then retry.");
 }
 
 /** The login is valid but lapses before the review can finish; its own CLI refreshes it when it next runs. */
 export function expiringLoginRepair(provider: Provider): string {
-  return provider === "claude"
-    ? "The Claude login has expired or expires before this review's deadline, so the review did not start. Open Claude Code so it refreshes the login, or sign in again with /login, then retry."
-    : "The Codex login has expired or expires before this review's deadline, so the review did not start. Open Codex so it refreshes the login, or run codex login, then retry.";
+  if (provider === "claude") {
+    return "The Claude login has expired or expires before this review's deadline, so the review did not start. Open Claude Code so it refreshes the login, or sign in again with /login, then retry.";
+  }
+  if (provider === "codex") {
+    return "The Codex login has expired or expires before this review's deadline, so the review did not start. Open Codex so it refreshes the login, or run codex login, then retry.";
+  }
+  return "The Gemini login has expired or expires before this review's deadline, so the review did not start. Run agy login, then retry.";
 }
 
 /** Daemon-authored sign-in instructions, safe to show without the provider diagnostic. */
@@ -137,6 +152,8 @@ export async function repositoryProviderEnvironment(
     credentials?.copy(JSON.stringify(env), Object.keys(env), provider);
     return env;
   }
+  // Gemini credential lookup is owned by Phase 3 (SDK keys) and Phase 4 (headless agy posture).
+  if (provider === "gemini") return {};
   // A copy cannot be refreshed, so it must outlast the review rather than lapse partway through.
   const lastsUntil = Math.max(review.deadline ?? 0, Date.now());
   let expiring = false;

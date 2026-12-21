@@ -17,7 +17,7 @@ import type { BinSpec, TerminalResult } from "./types.ts";
 export const HERDR_CORE_GENERATION = 1;
 
 const READ_TIMEOUT_MS = 2_000;
-/** `terminal.send` waits for ~3 s of quiet, and up to 60 s for a person's unsent draft. */
+// `terminal.send` waits for ~3 s of quiet and up to 60 s for a person's unsent draft.
 const SEND_TIMEOUT_MS = 75_000;
 const ACTION_TIMEOUT_MS = 10_000;
 const APP_TIMEOUT_MS = 10_000;
@@ -27,6 +27,8 @@ const MAX_LABELS = 256;
 
 export const CORE_STOPPED = "mission_core_stopped";
 export const WINDOW_CLOSED = "mission_window_closed";
+
+const STOPPED_SOCKET_CODES = new Set(["ENOENT", "ECONNREFUSED", "ENOTDIR"]);
 
 const Id = z.string().min(1);
 
@@ -58,11 +60,10 @@ const HelloSchema = z.object({
   core: z.object({ id: Id }).passthrough(),
 }).passthrough();
 
-const CoreStatusSchema = z.object({
-  version: z.string(),
-  core: z.object({ id: Id }).passthrough(),
-}).passthrough();
-export type CoreStatus = z.infer<typeof CoreStatusSchema>;
+export interface CoreStatus {
+  version: string;
+  core: { id: string };
+}
 
 const AppTerminalSchema = z.object({ terminal: Id, pane: Id }).passthrough();
 const AppTabSchema = z.object({
@@ -148,22 +149,18 @@ function expandHome(path: string, home: string): string {
   return path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path;
 }
 
-/** A top-level `socket = "..."` in herdr-core's config.toml, read the way the core reads it. */
 function configuredSocket(text: string): string | null {
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (line.startsWith("[")) return null;
-    const match = /^socket\s*=\s*"([^"]+)"\s*(#.*)?$/.exec(line);
-    if (match) return match[1]!;
+    const match = /^socket\s*=\s*(?:"([^"]+)"|'([^']+)')\s*(#.*)?$/.exec(line);
+    if (match) return match[1] ?? match[2] ?? null;
   }
   return null;
 }
 
-/**
- * Where the core this daemon addresses listens: `HC_SOCKET`, then a `socket` in its
- * config.toml, then `<state>/herdr-core/<session>/<session>.sock`, the same order hc uses.
- * `HC_SESSION` and the XDG homes select the session; the per-terminal identity variables do not.
- */
+// hc's own order: HC_SOCKET, a top-level config.toml socket, then the XDG state dir.
+// HC_SESSION and the XDG homes select the session; the per-terminal identity variables do not.
 export function coreSocketPath(deps: Pick<DesktopClientDeps, "env" | "home" | "readConfig">): string {
   const env = deps.env();
   const home = deps.home();
@@ -189,6 +186,14 @@ interface CoreRequest<T> {
   beforeWrite?: () => void;
 }
 
+interface PendingCoreRequest {
+  id: number;
+  request: CoreRequest<unknown>;
+  written: boolean;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (result: DesktopResult<unknown>) => void;
+}
+
 const ErrorEnvelopeSchema = z.object({
   id: z.number(),
   error: z.object({
@@ -199,162 +204,320 @@ const ErrorEnvelopeSchema = z.object({
 
 const ResultEnvelopeSchema = z.object({ id: z.number(), result: z.unknown() }).passthrough();
 
-/**
- * One connection, `hello` then one request, two answers. The hello pins the generation on the
- * same connection the request uses, so a core that cannot speak it refuses before anything is
- * written to a terminal.
- */
-function coreCall<T>(deps: DesktopClientDeps, socketPath: string, request: CoreRequest<T>): Promise<DesktopResult<T>> {
-  return new Promise((resolve) => {
-    // The admission guard runs before anything is sent; a throw rejects this call.
-    request.beforeWrite?.();
-    const socket = deps.connect(socketPath);
-    const decoder = new StringDecoder("utf8");
-    let buffer = "";
-    let connected = false;
-    let written = false;
-    let settled = false;
-    let hello: z.infer<typeof HelloSchema> | null = null;
-    const finish = (result: DesktopResult<T>): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.removeAllListeners();
-      socket.destroy();
-      resolve(result);
-    };
-    const lost = (why: string): void => {
-      if (!connected) {
-        finish(failure(`herdr-core is not running (${why})`, false, CORE_STOPPED));
+function connectFailure<T>(error: unknown): DesktopResult<T> {
+  const code = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
+  const why = code ?? (error instanceof Error ? error.message : String(error));
+  if (code && STOPPED_SOCKET_CODES.has(code)) {
+    return failure(`herdr-core is not running (${why})`, false, CORE_STOPPED);
+  }
+  return failure(`herdr-core socket failed (${why})`, false);
+}
+
+// One handshaked socket for a sequence of calls, so identity check and action hit the same core.
+class CoreSession {
+  private readonly decoder = new StringDecoder("utf8");
+  private buffer = "";
+  private closed = false;
+  private nextId = 0;
+  private pending: PendingCoreRequest | null = null;
+  status!: CoreStatus;
+
+  private constructor(private readonly socket: SocketLike) {
+    socket.on("error", (error: Error) => {
+      const op = this.pending?.request.operation;
+      this.fail(op ? `herdr-core ${op} failed: ${error.message}` : `herdr-core socket failed: ${error.message}`);
+    });
+    socket.on("end", () => this.onDisconnect());
+    socket.on("close", () => this.onDisconnect());
+    socket.on("data", (chunk: Buffer | string) => this.onData(chunk));
+  }
+
+  static async open(deps: DesktopClientDeps, socketPath: string): Promise<DesktopResult<CoreSession>> {
+    const connected = await new Promise<DesktopResult<CoreSession>>((resolve) => {
+      let socket: SocketLike;
+      try {
+        socket = deps.connect(socketPath);
+      } catch (error) {
+        resolve(connectFailure(error));
         return;
       }
-      finish(failure(`herdr-core ${request.operation} ${why}`, request.mutation && written));
-    };
-    const timer = setTimeout(() => lost("timed out"), request.timeoutMs);
-    socket.once("error", (error: Error & { code?: string }) => lost(error.code ?? error.message));
-    socket.once("connect", () => {
-      connected = true;
-      socket.removeAllListeners();
-      socket.on("error", (error: Error) => lost(`failed: ${error.message}`));
-      socket.on("end", () => lost("lost its connection"));
-      socket.on("close", () => lost("lost its connection"));
-      socket.on("data", (chunk: Buffer | string) => {
-        buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
-        if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) {
-          finish(failure(`herdr-core ${request.operation} answered too much`, request.mutation && written));
-          return;
-        }
-        let newline = buffer.indexOf("\n");
-        while (newline >= 0 && !settled) {
-          const line = buffer.slice(0, newline);
-          buffer = buffer.slice(newline + 1);
-          newline = buffer.indexOf("\n");
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(line);
-          } catch {
-            finish(failure(`herdr-core ${request.operation} returned malformed JSON`, request.mutation && written));
-            return;
-          }
-          const refusal = ErrorEnvelopeSchema.safeParse(parsed);
-          if (refusal.success) {
-            const message = refusal.data;
-            const kind = message.error.data?.kind ?? "error";
-            // Every refusal is a definite answer: the core validated and declined.
-            finish(failure(
-              message.id === 1
-                ? `herdr-core refused protocol generation ${HERDR_CORE_GENERATION}: ${message.error.message}; update Herdr Desktop`
-                : `herdr-core refused ${request.operation}: ${message.error.message}`,
-              false,
-              kind,
-            ));
-            return;
-          }
-          const answer = ResultEnvelopeSchema.safeParse(parsed);
-          if (!answer.success) {
-            finish(failure(`herdr-core ${request.operation} returned an invalid envelope`, request.mutation && written));
-            return;
-          }
-          const message = answer.data;
-          if (message.id === 1) {
-            const greeted = HelloSchema.safeParse(message.result);
-            if (!greeted.success || greeted.data.generation !== HERDR_CORE_GENERATION) {
-              finish(failure(`herdr-core does not speak protocol generation ${HERDR_CORE_GENERATION}; update Herdr Desktop`));
-              return;
-            }
-            hello = greeted.data;
-            socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params })}\n`);
-            written = true;
-            continue;
-          }
-          if (!hello) {
-            finish(failure(`herdr-core answered ${request.operation} before its handshake`, request.mutation && written));
-            return;
-          }
-          const value = request.schema.safeParse(message.result);
-          finish(value.success
-            ? { ok: true, value: value.data, outcomeUnknown: false }
-            : failure(`herdr-core ${request.operation} returned an unexpected answer`, request.mutation && written));
-          return;
-        }
+      let settled = false;
+      const finish = (result: DesktopResult<CoreSession>): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        socket.removeAllListeners();
+        socket.destroy();
+        finish(failure("herdr-core socket connection timed out", false));
+      }, deps.readTimeoutMs);
+      socket.once("error", (error: Error & { code?: string }) => {
+        socket.removeAllListeners();
+        socket.destroy();
+        finish(connectFailure(error));
       });
-      socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "hello", params: { generation: HERDR_CORE_GENERATION } })}\n`);
+      socket.once("connect", () => {
+        socket.removeAllListeners();
+        finish({ ok: true, value: new CoreSession(socket), outcomeUnknown: false });
+      });
     });
-  });
+    if (!connected.ok) return connected;
+
+    const session = connected.value;
+    const greeted = await session.request({
+      method: "hello",
+      params: { generation: HERDR_CORE_GENERATION },
+      schema: HelloSchema,
+      mutation: false,
+      operation: "handshake",
+      timeoutMs: deps.readTimeoutMs,
+    });
+    if (!greeted.ok) {
+      session.close();
+      return greeted;
+    }
+    if (greeted.value.generation !== HERDR_CORE_GENERATION) {
+      session.close();
+      return failure(`herdr-core does not speak protocol generation ${HERDR_CORE_GENERATION}; update Herdr Desktop`);
+    }
+    session.status = { version: greeted.value.version, core: { id: greeted.value.core.id } };
+    return { ok: true, value: session, outcomeUnknown: false };
+  }
+
+  request<T>(req: CoreRequest<T>): Promise<DesktopResult<T>> {
+    if (this.closed) {
+      return Promise.resolve(failure(`herdr-core ${req.operation} lost its connection`, false));
+    }
+    if (this.pending) {
+      return Promise.resolve(failure(`herdr-core ${req.operation} overlapped an active request`, false));
+    }
+    const id = ++this.nextId;
+    const payload = `${JSON.stringify({ jsonrpc: "2.0", id, method: req.method, params: req.params })}\n`;
+    // The admission guard runs after verification and just before the write. If it throws, the
+    // throw reaches the caller and nothing is written.
+    req.beforeWrite?.();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.fail(`herdr-core ${req.operation} timed out`);
+      }, req.timeoutMs);
+      const pending: PendingCoreRequest = {
+        id,
+        request: req as CoreRequest<unknown>,
+        written: true,
+        timer,
+        resolve: resolve as (result: DesktopResult<unknown>) => void,
+      };
+      this.pending = pending;
+      try {
+        this.socket.write(payload);
+      } catch (error) {
+        pending.written = false;
+        this.fail(`herdr-core ${req.operation} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  }
+
+  close(): void {
+    this.onDisconnect();
+  }
+
+  private onDisconnect(): void {
+    const op = this.pending?.request.operation;
+    this.fail(op ? `herdr-core ${op} lost its connection` : "herdr-core lost its connection");
+  }
+
+  private onData(chunk: Buffer | string): void {
+    if (this.closed) return;
+    this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+    if (Buffer.byteLength(this.buffer) > MAX_LINE_BYTES) {
+      const op = this.pending?.request.operation;
+      this.fail(op ? `herdr-core ${op} answered too much` : "herdr-core answered too much");
+      return;
+    }
+    let newline = this.buffer.indexOf("\n");
+    while (newline >= 0 && !this.closed) {
+      const line = this.buffer.slice(0, newline);
+      this.buffer = this.buffer.slice(newline + 1);
+      newline = this.buffer.indexOf("\n");
+      const pending = this.pending;
+      if (!pending) {
+        this.fail("herdr-core sent an unsolicited message");
+        return;
+      }
+      this.handleLine(pending, line);
+    }
+  }
+
+  private handleLine(pending: PendingCoreRequest, line: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      this.fail(`herdr-core ${pending.request.operation} returned malformed JSON`);
+      return;
+    }
+    const refusal = ErrorEnvelopeSchema.safeParse(parsed);
+    if (refusal.success) {
+      if (refusal.data.id !== pending.id) {
+        this.fail(`herdr-core ${pending.request.operation} returned an unexpected response id`);
+        return;
+      }
+      // Every refusal is a definite answer: the core validated and declined.
+      const kind = refusal.data.error.data?.kind ?? "error";
+      const message = pending.id === 1
+        ? `herdr-core refused protocol generation ${HERDR_CORE_GENERATION}: ${refusal.data.error.message}; update Herdr Desktop`
+        : `herdr-core refused ${pending.request.operation}: ${refusal.data.error.message}`;
+      this.settlePending(pending, failure(message, false, kind));
+      return;
+    }
+    const answer = ResultEnvelopeSchema.safeParse(parsed);
+    if (!answer.success || answer.data.id !== pending.id) {
+      this.fail(`herdr-core ${pending.request.operation} returned an invalid envelope`);
+      return;
+    }
+    const value = pending.request.schema.safeParse(answer.data.result);
+    if (!value.success) {
+      const message = pending.id === 1
+        ? `herdr-core does not speak protocol generation ${HERDR_CORE_GENERATION}; update Herdr Desktop`
+        : `herdr-core ${pending.request.operation} returned an unexpected answer`;
+      this.fail(message);
+      return;
+    }
+    this.settlePending(pending, { ok: true, value: value.data, outcomeUnknown: false });
+  }
+
+  private settlePending(pending: PendingCoreRequest, result: DesktopResult<unknown>): void {
+    if (this.pending !== pending) return;
+    this.pending = null;
+    clearTimeout(pending.timer);
+    pending.resolve(result);
+  }
+
+  private fail(reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    const pending = this.pending;
+    this.pending = null;
+    if (pending) clearTimeout(pending.timer);
+    this.socket.removeAllListeners();
+    this.socket.destroy();
+    pending?.resolve(failure(reason, pending.request.mutation && pending.written));
+  }
+}
+
+export interface CoreSessionOps {
+  readonly status: CoreStatus;
+  list(): Promise<DesktopResult<CoreTerminal[]>>;
+  get(address: string): Promise<DesktopResult<CoreTerminal | null>>;
+  read(address: string): Promise<DesktopResult<string>>;
+  keys(address: string, keys: readonly string[], beforeWrite?: () => void): Promise<DesktopResult<true>>;
+  send(address: string, text: string, beforeWrite?: () => void): Promise<DesktopResult<true>>;
 }
 
 export interface DesktopClient {
   socketPath(): string;
+  withCore<T>(work: (core: CoreSessionOps) => Promise<DesktopResult<T>>): Promise<DesktopResult<T>>;
   hello(): Promise<DesktopResult<CoreStatus>>;
   list(): Promise<DesktopResult<CoreTerminal[]>>;
   get(address: string): Promise<DesktopResult<CoreTerminal | null>>;
-  read(address: string): Promise<DesktopResult<string>>;
-  keys(address: string, keys: readonly string[], beforeWrite?: () => void): Promise<TerminalResult>;
-  send(address: string, text: string, beforeWrite?: () => void): Promise<TerminalResult>;
   /** `herdr-app ls`, or a failure coded `WINDOW_CLOSED` when no window is open. */
   spaces(): Promise<DesktopResult<AppSpace[]>>;
   newSpace(spec: { name: string; folder: string; argv: readonly string[]; focus: boolean; beforeWrite?: () => void }): Promise<DesktopResult<AppCreated>>;
-  splitRight(address: string): Promise<DesktopResult<string>>;
-  focusTerminal(address: string): Promise<TerminalResult>;
+  splitRight(space: string, address: string): Promise<DesktopResult<string>>;
+  focusTerminal(address: string): Promise<DesktopResult<true>>;
   renameSpace(space: string, name: string): Promise<TerminalResult>;
-  closeSpace(space: string): Promise<TerminalResult>;
+  closeSpace(space: string): Promise<DesktopResult<true>>;
   /** Bring the window forward, opening it when closed, and wait until it answers. */
   raiseWindow(): Promise<TerminalResult>;
 }
 
 export function createDesktopClient(
   exec: TerminalExec,
-  coreBin: BinSpec,
   appBin: BinSpec,
   overrides: Partial<DesktopClientDeps> = {},
 ): DesktopClient {
   const deps: DesktopClientDeps = { ...defaultDesktopClientDeps, ...overrides };
   const socketPath = () => coreSocketPath(deps);
-  const core = <T>(request: Omit<CoreRequest<T>, "timeoutMs"> & { timeoutMs?: number }) =>
-    coreCall(deps, socketPath(), {
-      ...request,
-      timeoutMs: request.timeoutMs ?? (request.mutation ? deps.actionTimeoutMs : deps.readTimeoutMs),
-    });
   const appEnv = () => binEnv(appBin, deps.env());
 
-  /**
-   * One `herdr-app` invocation. `do` takes its arguments as one JSON object, so no value is
-   * ever parsed as a flag. A window that is not open is its own code: it is a state the
-   * operator can fix, not a refusal of the request.
-   */
+  const sessionOps = (session: CoreSession): CoreSessionOps => ({
+    status: session.status,
+    list: async () => {
+      const listed = await session.request({
+        method: "terminal.list", params: {}, schema: ListSchema,
+        mutation: false, operation: "terminal list", timeoutMs: deps.readTimeoutMs,
+      });
+      return listed.ok ? { ok: true, value: listed.value.terminals, outcomeUnknown: false } : listed;
+    },
+    get: async (address) => {
+      const got = await session.request({
+        method: "terminal.get", params: { terminal: address }, schema: CoreTerminalSchema,
+        mutation: false, operation: `terminal get for ${address}`, timeoutMs: deps.readTimeoutMs,
+      });
+      if (!got.ok) return got.code === "not_found" ? { ok: true, value: null, outcomeUnknown: false } : got;
+      return got.value.address === address
+        ? got
+        : failure(`herdr-core answered about ${got.value.address} when asked about ${address}`);
+    },
+    read: async (address) => {
+      const read = await session.request({
+        method: "terminal.read", params: { terminal: address, lines: 0 }, schema: ReadSchema,
+        mutation: false, operation: `screen read for ${address}`, timeoutMs: deps.readTimeoutMs,
+      });
+      return read.ok ? { ok: true, value: read.value.text, outcomeUnknown: false } : read;
+    },
+    keys: async (address, keys, beforeWrite) => {
+      const sent = await session.request({
+        method: "terminal.keys", params: { terminal: address, keys: [...keys] }, schema: TurnSchema,
+        mutation: true, operation: `key write to ${address}`, timeoutMs: deps.actionTimeoutMs,
+        ...(beforeWrite ? { beforeWrite } : {}),
+      });
+      return sent.ok ? { ok: true, value: true, outcomeUnknown: false } : sent;
+    },
+    send: async (address, text, beforeWrite) => {
+      const sent = await session.request({
+        method: "terminal.send", params: { terminal: address, text }, schema: TurnSchema,
+        mutation: true, operation: `paste to ${address}`, timeoutMs: deps.sendTimeoutMs,
+        ...(beforeWrite ? { beforeWrite } : {}),
+      });
+      return sent.ok ? { ok: true, value: true, outcomeUnknown: false } : sent;
+    },
+  });
+
+  const withCore = async <T>(work: (core: CoreSessionOps) => Promise<DesktopResult<T>>): Promise<DesktopResult<T>> => {
+    const opened = await CoreSession.open(deps, socketPath());
+    if (!opened.ok) return opened;
+    const session = opened.value;
+    try {
+      return await work(sessionOps(session));
+    } finally {
+      session.close();
+    }
+  };
+
+  // `do` takes arguments as one JSON object so no value is ever parsed as a flag.
   const app = async <T>(
     args: string[],
     schema: z.ZodType<T>,
     operation: string,
     mutation: boolean,
     beforeWrite?: () => void,
+    timeoutMs = deps.appTimeoutMs,
   ): Promise<DesktopResult<T>> => {
     const result = await exec(resolveBin(appBin), args, {
-      timeoutMs: deps.appTimeoutMs,
+      timeoutMs,
       env: appEnv(),
       ...(beforeWrite ? { beforeSpawn: beforeWrite } : {}),
     });
     const stdout = result.stdout.trim();
+    if (result.outcomeUnknown || result.overflowed) {
+      const why = result.stderr.trim() || (result.overflowed ? "output exceeded buffer" : "timed out");
+      return failure(`Herdr Desktop ${operation} failed: ${why}`, mutation);
+    }
     if (result.code !== 0) {
       if (/no Herdr window/i.test(result.stderr)) {
         return failure("Herdr Desktop is not open", false, WINDOW_CLOSED);
@@ -367,8 +530,8 @@ export function createDesktopClient(
         refused = null;
       }
       if (refused) return failure(`Herdr Desktop refused ${operation}: ${refused}`);
-      const why = result.stderr.trim() || "no answer";
-      return failure(`Herdr Desktop ${operation} failed: ${why}`, mutation && result.outcomeUnknown);
+      const why = result.stderr.trim() || stdout || "no answer";
+      return failure(`Herdr Desktop ${operation} failed: ${why}`, false);
     }
     let raw: unknown;
     try {
@@ -381,38 +544,23 @@ export function createDesktopClient(
       ? { ok: true, value: parsed.data, outcomeUnknown: false }
       : failure(`Herdr Desktop ${operation} returned an unexpected answer`, mutation);
   };
+
   const appDo = <T>(command: string, params: Record<string, unknown>, schema: z.ZodType<T>, beforeWrite?: () => void) =>
     app(["do", command, JSON.stringify(params)], schema, command, true, beforeWrite);
 
-  const status = () => app(["status"], z.object({}).passthrough(), "status", false);
+  const appDoOk = async (command: string, params: Record<string, unknown>): Promise<DesktopResult<true>> => {
+    const done = await appDo(command, params, AppOkSchema);
+    return done.ok ? { ok: true, value: true, outcomeUnknown: false } : done;
+  };
+
+  const status = (timeoutMs: number) => app(["status"], z.object({}).passthrough(), "status", false, undefined, timeoutMs);
 
   return {
     socketPath,
-    hello: () => coreHello(deps, socketPath()),
-    list: async () => {
-      const listed = await core({ method: "terminal.list", params: {}, schema: ListSchema, mutation: false, operation: "terminal list" });
-      return listed.ok ? { ok: true, value: listed.value.terminals, outcomeUnknown: false } : listed;
-    },
-    get: async (address) => {
-      const got = await core({ method: "terminal.get", params: { terminal: address }, schema: CoreTerminalSchema, mutation: false, operation: `terminal get for ${address}` });
-      if (!got.ok) return got.code === "not_found" ? { ok: true, value: null, outcomeUnknown: false } : got;
-      return got.value.address === address
-        ? got
-        : failure(`herdr-core answered about ${got.value.address} when asked about ${address}`);
-    },
-    read: async (address) => {
-      const read = await core({ method: "terminal.read", params: { terminal: address, lines: 0 }, schema: ReadSchema, mutation: false, operation: `screen read for ${address}` });
-      return read.ok ? { ok: true, value: read.value.text, outcomeUnknown: false } : read;
-    },
-    keys: async (address, keys, beforeWrite) => asTerminal(await core({
-      method: "terminal.keys", params: { terminal: address, keys: [...keys] }, schema: TurnSchema,
-      mutation: true, operation: `key write to ${address}`, ...(beforeWrite ? { beforeWrite } : {}),
-    })),
-    send: async (address, text, beforeWrite) => asTerminal(await core({
-      method: "terminal.send", params: { terminal: address, text }, schema: TurnSchema,
-      mutation: true, operation: `paste to ${address}`, timeoutMs: deps.sendTimeoutMs,
-      ...(beforeWrite ? { beforeWrite } : {}),
-    })),
+    withCore,
+    hello: () => withCore(async (core) => ({ ok: true, value: core.status, outcomeUnknown: false })),
+    list: () => withCore((core) => core.list()),
+    get: (address) => withCore((core) => core.get(address)),
     spaces: async () => {
       const listed = await app(["ls"], AppListSchema, "ls", false);
       return listed.ok ? { ok: true, value: listed.value.spaces, outcomeUnknown: false } : listed;
@@ -420,57 +568,51 @@ export function createDesktopClient(
     newSpace: (spec) => appDo("space.new", {
       name: spec.name, folder: spec.folder, argv: [...spec.argv], focus: spec.focus, machine: "",
     }, AppCreatedSchema, spec.beforeWrite),
-    splitRight: async (address) => {
-      const pane = await terminalPane(address);
+    splitRight: async (space, address) => {
+      const pane = await terminalPane(space, address);
       if (!pane.ok) return pane;
       const split = await appDo("pane.split", { direction: "right", pane: pane.value }, AppSplitSchema);
       return split.ok ? { ok: true, value: split.value.terminal, outcomeUnknown: false } : split;
     },
-    focusTerminal: async (address) => asTerminal(await appDo("pane.focus", { terminal: address }, AppOkSchema)),
-    renameSpace: async (space, name) => asTerminal(await appDo("space.rename", { id: space, name }, AppOkSchema)),
-    closeSpace: async (space) => asTerminal(await appDo("space.close", { id: space, confirmed: true }, AppOkSchema)),
+    focusTerminal: (address) => appDoOk("pane.focus", { terminal: address }),
+    renameSpace: async (space, name) => asTerminal(await appDoOk("space.rename", { id: space, name })),
+    closeSpace: (space) => appDoOk("space.close", { id: space, confirmed: true }),
     raiseWindow: async () => {
+      const spawnFailure: { error: Error | null } = { error: null };
       try {
-        // A bare `herdr-app` raises an open window and returns, or becomes the window. Either
-        // way it is detached: this call must not own the person's app.
+        // Bare `herdr-app` raises an open window or becomes one, so it must outlive the daemon.
         const child = deps.spawnDetached(resolveBin(appBin), [], { detached: true, stdio: "ignore", env: appEnv() });
-        child.on?.("error", () => {});
+        child.on?.("error", (error) => { spawnFailure.error = error; });
         child.unref();
       } catch (error) {
         return { ok: false, outcomeUnknown: false, error: `Herdr Desktop could not be opened: ${String(error)}` };
       }
       const deadline = deps.now() + deps.appTimeoutMs;
       for (;;) {
-        const shown = await status();
+        const remaining = deadline - deps.now();
+        const shown = await status(Math.max(1, remaining));
         if (shown.ok) return { ok: true, outcomeUnknown: false };
+        if (spawnFailure.error) {
+          return { ok: false, outcomeUnknown: false, error: `Herdr Desktop could not be opened: ${spawnFailure.error.message}` };
+        }
         if (shown.code !== WINDOW_CLOSED || deps.now() >= deadline) {
           return { ok: false, outcomeUnknown: true, error: shown.error };
         }
-        await deps.sleep(200);
+        await deps.sleep(Math.min(200, Math.max(0, deadline - deps.now())));
       }
     },
   };
 
-  async function terminalPane(address: string): Promise<DesktopResult<string>> {
+  async function terminalPane(spaceId: string, address: string): Promise<DesktopResult<string>> {
     const shown = await app(["ls"], AppListSchema, "ls", false);
     if (!shown.ok) return shown;
-    for (const space of shown.value.spaces) {
+    const space = shown.value.spaces.find((candidate) => candidate.id === spaceId);
+    if (space) {
       for (const tab of space.tabs) {
         const found = tab.terminals.find((terminal) => terminal.terminal === address);
         if (found) return { ok: true, value: found.pane, outcomeUnknown: false };
       }
     }
-    return failure(`Herdr Desktop shows no pane for ${address}`);
+    return failure(`Herdr Desktop shows no pane for ${address} in space ${spaceId}`);
   }
-}
-
-/**
- * The core's identity and version, under the handshake every call makes. The generation is
- * already checked by then, so a reachable answer here is a compatible core.
- */
-function coreHello(deps: DesktopClientDeps, socketPath: string): Promise<DesktopResult<CoreStatus>> {
-  return coreCall(deps, socketPath, {
-    method: "server.status", params: {}, schema: CoreStatusSchema,
-    mutation: false, operation: "status", timeoutMs: deps.readTimeoutMs,
-  });
 }

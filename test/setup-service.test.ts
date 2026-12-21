@@ -148,6 +148,33 @@ test("agy-mcp-trust is refused with 404 while gemini-integration is off and runs
   assert.equal(called, 1);
 });
 
+test("herdr-app-open is refused with 404 while herdr-desktop is off and runs when on", async () => {
+  let called = 0;
+  const fixtureStarters: SetupServiceStarters = {
+    "claude-mcp-trust": unused,
+    "codex-mcp-trust": unused,
+    "agy-mcp-trust": unused,
+    "herdr-server": unused,
+    "cmux-app": unused,
+    "cmux-socket-control": unused,
+    "herdr-app-open": async () => {
+      called += 1;
+      return { ok: true, outcomeUnknown: false };
+    },
+  };
+  const off = await startSetupService("herdr-app-open", fixtureStarters, () => false);
+  assert.equal(off.status, 404);
+  assert.equal(off.body.ok, false);
+  assert.equal(off.body.outcome, "refused");
+  assert.equal(called, 0);
+
+  const on = await startSetupService("herdr-app-open", fixtureStarters, () => true);
+  assert.equal(on.status, 200);
+  assert.equal(on.body.ok, true);
+  assert.equal(on.body.outcome, "started");
+  assert.equal(called, 1);
+});
+
 test("the wire schema admits only a known service id and no second field", () => {
   assert.equal(SetupServiceStartSchema.safeParse({ service: "herdr-server" }).success, true);
   for (const body of [

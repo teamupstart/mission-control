@@ -628,16 +628,18 @@ because a shifted symbol's key depends on a keyboard layout the core does not kn
 map to the core's names (Escape is `esc`, Shift-Tab is `shift+tab`). Capture reads the visible
 screen.
 
-Focus selects the exact pane with `pane.focus`, then raises the window: it runs a bare
-`herdr-app` detached, which brings an open window forward or opens a closed one, waits up to 10
-seconds for the window to answer, and focuses the pane again. It needs no terminal app, so its
-Setup row shows **Needs no terminal**. Rename renames the space, and close closes the space and
-every terminal in it.
+Focus calls `pane.focus` only when the window places the terminal in its recorded space, and
+otherwise leaves the pane to the raise step. Raise runs a bare `herdr-app` detached, which brings
+an open window forward or opens a closed one. It waits up to 10 seconds for the window to answer
+and up to 2 seconds for it to show the terminal in its space, then focuses the pane. A window that
+still shows another space is refused with an error naming `HC_SESSION`. It needs no
+terminal app, so its Setup row shows **Needs no terminal**. Rename renames the space, and close
+closes the space and every terminal in it.
 
 The Herdr Desktop row in **Settings > Setup** is satisfied only when both `herdr-app` and `hc` are
 found, the core Mission Control addresses answers, and the window is open. A closed window or a
 stopped core offers **Open Herdr Desktop**, which opens the app and reports success only once that
-core answers. Mission Control never starts the core itself.
+core answers, waiting up to 3 seconds for it. Mission Control never starts the core itself.
 
 Not covered: other machines Herdr Desktop reaches over SSH, Linux and Windows hosts, `hc`
 terminals the window does not show, and raising the window from another macOS Space.

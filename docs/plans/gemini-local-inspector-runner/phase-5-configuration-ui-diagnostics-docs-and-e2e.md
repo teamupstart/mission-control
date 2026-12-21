@@ -11,7 +11,7 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
 - **Direct prerequisites:** **Phase 4** ([phase-4-gemini-agy-headless-local-inspector-provider.md](phase-4-gemini-agy-headless-local-inspector-provider.md)) merged.
 - **Mandatory pre-activation live verification gate:** Before flipping `GEMINI_LOCAL_INSPECTOR_READY = true`, confirm `docs/plans/gemini-local-inspector-runner/spike-findings.md` records live verification for **both** transports:
   - `sdk`: `PASS` in Phase 1, OR a passing live `scripts/probe-repository-providers.mjs --gemini-sdk` run (testing the selected two-stage or single-stage finalization strategy against live Gemini 2.5 / 3.x models) recorded in `spike-findings.md`.
-  - `headless`: `PASS` in Phase 1, OR a passing live `scripts/probe-repository-providers.mjs --gemini-headless` run (verifying live `call_mcp_tool` permission exchange, built-ins, and `audit.jsonl.seal`) recorded in `spike-findings.md`.
+  - `headless`: `PASS` in Phase 1, OR a passing live `scripts/probe-repository-providers.mjs --gemini-headless` run (verifying live `call_mcp_tool` permission exchange, confirming zero release-blocking built-in confinement failures per Phase 1 Section 8, and verifying `audit.jsonl.seal`) recorded in `spike-findings.md`.
   - If either transport lacks recorded live verification, do **not** activate that unverified transport (keep it gated until verified).
 - **Target repository:** `mission-control` (default).
 - **Recommended model (standing instruction):** **Claude Opus 5.5 (`claude-opus-5-5`)** because this phase modifies UI components and adds Playwright E2E specs.
@@ -23,20 +23,24 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
 ### In scope
 1. **Expose shared daemon readiness projection (`src/shared/types.ts`, `src/server/routes.ts`):**
    - Attach Phase 2's `LocalReviewCapability` (`status`, `transport`, `authState`, `blocksExecution`, `message`, `detail`) to `InspectorStatus` as `localReviewCapability?: LocalReviewCapability`.
-   - Wire `GET /api/inspector/status` (`src/server/routes.ts`) directly to Phase 2's shared `resolveLocalInspectorCapability()` (zero model calls, zero token spend), guaranteeing Settings UI and workflow preflight share identical readiness semantics:
+   - Wire `GET /api/inspector/status` (`src/server/routes.ts`) directly to Phase 2's shared `resolveLocalInspectorCapability({ offeredAgyModelIds: modelCatalogs?.cachedModelIds("gemini") })` (zero model calls, zero token spend), guaranteeing Settings UI and workflow preflight share identical readiness semantics:
      - `runner.unknown` -> `unavailable` (`authState: "not_applicable"`, `blocksExecution: true`).
-     - Gemini `sdk`: credentials present -> `ready` (`authState: "verified"`, `blocksExecution: false`); absent -> `unavailable` (`authState: "missing"`, `blocksExecution: true`, `GEMINI_SDK_NO_CREDENTIAL`).
+     - Gemini `sdk`:
+       - Missing credentials -> `unavailable` (`authState: "missing"`, `blocksExecution: true`, `GEMINI_SDK_NO_CREDENTIAL`).
+       - Advisory latched `sdk` auth failure (HTTP 401/403 on last run with unchanged credential digest) -> `unavailable` (`authState: "missing"`, `blocksExecution: false`, SDK credential remedy + detail noting retrying after updating credentials re-verifies automatically).
+       - Credentials present + prior `sdk` run succeeded with matching credential digest -> `ready` (`authState: "verified"`, `blocksExecution: false`).
+       - Credentials present + no verified run yet (or credential digest changed) -> `ready` (`authState: "unverified"`, `blocksExecution: false`, `detail` noting SDK credentials are present and verified on first review run).
      - Gemini `headless` (`agy`):
        - Missing `agy` -> `unavailable` (`authState: "missing"`, `blocksExecution: true`, `AGY_NOT_INSTALLED_REMEDY`).
        - Outdated `agy` -> `unavailable` (`authState: "not_applicable"`, `blocksExecution: true`, `AGY_TOO_OLD_REMEDY`).
        - Advisory latched `signed-out` / `interactive-prompt` / `unsupported-account` failure from the last `headless` run -> `unavailable` (`authState: "missing"`, `blocksExecution: false`, exact Gemini remedy + detail noting that retrying a review after `agy login` re-verifies automatically and clears this warning on success).
-       - Binary + version verified with no latched auth failure -> `authState: "unverified"`, `blocksExecution: false` (`warning` when D5 fallback applies; `ready` otherwise with `detail` noting binary/version verified and Antigravity sign-in/account eligibility checked at run).
+       - Binary + version verified with no latched auth failure -> `authState: "verified"` after a succeeding `headless` run (else `authState: "unverified"`), `blocksExecution: false`, using `modelCatalogs?.cachedModelIds("gemini")` with `AGY_SHIPPED_MODELS` fallback: `ready` only when cached `offeredAgyModelIds` includes the normalized configured model; `warning` when cached `offeredAgyModelIds` excludes it, when the model is absent from `AGY_SHIPPED_MODELS` (API model ID -> D5 account-default fallback), or when `offeredAgyModelIds` is not yet cached (disclosing that account availability is unverified and D5 fallback may occur).
      - Claude / Codex -> `ready` (`transport: null`, `authState: "not_applicable"`, `blocksExecution: false`).
 2. **Browser state & Settings UI (`src/web/useInspector.ts`, `src/web/components/LlmSettingsPanel.tsx`, `src/web/components/InspectorSettingsPanel.tsx`):**
    - Propagate `localReviewCapability` from `/api/inspector/status` in `useInspector.ts`.
    - In `LlmSettingsPanel.tsx`:
      - Keep Gemini selectable in `ProviderSelect` (D3).
-     - Call `void inspector.refresh()` when `GeminiTransportGroup` commits a `geminiTransport` change (and clear Phase 2's advisory `headless` auth-failure latch on transport/provider change via the config route) so `InspectorModelGroup` updates its readiness note immediately without waiting for a poll tick.
+     - Call `void inspector.refresh()` when `GeminiTransportGroup` commits a `geminiTransport` change (and clear Phase 2's advisory Gemini auth state via `clearGeminiAuthState()` on transport/provider change in the config route) so `InspectorModelGroup` updates its readiness note immediately without waiting for a poll tick.
      - Render the `localReviewCapability` inline note beneath the Inspector row in `InspectorModelGroup` whenever `inspector.config?.localReview` is enabled and either `status !== "ready"` OR `authState === "unverified"`.
    - In `InspectorSettingsPanel.tsx`:
      - Update the outdated provider hint copy (which currently says only Claude and Codex) so it accurately describes Claude, Codex, and Gemini (diff-only for GitHub Inspector on Codex/Gemini; read-only repository MCP tools for Local Inspector on Claude, Codex, and Gemini).
@@ -50,17 +54,17 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
    - Update `docs/configuration.md` and `docs/inspector-and-shipping.md` (document Gemini Local Inspector runner setup, `headless` vs. `sdk` prerequisites, `authState: "unverified"` vs. advisory latched auth failures and automatic recovery after `agy login`, D5 model fallback disclosure, and troubleshooting).
 6. **Playwright E2E specs (`e2e/specs/`) & static render / status tests (`test/`):**
    - Add focused Playwright E2E coverage (new spec or additions to `e2e/specs/settings-models-gemini.spec.ts` and `e2e/specs/local-inspector.spec.ts`) exercising:
-     - Selecting Gemini (or inheriting app-wide Gemini) for Inspector in `Settings > Models` with `localReview` on: verifying inline `unavailable` warning when `sdk` lacks `GEMINI_API_KEY`, when `headless` lacks `agy`, or when `headless` has an advisory latched auth failure; verifying warning updates live when switching `Gemini transport`; verifying `warning` + `authState: "unverified"` D5 fallback notice; and verifying `ready` + `authState: "unverified"` note when `agy` binary is verified.
+     - Selecting Gemini (or inheriting app-wide Gemini) for Inspector in `Settings > Models` with `localReview` on: verifying inline `unavailable` warning when `sdk` lacks `GEMINI_API_KEY`, when `sdk` has an advisory latched auth failure, when `headless` lacks `agy`, or when `headless` has an advisory latched auth failure; verifying `sdk` credential presence shows the `authState: "unverified"` note before the first verified run (and clears to silent `ready`+`verified` after a succeeding `sdk` run); verifying warning updates live when switching `Gemini transport`; verifying `warning` + D5 fallback notice for cached-inventory mismatches, API model IDs, and uncached `agy` catalogs; and verifying `ready` + `authState: "unverified"` note when `agy` binary and cached model inventory both match.
      - Viewing the inline Local review readiness warning and `"Open it in Models ->"` navigation in `Settings > GitHub Inspector`.
-     - **End-to-end re-auth recovery flow:** fixture-backed `headless` auth failure latches `unavailable` notice in Settings -> subsequent workflow run is still permitted and succeeds -> Settings readiness clears back to `ready` / `warning` automatically.
+     - **End-to-end re-auth recovery flow:** fixture-backed `headless` (and `sdk`) auth failure latches `unavailable` notice in Settings -> subsequent workflow run is still permitted and succeeds -> Settings readiness clears back to `verified` / `ready` (or D5 `warning`) automatically.
      - Running a mocked/fixture-backed Local Inspector workflow with Gemini (passing review AND blocked capability/auth/quota review displaying the exact actionable diagnostic in `WorkflowRuns`).
    - Follow `AGENTS.md` E2E rules strictly: **never spend model tokens**, **never add `data-testid` or `getByTestId`** (select by role/label/text), and call `expectContentClearsBorder` if any modal is opened.
-   - Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts` (`renderToStaticMarkup`) covering every `LocalReviewCapability` state (`sdk` ready/unavailable, `headless` missing/outdated/advisory-latched-auth-failure with `blocksExecution: false`/D5-warning/`ready`+`unverified`, Claude/Codex ready) and verify the activated Persona refusal copy once `GEMINI_LOCAL_INSPECTOR_READY = true`.
+   - Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts` (`renderToStaticMarkup`) covering every `LocalReviewCapability` state (`sdk` missing/unverified/advisory-latched-auth-failure/verified, `headless` missing/outdated/advisory-latched-auth-failure with `blocksExecution: false`/cached-match/cached-mismatch/uncached-API-ID/uncached-shipped-ID/verified, Claude/Codex ready) and verify the activated Persona refusal copy once `GEMINI_LOCAL_INSPECTOR_READY = true`.
 
 ### Explicit non-goals
 - Do **not** add a new user-facing preview feature flag (D4 reuses existing flags).
 - Do **not** add browser polling channels, live token-spending auth probes on `/api/inspector/status`, or new topbar page segments.
-- Do **not** add a "What's new" card unless the developer explicitly says yes after implementation finishes (per `AGENTS.md` rule).
+- Do **not** add a "What's new" card unilaterally; ask the developer `"Should this feature get a 'what's new' card?"` before merging Phase 5 and add an entry to `src/server/whats-new-registry.ts` in the Phase 5 PR only if they say yes (per `AGENTS.md`).
 
 ---
 
@@ -76,13 +80,14 @@ Make Gemini Local Inspector configuration transparent and self-diagnosing in the
 ## 5. Implementation Steps (Execution Order)
 
 1. Verify `docs/plans/gemini-local-inspector-runner/spike-findings.md` records live verification for both `sdk` (`PASS` or passing `--gemini-sdk`) and `headless` (`PASS` or passing `--gemini-headless`).
-2. Attach `localReviewCapability?: LocalReviewCapability` to `InspectorStatus` in `src/shared/types.ts` and wire `GET /api/inspector/status` (`src/server/routes.ts`) to Phase 2's `resolveLocalInspectorCapability()`, clearing the advisory `headless` auth latch when provider/transport config changes.
+2. Attach `localReviewCapability?: LocalReviewCapability` to `InspectorStatus` in `src/shared/types.ts` and wire `GET /api/inspector/status` (`src/server/routes.ts`) to Phase 2's `resolveLocalInspectorCapability({ offeredAgyModelIds: modelCatalogs?.cachedModelIds("gemini") })`, clearing advisory Gemini auth state via `clearGeminiAuthState()` when provider/transport config changes.
 3. Update `src/web/useInspector.ts` to store and expose `localReviewCapability`.
 4. Update `src/web/components/LlmSettingsPanel.tsx` (refresh `inspector` on `geminiTransport` change + render inline `localReviewCapability` readiness/fallback/auth-state note in `InspectorModelGroup`).
 5. Update `src/web/components/InspectorSettingsPanel.tsx` (updated copy + inline notice on `Local review` card) and verify `src/web/workflows/WorkflowRuns.tsx` blocked-run diagnostic rendering.
 6. Flip `GEMINI_LOCAL_INSPECTOR_READY = true` (and remove `MISSION_GEMINI_LOCAL_INSPECTOR_TEST` override) in `src/server/workflows/persona-workload/providers.ts`.
 7. Update `docs/repository-review-workloads.md`, `docs/configuration.md`, and `docs/inspector-and-shipping.md`.
 8. Update `test/inspector-status.test.ts` and `test/inspector-panel.test.ts`, verify activated Persona refusal copy, build (`npm run build`), run `npm run smoke`, and run focused Playwright E2E specs (`npx playwright test ...`).
+9. Before opening/merging the Phase 5 PR, ask the developer `"Should this feature get a 'what's new' card?"` per `AGENTS.md`; if they say yes, add one entry to `src/server/whats-new-registry.ts` inside the Phase 5 PR (following `docs/ui.md#whats-new-cards`) and re-verify before merge.
 
 ---
 
@@ -117,19 +122,20 @@ npm run konsistent
 
 ## 8. Merge and Exit Criteria
 
-- `spike-findings.md` confirms live verification for both `sdk` and `headless` prior to activation cutover.
-- `GET /api/inspector/status` returns accurate, zero-token `localReviewCapability` (`status`, `authState`, `blocksExecution`) across Claude, Codex, and Gemini (`sdk` verified/missing; `headless` missing/outdated/advisory-latched-auth-failure with `blocksExecution: false`/D5-warning/`ready`+`unverified`).
-- `Settings > Models` and `Settings > GitHub Inspector` keep Gemini selectable, show accurate copy, update inline readiness/auth-state notices live when switching provider or `Gemini transport`, and clear a latched `headless` auth failure automatically after a succeeding review.
+- `spike-findings.md` confirms live verification for both `sdk` and `headless` (including zero release-blocking built-in confinement failures on `headless`) prior to activation cutover.
+- `GET /api/inspector/status` returns accurate, zero-token `localReviewCapability` (`status`, `authState`, `blocksExecution`) across Claude, Codex, and Gemini (`sdk` missing / `unverified`-until-run / advisory-latched-auth-failure / `verified`; `headless` missing / outdated / advisory-latched-auth-failure with `blocksExecution: false` / zero-token `offeredAgyModelIds` cached match, mismatch, or uncached advisory warning / `verified`).
+- `Settings > Models` and `Settings > GitHub Inspector` keep Gemini selectable, show accurate copy, update inline readiness/auth-state notices live when switching provider or `Gemini transport`, and clear a latched `headless` or `sdk` auth failure automatically after a succeeding review.
 - `GEMINI_LOCAL_INSPECTOR_READY` is flipped to `true` (temporary test override removed), activating both live-verified Gemini Local Inspector transports atomically with the readiness UI and activated Persona refusal copy.
 - Blocked and passing Gemini Local Inspector workflow runs render accurately in `WorkflowRuns`.
 - Playwright E2E specs pass against the built daemon/dashboard with zero live tokens and zero `data-testid` attributes.
+- Developer has been asked `"Should this feature get a 'what's new' card?"` prior to merging Phase 5, and any approved entry is included in `src/server/whats-new-registry.ts` in this PR.
 - Docs, doc-link check, `npm run build`, `npm run smoke`, `typecheck`, `lint`, and `konsistent` all pass.
 
 ---
 
 ## 9. Downstream Handoff
 
-- Final implementation phase of `gemini-local-inspector-runner`. Once merged, ask the developer `"Should this feature get a 'what's new' card?"` per `AGENTS.md` before adding any entry to `src/server/whats-new-registry.ts`.
+- Final implementation phase of `gemini-local-inspector-runner` (any approved "What's new" entry is decided and included before Phase 5 merges per `AGENTS.md`).
 - Future follow-up (explicitly out of scope per D2): enabling Gemini for repository-reading workflow Personas (`persona_review`, `repositoryAccess: "read"`) once native image-evidence parity and Persona citation verification are planned.
 
 ---
@@ -140,3 +146,4 @@ npm run konsistent
 - **Revision 3 audit (Plan Validation Repair Round 2):** Consumed Phase 2's shared `resolveLocalInspectorCapability()` and assigned Phase 5 the atomic `GEMINI_LOCAL_INSPECTOR_READY = true` cutover.
 - **Revision 4 audit (Plan Validation Repair Round 4):** Added pre-activation live verification entry criteria for both `sdk` and `headless`, and added end-to-end UI/E2E verification of the non-blocking `headless` auth-latch recovery flow.
 - **Revision 5 audit (Plan Validation Repair Round 5):** Verified that flipping `GEMINI_LOCAL_INSPECTOR_READY = true` activates the updated Persona `repositoryAccess: "read"` refusal wording alongside both transports and verified it in `test/workflow-local-inspector.test.ts`.
+- **PR #2591 Inspector review update:** Passed `modelCatalogs?.cachedModelIds("gemini")` into `resolveLocalInspectorCapability()`, represented `sdk` credential presence as `authState: "unverified"` until a run succeeds (with advisory 401/403 latch), required zero release-blocking `headless` confinement failures prior to activation, and moved the developer "What's new" card decision before the Phase 5 PR merges per `AGENTS.md`.

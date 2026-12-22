@@ -1,11 +1,31 @@
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { closeDb, openDb } from "../src/server/db.ts";
+import { DB_PATH } from "../src/server/config.ts";
+import { closeDb, CURRENT_DATABASE_SCHEMA_VERSION, databaseMigratedOnOpen, openDb } from "../src/server/db.ts";
 import {
   acceptCleanup, cleanupHistory, cleanupReceipt, cleanupRequest, finishCleanup, recordCleanupTarget, recoverCleanupReceipts,
   unresolvedCleanup,
 } from "../src/server/worktrees/cleanup-receipts.ts";
 import { CleanupHistory, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupTargetResult } from "../src/shared/worktree-automatic-cleanup.ts";
+
+test("receipt tables trigger a recovery backup before upgrading schema 181", () => {
+  openDb().exec("DROP TABLE worktree_cleanup_targets; DROP TABLE worktree_cleanup_requests; PRAGMA user_version=181");
+  closeDb();
+  const upgraded = openDb();
+  assert.equal(databaseMigratedOnOpen(), true);
+  assert.equal(upgraded.prepare("PRAGMA user_version").get()?.user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+  const tables = "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('worktree_cleanup_requests','worktree_cleanup_targets')";
+  assert.equal(upgraded.prepare(tables).get()?.n, 2);
+  const root = join(dirname(DB_PATH), "backups", "database");
+  const backups = readdirSync(root).filter(name => name.startsWith("pre-migration-"));
+  assert.equal(backups.length, 1);
+  using before = new DatabaseSync(join(root, backups[0]!), { readOnly: true });
+  assert.equal(before.prepare("PRAGMA user_version").get()?.user_version, 181);
+  assert.equal(before.prepare(tables).get()?.n, 0);
+});
 
 test("receipt recovery protects only running and uncertain paths across restarts and history pruning", () => {
   openDb();

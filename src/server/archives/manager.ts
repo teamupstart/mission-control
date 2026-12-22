@@ -37,6 +37,7 @@ import { openFile, type OpenFileOutcome } from "../open-targets/index.ts";
 import { archiveContentDigest, captureArchive, publishBundle, type ArchiveCaptureOutcome } from "./capture.ts";
 import {
   archiveOperationKey,
+  captureSourceRepos,
   scoutOperationKey,
   ArchiveCaptureStore,
   type ArchiveCaptureJob,
@@ -766,7 +767,7 @@ export class ArchiveManager {
   hasUnfinishedCapture(path: string): boolean {
     const checkout = canonicalWorktreePath(path);
     return this.captureStore.unfinished().some(job =>
-      job.repos.some(repo => repo.root && canonicalWorktreePath(repo.root) === checkout));
+      captureSourceRepos(job).some(repo => repo.root && canonicalWorktreePath(repo.root) === checkout));
   }
 
   /**

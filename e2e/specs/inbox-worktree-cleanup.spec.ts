@@ -717,6 +717,7 @@ test("recovery keeps missing cases dismissed across windows and reopens one in W
 
 for (const [failure, message] of [
   ["failed preview", "Couldn’t prepare cleanup. Refresh and review the current cases."],
+  ["malformed preview", "Couldn’t prepare cleanup. Refresh and review the current cases."],
   ["rejected execution", "Review changed. Check the current selection again."],
   ["unavailable receipt", "Outcome unknown. Check Cleanup history in Worktrees."],
 ] as const) {
@@ -729,12 +730,17 @@ for (const [failure, message] of [
     const check = card.getByRole("button", { name: /Check selected/ });
     const calls: string[] = [];
     let requestId: string;
-    await dashboard.route("**/inbox-cleanup/preview", route => {
+    await dashboard.route("**/inbox-cleanup/preview", async route => {
       calls.push("preview");
       const body = route.request().postDataJSON();
       expect(body).not.toHaveProperty("removeEmpty");
       expect(body.targets).toHaveLength(1);
       requestId = body.requestId;
+      if (failure === "malformed preview") {
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        return route.fulfill({ json: { ...await response.json(), token: null } });
+      }
       return failure === "failed preview" ? route.fulfill({ status: 503 }) : route.continue();
     });
     await dashboard.route("**/inbox-cleanup/execute", async route => {
@@ -762,8 +768,43 @@ for (const [failure, message] of [
     await shoot(dashboard, "ordinary-" + failure.replace(" ", "-"));
     await status.getByRole("button", { name: "Dismiss result" }).click();
     await expect(status).toHaveCount(0);
-    expect(calls).toEqual(failure === "failed preview" ? ["preview"]
+    expect(calls).toEqual(failure.endsWith("preview") ? ["preview"]
       : failure === "rejected execution" ? ["preview", "execute"] : ["preview", "execute", "lookup"]);
+  });
+}
+
+for (const unavailable of [false, true]) {
+  test("ordinary cleanup refreshes a pending receipt when history fails and the lookup " +
+    (unavailable ? "fails" : "succeeds"), async ({ dashboard, daemon }) => {
+    await seedMissingCases(dashboard, daemon);
+    await dashboard.route("**/inbox-cleanup/history?*", route => route.fulfill({ status: 503 }));
+    await dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
+    const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+    await card.getByRole("checkbox", { name: /Select Review deployment/ }).check();
+    let executions = 0;
+    let requestId: string;
+    await dashboard.route("**/inbox-cleanup/execute", async route => {
+      executions++;
+      requestId = route.request().postDataJSON().requestId;
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    let lookups = 0;
+    await dashboard.route("**/inbox-cleanup/operations/*", async route => {
+      expect(route.request().url()).toBe(daemon.baseURL + "/api/worktrees/inbox-cleanup/operations/" + requestId);
+      if (++lookups > 1) return unavailable ? route.fulfill({ status: 503 }) : route.continue();
+      const receipt = CleanupReceipt.parse(await (await route.fetch()).json());
+      await route.fulfill({ json: { ...receipt, finishedAt: null,
+        targets: receipt.targets.map(t => ({ ...t, outcome: "pending" })) } });
+    });
+    await card.getByRole("button", { name: /Check selected/ }).click();
+    const status = card.getByRole("status").filter({ hasText: unavailable
+      ? "Outcome unknown. Check Cleanup history in Worktrees." : "1 blocked" });
+    await expect(status).toBeVisible();
+    await status.getByRole("button", { name: "Dismiss result" }).click();
+    await expect(status).toHaveCount(0);
+    expect(executions).toBe(1);
+    expect(lookups).toBeGreaterThanOrEqual(2);
   });
 }
 
@@ -791,6 +832,10 @@ test("ordinary cleanup survives a lost response, card dismissal and daemon resta
   await shoot(dashboard, "ordinary-result");
   await result.getByRole("button", { name: /Dismiss/ }).press("Enter");
   await expect(result).toHaveCount(0);
+  const lastAttempt = card.getByText(/Last cleanup attempt/);
+  await expect(lastAttempt).toHaveAccessibleDescription("Show or hide the last cleanup results");
+  await lastAttempt.click();
+  await expect(card.getByText(/1 blocked/)).toBeVisible();
   await card.getByRole("button", { name: /Dismiss Worktree cleanup/i }).click();
   await expect(card).toHaveCount(0);
   await peer.close();

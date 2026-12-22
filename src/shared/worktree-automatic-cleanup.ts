@@ -645,14 +645,14 @@ export const CleanupTargetResult = CleanupSelection.extend({
   updatedAt: When,
 });
 export type CleanupTargetResult = z.infer<typeof CleanupTargetResult>;
+const CleanupResults = z.array(CleanupTargetResult).min(1).max(WORKTREE_CLEANUP_ISSUE_LIMIT);
 export const CleanupReceipt = CleanupAction.extend({
   startedAt: When, finishedAt: When.nullable(),
-  targets: z.array(CleanupTargetResult).min(1).max(WORKTREE_CLEANUP_ISSUE_LIMIT),
+  targets: CleanupResults,
 });
 export type CleanupReceipt = z.infer<typeof CleanupReceipt>;
-export type CleanupReview = CleanupExecutionRequest & {
-  expiresAt: number; targets: CleanupTargetResult[];
-};
+export const CleanupReview = CleanupExecutionRequest.extend({ expiresAt: When, targets: CleanupResults });
+export type CleanupReview = z.infer<typeof CleanupReview>;
 export const CleanupHistory = z.object({
   items: z.array(CleanupReceipt).max(WORKTREE_CLEANUP_HISTORY_PAGE_SIZE),
   more: z.boolean(),

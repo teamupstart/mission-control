@@ -1935,6 +1935,29 @@ for (const kind of ["populated folder", "registered checkout"] as const) {
   });
 }
 
+test("ordinary cleanup protects only the source slot of a scoped archive and all slots of an unscoped archive", () => {
+  const root = realpathSync(tempDir("inbox-capture-"));
+  const store = new ArchiveCaptureStore(db);
+  const archives = new ArchiveManager({ root: join(root, "archives"), captureStore: store });
+  const repos = ["repo-01", "repo-02"].map((slot, i) => {
+    const path = join(root, slot);
+    mkdirSync(path);
+    return { slot, root: path, primary: i === 0, label: null, head: null };
+  });
+  for (const slot of ["repo-01", "repo-02", null]) {
+    const job = store.reserve({
+      operationKey: crypto.randomUUID(), kind: "scout", taskId: null, episodeId: null, sessionId: null,
+      producerId: crypto.randomUUID(), title: "Pending report", question: null,
+      origin: { agent: null, model: null, source: null }, repos, scope: slot ? { slot, directory: "report" } : null,
+    });
+    try {
+      for (const repo of repos) assert.equal(archives.hasUnfinishedCapture(repo.root), !slot || repo.slot === slot);
+    } finally {
+      db.prepare("DELETE FROM archive_capture_jobs WHERE operation_key=?").run(job.operationKey);
+    }
+  }
+});
+
 for (const blocker of ["new owner", "process", "unknown occupancy", "hidden session", "unfinished archive"] as const) {
   for (const removeEmpty of [false, true]) {
     const mode = removeEmpty ? "removal request" : "Inbox check";

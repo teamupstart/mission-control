@@ -1,6 +1,6 @@
 import type { SkillsConfigPatch } from "@shared/skills-config.ts";
 import { newRequestId } from "./request-id.ts";
-import { CleanupCasePageSchema, CleanupHistory, CleanupReceipt, type CleanupReview, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
+import { CleanupCasePageSchema, CleanupHistory, CleanupReceipt, CleanupReview, type CleanupPreviewRequest } from "@shared/worktree-automatic-cleanup.ts";
 import {
   RepoSetupChoiceAnswerSchema,
   RepoSetupNeverListSchema,
@@ -520,6 +520,12 @@ export async function readCleanupHistory(offset: number) {
   return result.success ? result.data : null;
 }
 
+export async function readCleanupReceipt(requestId: string) {
+  const read = await fetchJsonWithSignal<unknown>(cleanupPath + "operations/" + requestId, AbortSignal.timeout(15_000));
+  const result = CleanupReceipt.safeParse(read);
+  return result.success && result.data.requestId === requestId ? result.data : null;
+}
+
 export async function checkOrdinaryCleanup(targets: CleanupPreviewRequest["targets"]) {
   const requestId = newRequestId();
   const action = "ordinary";
@@ -529,15 +535,19 @@ export async function checkOrdinaryCleanup(targets: CleanupPreviewRequest["targe
   });
   const preview = await post("preview", { requestId, action, targets });
   if (!preview.ok) throw new Error("Review unavailable");
-  const review: CleanupReview = await preview.json();
+  const review = CleanupReview.parse(await preview.json());
+  if (review.requestId !== requestId || review.targets.length !== targets.length ||
+      review.targets.some((t, i) => t.id !== targets[i]?.id || t.generation !== targets[i]?.generation)) {
+    throw new Error("Review does not match the selection");
+  }
   try {
     const response = await post("execute", { requestId, action, token: review.token });
-    if (response.ok) return CleanupReceipt.parse(await response.json());
-    if (response.status < 500) return "rejected" as const;
+    if (response.ok) {
+      const receipt = CleanupReceipt.parse(await response.json());
+      if (receipt.requestId === requestId) return receipt;
+    } else if (response.status < 500) return "rejected" as const;
   } catch { /* The daemon may have accepted this request. Never resubmit it. */ }
-  const read = await fetchJsonWithSignal<unknown>(cleanupPath + "operations/" + requestId, AbortSignal.timeout(15_000));
-  const result = CleanupReceipt.safeParse(read);
-  return result.success ? result.data : null;
+  return readCleanupReceipt(requestId);
 }
 
 /** Direct snapshot-bound cleanup for flagged worktrees shown in the Attention Inbox. */

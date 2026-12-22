@@ -590,7 +590,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 180: reports keep the original scout submission key even when archive access is cleared.
 // 181: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
 //      status index, and nullable `ensemble_runs.work_stream_id` launch context).
-export const CURRENT_DATABASE_SCHEMA_VERSION = 181;
+// 182: Ordinary worktree cleanup requests and their ordered per-target receipts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 182;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

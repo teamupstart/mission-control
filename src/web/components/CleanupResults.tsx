@@ -2,12 +2,13 @@ import { useContext, useEffect, useState } from "react";
 import {
   cleanupReasons, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE, type CleanupReceipt, type WorktreeCleanupAttentionState,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { checkOrdinaryCleanup, readCleanupHistory } from "../lib/api.ts";
+import { checkOrdinaryCleanup, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
 import { formatBytes } from "../lib/format.ts";
 import { CleanupContext, presence } from "./CleanupCases.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useClickToDismiss } from "./VoiceCardView.tsx";
 
+const unknownOutcome = "Outcome unknown. Check Cleanup history in Worktrees.";
 const outcomes = {
   ready: "ready", blocked: "blocked", skipped: "skipped", uncertain: "uncertain", failed: "failed",
   returned: "returned to pool", removed: "removed", absent: "already absent", running: "running", pending: "pending",
@@ -75,9 +76,23 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
   const dismiss = () => setResult(null);
   const visible = new Set(state.issues.map(i => i.id));
   const latest = page?.items.find(item => item.targets.some(t => visible.has(t.id)));
-  const notice = typeof result === "object" && result
-    ? page?.items.find(r => r.requestId === result.requestId && r.finishedAt !== null) ?? result : result;
-  const settled = typeof notice === "string" || (notice && notice.finishedAt !== null);
+  const pendingId = typeof result === "object" && result?.finishedAt === null ? result.requestId : null;
+
+  // The first history page may be unavailable or have moved past this attempt.
+  // Refresh the receipt itself on notifications, with a fallback for missed events.
+  useEffect(() => {
+    if (!pendingId) return;
+    let stale = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      const receipt = await readCleanupReceipt(pendingId);
+      if (stale) return;
+      setResult(receipt ?? unknownOutcome);
+      if (receipt?.finishedAt === null) timer = setTimeout(refresh, 10_000);
+    };
+    void refresh();
+    return () => { stale = true; clearTimeout(timer); };
+  }, [pendingId, state.receiptRevision]);
 
   async function run(ids: string[]) {
     const targets = state.issues.flatMap(issue => ids.includes(issue.id) && issue.recovery
@@ -89,7 +104,7 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
     try {
       const response = await checkOrdinaryCleanup(targets);
       setResult(response === "rejected" ? "Review changed. Check the current selection again."
-        : response ?? "Outcome unknown. Check Cleanup history in Worktrees.");
+        : response ?? unknownOutcome);
     } catch {
       setResult("Couldn’t prepare cleanup. Refresh and review the current cases.");
     } finally {
@@ -110,14 +125,16 @@ export function CleanupResults({ state, selected, available, busy, setBusy }: {
       </Tooltip>
       <span className="dim">Checks keep your files. Local storage cannot safely remove folders or reset Git checkouts. See Worktrees → Cleanup history.</span>
     </div>
-    {checking ? <p role="status">Checking worktrees…</p> : notice ?
-      <div className="wt-case" role="status" {...click(settled ? dismiss : undefined)}>
-        {typeof notice === "string" ? notice : <Batch receipt={notice} />}
-        {settled && <Tooltip label="Hide this result and keep its history">
+    {checking ? <p role="status">Checking worktrees…</p> : result ?
+      <div className="wt-case" role="status" {...click(pendingId ? undefined : dismiss)}>
+        {typeof result === "string" ? result : <Batch receipt={result} />}
+        {!pendingId && <Tooltip label="Hide this result and keep its history">
           <button className="btn" type="button" onClick={dismiss}>Dismiss result</button>
         </Tooltip>}
       </div> : latest ? <details>
-        <summary>Last cleanup attempt · {new Date(latest.startedAt).toLocaleString()}</summary>
+        <Tooltip label="Show or hide the last cleanup results">
+          <summary>Last cleanup attempt · {new Date(latest.startedAt).toLocaleString()}</summary>
+        </Tooltip>
         <Batch receipt={latest} />
       </details> : page === null && <p>Last outcome unknown. Check Cleanup history in Worktrees.</p>}
   </>;

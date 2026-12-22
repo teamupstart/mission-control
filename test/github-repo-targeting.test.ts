@@ -222,7 +222,7 @@ const GH_MENTIONS: Readonly<Record<string, readonly GhMention[]>> = {
     { fn: "ghBin", line: 'return envVar("GH_BIN") || "gh";', why: "`ghBin()` itself; its calls are scanned" },
   ],
   "src/server/executables/catalog.ts": [
-    { fn: "<module>", line: 'gh: spec("gh", "GitHub CLI", "gh", "GH_BIN"),', why: "the executable catalog entry" },
+    { fn: "<module>", line: 'gh: spec("gh", "GitHub CLI", "gh", "GH_BIN", { preferLoginShellPath: true }),', why: "the executable catalog entry" },
   ],
   "src/server/setup/index.ts": [
     { fn: "ghCliStatus", line: 'if (status.state !== "satisfied") return status;', why: "returns the setup status; the only run is the `--version` probe" },

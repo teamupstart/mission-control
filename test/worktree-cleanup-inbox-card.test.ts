@@ -337,6 +337,10 @@ test("inspection exposes dismissal and missing evidence without removal or infer
   const state = makeFixtureState({ capability: "inspect", issues: [issue], savedSelectedIds: [issue.id] });
   const html = renderToStaticMarkup(createElement(WorktreeCleanupInboxCard, { state, now: NOW }));
   assert.match(html, /Dismiss selected \(1\)/);
+  assert.match(html, /Check selected \(1\)/);
+  assert.match(html, /Local storage cannot safely remove folders or reset Git checkouts/);
+  assert.match(html, /Checking or dismissing keeps files and records/);
+  assert.match(html, /Archive incomplete/);
   assert.match(html, /Git registration remains/);
   assert.match(html, /Couldn’t check files/);
   assert.match(html, /Copy path/);

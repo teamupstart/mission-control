@@ -36,6 +36,11 @@ import {
 } from "../lib/inbox-split.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
+/** Registers a submission and returns its own completion callback. Null means it was refused. */
+export type BeginInboxSubmission = () => (receipt: string | null) => void;
+
+type InboxSubmission = { key: string; receipt?: { message: string | null } };
+
 /**
  * The attention inbox as one list and a detail pane.
  *
@@ -93,7 +98,7 @@ export function InboxSplitView({
   /** Open the report if it is closed, close it if it is open (the report card's `toggle`). */
   onToggleReport: (report: ReportItem) => void;
   /** The pane's content for an entry: the card the stacked inbox draws for it. */
-  renderEntry: (entry: InboxSplitEntry) => ReactNode;
+  renderEntry: (entry: InboxSplitEntry, beginSubmission: BeginInboxSubmission) => ReactNode;
   renderSubject: (entry: InboxSplitEntry) => ReactNode;
   headingFor: (entry: InboxSplitEntry) => string;
   /** Drawn beside the Reports heading: Mark all read and its refusal. */
@@ -123,14 +128,6 @@ export function InboxSplitView({
   const setSelected = (key: string | null) => setSelection((now) => ({ ...now, selected: key }));
   // Set when the selection moved because the entry it held was settled, not by a click.
   const [movedOn, setMovedOn] = useState(false);
-  // Which press the "Moved on" line belongs to. Every press of a submit button (a click or the
-  // shortcut) takes the next number, and the line shows only while the press that moved the
-  // selection on is the latest one: a newer press that is pending or refused retires it, and one
-  // that settles shows it again. Two numbers rather than a flag cleared on press, because a
-  // press's state update can land after the render its response causes.
-  const pressRef = useRef(0);
-  const [pressSeq, setPressSeq] = useState(0);
-  const [movedAt, setMovedAt] = useState(0);
   // Below the stacking width: whether the pane, not the list, fills the inbox.
   const [detail, setDetail] = useState(initialView ? (initialView.detail && restoredKey !== null) : initialKey !== null);
   // Whether this open was made over a held fold (never for a restored view), and whether the operator has picked a row or tab since.
@@ -141,9 +138,17 @@ export function InboxSplitView({
   const keys = visible.map((entry) => entry.key);
   // The list as it was last drawn, so a settled entry's successor is the one that followed it.
   const drawn = useRef<readonly string[]>(keys);
-  // The entry whose dialog default the operator last pressed in the pane, by click or Cmd+Enter
-  // (the overlay activates the default with a click), and whether that submit emptied the inbox.
-  const submitted = useRef<string | null>(null);
+  // A dialog default identifies the submitted entry. An action that returns a receipt also keeps
+  // the pane open for its result, even if the event stream removes the entry before HTTP returns.
+  const [submission, setSubmission] = useState<InboxSubmission | null>(null);
+  const receipt = submission?.receipt?.message;
+  const beginSubmission = (key: string) => {
+    const pending: InboxSubmission = { key, receipt: { message: null } };
+    setSubmission(pending);
+    return (message: string | null) => setSubmission((current) => current === pending
+      ? message === null ? null : { key, receipt: { message } }
+      : current);
+  };
   const [emptied, setEmptied] = useState(false);
   // If a Send reply / Follow-up SSE removal races 1ms ahead of its HTTP response clearing the
   // sent draft, hold auto-close briefly until `clearReportDraft` clears that matching draft.
@@ -167,6 +172,7 @@ export function InboxSplitView({
     if (!operatorChose.current && initialKey !== selected) {
       setSelection((now) => ({ ...now, selected: initialKey }));
       setMovedOn(false);
+      setSubmission(null);
       setDetail(initialKey !== null);
     }
   }
@@ -212,7 +218,7 @@ export function InboxSplitView({
     const emptyClose = startEmptyCloseHold({
       emptied: change.emptied,
       held,
-      submittedIsSelected: submitted.current !== null && submitted.current === selected,
+      submittedIsSelected: submission !== null && submission.key === selected && !submission.receipt,
       preservedDraft,
       matchedPreserved,
     });
@@ -220,8 +226,8 @@ export function InboxSplitView({
     else if (emptyClose.hold) setPendingEmptyCloseIds(emptyClose.hold);
     setSelection(change.selection);
     if (change.selection.selected !== selected) {
+      if (submission && submission.key !== selected && submission.receipt?.message !== null) setSubmission(null);
       setMovedOn(change.movedOn && !preservedDraft);
-      setMovedAt(pressRef.current);
       if (!change.movedOn) setDetail(true);
     }
     if (change.showAll) setTab("all");
@@ -260,29 +266,12 @@ export function InboxSplitView({
 
   // A settled entry's button is gone, so focus would fall to the page: hand it to the pane.
   const pane = useRef<HTMLElement>(null);
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
-  useEffect(() => {
-    const element = pane.current;
-    if (!element) return;
-    const onClick = (event: MouseEvent) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const button = dialogSubmitButton(target);
-      if (button) {
-        // A "keep-open" press is not the entry's submit (it never closes the inbox), but it is a press:
-        // a pending or refused one retires the last "Moved on" line like any other, and it clears the
-        // marker an earlier submit left on this entry, so it cannot close the inbox through it.
-        submitted.current = keepsInboxOpen(button) ? null : selectedRef.current;
-        pressRef.current += 1;
-        setPressSeq(pressRef.current);
-      }
-    };
-    element.addEventListener("click", onClick, true);
-    return () => element.removeEventListener("click", onClick, true);
-  }, []);
   useEffect(() => {
     if (movedOn) pane.current?.focus({ preventScroll: true });
   }, [movedOn, selected]);
+  useEffect(() => {
+    if (receipt && selected === null) list.current?.focus({ preventScroll: true });
+  }, [selected, receipt]);
 
   // Auto-focus and nextSplitSelection never establish consent. Freeze the
   // displayed choices, including their order, until a deliberate pick.
@@ -302,6 +291,7 @@ export function InboxSplitView({
     if (pin) {
       setTab("all");
       setSelected(pin.key);
+      setSubmission(null);
       setDetail(true);
     }
   }
@@ -321,7 +311,7 @@ export function InboxSplitView({
       } else voiceFill?.client.close();
     }
     operatorChose.current = true;
-    submitted.current = null;
+    setSubmission(null);
     setSelected(key);
     setMovedOn(false);
     setDetail(true);
@@ -336,7 +326,7 @@ export function InboxSplitView({
     // This click supersedes any earlier choice, including a manual selection.
     // Keep the missing state until the operator chooses a row or tab again.
     operatorChose.current = false;
-    submitted.current = null;
+    setSubmission(null);
     setSelected(null);
     setMovedOn(false);
     setDetail(false);
@@ -374,6 +364,7 @@ export function InboxSplitView({
     operatorChose.current = true;
     setTab(next);
     setSelected(listed.some((entry) => entry.key === selected) ? selected : listed[0]?.key ?? null);
+    setSubmission(null);
     setMovedOn(false);
   };
   // J, K, ArrowDown and ArrowUp step through the list from anywhere in the split view (the tabs,
@@ -523,6 +514,7 @@ export function InboxSplitView({
           </Tooltip>
         ))}
       </div>
+      {receipt && <p className="inbox-split-moved" role="status">{receipt}</p>}
       <div className={`modal-bleed inbox-split${detail && current ? " is-detail" : ""}`}>
         <div ref={list} className="inbox-split-list" role="listbox" aria-label="Inbox items" tabIndex={-1}>
           {groups.length === 0 && <p className="inbox-empty">{emptyText}</p>}
@@ -547,7 +539,19 @@ export function InboxSplitView({
             </div>
           ))}
         </div>
-        <section ref={pane} className="inbox-split-pane" aria-label="Selected item" tabIndex={-1}>
+        <section ref={pane} className="inbox-split-pane" aria-label="Selected item" tabIndex={-1}
+          onClickCapture={(event) => {
+            const target = event.target instanceof Element ? event.target : null;
+            const button = selected !== null && event.currentTarget.contains(target) ? dialogSubmitButton(target) : null;
+            if (selected !== null && button) {
+              // A "keep-open" press is not the entry's submit (it never closes the inbox) and clears the
+              // marker an earlier submit left, so it cannot close the inbox through it; a pending receipt stays.
+              // Every press retires the last "Moved on" line: a pending or refused one must not claim a move.
+              if (keepsInboxOpen(button)) setSubmission((current) => (current?.receipt ? current : null));
+              else setSubmission({ key: selected });
+              setMovedOn(false);
+            }
+          }}>
           <div className="inbox-split-toolbar">
             <Tooltip label="Back to the list of everything in the inbox">
               <button type="button" className="btn btn-ghost inbox-split-back" onClick={() => { deliberate.current = undefined; voiceFill?.client.close(); setDetail(false); }}>
@@ -578,7 +582,7 @@ export function InboxSplitView({
               </button>
             </Tooltip>
           </div>
-          {movedOn && current && movedAt === pressSeq && (
+          {movedOn && current && !submission?.receipt && (
             <p className="inbox-split-moved" role="status">Done. Moved on to the next item.</p>
           )}
           {current ? (
@@ -586,7 +590,7 @@ export function InboxSplitView({
               onPointerDownCapture={() => { deliberate.current = { key: current.key, source: "pointer" }; }}
               onKeyDownCapture={event => { if (event.key !== "Tab") deliberate.current = { key: current.key, source: "keyboard" }; }}>
               <InboxFormContext.Provider value={client && pinned && valid ? { client, close: () => onEmptied?.() } : null}>
-                {renderEntry(current)}
+                {renderEntry(current, () => beginSubmission(current.key))}
               </InboxFormContext.Provider>
             </div>
           ) : (

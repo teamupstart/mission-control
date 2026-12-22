@@ -8150,16 +8150,25 @@ export class TaskManager {
     if (task.sessionId && this.supervisor?.handleFor(task.sessionId)) return "task session runtime is still present";
     if (task.hibernation || this.completing.has(task.id) || this.pipelineRecoveries.has(task.id) ||
         worktreeUseReservedIn(paths)) return "checkout is reserved for another operation";
+    return this.checkoutPathUseBlocker(paths, task);
+  }
+
+  leftoverUseBlocker(path: string): string | null {
+    if (!this.registry.sessionsObserved()) return "session discovery has not completed";
+    return this.checkoutPathUseBlocker([canonicalWorktreePath(path)]);
+  }
+
+  private checkoutPathUseBlocker(paths: string[], task?: Task): string | null {
     const { sessions, hiddenCwds } = this.registry.worktreeSessionInventory();
     return checkoutUseBlocker({
-      taskId: task.id,
+      taskId: task?.id ?? "",
       paths,
       sessions: sessions.map((session) => ({
-        id: session.id, ownsTask: this.sessionOwnsTaskResources(session, task), paths: this.sessionCheckoutPaths(session),
+        id: session.id, ownsTask: !!task && this.sessionOwnsTaskResources(session, task), paths: this.sessionCheckoutPaths(session),
       })),
-      episodeSessionId: taskWorkEpisodeForTask(task.id)?.sessionId ?? null,
+      episodeSessionId: task ? taskWorkEpisodeForTask(task.id)?.sessionId ?? null : null,
       hiddenCwds: [...hiddenCwds].map(canonicalWorktreePath),
-      otherTasks: this.registry.listTasks().filter((other) => other.id !== task.id).map((other) => this.taskReservedPaths(other)),
+      otherTasks: this.registry.listTasks().filter((other) => other.id !== task?.id).map((other) => this.taskReservedPaths(other)),
       sdkSessions: listSdkSessions().filter((row) =>
         row.status === null || row.status === "hibernated" || sdkSessionIsLive(row) ||
         this.supervisor?.handleFor(row.id) || sessions.some((session) => session.id === row.id))

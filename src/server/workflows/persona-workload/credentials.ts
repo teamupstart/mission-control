@@ -19,6 +19,16 @@ const GEMINI_SDK_VERTEX_ENV_KEYS = [
   "GOOGLE_CLOUD_LOCATION",
   "GOOGLE_APPLICATION_CREDENTIALS",
 ] as const;
+const GEMINI_HEADLESS_ADC_ENV_KEYS = [
+  "AGY_ADC_AUTH",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+] as const;
+const GEMINI_HEADLESS_CREDENTIAL_ENV_KEYS = [
+  "GEMINI_API_KEY",
+  ...GEMINI_HEADLESS_ADC_ENV_KEYS,
+] as const;
 
 const credentialKeys: Record<WorkloadProvider, readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
@@ -27,7 +37,13 @@ const credentialKeys: Record<WorkloadProvider, readonly string[]> = {
 };
 type Provider = WorkloadProvider;
 
-export function repositoryCredentialKeys(provider: Provider): readonly string[] {
+export function repositoryCredentialKeys(
+  provider: Provider,
+  transport?: PersonaWorkloadRequest["execution"]["transport"],
+): readonly string[] {
+  if (provider === "gemini" && transport === "headless") {
+    return GEMINI_HEADLESS_CREDENTIAL_ENV_KEYS;
+  }
   return credentialKeys[provider];
 }
 
@@ -164,8 +180,25 @@ export async function repositoryProviderEnvironment(
       ? executableChildEnv(process.env)
       : process.env;
   if (provider === "gemini") {
-    // Headless (`agy acp`) credential posture is owned by Phase 4.
-    if (review.transport === "headless") return {};
+    if (review.transport === "headless") {
+      // Headless (`agy acp`) authenticates via real HOME / Keychain OAuth by default, and may
+      // also use explicit `GEMINI_API_KEY` or `AGY_ADC_AUTH` (+ ADC project/location/file) from
+      // the daemon's environment. Never forward SDK-only keys or unrelated provider secrets.
+      const scoped: Record<string, string> = {};
+      if (sourceEnv.GEMINI_API_KEY?.trim()) {
+        scoped.GEMINI_API_KEY = sourceEnv.GEMINI_API_KEY;
+      }
+      if (sourceEnv.AGY_ADC_AUTH?.trim()) {
+        for (const key of GEMINI_HEADLESS_ADC_ENV_KEYS) {
+          if (sourceEnv[key]?.trim()) scoped[key] = sourceEnv[key]!;
+        }
+      }
+      const keys = Object.keys(scoped);
+      if (keys.length > 0) {
+        credentials?.copy(JSON.stringify(scoped), keys, provider);
+      }
+      return scoped;
+    }
     const candidate: Record<string, string> = {};
     for (const key of repositoryCredentialKeys("gemini")) {
       if (sourceEnv[key]?.trim()) candidate[key] = sourceEnv[key]!;

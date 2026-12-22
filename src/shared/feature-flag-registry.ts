@@ -11,6 +11,9 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
+/** Preview for the fenced code block Copy button. */
+export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
+
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
@@ -65,6 +68,7 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
  */
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_STAGE_LEDGER_FLAG_ID = "workflow-inbox-stage-ledger" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
 export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
@@ -340,6 +344,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can change which workflow runs call for attention.",
     keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
+  },
+  {
+    id: WORKFLOW_STAGE_LEDGER_FLAG_ID,
+    label: "Workflow Inbox stage ledger",
+    description: "Stage progress and redacted failure evidence. Requires Workflow attention.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change workflow incident recovery.",
+    keywords: ["workflow", "inbox", "stage", "failure", "evidence"],
   },
   {
     id: WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID,
@@ -747,6 +759,16 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
+  },
+  {
+    id: CODE_BLOCK_COPY_FLAG_ID,
+    label: "Copy button on code blocks",
+    description:
+      "Add a Copy button to the top-right corner of every fenced code block in the conversation, " +
+      "plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.",
+    stage: "preview",
+    sessionSetting: "Controls the Copy button on fenced code blocks in conversations, plans and reports.",
+    keywords: ["copy", "clipboard", "code block", "fence", "command", "markdown"],
   },
   {
     id: TRUSTED_FOLDERS_FLAG_ID,

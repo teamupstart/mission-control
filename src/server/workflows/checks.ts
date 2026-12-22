@@ -66,6 +66,8 @@ export interface CheckRunReservation {
  */
 export interface CheckInfrastructureFailure {
   kind: "infrastructure";
+  workingSubpath?: string;
+  commandTimeoutMs?: number;
   reason: string;
   artifacts?: WorkflowCommandArtifactDescriptor[];
   review?: CodeRabbitReviewSummary;
@@ -527,7 +529,8 @@ export async function runCheck(
   });
   if (result.kind === "infrastructure") {
     if (result.ranNothing) reservation?.release?.();
-    return { kind: "infrastructure", reason: result.reason, artifacts: result.artifacts };
+    return { kind: "infrastructure", reason: result.reason, artifacts: result.artifacts,
+      commandTimeoutMs: result.commandTimeoutMs, workingSubpath: resolved.workingSubpath };
   }
   if (result.kind === "unavailable") {
     reservation?.release?.();
@@ -542,6 +545,7 @@ export async function runCheck(
     return outcome(slot, result.status, result.note, {
       command,
       commandSource,
+      workingSubpath: resolved.workingSubpath,
       output: bounded.text,
       truncatedBytes: result.truncatedBytes + bounded.droppedBytes,
     });
@@ -557,6 +561,7 @@ export async function runCheck(
     ? outcome(slot, "passed", checkOutcomeNote(command, " passed."), {
         command,
         commandSource,
+      workingSubpath: resolved.workingSubpath,
         exitCode: 0,
         output: bounded.text,
         truncatedBytes,
@@ -567,6 +572,7 @@ export async function runCheck(
     : outcome(slot, "failed", checkOutcomeNote(command, ` exited ${result.exitCode}.`), {
         command,
         commandSource,
+      workingSubpath: resolved.workingSubpath,
         // Truncated output came from a command that ran: a launcher's refusal is a few lines.
         misfitSignal: truncatedBytes > 0 ? null : commandMisfitSignal(command, bounded.text),
         exitCode: result.exitCode,

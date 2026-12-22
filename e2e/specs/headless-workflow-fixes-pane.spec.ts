@@ -80,13 +80,12 @@ test("a blocked run's fixes are read, counted, confirmed and run from the keyboa
   await expect.poll(() => budgetOf(daemon, runId), { timeout: 20_000 }).toBe(before + 3);
   const notice = pane.getByRole("button", { name: "Dismiss" });
   await expect(notice).toContainText('Added 3 rounds to "Hold a Session for the Workflow Fixes Spec"');
-  // The card is read again: the grant is gone and the budget is no longer spent. The daemon hands a
-  // granted preview run back to the resume move, which needs the dashboard's evidence composer, so the
-  // card says so with no control, exactly as the dashboard does.
+  // The card is read again: the grant is gone and the newly available repair round can be started
+  // from the pane without uploading images.
   await expect(pane.getByText(/Rounds to add/)).toHaveCount(0);
   await expect(pane.getByRole("button", { name: /^Grant \d+ rounds?$/ })).toHaveCount(0);
   await expect(pane.getByText("no repairs left")).toHaveCount(0);
-  await expect(pane.getByText("Do this one in Mission Control ↗")).toBeVisible();
+  await expect(pane.getByRole("button", { name: /^Start repair round \d+ without image uploads$/ })).toBeVisible();
   await shot(page, "03-granted-active-again");
 
   // The result is a status notice: a click closes it.

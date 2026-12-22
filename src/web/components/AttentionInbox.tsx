@@ -47,7 +47,7 @@ import type { ReportEntryControls, ReportPublishState } from "../lib/sessionRepo
 import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
 import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
-import { InboxSplitView } from "./InboxSplitView.tsx";
+import { InboxSplitView, type BeginInboxSubmission } from "./InboxSplitView.tsx";
 import {
   inboxItemLabel,
   type InboxOpen,
@@ -470,7 +470,7 @@ export function AttentionInbox({
   );
   // One row's card and its refused dismissal, drawn in the pane for the selected entry, narrowed
   // to its one question or report.
-  const itemNode = (item: AttentionItem) => (
+  const itemNode = (item: AttentionItem, beginSubmission: BeginInboxSubmission) => (
     <>
       <InboxItem
         item={item}
@@ -490,6 +490,7 @@ export function AttentionInbox({
         onOpenPipelineCommission={(commissionId) => leave(() => onOpenPipelineCommission(commissionId))()}
         onShowLaunchFailure={onShowLaunchFailure && ((taskId) => leave(() => onShowLaunchFailure(taskId))())}
         onOpenRun={(runId) => leave(() => onOpenRun(runId))()}
+        beginSubmission={beginSubmission}
         onComplete={onComplete && ((sessionId) => leave(() => onComplete(sessionId))())}
         onReplyBox={onReplyBox}
         files={files}
@@ -736,8 +737,8 @@ export function AttentionInbox({
         held={held}
         openReportId={reports.openReportId}
         onToggleReport={reports.onToggle}
-        renderEntry={(entry) => {
-          if (entry.type === "item") return itemNode(entry.item);
+        renderEntry={(entry, beginSubmission) => {
+          if (entry.type === "item") return itemNode(entry.item, beginSubmission);
           if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
           if (entry.type === "snoozedReminder") return <SnoozedReminderInboxRow row={entry.reminder} onShowNow={(entry.reminder.kind === "workflow_run" ? workflowRules : rules)?.onShowNow} />;
           return (
@@ -1006,6 +1007,7 @@ function InboxItem({
   onOpenPipelineCommission,
   onShowLaunchFailure,
   onOpenRun,
+  beginSubmission,
   onComplete,
   onDismiss,
   onDismissCases,
@@ -1034,6 +1036,7 @@ function InboxItem({
   onOpenPipelineCommission: (commissionId: string) => void;
   onShowLaunchFailure?: (taskId: string) => void;
   onOpenRun: (runId: string) => void;
+  beginSubmission: BeginInboxSubmission;
   onComplete?: (sessionId: string) => void;
   /** Dismiss this row, for a card that draws its own Dismiss from the action registry. */
   onDismiss: () => void;
@@ -1061,7 +1064,7 @@ function InboxItem({
       );
     case "workflow_run":
       return <WorkflowRunCard key={item.attention.stopKey} item={item} subject={subject} onOpenRun={onOpenRun}
-        onLeave={onLeave} onDismiss={onDismiss} rules={rules} />;
+        onLeave={onLeave} onDismiss={onDismiss} rules={rules} beginSubmission={beginSubmission} />;
     case "session_stuck":
       // Draws its own Dismiss, like every other control on it, from the action registry.
       return (

@@ -546,6 +546,7 @@
   "POST /api/worktrees/inbox-cleanup/execute": "403 {\"error\":\"forbidden\"}",
   "POST /api/worktrees/inbox-cleanup/preview": "403 {\"error\":\"forbidden\"}",
   "POST /api/worktrees/inbox-cleanup/question": "403 {\"error\":\"forbidden\",\"ok\":false}",
+  "POST /api/worktrees/inbox-cleanup/recheck": "403 {\"error\":\"forbidden\"}",
   "POST /api/worktrees/manual/acquire": "503 {\"error\":\"native worktree manager unavailable\"}",
   "POST /api/worktrees/manual/return": "503 {\"error\":\"native worktree manager unavailable\"}",
   "POST /api/worktrees/operations/:id/dismiss": "503 {\"error\":\"worktree operations unavailable\"}",

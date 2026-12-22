@@ -24,6 +24,7 @@ const {
   "GET /api/worktrees/inbox-cleanup/operations/:id": cleanupReceipt,
   "POST /api/worktrees/inbox-cleanup/cancel": cleanupCancel,
   "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
+  "POST /api/worktrees/inbox-cleanup/recheck": cleanupRecheck,
   "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   "POST /api/task-sources/:id/sync/resolve": bulkSyncResolve,
   ...oracle
@@ -77,6 +78,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupReceipt, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupCancel, '403 {"error":"forbidden"}');
   assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
+  assert.equal(cleanupRecheck, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.

@@ -442,8 +442,11 @@ export function useWorkStreamsCatalogue(
     async (id: string, opts?: { force?: boolean }): Promise<WorkStreamDetail | null> => {
       if (!enabled || !isWorkStreamId(id)) return null;
       const existing = probedDetailsRef.current.get(id);
-      if (!opts?.force && existing?.kind === "found") return existing.detail;
-      if (!opts?.force && existing?.kind === "loading") return null;
+      // Do not automatically retry failed or not_found probes; callers must pass `{ force: true }`
+      // for explicit user retries so persistent API errors never trigger a request loop.
+      if (!opts?.force && existing) {
+        return existing.kind === "found" ? existing.detail : null;
+      }
       const gen = generationRef.current;
       setProbedDetails((prev) => {
         const next = new Map(prev);

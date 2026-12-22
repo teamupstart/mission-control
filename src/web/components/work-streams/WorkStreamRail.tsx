@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Layers, Plus, Search, SlidersVertical } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowRight, Layers, Plus, Search, SlidersVertical } from "lucide-react";
 import type { WorkStreamDefaultCounts, WorkStreamSummary } from "@shared/work-stream.ts";
 import { WORK_STREAM_DEFAULT_FILTER, type WorkStreamFilter } from "../../lib/work-streams-catalogue.ts";
 import { Icon } from "../Icon.tsx";
@@ -18,6 +18,7 @@ export interface WorkStreamRailProps {
   offPageNeedsYou: number;
   hasMoreOpen: boolean;
   loadingMoreOpen: boolean;
+  openLoadError?: string | null;
   onSelectFilter: (filter: WorkStreamFilter) => void;
   onOpenNew: () => void;
   onOpenManage: () => void;
@@ -39,6 +40,7 @@ export function WorkStreamRail({
   offPageNeedsYou,
   hasMoreOpen,
   loadingMoreOpen,
+  openLoadError = null,
   onSelectFilter,
   onOpenNew,
   onOpenManage,
@@ -48,7 +50,27 @@ export function WorkStreamRail({
   const [flyoutOpen, setFlyoutOpen] = useState(false);
   const [query, setQuery] = useState("");
   const containerRef = useRef<HTMLElement>(null);
+  const flyoutRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const railBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  const setRailBtnRef = (key: string) => (el: HTMLButtonElement | null) => {
+    if (el) railBtnRefs.current.set(key, el);
+    else railBtnRefs.current.delete(key);
+  };
+
+  const moveFocusOutOfFlyout = useCallback(
+    (preferredKey?: WorkStreamFilter) => {
+      const flyout = flyoutRef.current;
+      if (!flyout || !flyout.contains(document.activeElement)) return;
+      const target =
+        (preferredKey ? railBtnRefs.current.get(preferredKey) : undefined) ??
+        railBtnRefs.current.get(activeFilter) ??
+        railBtnRefs.current.get("all");
+      target?.focus();
+    },
+    [activeFilter],
+  );
 
   const railStreams = useMemo(() => {
     if (openStreams.length <= RAIL_COMPACT_CAP) return openStreams;
@@ -81,6 +103,7 @@ export function WorkStreamRail({
   }, [openStreams, trimmedQuery]);
 
   const selectAndClose = (next: WorkStreamFilter) => {
+    moveFocusOutOfFlyout(next);
     onSelectFilter(next);
     setFlyoutOpen(false);
   };
@@ -108,6 +131,20 @@ export function WorkStreamRail({
     };
   }, []);
 
+  // Dismiss the canvas-covering flyout on Escape (WCAG 1.4.13 content on hover or focus).
+  useEffect(() => {
+    if (!flyoutOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      moveFocusOutOfFlyout();
+      setFlyoutOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [flyoutOpen, moveFocusOutOfFlyout]);
+
   return (
     <nav
       ref={containerRef}
@@ -119,6 +156,7 @@ export function WorkStreamRail({
         <div className="lc-rail-main">
           <Tooltip label={`All streams (${totalSessions} active)`}>
             <button
+              ref={setRailBtnRef("all")}
               type="button"
               className={`lc-rail-btn${activeFilter === "all" ? " is-active has-bar" : ""}`}
               aria-label="All streams"
@@ -134,6 +172,7 @@ export function WorkStreamRail({
 
           <Tooltip label={`Default (${defaultCounts.openSessions} active)`}>
             <button
+              ref={setRailBtnRef(WORK_STREAM_DEFAULT_FILTER)}
               type="button"
               className={`lc-rail-btn${activeFilter === WORK_STREAM_DEFAULT_FILTER ? " is-active has-bar" : ""}`}
               aria-label="Default work stream"
@@ -160,6 +199,7 @@ export function WorkStreamRail({
             return (
               <Tooltip key={stream.id} label={label}>
                 <button
+                  ref={setRailBtnRef(stream.id)}
                   type="button"
                   className={`lc-rail-btn${isActive ? " is-active has-bar" : ""}`}
                   style={workStreamAccentStyle(stream.color)}
@@ -234,6 +274,7 @@ export function WorkStreamRail({
 
       {/* 228px floating flyout overlay over canvas edge (zero layout shift) */}
       <div
+        ref={flyoutRef}
         className={`lc-flyout${flyoutOpen ? " is-open" : ""}`}
         aria-hidden={!flyoutOpen}
       >
@@ -339,6 +380,13 @@ export function WorkStreamRail({
             <div className="lc-fly-empty">No open streams match “{query.trim()}”.</div>
           )}
 
+          {openLoadError && (
+            <div className="alert-inline ws-load-err lc-fly-err" role="alert">
+              <Icon icon={AlertTriangle} size="xs" />
+              <span>{openLoadError}</span>
+            </div>
+          )}
+
           {offPageNeedsYou > 0 && (
             <div className="lc-fly-offpage">
               <span className="lc-fly-offpage-txt">
@@ -352,7 +400,7 @@ export function WorkStreamRail({
                   tabIndex={flyoutOpen ? 0 : -1}
                   onClick={onLoadAllOpen}
                 >
-                  {loadingMoreOpen ? "Loading…" : "Load"}
+                  {loadingMoreOpen ? "Loading…" : openLoadError ? "Retry" : "Load"}
                 </button>
               </Tooltip>
             </div>
@@ -370,7 +418,9 @@ export function WorkStreamRail({
                 >
                   {loadingMoreOpen
                     ? "Loading…"
-                    : `Load more (${openStreams.length} of ${totals.open})`}
+                    : openLoadError
+                      ? "Retry loading streams"
+                      : `Load more (${openStreams.length} of ${totals.open})`}
                 </button>
               </Tooltip>
             </div>
@@ -384,6 +434,7 @@ export function WorkStreamRail({
               className="btn btn-xs"
               tabIndex={flyoutOpen ? 0 : -1}
               onClick={() => {
+                moveFocusOutOfFlyout();
                 setFlyoutOpen(false);
                 onOpenNew();
               }}
@@ -398,6 +449,7 @@ export function WorkStreamRail({
               className="btn btn-xs btn-ghost"
               tabIndex={flyoutOpen ? 0 : -1}
               onClick={() => {
+                moveFocusOutOfFlyout();
                 setFlyoutOpen(false);
                 onOpenManage();
               }}

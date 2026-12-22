@@ -22,6 +22,7 @@ export interface WorkStreamMovePickerProps {
   totals: { open: number; archived: number };
   hasMoreOpen: boolean;
   loadingMoreOpen: boolean;
+  openLoadError?: string | null;
   busy?: boolean;
   error?: string | null;
   onSelect: (targetStreamId: string | null) => void;
@@ -45,6 +46,7 @@ export function WorkStreamMovePicker({
   totals,
   hasMoreOpen,
   loadingMoreOpen,
+  openLoadError = null,
   busy = false,
   error = null,
   onSelect,
@@ -55,6 +57,39 @@ export function WorkStreamMovePicker({
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const focusOptionAt = (index: number) => {
+    const options = Array.from(
+      listRef.current?.querySelectorAll<HTMLButtonElement>('button[role="option"]:not(:disabled)') ??
+        [],
+    );
+    if (options.length === 0) return;
+    const bounded = ((index % options.length) + options.length) % options.length;
+    options[bounded]?.focus();
+  };
+
+  const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const options = Array.from(
+      listRef.current?.querySelectorAll<HTMLButtonElement>('button[role="option"]:not(:disabled)') ??
+        [],
+    );
+    if (options.length === 0) return;
+    const activeIndex = options.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      focusOptionAt(activeIndex < 0 ? 0 : activeIndex + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      focusOptionAt(activeIndex <= 0 ? options.length - 1 : activeIndex - 1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      focusOptionAt(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      focusOptionAt(options.length - 1);
+    }
+  };
 
   useEffect(() => {
     if (!open) {
@@ -140,6 +175,15 @@ export function WorkStreamMovePicker({
           value={query}
           disabled={busy}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              focusOptionAt(0);
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              focusOptionAt(-1);
+            }
+          }}
         />
       </div>
 
@@ -150,7 +194,14 @@ export function WorkStreamMovePicker({
         </div>
       )}
 
-      <div className="ws-move-list" role="listbox" aria-label="Open work streams">
+      {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- Listbox delegates keyboard navigation to its focusable option buttons. */}
+      <div
+        ref={listRef}
+        className="ws-move-list"
+        role="listbox"
+        aria-label="Open work streams"
+        onKeyDown={handleListKeyDown}
+      >
         {showDefault && (
           <Tooltip label="Move to Default (no work stream)">
             <button
@@ -209,21 +260,30 @@ export function WorkStreamMovePicker({
         )}
       </div>
 
-      {hasMoreOpen && (
+      {(hasMoreOpen || openLoadError) && (
         <div className="ws-move-foot">
-          <span className="ws-move-foot-meta">
-            Showing {openStreams.length} of {totals.open}
-          </span>
-          <Tooltip label="Load more open work streams">
-            <button
-              type="button"
-              className="btn btn-xs btn-ghost"
-              disabled={loadingMoreOpen || busy}
-              onClick={onLoadMoreOpen}
-            >
-              {loadingMoreOpen ? "Loading…" : "Load more"}
-            </button>
-          </Tooltip>
+          {openLoadError ? (
+            <div className="alert-inline ws-load-err" role="alert">
+              <Icon icon={AlertTriangle} size="xs" />
+              <span>{openLoadError}</span>
+            </div>
+          ) : (
+            <span className="ws-move-foot-meta">
+              Showing {openStreams.length} of {totals.open}
+            </span>
+          )}
+          {hasMoreOpen && (
+            <Tooltip label="Load more open work streams">
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                disabled={loadingMoreOpen || busy}
+                onClick={onLoadMoreOpen}
+              >
+                {loadingMoreOpen ? "Loading…" : openLoadError ? "Retry" : "Load more"}
+              </button>
+            </Tooltip>
+          )}
         </div>
       )}
     </div>,

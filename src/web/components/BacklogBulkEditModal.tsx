@@ -262,9 +262,11 @@ export function BacklogBulkEditModal({
                 ariaLabel="Work stream"
                 value={draft.workStreamId}
                 openStreams={workStreams.openStreams}
+                streamsById={workStreams.streamsById}
                 totals={workStreams.totals}
                 hasMoreOpen={workStreams.hasMoreOpen}
                 loadingMoreOpen={workStreams.loadingMoreOpen}
+                openLoadError={workStreams.openLoadError}
                 disabled={busy}
                 onLoadMoreOpen={workStreams.onLoadMoreOpen}
                 onChange={(next) => update({ workStreamId: next })}

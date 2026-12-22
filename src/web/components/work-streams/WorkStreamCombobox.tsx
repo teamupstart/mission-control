@@ -22,9 +22,12 @@ export interface WorkStreamComboboxBaseProps {
   id?: string;
   ariaLabel?: string;
   openStreams: readonly WorkStreamSummary[];
+  /** Complete catalogue map (including off-page probed streams) so selected ids never render as Default. */
+  streamsById?: ReadonlyMap<string, WorkStreamSummary>;
   totals: { open: number; archived: number };
   hasMoreOpen: boolean;
   loadingMoreOpen: boolean;
+  openLoadError?: string | null;
   disabled?: boolean;
   onLoadMoreOpen: () => void;
 }
@@ -35,6 +38,8 @@ export interface WorkStreamSelectComboboxProps extends WorkStreamComboboxBasePro
   value: string | null;
   allowCreate?: boolean;
   onChange: (streamId: string | null, createdStream?: WorkStreamSummary) => void;
+  /** Notifies the parent form while an inline creation request is in flight. */
+  onCreatingChange?: (creating: boolean) => void;
 }
 
 export interface WorkStreamBulkComboboxProps extends WorkStreamComboboxBaseProps {
@@ -60,14 +65,17 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
     id,
     ariaLabel = "Work stream",
     openStreams,
+    streamsById,
     totals,
     hasMoreOpen,
     loadingMoreOpen,
+    openLoadError = null,
     disabled = false,
     onLoadMoreOpen,
   } = props;
   const isBulk = props.mode === "bulk";
   const allowCreate = !isBulk && props.allowCreate !== false;
+  const onCreatingChange = !isBulk ? props.onCreatingChange : undefined;
 
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -82,19 +90,38 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
+  const swatchRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const createGenRef = useRef(0);
+  const onCreatingChangeRef = useRef(onCreatingChange);
+  onCreatingChangeRef.current = onCreatingChange;
+
+  const cancelPendingCreation = () => {
+    createGenRef.current += 1;
+    setSaving(false);
+    onCreatingChangeRef.current?.(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      createGenRef.current += 1;
+      onCreatingChangeRef.current?.(false);
+    };
+  }, []);
 
   const selectedStream = useMemo(() => {
     if (!props.value) return null;
-    return openStreams.find((s) => s.id === props.value) ?? null;
-  }, [props.value, openStreams]);
+    return openStreams.find((s) => s.id === props.value) ?? streamsById?.get(props.value) ?? null;
+  }, [props.value, openStreams, streamsById]);
 
   useEffect(() => {
     if (!open) {
+      createGenRef.current += 1;
       setCreating(false);
       setQuery("");
       setNewName("");
       setCreateError(null);
       setSaving(false);
+      onCreatingChangeRef.current?.(false);
       return;
     }
     const frame = window.requestAnimationFrame(() => {
@@ -128,6 +155,7 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      cancelPendingCreation();
       setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -135,6 +163,7 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
         e.preventDefault();
         e.stopPropagation();
         if (creating) {
+          cancelPendingCreation();
           setCreating(false);
           setCreateError(null);
         } else {
@@ -152,12 +181,19 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
   }, [open, creating]);
 
   const trimmed = query.trim().toLowerCase();
+  const displayStreams = useMemo(() => {
+    if (selectedStream && !openStreams.some((s) => s.id === selectedStream.id)) {
+      return [selectedStream, ...openStreams];
+    }
+    return openStreams;
+  }, [openStreams, selectedStream]);
   const filteredStreams = useMemo(() => {
-    if (!trimmed) return openStreams;
-    return openStreams.filter((s) => s.name.toLowerCase().includes(trimmed));
-  }, [openStreams, trimmed]);
+    if (!trimmed) return displayStreams;
+    return displayStreams.filter((s) => s.name.toLowerCase().includes(trimmed));
+  }, [displayStreams, trimmed]);
 
   const handleSelect = (next: string | null | undefined) => {
+    cancelPendingCreation();
     if (isBulk) {
       props.onChange(next);
     } else {
@@ -173,10 +209,14 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
       setCreateError(validated.error);
       return;
     }
+    const gen = ++createGenRef.current;
     setSaving(true);
     setCreateError(null);
+    onCreatingChangeRef.current?.(true);
     const res = await api.createWorkStream({ name: validated.name, color: newColor });
+    if (gen !== createGenRef.current) return;
     setSaving(false);
+    onCreatingChangeRef.current?.(false);
     if (!res.ok) {
       if (res.reason === "archived_name") {
         setCreateError(
@@ -191,14 +231,17 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
     setOpen(false);
   };
 
+  const hasUnresolvedSelection = typeof props.value === "string" && props.value.length > 0 && !selectedStream;
   const triggerText =
     isBulk && props.value === undefined
       ? "Leave as is"
       : selectedStream
         ? selectedStream.name
-        : isBulk && props.value === null
-          ? "Default (clear stream)"
-          : "Default";
+        : hasUnresolvedSelection
+          ? "Loading stream…"
+          : isBulk && props.value === null
+            ? "Default (clear stream)"
+            : "Default";
 
   const showDefault = !trimmed || "default".includes(trimmed) || "no stream".includes(trimmed);
   const showLeaveAsIs = isBulk && (!trimmed || "leave as is".includes(trimmed));
@@ -215,12 +258,15 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
           aria-haspopup="listbox"
           aria-expanded={open}
           disabled={disabled}
-          onClick={() => setOpen((prev) => !prev)}
+          onClick={() => {
+            if (open) cancelPendingCreation();
+            setOpen((prev) => !prev);
+          }}
         >
           <span className="ws-combo-val">
             {selectedStream ? (
               <WorkStreamDiamond color={selectedStream.color} size={7} />
-            ) : !(isBulk && props.value === undefined) ? (
+            ) : !hasUnresolvedSelection && !(isBulk && props.value === undefined) ? (
               <WorkStreamRing size={8} />
             ) : null}
             <span className="ws-combo-label">{triggerText}</span>
@@ -316,8 +362,14 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
                   )}
                 </div>
 
-                {(hasMoreOpen || allowCreate) && (
+                {(hasMoreOpen || openLoadError || allowCreate) && (
                   <div className="ws-combo-foot">
+                    {openLoadError && (
+                      <div className="alert-inline ws-load-err" role="alert">
+                        <Icon icon={AlertTriangle} size="xs" />
+                        <span>{openLoadError}</span>
+                      </div>
+                    )}
                     {hasMoreOpen && (
                       <Tooltip label="Load more open work streams">
                         <button
@@ -328,7 +380,9 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
                         >
                           {loadingMoreOpen
                             ? "Loading…"
-                            : `Load more (${openStreams.length} of ${totals.open})`}
+                            : openLoadError
+                              ? "Retry loading streams"
+                              : `Load more (${openStreams.length} of ${totals.open})`}
                         </button>
                       </Tooltip>
                     )}
@@ -360,6 +414,7 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
                       type="button"
                       className="ws-inline-back"
                       onClick={() => {
+                        cancelPendingCreation();
                         setCreating(false);
                         setCreateError(null);
                       }}
@@ -403,19 +458,41 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
                     role="radiogroup"
                     aria-label="Work stream colour"
                   >
-                    {WORK_STREAM_PALETTE_OPTIONS.map((opt) => {
+                    {WORK_STREAM_PALETTE_OPTIONS.map((opt, idx) => {
                       const active = newColor === opt.color;
                       return (
                         <Tooltip key={opt.color} label={opt.name}>
                           <button
+                            ref={(el) => {
+                              swatchRefs.current[idx] = el;
+                            }}
                             type="button"
                             role="radio"
                             aria-checked={active}
                             aria-label={opt.name}
+                            tabIndex={active ? 0 : -1}
                             className={`ws-swatch-dot${active ? " is-selected" : ""}`}
                             style={{ backgroundColor: opt.color }}
                             disabled={saving}
                             onClick={() => setNewColor(opt.color)}
+                            onKeyDown={(e) => {
+                              const count = WORK_STREAM_PALETTE_OPTIONS.length;
+                              let nextIdx = -1;
+                              if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                                nextIdx = (idx + 1) % count;
+                              } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                                nextIdx = (idx - 1 + count) % count;
+                              } else if (e.key === "Home") {
+                                nextIdx = 0;
+                              } else if (e.key === "End") {
+                                nextIdx = count - 1;
+                              }
+                              if (nextIdx >= 0) {
+                                e.preventDefault();
+                                setNewColor(WORK_STREAM_PALETTE_OPTIONS[nextIdx]!.color);
+                                swatchRefs.current[nextIdx]?.focus();
+                              }
+                            }}
                           >
                             {active && <Icon icon={Check} size="xs" />}
                           </button>
@@ -437,8 +514,8 @@ export function WorkStreamCombobox(props: WorkStreamComboboxProps) {
                     <button
                       type="button"
                       className="btn btn-xs btn-ghost"
-                      disabled={saving}
                       onClick={() => {
+                        cancelPendingCreation();
                         setCreating(false);
                         setCreateError(null);
                       }}

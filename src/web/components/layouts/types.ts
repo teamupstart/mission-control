@@ -42,6 +42,7 @@ export interface ActiveWorkStreamContext {
   totals: { open: number; archived: number };
   hasMoreOpen: boolean;
   loadingMoreOpen: boolean;
+  openLoadError?: string | null;
   onLoadMoreOpen: () => void;
   onClearFilter: () => void;
   onManage: () => void;

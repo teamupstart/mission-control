@@ -416,6 +416,12 @@ function isEmptyDispatchDraft(d: DispatchDraft, seedRepo = readLastDispatchRepo(
 /** Work streams props handed to Dispatch when the `work-streams` feature flag is enabled. */
 export interface DispatchWorkStreamsProps {
   activeFilterStreamId: string | null;
+  /** Present when the active `#/fleet?stream=` filter has not resolved yet or failed to load. */
+  unresolvedFilter?: {
+    streamId: string;
+    error: string | null;
+    onRetry: () => void;
+  } | null;
   openStreams: readonly WorkStreamSummary[];
   archivedStreams: readonly WorkStreamSummary[];
   streamsById: ReadonlyMap<string, WorkStreamSummary>;
@@ -423,6 +429,7 @@ export interface DispatchWorkStreamsProps {
   hasMoreOpen: boolean;
   hasMoreArchived: boolean;
   loadingMoreOpen: boolean;
+  openLoadError?: string | null;
   onLoadMoreOpen: () => void;
   loadAllOpen: () => Promise<
     { ok: true; streams: WorkStreamSummary[] } | { ok: false; error: string }
@@ -430,6 +437,7 @@ export interface DispatchWorkStreamsProps {
   loadAllArchived: () => Promise<
     { ok: true; streams: WorkStreamSummary[] } | { ok: false; error: string }
   >;
+  ensureStreamDetail?: (id: string, opts?: { force?: boolean }) => Promise<unknown>;
 }
 
 function ensembleDraftsEqual(
@@ -865,27 +873,60 @@ function DispatchDraftOwner({
   const seedRepo = requested?.kind === "new" ? requested.followUp?.repoRoot : undefined;
   const [draft, setDraft] = useState<DispatchDraft>(() => freshDispatchDraft(seedRepo));
   // Seed a fresh empty draft from the active Fleet work-stream filter when opening Dispatch
-  // (View 07 Option A), without ever overwriting a non-empty draft or an explicit override.
+  // (View 07 Option A), without ever overwriting a non-empty draft or an explicit override
+  // (including an explicit Reset to Default). Also seeds once a previously unresolved filter
+  // finishes resolving while the untouched draft is still open.
   const wasOpenForCreate = useRef(false);
+  const wasUnresolvedFilter = useRef(false);
   const isOpenForCreate =
     requested !== null && (requested.kind === "new" || requested.kind === "ensemble");
   const workStreamsEnabled = Boolean(workStreams);
   const activeFilterStreamId = workStreams?.activeFilterStreamId ?? null;
+  const unresolvedFilterActive = Boolean(workStreams?.unresolvedFilter);
+  const ensureEditStreamDetail = workStreams?.ensureStreamDetail;
+  const editWorkStreamId = editTask?.workStreamId ?? null;
+  const editWorkStreamKnown = Boolean(
+    editWorkStreamId && workStreams?.streamsById.has(editWorkStreamId),
+  );
+  useEffect(() => {
+    if (!workStreamsEnabled || !editWorkStreamId || editWorkStreamKnown) return;
+    void ensureEditStreamDetail?.(editWorkStreamId);
+  }, [workStreamsEnabled, editWorkStreamId, editWorkStreamKnown, ensureEditStreamDetail]);
   useEffect(() => {
     const justOpened = isOpenForCreate && !wasOpenForCreate.current;
+    const justResolvedFilter =
+      isOpenForCreate && wasUnresolvedFilter.current && !unresolvedFilterActive;
     wasOpenForCreate.current = isOpenForCreate;
-    if (!justOpened || !workStreamsEnabled) return;
+    wasUnresolvedFilter.current = unresolvedFilterActive;
+    if ((!justOpened && !justResolvedFilter) || !workStreamsEnabled) return;
     setDraft((current) => {
+      if (current.workStreamExplicitDefault) return current;
       if (!isEmptyDispatchDraft(current, seedRepo)) return current;
       if (activeFilterStreamId) {
-        return { ...current, workStreamId: activeFilterStreamId, workStreamSeeded: true };
+        return {
+          ...current,
+          workStreamId: activeFilterStreamId,
+          workStreamSeeded: true,
+          workStreamExplicitDefault: false,
+        };
       }
       if (current.workStreamSeeded) {
-        return { ...current, workStreamId: null, workStreamSeeded: false };
+        return {
+          ...current,
+          workStreamId: null,
+          workStreamSeeded: false,
+          workStreamExplicitDefault: false,
+        };
       }
       return current;
     });
-  }, [isOpenForCreate, seedRepo, workStreamsEnabled, activeFilterStreamId]);
+  }, [
+    isOpenForCreate,
+    seedRepo,
+    workStreamsEnabled,
+    activeFilterStreamId,
+    unresolvedFilterActive,
+  ]);
   // Lives with the draft, which outlives the modal: a guess left by a closed form is still a guess.
   const draftProvisionalWorkflow = useRef<ProvisionalWorkflow | null>(null);
   // The tour demonstrates the real form without borrowing or erasing the operator's draft.
@@ -1658,6 +1699,12 @@ function DispatchModal({
   const voiceStop = useRef<HTMLButtonElement>(null);
   const [pinPreviewPending, setPinPreviewPending] = useState(false);
   const [voiceStreamResolving, setVoiceStreamResolving] = useState(false);
+  const [workStreamCreating, setWorkStreamCreating] = useState(false);
+  const unresolvedFilterBlocked =
+    !editing &&
+    Boolean(workStreams?.unresolvedFilter) &&
+    draft.workStreamId === null &&
+    !draft.workStreamExplicitDefault;
   const busy = pending !== null || pinPreviewPending;
   /**
    * The refusal printed under the form, and the settings screen that would clear it.
@@ -1780,7 +1827,11 @@ function DispatchModal({
     },
     ensemble: ensembleMode ? ensembleDraft : undefined,
     onEnsembleChange: onEnsembleDraftChange,
-    uploading: drop.uploading,
+    uploading:
+      drop.uploading ||
+      workStreamCreating ||
+      voiceStreamResolving ||
+      unresolvedFilterBlocked,
     onLaunched:
       onEnsembleLaunched === undefined
         ? undefined
@@ -3043,6 +3094,10 @@ function DispatchModal({
   // is the only "start again" an edit has.
   function clearDraft(): void {
     formClient?.close();
+    voiceStreamGenRef.current += 1;
+    voiceWorkStreamUndo.current = null;
+    setVoiceStreamResolving(false);
+    setVoiceStreamNotice(null);
     revokeAttachments(draft.attachments);
     onRevert();
     setPinSelection(null);
@@ -3146,6 +3201,8 @@ function DispatchModal({
       (!voiceWritePending && (draft.voiceWrite !== undefined || busy)) ||
       pinPreviewPending ||
       voiceStreamResolving ||
+      workStreamCreating ||
+      unresolvedFilterBlocked ||
       draftGap !== null ||
       pinPreviewRequired ||
       drop.uploading ||
@@ -3506,6 +3563,7 @@ function DispatchModal({
                 setVoiceStreamNotice(null);
                 patch.workStreamId = res.stream.id;
                 patch.workStreamSeeded = false;
+                patch.workStreamExplicitDefault = false;
                 return true;
               case "ambiguous":
                 setVoiceStreamNotice({
@@ -3545,6 +3603,7 @@ function DispatchModal({
             setVoiceStreamNotice(null);
             patch.workStreamId = null;
             patch.workStreamSeeded = false;
+            patch.workStreamExplicitDefault = true;
           } else if (!workStreams.hasMoreOpen && !workStreams.hasMoreArchived) {
             voiceStreamGenRef.current += 1;
             setVoiceStreamResolving(false);
@@ -3583,7 +3642,11 @@ function DispatchModal({
                   voiceWorkStreamUndo.current = beforePreview;
                 }
                 setVoiceStreamNotice(null);
-                writeDraft({ workStreamId: outcome.workStreamId, workStreamSeeded: false });
+                writeDraft({
+                  workStreamId: outcome.workStreamId,
+                  workStreamSeeded: false,
+                  workStreamExplicitDefault: outcome.workStreamId === null,
+                });
                 if (!preview) formClient?.edited("work_stream");
               } else {
                 setVoiceStreamNotice({
@@ -3984,7 +4047,11 @@ function DispatchModal({
             setVoiceStreamResolving(false);
             formClient?.edited("work_stream");
             setVoiceStreamNotice(null);
-            update({ workStreamId: candidate.id, workStreamSeeded: false });
+            update({
+              workStreamId: candidate.id,
+              workStreamSeeded: false,
+              workStreamExplicitDefault: false,
+            });
           }}
           onSelectDefault={() => {
             voiceStreamGenRef.current += 1;
@@ -3992,7 +4059,11 @@ function DispatchModal({
             setVoiceStreamResolving(false);
             formClient?.edited("work_stream");
             setVoiceStreamNotice(null);
-            update({ workStreamId: null, workStreamSeeded: false });
+            update({
+              workStreamId: null,
+              workStreamSeeded: false,
+              workStreamExplicitDefault: true,
+            });
           }}
           onCancel={() => setVoiceStreamNotice(null)}
         />
@@ -4122,20 +4193,46 @@ function DispatchModal({
                   ariaLabel="Work stream"
                   value={draft.workStreamId}
                   openStreams={workStreams.openStreams}
+                  streamsById={workStreams.streamsById}
                   totals={workStreams.totals}
                   hasMoreOpen={workStreams.hasMoreOpen}
                   loadingMoreOpen={workStreams.loadingMoreOpen}
+                  openLoadError={workStreams.openLoadError}
                   disabled={busy}
                   onLoadMoreOpen={workStreams.onLoadMoreOpen}
+                  onCreatingChange={setWorkStreamCreating}
                   onChange={(nextId) => {
                     voiceStreamGenRef.current += 1;
                     voiceWorkStreamUndo.current = null;
                     setVoiceStreamResolving(false);
                     formClient?.edited("work_stream");
                     setVoiceStreamNotice(null);
-                    update({ workStreamId: nextId, workStreamSeeded: false });
+                    update({
+                      workStreamId: nextId,
+                      workStreamSeeded: false,
+                      workStreamExplicitDefault: nextId === null,
+                    });
                   }}
                 />
+                {unresolvedFilterBlocked && workStreams.unresolvedFilter && (
+                  <div className="alert-inline ws-unresolved-dispatch" role="alert">
+                    <span>
+                      {workStreams.unresolvedFilter.error
+                        ? "Active stream filter failed to load. Retry or choose a destination stream before dispatching."
+                        : "Loading active work stream filter… Wait or choose a destination stream explicitly."}
+                    </span>
+                    {workStreams.unresolvedFilter.error && (
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={busy}
+                        onClick={workStreams.unresolvedFilter.onRetry}
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
+                )}
                 {!editing && draft.workStreamSeeded && draft.workStreamId && (
                   <span className="ws-seed-hint">
                     <span>Preselected from fleet filter</span>
@@ -4150,7 +4247,11 @@ function DispatchModal({
                           setVoiceStreamResolving(false);
                           formClient?.edited("work_stream");
                           setVoiceStreamNotice(null);
-                          update({ workStreamId: null, workStreamSeeded: false });
+                          update({
+                            workStreamId: null,
+                            workStreamSeeded: false,
+                            workStreamExplicitDefault: true,
+                          });
                         }}
                       >
                         Reset to Default

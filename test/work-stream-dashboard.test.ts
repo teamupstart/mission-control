@@ -43,6 +43,11 @@ import {
 } from "../src/web/ensembles/dispatch/config.ts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
+import { withOverlayHost } from "./helpers/overlay-host.ts";
+import { WorkStreamCombobox } from "../src/web/components/work-streams/WorkStreamCombobox.tsx";
+import { WorkStreamFormModal } from "../src/web/components/work-streams/WorkStreamFormModal.tsx";
+import { WorkStreamRail } from "../src/web/components/work-streams/WorkStreamRail.tsx";
+import { WorkStreamsPage } from "../src/web/components/work-streams/WorkStreamsPage.tsx";
 import {
   resolveAsyncVoiceWorkStream,
   spokenDispatchWorkStream,
@@ -711,6 +716,153 @@ test("work stream read APIs reject malformed JSON on 2xx responses while preserv
 
     const tasksErr = await api.listWorkStreamTasks(STREAM_A_ID);
     assert.deepEqual(tasksErr, { ok: false, error: "HTTP 502", status: 502 });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("WorkStreamCombobox resolves off-page streams via streamsById and never renders Default for non-null ids", () => {
+  const offPage = makeSummary(STREAM_B_ID, "Off-page Billing");
+  const streamsById = new Map([[offPage.id, offPage]]);
+
+  const resolvedHtml = renderToStaticMarkup(
+    createElement(WorkStreamCombobox, {
+      mode: "select",
+      value: STREAM_B_ID,
+      openStreams: [makeSummary(STREAM_A_ID, "Payments v2")],
+      streamsById,
+      totals: { open: 60, archived: 0 },
+      hasMoreOpen: true,
+      loadingMoreOpen: false,
+      onLoadMoreOpen: () => undefined,
+      onChange: () => undefined,
+    }),
+  );
+  assert.match(resolvedHtml, /Off-page Billing/);
+  assert.doesNotMatch(resolvedHtml, />Default</);
+
+  const loadingHtml = renderToStaticMarkup(
+    createElement(WorkStreamCombobox, {
+      mode: "select",
+      value: STREAM_B_ID,
+      openStreams: [makeSummary(STREAM_A_ID, "Payments v2")],
+      streamsById: new Map(),
+      totals: { open: 60, archived: 0 },
+      hasMoreOpen: true,
+      loadingMoreOpen: false,
+      onLoadMoreOpen: () => undefined,
+      onChange: () => undefined,
+    }),
+  );
+  assert.match(loadingHtml, /Loading stream…/);
+  assert.doesNotMatch(loadingHtml, />Default</);
+
+  const nullHtml = renderToStaticMarkup(
+    createElement(WorkStreamCombobox, {
+      mode: "select",
+      value: null,
+      openStreams: [makeSummary(STREAM_A_ID, "Payments v2")],
+      streamsById,
+      totals: { open: 60, archived: 0 },
+      hasMoreOpen: false,
+      loadingMoreOpen: false,
+      onLoadMoreOpen: () => undefined,
+      onChange: () => undefined,
+    }),
+  );
+  assert.match(nullHtml, />Default</);
+});
+
+test("WorkStreamsPage and WorkStreamRail surface pagination load errors inline", () => {
+  const pageHtml = renderToStaticMarkup(
+    createElement(WorkStreamsPage, {
+      openStreams: [makeSummary(STREAM_A_ID, "Payments v2")],
+      archivedStreams: [],
+      defaultCounts: EMPTY_WORK_STREAM_DEFAULT_COUNTS,
+      totals: { open: 60, archived: 25 },
+      hasMoreOpen: true,
+      hasMoreArchived: true,
+      loadingMoreOpen: false,
+      loadingMoreArchived: false,
+      openLoadError: "Open page failed",
+      archivedLoadError: "Archived page failed",
+      initialSection: "completed",
+      getTouchedRepos: () => null,
+      ensureStreamDetail: async () => null,
+      onFilterStream: () => undefined,
+      onCreateNew: () => undefined,
+      onEditStream: () => undefined,
+      onCompleteStream: () => undefined,
+      onDeleteStream: () => undefined,
+      onLoadMoreOpen: () => undefined,
+      onLoadMoreArchived: () => undefined,
+    }),
+  );
+  assert.match(pageHtml, /Open page failed/);
+  assert.match(pageHtml, /Retry loading open streams/);
+  assert.match(pageHtml, /Archived page failed/);
+  assert.match(pageHtml, /Retry loading completed streams/);
+
+  const railHtml = renderToStaticMarkup(
+    createElement(WorkStreamRail, {
+      activeFilter: "all",
+      openStreams: [makeSummary(STREAM_A_ID, "Payments v2")],
+      defaultCounts: EMPTY_WORK_STREAM_DEFAULT_COUNTS,
+      totals: { open: 60, archived: 0 },
+      totalSessions: 2,
+      totalNeedsYou: 0,
+      offPageNeedsYou: 0,
+      hasMoreOpen: true,
+      loadingMoreOpen: false,
+      openLoadError: "Rail pagination failed",
+      onSelectFilter: () => undefined,
+      onOpenNew: () => undefined,
+      onOpenManage: () => undefined,
+      onLoadMoreOpen: () => undefined,
+      onLoadAllOpen: () => undefined,
+    }),
+  );
+  assert.match(railHtml, /Rail pagination failed/);
+});
+
+test("WorkStreamFormModal colour radio group uses roving tabIndex", () => {
+  const html = renderToStaticMarkup(
+    withOverlayHost(
+      createElement(WorkStreamFormModal, {
+        stream: null,
+        onSaved: () => undefined,
+        onClose: () => undefined,
+      }),
+    ),
+  );
+  const tabZero = html.match(/role="radio"[^>]*tabIndex="0"|role="radio"[^>]*tabindex="0"/g) ?? [];
+  const tabNeg = html.match(/role="radio"[^>]*tabIndex="-1"|role="radio"[^>]*tabindex="-1"/g) ?? [];
+  assert.equal(tabZero.length, 1);
+  assert.equal(tabNeg.length, 5);
+});
+
+test("work stream API requests always configure a deadline AbortSignal and report mutation timeouts safely", async () => {
+  const { api } = await import("../src/web/lib/api.ts");
+  const originalFetch = globalThis.fetch;
+  const seenSignals: Array<AbortSignal | null | undefined> = [];
+  try {
+    globalThis.fetch = (async (_input, init) => {
+      seenSignals.push(init?.signal);
+      const err = new DOMException("Timed out", "TimeoutError");
+      throw err;
+    }) as typeof fetch;
+
+    const readRes = await api.listWorkStreams("open");
+    assert.equal(readRes.ok, false);
+    assert.match(readRes.error, /timed out/i);
+
+    const createRes = await api.createWorkStream({ name: "Payments", color: "#19b3b8" });
+    assert.equal(createRes.ok, false);
+    assert.match(createRes.error, /check current work streams before retrying/i);
+
+    assert.equal(seenSignals.length, 2);
+    assert.ok(seenSignals[0] instanceof AbortSignal);
+    assert.ok(seenSignals[1] instanceof AbortSignal);
   } finally {
     globalThis.fetch = originalFetch;
   }

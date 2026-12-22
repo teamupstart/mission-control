@@ -2683,6 +2683,23 @@ export type WorkStreamMutationResult =
   | { ok: true; stream: WorkStreamSummary }
   | { ok: false; reason?: string; error: string; existingId?: string; status?: number };
 
+/** Deadline for Work streams API reads and mutations so pending requests never stall UI controls indefinitely. */
+const WORK_STREAM_REQUEST_TIMEOUT_MS = 15_000;
+
+function workStreamRequestSignal(caller?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout(WORK_STREAM_REQUEST_TIMEOUT_MS);
+  return caller ? AbortSignal.any([caller, deadline]) : deadline;
+}
+
+function workStreamRequestError(err: unknown, mutation: boolean): string {
+  if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+    return mutation
+      ? "Request timed out. Check current work streams before retrying."
+      : "Request timed out.";
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 export const api = {
   listWorkStreams: async (
     status: WorkStreamStatus,
@@ -2692,14 +2709,16 @@ export const api = {
     try {
       const qs = new URLSearchParams({ status });
       if (cursor) qs.set("cursor", cursor);
-      const res = await actionFetch(`/api/work-streams?${qs}`, signal ? { signal } : {});
+      const res = await actionFetch(`/api/work-streams?${qs}`, {
+        signal: workStreamRequestSignal(signal),
+      });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
       }
       return { ok: true, page: (await res.json()) as WorkStreamPage };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, error: workStreamRequestError(err, false) };
     }
   },
   getWorkStreamDetail: async (
@@ -2707,7 +2726,9 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<WorkStreamDetailResult> => {
     try {
-      const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}`, signal ? { signal } : {});
+      const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}`, {
+        signal: workStreamRequestSignal(signal),
+      });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         return {
@@ -2719,7 +2740,7 @@ export const api = {
       }
       return { ok: true, detail: (await res.json()) as WorkStreamDetail };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, error: workStreamRequestError(err, false) };
     }
   },
   listWorkStreamTasks: async (
@@ -2729,17 +2750,16 @@ export const api = {
   ): Promise<WorkStreamTaskHistoryResult> => {
     try {
       const qs = cursor ? `?${new URLSearchParams({ cursor })}` : "";
-      const res = await actionFetch(
-        `/api/work-streams/${encodeURIComponent(id)}/tasks${qs}`,
-        signal ? { signal } : {},
-      );
+      const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}/tasks${qs}`, {
+        signal: workStreamRequestSignal(signal),
+      });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
       }
       return { ok: true, page: (await res.json()) as WorkStreamTaskHistoryPage };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, error: workStreamRequestError(err, false) };
     }
   },
   createWorkStream: async (body: { name: string; color: WorkStreamColor }): Promise<WorkStreamMutationResult> => {
@@ -2748,6 +2768,7 @@ export const api = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: workStreamRequestSignal(),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -2767,7 +2788,7 @@ export const api = {
       }
       return { ok: true, stream: data.stream };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, error: workStreamRequestError(err, true) };
     }
   },
   updateWorkStream: async (
@@ -2779,6 +2800,7 @@ export const api = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: workStreamRequestSignal(),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -2798,7 +2820,7 @@ export const api = {
       }
       return { ok: true, stream: data.stream };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, error: workStreamRequestError(err, true) };
     }
   },
   completeWorkStream: async (
@@ -2814,6 +2836,7 @@ export const api = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: workStreamRequestSignal(),
       });
       const data = (await res.json().catch(() => null)) as WorkStreamCompleteResult | null;
       if (data && typeof data.ok === "boolean") return data;
@@ -2822,7 +2845,7 @@ export const api = {
       return {
         ok: false,
         reason: "blocked",
-        error: err instanceof Error ? err.message : String(err),
+        error: workStreamRequestError(err, true),
       };
     }
   },
@@ -2832,6 +2855,7 @@ export const api = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
+        signal: workStreamRequestSignal(),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -2849,13 +2873,14 @@ export const api = {
       }
       return { ok: true, stream: data.stream };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, error: workStreamRequestError(err, true) };
     }
   },
   deleteWorkStream: async (id: string): Promise<WorkStreamDeleteResult> => {
     try {
       const res = await actionFetch(`/api/work-streams/${encodeURIComponent(id)}`, {
         method: "DELETE",
+        signal: workStreamRequestSignal(),
       });
       const data = (await res.json().catch(() => null)) as WorkStreamDeleteResult | null;
       if (data && typeof data.ok === "boolean") return data;
@@ -2864,7 +2889,7 @@ export const api = {
       return {
         ok: false,
         reason: "not_found",
-        error: err instanceof Error ? err.message : String(err),
+        error: workStreamRequestError(err, true),
       };
     }
   },

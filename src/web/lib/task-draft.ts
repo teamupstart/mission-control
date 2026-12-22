@@ -90,6 +90,8 @@ export type DispatchDraft = {
   workStreamId: string | null;
   /** UI hint: true while `workStreamId` was preselected from the active Fleet filter. */
   workStreamSeeded?: boolean;
+  /** True when the operator explicitly chose or reset to Default so reopening preserves that choice. */
+  workStreamExplicitDefault?: boolean;
   planStorage?: "repository" | "local" | null;
   /**
    * Grill me first. Undefined follows the kind's default on Settings -> Tasks (the daemon pins

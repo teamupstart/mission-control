@@ -129,6 +129,7 @@ export function WorkStreamCompleteModal({
       role="dialog"
       ariaLabel={`Mark ${stream.name} complete`}
       ariaModal
+      closable={!submitting}
       onClose={() => {
         if (completedStream) onCompleted(completedStream);
         else onClose();

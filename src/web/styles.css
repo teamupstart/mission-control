@@ -51937,6 +51937,10 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   padding: 6px 10px;
 }
 
+.lc-fly-search:focus-within {
+  box-shadow: inset 0 0 0 2px var(--working);
+}
+
 .lc-fly-search-ico {
   color: var(--dim);
   flex-shrink: 0;
@@ -52344,6 +52348,43 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   display: flex;
   gap: 6px;
   padding: 8px 10px;
+}
+
+.ws-combo-search:focus-within,
+.ws-move-search:focus-within {
+  box-shadow: inset 0 0 0 2px var(--working);
+}
+
+.ws-load-err {
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+
+.ws-unresolved-bar {
+  align-items: center;
+  background: var(--attention-soft);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 6px 14px;
+}
+
+.ws-unresolved-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ws-unresolved-dispatch {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 11px;
+  gap: 6px;
+  margin-top: 4px;
 }
 
 .ws-combo-search-ico,

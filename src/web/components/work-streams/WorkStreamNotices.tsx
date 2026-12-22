@@ -56,7 +56,9 @@ function NoticeCard({
   onFilterStream: (streamId: string) => void;
   onViewCompleted: () => void;
 }) {
-  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
   const clickToDismiss = useClickToDismiss();
 
   useEffect(() => {
@@ -108,10 +110,14 @@ function NoticeCard({
       role="status"
       aria-live="polite"
       style={accentStyle}
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
-      onBlur={() => setPaused(false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setFocused(false);
+        }
+      }}
       {...dismissHandlers}
     >
       <div className="sn-card-main">

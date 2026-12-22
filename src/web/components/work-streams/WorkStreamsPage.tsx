@@ -32,6 +32,8 @@ export interface WorkStreamsPageProps {
   hasMoreArchived: boolean;
   loadingMoreOpen: boolean;
   loadingMoreArchived: boolean;
+  openLoadError?: string | null;
+  archivedLoadError?: string | null;
   initialSection?: "completed";
   getTouchedRepos: (id: string) => readonly string[] | null;
   ensureStreamDetail: (id: string) => Promise<unknown>;
@@ -51,6 +53,20 @@ interface ArchivedHistoryState {
   nextCursor: string | null;
   total: number;
   loaded: boolean;
+  /** Snapshot signature at load time so reopening and re-archiving invalidates stale history. */
+  archivedAt: number | null;
+  finishedSignature: string;
+}
+
+function archivedHistorySignature(stream: WorkStreamSummary | undefined): {
+  archivedAt: number | null;
+  finishedSignature: string;
+} {
+  if (!stream) return { archivedAt: null, finishedSignature: "" };
+  return {
+    archivedAt: stream.archivedAt,
+    finishedSignature: `${stream.counts.done}:${stream.counts.failed}:${stream.counts.cancelled}`,
+  };
 }
 
 function formatArchivedDate(ts: number | null): string {
@@ -91,6 +107,8 @@ export function WorkStreamsPage({
   hasMoreArchived,
   loadingMoreOpen,
   loadingMoreArchived,
+  openLoadError = null,
+  archivedLoadError = null,
   initialSection,
   getTouchedRepos,
   ensureStreamDetail,
@@ -127,47 +145,94 @@ export function WorkStreamsPage({
     }
   }, [openStreams, getTouchedRepos, ensureStreamDetail]);
 
-  const loadHistory = useCallback(async (streamId: string, cursor: string | null = null) => {
-    setHistoryByStream((prev) => ({
-      ...prev,
-      [streamId]: {
-        loading: true,
-        error: null,
-        tasks: cursor ? (prev[streamId]?.tasks ?? []) : [],
-        nextCursor: prev[streamId]?.nextCursor ?? null,
-        total: prev[streamId]?.total ?? 0,
-        loaded: prev[streamId]?.loaded ?? false,
-      },
-    }));
-    const res = await api.listWorkStreamTasks(streamId, cursor);
-    if (!res.ok) {
+  // Invalidate cached completed task history whenever a stream leaves archived state or
+  // re-enters it with updated archive metadata / task counts.
+  useEffect(() => {
+    const byArchivedId = new Map(archivedStreams.map((s) => [s.id, s]));
+    setHistoryByStream((prev) => {
+      let changed = false;
+      const next: Record<string, ArchivedHistoryState> = {};
+      for (const [id, entry] of Object.entries(prev)) {
+        const current = byArchivedId.get(id);
+        if (!current) {
+          changed = true;
+          continue;
+        }
+        const sig = archivedHistorySignature(current);
+        if (
+          entry.loaded &&
+          (entry.archivedAt !== sig.archivedAt || entry.finishedSignature !== sig.finishedSignature)
+        ) {
+          changed = true;
+          continue;
+        }
+        next[id] = entry;
+      }
+      return changed ? next : prev;
+    });
+    setExpandedArchived((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (byArchivedId.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [archivedStreams]);
+
+  const loadHistory = useCallback(
+    async (streamId: string, cursor: string | null = null) => {
+      const targetStream = archivedStreams.find((s) => s.id === streamId);
+      const sig = archivedHistorySignature(targetStream);
+      setHistoryByStream((prev) => ({
+        ...prev,
+        [streamId]: {
+          loading: true,
+          error: null,
+          tasks: cursor ? (prev[streamId]?.tasks ?? []) : [],
+          nextCursor: prev[streamId]?.nextCursor ?? null,
+          total: prev[streamId]?.total ?? 0,
+          loaded: prev[streamId]?.loaded ?? false,
+          archivedAt: sig.archivedAt,
+          finishedSignature: sig.finishedSignature,
+        },
+      }));
+      const res = await api.listWorkStreamTasks(streamId, cursor);
+      if (!res.ok) {
+        setHistoryByStream((prev) => ({
+          ...prev,
+          [streamId]: {
+            loading: false,
+            error: res.error,
+            tasks: prev[streamId]?.tasks ?? [],
+            nextCursor: prev[streamId]?.nextCursor ?? null,
+            total: prev[streamId]?.total ?? 0,
+            loaded: prev[streamId]?.loaded ?? false,
+            archivedAt: sig.archivedAt,
+            finishedSignature: sig.finishedSignature,
+          },
+        }));
+        return;
+      }
       setHistoryByStream((prev) => ({
         ...prev,
         [streamId]: {
           loading: false,
-          error: res.error,
-          tasks: prev[streamId]?.tasks ?? [],
-          nextCursor: prev[streamId]?.nextCursor ?? null,
-          total: prev[streamId]?.total ?? 0,
-          loaded: prev[streamId]?.loaded ?? false,
+          error: null,
+          tasks: cursor
+            ? [...(prev[streamId]?.tasks ?? []), ...res.page.tasks]
+            : res.page.tasks,
+          nextCursor: res.page.nextCursor,
+          total: res.page.total,
+          loaded: true,
+          archivedAt: sig.archivedAt,
+          finishedSignature: sig.finishedSignature,
         },
       }));
-      return;
-    }
-    setHistoryByStream((prev) => ({
-      ...prev,
-      [streamId]: {
-        loading: false,
-        error: null,
-        tasks: cursor
-          ? [...(prev[streamId]?.tasks ?? []), ...res.page.tasks]
-          : res.page.tasks,
-        nextCursor: res.page.nextCursor,
-        total: res.page.total,
-        loaded: true,
-      },
-    }));
-  }, []);
+    },
+    [archivedStreams],
+  );
 
   const toggleArchivedRow = (streamId: string) => {
     setExpandedArchived((prev) => {
@@ -192,6 +257,19 @@ export function WorkStreamsPage({
     setReopeningId(null);
     if (!res.ok) {
       setReopenError(res.error);
+    } else {
+      setExpandedArchived((prev) => {
+        if (!prev.has(stream.id)) return prev;
+        const next = new Set(prev);
+        next.delete(stream.id);
+        return next;
+      });
+      setHistoryByStream((prev) => {
+        if (!(stream.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[stream.id];
+        return next;
+      });
     }
   };
 
@@ -375,20 +453,30 @@ export function WorkStreamsPage({
             </div>
           )}
 
-          {hasMoreOpen && (
+          {(hasMoreOpen || openLoadError) && (
             <div className="ws-more-bar">
-              <Tooltip label="Load more open work streams">
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  disabled={loadingMoreOpen}
-                  onClick={onLoadMoreOpen}
-                >
-                  {loadingMoreOpen
-                    ? "Loading…"
-                    : `Load more open (${openStreams.length} of ${totals.open})`}
-                </button>
-              </Tooltip>
+              {openLoadError && (
+                <div className="alert-inline ws-load-err" role="alert">
+                  <Icon icon={AlertTriangle} size="xs" />
+                  <span>{openLoadError}</span>
+                </div>
+              )}
+              {hasMoreOpen && (
+                <Tooltip label="Load more open work streams">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    disabled={loadingMoreOpen}
+                    onClick={onLoadMoreOpen}
+                  >
+                    {loadingMoreOpen
+                      ? "Loading…"
+                      : openLoadError
+                        ? "Retry loading open streams"
+                        : `Load more open (${openStreams.length} of ${totals.open})`}
+                  </button>
+                </Tooltip>
+              )}
             </div>
           )}
         </section>
@@ -558,20 +646,30 @@ export function WorkStreamsPage({
                 </div>
               )}
 
-              {hasMoreArchived && (
+              {(hasMoreArchived || archivedLoadError) && (
                 <div className="ws-more-bar">
-                  <Tooltip label="Load more completed work streams">
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      disabled={loadingMoreArchived}
-                      onClick={onLoadMoreArchived}
-                    >
-                      {loadingMoreArchived
-                        ? "Loading…"
-                        : `Load more completed (${archivedStreams.length} of ${totals.archived})`}
-                    </button>
-                  </Tooltip>
+                  {archivedLoadError && (
+                    <div className="alert-inline ws-load-err" role="alert">
+                      <Icon icon={AlertTriangle} size="xs" />
+                      <span>{archivedLoadError}</span>
+                    </div>
+                  )}
+                  {hasMoreArchived && (
+                    <Tooltip label="Load more completed work streams">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={loadingMoreArchived}
+                        onClick={onLoadMoreArchived}
+                      >
+                        {loadingMoreArchived
+                          ? "Loading…"
+                          : archivedLoadError
+                            ? "Retry loading completed streams"
+                            : `Load more completed (${archivedStreams.length} of ${totals.archived})`}
+                      </button>
+                    </Tooltip>
+                  )}
                 </div>
               )}
             </>

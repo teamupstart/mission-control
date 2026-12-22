@@ -73,6 +73,7 @@ export function WorkStreamDeleteModal({
       role="dialog"
       ariaLabel={title}
       ariaModal
+      closable={!busy}
       onClose={onClose}
     >
       <div className="modal-head">

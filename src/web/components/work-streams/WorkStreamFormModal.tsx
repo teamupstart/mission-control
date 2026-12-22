@@ -32,6 +32,7 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const swatchRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -74,6 +75,7 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
       role="dialog"
       ariaLabel={isEdit ? "Edit work stream" : "New work stream"}
       ariaModal
+      closable={!saving}
       onClose={onClose}
     >
       <div className="modal-head">
@@ -133,18 +135,40 @@ export function WorkStreamFormModal({ stream, onSaved, onClose }: WorkStreamForm
               role="radiogroup"
               aria-label="Work stream colour"
             >
-              {WORK_STREAM_PALETTE_OPTIONS.map((opt) => {
+              {WORK_STREAM_PALETTE_OPTIONS.map((opt, idx) => {
                 const selected = color === opt.color;
                 return (
                   <Tooltip key={opt.color} label={`Select ${opt.name}`}>
                       <button
+                        ref={(el) => {
+                          swatchRefs.current[idx] = el;
+                        }}
                         type="button"
                         role="radio"
                         aria-checked={selected}
+                        tabIndex={selected ? 0 : -1}
                         className={`sw-pill${selected ? " is-selected" : ""}`}
                         style={{ "--ws-c": opt.color } as React.CSSProperties}
                         disabled={saving}
                         onClick={() => setColor(opt.color)}
+                        onKeyDown={(e) => {
+                          const count = WORK_STREAM_PALETTE_OPTIONS.length;
+                          let nextIdx = -1;
+                          if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                            nextIdx = (idx + 1) % count;
+                          } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                            nextIdx = (idx - 1 + count) % count;
+                          } else if (e.key === "Home") {
+                            nextIdx = 0;
+                          } else if (e.key === "End") {
+                            nextIdx = count - 1;
+                          }
+                          if (nextIdx >= 0) {
+                            e.preventDefault();
+                            setColor(WORK_STREAM_PALETTE_OPTIONS[nextIdx]!.color);
+                            swatchRefs.current[nextIdx]?.focus();
+                          }
+                        }}
                       >
                         <span
                           className="sw-pill-dot"

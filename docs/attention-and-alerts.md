@@ -608,7 +608,11 @@ later audit does not raise them again.
   window can send a second request. And a conversation card's **Mark N read**, clicked while an
   original's **Send** is still pending, passes that original to the batch read with the others. Both
   need a request still in flight at the moment of the second action; the operator decided on
-  2026-12-22 to accept them rather than keep pending state in a shared store.
+  2026-12-22 to accept them rather than keep pending state in a shared store. A third, accepted on
+  2026-12-23: the "Done. Moved on to the next item." line credits the latest press whatever removed
+  the entry, so if a second dashboard window marks the same item read while this window's own press
+  is still in flight, this window advances (correctly) and shows the line a moment before its own
+  request settles, and that request may then be refused as stale.
 - **A box that names a button.** In a reply or follow-up box the shortcut sends the words while the
   box holds some. In a stuck card's message box and a worktree cleanup question box the box owns the
   shortcut even while empty (it does nothing), so a stray press cannot reach the card's primary.

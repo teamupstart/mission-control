@@ -7158,28 +7158,9 @@ export function App(): React.JSX.Element {
               jump={settingsJump}
             />
           )}
-          fleet={(
-            <div className={workStreamsOn ? "fleet-ws-shell" : "fleet-ws-plain"}>
-              {workStreamsOn && (
-                <WorkStreamRail
-                  activeFilter={activeWorkStreamFilter}
-                  openStreams={workStreamsCatalogue.openStreams}
-                  defaultCounts={workStreamsCatalogue.defaultCounts}
-                  totals={workStreamsCatalogue.totals}
-                  totalSessions={sessions.length}
-                  totalNeedsYou={needYou}
-                  offPageNeedsYou={workStreamsCatalogue.offPageNeedsYou}
-                  hasMoreOpen={workStreamsCatalogue.hasMoreOpen}
-                  loadingMoreOpen={workStreamsCatalogue.loadingMoreOpen}
-                  onSelectFilter={selectFleetWorkStreamFilter}
-                  onOpenNew={() => setWsFormModal({ mode: "create" })}
-                  onOpenManage={() => navigate({ page: "work-streams" })}
-                  onLoadMoreOpen={() => void workStreamsCatalogue.loadMoreOpen()}
-                  onLoadAllOpen={() => void workStreamsCatalogue.loadAllOpen()}
-                />
-              )}
-              <div className="fleet-ws-main">
-
+          fleet={(() => {
+            const fleetBody = (
+              <>
         {/* The Line. Above every layout and outside the `layoutHasContent` gate below, on
             purpose: it is the one thing on this page that is worth reading when the board
             is empty. A fleet with no sessions still has a backlog, sources due to sweep and
@@ -7476,9 +7457,31 @@ export function App(): React.JSX.Element {
           </div>
         )}
 
+              </>
+            );
+            if (!workStreamsOn) return fleetBody;
+            return (
+              <div className="fleet-ws-shell">
+                <WorkStreamRail
+                  activeFilter={activeWorkStreamFilter}
+                  openStreams={workStreamsCatalogue.openStreams}
+                  defaultCounts={workStreamsCatalogue.defaultCounts}
+                  totals={workStreamsCatalogue.totals}
+                  totalSessions={sessions.length}
+                  totalNeedsYou={needYou}
+                  offPageNeedsYou={workStreamsCatalogue.offPageNeedsYou}
+                  hasMoreOpen={workStreamsCatalogue.hasMoreOpen}
+                  loadingMoreOpen={workStreamsCatalogue.loadingMoreOpen}
+                  onSelectFilter={selectFleetWorkStreamFilter}
+                  onOpenNew={() => setWsFormModal({ mode: "create" })}
+                  onOpenManage={() => navigate({ page: "work-streams" })}
+                  onLoadMoreOpen={() => void workStreamsCatalogue.loadMoreOpen()}
+                  onLoadAllOpen={() => void workStreamsCatalogue.loadAllOpen()}
+                />
+                <div className="fleet-ws-main">{fleetBody}</div>
               </div>
-            </div>
-          )}
+            );
+          })()}
           overlays={(
             <>
               {workStreamsOn && wsFormModal && (

@@ -333,8 +333,10 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
   overflow-wrap: anywhere;
 }
 /* Follow the Fleet strip at either density. Older browsers reserve the expanded row. */
-.app > .line { anchor-name: --fleet-line; }
-.app > .line ~ .speaker-overlay {
+.app > .line,
+.app .fleet-ws-main > .line { anchor-name: --fleet-line; }
+.app > .line ~ .speaker-overlay,
+.app:has(.fleet-ws-main > .line) > .speaker-overlay {
   top: calc(var(--topbar-h, 68px) + 96px);
   top: max(calc(var(--topbar-h, 68px) + 12px), calc(anchor(--fleet-line bottom) + 8px));
 }

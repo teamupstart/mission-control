@@ -4450,7 +4450,13 @@ body {
 .is-desktop .speaker-overlay,
 .is-desktop .voice-transcript,
 .is-desktop .settings-voice[data-settled],
-.is-desktop .vi-floating {
+.is-desktop .vi-floating,
+/* Work streams left rail, hover flyout, anchored pickers, and bottom-right status notices. */
+.is-desktop .lc-rail-shell,
+.is-desktop .lc-flyout,
+.is-desktop .ws-combo-popover,
+.is-desktop .ws-move-popover,
+.is-desktop .sn-stack {
   -webkit-app-region: no-drag;
 }
 
@@ -16135,6 +16141,7 @@ select:not([multiple]) option:focus-visible {
   display: flex;
 }
 .residents-pinned-row > .board,
+.residents-pinned-row > .board-shell,
 .residents-pinned-row > .console,
 .residents-pinned-spacer {
   flex: 1;
@@ -16147,29 +16154,35 @@ select:not([multiple]) option:focus-visible {
    so a column is cut a gutter short of the drawer, the way the window's left edge already
    holds one. A Board that fits is laid out exactly as before: 20px either way. Overview only:
    the drill-in runs edge to edge, up to the drawer. */
-.residents-pinned-row > .board[data-focus="none"] {
+.residents-pinned-row > .board[data-focus="none"],
+.residents-pinned-row > .board-shell > .board[data-focus="none"] {
   padding-right: 0;
   margin-right: 20px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .residents-pinned-row > .board[data-focus="none"] {
+  .residents-pinned-row > .board[data-focus="none"],
+  .residents-pinned-row > .board-shell > .board[data-focus="none"] {
     transition: padding 0.34s ease, margin 0.34s ease;
   }
 }
 /* And a visible track: declaring `::-webkit-scrollbar` opts out of the overlay scrollbar, so an
    overflowing Board says it scrolls (as `.wf-pipeline-strip` does). Chromium reserves the track
    only while the columns overflow, so a Board that fits is untouched. */
-.residents-pinned-row > .board::-webkit-scrollbar {
+.residents-pinned-row > .board::-webkit-scrollbar,
+.residents-pinned-row > .board-shell > .board::-webkit-scrollbar {
   height: 10px;
 }
-.residents-pinned-row > .board::-webkit-scrollbar-track {
+.residents-pinned-row > .board::-webkit-scrollbar-track,
+.residents-pinned-row > .board-shell > .board::-webkit-scrollbar-track {
   background: transparent;
 }
-.residents-pinned-row > .board::-webkit-scrollbar-thumb {
+.residents-pinned-row > .board::-webkit-scrollbar-thumb,
+.residents-pinned-row > .board-shell > .board::-webkit-scrollbar-thumb {
   background: color-mix(in oklab, var(--fg) 24%, transparent);
   border-radius: 5px;
 }
-.residents-pinned-row > .board::-webkit-scrollbar-thumb:hover {
+.residents-pinned-row > .board::-webkit-scrollbar-thumb:hover,
+.residents-pinned-row > .board-shell > .board::-webkit-scrollbar-thumb:hover {
   background: color-mix(in oklab, var(--fg) 38%, transparent);
 }
 .residents-drawer-head {
@@ -51739,15 +51752,6 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 
 /* Fleet shell holding the always-on 44px left-column rail (View 01 Option F, D27) */
-.fleet-ws-plain {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-  overflow: hidden;
-}
-
 .fleet-ws-shell {
   display: flex;
   flex: 1 1 auto;
@@ -51765,10 +51769,6 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-}
-
-.fleet-ws-plain > .fleet-ws-main {
-  flex: 1 1 auto;
 }
 
 /* View 01 Option F: 44px left-column swatch rail + 228px hover/focus flyout overlay */
@@ -51855,7 +51855,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .lc-badge-num {
   background: var(--attention);
   border-radius: 999px;
-  color: #111;
+  color: var(--on-attention);
   font-size: 9px;
   font-weight: 700;
   line-height: 1;
@@ -51890,7 +51890,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   border-left: 0;
   border-radius: 0 10px 10px 0;
   bottom: 0;
-  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.28);
+  box-shadow: 8px 0 24px color-mix(in srgb, var(--shadow-ink) 28%, transparent);
   display: flex;
   flex-direction: column;
   left: 0;
@@ -52328,7 +52328,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  box-shadow: var(--elevation-floating);
   display: flex;
   flex-direction: column;
   max-height: 360px;
@@ -52506,7 +52506,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   align-items: center;
   border: 2px solid transparent;
   border-radius: 999px;
-  color: #111;
+  color: var(--on-attention);
   cursor: pointer;
   display: inline-flex;
   height: 22px;
@@ -53238,7 +53238,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   border: 1px solid var(--dialog-border, var(--border));
   border-left: 3px solid var(--ws-c, var(--attention));
   border-radius: 8px;
-  box-shadow: inset 0 1px 0 var(--dialog-rim, transparent), var(--elevation-floating, 0 10px 28px rgba(0, 0, 0, 0.34));
+  box-shadow: inset 0 1px 0 var(--dialog-rim, transparent), var(--elevation-floating);
   cursor: pointer;
   display: flex;
   gap: 12px;

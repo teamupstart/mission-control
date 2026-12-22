@@ -18,6 +18,7 @@ test("every blocked and failed phase has a stable stop unless the conversation i
       const gone = ["session_disappeared", "conversation_changed"].includes(phase);
       assert.deepEqual(workflowRunAttention(run, ctx), gone ? null : {
         need: "hard", stopKey: `run:${phase}:2`, since: 10, cause: blockedPhaseClause(phase),
+        ...(["capture_interrupted", "preflight_refinement_exhausted"].includes(phase) && { deferWhileWorking: true }),
       }, phase);
     }
     if (statuses.includes("failed")) {
@@ -69,6 +70,33 @@ test("operator waits are immediate, other open statuses stall, and completed or 
     assert.equal(workflowRunAttention({ ...run, wakeAt: 19 }, ctx)?.since, 19);
     assert.equal(workflowRunAttention({ ...run, updatedAt: 19 }, ctx)?.since, 19);
   }
+});
+
+test("active session work defers manual resubmission and recoverable blocks, but preserves human decisions", () => {
+  // Keep the last activity outside the stall interval so only active work can defer the stop.
+  const working = { ...ctx, session: { ...session, state: "working" as const } };
+  const manual = { ...base, status: "waiting_for_session", resumptionPolicy: "manual" } satisfies WorkflowRunSummary;
+  assert.equal(workflowRunAttention(manual, working), null);
+  assert.equal(workflowRunAttention(manual, ctx)?.need, "owed");
+  assert.equal(workflowRunAttention({ ...manual, actionWait: "needs_operator" }, working)?.need, "owed");
+  assert.equal(workflowRunAttention(blocked, working)?.need, "hard");
+  assert.equal(workflowRunAttention({ ...blocked, status: "failed" }, working)?.need, "failed");
+
+  const readiness = { ...blocked, phase: "capture_interrupted" };
+  const cleanup = { ...blocked, phase: "check_cleanup_unresolved" };
+  const gateState = { nodeId: "check", attempts: 1, error: "busy" };
+  const wakeAt = 200;
+  for (const [run, gate] of [[readiness, null], [cleanup, gateState]] as const) {
+    assert.equal(workflowRunAttention(run, { ...working, gateState: gate }), null);
+    assert.equal(workflowRunAttention(run, { ...ctx, session: { ...session, lastActivity: 20 }, gateState: gate }), null);
+    assert.equal(workflowRunAttention(run, { ...ctx, gateState: gate })?.need, "hard");
+
+    const scheduled = { ...run, wakeAt };
+    const atDeadline = { ...ctx, gateState: gate, now: wakeAt + ctx.thresholdMs };
+    assert.equal(workflowRunAttention(scheduled, atDeadline), null, run.phase);
+    assert.equal(workflowRunAttention(scheduled, { ...atDeadline, now: atDeadline.now + 1 })?.need, "hard", run.phase);
+  }
+  assert.equal(workflowRunAttention(cleanup, { ...working, gateState: { ...gateState, attention: "remove checkout" } })?.need, "hard");
 });
 
 test("explicit null wins over legacy waits and mixed versions split without overlap", () => {

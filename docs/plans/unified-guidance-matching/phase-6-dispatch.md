@@ -6,7 +6,7 @@
 
 ## Outcome and boundaries
 
-Launch with the right rules per repository, reuse qualifying work for up to three days and disclose omissions. Use Phase 4’s protected Gather and setup contract and Phase 5’s content with the Phase 3 selector. Keep original shapers, direct includes, search, skill routing and explicit limits intact. No automatic setup, server resets, background assessment or user repository writes.
+Launch with the right rules per repository, reuse qualifying work for up to three days and disclose omissions. Use Phase 4’s protected Gather and setup contract and Phase 5’s content with the Phase 3 selector. Keep original shapers, direct includes, search, skill routing and explicit limits intact. No automatic setup, server resets, background assessment or user repository writes. **Genericity.** When no opted-in guidance selector is configured, Mission Control does no tracked-file inventory, keeps no guidance cache, shows no new warnings and leaves prompts unchanged, and setup runs its generic steps only. Setup never writes `.agents/repo-facts.json`: existing files stay byte for byte and are still sent to skill routing.
 
 ## Implementation
 

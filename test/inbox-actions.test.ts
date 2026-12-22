@@ -325,11 +325,17 @@ test("Mark read is a report card's dialog default, and the reply box names Send 
     assert.match(html, /<button[^>]*class="btn btn-primary"[^>]*data-dialog-default="true"[^>]*data-inbox-action="mark-read"/);
     assert.equal(html.match(/data-dialog-default="true"/g)?.length, 1, `${target.kind}: one dialog default`);
     assert.ok(html.indexOf('data-inbox-action="mark-read"') < html.indexOf(`data-inbox-action="${target.kind === "live" ? "reply" : "follow-up"}"`));
-    // The box's button is never the dialog default; the box names it by id instead.
-    const owner = /<textarea[^>]*data-dialog-default-button="([^"]+)"/.exec(html)?.[1];
-    assert.ok(owner, `${target.kind}: the box names its button`);
+    // While the box is empty it names no button, so Cmd+Enter in it presses the card's default.
+    assert.doesNotMatch(html, /<textarea[^>]*data-dialog-default-button=/, `${target.kind}: an empty box names no button`);
+    // Once it holds words, the box names its button by id (never the dialog default itself).
+    const { setReportDraft } = await import("../src/web/lib/reportDrafts.ts");
+    setReportDraft("r-1", "Looking now.");
+    const drafting = await drawCard(target);
+    setReportDraft("r-1", "");
+    const owner = /<textarea[^>]*data-dialog-default-button="([^"]+)"/.exec(drafting)?.[1];
+    assert.ok(owner, `${target.kind}: a box with words names its button`);
     const send = new RegExp(`<button[^>]*id="${owner.replace(/[^\w-]/g, "\\$&")}"[^>]*data-inbox-action="(reply|follow-up)"`);
-    assert.match(html, send);
+    assert.match(drafting, send);
     // The row is drawn once: Mark read, Mute and the answer's button share one actions row.
     assert.equal(html.match(/class="agent-report-actions"/g)?.length, 1, `${target.kind}: one action row`);
   }

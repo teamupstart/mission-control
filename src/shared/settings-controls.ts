@@ -26,7 +26,7 @@ import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
-import { VOICE_SURFACE_PLACEMENT_FLAG, voicePlacementControlId } from "./voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, voicePlacementControlId } from "./voice.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -910,6 +910,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("voice"),
   },
   {
+    id: "voice-conversation-routing",
+    label: "Conversation routing",
+    description: "Offer one announced guest question during a conversation.",
+    category: "voice",
+    anchor: "voice/conversation-routing",
+    keywords: ["recipient", "guest", "cost", "provider", "conversationRouting", "privacy"],
+    featureFlag: VOICE_CONVERSATION_FLAG,
+    kind: "jump",
+    backup: backupNotApplicable("machine-local"),
+  },
+  {
     id: "voice-capture-duration",
     label: "Maximum message duration",
     description: "Limit continuous speech captured by the macOS FluidAudio listener.",
@@ -1051,6 +1062,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["pool", "capacity", "setup", "argv", "repository", "disable", "recovery", "diff", "restore"],
     kind: "jump",
     backup: backupDomains("worktrees"),
+  },
+  {
+    id: "task-worktree-retention-pause",
+    label: "Pause task worktree retention",
+    description: "Hold automatic returns of finished tasks' checkouts and pool slots while retention clocks keep running.",
+    category: "worktrees",
+    anchor: "worktrees/retention",
+    keywords: ["retention", "pause", "worktree", "cleanup", "pool", "return"],
+    kind: "jump",
+    backup: backupDomains("worktrees"),
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
   },
   {
     id: "worktree-automatic-cleanup",

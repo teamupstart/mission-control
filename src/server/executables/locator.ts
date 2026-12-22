@@ -38,6 +38,7 @@ export interface ExecutableEnvironmentSnapshot {
   generation: number;
   path: string;
   entries: readonly PathEntry[];
+  loginShellFirstEntries: readonly PathEntry[];
   refreshedAtMs: number;
   loginShellProblem: string | null;
 }
@@ -498,7 +499,8 @@ export class ExecutableLocator {
       if (!isAbsolute(candidate) || !this.isExecutable(candidate)) continue;
       return this.result(spec, candidate, "supported-location", candidate, snapshot, baseEnv);
     }
-    const found = spec.searchPath ? this.find(spec.command, snapshot.entries) : null;
+    const entries = spec.preferLoginShellPath ? snapshot.loginShellFirstEntries : snapshot.entries;
+    const found = spec.searchPath ? this.find(spec.command, entries) : null;
     return found
       ? this.result(spec, found.path, found.entry.source, found.entry.detail, snapshot, baseEnv)
       : null;
@@ -517,6 +519,7 @@ export class ExecutableLocator {
       ...snapshot,
       path: entries.map((entry) => entry.directory).join(delimiter),
       entries,
+      loginShellFirstEntries: entries,
     };
   }
 
@@ -601,6 +604,16 @@ export class ExecutableLocator {
     };
     const { home } = executableCandidateContext(this.env);
     const platform = executableEnvironmentFor(this.platform);
+    const inheritedPath: PathEntryGroup = {
+      values: ranked(splitPath(this.inheritedPath ?? this.env.PATH)),
+      source: "inherited-path",
+      detail: "PATH inherited by Mission Control",
+    };
+    const loginShellPath: PathEntryGroup = {
+      values: ranked(splitPath(shell.path ?? undefined)),
+      source: "login-shell",
+      detail: platform.loginShellPathRead(this.env).command,
+    };
     groups.push(
       // Keep managed toolchains ahead of a Finder/Dock launch's system PATH, including
       // for child hooks that resolve their interpreter through /usr/bin/env.
@@ -609,16 +622,8 @@ export class ExecutableLocator {
         source: "version-manager",
         detail: "supported per-user tool locations",
       },
-      {
-        values: ranked(splitPath(this.inheritedPath ?? this.env.PATH)),
-        source: "inherited-path",
-        detail: "PATH inherited by Mission Control",
-      },
-      {
-        values: ranked(splitPath(shell.path ?? undefined)),
-        source: "login-shell",
-        detail: platform.loginShellPathRead(this.env).command,
-      },
+      inheritedPath,
+      loginShellPath,
       {
         values: this.platform === "win32"
           ? []
@@ -638,6 +643,11 @@ export class ExecutableLocator {
       generation: (this.snapshotValue?.generation ?? 0) + 1,
       path: entries.map((entry) => entry.directory).join(delimiter),
       entries,
+      loginShellFirstEntries: collectPathEntries([
+        ...groups.filter((group) => group.source === "operator-directory"),
+        loginShellPath,
+        ...groups,
+      ]),
       refreshedAtMs,
       loginShellProblem: shell.problem,
     };

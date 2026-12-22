@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import type { FormExchange } from "../../src/shared/voice-form-targets.ts";
 import type { Session } from "../../src/shared/types.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { writeCodexCatalogMode } from "../fixtures/fake-agents.ts";
@@ -1074,3 +1075,382 @@ for (const stop of ["mute", "close", "disable Voice", "disable Voice form fill",
     }
   });
 }
+
+test("Voice Dispatch selects work stream locally, resolves ambiguity in modal, refuses archived names, and keeps stream list off LLM prompts", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  expect(
+    (
+      await page.request.put(daemon.baseURL + "/api/feature-flags", {
+        data: { kind: "flag", id: "work-streams", enabled: true },
+      })
+    ).ok(),
+  ).toBe(true);
+
+  const createStream = async (name: string, color: string) => {
+    const res = await page.request.post(daemon.baseURL + "/api/work-streams", {
+      data: { name, color },
+    });
+    expect(res.ok()).toBe(true);
+    return (await res.json()).stream as { id: string; name: string };
+  };
+
+  const paymentsV2 = await createStream("Payments v2", "#e0714a");
+  const paymentsApi = await createStream("Payments API", "#7b7ef0");
+  await createStream("Old Launch v2", "#19b3b8");
+  const oldLaunch = await createStream("Old Launch", "#cc66e0");
+  const oldDetail = await (
+    await page.request.get(`${daemon.baseURL}/api/work-streams/${oldLaunch.id}`)
+  ).json();
+  expect(
+    (
+      await page.request.post(`${daemon.baseURL}/api/work-streams/${oldLaunch.id}/complete`, {
+        data: { revision: oldDetail.completion.revision },
+      })
+    ).ok(),
+  ).toBe(true);
+
+  const ready = offered(page);
+  await page.reload();
+  const listener = await activityListener(daemon);
+  await ready;
+  await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
+
+  // Speculative ambiguity roster created on a preview is cleared when retracted (even with no undo entry).
+  await listener.activity("words", "Dispatch put it in Payments");
+  await listener.activity("pause");
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expectContentClearsBorder(dialog);
+  const wsCombo = dialog.getByRole("button", { name: "Work stream" });
+  const roster = dialog.getByRole("region", { name: "Choose work stream" });
+  await expect(roster).toBeVisible();
+  await listener.final("Dispatch");
+  await expect(roster).toHaveCount(0);
+  await expect(wsCombo).toContainText("Default");
+
+  // Unique match by spoken name
+  await listener.nextCapture();
+  await listener.final("fix checkout in Payments v2");
+  await expect(wsCombo).toContainText("Payments v2");
+
+  // Stream catalogue names must NOT leak into the provider prompt options.
+  const turns = formTurns(daemon);
+  const wsField = turns.at(-1).form.fields.find((f: { id: string }) => f.id === "work_stream");
+  expect(wsField).toBeDefined();
+  expect(wsField.options).toBeUndefined();
+  expect(JSON.stringify(turns.at(-1).form)).not.toContain(paymentsApi.name);
+
+  // Ambiguous spoken phrase shows in-modal candidate roster (View 09 Option A).
+  await listener.nextCapture();
+  await listener.final("put it in Payments");
+  await expect(roster).toBeVisible();
+  // Disabling the work-streams flag live while the ambiguity roster is open clears it immediately.
+  expect(
+    (
+      await page.request.put(daemon.baseURL + "/api/feature-flags", {
+        data: { kind: "flag", id: "work-streams", enabled: false },
+      })
+    ).ok(),
+  ).toBe(true);
+  await expect(roster).toHaveCount(0);
+  await expect(wsCombo).toHaveCount(0);
+  expect(
+    (
+      await page.request.put(daemon.baseURL + "/api/feature-flags", {
+        data: { kind: "flag", id: "work-streams", enabled: true },
+      })
+    ).ok(),
+  ).toBe(true);
+  await expect(wsCombo).toBeVisible();
+  await expect(roster).toHaveCount(0);
+
+  await listener.nextCapture();
+  await listener.final("put it in Payments");
+  await expect(roster).toBeVisible();
+  const paymentsV2Opt = roster.getByRole("button", { name: /Payments v2/ });
+  const paymentsApiOpt = roster.getByRole("button", { name: /Payments API/ });
+  const defaultOpt = roster.getByRole("button", { name: /Default/ });
+  await expect(paymentsV2Opt).toContainText("0 active");
+  await expect(paymentsApiOpt).toContainText("0 active");
+  await expect(defaultOpt).toContainText("No stream");
+  if (process.env.MC_E2E_EVIDENCE) {
+    const prev = await page.evaluate(() => ({
+      skin: document.documentElement.dataset.skin ?? null,
+      scheme: document.documentElement.style.colorScheme ?? "",
+    }));
+    for (const [skin, suffix] of [
+      ["orca-dark", "dark"],
+      ["orca-light", "light"],
+    ] as const) {
+      await page.evaluate(
+        ({ nextSkin, nextScheme }) => {
+          document.documentElement.dataset.skin = nextSkin;
+          document.documentElement.style.colorScheme = nextScheme;
+        },
+        { nextSkin: skin, nextScheme: suffix },
+      );
+      await page.evaluate(
+        () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+      );
+      await dialog.screenshot({
+        path: join(artifactsDir("work-streams-phase2"), `09-voice-dispatch-ambiguity-${suffix}.png`),
+        animations: "disabled",
+      });
+    }
+    await page.evaluate(({ skin, scheme }) => {
+      if (skin === null) delete document.documentElement.dataset.skin;
+      else document.documentElement.dataset.skin = skin;
+      document.documentElement.style.colorScheme = scheme;
+    }, prev);
+  }
+  await paymentsApiOpt.click();
+  await expect(wsCombo).toContainText("Payments API");
+
+  // Archived stream leaves draft unchanged with inline warning.
+  await listener.nextCapture();
+  await listener.final("put it in Old Launch");
+  await expect(dialog.getByText(/Old Launch.*archived/i)).toBeVisible();
+  await expect(wsCombo).toContainText("Payments API");
+
+  // Spoken reset returns to Default.
+  await listener.nextCapture();
+  await listener.final("reset work stream to default");
+  await expect(wsCombo).toContainText("Default");
+
+  // Select Payments v2 again and verify submission payload includes workStreamId.
+  await listener.nextCapture();
+  await listener.final("fix checkout in Payments v2");
+  await expect(wsCombo).toContainText("Payments v2");
+  await dialog.getByRole("combobox", { name: "After work", exact: true }).selectOption("__none");
+  const postPromise = page.waitForResponse(
+    (r) => r.url().endsWith("/api/tasks") && r.request().method() === "POST",
+  );
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  const postRes = await postPromise;
+  expect(postRes.ok()).toBe(true);
+  expect(postRes.request().postDataJSON()).toMatchObject({ workStreamId: paymentsV2.id });
+});
+
+test("Voice Dispatch asynchronous off-page stream lookup handles page-load failure, off-page match, and stale delayed response", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  expect(
+    (
+      await page.request.put(daemon.baseURL + "/api/feature-flags", {
+        data: { kind: "flag", id: "work-streams", enabled: true },
+      })
+    ).ok(),
+  ).toBe(true);
+
+  for (let i = 1; i <= 50; i += 1) {
+    const name = i === 49 ? "Old Launch v2" : `Stream ${String(i).padStart(2, "0")}`;
+    const res = await page.request.post(daemon.baseURL + "/api/work-streams", {
+      data: { name, color: "#e0714a" },
+    });
+    expect(res.ok()).toBe(true);
+  }
+
+  // Insert a 51st open stream sorting after the first 50-stream reconnect window (`hasMoreOpen === true`),
+  // plus 21 archived streams where "Old Launch" sorts past the 20-item archived reconnect window
+  // (`hasMoreArchived === true`) so off-page archived refusal is exercised against open "Old Launch v2".
+  const offPageId = "ws_7ZZZZZZZZZZZZZZZZZZZZZZZZZ";
+  const now = Date.now();
+  withDaemonDb(daemon, (db) => {
+    db.prepare(
+      `INSERT INTO work_streams (id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at)
+       VALUES (?, ?, ?, ?, 'open', NULL, ?, NULL, ?)`,
+    ).run(offPageId, "Offpage Billing", "offpage billing", "#19b3b8", now, now);
+    for (let i = 1; i <= 20; i += 1) {
+      const archId = `ws_01ARCA000000000000000000${String(i).padStart(2, "0")}`;
+      const archAt = now - i * 1_000;
+      db.prepare(
+        `INSERT INTO work_streams (id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at)
+         VALUES (?, ?, ?, ?, 'archived', NULL, ?, ?, ?)`,
+      ).run(archId, `Archived Filler ${i}`, `archived filler ${i}`, "#cc66e0", archAt, archAt, archAt);
+    }
+    const offPageArchAt = now - 100_000;
+    db.prepare(
+      `INSERT INTO work_streams (id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at)
+       VALUES (?, ?, ?, ?, 'archived', NULL, ?, ?, ?)`,
+    ).run("ws_01ARCA00000000000000000000", "Old Launch", "old launch", "#cc66e0", offPageArchAt, offPageArchAt, offPageArchAt);
+  });
+
+  // Toggle flag off -> on so WorkStreamManager reloads the 51-row SQLite snapshot with openCursor.
+  expect(
+    (
+      await page.request.put(daemon.baseURL + "/api/feature-flags", {
+        data: { kind: "flag", id: "work-streams", enabled: false },
+      })
+    ).ok(),
+  ).toBe(true);
+  expect(
+    (
+      await page.request.put(daemon.baseURL + "/api/feature-flags", {
+        data: { kind: "flag", id: "work-streams", enabled: true },
+      })
+    ).ok(),
+  ).toBe(true);
+
+  const ready = offered(page);
+  await page.reload();
+  const listener = await activityListener(daemon, page);
+  await ready;
+  await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
+
+  // Open Dispatch and keep page 2 requests controllable.
+  let mode: "fail" | "delay" | "pass" = "fail";
+  let releaseDelayed: (() => void) | null = null;
+  const waitForDelayedHit = async () => {
+    await expect.poll(() => releaseDelayed, "Voice Dispatch must request the next open stream page").not.toBeNull();
+    const release = releaseDelayed!;
+    releaseDelayed = null;
+    return release;
+  };
+
+  await page.route("**/api/work-streams?status=open*", async (route) => {
+    if (mode === "fail") {
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "open stream page failed" }),
+      });
+      return;
+    }
+    if (mode === "delay") {
+      await new Promise<void>((resolve) => {
+        releaseDelayed = resolve;
+      });
+    }
+    await route.continue();
+  });
+
+  // 1) Page-load failure during a dispatchable task + explicit spoken submission request
+  // shows warning, leaves Work stream on Default, and refuses submission (no POST /api/tasks).
+  let failTaskPosts = 0;
+  const onFailTaskReq = (req: { url(): string; method(): string }) => {
+    if (req.url().endsWith("/api/tasks") && req.method() === "POST") failTaskPosts += 1;
+  };
+  page.on("request", onFailTaskReq);
+  await listener.final("Dispatch fix checkout in Offpage Billing and send it");
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expectContentClearsBorder(dialog);
+  const wsCombo = dialog.getByRole("button", { name: "Work stream" });
+  await expect(dialog.getByText(/open stream page failed|500/i)).toBeVisible();
+  await expect(wsCombo).toContainText("Default");
+  await page.waitForTimeout(400);
+  expect(failTaskPosts).toBe(0);
+  page.off("request", onFailTaskReq);
+
+  // Explicit spoken Default reset succeeds locally even while pagination fails (mode === "fail").
+  await wsCombo.click();
+  await page.getByRole("option", { name: /Stream 01/ }).click();
+  await expect(wsCombo).toContainText("Stream 01");
+  await listener.nextCapture();
+  await listener.final("reset work stream to default");
+  await expect(wsCombo).toContainText("Default");
+  await expect(dialog.getByText(/open stream page failed|500/i)).toHaveCount(0);
+
+  // 2) Off-page match succeeds when page 2 loads cleanly, and off-page archived "Old Launch"
+  // is refused ahead of open partial sibling "Old Launch v2".
+  mode = "pass";
+  await listener.nextCapture();
+  await listener.final("put it in Offpage Billing");
+  await expect(wsCombo).toContainText("Offpage Billing");
+
+  await listener.nextCapture();
+  await listener.final("put it in Old Launch");
+  await expect(dialog.getByText(/Old Launch.*archived/i)).toBeVisible();
+  await expect(wsCombo).toContainText("Offpage Billing");
+
+  // 3) Delayed response arriving after a manual change (selecting Stream 01) must NOT overwrite the operator's choice.
+  mode = "delay";
+  const ready2 = offered(page);
+  await page.reload();
+  await ready2;
+  await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
+  await listener.nextCapture();
+  await listener.final("Dispatch put it in Offpage Billing");
+  await expect(dialog).toBeVisible();
+  const releaseManual = await waitForDelayedHit();
+  // Operator manually picks Stream 01 while the async page-2 lookup is still in flight.
+  await wsCombo.click();
+  await page.getByRole("option", { name: /Stream 01/ }).click();
+  await expect(wsCombo).toContainText("Stream 01");
+  // Now release the delayed page-2 response -> stale generation guard drops it, Stream 01 stays selected.
+  releaseManual();
+  await page.waitForTimeout(300);
+  await expect(wsCombo).toContainText("Stream 01");
+
+  // 4) Speculative preview rollback restores Default both after an async off-page match settles
+  // and when retraction arrives while the async page-2 lookup is still in flight.
+  const ready4 = offered(page);
+  await page.reload();
+  await ready4;
+  await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
+  mode = "pass";
+  await listener.nextCapture();
+  await listener.activity("words", "Dispatch put it in Offpage Billing");
+  await listener.activity("pause");
+  await expect(dialog).toBeVisible();
+  await expect(wsCombo).toContainText("Offpage Billing");
+  await listener.final("Dispatch");
+  await expect(wsCombo).toContainText("Default");
+  await expect(dialog.getByRole("status", { name: "Voice form fill" })).toContainText("Voice fill active");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  // Retraction while page-2 lookup is still delayed cancels the in-flight apply so Default persists.
+  const ready5 = offered(page);
+  await page.reload();
+  await ready5;
+  await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
+  mode = "delay";
+  await listener.nextCapture();
+  await listener.activity("words", "Dispatch put it in Offpage Billing");
+  await listener.activity("pause");
+  await expect(dialog).toBeVisible();
+  const releaseRollback = await waitForDelayedHit();
+  await listener.final("Dispatch");
+  releaseRollback();
+  await page.waitForTimeout(300);
+  await expect(wsCombo).toContainText("Default");
+
+  // 5) Spoken submission while async off-page lookup is delayed must NOT dispatch into Default;
+  // it holds until resolution, resolves to Offpage Billing, and then submits with offPageId.
+  const ready3 = offered(page);
+  await page.reload();
+  await ready3;
+  await expect(page.getByRole("button", { name: /Keep awake/ })).toContainText("live", { timeout: 20_000 });
+  let taskPostsWhileDelayed = 0;
+  const onTaskRequest = (req: { url(): string; method(): string }) => {
+    if (req.url().endsWith("/api/tasks") && req.method() === "POST") taskPostsWhileDelayed += 1;
+  };
+  page.on("request", onTaskRequest);
+  await listener.nextCapture();
+  await listener.final("Dispatch fix checkout in Offpage Billing and send it");
+  await expect(dialog).toBeVisible();
+  const releaseSubmit = await waitForDelayedHit();
+  // Give the form adapter a beat while page 2 is still blocked: submission must stay held.
+  await page.waitForTimeout(400);
+  expect(taskPostsWhileDelayed).toBe(0);
+  await expect(wsCombo).toContainText("Default");
+  await expect(dialog.getByRole("button", { name: "Dispatch now" })).toBeDisabled();
+
+  // Release page 2 -> Offpage Billing resolves and submission carries the exact offPageId.
+  releaseSubmit();
+  await expect(wsCombo).toContainText("Offpage Billing");
+  await dialog.getByRole("combobox", { name: "After work", exact: true }).selectOption("__none");
+  const dispatchNowBtn = dialog.getByRole("button", { name: "Dispatch now" });
+  await expect(dispatchNowBtn).toBeEnabled();
+  page.off("request", onTaskRequest);
+  const submitResPromise = page.waitForResponse(
+    (r) => r.url().endsWith("/api/tasks") && r.request().method() === "POST",
+  );
+  await dispatchNowBtn.click();
+  const submitRes = await submitResPromise;
+  expect(submitRes.ok()).toBe(true);
+  expect(submitRes.request().postDataJSON()).toMatchObject({ workStreamId: offPageId });
+  await page.unroute("**/api/work-streams?status=open*");
+});

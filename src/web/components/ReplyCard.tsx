@@ -309,6 +309,18 @@ export function ReplyCard({
     setError(null);
     void work().then(refused => { if (refused) setError(refused); });
   };
+  // One Mark read at a time per Reply: a second press of Cmd+Enter (or a second click) while the
+  // first is on its way meets the disabled button instead of filing a duplicate request.
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const marking = markingId === reply.id;
+  const markRead = () => {
+    if (marking) return;
+    setError(null);
+    setMarkingId(reply.id);
+    void controls.onMarkRead(reply)
+      .then(refused => { if (refused) setError(refused); })
+      .finally(() => setMarkingId(current => (current === reply.id ? null : current)));
+  };
   const inGroup = memberOrdinal !== undefined && memberTotal !== undefined;
   const cardFacts: ReactNode[] = [
     <ReplyTimestamp key="time" filedAt={reply.filedAt} />,
@@ -317,7 +329,7 @@ export function ReplyCard({
   // The card's one row of controls: Mark read (the dialog's default for Cmd+Enter) leads, then the
   // answer's own button, then Play, Open conversation (when live under Focused Inbox), and Mute at
   // the far edge. `InboxAnswer` hands over its button.
-  const actionRow = (answer: ReactNode, drafting: boolean) => (
+  const actionRow = (answer: ReactNode, drafting: boolean, answering: boolean) => (
     <div className="agent-report-actions">
       <InboxActionButton
         action="mark-read"
@@ -326,7 +338,8 @@ export function ReplyCard({
         tooltip="Mark this reply read (Cmd+Enter). It leaves the inbox and the to read figure, and stays in its conversation"
         cardOpen
         dialogDefault
-        onClick={act(() => controls.onMarkRead(reply))}
+        disabled={marking || answering}
+        onClick={markRead}
       />
       {answer}
       <InboxActionButton
@@ -394,6 +407,7 @@ export function ReplyCard({
           onReply={sendReply}
           onFollowUp={text => controls.onFollowUp(reply, text)}
           sendBlockedReason={needsHandoffConfirm ? `Confirm handoff to ${currentTargetName} before sending` : null}
+          holdSends={marking}
           actionRow={actionRow}
         />
         {playReason && <p className="inbox-line dim voice-reply-play-reason">{playReason}</p>}
@@ -525,7 +539,8 @@ function OriginalReplyRow({
  * For two or more unread Replies in one verified conversation, renders an immediate deterministic
  * local summary (Latest, chronological Earlier sequence, source-linked caveats and references,
  * conflict notice when outcomes disagree), an explicit `Show N originals` disclosure, an explicit
- * snapshot-validated `Mark N read` action (never bound to Cmd+Enter or singular voice commands),
+ * snapshot-validated `Mark N read` action (the card's Cmd+Enter default until one original is
+ * selected, and never bound to singular voice commands),
  * and a polite live region announcing newly arrived replies without stealing focus or reading
  * private text.
  */
@@ -880,7 +895,15 @@ export function ReplyGroupCard({
               label={`Mark ${replies.length} read`}
               className="btn btn-primary"
               disabled={batchBusy}
-              tooltip={`Mark the ${replies.length} listed unread replies in this conversation read. Replies arriving after this click stay unread`}
+              // The card's default for Cmd+Enter until one original is selected: that original's own
+              // card then leads with its Mark read, which must be the one the shortcut presses.
+              // Its mouse behavior is what it was before it became a default: clearing the last
+              // group leaves the inbox open on its all-clear line instead of closing it ("keep-open").
+              dialogDefault={selectedOriginalId === null ? "keep-open" : false}
+              // While one original owns Cmd+Enter this is not the default, but its click is still a
+              // press that keeps the inbox open.
+              dialogPress={selectedOriginalId === null ? undefined : "keep-open"}
+              tooltip={`Mark the ${replies.length} listed unread replies in this conversation read${selectedOriginalId === null ? " (Cmd+Enter)" : ""}. Replies arriving after this click stay unread`}
               onClick={() => { void runBatchMarkRead(replies); }}
             />
           )}

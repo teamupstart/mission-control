@@ -21,7 +21,7 @@ export function PlanView({
   const { onLinkClick, filePaths } = useCheckoutLinks(paths, onOpenPath);
   return (
     <div className="markdown">
-      <Markdown onLinkClick={onLinkClick} filePaths={filePaths}>{markdown}</Markdown>
+      <Markdown copyButton onLinkClick={onLinkClick} filePaths={filePaths}>{markdown}</Markdown>
     </div>
   );
 }

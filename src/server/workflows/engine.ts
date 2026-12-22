@@ -2326,8 +2326,10 @@ export class WorkflowEngine {
       return;
     }
     if (result.kind === "infrastructure") {
-      const output = result.review
-        ? jsonValue({ review: result.review, artifacts: result.artifacts ?? [] })
+      const output = result.review || result.commandTimeoutMs || result.workingSubpath !== undefined
+        ? jsonValue({ ...(result.review && { review: result.review }), artifacts: result.artifacts ?? [],
+          ...(result.commandTimeoutMs && { commandTimeoutMs: result.commandTimeoutMs }),
+          ...(result.workingSubpath !== undefined && { workingSubpath: result.workingSubpath }) })
         : undefined;
       this.handleInfrastructureFailure(claimed, run.id, result.reason, false, output);
       return;
@@ -2981,6 +2983,7 @@ export class WorkflowEngine {
     this.store.setRunState(runId, "blocked", "command_action_required", {
       nodeId: attempt.nodeId,
       attempts: attempt.attempt,
+      failedAttemptId: attempt.id,
       error: reason,
     }, this.now());
     this.store.appendEvent(runId, "command_action_required", {
@@ -3018,6 +3021,7 @@ export class WorkflowEngine {
     const detail = {
       nodeId: attempt.nodeId,
       attempts: attempt.attempt,
+      failedAttemptId: attempt.id,
       error: reason,
     };
     this.store.setSubmissionState(attempt.submissionId, "failed", now);

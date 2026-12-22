@@ -161,7 +161,8 @@ test("a blocked run lists the dashboard's own fixes, with the grant's suggested 
 test("a fix only the dashboard can run is listed with the plain reason it cannot run here", async () => {
   const h = await homeIn("dashonly");
   const { taskId, runId } = stoppedRun("dashonly", h.repo, { maxRepairRounds: 3, block: false });
-  store.setRunState(runId, "blocked", "resumption_failed", null);
+  store.setRunState(runId, "blocked", "judge_repair_limit",
+    { nodeId: "reviewer", persona: "Judge", maxRounds: 1 });
   const offered = await fixesOfItem(h, taskId);
   const dashboard = offered.filter((f) => !f.runnable);
   assert.ok(dashboard.length > 0, JSON.stringify(offered));
@@ -304,7 +305,8 @@ test("a fix that was not offered, and a dashboard-only fix, are refused and chan
   assert.equal(budget(runId), 1);
 
   const dash = stoppedRun("refuse-dash", h.repo, { maxRepairRounds: 3, block: false });
-  store.setRunState(dash.runId, "blocked", "resumption_failed", null);
+  store.setRunState(dash.runId, "blocked", "judge_repair_limit",
+    { nodeId: "reviewer", persona: "Judge", maxRounds: 1 });
   const dashFix = (await fixesOfItem(h, dash.taskId)).find((f) => !f.runnable)!;
   const before = store.listEvents(dash.runId).length;
   const refused = await runFix(h, { taskId: dash.taskId, runId: dash.runId, fixId: dashFix.id, requestId: "anything" });
@@ -612,6 +614,49 @@ test("preview grants use the shared range and record one replayable operator mov
   });
 });
 
+test("headless refuses a previously offered judge skip with the stage ledger preview on and accepts it with the preview off", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "workflow-inbox-cards", true);
+  const ledgerPreview = overrideFeatureFlag(t, "workflow-inbox-stage-ledger", false);
+  const h = await homeIn("ledger-skip");
+  const { taskId, runId } = stoppedRun("ledger-skip", h.repo, { block: false });
+  const run = store.getRun(runId)!;
+  const version = store.getWorkflowVersionById(run.workflowVersionId)!;
+  const judge = version.graph.nodes.find(node => node.kind === "persona");
+  assert.ok(judge);
+  store.setRunState(runId, "blocked", "judge_repair_limit", {
+    nodeId: judge.id, persona: judge.persona.name, maxRounds: 1,
+  }, Date.now());
+
+  const manager = new WorkflowManager(registry, store, {
+    engine: { runnerFor: () => { throw new Error("The skip route test must not run a model"); } },
+  });
+  t.after(() => manager.stop());
+  const routes = buildApp({ registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry),
+    queues: new QueueManager(registry), workflows: manager });
+  const readFixes = async () => {
+    const row = HomeDispatchInboxItemSchema.parse((await inbox(h, routes)).items.find(item => item.taskId === taskId));
+    return row.run?.fixes ?? [];
+  };
+  const offered = (await readFixes()).find(fix => fix.id === "skip-judge");
+  assert.ok(offered?.runnable && offered.requestId);
+  const request = { taskId, runId, fixId: offered.id, requestId: offered.requestId };
+
+  ledgerPreview(true);
+  assert.ok((await readFixes()).every(fix => fix.id !== offered.id));
+  const refused = await runFix(h, request, routes);
+  assert.equal(refused.status, 409);
+  assert.equal((await refusal(refused)).code, "stale");
+  assert.deepEqual(store.getRun(runId)?.disabledNodeIds ?? [], []);
+  assert.deepEqual([...store.runEventsOfKind(runId, "node_disabled")], []);
+
+  ledgerPreview(false);
+  const accepted = await runFix(h, request, routes);
+  assert.equal(accepted.status, 200, await accepted.clone().text());
+  assert.deepEqual(store.getRun(runId)?.disabledNodeIds, [judge.id]);
+  assert.equal([...store.runEventsOfKind(runId, "node_disabled")].length, 1);
+});
+
 test("a taskless workflow row authorizes fixes against its binding repository", async t => {
   const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
   overrideFeatureFlag(t, "workflow-inbox-cards", true);
@@ -662,7 +707,7 @@ test("Continue and Tell it to push each queue one message and replay one headles
   overrideFeatureFlag(t, "workflow-inbox-cards", true);
   const h = await homeIn("preview-messages");
   const owner = registry.registerSdkSession({ id: `sdk:${randomUUID()}`, name: "Review", agent: "claude",
-    agentSessionId: randomUUID(), cwd: h.repo, repoRoot: h.repo, gitRoot: h.repo });
+    agentSessionId: randomUUID(), cwd: h.repo, repoRoot: h.repo, gitRoot: h.repo, initialState: "idle" });
   const runId = stoppedSessionRun("preview-messages", h.repo, owner.id, { block: false });
   store.setRunState(runId, "waiting_for_session", "persona_feedback", null);
   const manager = new WorkflowManager(registry, store);

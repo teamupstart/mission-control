@@ -8,6 +8,9 @@ import assert from "node:assert/strict";
 import test, { before, type TestContext } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
+import { requestInputReview } from "../src/shared/request-input.ts";
+import type { ReviewItem } from "../src/shared/types.ts";
+import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import {
   canonicalVoiceState,
   VOICE_CONFIG_DEFAULTS,
@@ -111,6 +114,7 @@ test("the config schema holds every contract A field with its default", () => {
     focusSpoken: true,
     heardLog: true,
     inputDevice: "built-in",
+    conversationRouting: false,
     decisionProvider: null,
     backend: "auto",
     customWords: [],
@@ -315,7 +319,7 @@ test("a late listener hello invalidates a held shortcut before renewing the leas
   assert.ok(h.store.directive().capture);
 });
 
-function conversationBeforeLeaseExpiry(t: TestContext) {
+function conversationBeforeLeaseExpiry(t: TestContext, question?: ReviewItem) {
   const speechDirectory = tempDir("voice-conversation-lease-");
   const h = harness({
     speechDirectory, config: { listeningMode: "push-to-talk" },
@@ -329,10 +333,20 @@ function conversationBeforeLeaseExpiry(t: TestContext) {
   const { store } = h;
   t.after(() => { store.reset(); rmSync(speechDirectory, { recursive: true, force: true }); });
   const finch = mkSession({ id: "finch", name: "Finch", runtime: "sdk", state: "idle", task: null });
+  const guest = question && mkSession({ id: "sdk:Steve", name: "Steve", runtime: "sdk", state: "idle", task: null });
+  if (guest) {
+    h.setConfig({ conversationRouting: true });
+    store.useRoster(() => [rosterAgent("Steve")]);
+  }
   store.connectConversation({
     registry: {
-      getSession: id => id === finch.id ? finch : undefined, getTask: () => undefined, listResidentRuns: () => [],
+      getSession: id => id === finch.id ? finch : id === guest?.id ? guest : undefined,
+      getTask: () => undefined, listResidentRuns: () => [],
       actionablePendingReviews: () => [], operatorReplyIdentity: () => "episode", subscribe: () => () => {},
+    },
+    questions: question && {
+      forSession: id => id === question.sessionId ? [question] : [],
+      privateAnnouncements: () => false, commit: () => assert.fail("Unexpected answer"),
     },
     operatorName: () => "Avery", retract() {}, submit: () => assert.fail("Unexpected turn"),
   });
@@ -361,6 +375,33 @@ function conversationBeforeLeaseExpiry(t: TestContext) {
   const renew = (speechInstance = instance) => store.acceptHello(listenerId, hello, speechInstance);
   return { h, finch, instance, connected, conversation, start, renew };
 }
+
+test("a retained direct release lets a queued guest alert through once dictation closes on the same grant", t => {
+  const question: ReviewItem = {
+    ...requestInputReview({ question: "Which database should I use?", options: [{ label: "SQLite" }, { label: "Postgres" }] }),
+    id: "guest-question", sessionId: "sdk:Steve", snoozable: true, status: "pending",
+    response: null, createdAt: Date.now(), resolvedAt: null,
+  };
+  const { h, renew, instance } = conversationBeforeLeaseExpiry(t, question);
+  const { store } = h;
+  assert.ok(renew().ok);
+  const grant = store.directive().localHold!.grant;
+  const press = h.hostNowUs();
+  store.noteDictation(listenerId, "1");
+  h.advance(200);
+  store.noteListenerOutcome(`${grant}:${press}`);
+  assert.equal(classifyDirectHold(store, grant, press, h.hostNowUs()).kind, "released");
+  const open = t.mock.method(store.speech, "open");
+  store.conversation!.question(question, () => true, true);
+  assert.equal(open.mock.callCount(), 0);
+  store.noteDictation(listenerId, "0");
+  assert.equal(store.directive().localHold?.grant, grant);
+  assert.ok(store.releasedCapture(`${grant}:${press}`));
+  assert.equal(open.mock.callCount(), 1);
+  const alert = open.mock.calls[0]!.arguments[3] as AnnouncementJob;
+  assert.equal(alert.render(), "Steve has a question.");
+  assert.ok(store.playbackBlocked(alert.eventKey, instance, listenerId));
+});
 
 test("renewing the same listener and speech instance just before lease expiry preserves Finch and the conversation generation", t => {
   const { h, connected, conversation, renew } = conversationBeforeLeaseExpiry(t);

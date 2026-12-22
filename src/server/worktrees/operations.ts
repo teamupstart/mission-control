@@ -40,16 +40,14 @@ import {
 } from "./claim.ts";
 import { taskOwnerKey } from "./owners.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "./config.ts";
-import { InvalidSettingValue } from "../settings-dispatcher.ts";
 import {
-  automaticCleanupModeRefusal,
   classifyInboxCleanupFailure,
   isInboxCleanableTaskStatus,
-  type InboxWorktreeCleanupFailureCode,
+  type InboxWorktreeCleanupFailureCode, parseCleanupIssueId, type RecoveryIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { slotOwnerTaskId } from "./cleanup-attention.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
-import { reserveWorktreeCleanup } from "./use-reservation.ts";
+import { reserveWorktreeCleanup, worktreePathsOverlap } from "./use-reservation.ts";
 import {
   LegacyTreehouseService,
   type LegacyInventoryItem,
@@ -485,11 +483,6 @@ export class WorktreeOperationsService {
   }
 
   private applyConfig(patch: WorktreesConfigPatch): WorktreesConfig {
-    if (patch.automaticCleanup) {
-      // The retention question is the operator's: Dry run and Off wait for its answer.
-      const refusal = automaticCleanupModeRefusal({ ...getWorktreesConfig().automaticCleanup, ...patch.automaticCleanup });
-      if (refusal) throw new InvalidSettingValue(refusal);
-    }
     const config = setWorktreesConfig(patch);
     this.tokens.clear();
     this.deps.notifyChanged();
@@ -510,6 +503,25 @@ export class WorktreeOperationsService {
   /** Leftover checkouts owner, exposed for direct Inbox cleanup without duplicating guards. */
   get leftovers(): WorktreeLeftovers | null {
     return this.deps.leftovers;
+  }
+
+  cleanupPending(path: string): boolean {
+    return worktreePathsOverlap([path], [...this.pendingPaths(null)]);
+  }
+
+  /** Fingerprint the selected owner's safety inputs without including volatile
+   * size estimates or widening the operation to sibling checkouts. */
+  cleanupRevision(issue: RecoveryIssue): string {
+    const task = issue.ownership.kind === "task" ? getTask(issue.ownership.taskId) : null;
+    const slotId = parseCleanupIssueId(issue.recovery.sourceId);
+    const slot = slotId?.targetKind === "pool-slot" ? this.manager.store.slot(slotId.key)
+      : this.manager.store.slots().find(row => row.path === issue.path);
+    return digest([
+      this.config(), issue.recovery, issue.repoRoot, issue.path, issue.branch, issue.risks,
+      issue.blockingFilesTotal, issue.unpushedCommitsTotal, issue.blockingFiles, issue.unpushedCommits,
+      task && [task.status, taskResourceGeneration(task)],
+      slot && [slot.id, slot.version, slot.activeLeaseId, slot.activeOwnerKey],
+    ]);
   }
 
   /** Run `work` on the cleanup queue: after every cleanup accepted before it, before any after. */

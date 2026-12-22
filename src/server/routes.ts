@@ -1,3 +1,4 @@
+import { projectInboxStageLedger, workflowStageLedgerEnabled } from "./workflows/stage-ledger.ts";
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
 import {
@@ -23,7 +24,9 @@ import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
 import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
-import { cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
+import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
+import { cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
+import { CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -127,7 +130,7 @@ import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, 
 import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
-import { resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
+import { isRecoveryRequestOfRun, resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
 import { postRecovery, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
@@ -780,6 +783,7 @@ import {
 import {
   getInspectorConfig,
   liveInspectorExecution,
+  resolveLocalInspectorCapability,
   setInspectorConfig,
 } from "./inspector/config.ts";
 import { grantInspectorReviews, inspectorReviewAllowance } from "./inspector/review-allowance.ts";
@@ -2529,6 +2533,73 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   });
 
+  const cleanupEnabled = () => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
+    && featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID);
+  const ordinary = worktreeOperations && worktreeSweep
+    ? new OrdinaryCleanup(worktreeSweep, worktreeOperations, cleanupEnabled) : null;
+  const operatorContext = (c: Context) => JSON.stringify([c.req.header("host"), c.req.header("origin")]);
+  app.get("/api/worktrees/inbox-cleanup/force-choices", c => {
+    if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    try {
+      c.header("Cache-Control", "no-store");
+      return c.json(ordinary.forceChoices());
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  });
+  app.post("/api/worktrees/inbox-cleanup/cancel", async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    const parsed = await parseBody(c, CleanupExecutionRequest);
+    if (!parsed.ok) return parsed.res;
+    try {
+      ordinary.cancel(parsed.data, operatorContext(c));
+      return c.json({ ok: true });
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  });
+  app.post("/api/worktrees/inbox-cleanup/preview", async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    const parsed = await parseBody(c, CleanupPreviewRequest);
+    if (!parsed.ok) return parsed.res;
+    try {
+      c.header("Cache-Control", "no-store");
+      return c.json(await ordinary.prepare(parsed.data, operatorContext(c)));
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  });
+  app.post("/api/worktrees/inbox-cleanup/execute", async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    if (!ordinary || !cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    const parsed = await parseBody(c, CleanupExecutionRequest);
+    if (!parsed.ok) return parsed.res;
+    try {
+      return c.json(await ordinary.execute(parsed.data, operatorContext(c)));
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  });
+  app.get("/api/worktrees/inbox-cleanup/operations/:id", c => {
+    if (!cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    const id = CleanupRequestId.safeParse(c.req.param("id"));
+    if (!id.success) return c.json({ error: "Invalid request ID" }, 400);
+    const receipt = cleanupReceipt(id.data);
+    return receipt ? c.json(receipt) : c.json({ error: "Outcome unknown" }, 404);
+  });
+  app.get("/api/worktrees/inbox-cleanup/history", c => {
+    if (!cleanupEnabled()) return c.json({ error: "Cleanup recovery disabled" }, 404);
+    const offset = Number(c.req.query("offset") ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "Invalid offset" }, 400);
+    return c.json(cleanupHistory(offset));
+  });
+
   app.get("/api/worktrees/inbox-cleanup/cases", (c) => {
     if (!worktreeSweep?.recoveryEnabled()) return c.json({ error: "Cleanup inspection is disabled" }, 404);
     const offset = Number(c.req.query("offset") ?? 0);
@@ -3912,7 +3983,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const result = manager.run(c.req.param("id"));
-    if (result.kind === "found") return c.json(result.detail);
+    if (result.kind === "found") {
+      const detail = result.detail;
+      const stageLedger = c.req.query("inbox") === "stage-ledger" && workflowStageLedgerEnabled()
+        && isOperatorDashboardRequest(c) ? projectInboxStageLedger(manager, detail, "operator") : null;
+      return c.json(stageLedger ? { ...detail, stageLedger } : detail);
+    }
     return result.kind === "corrupt"
       ? c.json({
           error: "workflow run data is malformed",
@@ -4123,7 +4199,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       : manager.recheckInspector(id, data.requestId),
     (manager, run) => ({ run: manager.presentRun(run) })));
   postRecovery(app, "set-nodes-disabled", runRecovery(SetWorkflowNodesDisabledSchema,
-    (manager, id, data) => manager.setNodesDisabled(id, data),
+    (manager, id, data) => data.disabled && workflowStageLedgerEnabled() && isRecoveryRequestOfRun(data.requestId, id)
+      ? { ok: false, reason: "conflict", message: "Stage skips are unavailable in workflow Inbox recovery." }
+      : manager.setNodesDisabled(id, data),
     (manager, run) => ({ run: manager.presentRun(run) })));
   app.post("/api/workflow-runs/:id/set-persona-directive", async (c) => {
     const manager = workflowManager();
@@ -9719,8 +9797,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // browser, so a panel showing `config || default` would confidently print a model a
   // `MISSION_INSPECTOR_MODEL` in the daemon's environment is overriding.
   app.get("/api/inspector/status", async (c) => {
-    const { model, runner } = await liveInspectorExecution();
-    return c.json({ model, runner } satisfies InspectorStatus);
+    const execution = await liveInspectorExecution();
+    const localReviewCapability = await resolveLocalInspectorCapability({
+      execution,
+      offeredAgyModelIds: modelCatalogs?.cachedModelIds("gemini"),
+    });
+    return c.json({ model: execution.model, runner: execution.runner, localReviewCapability } satisfies InspectorStatus);
   });
 
   // --- LLM: which provider does the app's own offline work, and on which model ---

@@ -41,6 +41,13 @@ with `/usr/bin` first cannot shadow managed toolchains. Children inherit the sam
 including hooks whose `#!/usr/bin/env ruby` shebang must find the managed Ruby. Explicit
 operator search directories still take priority.
 
+<a id="github-cli-resolution"></a>
+
+For GitHub CLI, Mission Control checks the login shell's PATH before the default search
+order so a discovered shim cannot shadow the CLI selected by the shell. `MISSION_GH_BIN`
+and `MISSION_EXECUTABLE_PATHS` still take priority. Setup and screenshot reporting use
+the same selection.
+
 Step 7 is a demotion, not an extra search path. A package manager puts the project's own
 `node_modules/.bin` at the front of the PATH it gives a lifecycle script, so a daemon started
 with `make start` or `npm run dev` inherits that checkout's bundled agent CLI ahead of the one

@@ -274,6 +274,13 @@ On a pause, Voice sends the form conversation, eligible field values and current
 (including repository paths and the draft's model and effort) to a capable provider. Fixed choices can use the Voice
 decision provider. Free text uses a signed-in subscription runner. Automatic can try
 both decision APIs, a named API stays exclusive among APIs, and Off skips those APIs.
+When [Work streams](work-streams.md) is enabled, Dispatch also accepts spoken work stream
+selection. The form snapshot includes only the currently selected work stream label (`Default` or
+the chosen stream name) and never the catalogue of work stream names; Mission Control resolves the
+verbatim spoken span locally across all open and archived stream pages, handling explicit spoken
+Default locally before pagination, refusing exact archived-name matches before partial open-stream
+matching, showing an in-modal candidate roster when ambiguous, and leaving the draft unchanged with
+a warning when a name is archived, unknown, or cannot be loaded.
 A model tag identifies the last accepted response. If a provider fails, Voice tries the
 next eligible provider. If none can answer or the conversation reaches its limit,
 finish manually. Attachments, dependency details and advanced settings stay out of the
@@ -1153,7 +1160,7 @@ the audio to the listener. If the agent has already read the message or you’ve
 recalled it, Mission Control skips the notice.
 
 You can [answer ordinary questions aloud](#spoken-answers-in-a-conversation).
-Approvals stay in the attention inbox. Other sessions stay silent.
+Approvals stay in the attention inbox. Other sessions stay silent by default.
 Press the shortcut during playback to stop the line and begin the next hold once
 the listener confirms silence. Work continues.
 
@@ -1269,14 +1276,55 @@ from global Voice state and live captions. Submitted answers enter the usual
 review history. Turning the preview off discards any pending proposal and
 restores ordinary Voice routing.
 
+### Conversation routing
+
+Calls stay with the selected session by default. For an occasional question from
+another session, turn on **Settings > Voice > Listening > Conversation routing**
+with the conversation preview active. Only you can turn it on. This machine keeps
+the choice outside settings backups. Turn the same switch off to discard any held
+message, stop guest playback and return without submitting an answer.
+
+With inbox question announcements enabled and private announcements off, you can
+hear “Steve has a question” between turns. Voice offers only fresh ordinary questions
+from available, unmuted speakers with call signs. It remembers up to two fully heard
+alerts for up to 45 seconds. Reports, protected decisions and old inbox items stay silent.
+A name in an instruction such as “Steve, check the build” still goes to Finch.
+
+After an alert, say “What does he need?” or give a possible answer. Wait for
+“Finch or Steve?” Say one name. **Finch** sends the original words once.
+**Steve** opens just his question. Listen through the last choice, then give a
+fresh answer and confirm it with “yes” once readback starts. Say “cancel” to
+leave the question in the inbox. You hear “Back to Finch” if Finch is still
+available. An explicit “talk to Luna” switches the call instead. An unclear
+recipient choice prompts again within the same 20 seconds. Expiry discards the words.
+
+With [model routing](#the-model-step) allowed, a possible switch can share your
+current words and the order of anonymous alerts. **Automatic** starts with the
+first available key in the [Decision model order](#faster-routing). If that API
+fails, Voice may send the same words to the other configured API for this decision.
+Both OpenAI Decisions and Jev can charge for their requests. Choosing either by
+name limits API requests to that provider.
+
+If no eligible API is available or the requests fail, an eligible signed-in Codex
+runner can receive the same words and use your subscription. An uncertain answer
+ends the lookup. Voice allows up to 900 ms for the whole decision.
+**Decision model > Off** keeps this choice local and skips Codex too.
+The Always-on pause check is separate.
+
+No provider has qualified for automatic handoff. A confident result can put a
+name first, but Voice still asks you. Before enabling any provider and model pair,
+measure calls per turn, latency distribution, abstentions, correct handoffs and
+wrong deliveries on held-out dialogues covering pronouns, mentions, simultaneous
+requests, unavailable speakers and changes of mind. Require zero wrong sends and
+report both the sample size and the fraction handled automatically.
+
 ### Conversation delivery and privacy
 
 Voice owns one in-memory recipient, work episode and listener generation. The press
 and onset belong to that generation through key-up and decoding. The ordinary outbox
 keeps the original words. Each still-current delivery adds guidance for this turn only,
 including **Your name** when set. Joining produces no agent work. A busy introduction
-uses the session's working state. No agent takes a guest turn, no model selects a
-recipient and no microphone is opened outside the selected Voice mode.
+uses the session's working state. The selected Voice mode controls microphone access.
 
 The session writes its full reply and one standalone `<spoken>…</spoken>` paragraph.
 The listener hears up to three short sentences and 25 words, even with ordinary direct

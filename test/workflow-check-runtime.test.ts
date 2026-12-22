@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { gitIn, originAndCloneAt, seedGitRepo } from "./helpers/git-fixture.ts";
 import type { PublishedWorkflowGraph, WorkflowCheckSlot, WorkflowContextSnapshot } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView, WORKFLOW_COMMAND_OUTPUT_LIMITS } from "../src/shared/workflow.ts";
+import { workflowStageLedger } from "../src/shared/workflow-stage-status.ts";
 import { workflowCheckCleanupBlock } from "../src/shared/workflow-lifecycle.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -1139,6 +1140,58 @@ async function waitFor(check: () => boolean, message: string, timeoutMs = 10_000
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+test("a supervised command timeout persists typed evidence through the engine and stage ledger", {
+  skip: !SUPPORTED, timeout: 30_000,
+}, async (t) => {
+  const id = "stage-ledger-command-timeout";
+  const { repoRoot, headSha, leases } = fixture();
+  const store = seedCheckRun(id, repoRoot, headSha);
+  // Keep the production supervisor and the worktree lease path. Override the runtime
+  // clock budget since the smallest configured operator timeout is one minute.
+  const timeoutMs = 2_500;
+  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows, teardown: TEARDOWN, timeoutMs });
+  const engine = new WorkflowEngine(store, () => {}, {
+    retryBaseMs: 1,
+    workflowPolicy: () => ({
+      liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: { ship: null },
+      retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+    }),
+    workflowCommand: (slot) => ({
+      ...emptyWorkflowCommandView(slot),
+      overrides: slot === "test"
+        ? [{ repoRoot, command: [process.execPath, "-e", "setInterval(() => {}, 1000)"] }]
+        : [],
+    }),
+    checkDeps: (attempt) => ({ execute: runtime.executorFor(attempt) }),
+    unresolvedCheckLease: (submissionId, nodeId) => leases.unresolvedLeaseForNode(submissionId, nodeId),
+  });
+  t.after(() => engine.stop());
+  engine.start();
+  engine.activateSubmission(`submission-${id}`);
+  await waitFor(() => store.getRun(`run-${id}`)?.status === "blocked", "the timed-out check did not block the run", 25_000);
+
+  const detail = store.runDetail(`run-${id}`);
+  assert.ok(detail);
+  assert.equal(detail.run.currentPhase, "infrastructure_error");
+  const failed = store.latestAttemptForNode(`submission-${id}`, "gate");
+  assert.ok(failed);
+  assert.equal(failed.state, "error");
+  assert.equal(failed.verdict, null);
+  assert.match(failed.error ?? "", /the check command did not finish within 2500ms/);
+  assert.ok(failed.output && typeof failed.output === "object" && !Array.isArray(failed.output));
+  assert.equal(failed.output.commandTimeoutMs, timeoutMs);
+  assert.equal(failed.output.workingSubpath, "");
+
+  detail.summary.attention = { need: "hard", since: 1, stopKey: id, cause: "Command could not finish" };
+  const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) });
+  const failure = ledger?.stages[0]?.members[0]?.failure;
+  assert.equal(failure?.reason, "timeout");
+  assert.equal(failure?.timeoutMs, timeoutMs);
+  assert.equal(failure?.exitCode, null);
+  assert.equal(failure?.verdict, null);
+});
 
 test("engine shutdown refuses a check released after lease acquisition", { skip: !SUPPORTED, timeout: 20_000 }, async (t) => {
   const f = fixture({ slots: 1 });

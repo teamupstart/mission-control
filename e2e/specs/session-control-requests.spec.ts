@@ -56,6 +56,12 @@ test("a session's ask appears only in the inbox; the browser cannot accept it, a
     const accept = card.getByRole("button", { name: "Accept", exact: true });
     await expect(accept).toBeDisabled();
     await expect(card).toContainText("Open the Mission Control desktop app to accept. You can decline here.");
+    // Kept unbound on purpose (the operator's decision, docs/security.md): Accept needs a trusted
+    // click, so it is no dialog default and the shortcut presses nothing here.
+    await expect(accept).not.toHaveAttribute("data-dialog-default", "true");
+    await expect(card.getByRole("button", { name: "Decline", exact: true })).not.toHaveAttribute("data-dialog-default", "true");
+    await dashboard.keyboard.press("ControlOrMeta+Enter");
+    await expect(card.getByRole("heading", { name: "Asks to control your other sessions" })).toBeVisible();
     // The decision stays on screen without scrolling, even with a reason long enough to scroll.
     const decline = card.getByRole("button", { name: "Decline", exact: true });
     await expect(decline).toBeInViewport();

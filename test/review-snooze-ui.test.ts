@@ -237,3 +237,15 @@ test("a snoozed row names its agent by the one rule, a resident in its board col
     '<strong class="inbox-head-name is-untitled">a session</strong>',
   );
 });
+
+test("Answer now is the Cmd+Enter default of a snoozed question only, never of a snoozed plan", () => {
+  const session = mkSession({ id: "s1", name: "add-lint" });
+  const draw = (review: ReviewItem) => renderToStaticMarkup(createElement(SnoozedInboxRow, { review, session }));
+  const asked = draw(snoozed("judgment"));
+  assert.match(asked, /<button[^>]*data-dialog-default="true"[^>]*>\s*Answer now/);
+  assert.match(asked, /\(Cmd\+Enter\)/);
+  const plan = draw({ ...snoozed("hold"), kind: "plan-decisions" });
+  assert.match(plan, /Answer now/);
+  assert.doesNotMatch(plan, /data-dialog-default/);
+  assert.doesNotMatch(plan, /\(Cmd\+Enter\)/);
+});

@@ -66,6 +66,7 @@ export function RailRow({
   resident = null,
   stall = null,
   onOpenWorkflowInbox,
+  workStreamMoveEnabled = false,
 }: {
   session: Session;
   /**
@@ -111,6 +112,8 @@ export function RailRow({
    */
   stall?: Stall | null;
   onOpenWorkflowInbox?: () => void;
+  /** Contribute `Move to work stream…` to the shared ContextMenuHost when true. */
+  workStreamMoveEnabled?: boolean;
 }): React.JSX.Element {
   // The rail draws its own badge, so it asks for the transient stop directly - the Console
   // is where a session is watched while it works, and so where the wait is most visible.
@@ -203,6 +206,14 @@ export function RailRow({
            the chord is announced here instead - on the control it actually drives, which for
            the rail is the row itself rather than a button stretched over a card. */
         aria-keyshortcuts={keyshortcuts || undefined}
+        data-work-stream-task-id={
+          workStreamMoveEnabled && session.task && !resident ? session.task.id : undefined
+        }
+        data-work-stream-id={
+          workStreamMoveEnabled && session.task && !resident
+            ? (session.task.workStreamId ?? "")
+            : undefined
+        }
         onClick={onSelect}
       >
         <AgentDot agent={session.agent} />

@@ -46,7 +46,7 @@ export interface RoundLimitedRun {
 }
 
 /** A preview review waiting for the operator to resubmit after the first round. */
-export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId): Promise<RoundLimitedRun> {
+export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunner?: LlmRunnerId, includeCommand = false): Promise<RoundLimitedRun> {
   await dispatch(page, daemon);
   let sessionId = "";
   await expect
@@ -66,11 +66,16 @@ export async function seedOwedRun(page: Page, daemon: DaemonHandle, reviewerRunn
     draft: {
       nodes: [
         { id: "session-node", kind: "session", position: { x: 0, y: 0 } },
+        ...(includeCommand ? [{ id: "build", kind: "check", slot: "build", position: { x: 110, y: 0 } }] : []),
         { id: "reviewer", kind: "persona", personaId: reviewer.id, position: { x: 220, y: 0 } },
         { id: "end-node", kind: "end", outcome: "Approved", position: { x: 440, y: 0 } },
       ],
       edges: [
-        { id: "e-submit", source: "session-node", sourcePort: "submitted", target: "reviewer", targetPort: "activate" },
+        { id: "e-submit", source: "session-node", sourcePort: "submitted", target: includeCommand ? "build" : "reviewer", targetPort: "activate" },
+        ...(includeCommand ? [
+          { id: "build-pass", source: "build", sourcePort: "pass", target: "reviewer", targetPort: "activate" },
+          { id: "build-fail", source: "build", sourcePort: "fail", target: "session-node", targetPort: "return_for_changes" },
+        ] : []),
         { id: "e-pass", source: "reviewer", sourcePort: "pass", target: "end-node", targetPort: "terminal" },
         { id: "e-fail", source: "reviewer", sourcePort: "fail", target: "session-node", targetPort: "return_for_changes" },
       ],

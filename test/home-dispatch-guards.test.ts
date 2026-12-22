@@ -20,6 +20,12 @@ const {
   "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
   "GET /api/worktrees/inbox-cleanup/cases": cleanupCases,
   "GET /api/uploads/:id": uploadThumbnail,
+  "GET /api/worktrees/inbox-cleanup/force-choices": cleanupForceChoices,
+  "GET /api/worktrees/inbox-cleanup/history": cleanupHistory,
+  "GET /api/worktrees/inbox-cleanup/operations/:id": cleanupReceipt,
+  "POST /api/worktrees/inbox-cleanup/cancel": cleanupCancel,
+  "POST /api/worktrees/inbox-cleanup/preview": cleanupPreview,
+  "POST /api/worktrees/inbox-cleanup/execute": cleanupExecute,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -68,6 +74,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupCases, '404 {"error":"Cleanup inspection is disabled"}');
   // The pasted-screenshot thumbnail route is pinned here so the historical digest still checks every other route.
   assert.equal(uploadThumbnail, '404 {"error":"no such upload"}');
+  assert.equal(cleanupForceChoices, '404 {"error":"Cleanup recovery disabled"}');
+  assert.equal(cleanupHistory, '404 {"error":"Cleanup recovery disabled"}');
+  assert.equal(cleanupReceipt, '404 {"error":"Cleanup recovery disabled"}');
+  assert.equal(cleanupCancel, '403 {"error":"forbidden"}');
+  assert.equal(cleanupPreview, '403 {"error":"forbidden"}');
+  assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
@@ -345,8 +357,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // install) and Setup install, `herdr-app-open` to Setup service, and one `flagsKey` character to GET /api/setup/checks.
   // Hiding mode and detailMode by default updates hiddenDisplayItems and hiddenDisplayItemsSeed (4) in GET /api/ui/config.
   // GET /api/health advertises inbox-scout-reports-v1 for direct scout submissions to Inbox.
+  // GET /api/inspector/status includes localReviewCapability for Local Inspector readiness.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "06229201e6d65e00dbb75d4a42291cab02226d2992a9a3b9ef9154f8a29bb056");
+    "37d0e405c7cd1ec534af090529d32bb4a9c1117242ebc69f245066a7bcd51113");
 });
 
 function sourceFiles(dir: string): string[] {

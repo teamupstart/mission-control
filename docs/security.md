@@ -68,6 +68,17 @@ requests. Audio stays with the listener.
   including when there is no key, **Decision model** is **Off**, or the key provider fails.
   Turn **Voice addressing** off in **Feature flags > Advanced** to stop both paths and Voice.
 
+[Conversation routing](voice.md#conversation-routing) needs a separate, machine-local
+opt-in in **Settings > Voice > Listening**. Sessions and settings restores cannot
+grant it. After a heard guest alert, a plausible switch can share the current words
+and anonymous choices in alert order. The request excludes review content, roster
+metadata, prior dialogue and audio. A name spoken in the utterance is part of that
+text. Provider errors can fall back to eligible signed-in Codex within the same
+deadline. Decision model Off disables this lookup including fallback. The Always-on
+pause check has separate consent and usage. Turning conversation routing off cancels
+the lookup, discards held words and returns to the original session if available.
+A submitted answer follows the existing review history policy.
+
 ### Automatic Inbox summaries
 
 When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is enabled,

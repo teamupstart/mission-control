@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import type { HomeDispatchStage } from "../src/shared/home-dispatch.ts";
+import type { WorkflowStageLedger } from "../src/shared/workflow-stage-ledger.ts";
 import { backlogCard, cardColumns, historyLine, needsYouCard, nextRunLabel, prFailuresLine, residentCard, residentStatus, roundsLine, sessionCard, shortFailureName, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
 import { item, resident, run } from "./helpers/modv2-inbox-fixtures.ts";
 
@@ -239,6 +240,59 @@ test("A Needs you card says how long it has waited, on what, and quotes the ques
   assert.deepEqual(read(card), ["▲ auth-docs", "waited 7m · question", "Delete the shim?"]);
   assert.equal(card.key, "needs:ask");
   assert.equal(card.attention, true, "drawn in the warning colour");
+});
+
+test("A stopped Needs you card renders stage progress, failure evidence, and carried pass provenance", () => {
+  const stop = { need: "hard" as const, stopKey: "stop-2", since: 1_000, cause: "Review stopped" };
+  const phase = "failed_outcome";
+  const stoppedRun = run({ status: "failed", phase, step: 2, of: 3, attention: stop });
+  const row = item({ taskId: "failed", title: "Review checkout", state: "failed", run: stoppedRun });
+  const carried = {
+    nodeId: "types", name: "Typecheck", slot: "typecheck", workingDirectory: null,
+    status: "Carried pass", tone: "passed" as const, attempt: null, carriedFrom: "Round 1",
+    sourceSubmissionId: "round-1", skipReason: null, failure: null,
+  };
+  const stageLedger: WorkflowStageLedger = {
+    stopKey: stop.stopKey, revision: 3, phase, cause: "Checks need attention", repository: null,
+    progress: { completed: 1, current: 1, total: 2 },
+    stages: [
+      { name: "Types", status: "Carried pass", members: [carried] },
+      { name: "Tests", status: "Blocked", members: [{
+        nodeId: "tests", name: "Unit tests", slot: "test", workingDirectory: null,
+        status: "Failed", tone: "failed", attempt: { id: "attempt-2", number: 2 }, carriedFrom: null,
+        sourceSubmissionId: "round-2", skipReason: null,
+        failure: {
+          reason: "command_failed", attribution: "current_attempt", description: "The command exited with status 1.",
+          timeoutMs: null, nextStep: "Inspect the failed assertion.", exitCode: 1, verdict: null,
+          evidence: { state: "available", excerpt: "Assertion failed at [path]", truncated: true },
+          artifacts: [{ kind: "stdout", state: "stale", id: null }, { kind: "stderr", state: "empty", id: null }],
+        },
+      }] },
+    ],
+    unplaced: [], exclusions: [],
+  };
+  const withLedger = { ...row, run: { ...stoppedRun, stageLedger } };
+
+  assert.deepEqual(read(needsYouCard(withLedger, 80, 10_000, true)), [
+    "▲ Review checkout",
+    "Checks need attention",
+    "1 of 2 stages complete · Stage 2 of 2",
+    "Typecheck · Carried pass · Round 1",
+    "Unit tests · Failed · Attempt 2 · Exit status 1",
+    "The command exited with status 1.",
+    "Assertion failed at [path]",
+    "Excerpt truncated.",
+    "stdout · No longer current",
+    "stderr · Empty",
+    "Inspect the failed assertion.",
+    "rounds ●●○ R2/3",
+  ]);
+  assert.deepEqual(read(needsYouCard(row, 80, 10_000, true)), [
+    "▲ Review checkout", "Review stopped", "rounds ●●○ R2/3",
+  ]);
+  assert.deepEqual(read(needsYouCard({ ...row, run: { ...stoppedRun, stageLedgerState: "corrupt" } }, 80, 10_000, true)), [
+    "▲ Review checkout", "Review stopped", "Stage evidence · Unreadable", "rounds ●●○ R2/3",
+  ]);
 });
 
 test("A resident card reads loop state · model · context, then when it runs next", () => {

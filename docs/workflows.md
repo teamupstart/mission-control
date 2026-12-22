@@ -3503,14 +3503,34 @@ an offer. The dashboard, the inbox pane and confirmed chat grant as before, and 
 a session may run is unchanged. With `headless-mode` off, a session's grant behaves as it always
 did.
 
+### Workflow Inbox stage ledger preview
+
+Enable **Workflow Inbox stage ledger** (`workflow-inbox-stage-ledger`) with **Workflow attention**
+to see the selected stop's stage and member progress. The ledger reads the pinned graph and
+current submission. It distinguishes a judge's requested changes, an exited command, and an
+execution error. Expand **Failure evidence** for the bounded, redacted excerpt and retained
+output availability. If bytes were dropped from the beginning of command output, the ledger
+uses a readable retained stream from its start to preserve redaction context. When that stream
+is unavailable, the command tail is withheld. **Open run** opens the attempt history. Carried
+passes name their source round, and a missing graph leaves the recorded phase and known attempts visible.
+
+**Start next round** spends one repair round with the currently enabled stages. The card shows
+existing exclusions and keeps the evidence composer available for an explicit fresh packet.
+Command+Enter or Control+Enter invokes the same move when available, with the selected stop and
+revision rechecked by the daemon. The preview removes incident recovery skip offers, including
+the judge repair-limit shortcut. Administrative node controls remain in Runs.
+
+With **Headless mode** also enabled, the Inbox includes the same ledger for the caller's
+repository. Artifact references use the session's retained-output access rules.
+
 ### Recovery from a headless client
 
 With `headless-mode` and `workflow-inbox-cards` on, Needs you reads the same attention
 verdict and `workflowAttentionMoves` as the workflow card. Each run has its own stop, including
 owed waits, stalls and failures. A registered home session can run an offered fix through
 `POST /dispatch/workflow-fixes`. The daemon checks the repository and current offer, then
-invokes the corresponding dashboard route. This includes Skip judge, delivery and readiness
-moves, and Cancel and open PR. The pane lists Settings links and moves that need the dashboard's
+invokes the corresponding dashboard route. This includes delivery and readiness moves and Cancel and open PR. The legacy offer includes
+Skip judge while the stage ledger preview is off. The pane lists Settings links and moves that need the dashboard's
 evidence composer with an explanation. See [Running a workflow fix](headless-mode.md#running-a-workflow-fix)
 for the inputs and refusals.
 

@@ -1,3 +1,4 @@
+import { projectInboxStageLedger, workflowStageLedgerEnabled } from "./workflows/stage-ledger.ts";
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
 import {
@@ -127,7 +128,7 @@ import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, 
 import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
-import { resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
+import { isRecoveryRequestOfRun, resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
 import { postRecovery, workflowAuthorization } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
@@ -3909,7 +3910,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const result = manager.run(c.req.param("id"));
-    if (result.kind === "found") return c.json(result.detail);
+    if (result.kind === "found") {
+      const detail = result.detail;
+      const stageLedger = c.req.query("inbox") === "stage-ledger" && workflowStageLedgerEnabled()
+        && isOperatorDashboardRequest(c) ? projectInboxStageLedger(manager, detail, "operator") : null;
+      return c.json(stageLedger ? { ...detail, stageLedger } : detail);
+    }
     return result.kind === "corrupt"
       ? c.json({
           error: "workflow run data is malformed",
@@ -4120,7 +4126,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       : manager.recheckInspector(id, data.requestId),
     (manager, run) => ({ run: manager.presentRun(run) })));
   postRecovery(app, "set-nodes-disabled", runRecovery(SetWorkflowNodesDisabledSchema,
-    (manager, id, data) => manager.setNodesDisabled(id, data),
+    (manager, id, data) => data.disabled && workflowStageLedgerEnabled() && isRecoveryRequestOfRun(data.requestId, id)
+      ? { ok: false, reason: "conflict", message: "Stage skips are unavailable in workflow Inbox recovery." }
+      : manager.setNodesDisabled(id, data),
     (manager, run) => ({ run: manager.presentRun(run) })));
   app.post("/api/workflow-runs/:id/set-persona-directive", async (c) => {
     const manager = workflowManager();

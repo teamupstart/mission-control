@@ -26,6 +26,7 @@ import {
   carriedStatus,
   checkOutcomeOf,
   checkStatus,
+  queuedCheckCanStart,
   checkStatusView,
   disabledMemberStatus,
   disabledStatusFor,
@@ -605,8 +606,24 @@ test("a queued check says what it is waiting for, by slot", () => {
   assert.match(checkStatus("queued", null, false, "lint", 12_000).tooltip ?? "", /^Queued for 12s so far\. /);
   assert.match(checkStatus("queued", null, false, "test", 3 * 3_600_000 + 5 * 60_000).tooltip ?? "", /^Queued for 3h 5m so far\. /);
   assert.match(checkStatus("queued", null, false, "coderabbit", 90_000).tooltip ?? "", /^Queued for 1m so far\. Waiting for this run's other CodeRabbit review/);
+  // A round that stopped never starts its queued check, so the chip must not promise a slot.
+  const stopped = checkStatus("queued", null, false, "test", 60_000, false);
+  assert.equal(stopped.label, "Not started");
+  assert.match(stopped.tooltip ?? "", /will not start/);
+  assert.doesNotMatch(stopped.tooltip ?? "", /free check slot|Settings > Workflows/);
   // Without a slot there is nothing true to add.
   assert.deepEqual(checkStatus("queued"), { tone: "waiting", label: "Queued" });
+});
+
+test("a queued check can start only while its run and round are both running", () => {
+  const detail = (run: string, round: string) => ({
+    run: { status: run }, submissions: [{ id: "s1", status: round }],
+  }) as unknown as Parameters<typeof queuedCheckCanStart>[0];
+  assert.equal(queuedCheckCanStart(detail("running", "running"), "s1"), true);
+  assert.equal(queuedCheckCanStart(detail("running", "failed"), "s1"), false);
+  assert.equal(queuedCheckCanStart(detail("blocked", "running"), "s1"), false);
+  assert.equal(queuedCheckCanStart(detail("running", "running"), "other"), false);
+  assert.equal(queuedCheckCanStart(detail("running", "running"), null), false);
 });
 
 test("a check that never ran says so, and is never laundered into Passed", () => {

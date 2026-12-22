@@ -95,14 +95,19 @@ test("a woken waiter keeps its place: a newcomer cannot take the slot a release 
 test("a slot given up and taken back queues behind the waiters, and releasing twice frees one slot", async () => {
   const schedule = createCheckScheduler(1);
   const order: string[] = [];
-  let reacquired = false;
+  // Test-controlled gates, so the order does not depend on how long anything takes.
   let giveUp!: () => void;
+  const givenUp = new Promise<void>((resolve) => { giveUp = resolve; });
+  let lastQueued!: () => void;
+  const lastIsQueued = new Promise<void>((resolve) => { lastQueued = resolve; });
+  let reacquired = false;
   const claiming = schedule(async (slot) => {
     order.push("claim");
-    await new Promise<void>((resolve) => { giveUp = resolve; });
+    await givenUp;
     slot!.release();
     slot!.release();
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    // Take the slot back only once `last` is waiting, so the order tested is the scheduler's.
+    await lastIsQueued;
     await slot!.reacquire();
     reacquired = true;
     order.push("spawn");
@@ -116,6 +121,7 @@ test("a slot given up and taken back queues behind the waiters, and releasing tw
   assert.equal(reacquired, false);
   const last = holder(schedule, order, "last");
   await tick();
+  lastQueued();
   waiter.release();
   await tick();
   assert.deepEqual(order, ["claim", "other", "last"], "the taken-back slot queues behind the waiter already there");

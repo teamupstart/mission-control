@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useNow } from "../useNow.ts";
+import { queuedCheckCanStart } from "@shared/workflow-stage-status.ts";
 import { Check, ChevronDown, Circle, CircleDot, Workflow, X } from "lucide-react";
 import type { Session } from "@shared/types.ts";
 import type { WorkflowRunDetail, WorkflowRunSummary } from "@shared/workflow.ts";
@@ -330,7 +331,8 @@ export function WorkflowLadder({
                     )
                   : member.kind === "check"
                     ? checkStatus(nodeId ? statuses[nodeId] : undefined, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null,
-                      attempt ? Math.max(0, now - attempt.createdAt) : null)
+                      attempt ? Math.max(0, now - attempt.createdAt) : null,
+                      queuedCheckCanStart(detail, submission?.id ?? null))
                     : reviewerStatus(nodeId ? statuses[nodeId] : undefined));
             const name = node
               ? nodeLabel(graph, node, personaNames, actionNames)

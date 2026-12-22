@@ -599,6 +599,24 @@ export function queuedCheckSentence(slot: WorkflowCheckSlot, waitedMs: number | 
     : "Waiting for this run's other CodeRabbit review to settle first. CodeRabbit reviews do not wait for check slots.");
 }
 
+/**
+ * Whether a check still queued in `submissionId` can actually start: only while the run and that
+ * round are both running. A round that failed, was cancelled or was replaced leaves its queued
+ * attempts as they were, and nothing will ever start them, so a chip that kept saying "waiting
+ * for a slot" would describe a wait that cannot end.
+ */
+export function queuedCheckCanStart(
+  detail: Pick<WorkflowRunDetail, "run" | "submissions">,
+  submissionId: string | null,
+): boolean {
+  return detail.run.status === "running"
+    && detail.submissions.find((submission) => submission.id === submissionId)?.status === "running";
+}
+
+/** What a Command that was still queued when its round stopped says: it will not start. */
+export const STOPPED_QUEUED_CHECK_SENTENCE =
+  "This check was still queued when its round stopped, so it will not start. Open the run details to see why the round stopped.";
+
 /** How long a Command has been queued, in the two coarsest units that matter at this scale. */
 export function queuedWaitLabel(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1_000));
@@ -621,10 +639,16 @@ export function checkStatus(
   slot: WorkflowCheckSlot | null = null,
   /** How long a queued Command has waited so far, when the caller knows its launch time. */
   waitedMs: number | null = null,
+  /** False when the round the check queued in has stopped; see `queuedCheckCanStart`. */
+  canStart = true,
 ): PipelineStatus {
   const degraded = outcome ? CHECK_OUTCOME_STATUSES[outcome] : null;
   if (degraded) return degraded;
-  if (raw === "queued" && slot) return { tone: "waiting", label: "Queued", tooltip: queuedCheckSentence(slot, waitedMs) };
+  if (raw === "queued" && slot) {
+    return canStart
+      ? { tone: "waiting", label: "Queued", tooltip: queuedCheckSentence(slot, waitedMs) }
+      : { tone: "waiting", label: "Not started", tooltip: STOPPED_QUEUED_CHECK_SENTENCE };
+  }
   if (unverifiedWarning && outcome === "passed") {
     return { tone: "passed", label: "Passed with warning", warned: true,
       tooltip: "Passed on its verified findings. CodeRabbit could not verify some findings; open the run details to read them." };
@@ -931,10 +955,13 @@ export function stageMemberStatus(
   carried: InheritedPass | null,
   outcome: WorkflowCheckOutcome | null,
   actionState: SessionActionProgress | null,
+  queuedCanStart = true,
 ): PipelineStatus {
   if (carried) return carriedStatus(carried.roundLabel);
   if (member.kind === "session_action") return sessionActionStatus(raw, actionState?.wait ?? null);
-  if (member.kind === "check") return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null);
+  if (member.kind === "check") {
+    return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null, null, queuedCanStart);
+  }
   return reviewerStatus(raw);
 }
 
@@ -968,6 +995,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
   const excluded = new Set(disabledWorkflowMembers(detail.run));
   const statuses = nodeStatusesForSubmission(detail, submission.id);
+  const queuedCanStart = queuedCheckCanStart(detail, submission.id);
   const stages = pipeline.stages.map((stage, index): StageWalkStage => {
     const members = stageMembers(stage).map((member): StageWalkMember => {
       const nodeId = member.nodeId;
@@ -981,7 +1009,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
         ? sessionActionProgress(attempt)
         : null;
       const raw = nodeId ? statuses[nodeId] : undefined;
-      const status = stageMemberStatus(member, raw, carried, outcome, actionState);
+      const status = stageMemberStatus(member, raw, carried, outcome, actionState, queuedCanStart);
       return {
         member,
         node: nodeId ? nodes.get(nodeId) : undefined,
@@ -1239,7 +1267,8 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
     const raw = verdictOf(attempt)?.verdict ?? attempt.state;
     const status = attempt.sessionAction || node?.kind === "session_action"
       ? sessionActionStatus(attempt.state, sessionActionProgress(attempt)?.wait ?? null)
-      : outcome || node?.kind === "check" ? checkStatus(raw, outcome?.status ?? null, false, slot) : reviewerStatus(raw);
+      : outcome || node?.kind === "check" ? checkStatus(raw, outcome?.status ?? null, false, slot, null,
+        queuedCheckCanStart(detail, selectedSubmission(detail, null)?.id ?? null)) : reviewerStatus(raw);
     return member(attempt.nodeId, attempt.persona?.name ?? attempt.sessionAction?.name
       ?? (slot ? checkLabel(slot) : "Recorded stage"), slot, {
       status, attempt, outcome, carried: null, prior: undefined, progress: memberProgress(status, outcome, attempt, false),

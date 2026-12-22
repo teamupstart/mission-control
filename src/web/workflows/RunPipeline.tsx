@@ -136,6 +136,7 @@ export function RunPipeline({
   inspectorStatus = null,
   repair,
   disabledNodeIds,
+  queuedCanStart = true,
   disabledChipFor,
   onToggleNodes,
   directiveFor,
@@ -194,6 +195,11 @@ export function RunPipeline({
    * state - never the member's chip, which stays the viewed round's history.
    */
   disabledNodeIds?: readonly string[];
+  /**
+   * False when the viewed round has stopped, so a Command still queued in it will never start
+   * and its chip must not say it is waiting for a slot. See `queuedCheckCanStart`.
+   */
+  queuedCanStart?: boolean;
   /**
    * The Disabled chip for one member, or null when the viewed round's real outcome must
    * show (see `disabledStatusFor`). Owned by the caller because deciding it takes the
@@ -398,6 +404,7 @@ export function RunPipeline({
                         // The same clock the chip's stopwatch reads, so what the tooltip says
                         // agrees with the number beside it and advances with it.
                         span && span.finishedAt === null ? Math.max(0, now - span.startedAt) : null,
+                        queuedCanStart,
                       )
                     : reviewerStatus(member.nodeId ? statuses[member.nodeId] : undefined)),
           };

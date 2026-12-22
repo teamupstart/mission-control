@@ -1,4 +1,5 @@
 import { CallStopped, FsGate } from "../../util/fs-gate.ts";
+import type { ChildProcess } from "node:child_process";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -588,6 +589,8 @@ export interface RepositorySetupCheckOptions {
   signal?: AbortSignal;
   /** The process runner for every `git` call but the link's blob read. Replaceable in tests. */
   run?: typeof run;
+  /** Called with the git child of the link's blob read, the one call that does not go through `run`. */
+  onChild?: (child: ChildProcess) => void;
 }
 
 /**
@@ -666,7 +669,7 @@ export async function checkRepositorySetup(
     run: git,
   });
   if (!entries) return failed("ls-tree");
-  const agents = await agentsFileCounts(root, baseOid, entries.get(REPO_SETUP_AGENTS_PATH), git, signal);
+  const agents = await agentsFileCounts(root, baseOid, entries.get(REPO_SETUP_AGENTS_PATH), git, signal, options.onChild);
   if (agents === null) return failed("cat-file");
   const memory = entries.get(REPO_SETUP_MEMORY_INDEX_PATH);
   const reasons: RepoSetupReason[] = [];
@@ -724,12 +727,13 @@ async function agentsFileCounts(
   entry: { mode: string; oid: string } | undefined,
   git: typeof run,
   signal: AbortSignal | undefined,
+  onChild?: (child: ChildProcess) => void,
 ): Promise<boolean | null> {
   if (!entry) return false;
   if (REGULAR_BLOB_MODES.has(entry.mode)) return true;
   if (entry.mode !== SYMLINK_MODE) return false;
   // One byte past the limit says whether the target is longer than any real link target.
-  const content = await gitBlobPrefix(root, entry.oid, SETUP_LINK_TARGET_MAX_BYTES + 1, { offline: true, ...(signal ? { signal } : {}) });
+  const content = await gitBlobPrefix(root, entry.oid, SETUP_LINK_TARGET_MAX_BYTES + 1, { offline: true, ...(signal ? { signal } : {}), ...(onChild ? { onSpawn: onChild } : {}) });
   if (!content) return null;
   if (content.length > SETUP_LINK_TARGET_MAX_BYTES) return false;
   const target = linkTargetPath(REPO_SETUP_AGENTS_PATH, content.toString("utf8"));

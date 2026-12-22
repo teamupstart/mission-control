@@ -829,6 +829,49 @@ test("Sync review waits for an applied queue refresh after a batch deadline duri
   await expect(keepLocal).toBeEnabled();
 });
 
+test("Sync review applies a slow post-batch read without a poll superseding it", async ({ page, daemon }) => {
+  const time = new Date("2026-01-01T12:00:00Z");
+  await page.clock.install({ time });
+  await page.clock.pauseAt(new Date(time.getTime() + 1_000));
+  const initial = pendingReviews(2);
+  const queue = { reviews: initial };
+  const { panel, selectAll, useSource } = await openScriptedSyncQueue(page, daemon, queue);
+  const releaseFirstRead = Promise.withResolvers<void>();
+  const releaseLaterReads = Promise.withResolvers<void>();
+  let reads = 0;
+  await page.route("**/api/task-sources/config", async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    reads++;
+    await (reads === 1 ? releaseFirstRead.promise : releaseLaterReads.promise);
+    await route.fallback();
+  });
+  await page.route(batchPath, async route => {
+    const batch: BatchRequest = route.request().postDataJSON();
+    queue.reviews = initial.slice(1);
+    await route.fulfill({ json: { results: batch.reviews.map(({ taskId }) => ({ taskId, error: null })) } });
+  });
+
+  const first = panel.getByRole("checkbox", { name: "Select Imported task 1", exact: true });
+  const remaining = panel.getByRole("checkbox", { name: "Select Imported task 2", exact: true });
+  try {
+    await first.check();
+    await useSource.click();
+    await expect.poll(() => reads).toBe(1);
+    // Cross two polling ticks while the read after the batch is still pending.
+    await page.clock.runFor(8_000);
+    await expect(selectAll).toBeDisabled();
+    releaseFirstRead.resolve();
+
+    await expect(panel.getByRole("status")).toHaveText("Resolved 1 of 1 selected review.");
+    await expect(first).toHaveCount(0);
+    await expect(remaining).toBeEnabled();
+    expect(reads).toBe(1);
+  } finally {
+    releaseFirstRead.resolve();
+    releaseLaterReads.resolve();
+  }
+});
+
 test("Sync review refreshes after an unconfirmed batch and withholds remaining requests", async ({ page, daemon }) => {
   const time = new Date("2026-01-01T12:00:00Z");
   await page.clock.install({ time });

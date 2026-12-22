@@ -105,6 +105,7 @@ export function useTaskSources(): TaskSourcesState {
   const editSeq = useRef(0);
   const writeGen = useRef(0);
   const readSeq = useRef(0);
+  const pendingRead = useRef<number | null>(null);
   const batch = useRef<{ revision: string; tail: Promise<unknown> } | null>(null);
 
   const setView = useCallback((v: TaskSourcesView | null): void => {
@@ -133,9 +134,11 @@ export function useTaskSources(): TaskSourcesState {
       const readAtRequest = ++readSeq.current;
       const genAtRequest = writeGen.current;
       const operationsAtRequest = syncOperationsRef.current;
-      const v = await fetchTaskSources(AbortSignal.timeout(QUEUE_READ_TIMEOUT_MS));
-      // A poll can supersede another poll. A confirming read is serialized with its save,
-      // so polls started while it is pending cannot replace it or apply over the batch.
+      pendingRead.current = readAtRequest;
+      const v = await fetchTaskSources(AbortSignal.timeout(QUEUE_READ_TIMEOUT_MS)).finally(() => {
+        if (pendingRead.current === readAtRequest) pendingRead.current = null;
+      });
+      // A confirming read is serialized with its save, so a newer read cannot replace it.
       if (!v || (!confirming && !readIsCurrent(readAtRequest, readSeq.current))) return false;
       if (!readIsCurrent(seqAtRequest, editSeq.current)) return false;
       if (!readIsCurrent(genAtRequest, writeGen.current)) return false;
@@ -153,16 +156,12 @@ export function useTaskSources(): TaskSourcesState {
   );
 
   useEffect(() => {
-    let alive = true;
-    const tick = async (): Promise<void> => {
-      if (alive) await refresh();
-    };
-    void tick();
-    const id = setInterval(() => void tick(), POLL_MS);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
+    void refresh();
+    const id = setInterval(() => {
+      // Let the current read finish even when it takes more than one polling interval.
+      if (pendingRead.current === null) void refresh();
+    }, POLL_MS);
+    return () => clearInterval(id);
   }, [refresh, settingsRevision]);
 
   /**

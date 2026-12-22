@@ -12345,17 +12345,20 @@ export class WorkflowManager {
         return { ...EXTERNAL_ARTIFACT_MISMATCH, current: mismatch };
       }
       const capturedEvidence = captured.context.evidence;
+      const reservedSubmission = this.store.getSubmission(submission.id) ?? submission;
       const exception = this.store.stageExceptionForSubmission(submission.id);
       if (exception) {
         const previous = this.store.submissionForRepositoryProbe(exception.failedSubmissionId)?.probeEvidence;
         const session = binding.sessionId && this.registry.getSession(binding.sessionId);
+        const generation = reservedSubmission.stagedImageGeneration ?? 0;
         if (!previous || !session || !this.ownsWorkflowCheckout(binding, session) || binding.state !== "active"
           || !version || version.id !== exception.versionId
           || workflowCheckoutPath(binding, session) !== exception.checkout
           || (binding.repoRoot || binding.sessionRepoRoot) !== exception.repoRoot
           || !matchesCapturedHead(previous, capturedEvidence) || previous.contentTreeOid !== capturedEvidence.contentTreeOid
           || previous.diffFingerprint !== capturedEvidence.diffFingerprint
-          || (previous.stagedImageGeneration ?? 0) !== (capturedEvidence.stagedImageGeneration ?? 0)) {
+          || (previous.stagedImageGeneration ?? 0) !== generation
+          || this.store.workflowEvidenceGeneration(binding.noteKey, exception.checkout) !== generation) {
           const now = Date.now();
           const message = "The checkout or evidence changed before the exception could run. Start a fresh review.";
           this.store.transact(() => {
@@ -12422,7 +12425,6 @@ export class WorkflowManager {
       const frozenCoverage = this.store.listSubmissionCoverage(submission.id);
       const submissionImages = this.store.listSubmissionImages(submission.id);
       const submissionArtifacts = this.store.listSubmissionTextArtifacts(submission.id);
-      const reservedSubmission = this.store.getSubmission(submission.id) ?? submission;
       captured.raw.evidence = {
         ...captured.raw.evidence,
         images: submissionImages,

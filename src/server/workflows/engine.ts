@@ -992,7 +992,10 @@ export class WorkflowEngine {
         }
         const first = ordered[0];
         if (first && first.kind === "session_action") {
-          if (first.action.completion.kind === "pull_request" && this.blockUnverifiedException(submission, version)) return;
+          if (first.action.completion.kind === "pull_request" && this.hasUnverifiedException(submission, version)) {
+            this.blockUnverifiedException(submission);
+            return;
+          }
           const previous = this.store.latestAttemptForNode(submission.id, first.id);
           const attempt = this.store.insertAttempt({
             id: randomUUID(),
@@ -1110,7 +1113,12 @@ export class WorkflowEngine {
         if (!receipt) continue;
         const edge = incoming.find((item) => item.id === receipt.edgeId)!;
         const endOutcome = edge.sourcePort === "fail" ? "fail" : "pass";
-        if (endOutcome === "pass" && this.blockUnverifiedException(submission, version)) return;
+        if (endOutcome === "pass" && this.hasUnverifiedException(submission, version)) {
+          // A routing-only pass can reach End while another reviewer still owes proof.
+          if (actionBusy) continue;
+          this.blockUnverifiedException(submission);
+          return;
+        }
         const attempt = this.store.insertAttempt({
           id: randomUUID(),
           submissionId: submission.id,
@@ -1144,12 +1152,15 @@ export class WorkflowEngine {
     }
   }
 
-  private blockUnverifiedException(submission: WorkflowSubmission, version: WorkflowVersion): boolean {
+  private hasUnverifiedException(submission: WorkflowSubmission, version: WorkflowVersion): boolean {
     const stageExceptions = this.store.stageExceptions(submission.runId);
     if (!stageExceptions.some(operation => operation.round <= submission.round)) return false;
     const coverage = workflowCoverage({ version, stageExceptions,
       submissions: this.store.listSubmissions(submission.runId), attempts: this.store.listAttemptsForRun(submission.runId) });
-    if (!coverage?.omitted.length || coverage.counts.earned + coverage.counts.carried > 0) return false;
+    return !!coverage?.omitted.length && coverage.counts.earned + coverage.counts.carried === 0;
+  }
+
+  private blockUnverifiedException(submission: WorkflowSubmission): void {
     const error = "The round has no remaining review proof. Re-enable a member and start a new round.";
     const now = this.now();
     this.store.transact(() => {
@@ -1157,7 +1168,6 @@ export class WorkflowEngine {
       this.store.setRunState(submission.runId, "blocked", "infrastructure_error", { error }, now);
     });
     this.onRunChanged(submission.runId);
-    return true;
   }
 
   private settleEnd(submission: WorkflowSubmission, version: WorkflowVersion, endOutcome: "pass" | "fail", output: WorkflowJson): void {

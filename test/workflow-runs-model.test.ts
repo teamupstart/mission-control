@@ -616,6 +616,11 @@ test("a queued check says what it is waiting for, by slot", () => {
   assert.equal(held.label, "Queued");
   assert.match(held.tooltip ?? "", /not running right now.*once the run resumes/);
   assert.doesNotMatch(held.tooltip ?? "", /will not start/);
+  assert.match(held.tooltip ?? "", /check slot is free/);
+  // A CodeRabbit review never needs a slot, held or not.
+  const heldReview = checkStatus("queued", null, false, "coderabbit", 60_000, "held");
+  assert.match(heldReview.tooltip ?? "", /once the run resumes\./);
+  assert.doesNotMatch(heldReview.tooltip ?? "", /check slot/);
   // Without a slot there is nothing true to add.
   assert.deepEqual(checkStatus("queued"), { tone: "waiting", label: "Queued" });
 });

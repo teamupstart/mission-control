@@ -622,9 +622,14 @@ export function queuedCheckFate(
 export const STOPPED_QUEUED_CHECK_SENTENCE =
   "This check was still queued when its round stopped, so it will not start. Open the run details to see why the round stopped.";
 
-/** What a Command queued in a run that is open but not running says: it starts if the run resumes. */
-export const HELD_QUEUED_CHECK_SENTENCE =
-  "This check is queued, but its run is not running right now, so it is held. It starts, in the order it asked, once the run resumes and a check slot is free. Open the run details to see what the run is waiting for.";
+/**
+ * What a Command queued in a run that is open but not running says: it starts if the run
+ * resumes. Only a local Command then also needs a free check slot; a CodeRabbit review never does.
+ */
+export function heldQueuedCheckSentence(slot: WorkflowCheckSlot): string {
+  const when = checkTakesSlot(slot) ? "once the run resumes and a check slot is free" : "once the run resumes";
+  return `This check is queued, but its run is not running right now, so it is held. It starts, in the order it asked, ${when}. Open the run details to see what the run is waiting for.`;
+}
 
 /** How long a Command has been queued, in the two coarsest units that matter at this scale. */
 export function queuedWaitLabel(ms: number): string {
@@ -655,7 +660,7 @@ export function checkStatus(
   if (degraded) return degraded;
   if (raw === "queued" && slot) {
     if (fate === "stopped") return { tone: "waiting", label: "Not started", tooltip: STOPPED_QUEUED_CHECK_SENTENCE };
-    if (fate === "held") return { tone: "waiting", label: "Queued", tooltip: HELD_QUEUED_CHECK_SENTENCE };
+    if (fate === "held") return { tone: "waiting", label: "Queued", tooltip: heldQueuedCheckSentence(slot) };
     return { tone: "waiting", label: "Queued", tooltip: queuedCheckSentence(slot, waitedMs) };
   }
   if (unverifiedWarning && outcome === "passed") {

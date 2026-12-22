@@ -563,8 +563,8 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   capture_error: ["error", "code"],
   capture_interrupted: ["error"],
   capturing: [],
-  check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention"],
-  command_action_required: ["nodeId", "attempts", "error"],
+  check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention", "failedAttemptId"],
+  command_action_required: ["nodeId", "attempts", "error", "failedAttemptId"],
   complete: [...PERSONA_VERDICT_KEYS, "label", "completionPolicy"],
   conversation_changed: ["reason"],
   delivery_blocked: ["deliveryId", "reason"],
@@ -687,6 +687,7 @@ export interface WorkflowRoundLimitBudget {
 /** The withheld check retry a resolved worktree lease lets `resumeClearedCheckCleanup` schedule. */
 export interface WorkflowCheckCleanupBlock {
   nodeId: string;
+  failedAttemptId?: string;
   attempts: number;
   error: string;
   /**
@@ -935,13 +936,14 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
 function checkCleanupBlock(
   detail: { [key: string]: WorkflowJson },
 ): WorkflowCheckCleanupBlock | null {
-  const { nodeId, attempts, error, attention } = detail;
+  const { nodeId, attempts, error, attention, failedAttemptId } = detail;
   if (typeof nodeId !== "string" || nodeId === "") return null;
   if (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 1) return null;
   return {
     nodeId,
     attempts,
     error: typeof error === "string" ? error : "",
+    ...(typeof failedAttemptId === "string" && { failedAttemptId }),
     attention: optionalText(attention),
   };
 }

@@ -496,6 +496,8 @@ export function Overlay({
         getComputedStyle(candidate).visibility !== "hidden",
       );
       if (!button || button.matches(":disabled") || button.getAttribute("aria-disabled") === "true") return;
+      if (button.hasAttribute("data-dialog-default-outside-entry")
+        && document.activeElement?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
       if (onDefaultAction) onDefaultAction(e);
       else button.click();
     }

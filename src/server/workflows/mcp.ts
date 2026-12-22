@@ -1,3 +1,4 @@
+import { workflowStageLedgerEnabled } from "./stage-ledger.ts";
 import { canMessage } from "@shared/pane.ts";
 import { recoveryRoute } from "@shared/workflow-actions.ts";
 import { recoveryReceipt } from "./recovery-receipt.ts";
@@ -77,10 +78,11 @@ async function withRecoveryChoices(response: Response, mayAct: boolean, registry
   const headers = { "content-type": response.headers.get("content-type") ?? "application/json" };
   try {
     const detail = JSON.parse(text) as WorkflowRunDetail;
-    const choices = legacy && recoveryChoicesFor(detail, cards);
+    const choices = legacy && recoveryChoicesFor(detail, cards, workflowStageLedgerEnabled());
     const owner = detail.binding.sessionId && registry.getSession(detail.binding.sessionId);
     const moves = cards && detail.summary.attention && workflowAttentionMoves(detail, {
       publishable: detail.summary.publishable ?? null, canMessage: !!owner && canMessage(owner),
+      stageLedger: workflowStageLedgerEnabled(),
     });
     return new Response(JSON.stringify({ ...detail, ...(choices && { recoveryChoices: choices }),
       ...(moves && { attentionMoves: moves }) }), { status: response.status, headers });
@@ -251,6 +253,9 @@ export function registerWorkflowMcpRoutes(
     // (a push changed the Inspector verdict), it is refused rather than run on a stale reading.
     const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
     const route = recoveryRoute(request.action);
+    if (workflowStageLedgerEnabled() && request.action === "set-nodes-disabled" && request.parameters.disabled) {
+      return c.json({ code: "recovery_not_offered", error: "Stage skips are unavailable in workflow Inbox recovery." }, 409);
+    }
     if (route?.preview && !cards) {
       return c.json({ code: "feature_disabled", error: "Workflow attention is disabled." }, 409);
     }
@@ -260,6 +265,7 @@ export function registerWorkflowMcpRoutes(
       if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId, {
         accepted: !!recoveryReceipt(manager.store, request.runId, request.parameters.requestId, route?.receipt),
         action: cards ? request.action : undefined,
+        stageLedger: workflowStageLedgerEnabled(),
       })) {
         return c.json({ error: "Already handled: the run no longer offers this move. Read it again with get_workflow_run.",
           code: "recovery_offer_stale" }, 409);

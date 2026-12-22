@@ -7,7 +7,7 @@ import {
   RecoveryIssueSchema, type CleanupCase, type RecoveryIssue, type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { taskResourceGeneration } from "../task-resource-generation.ts";
-import type { ArchiveCaptureJob } from "../archives/capture-store.ts";
+import { captureSourceRepos, type ArchiveCaptureJob } from "../archives/capture-store.ts";
 import type { SweepFacts } from "./automatic-cleanup.ts";
 import {
   finishIssues, mapLimit, NO_PULL_REQUEST, slotOwnerTaskId, taskIssueDraft,
@@ -105,7 +105,7 @@ export async function classifyCleanupCases(
     if (!job.taskId) continue;
     const task = tasks.get(job.taskId);
     const refs = task ? taskRepoRefs(task) : [];
-    const captureSources = job.scope ? job.repos.filter(repo => repo.slot === job.scope?.slot) : job.repos;
+    const captureSources = captureSourceRepos(job);
     const reason = "Archive incomplete. The original capture still needs its source.";
     const draft: CleanupIssueDraft = task ? taskIssueDraft(task, "task-checkout", reason, NO_PULL_REQUEST, null) : {
       id: taskCleanupIssueId(job.taskId), targetKind: "task-checkout", sweepClass: "task-checkout",

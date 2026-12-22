@@ -68,6 +68,7 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
  */
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_STAGE_LEDGER_FLAG_ID = "workflow-inbox-stage-ledger" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
 export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
@@ -343,6 +344,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can change which workflow runs call for attention.",
     keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
+  },
+  {
+    id: WORKFLOW_STAGE_LEDGER_FLAG_ID,
+    label: "Workflow Inbox stage ledger",
+    description: "Stage progress and redacted failure evidence. Requires Workflow attention.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change workflow incident recovery.",
+    keywords: ["workflow", "inbox", "stage", "failure", "evidence"],
   },
   {
     id: WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID,

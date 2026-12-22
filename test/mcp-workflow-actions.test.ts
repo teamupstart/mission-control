@@ -1380,6 +1380,44 @@ test("get_workflow_run returns recovery choices only with the preview flag on, f
   await f.call("trigger_workflow_action", { request: { ...request, runId: other.run.id } }, /Control other sessions|session control/i);
 });
 
+test("MCP can run the advertised resubmit without uploading images", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_SESSION_RECOVERY_FLAG_ID, true);
+  const cards = overrideFeatureFlag(t, WORKFLOW_INBOX_CARDS_FLAG_ID, false);
+  const f = await runtimeFixture(t);
+
+  for (const delegated of [false, true]) {
+    cards(delegated);
+    f.registry.setSessionControlEnabled(f.caller.id, delegated);
+    const binding = f.bind({ kind: "none" }, delegated ? f.session() : f.caller.id);
+    const { run, submission } = f.seedRun(binding);
+    f.store.setSubmissionState(submission.id, "failed");
+    f.store.setRunState(run.id, "blocked", "command_action_required", null);
+
+    const detail = await f.call("get_workflow_run", { runId: run.id });
+    const choice = detail.recoveryChoices.choices[0];
+    assert.equal(choice.confirmation.captureEvidence, true);
+    assert.equal(choice.mode, "session");
+    const { request } = choice;
+    assert.deepEqual(request, {
+      action: "resubmit", runId: run.id,
+      parameters: {
+        requestId: request.parameters.requestId,
+        resubmitUnchanged: true,
+        expectedSubmissionId: submission.id,
+      },
+    });
+
+    const restarted = await f.call("trigger_workflow_action", { request });
+    assert.equal(restarted.submission.round, submission.round + 1);
+    assert.equal(f.store.latestSubmission(run.id)?.id, restarted.submission.id);
+    assert.equal(f.store.getRun(run.id)?.status, "running");
+    assert.deepEqual(f.store.listSubmissionImages(restarted.submission.id), []);
+    const replay = await f.call("trigger_workflow_action", { request });
+    assert.equal(replay.idempotent, true);
+    assert.equal(replay.submission.id, restarted.submission.id);
+  }
+});
+
 test("an oversized stopped run keeps its recovery choices in the too-large fallback, only with the flag on", async (t) => {
   const f = await fixture(t);
   const { run } = f.seed(f.caller.id);

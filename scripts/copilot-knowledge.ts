@@ -264,7 +264,7 @@ function renderKeyboard(): string {
     const key = action.defaultBinding ? `\`${formatChord(action.defaultBinding)}\`` : "unbound";
     const where = action.group === "global" ? "anywhere" : "with a card selected";
     const gate = action.featureFlag ? ` Needs the \`${action.featureFlag}\` flag.` : "";
-    return `| ${key} | ${cell(action.label)} | ${where} | ${cell(action.description)}${gate} |`;
+    return `|${key}|${cell(action.label)}|${where}|${cell(action.description)}${gate}|`;
   });
   return [
     "These are the shipped defaults. Anyone can rebind any of them in Settings > Keyboard (`#/settings/keyboard`), so when someone's key does not work, ask whether they rebound it. Keys do nothing while you are typing in a field.",

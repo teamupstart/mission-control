@@ -1,12 +1,17 @@
 import { repositoryCredentialKeys, type ReviewCredentialRequest } from "./credentials.ts";
-import { geminiSdkCredentialDigest, recordGeminiAuthFailure, recordGeminiAuthVerified } from "../../llm/gemini-auth-state.ts";
+import {
+  geminiSdkCredentialDigest,
+  recordGeminiAuthFailure,
+  recordGeminiAuthVerified,
+  type GeminiAuthFailureKind,
+} from "../../llm/gemini-auth-state.ts";
 import { geminiGenAiAuth } from "../../llm/gemini-sdk.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import { LiveRunDraining } from "../../live-run.ts";
 import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
 import { openRepositoryAuditJournal } from "./audit-journal.ts";
 import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -221,7 +226,9 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           transport: request.execution.transport,
         },
       );
-      const allowed = new Set(repositoryCredentialKeys(request.execution.provider));
+      const allowed = new Set(
+        repositoryCredentialKeys(request.execution.provider, request.execution.transport),
+      );
       if (Object.keys(auth).some((k) => !allowed.has(k)))
         throw Error("Unexpected provider credential family");
       if (request.execution.provider === "gemini" && request.execution.transport === "sdk") {
@@ -283,10 +290,21 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         await symlink(this.options.nodeBinary, join(bin, "node"));
         providerPath = bin + ":" + providerPath;
       }
+      const isGeminiHeadless =
+        request.execution.provider === "gemini" && request.execution.transport === "headless";
+      let agyGeminiDir: string | undefined;
+      if (isGeminiHeadless) {
+        agyGeminiDir = join(root, "agy-gemini-dir");
+        await mkdir(agyGeminiDir, { mode: 0o700 });
+      }
       const env = {
         ...auth,
         ...nodeEnvironment,
-        HOME: cwd,
+        // Phase 1 spike: `agy acp` 1.6.1 reads `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`
+        // for Google OAuth, so headless preserves real `HOME` while isolating `--gemini-dir` inside
+        // `<workloadRoot>/agy-gemini-dir` (mode 0700).
+        HOME: isGeminiHeadless ? (process.env.HOME || homedir()) : cwd,
+        ...(agyGeminiDir ? { MISSION_AGY_GEMINI_DIR: agyGeminiDir } : {}),
         CODEX_HOME: privateHome,
         CLAUDE_CONFIG_DIR: cwd,
         PATH: providerPath,
@@ -433,6 +451,19 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           recordGeminiAuthVerified("sdk", sdkCredentialDigest);
         } else if (result.status === "failed" && result.providerFailure === "authentication") {
           recordGeminiAuthFailure("sdk", "authentication", result.diagnostic ?? result.code, sdkCredentialDigest);
+        }
+      }
+      if (
+        request.execution.provider === "gemini" &&
+        request.execution.transport === "headless" &&
+        providerLaunched
+      ) {
+        if (result.status === "completed") {
+          recordGeminiAuthVerified("headless");
+        } else if (result.status === "failed" && result.providerFailure === "authentication") {
+          const diagnostic = result.diagnostic ?? result.code;
+          const kind: GeminiAuthFailureKind = result.providerAuthFailure ?? "signed-out";
+          recordGeminiAuthFailure("headless", kind, diagnostic);
         }
       }
       emit({ type: "terminal", capability: request.requiredCapability, result });

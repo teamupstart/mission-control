@@ -999,8 +999,60 @@ report history intact.
 
 Enable **Worktree cleanup recovery** in Settings > Feature flags while automatic worktree
 cleanup is enabled. Inbox then offers inspection, read-only questions, path copying and
-dismissal. Checkboxes select cases for dismissal. Cleanup actions remain in Settings >
-Worktrees. Old clients that post cleanup IDs receive HTTP 409 and must refresh.
+dismissal. Select individual paths and choose **Check selected**, or use **Check all
+displayed** for the unlocked cases on this page. An active task stays locked. Old clients
+that post cleanup IDs receive HTTP 409 and must refresh.
+
+**Cleanup history** in Settings > Worktrees lists the result for each selected path,
+including the observed registration and a next step. History survives dismissal, Inbox
+advancement, and daemon restarts. An unknown result means the daemon could not verify
+the outcome. Consult history before trying again. A check never estimates freed space,
+stops a session, clears a sibling checkout or lease, or schedules a retry.
+
+Both checks are read-only. **Local storage blocks removal even for empty
+folders.** Another process can replace the reviewed directory between the
+last identity check and the move into staging. Local rename can prevent
+overwriting the destination but cannot require a particular source directory.
+A separate removal request also records a refusal without staging anything.
+
+The daemon can give a more specific refusal by holding a directory open
+while it checks ownership and use. This inspection requires all of the following.
+
+- The leftover is an empty, unowned folder directly under the task or check
+  root on Darwin filesystem type 26. Its last modification was at least ten
+  minutes ago. The daemon can open the path without following symlinks and
+  verify that the device and inode match the reviewed folder.
+- The folder, its root and the root's parent are on the same device. The
+  daemon user owns all three, and none has group or other write permissions.
+- The folder has no known Git registration or unresolved cleanup. Any known
+  task repository root or worktree pool rules out this inspection because it
+  could supply a new registration, even if none currently names the folder.
+
+Otherwise the check reports the applicable general refusal. Holding the
+directory open cannot prevent another process from replacing it or changing
+a Git registration.
+
+**Safety limits.** Populated folders, Git checkouts, pool resets and unverified
+filesystems stay blocked. An open writer can change files after a private move or
+after Git detaches in a pinned directory. Settings and retention keep their separate
+authority. Turning off recovery restores the older direct Inbox action. Unresolved
+ordinary removals still block conflicting leftover removal.
+
+Under `/api/worktrees/inbox-cleanup`, POST `preview` freezes up to 128 projected
+ID and generation pairs with a unique request ID and action `ordinary`. Each task
+repository already has its own row. The two-minute token authorizes a check only.
+Even a single-target preview requesting `removeEmpty: true` returns a refusal.
+POST `execute` consumes the token on the cleanup queue and saves the result.
+A changed position is skipped.
+GET `operations/:id` uses the request ID to retrieve an accepted attempt after a lost
+response. GET `history?offset=0` returns up to ten batches. Both preview gates must
+be on. The Inbox category controls visibility only.
+
+The daemon stores requests and per-position receipts separately from the sweep.
+Completed history retains the latest 100 batches for up to 30 days. A displaced request
+keeps a replay marker through that window. Unfinished or uncertain outcomes stay on
+record. Restart invalidates unused reviews, marks unstarted positions skipped and keeps
+an interrupted mutation uncertain. It never repeats a filesystem operation.
 
 A missing checkout can still have an outstanding archive capture or a reserved pool slot.
 A capture covering multiple repositories keeps a case for each original source. A scoped

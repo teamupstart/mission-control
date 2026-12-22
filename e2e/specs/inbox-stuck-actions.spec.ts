@@ -155,6 +155,12 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   expect(sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: failedDraft, submit: true, answerAloud: false });
   await expect.poll(() => heard(daemon, id, failedDraft), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
+  // The send answered the last stall: once the served list is empty the row goes and nothing is left in
+  // the inbox. Send keeps the inbox open (the field's keep-open marker), so it stays on its all-clear pane.
+  served = [];
+  await expect(row()).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole("dialog", { name: "Attention inbox" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Attention inbox" })).toContainText("You are all clear.");
   served = [stall(id, "escalated to you 8m ago, still unanswered",
     { kind: "escalated", text: "One more thing?" }, "escalated-3")];
   await expect(row()).toContainText("Foreman escalated: One more thing?", { timeout: 15_000 });

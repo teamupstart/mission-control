@@ -534,12 +534,18 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
     private let captureLockPath: String
     private var captureOffset: Int64?
     private var captureLock: Int32 = -1
+    private let speechBoundaryRetryDelays: [Duration]
+    private let logDiagnostic: @Sendable (String) -> Void
     private let configuration: URLSessionConfiguration
     private lazy var session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
 
     init(environment env: [String: String] = ProcessInfo.processInfo.environment,
-         configuration: URLSessionConfiguration = .ephemeral) {
+         configuration: URLSessionConfiguration = .ephemeral,
+         speechBoundaryRetryDelays: [Duration] = [.milliseconds(150), .milliseconds(300), .milliseconds(600)],
+         logDiagnostic: @escaping @Sendable (String) -> Void = { fputs($0 + "\n", stderr) }) {
         self.configuration = configuration
+        self.speechBoundaryRetryDelays = speechBoundaryRetryDelays
+        self.logDiagnostic = logDiagnostic
         let pin = env["MISSION_VOICE_DAEMON_CERT"]
         let owner = pin == nil ? nil : env["MISSION_VOICE_SUPERVISOR_ID"].flatMap(UUID.init(uuidString:))
         listenerID = (owner ?? UUID()).uuidString
@@ -601,6 +607,28 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
 
     enum ServiceError: Error { case http(Int) }
 
+    static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    static func isRetryableTransportError(_ error: Error) -> Bool {
+        if isCancellation(error) { return false }
+        switch error {
+        case ServiceError.http(500...599), ServiceError.http(408), ServiceError.http(429):
+            return true
+        case let url as URLError:
+            switch url.code {
+            case .timedOut, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet,
+                 .cannotFindHost, .dnsLookupFailed:
+                return true
+            default:
+                return false
+            }
+        default:
+            return false
+        }
+    }
+
     func request(_ route: String, query: [URLQueryItem] = [], revision: String? = nil, capture: CaptureTimes? = nil, body: Data? = nil, timeout: TimeInterval? = nil, localReleaseUs: Int64? = nil, dictationOpen: (open: Int, seq: Int)? = nil, allowObsolete: Bool = false) async throws -> Response {
         var url = base.appending(path: route)
         if !query.isEmpty { url.append(queryItems: query) }
@@ -641,7 +669,7 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
         return (data, http)
     }
 
-    private struct SpeechKey: Hashable {
+    struct SpeechKey: Hashable {
         let revision: String
         let onset: Int64
     }
@@ -673,19 +701,31 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
 
     private var finishes: [SpeechKey: Task<Bool, Never>] = [:]
 
-    @discardableResult private func sendSpeech(_ key: SpeechKey, phase: String, timeout: TimeInterval? = nil) async -> Bool {
+    @discardableResult func sendSpeech(_ key: SpeechKey, phase: String, timeout: TimeInterval? = nil) async -> Bool {
         struct Event: Encodable { let speechStartUs: Int64; let phase: String }
-        do {
-            let body = try JSONEncoder().encode(Event(speechStartUs: key.onset, phase: phase))
-            let (data, response) = try await request("voice/listener/speech", revision: key.revision, body: body, timeout: timeout)
-            if response.value(forHTTPHeaderField: "x-voice-dictation") == "1" {
-                speechLock.withLock { if starts[key] != nil { dictating.insert(key) } }
-            }
-            return (try? JSONDecoder().decode(Acknowledgement.self, from: data))?.accepted == true
-        } catch {
-            fputs("Voice listener could not report a speech boundary.\n", stderr)
+        guard let body = try? JSONEncoder().encode(Event(speechStartUs: key.onset, phase: phase)) else {
+            logDiagnostic("Voice listener could not report a speech boundary.")
             return false
         }
+        for attempt in 0...speechBoundaryRetryDelays.count {
+            if Task.isCancelled { return false }
+            do {
+                let (data, response) = try await request("voice/listener/speech", revision: key.revision, body: body, timeout: timeout)
+                if response.value(forHTTPHeaderField: "x-voice-dictation") == "1" {
+                    speechLock.withLock { if starts[key] != nil { dictating.insert(key) } }
+                }
+                return (try? JSONDecoder().decode(Acknowledgement.self, from: data))?.accepted == true
+            } catch where Self.isCancellation(error) {
+                return false
+            } catch where Self.isRetryableTransportError(error) && attempt < speechBoundaryRetryDelays.count {
+                do { try await Task.sleep(for: speechBoundaryRetryDelays[attempt]) }
+                catch { return false }
+            } catch {
+                break
+            }
+        }
+        logDiagnostic("Voice listener could not report a speech boundary.")
+        return false
     }
 
     func reportPreview(_ phase: String, revision: String, onset: Int64? = nil, text: String? = nil) async -> Bool {
@@ -1298,6 +1338,15 @@ protocol SegmentTranscriber {
     }
 }
 
+struct HelloRetryPolicy {
+    var timeout: TimeInterval = 15
+    var heartbeatInterval: Duration = .seconds(10)
+    var maxConsecutiveFailures: Int = 4
+    var initialBackoff: Duration = .milliseconds(500)
+    var maxBackoff: Duration = .seconds(4)
+    var playbackDeferCap: Duration = .seconds(30)
+}
+
 @MainActor final class Listener {
     typealias OpenInput = @MainActor (String, Bool, Int, CaptureLimit, ConversationDirective?, @escaping (Int64) -> Void, @escaping SegmentDropped,
                            @escaping @MainActor (Microphone) -> Void) throws -> Microphone
@@ -1305,11 +1354,13 @@ protocol SegmentTranscriber {
     private let microphonePermission: () -> String
     private let qualifiedRoute: () -> ConversationCapability?
     private let player: SpeechPlayer?
+    private let helloPolicy: HelloRetryPolicy
     private let openInput: OpenInput
 
     init(daemon: Daemon = Daemon(), qualifiedRoute: @escaping () -> ConversationCapability? = Microphone.qualifiedRoute,
          microphonePermission: @escaping () -> String = permission,
          player: SpeechPlayer? = nil,
+         helloPolicy: HelloRetryPolicy = HelloRetryPolicy(),
          openInput: @escaping OpenInput = { selection, held, delay, limit, conversation, start, drop, stop in
              try Microphone(selection: selection, held: held, endOfSpeechMs: delay, limit: limit, conversation: conversation, onSpeechStart: start,
                             onSegmentDropped: drop, onStopped: stop)
@@ -1318,6 +1369,7 @@ protocol SegmentTranscriber {
         self.microphonePermission = microphonePermission
         self.qualifiedRoute = qualifiedRoute
         self.player = player
+        self.helloPolicy = helloPolicy
         self.openInput = openInput
     }
     var recognizer: Recognizer?
@@ -1341,6 +1393,7 @@ protocol SegmentTranscriber {
     private var dictationSeq = 0
     private var directivePoll: Task<Daemon.Response, Error>?
     private var pendingHello: Task<Void, Error>?
+    private var hasAttemptedInitialHello = false
     private var captureLimit = CaptureLimit.legacy
 
     private var alignment: Task<Void, Never>?
@@ -1394,7 +1447,7 @@ protocol SegmentTranscriber {
         return nil
     }
 
-    private lazy var playback = Playback(player: player ?? MacSpeechPlayer(), fetchPart: { [weak self, daemon] id, part in
+    lazy var playback = Playback(player: player ?? MacSpeechPlayer(), fetchPart: { [weak self, daemon] id, part in
         var query = part.map { [URLQueryItem(name: "part", value: String($0))] } ?? []
         let requestTimings = self?.alignmentRecognizer(part: part) != nil
         if requestTimings { query.append(URLQueryItem(name: "timings", value: "1")) }
@@ -1423,17 +1476,114 @@ protocol SegmentTranscriber {
     })
     private var speech: SpeechHello? { daemon.speechInstance.map { _ in SpeechHello() } }
 
-    func hello() async throws {
+    func hello(timeout: TimeInterval? = nil) async throws {
         let previous = pendingHello
         let send = Task {
-            try await previous?.value
-            try await sendHello(first: previous == nil)
+            _ = await previous?.result
+            try Task.checkCancellation()
+            let isFirst = !self.hasAttemptedInitialHello
+            self.hasAttemptedInitialHello = true
+            try await sendHello(first: isFirst, timeout: timeout)
         }
         pendingHello = send
-        try await send.value
+        try await withTaskCancellationHandler {
+            try await send.value
+        } onCancel: {
+            send.cancel()
+        }
     }
 
-    private func sendHello(first: Bool) async throws {
+    private func runHelloWithinDeadline(timeout: TimeInterval, deadline: ContinuousClock.Instant) async throws {
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        guard remaining > .zero else { throw URLError(.timedOut) }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { @MainActor in
+                try await self.hello(timeout: timeout)
+            }
+            group.addTask {
+                try await Task.sleep(for: remaining)
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
+
+    /// Runs the periodic `hello()` heartbeat with bounded exponential backoff on transient daemon
+    /// stalls and defers fatal exit while audio playback is active, strictly bounded by
+    /// `helloPolicy.playbackDeferCap`.
+    func runHeartbeat(
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        onFatalFailure: @escaping @MainActor (Error) async -> Void
+    ) async {
+        var consecutiveFailures = 0
+        var backoff = helloPolicy.initialBackoff
+        var playbackDeferDeadline: ContinuousClock.Instant?
+        var deferredError: Error?
+        while !Task.isCancelled {
+            var wait = consecutiveFailures == 0 ? helloPolicy.heartbeatInterval : backoff
+            if let deadline = playbackDeferDeadline {
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                if remaining <= .zero {
+                    await onFatalFailure(deferredError ?? URLError(.timedOut))
+                    return
+                }
+                wait = min(wait, remaining)
+            }
+            do { try await sleep(wait) }
+            catch { return }
+            if Task.isCancelled { return }
+            let requestTimeout: TimeInterval
+            if let deadline = playbackDeferDeadline {
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                if remaining <= .zero {
+                    await onFatalFailure(deferredError ?? URLError(.timedOut))
+                    return
+                }
+                let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
+                requestTimeout = min(helloPolicy.timeout, max(0.01, seconds))
+            } else {
+                requestTimeout = helloPolicy.timeout
+            }
+            do {
+                if let deadline = playbackDeferDeadline {
+                    try await runHelloWithinDeadline(timeout: requestTimeout, deadline: deadline)
+                } else {
+                    try await hello(timeout: requestTimeout)
+                }
+                consecutiveFailures = 0
+                backoff = helloPolicy.initialBackoff
+                playbackDeferDeadline = nil
+                deferredError = nil
+            } catch where Daemon.isCancellation(error) {
+                return
+            } catch where Daemon.isRetryableTransportError(error) {
+                consecutiveFailures += 1
+                if consecutiveFailures < helloPolicy.maxConsecutiveFailures {
+                    if consecutiveFailures > 1 {
+                        backoff = min(helloPolicy.maxBackoff, backoff * 2)
+                    }
+                    continue
+                }
+                if playing {
+                    let deadline = playbackDeferDeadline ?? (ContinuousClock.now + helloPolicy.playbackDeferCap)
+                    playbackDeferDeadline = deadline
+                    deferredError = error
+                    if ContinuousClock.now.duration(to: deadline) > .zero {
+                        backoff = min(helloPolicy.maxBackoff, backoff * 2)
+                        continue
+                    }
+                }
+                await onFatalFailure(error)
+                return
+            } catch {
+                await onFatalFailure(error)
+                return
+            }
+        }
+    }
+
+    private func sendHello(first: Bool, timeout: TimeInterval? = nil) async throws {
         let status = microphonePermission()
         if status != "granted" { close(.microphonePermission); await daemon.drainSpeechFinishes() }
         if first && status == "not-determined" {
@@ -1453,7 +1603,7 @@ protocol SegmentTranscriber {
         struct Welcome: Decodable { let `protocol`: String? }
         let (data, response): Daemon.Response
         do {
-            (data, response) = try await daemon.request("voice/listener/hello", body: JSONEncoder().encode(body), timeout: armed == nil ? 5 : 15)
+            (data, response) = try await daemon.request("voice/listener/hello", body: JSONEncoder().encode(body), timeout: timeout ?? helloPolicy.timeout)
         } catch URLError.timedOut where armed != nil {
             // Keep the pipe grant and let the next scheduled heartbeat renew it.
             return
@@ -1724,6 +1874,31 @@ protocol SegmentTranscriber {
         return true
     }
 
+    func nextDirective(revision: inout String?, formStream: String?) async throws -> Daemon.Response {
+        while true {
+            try Task.checkCancellation()
+            // A pause acknowledgement may retry while storage recovers. An active
+            // microphone must close on failure, including a tap draining its last frames.
+            let paused = current?.mic == nil && !draining.contains { $0.mic != nil }
+            let currentRevision = revision
+            let poll = Task { [daemon, currentRevision, formStream, weak self] in
+                try await daemon.directive(revision: currentRevision, formStream: formStream, microphonePaused: paused) { [weak self] in
+                    (self?.dictationOpen ?? 0, self?.dictationSeq ?? 0)
+                }
+            }
+            directivePoll = poll
+            let response = await poll.result
+            directivePoll = nil
+            if poll.isCancelled {
+                // The input changed while the poll was pending. Recheck capture before opening.
+                revision = nil
+                continue
+            }
+            do { return try response.get() }
+            catch URLError.timedOut where armed != nil || playback.busy { continue }
+        }
+    }
+
     func run() async throws {
         playback.changed = { [weak self] in self?.wakeDirectivePoll() }
         playback.began = { [weak self] id, receipt in
@@ -1750,10 +1925,10 @@ protocol SegmentTranscriber {
         }
         try await hello()
         let heartbeat = Task {
-            while !Task.isCancelled {
-                try await Task.sleep(for: .seconds(10))
-                do { try await hello() }
-                catch { close(.shutdown); await daemon.drainSpeechFinishes(); exit(1) }
+            await runHeartbeat { _ in
+                self.close(.shutdown)
+                await self.daemon.drainSpeechFinishes()
+                exit(1)
             }
         }
         defer { heartbeat.cancel(); close(.shutdown) }
@@ -1763,25 +1938,7 @@ protocol SegmentTranscriber {
         var revision: String?
         var formStream: String?
         while true {
-            // A pause acknowledgement may retry while storage recovers. An active
-            // microphone must close on failure, including a tap draining its last frames.
-            let paused = current?.mic == nil && !draining.contains { $0.mic != nil }
-            let poll = Task { [daemon, revision, formStream, weak self] in
-                try await daemon.directive(revision: revision, formStream: formStream, microphonePaused: paused) { [weak self] in
-                    (self?.dictationOpen ?? 0, self?.dictationSeq ?? 0)
-                }
-            }
-            directivePoll = poll
-            let response = await poll.result
-            directivePoll = nil
-            if poll.isCancelled {
-                // The input changed while the poll was pending. Recheck capture before opening.
-                revision = nil
-                continue
-            }
-            let (data, http): Daemon.Response
-            do { (data, http) = try response.get() }
-            catch URLError.timedOut where armed != nil { continue }
+            let (data, http) = try await nextDirective(revision: &revision, formStream: formStream)
             let next = try JSONDecoder().decode(Directive.self, from: data)
             formStream = next.formCapture?.stream
             if let current {

@@ -12,13 +12,16 @@ import { Hono } from "hono";
 
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { newFixtureSupervisor } from "./helpers/voice-supervisor.ts";
 import { nativeVoiceListener } from "../src/main/voice-listener.ts";
 import { ensureToken } from "../src/server/auth.ts";
 import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { setVoiceConfig } from "../src/server/voice/config.ts";
 import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
+import { VoiceSpeechManager } from "../src/server/voice/speech.ts";
 import { VOICE_LISTENER_PROTOCOL_VERSION, voiceStateOff } from "../src/shared/voice.ts";
+import { VOICE_SPEECH_DEFAULT_NEURAL } from "../src/shared/voice-speech.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Swift uses its minor version to distinguish a listener without the desktop hold pipe.
@@ -1891,5 +1894,180 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.deepEqual(await closed, [1, null]);
     assert.deepEqual(events.filter(e => e.endsWith(" 1")), ["opened 1", "stopped 1", "released microphone 1"]);
     assert.deepEqual(posted, []);
+  });
+
+  it("an unarmed native listener completes an active spoken reply across a 3.5-second daemon stall without restarting", { timeout: 45_000 }, async t => {
+    ensureNativeStateLockAddon();
+    const speechHome = tempDir("listener-stall-speech-");
+    t.after(() => rmSync(speechHome, { recursive: true, force: true }));
+    const supervisor = newFixtureSupervisor("shell");
+    const previousShellKey = process.env.MISSION_VOICE_SHELL_PUBLIC_KEY;
+    Object.assign(process.env, supervisor.daemonEnv);
+    t.after(() => {
+      if (previousShellKey === undefined) delete process.env.MISSION_VOICE_SHELL_PUBLIC_KEY;
+      else process.env.MISSION_VOICE_SHELL_PUBLIC_KEY = previousShellKey;
+    });
+
+    const instance = supervisor.newInstance();
+    let lastDirectiveKey = "";
+    const pendingPolls: ServerResponse[] = [];
+    const currentDirective = () => {
+      const speak = speech.speak(instance);
+      const key = speech.directiveKey || "idle";
+      return {
+        key,
+        body: JSON.stringify({ revision: key, capture: false, inputDevice: "built-in", roster: [], ...(speak && { speak }) }),
+      };
+    };
+    const flushPolls = () => {
+      const { key, body } = currentDirective();
+      if (key === lastDirectiveKey) return;
+      lastDirectiveKey = key;
+      while (pendingPolls.length > 0) {
+        const res = pendingPolls.shift()!;
+        if (!res.writableEnded && !res.destroyed) res.end(body);
+      }
+    };
+    const speech = new VoiceSpeechManager({
+      directory: join(speechHome, "voice"),
+      now: () => performance.now(),
+      changed: flushPolls,
+      target: () => ({ instance, voice: { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } }),
+      synthesizer: {
+        warm() {},
+        stop() {},
+        synthesize: async () => ({ wav: new Uint8Array([1, 2, 3, 4]), durationMs: 11_000 }),
+      },
+    });
+    t.after(() => speech.dispose());
+    assert.equal(speech.supervised(instance, "started", supervisor.proof(instance, "started")), "accepted");
+
+    const listenerIds = new Set<string>();
+    const diagnostics: string[] = [];
+    let helloCount = 0;
+    let stalledHello = false;
+    let recoveredHelloAfterStall = false;
+    let startedAt = 0;
+    let endedAttempts = 0;
+    let completionResult: string | undefined;
+    let stallUntil = 0;
+
+    const server = createServer(async (req, res) => {
+      const url = new URL(req.url!, "http://localhost");
+      assert.equal(req.headers["x-harness-token"], "fixture");
+      assert.equal(req.headers["x-mission-voice-instance"], instance);
+      const listenerId = req.headers["x-voice-listener-id"];
+      if (typeof listenerId === "string") listenerIds.add(listenerId);
+
+      if (url.pathname === "/voice/listener/directive") {
+        const { key, body } = currentDirective();
+        const rev = url.searchParams.get("revision");
+        if (rev === null || rev !== key) {
+          lastDirectiveKey = key;
+          res.end(body);
+        } else {
+          pendingPolls.push(res);
+        }
+        return;
+      }
+
+      if (url.pathname.endsWith("/audio")) {
+        const id = url.pathname.split("/")[4]!;
+        const wav = speech.audio(id, instance);
+        if (!wav) { res.writeHead(404).end(); return; }
+        res.writeHead(200, { "content-type": "audio/wav" }).end(Buffer.from(wav));
+        return;
+      }
+
+      let body = "";
+      for await (const chunk of req) body += chunk;
+
+      if (url.pathname === "/voice/listener/hello") {
+        helloCount++;
+        // The first periodic 10 s heartbeat arrives while unarmed playback is actively running.
+        // Stall it for 3.5 s and fail transiently with 503 so the listener must retry without exiting.
+        if (startedAt > 0 && !stalledHello) {
+          stalledHello = true;
+          stallUntil = Date.now() + 3_500;
+          await delay(3_500);
+          res.writeHead(503).end();
+          return;
+        }
+        if (stalledHello) recoveredHelloAfterStall = true;
+        res.end(JSON.stringify({ accepted: true, protocol: VOICE_LISTENER_PROTOCOL_VERSION }));
+        return;
+      }
+
+      if (url.pathname.endsWith("/events")) {
+        const id = url.pathname.split("/")[4]!;
+        const event = JSON.parse(body) as { type: "started" | "ended" | "part-ended"; outcome?: "finished" | "stopped" | "failed" };
+        if (event.type === "started") {
+          startedAt = Date.now();
+          assert.equal(speech.event(id, instance, "started"), "accepted");
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (event.type === "ended") {
+          endedAttempts++;
+          // First completion attempt arrives during the active 3.5 s daemon stall; delay until
+          // the stall clears and return 503 so Playback.confirmEnd retries cleanly.
+          if (endedAttempts === 1) {
+            const waitMs = Math.max(2_000, stallUntil - Date.now());
+            await delay(waitMs);
+            res.writeHead(503).end();
+            return;
+          }
+          completionResult = speech.event(id, instance, "ended", event.outcome ?? "finished");
+          res.end(JSON.stringify({ ok: completionResult === "accepted" }));
+          return;
+        }
+      }
+      res.end("{}");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+
+    // Spawn the real compiled unarmed Swift listener (no MISSION_VOICE_HOLD_PIPE).
+    const child = spawn(join(dir, "listener"), [], {
+      env: {
+        ...process.env,
+        MISSION_VOICE_DAEMON_URL: "http://127.0.0.1:" + address.port,
+        MISSION_VOICE_LISTENER_INSTANCE: instance,
+        MISSION_VOICE_TOKEN_FILE: join(dir, "token"),
+        MISSION_VOICE_MODEL_DIR: dir,
+        VOICE_FIXTURE_PERMISSION: "granted",
+        VOICE_FIXTURE_PLAYBACK_MS: "11500",
+      },
+    });
+    const initialPid = child.pid;
+    assert.ok(initialPid && initialPid > 0, "native listener must have a valid OS pid");
+    createInterface({ input: child.stderr }).on("line", line => diagnostics.push(line));
+    const closed = once(child, "close");
+    t.after(async () => {
+      child.kill();
+      await closed;
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    });
+
+    await until(() => helloCount >= 2 && pendingPolls.length >= 1, "unarmed native listener startup and directive poll", 10_000);
+    const job = speech.open("audition", "Build finished cleanly.", null)!;
+    assert.ok(job);
+    await until(() => job.state === "speaking", "unarmed native listener to start active spoken playback", 10_000);
+    await until(() => stalledHello, "periodic heartbeat to arrive during active unarmed playback", 15_000);
+    await until(() => job.state === "finished" && recoveredHelloAfterStall,
+      "unarmed listener to complete active reply and recover heartbeat across the 3.5 s daemon stall", 15_000);
+
+    assert.equal(child.pid, initialPid, "listener must retain its exact OS process identity");
+    assert.equal(child.exitCode, null, "listener must stay alive without exiting during daemon stall");
+    assert.equal(child.signalCode, null);
+    assert.equal(listenerIds.size, 1, "all hellos, polls, and playback events must come from the same listener instance");
+    assert.ok(endedAttempts >= 2, `completion report should retry across the stall, got ${endedAttempts} attempt(s)`);
+    assert.equal(completionResult, "accepted", "daemon VoiceSpeechManager must accept the completion report");
+    assert.equal(job.state, "finished");
+    assert.equal(speech.listenerFailure, null, "no speech_stop_unconfirmed may be raised");
+    assert.equal(diagnostics.filter(line => line.includes("Microphone access denied")).length, 0);
   });
 });

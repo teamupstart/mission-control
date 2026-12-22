@@ -16,6 +16,12 @@ type HoldEdge = { session: string; press: number } & (
 /** At most this many listener stderr lines reach daemon.log in one window; the rest are counted. */
 export const LISTENER_LOG_LINES_PER_WINDOW = 30;
 export const LISTENER_LOG_WINDOW_MS = 10_000;
+/**
+ * Brief grace before terminating a listener on `VOICE_SPEECH_STOP_UNCONFIRMED`.
+ * Prevents a transient daemon stall that clears right as an in-flight `ended` POST drains
+ * from killing and restarting a healthy listener.
+ */
+export const VOICE_LISTENER_UNCONFIRMED_GRACE_MS = 2_000;
 
 /**
  * Forwards every listener stderr line to daemon.log under a `voice-listener` prefix, so a lost
@@ -52,6 +58,7 @@ export class VoiceListener {
 
   private launching?: Promise<void>;
   private unconfirmed = false;
+  private unconfirmedTimer?: NodeJS.Timeout;
   private replacement = 0;
 
   constructor(private readonly launch: (directory: string) => ChildProcess | Promise<ChildProcess>, private readonly log = logMain,
@@ -74,16 +81,33 @@ export class VoiceListener {
       state.model.backend === "fluidaudio" && permitted ? state.model.directory : null;
     const unconfirmed = state.capabilities?.listener?.code === VOICE_SPEECH_STOP_UNCONFIRMED;
     if (!this.closed && unconfirmed && !this.unconfirmed) {
-      this.replacement++;
-      this.terminate();
+      this.scheduleUnconfirmedTermination();
+    } else if (!unconfirmed) {
+      this.clearUnconfirmedTimer();
     }
     this.unconfirmed = unconfirmed;
     if (this.closed || directory === this.directory) return;
     this.directory = directory;
     this.restarts = 0;
     clearTimeout(this.retry);
+    this.clearUnconfirmedTimer();
     if (this.child) this.terminate();
     else this.start();
+  }
+
+  private clearUnconfirmedTimer() {
+    clearTimeout(this.unconfirmedTimer);
+    this.unconfirmedTimer = undefined;
+  }
+
+  private scheduleUnconfirmedTermination() {
+    this.clearUnconfirmedTimer();
+    this.unconfirmedTimer = setTimeout(() => {
+      this.unconfirmedTimer = undefined;
+      if (this.closed || !this.unconfirmed) return;
+      this.replacement++;
+      this.terminate();
+    }, VOICE_LISTENER_UNCONFIRMED_GRACE_MS);
   }
 
   private start(): void {
@@ -127,6 +151,7 @@ export class VoiceListener {
         (spawnError ? ` error=${spawnError}` : ""));
       clearTimeout(this.stopping);
       this.stopping = undefined;
+      this.clearUnconfirmedTimer();
       this.child = null;
       if (!this.directory || this.closed) return;
       if (directory !== this.directory) { this.start(); return; }
@@ -153,6 +178,7 @@ export class VoiceListener {
   async stop(): Promise<void> {
     this.closed = true;
     clearTimeout(this.retry);
+    this.clearUnconfirmedTimer();
     this.terminate();
     await this.launching;
     await this.exited;

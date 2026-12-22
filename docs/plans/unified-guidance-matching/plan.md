@@ -207,7 +207,7 @@ In `Jenkinsfile` and the image build, stage verified content before packaging, k
 
 **Pinned release lifetime.** Alongside the new default, retain every verified release for at least 72 hours after the last serving instance stops issuing new snapshots on it. A very old release can have a brand-new snapshot. Bind each snapshot to its original start and expiry. A pinned request can resume checks, score the current task or fetch a body against that exact index and digest without starting another window. Phase 2 owns retention across successive deployments. Phase 3 enforces pin identity and Phase 6 tests reuse through expiry.
 
-**In place, not side by side.** Nobody depends on version 1, so nothing is built to run beside it or migrate from it. There is no second tool, capability negotiation, retained old catalog, alias, preview flag or payload comparison. `get_guidance`, `search`, `get`, `get_inherited` and `list_versions` keep their names. `match` and the `level` filter in `search` go away with folder-name matching. `schema_version` moves from 1 to 2 only so a mismatched reader and index fail with a clear error.
+**In place, not side by side.** Nobody depends on version 1, so nothing is built to run beside it or migrate from it. There is no second tool, capability negotiation, retained old catalog, alias or payload comparison. `get_guidance`, `search`, `get`, `get_inherited` and `list_versions` keep their names. `match` and the `level` filter in `search` go away with folder-name matching. `schema_version` moves from 1 to 2 only so a mismatched reader and index fail with a clear error.
 
 **Order.** Content ships before the server that reads it, because Phase 3 deletes the only code that reads the old content.
 
@@ -219,9 +219,9 @@ In `Jenkinsfile` and the image build, stage verified content before packaging, k
 
 Today's Mission Control ignores reply fields it does not know (`ShapingResultSchema` in `src/shared/shaping.ts`), so it should keep receiving guidance between Phases 3 and 6. Matches will be rougher, and nothing is returned while the model is unavailable, because the only global node is still a scaffold. Phase 3 tests this.
 
-**Opt-in.** A setting in the integration's manifest opts it in to saved choices, evidence and the catalog review. It is off unless the manifest sets it, and it replaces the preview flag that new features normally need. Enable exactly one guidance selector per integration. Merge identical rules across releases only if every repository keeps its own release attribution. Leave the independent router, unrelated selectors and flat facts enabled. Do not change GitHub settings or secrets as part of planning.
+**Two switches.** A preview feature flag in Mission Control covers setup review and cached dispatch. A setting in the integration's manifest opts that integration in to saved choices, evidence and the catalog review, and is off unless the manifest sets it. Both must be on. With either off, Mission Control behaves as today and does not apply saved choices. The server needs neither switch. Enable exactly one guidance selector per integration. Merge identical rules across releases only if every repository keeps its own release attribution. Leave the independent router, unrelated selectors and flat facts enabled. Do not change GitHub settings or secrets as part of planning.
 
-**Rollback.** Roll the server back by deploying the previous verified image. After Phase 6, switch the guidance integration off before rolling back past the Phase 3 image, because the older server cannot honor saved choices. On the client, switch the integration off and discard its disk cache before downgrading. Leave `.agents/guidance-decisions.json` and `.agents/repo-facts.json` intact. When the integration is switched on again, the same saved choices apply.
+**Rollback.** Roll the server back by deploying the previous verified image. After Phase 6, switch the guidance integration off before rolling back past the Phase 3 image, because the older server cannot honor saved choices. On the client, switch off the flag or the integration and discard its disk cache before downgrading. Leave `.agents/guidance-decisions.json` and `.agents/repo-facts.json` intact. When both switches are on again, the same saved choices apply.
 
 ## 7. Verification before rollout
 
@@ -249,7 +249,7 @@ Today's Mission Control ignores reply fields it does not know (`ShapingResultSch
 - **Reconciliation with the standards plans (Jordan, 2026-12-21 and 2026-12-22).** These decisions win over earlier wording in this section.
   - IDs are folder paths, worked out by the build. Nobody types them. A renamed folder is a new node, and setup asks again. There is no rename history.
   - A saved choice for an ID that is gone stays in the file with a warning. Setup removes it only after confirmation. A newer setup review ends the local snapshot.
-  - Nobody uses version 1. Update it in place, build no compatibility work and delete the old code in Phase 3. This replaces the compatibility order, preview flag and legacy rollback of earlier revisions.
+  - Nobody uses version 1. Update it in place, build no compatibility work and delete the old code in Phase 3. This replaces the compatibility order and legacy rollback of earlier revisions. The preview flag stays, beside the manifest's opt-in setting.
   - Phase 1 merged with slashless IDs and aliases. Phase 1b corrects it.
   - One hand-tagged release, v1.0.0, carries the new format. The standards work follows as `[minor]` releases on the same index. `standards:` is allowed on curated and global nodes. `get_guidance` replies carry no standards.
   - All 48 scaffolds are rewritten in the breaking change.

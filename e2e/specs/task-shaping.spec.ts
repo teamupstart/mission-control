@@ -119,12 +119,14 @@ function recordedUserTurns(daemon: DaemonHandle): string[] {
 /**
  * The daemon's worktree occupancy check refusing on a loaded host: it found a process that was
  * exiting as it listed them (`src/server/worktrees/occupancy.ts`, "cwd listing omitted N ps-listed
- * PID"), so it would not release or acquire the worktree. That exact refusal is the only error the
- * relaunch below retries; anything else, a 409 for another reason included, fails the test.
+ * PID"), so it would not release or acquire the worktree. That exact refusal is the only failure the
+ * relaunch below retries; anything else, a 409 for another reason or a launch that fell back to the
+ * backlog for another reason, fails the test.
  */
+const OCCUPANCY_REFUSAL = /native worktree (release refused|acquisition outcome is unknown)[^]*cwd listing omitted \d+ ps-listed PIDs?/;
+
 function isOccupancyRefusal(error: unknown): boolean {
-  return error instanceof Error
-    && /native worktree (release refused|acquisition outcome is unknown)[^]*cwd listing omitted \d+ ps-listed PIDs?/.test(error.message);
+  return error instanceof Error && OCCUPANCY_REFUSAL.test(error.message);
 }
 
 function sessionRail(page: Page, title: string): Locator {
@@ -414,11 +416,15 @@ test("a slow shaper still launches and shows Context degraded, and a redispatch 
   // the worktree can fail the same way releasing it can on a loaded host (see above): the task then
   // lands back in the backlog with the reason on its card, and the operator launches it again.
   const launched = async (): Promise<string | null> => {
-    const current = (await api<Array<{ id: string; status: string; sessionId: string | null }>>(daemon, "/api/tasks"))
+    const current = (await api<Array<{ id: string; status: string; sessionId: string | null; error?: string | null; launchFailure?: unknown }>>(daemon, "/api/tasks"))
       .find((entry) => entry.id === task.id);
     if (current?.status === "running" && current.sessionId !== firstSession) return current.sessionId;
-    if (current?.status === "backlog") {
-      // Only the occupancy refusal is expected here; any other error is a real failure.
+    // Back in the backlog with no recorded failure is the moment before the launch starts. With one,
+    // launch again only if it is the occupancy refusal; any other launch failure is a real failure.
+    if (current?.status === "backlog" && (current.launchFailure || current.error)) {
+      if (!OCCUPANCY_REFUSAL.test(current.error ?? "")) {
+        throw new Error(`the relaunch failed for a reason other than the occupancy refusal: ${current.error ?? "(no reason recorded)"}`);
+      }
       await api(daemon, `/api/tasks/${task.id}/dispatch`, { overrideDisabled: true }).catch((error: unknown) => {
         if (!isOccupancyRefusal(error)) throw error;
       });

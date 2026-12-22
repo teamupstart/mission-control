@@ -2694,8 +2694,9 @@ The **Runs** tab reads a run on **the pipeline it was authored on** - the same S
 stages and End the Pipeline view draws, with a live status on every member. Reviewers show
 queued, reviewing, passed, or changes requested; Checks show their corresponding command
 state, and a queued Check's tooltip says how long it has been queued and whether it waits for a
-free check slot or for the run's other CodeRabbit review. A Check still queued when its round stopped
-reads **Not started** and says it will not start. Click a settled reviewer or Command tile to select that node's result in the review
+free check slot or for the run's other CodeRabbit review. A Check queued in a run that is blocked or
+waiting stays **Queued** and says it is held until the run resumes. One still queued when its round
+ended reads **Not started** and says it will not start. Click a settled reviewer or Command tile to select that node's result in the review
 worklist below. A single-member stage header does the same; a multi-member stage keeps the
 choice on each member so the pointer target is unambiguous. Session actions stay in their own
 section because they report a lifecycle rather than a verdict. <kbd>↑</kbd> and <kbd>↓</kbd>

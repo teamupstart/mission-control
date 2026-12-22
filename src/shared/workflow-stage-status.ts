@@ -600,22 +600,31 @@ export function queuedCheckSentence(slot: WorkflowCheckSlot, waitedMs: number | 
 }
 
 /**
- * Whether a check still queued in `submissionId` can actually start: only while the run and that
- * round are both running. A round that failed, was cancelled or was replaced leaves its queued
- * attempts as they were, and nothing will ever start them, so a chip that kept saying "waiting
- * for a slot" would describe a wait that cannot end.
+ * What can become of a check that is queued in `submissionId`.
+ *
+ * - `waiting`: the run and the round are both running, so it starts when a slot is free.
+ * - `held`: the run is open but not running (blocked on a round limit, waiting on the session),
+ *   and its round has not ended. The queued attempt is untouched and starts if the run resumes.
+ * - `stopped`: the run is over or the round is terminal, so nothing will ever start it.
  */
-export function queuedCheckCanStart(
+export type QueuedCheckFate = "waiting" | "held" | "stopped";
+
+export function queuedCheckFate(
   detail: Pick<WorkflowRunDetail, "run" | "submissions">,
   submissionId: string | null,
-): boolean {
-  return detail.run.status === "running"
-    && detail.submissions.find((submission) => submission.id === submissionId)?.status === "running";
+): QueuedCheckFate {
+  const round = detail.submissions.find((submission) => submission.id === submissionId)?.status;
+  if (!round || ["completed", "cancelled", "failed"].includes(round) || !workflowRunIsOpen(detail.run.status)) return "stopped";
+  return detail.run.status === "running" && round === "running" ? "waiting" : "held";
 }
 
-/** What a Command that was still queued when its round stopped says: it will not start. */
+/** What a Command that was still queued when its round ended says: it will not start. */
 export const STOPPED_QUEUED_CHECK_SENTENCE =
   "This check was still queued when its round stopped, so it will not start. Open the run details to see why the round stopped.";
+
+/** What a Command queued in a run that is open but not running says: it starts if the run resumes. */
+export const HELD_QUEUED_CHECK_SENTENCE =
+  "This check is queued, but its run is not running right now, so it is held. It starts, in the order it asked, once the run resumes and a check slot is free. Open the run details to see what the run is waiting for.";
 
 /** How long a Command has been queued, in the two coarsest units that matter at this scale. */
 export function queuedWaitLabel(ms: number): string {
@@ -639,15 +648,15 @@ export function checkStatus(
   slot: WorkflowCheckSlot | null = null,
   /** How long a queued Command has waited so far, when the caller knows its launch time. */
   waitedMs: number | null = null,
-  /** False when the round the check queued in has stopped; see `queuedCheckCanStart`. */
-  canStart = true,
+  /** What can become of a queued check; see `queuedCheckFate`. */
+  fate: QueuedCheckFate = "waiting",
 ): PipelineStatus {
   const degraded = outcome ? CHECK_OUTCOME_STATUSES[outcome] : null;
   if (degraded) return degraded;
   if (raw === "queued" && slot) {
-    return canStart
-      ? { tone: "waiting", label: "Queued", tooltip: queuedCheckSentence(slot, waitedMs) }
-      : { tone: "waiting", label: "Not started", tooltip: STOPPED_QUEUED_CHECK_SENTENCE };
+    if (fate === "stopped") return { tone: "waiting", label: "Not started", tooltip: STOPPED_QUEUED_CHECK_SENTENCE };
+    if (fate === "held") return { tone: "waiting", label: "Queued", tooltip: HELD_QUEUED_CHECK_SENTENCE };
+    return { tone: "waiting", label: "Queued", tooltip: queuedCheckSentence(slot, waitedMs) };
   }
   if (unverifiedWarning && outcome === "passed") {
     return { tone: "passed", label: "Passed with warning", warned: true,
@@ -955,12 +964,12 @@ export function stageMemberStatus(
   carried: InheritedPass | null,
   outcome: WorkflowCheckOutcome | null,
   actionState: SessionActionProgress | null,
-  queuedCanStart = true,
+  queuedFate: QueuedCheckFate = "waiting",
 ): PipelineStatus {
   if (carried) return carriedStatus(carried.roundLabel);
   if (member.kind === "session_action") return sessionActionStatus(raw, actionState?.wait ?? null);
   if (member.kind === "check") {
-    return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null, null, queuedCanStart);
+    return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null, null, queuedFate);
   }
   return reviewerStatus(raw);
 }
@@ -995,7 +1004,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
   const excluded = new Set(disabledWorkflowMembers(detail.run));
   const statuses = nodeStatusesForSubmission(detail, submission.id);
-  const queuedCanStart = queuedCheckCanStart(detail, submission.id);
+  const queuedFate = queuedCheckFate(detail, submission.id);
   const stages = pipeline.stages.map((stage, index): StageWalkStage => {
     const members = stageMembers(stage).map((member): StageWalkMember => {
       const nodeId = member.nodeId;
@@ -1009,7 +1018,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
         ? sessionActionProgress(attempt)
         : null;
       const raw = nodeId ? statuses[nodeId] : undefined;
-      const status = stageMemberStatus(member, raw, carried, outcome, actionState, queuedCanStart);
+      const status = stageMemberStatus(member, raw, carried, outcome, actionState, queuedFate);
       return {
         member,
         node: nodeId ? nodes.get(nodeId) : undefined,
@@ -1268,7 +1277,7 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
     const status = attempt.sessionAction || node?.kind === "session_action"
       ? sessionActionStatus(attempt.state, sessionActionProgress(attempt)?.wait ?? null)
       : outcome || node?.kind === "check" ? checkStatus(raw, outcome?.status ?? null, false, slot, null,
-        queuedCheckCanStart(detail, selectedSubmission(detail, null)?.id ?? null)) : reviewerStatus(raw);
+        queuedCheckFate(detail, selectedSubmission(detail, null)?.id ?? null)) : reviewerStatus(raw);
     return member(attempt.nodeId, attempt.persona?.name ?? attempt.sessionAction?.name
       ?? (slot ? checkLabel(slot) : "Recorded stage"), slot, {
       status, attempt, outcome, carried: null, prior: undefined, progress: memberProgress(status, outcome, attempt, false),

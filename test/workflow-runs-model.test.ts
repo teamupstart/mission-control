@@ -26,7 +26,7 @@ import {
   carriedStatus,
   checkOutcomeOf,
   checkStatus,
-  queuedCheckCanStart,
+  queuedCheckFate,
   checkStatusView,
   disabledMemberStatus,
   disabledStatusFor,
@@ -606,24 +606,34 @@ test("a queued check says what it is waiting for, by slot", () => {
   assert.match(checkStatus("queued", null, false, "lint", 12_000).tooltip ?? "", /^Queued for 12s so far\. /);
   assert.match(checkStatus("queued", null, false, "test", 3 * 3_600_000 + 5 * 60_000).tooltip ?? "", /^Queued for 3h 5m so far\. /);
   assert.match(checkStatus("queued", null, false, "coderabbit", 90_000).tooltip ?? "", /^Queued for 1m so far\. Waiting for this run's other CodeRabbit review/);
-  // A round that stopped never starts its queued check, so the chip must not promise a slot.
-  const stopped = checkStatus("queued", null, false, "test", 60_000, false);
+  // A round that ended never starts its queued check, so the chip must not promise a slot.
+  const stopped = checkStatus("queued", null, false, "test", 60_000, "stopped");
   assert.equal(stopped.label, "Not started");
   assert.match(stopped.tooltip ?? "", /will not start/);
   assert.doesNotMatch(stopped.tooltip ?? "", /free check slot|Settings > Workflows/);
+  // A check held with a blocked run keeps its Queued chip and says it starts if the run resumes.
+  const held = checkStatus("queued", null, false, "test", 60_000, "held");
+  assert.equal(held.label, "Queued");
+  assert.match(held.tooltip ?? "", /not running right now.*once the run resumes/);
+  assert.doesNotMatch(held.tooltip ?? "", /will not start/);
   // Without a slot there is nothing true to add.
   assert.deepEqual(checkStatus("queued"), { tone: "waiting", label: "Queued" });
 });
 
-test("a queued check can start only while its run and round are both running", () => {
+test("a queued check is waiting, held with its run, or stopped for good", () => {
   const detail = (run: string, round: string) => ({
     run: { status: run }, submissions: [{ id: "s1", status: round }],
-  }) as unknown as Parameters<typeof queuedCheckCanStart>[0];
-  assert.equal(queuedCheckCanStart(detail("running", "running"), "s1"), true);
-  assert.equal(queuedCheckCanStart(detail("running", "failed"), "s1"), false);
-  assert.equal(queuedCheckCanStart(detail("blocked", "running"), "s1"), false);
-  assert.equal(queuedCheckCanStart(detail("running", "running"), "other"), false);
-  assert.equal(queuedCheckCanStart(detail("running", "running"), null), false);
+  }) as unknown as Parameters<typeof queuedCheckFate>[0];
+  assert.equal(queuedCheckFate(detail("running", "running"), "s1"), "waiting");
+  // A blocked run is open and can resume (a round grant, a reattach), and its round has not ended.
+  assert.equal(queuedCheckFate(detail("blocked", "running"), "s1"), "held");
+  assert.equal(queuedCheckFate(detail("waiting_for_session", "running"), "s1"), "held");
+  // A round that ended, a run that is over, or a round that is not there never starts it.
+  assert.equal(queuedCheckFate(detail("running", "failed"), "s1"), "stopped");
+  assert.equal(queuedCheckFate(detail("blocked", "failed"), "s1"), "stopped");
+  assert.equal(queuedCheckFate(detail("cancelled", "running"), "s1"), "stopped");
+  assert.equal(queuedCheckFate(detail("running", "running"), "other"), "stopped");
+  assert.equal(queuedCheckFate(detail("running", "running"), null), "stopped");
 });
 
 test("a check that never ran says so, and is never laundered into Passed", () => {

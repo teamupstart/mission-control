@@ -391,8 +391,11 @@ test("questions, plan decisions, reports, replies and session-control requests r
   // Answer now is the snoozed question's dialog default, so the keyboard presses it.
   const answerNow = snoozedCard.getByRole("button", { name: "Answer now" });
   await expect.soft(answerNow).toHaveAttribute("data-dialog-default", "true");
-  await answerNow.focus();
-  await page.keyboard.press("ControlOrMeta+Enter");
+  await test.step("Cmd+Enter presses the snoozed question's Answer now: the question reopens in To answer", async () => {
+    await answerNow.focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(list.getByRole("option").filter({ hasText: "This legacy first paragraph" })).toBeVisible({ timeout: 10_000 });
+  });
 
   // After waking, select the reopened question in the active list and verify its full descriptive link.
   const reopenedRow = list.getByRole("option").filter({ hasText: "This legacy first paragraph" });

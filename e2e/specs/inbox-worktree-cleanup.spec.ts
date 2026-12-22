@@ -306,11 +306,13 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   });
   await questionInput.click();
   await expect(inbox.getByRole("button", { name: "Clean up selected (2)" })).toBeEnabled();
-  await dashboard.keyboard.press("ControlOrMeta+Enter");
-  await dashboard.waitForTimeout(600);
-  expect(cleanupPosts, "an empty question box must not reach Clean up selected").toEqual([]);
-  expect(existsSync(completedWt)).toBe(true);
-  expect(existsSync(orphanWt)).toBe(true);
+  await test.step("Cmd+Enter in the EMPTY cleanup question box removes nothing (no cleanup request, both worktrees remain)", async () => {
+    await dashboard.keyboard.press("ControlOrMeta+Enter");
+    await dashboard.waitForTimeout(600);
+    expect(cleanupPosts, "an empty question box must not reach Clean up selected").toEqual([]);
+    expect(existsSync(completedWt)).toBe(true);
+    expect(existsSync(orphanWt)).toBe(true);
+  });
   await expect(table).toBeVisible();
   await questionInput.fill("What is in notes.md and scratch.txt?");
   await expect(askButton).toBeEnabled();
@@ -349,11 +351,13 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   await expect(questionInput).toHaveValue("What is in notes.md and scratch.txt?");
 
   // Now submit via Cmd+Enter inside the textarea against the real daemon.
-  await questionInput.press("ControlOrMeta+Enter");
-  // The typed question was submitted (the card leaves To answer below), and nothing was removed.
-  expect(cleanupPosts).toEqual([]);
-  expect(existsSync(completedWt)).toBe(true);
-  expect(existsSync(orphanWt)).toBe(true);
+  await test.step("Cmd+Enter in the TYPED cleanup question box submits the question and removes nothing", async () => {
+    await questionInput.press("ControlOrMeta+Enter");
+    // The typed question was submitted (the card leaves To answer below), and nothing was removed.
+    expect(cleanupPosts).toEqual([]);
+    expect(existsSync(completedWt)).toBe(true);
+    expect(existsSync(orphanWt)).toBe(true);
+  });
 
   // Card leaves To answer immediately and InboxSplitView advances to the sibling report.
   await expect(table).toHaveCount(0);
@@ -472,12 +476,14 @@ test("live worktree cleanup inbox card triages, answers questions read-only, cle
   await shoot(dashboard, "10-clean-up-selected-focused-light");
   await fetch(`${daemon.baseURL}/api/ui/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ skin: "orca-dark" }) });
   await expect(cleanUp).toBeFocused();
-  await dashboard.keyboard.press("ControlOrMeta+Enter");
-  await expect(cardAlert).toHaveCount(0, { timeout: 30_000 });
-  await expect(table.getByRole("row").filter({ hasText: "Ship billing webhooks" })).toHaveCount(0, { timeout: 30_000 });
-  await expect(table.getByRole("row").filter({ hasText: "orphan-local" })).toHaveCount(0, { timeout: 30_000 });
-  expect(existsSync(completedWt)).toBe(false);
-  expect(existsSync(orphanWt)).toBe(false);
+  await test.step("Cmd+Enter presses Clean up selected (2): both checked worktrees leave the table and the disk", async () => {
+    await dashboard.keyboard.press("ControlOrMeta+Enter");
+    await expect(cardAlert).toHaveCount(0, { timeout: 30_000 });
+    await expect(table.getByRole("row").filter({ hasText: "Ship billing webhooks" })).toHaveCount(0, { timeout: 30_000 });
+    await expect(table.getByRole("row").filter({ hasText: "orphan-local" })).toHaveCount(0, { timeout: 30_000 });
+    expect(existsSync(completedWt)).toBe(false);
+    expect(existsSync(orphanWt)).toBe(false);
+  });
   // Remaining removable items: registered-dirty + mystery-folder (2). Active task stays locked.
   await expect(inbox.getByRole("button", { name: "Clean up all flagged (2)" })).toBeEnabled();
 

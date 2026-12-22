@@ -78,6 +78,54 @@ test("the sweep crosses the strict threshold once, session work clears and resta
   assert.equal(state.reads, 0);
 });
 
+test("a manual repair stop withdraws and returns via session-only upserts", () => {
+  const { state, projector } = fixture();
+  const run: WorkflowRunSummary = { ...state.run, status: "waiting_for_session", resumptionPolicy: "manual" };
+  state.run = projector.stamp(run);
+  assert.equal(state.run.attention?.need, "owed");
+  const stop = state.run.attention;
+
+  state.session.state = "working";
+  projector.sessionChanged(state.session.id);
+  assert.equal(projector.present(run).attention, null);
+  projector.tick();
+  state.session.state = "idle";
+  projector.sessionChanged(state.session.id);
+
+  assert.deepEqual(state.events.map(summary => summary.attention), [null, stop]);
+  assert.ok(state.events.every(summary => summary.updatedAt === run.updatedAt));
+});
+
+test("starting defers workflow attention and the idle transition begins a new stall interval", t => {
+  thresholdOverride(t)(100);
+  const { state, projector } = fixture();
+  const running: WorkflowRunSummary = { ...state.run, status: "running" };
+  const manual: WorkflowRunSummary = {
+    ...running, id: "manual-repair", status: "waiting_for_session", resumptionPolicy: "manual",
+  };
+  state.now = 200;
+  state.session.state = "starting";
+  assert.equal(projector.stamp(running).attention, null);
+  assert.equal(projector.stamp(manual).attention, null);
+
+  state.now += 1000;
+  projector.tick();
+  assert.equal(state.events.length, 0);
+  const idleAt = state.now;
+  state.session.state = "idle";
+  projector.sessionChanged(state.session.id);
+  assert.equal(projector.present(manual).attention?.need, "owed");
+  assert.equal(projector.present(running).attention, null);
+
+  state.now = idleAt + 100;
+  projector.tick();
+  assert.deepEqual(state.events.map(run => run.attention?.need), ["owed"]);
+  state.now++;
+  projector.tick();
+  assert.deepEqual(state.events.map(run => run.attention?.need), ["owed", "stall"]);
+  assert.equal(projector.present(running).attention?.since, idleAt);
+});
+
 test("a hard stop carries the exact recovery offer and avoids repeat detail reads", () => {
   const { state, detail, projector } = fixture();
   const choices = recoveryChoicesFor(detail);

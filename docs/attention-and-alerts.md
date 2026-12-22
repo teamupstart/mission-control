@@ -698,6 +698,9 @@ offers **Retry the failed call**. The same card contributes to the Away digest.
 
 **Dismiss** hides just this stop. **Remind me later** moves it to Snoozed, where **Show now**
 brings it back. When anyone moves the run, the card disappears or updates to the next stop.
+Starting work also withdraws a manual resubmission reminder. It returns if the session stops
+and the same run still needs resubmission. Explicit decisions and hard stops stay visible
+while the session works.
 For a parked run, Idle's **In your Inbox** opens the visible card. Turning off **Workflow runs**,
 dismissing the stop or snoozing it also hides that link. The same stop stays out of **Stuck**
 and Idle's **Stalled** section so it cannot ask twice. You can still open the run in **Runs**.
@@ -706,10 +709,12 @@ Other idle work keeps its own rules.
 In **Settings > Inbox**, the workflow stall threshold defaults to 15 minutes. Choose a whole
 number from 5 to 240. Time the session spends working does not count toward a stall.
 
-**Workflow desktop alerts** in the same panel defaults to **Off**. **Hard blocks** includes
-blocked and failed runs, repeated review failures, uncertain deliveries, Inspector enablement
-and waits that need your action. **Hard blocks and stalls** also alerts when a run stalls.
-The dashboard applies this preference while `workflow-inbox-cards` is on. The Away digest
+**Workflow desktop alerts** in the same panel defaults to **Off**. **Hard blocks** alerts for
+blocked and failed runs with a live stop and waits that need your action.
+**Hard blocks and stalls** also alerts when a run stalls. The dashboard closes a workflow
+notification when its stop clears or changes. When an older daemon omits the verdict,
+workflow transitions and parked stalls use their legacy alerts. This preference applies while
+`workflow-inbox-cards` is on. The Away digest
 lists each open Workflow runs card with its workflow, session and cause, even with desktop
 alerts off. Hiding the category, dismissing a stop or snoozing it removes it from that list.
 Buffered waits still appear as history when no open card represents them. You can change the

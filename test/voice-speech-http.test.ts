@@ -25,7 +25,10 @@ import { act, app, applyFeatureFlagIntent, capture, cards, home, listenerId, pos
 import { VoiceStateStore } from "../src/server/voice/state.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
 import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_LOCAL_HOLDS_FLAG, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
-import { VOICE_INSTANCE_HEADER, VOICE_SPEECH_DEFAULT_NEURAL } from "../src/shared/voice-speech.ts";
+import {
+  VOICE_INSTANCE_HEADER, VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_DEFAULT_NEURAL,
+  VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS,
+} from "../src/shared/voice-speech.ts";
 
 Object.assign(process.env, fixtureSupervisorEnv);
 
@@ -286,7 +289,7 @@ test("timers request a stop, only the capture owner logs playback-time utterance
   assert.deepEqual(await (await holder.request("/voice/utterances", capture("Steve playing"))).json(), { accepted: false });
   assert.equal((await readHeard())[0]?.rule, "while-speaking");
   assert.equal((await readHeard())[0]?.text, "Steve playing");
-  t.mock.timers.tick(5000);
+  t.mock.timers.tick(VOICE_SPEECH_CONFIRM_LIMIT_MS);
   assert.equal(store.state().mode, "unavailable");
   assert.equal(store.state().capabilities.listener?.reason, "the listener did not confirm that speech had stopped");
   await other.hello();
@@ -559,7 +562,7 @@ test("auditions have two waiting places and receive terminal failures if the hol
   assert.deepEqual(store.state().speech.lastAudition, { id: waiting[1], state: "stopped" });
   await post("/api/voice/speech/stop", { id: playing });
   await expectBusy(); // There is room, but the holder already has a Stop directive.
-  t.mock.timers.tick(4999);
+  t.mock.timers.tick(VOICE_SPEECH_CONFIRM_LIMIT_MS - 1);
   assert.deepEqual(store.state().speech.lastAudition, { id: waiting[1], state: "stopped" });
   t.mock.timers.tick(1);
   assert.deepEqual(store.state().speech.lastAudition, { id: waiting[0], state: "failed" });
@@ -636,7 +639,7 @@ test("an unconfirmed stop keeps its recovery code while spoken replies are off",
   assert.deepEqual((await holder.poll()).speak, { id: playing, stop: true });
   const output = () => store.state().capabilities["speech-output"];
   assert.equal(output()?.code, "speech_playback_off", "the stop is still within its confirmation deadline");
-  t.mock.timers.tick(5000); // The holder never confirms silence.
+  t.mock.timers.tick(VOICE_SPEECH_CONFIRM_LIMIT_MS); // The holder never confirms silence.
   const unconfirmed = { available: false, code: "speech_stop_unconfirmed", reason: "the listener did not confirm that speech had stopped" };
   assert.deepEqual(output(), unconfirmed, "the recovery code outranks the operator's switch");
   assert.deepEqual(store.state().capabilities.listener, unconfirmed);
@@ -701,7 +704,7 @@ test("confirmation before its deadline advances the queue and late confirmation 
   t.mock.method(performance, "now", Date.now);
   const holder = player();
   await holder.announce();
-  for (const elapsed of [4999, 5000, 5001]) {
+  for (const elapsed of [VOICE_SPEECH_CONFIRM_LIMIT_MS - 1, VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_CONFIRM_LIMIT_MS + 1]) {
     await holder.hello();
     const id = await audition();
     await holder.event(id, "started");
@@ -712,7 +715,7 @@ test("confirmation before its deadline advances the queue and late confirmation 
     assert.equal(queued.state, "preparing");
     assert.equal(store.speech.held, true);
     assert.equal((await holder.event(id, "ended")).status, 200);
-    if (elapsed < 5000) {
+    if (elapsed < VOICE_SPEECH_CONFIRM_LIMIT_MS) {
       assert.equal(queued.state, "ready");
       assert.equal((await holder.poll()).speak.id, queued.id);
       await holder.event(queued.id, "ended");
@@ -2005,7 +2008,7 @@ test("a stalled scratch removal and its retry cannot block another launch's sign
   assert.deepEqual(exited, started);
 });
 
-test("start timeout at 2000 ms and stop-confirmation failure at 5000 ms keep capture off until the holder ends", async t => {
+test("start timeout and stop-confirmation failure keep capture off until the holder ends", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const holder = player();
   await holder.announce();
@@ -2018,7 +2021,7 @@ test("start timeout at 2000 ms and stop-confirmation failure at 5000 ms keep cap
     return directive.speak;
   };
 
-  t.mock.timers.tick(1999);
+  t.mock.timers.tick(VOICE_SPEECH_START_LIMIT_MS - 1);
   assert.equal(job.state, "ready");
   const speak = await pollWhileHeld();
   assert.equal(speak.id, id);
@@ -2029,7 +2032,7 @@ test("start timeout at 2000 ms and stop-confirmation failure at 5000 ms keep cap
   const stop = { id, stop: true };
   assert.deepEqual(await pollWhileHeld(), stop);
 
-  t.mock.timers.tick(4999);
+  t.mock.timers.tick(VOICE_SPEECH_CONFIRM_LIMIT_MS - 1);
   const late = await holder.event(id, "started");
   assert.equal(late.status, 409);
   assert.deepEqual(await late.json(), { ok: false, speak: stop });
@@ -2057,16 +2060,16 @@ test("a start report checks the elapsed deadline even before the timer callback 
   t.mock.method(performance, "now", Date.now);
   const holder = player();
   await holder.announce(); await holder.hello();
-  for (const elapsed of [1999, 2000, 2001]) {
+  for (const elapsed of [VOICE_SPEECH_START_LIMIT_MS - 1, VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_START_LIMIT_MS + 1]) {
     const id = await audition();
     t.mock.timers.setTime(Date.now() + elapsed);
     assert.equal(store.speech.live?.state, "ready"); // setTime leaves the timer callback pending.
     const start = await holder.event(id, "started");
-    assert.equal(start.status, elapsed < 2000 ? 200 : 409);
-    assert.deepEqual(await start.json(), elapsed < 2000 ? { ok: true } : { ok: false, speak: { id, stop: true } });
+    assert.equal(start.status, elapsed < VOICE_SPEECH_START_LIMIT_MS ? 200 : 409);
+    assert.deepEqual(await start.json(), elapsed < VOICE_SPEECH_START_LIMIT_MS ? { ok: true } : { ok: false, speak: { id, stop: true } });
     const directive = await holder.poll();
     assert.equal(directive.capture, false);
-    if (elapsed < 2000) assert.equal(store.speech.live?.state, "speaking");
+    if (elapsed < VOICE_SPEECH_START_LIMIT_MS) assert.equal(store.speech.live?.state, "speaking");
     else {
       assert.equal(store.speech.live?.state, "stopping");
       assert.deepEqual(directive.speak, { id, stop: true });
@@ -2083,7 +2086,7 @@ test("a holder poll serves Stop at the elapsed deadline before the timer runs", 
   const holder = player();
   await holder.announce(); await holder.hello();
   const id = await audition();
-  steady += 1999;
+  steady += VOICE_SPEECH_START_LIMIT_MS - 1;
   assert.equal((await holder.poll()).speak.kind, "system");
   steady++;
   const expired = await holder.poll();
@@ -2101,7 +2104,7 @@ test("holder confirmation records the same deadline outcome before or after the 
   const holder = player();
   await holder.announce();
   for (const started of [false, true]) {
-    const limit = started ? 10_000 : 2_000;
+    const limit = started ? VOICE_SPEECH_SYSTEM_LIMIT_MS : VOICE_SPEECH_START_LIMIT_MS;
     for (const [elapsed, runTimer] of [[limit - 1, false], [limit, false], [limit + 1, false], [limit, true]] as const) {
       await holder.hello();
       const id = await audition();
@@ -2405,7 +2408,7 @@ test("a late start or a stop before pickup waits for the holder; muting stops As
   const job = store.speech.live!;
   assert.equal(job.state, "ready");
   await post("/api/voice/mute", { muted: false });
-  t.mock.timers.tick(2000);
+  t.mock.timers.tick(VOICE_SPEECH_START_LIMIT_MS);
   await p.event(id, "started");
   assert.equal(job.state, "stopping");
   assert.equal((await p.poll()).capture, false);
@@ -2766,7 +2769,7 @@ test("only the holder can fetch prepared audio, until stopping, completion or th
   await holder.event(id, "ended"); assert.equal((await holder.request(path)).status, 404);
   const next = (await (await holder.request("/api/voice/speech/audition", {})).json()).id;
   const audio = "/voice/speech/jobs/" + next + "/audio";
-  steady += 1999;
+  steady += VOICE_SPEECH_START_LIMIT_MS - 1;
   assert.equal((await holder.request(audio)).status, 200);
   steady++;
   assert.equal((await holder.request(audio)).status, 404);

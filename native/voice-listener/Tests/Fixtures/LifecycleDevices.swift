@@ -8,13 +8,25 @@ import Foundation
 extension Listener {
     @MainActor final class FixtureSpeechPlayer: SpeechPlayer {
         private var ended: ((String) -> Void)?
+        private var finishTask: Task<Void, Never>?
 
         func play(_ content: SpeechContent, started: @escaping () -> Void, ended: @escaping (String) -> Void) throws {
+            finishTask?.cancel()
             self.ended = ended
             started()
+            if let ms = ProcessInfo.processInfo.environment["VOICE_FIXTURE_PLAYBACK_MS"].flatMap(Int.init), ms > 0 {
+                finishTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(ms))
+                    guard !Task.isCancelled, let finish = self?.ended else { return }
+                    self?.ended = nil
+                    finish("finished")
+                }
+            }
         }
 
         func stop() {
+            finishTask?.cancel()
+            finishTask = nil
             let finish = ended
             ended = nil
             finish?("stopped")

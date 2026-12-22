@@ -1780,6 +1780,8 @@ async function shutdown(reason?: "duration"): Promise<void> {
   // relaunch a resident after `stopAll` has closed every session.
   await residentRecovery.stop();
   await sdkSessions.stopAll();
+  // Runs beside the drains below; awaited before the HTTP server and the database close.
+  const stoppingSessionLeftovers = sdkSessions.leftoversStopped;
   // `workflows.stop()` cancels any live check process group and then waits for its attempt to
   // release its provider-authoritative worktree before native maintenance stops.
   await stoppingWorkflows;
@@ -1830,6 +1832,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   await stopModelCatalogs;
   await stoppingHandoffs;
   await stoppingLoopWatchdog;
+  await stoppingSessionLeftovers;
   // Ends the open-ended requests (event and transcript streams, review long-polls), then bounds
   // the rest. An unbounded close held every desktop quit until the shell gave up on this process.
   // See `http-shutdown.ts`.

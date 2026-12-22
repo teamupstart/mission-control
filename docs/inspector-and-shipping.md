@@ -278,13 +278,9 @@ Five things stand in the way of that:
 5. **A secret scrubber** on every outbound string, including the review summary, which is
    the one output rule 4 does not constrain.
 
-**On Codex there is no grant at all, and the GitHub Inspector says so rather than pretending.**
-The five constraints above are enforced by the provider, not asked for in the prompt, and
-`codex exec` cannot express this exact per-tool deny list. Rather than accept a weaker
-grant under the same name, the runner declares it can sandbox none, and the GitHub Inspector hands
-it no tools: a Codex review reads the diff in the prompt and nothing else. That is a
-narrower review - it cannot go and check the caller three files away - and it is the
-honest version of the trade, which is why the panel prints it beside the provider picker.
+**Codex and Gemini GitHub reviews use the supplied diff only.** They receive no repository
+tools and cannot check a caller in another file. The separate [Local Inspector](#local-inspector-preview)
+can use read-only repository tools before the pull request opens.
 
 It never approves or requests changes; it comments. It does not chase comments to
 resolution - it surfaces issues and resolves what later pushes fix.
@@ -589,6 +585,21 @@ workflow reaches a [Local Inspector Command](workflows.md#local-inspector-comman
 Inspector must be on. Both Dry run and Live support local review. Findings go to the author's
 session, and enabled reviews require a verified read-only workload on the submitted checkout.
 Tune the blocking severity, timeout and allowance in **Library > Commands > Local Inspector**.
+
+For [Gemini setup](configuration.md#gemini-local-inspector), use **Open it in Models** on
+the Local review card. Both Settings pages show the same checks without spending tokens.
+
+- A missing or outdated `agy` or missing SDK credentials block local review. Fix the
+  prerequisite or change the transport or provider. Inspector keeps your selection.
+- With `headless`, an empty model cache means account availability is unknown. When the
+  configured model is unavailable, Antigravity uses the account default. Check `agy models`
+  or choose the SDK for an API model ID.
+- An unverified sign-in allows a review. If the last review rejected the login, run
+  `agy acp --login` for headless or update the SDK credentials, then retry in Runs.
+  The warning allows a retry and clears automatically on success. A separate fallback
+  notice can remain.
+- For exhausted quota, check the reset time in Runs and `agy usage` or the API billing
+  limits. Wait for quota or select another model or provider before resubmitting.
 
 The separate [automatic recovery preview](workflows.md#automatic-local-inspector-recovery)
 can use multiple paid calls. Waiting, partial receipts and unresolved evidence all

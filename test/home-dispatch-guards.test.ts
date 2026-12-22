@@ -19,6 +19,7 @@ const {
   "GET /api/tours/voice-practice/preferences": practicePreferences,
   "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
   "GET /api/worktrees/inbox-cleanup/cases": cleanupCases,
+  "GET /api/uploads/:id": uploadThumbnail,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -65,6 +66,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Pin the recovery routes independently so the digest still checks every pre-existing route.
   assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
   assert.equal(cleanupCases, '404 {"error":"Cleanup inspection is disabled"}');
+  // The pasted-screenshot thumbnail route is pinned here so the historical digest still checks every other route.
+  assert.equal(uploadThumbnail, '404 {"error":"no such upload"}');
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");

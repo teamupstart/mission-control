@@ -8,7 +8,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
@@ -98,7 +98,7 @@ test("a pre-feature run row upgrades, reads as nothing-disabled, and round-trips
 });
 
 test("the scoped migration preserves pre-upgrade omissions and unknown failures across reopening", async () => {
-  const { openDb } = await import("../src/server/db.ts");
+  const { CURRENT_DATABASE_SCHEMA_VERSION, openDb } = await import("../src/server/db.ts");
   const { WorkflowStore } = await import("../src/server/workflows/store.ts");
   const store = new WorkflowStore();
   store.setRunDisabledNodes("legacy-run", ["legacy-check"]);
@@ -109,10 +109,27 @@ test("the scoped migration preserves pre-upgrade omissions and unknown failures 
     INSERT INTO workflow_node_attempts
       (id, submission_id, node_id, attempt, state, output_json, input_fingerprint, error, created_at, updated_at)
       VALUES ('legacy-attempt', 'old-submission', 'legacy-check', 1, 'error', '{"timeout":true}', 'old', 'timeout', 1, 2);
+    PRAGMA user_version = 182;
   `);
   closeDb();
+  const backupRoot = join(home, "backups", "database");
+  const backups = () => readdirSync(backupRoot).filter(name => name.startsWith("pre-migration-"));
+  const previousBackups = backups();
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION > 182);
   for (let reopen = 0; reopen < 2; reopen++) {
     const upgraded = openDb();
+    assert.equal(upgraded.prepare("PRAGMA user_version").get()?.user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+    const [backupName] = backups().filter(name => !previousBackups.includes(name));
+    assert.ok(backupName);
+    assert.equal(backups().length, previousBackups.length + 1);
+    const backup = new DatabaseSync(join(backupRoot, backupName), { readOnly: true });
+    try {
+      assert.equal(backup.prepare("PRAGMA user_version").get()?.user_version, 182);
+      assert.equal(backup.prepare("SELECT 1 FROM sqlite_master WHERE name = 'workflow_stage_exceptions'").get(), undefined);
+      assert.equal(backup.prepare("SELECT 1 FROM pragma_table_info('workflow_node_attempts') WHERE name = 'failure_kind'").get(), undefined);
+    } finally {
+      backup.close();
+    }
     const reader = new WorkflowStore();
     assert.deepEqual(reader.getRun("legacy-run")?.disabledNodeIds, ["legacy-check"]);
     assert.equal(reader.getAttempt("legacy-attempt")?.failureKind, null);

@@ -3351,7 +3351,7 @@ export class WorkflowManager {
     const run = this.store.getRun(operation.runId);
     const binding = run && this.store.getBinding(run.bindingId);
     const submission = this.store.getSubmission(operation.submissionId);
-    if (!run || !binding || !submission || this.captureLocks.has(binding.noteKey)
+    if (!run || !binding || !submission || this.captureLocks.has(binding.noteKey) || transferForNote(binding.noteKey)
       || this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
     const reserved = run.status === "capturing" && submission.status === "capturing"
       ? { run, binding, submission }
@@ -12089,12 +12089,15 @@ export class WorkflowManager {
        */
       if (runRow.intentState === "unreadable") {
         const failedAt = Date.now();
-        this.store.setSubmissionState(submission.id, "failed", failedAt);
-        this.store.setRunState(run.id, "blocked", "capture_error", {
-          error: "This run's frozen review intent or canonical criteria could not be read, "
-            + "so there is no trustworthy basis to review against",
-          code: "run_intent_unreadable",
-        }, failedAt);
+        this.store.transact(() => {
+          this.store.setSubmissionState(submission.id, "failed", failedAt);
+          this.liftUnverifiedStageException(submission.id, failedAt);
+          this.store.setRunState(run.id, "blocked", "capture_error", {
+            error: "This run's frozen review intent or canonical criteria could not be read, "
+              + "so there is no trustworthy basis to review against",
+            code: "run_intent_unreadable",
+          }, failedAt);
+        });
         this.store.appendEvent(run.id, "run_intent_unreadable", {
           submissionId: submission.id,
         }, failedAt);
@@ -12296,11 +12299,13 @@ export class WorkflowManager {
         const message = publicationChanged
           ? "The publication changed after evidence was frozen. Start a fresh submission to review the updated checkout."
           : staleReason();
-        this.store.setSubmissionState(submission.id, "failed", Date.now());
-        this.store.setRunState(run.id, "blocked", "stale_capture", {
-          error: message,
-        }, Date.now());
-        this.store.appendEvent(run.id, "capture_stale", { submissionId: submission.id }, Date.now());
+        const now = Date.now();
+        this.store.transact(() => {
+          this.store.setSubmissionState(submission.id, "failed", now);
+          this.liftUnverifiedStageException(submission.id, now);
+          this.store.setRunState(run.id, "blocked", "stale_capture", { error: message }, now);
+          this.store.appendEvent(run.id, "capture_stale", { submissionId: submission.id }, now);
+        });
         this.publishRun(run.id);
         return {
           ok: false,
@@ -12355,10 +12360,7 @@ export class WorkflowManager {
           const message = "The checkout or evidence changed before the exception could run. Start a fresh review.";
           this.store.transact(() => {
             this.store.setSubmissionState(submission.id, "failed", now);
-            const current = this.store.getRun(run.id);
-            this.store.setRunDisabledNodes(run.id, (current?.disabledNodeIds ?? []).filter(id => id !== exception.nodeId), [{
-              kind: "node_enabled", payload: { nodeId: exception.nodeId, requestId: exception.requestId, reason: "scope_changed" },
-            }], now);
+            this.liftUnverifiedStageException(submission.id, now);
             this.store.setRunState(run.id, "blocked", "capture_error", { error: message }, now);
           });
           this.publishRun(run.id);
@@ -13060,8 +13062,12 @@ export class WorkflowManager {
           });
           this.scheduleEvidenceCaptureRepair(submission.id);
         } else {
-          this.store.setSubmissionState(submission.id, "failed", Date.now());
-          this.store.setRunState(run.id, "blocked", phase, detail, Date.now());
+          const now = Date.now();
+          this.store.transact(() => {
+            this.store.setSubmissionState(submission.id, "failed", now);
+            this.liftUnverifiedStageException(submission.id, now);
+            this.store.setRunState(run.id, "blocked", phase, detail, now);
+          });
         }
         this.store.appendEvent(run.id, phase, {
           submissionId: submission.id,
@@ -13110,6 +13116,16 @@ export class WorkflowManager {
         }];
       });
     });
+  }
+
+  private liftUnverifiedStageException(submissionId: string, now: number): void {
+    const exception = this.store.stageExceptionForSubmission(submissionId);
+    if (!exception || exception.liftedAt !== undefined) return;
+    const run = this.store.getRun(exception.runId);
+    if (!run) return;
+    this.store.setRunDisabledNodes(run.id, (run.disabledNodeIds ?? []).filter(id => id !== exception.nodeId), [{
+      kind: "node_enabled", payload: { nodeId: exception.nodeId, requestId: exception.requestId, reason: "scope_changed" },
+    }], now);
   }
 
   private captureIsActive(runId: string, submissionId: string): boolean {
@@ -13417,8 +13433,8 @@ export class WorkflowManager {
     return true;
   }
 
-  private resumeStageExceptions(includeInterrupted = false): void {
-    for (const submissionId of this.store.pendingStageExceptions(includeInterrupted)) {
+  private resumeStageExceptions(): void {
+    for (const submissionId of this.store.pendingStageExceptions()) {
       const operation = this.store.stageExceptionForSubmission(submissionId);
       if (operation) this.queueStageException(operation);
     }
@@ -13428,7 +13444,7 @@ export class WorkflowManager {
     this.publishHandoffs.tick();
     this.attention.tick();
     this.engine.start();
-    this.resumeStageExceptions(true);
+    this.resumeStageExceptions();
     this.recoverSessionActions();
     // A run blocked as `session_lost` before this daemon started - by the restart that brought
     // it here, or by a build that blocked on the first sample - is re-checked now that

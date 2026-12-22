@@ -309,11 +309,13 @@ test("manager startup preserves prepared packets and makes every surviving send 
 type ScopedRoundOptions = {
   optional?: boolean; finding?: boolean; proof?: "judge" | "check"; publication?: boolean;
   target?: "judge" | "command"; proofFirst?: boolean; actionBeforePublication?: boolean;
+  parallelPublication?: boolean;
   checkout?: ReturnType<typeof gitCheckout>;
+  session?: { registry: InstanceType<typeof Registry>; binding: { sessionId: string | null } };
 };
 
 function scopedGraph({ optional = true, proof = "judge", publication = false, target: targetKind = "judge",
-  proofFirst = false, actionBeforePublication = false }: ScopedRoundOptions = {}): PublishedWorkflowGraph {
+  proofFirst = false, actionBeforePublication = false, parallelPublication = false }: ScopedRoundOptions = {}): PublishedWorkflowGraph {
   const member = { id: "p", position: { x: 100, y: 0 }, optionalForRecovery: optional };
   const target: PublishedWorkflowGraph["nodes"][number] = targetKind === "judge"
     ? { ...member, kind: "persona", persona: snapshot }
@@ -345,10 +347,12 @@ function scopedGraph({ optional = true, proof = "judge", publication = false, ta
     edges: [
       { ...graph.edges[0]!, target: first.id },
       graph.edges[2]!,
-      { id: "first-pass", source: first.id, sourcePort: "pass", target: last.id, targetPort: "activate" },
+      parallelPublication
+        ? { id: "parallel-proof", source: "session", sourcePort: "submitted", target: last.id, targetPort: "activate" }
+        : { id: "first-pass", source: first.id, sourcePort: "pass", target: last.id, targetPort: "activate" },
       { id: "proof-fail", source: "proof", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
       publication
-        ? { id: "last-pass", source: last.id, sourcePort: "pass", target: actionBeforePublication ? "checkpoint" : "pr", targetPort: "activate" }
+        ? { id: "last-pass", source: parallelPublication ? first.id : last.id, sourcePort: "pass", target: actionBeforePublication ? "checkpoint" : "pr", targetPort: "activate" }
         : { id: "last-pass", source: last.id, sourcePort: "pass", target: "end", targetPort: "terminal" },
       ...(actionBeforePublication ? [{ id: "checkpoint-pr", source: "checkpoint", sourcePort: "complete" as const,
         target: "pr", targetPort: "activate" as const }] : []),
@@ -371,9 +375,9 @@ function gitCheckout() {
 async function seedScopedRound(t: TestContext, name: string, options: ScopedRoundOptions) {
   const store = new WorkflowStore();
   const checkout = options.checkout ?? gitCheckout();
-  const registry = new Registry();
-  const sessionId = `session-${name}`;
-  registry.applyDiscovery([{
+  const registry = options.session?.registry ?? new Registry();
+  const sessionId = options.session?.binding.sessionId ?? `session-${name}`;
+  if (!options.session) registry.applyDiscovery([{
     syntheticId: sessionId, agent: "claude", name, nameSource: "process", cwd: checkout.cwd,
     gitBranch: null, gitRoot: checkout.cwd, repoRoot: checkout.cwd, pid: 93, tty: `tty-${name}`,
     terminals: [], startedAt: 1, agentSessionId: `conversation-${name}`,
@@ -385,6 +389,7 @@ async function seedScopedRound(t: TestContext, name: string, options: ScopedRoun
   const binding = store.insertBinding({
     id: `binding-${name}`, workflowVersionId: versionId, noteKey, sessionId, sessionAgent: "claude", sessionName: name,
     sessionCwd: checkout.cwd, sessionRepoRoot: checkout.cwd, triggerMode: "manual", deliveryMode: "preview",
+    ...(options.session ? { repoRoot: checkout.cwd } : {}),
     maxRepairRounds: 1, now: 99,
   });
   const runId = `run-${name}`;
@@ -475,7 +480,7 @@ test("the manager restarts an accepted exception in its reserved round without a
   assert.throws(() => store.reserveStageException(operation, store.getRun(runId)!, `trigger-${runId}`));
   const restartStore = new WorkflowStore();
   assert.deepEqual(restartStore.stageExceptionForRequest(runId, operation.requestId), operation);
-  assert.deepEqual(restartStore.pendingStageExceptions(true), [operation.submissionId]);
+  assert.deepEqual(restartStore.pendingStageExceptions(), [operation.submissionId]);
 
   let reviewCalls = 0;
   const manager = new WorkflowManager(registry, restartStore, {
@@ -487,7 +492,7 @@ test("the manager restarts an accepted exception in its reserved round without a
   t.after(() => manager.stop());
   manager.start();
   await waitFor(() => restartStore.getRun(runId)?.status === "completed", 8_000);
-  assert.deepEqual(restartStore.pendingStageExceptions(true), []);
+  assert.deepEqual(restartStore.pendingStageExceptions(), []);
   assert.equal(restartStore.getSubmission(operation.submissionId)?.status, "completed");
   assert.deepEqual(restartStore.getRun(runId)?.disabledNodeIds, ["p"]);
   assert.equal(restartStore.getRun(runId)?.maxRepairRounds, 2);
@@ -497,6 +502,51 @@ test("the manager restarts an accepted exception in its reserved round without a
   assert.ok(events.includes("capture_interrupted"));
   assert.ok(events.includes("capture_resumed"));
   assert.equal(reviewCalls, 1);
+});
+
+test("an interrupted sibling reservation resumes when the shared capture lock clears", async (t) => {
+  const first = await seedScopedStop(t, "scoped-lock-first");
+  const checkout = gitCheckout();
+  t.after(() => rmSync(checkout.cwd, { recursive: true, force: true }));
+  first.registry.upsertTask(mkTask({
+    id: "scoped-lock-task", status: "running", sessionId: first.binding.sessionId, repoRoot: first.cwd,
+    worktreePath: first.cwd,
+    extraRepos: [{ repoRoot: checkout.cwd, worktreePath: checkout.cwd, branch: null, provider: "git",
+      worktreeLeaseId: null, baseSha: null, prUrl: null, prState: null, mergedAt: null }],
+  }));
+  const second = await seedScopedStop(t, "scoped-lock-second", { checkout, session: first });
+  const operations = [reserveScopedRerun(first), reserveScopedRerun(second)];
+  const release = deferred();
+  const captures: string[] = [];
+  const manager = new WorkflowManager(first.registry, first.store, {
+    resumptionIntervalMs: 25,
+    readContextRaw: async (...args) => {
+      captures.push(args[1].id);
+      await release.promise;
+      return readWorkflowContextRaw(...args);
+    },
+    compactContext: async raw => fallbackWorkflowContext(raw, null),
+    engine: scopedEngine(),
+  });
+  t.after(async () => {
+    release.resolve();
+    await manager.stop();
+  });
+  manager.start();
+  await waitFor(() => captures.length > 0, 8_000);
+  assert.equal(first.binding.noteKey, second.binding.noteKey);
+  assert.equal(captures.length, 1);
+  const deferredOperation = operations.find(operation => first.store.getRun(operation.runId)?.currentPhase === "capture_interrupted");
+  assert.ok(deferredOperation);
+  assert.equal(first.store.getSubmission(deferredOperation.submissionId)?.status, "failed");
+  release.resolve();
+  await waitFor(() => operations.every(operation => first.store.getRun(operation.runId)?.status === "completed"), 30_000);
+  assert.deepEqual(new Set(captures), new Set([first.binding.id, second.binding.id]));
+  for (const operation of operations) {
+    assert.equal(first.store.getSubmission(operation.submissionId)?.status, "completed");
+    assert.equal(first.store.listEvents(operation.runId).filter(event => event.kind === "capture_resumed").length, 1);
+    assert.equal(first.store.listEvents(operation.runId).filter(event => event.kind === "repair_rounds_granted").length, 1);
+  }
 });
 
 const operatorHeaders = { host: "127.0.0.1:7317", "content-type": "application/json" };
@@ -776,6 +826,33 @@ test("checkout changes after acceptance fail the reserved rerun and lift the sco
   }
 });
 
+for (const phase of ["capture_error", "stale_capture"] as const) {
+  test(`a reserved exception is lifted after terminal ${phase} before freshness can be verified`, async (t) => {
+    const fixture = await seedScopedStop(t, `scoped-early-${phase}`);
+    const { store, registry, runId } = fixture;
+    const operation = reserveScopedRerun(fixture);
+    const manager = new WorkflowManager(registry, store, {
+      readContextRaw: async (...args) => {
+        if (phase === "capture_error") throw new Error("Checkout is no longer available");
+        return readWorkflowContextRaw(...args);
+      },
+      boundaryChanged: async () => "checkout path",
+      compactContext: async raw => fallbackWorkflowContext(raw, null),
+      engine: scopedEngine(),
+    });
+    t.after(() => manager.stop());
+    manager.start();
+    await waitFor(() => store.getRun(runId)?.currentPhase === phase, 30_000);
+    assert.equal(store.getSubmission(operation.submissionId)?.status, "failed");
+    assert.deepEqual(store.getRun(runId)?.disabledNodeIds, []);
+    assert.equal(typeof store.stageExceptionForRequest(runId, operation.requestId)?.liftedAt, "number");
+    assert.deepEqual(store.listAttempts(operation.submissionId), []);
+    assert.deepEqual(store.listEvents(runId).find(event => event.kind === "node_enabled")?.payload, {
+      nodeId: operation.nodeId, requestId: operation.requestId, reason: "scope_changed",
+    });
+  });
+}
+
 for (const publication of [false, true]) {
   test(`a scoped rerun blocks ${publication ? "publication" : "completion"} without remaining proof`, async (t) => {
     const fixture = await seedScopedStop(t, `scoped-check-${publication}`, { publication, proof: "check" });
@@ -841,6 +918,47 @@ test("an earned verdict unlocks publication and both downstream packets disclose
   assert.equal(packet?.kind, "session_action");
   assert.equal(packet.state, "prepared");
   assert.match(packet.payload, /Reduced coverage · Reviewer was skipped by the operator after round 2\./);
+});
+
+test("publication waits for a pending reviewer after a scoped skip reaches its action", async (t) => {
+  const fixture = await seedScopedStop(t, "scoped-parallel-publication", { publication: true, parallelPublication: true });
+  const { store, runId, failedId } = fixture;
+  const engine = new WorkflowEngine(store, undefined, scopedEngine());
+  t.after(() => engine.stop());
+  engine.start();
+  const { submissionId } = reserveScopedRerun(fixture);
+  const prior = store.getSubmission(failedId)!;
+  store.updateSubmissionCapture(submissionId, { context: prior.context, evidence: prior.evidence });
+  engine.activateSubmission(submissionId);
+  await waitFor(() => store.latestAttemptForNode(submissionId, "pr")?.state === "waiting"
+    || store.getRun(runId)?.status === "blocked");
+  assert.equal(store.latestAttemptForNode(submissionId, "pr")?.state, "waiting");
+  assert.partialDeepStrictEqual(store.runDetail(runId)?.coverage, { counts: { earned: 1, skipped: 1 } });
+});
+
+test("a completed reviewer remains genuine proof when disabled before the next prompt", async (t) => {
+  const fixture = await seedScopedStop(t, "scoped-earned-then-disabled");
+  const { store, runId, failedId } = fixture;
+  const prompts: string[] = [];
+  const engine = new WorkflowEngine(store, undefined, scopedEngine(prompt => prompts.push(prompt)));
+  t.after(() => engine.stop());
+  engine.start();
+  const { submissionId } = reserveScopedRerun(fixture);
+  const prior = store.getSubmission(failedId)!;
+  store.updateSubmissionCapture(submissionId, { context: prior.context, evidence: prior.evidence });
+  store.setRunDisabledNodes(runId, []);
+  store.insertAttempt({ id: "earned-before-disable", submissionId, nodeId: "p", attempt: 1,
+    state: "queued", persona: snapshot, inputFingerprint: "earned", now: Date.now() });
+  assert.ok(store.claimAttempt("earned-before-disable", "claude", "fake", Date.now()));
+  store.finishAttempt("earned-before-disable", { state: "completed", verdict: {
+    verdict: "pass", summary: "verified", approvalDetails: { reason: "reviewed", evidence: [] }, confidence: 1,
+  } });
+  store.setRunDisabledNodes(runId, ["p"]);
+  engine.activateSubmission(submissionId);
+  await waitFor(() => store.getRun(runId)?.status === "completed");
+  assert.equal(prompts.length, 1);
+  assert.doesNotMatch(prompts[0]!, /omitted-workflow-members/);
+  assert.partialDeepStrictEqual(store.runDetail(runId)?.coverage, { omitted: [], counts: { earned: 2 } });
 });
 
 test("a carried verdict unlocks publication and the scoped omission survives continuation through completion", async (t) => {

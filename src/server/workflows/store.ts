@@ -6095,7 +6095,10 @@ export class WorkflowStore {
   }
 
   getRun(id: string): WorkflowRun | null {
-    const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
+    return this.parseCurrentRun(this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id));
+  }
+
+  private parseCurrentRun(row: Record<string, unknown> | undefined): WorkflowRun | null {
     if (!row) return null;
     try { return parseWorkflowRunRow(this.withIntentAdoption(row)); } catch (error) { diagnose(error); return null; }
   }
@@ -9668,13 +9671,13 @@ export class WorkflowStore {
       .all(runId).map(row => stageExceptionSchema.parse(JSON.parse(String(row.receipt_json))));
   }
 
-  pendingStageExceptions(includeInterrupted = false): string[] {
+  pendingStageExceptions(): string[] {
     return this.db.prepare(`SELECT x.submission_id FROM workflow_stage_exceptions x
       JOIN workflow_runs r ON r.id = x.run_id
       JOIN workflow_submissions s ON s.id = x.submission_id
       WHERE (r.status = 'capturing' AND s.status = 'capturing')
-         OR (? AND r.status = 'blocked' AND r.current_phase = 'capture_interrupted' AND s.status = 'failed')`)
-      .all(Number(includeInterrupted)).map(row => String(row.submission_id));
+         OR (r.status = 'blocked' AND r.current_phase = 'capture_interrupted' AND s.status = 'failed')`)
+      .all().map(row => String(row.submission_id));
   }
 
   /** Accept the disclosed exclusion, grant and actual capture reservation under one write lock. */
@@ -15127,15 +15130,22 @@ export class WorkflowStore {
 
   runDetail(id: string): WorkflowRunDetail | null {
     const summary = this.runSummary(id);
-    const run = this.getRun(id);
-    if (!summary || !run) return null;
+    if (!summary) return null;
+    const row = this.db.prepare(`SELECT r.*,
+      (SELECT json_group_array(json(x.receipt_json) ORDER BY x.rowid)
+        FROM workflow_stage_exceptions x WHERE x.run_id = r.id) AS stage_exception_receipts,
+      (SELECT s.repository_probe_json FROM workflow_submissions s WHERE s.run_id = r.id
+        ORDER BY s.round DESC, s.segment DESC LIMIT 1) AS latest_repository_probe
+      FROM workflow_runs r WHERE r.id = ?`).get(id);
+    const run = this.parseCurrentRun(row);
+    if (!row || !run) return null;
     const binding = this.getBinding(run.bindingId);
     const version = this.getWorkflowVersionById(run.workflowVersionId);
     if (!binding) return null;
     const submissions = this.listSubmissions(id);
     const attempts = this.listAttemptsForRun(id);
     const offenders = repeatOffenders(submissions, attempts);
-    const stageExceptions = this.stageExceptions(id);
+    const stageExceptions = stageExceptionSchema.array().parse(JSON.parse(String(row.stage_exception_receipts)));
     const coverage = workflowCoverage({ version, submissions, attempts, stageExceptions });
     const events = this.listEventPage(id);
     const llmCalls = this.listLlmCallPage(id);
@@ -15203,7 +15213,7 @@ export class WorkflowStore {
       attempts,
       stageExceptions,
       ...(stageExceptions.length || coverage?.omitted.length ? { coverage } : {}),
-      stageExceptionFreshnessKnown: !!this.submissionForRepositoryProbe(submissions.at(-1)?.id ?? "")?.probeEvidence,
+      stageExceptionFreshnessKnown: !!readRepositoryProbeEvidence(row.latest_repository_probe),
       receipts: this.listReceiptsForRun(id),
       deliveries: this.listDeliveries(id),
       events: events.items,

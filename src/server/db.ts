@@ -591,7 +591,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 181: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
 //      status index, and nullable `ensemble_runs.work_stream_id` launch context).
 // 182: Ordinary worktree cleanup requests and their ordered per-target receipts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 182;
+// 183: Run-scoped stage exception receipts and nullable execution failure classification.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 183;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

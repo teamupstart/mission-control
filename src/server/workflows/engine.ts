@@ -872,7 +872,6 @@ export class WorkflowEngine {
         if (target.kind === "session_action") {
           const latest = this.store.latestAttemptForNode(submission.id, target.id);
           if (latest && latest.state !== "cancelled") continue;
-          if (target.action.completion.kind === "pull_request" && this.blockUnverifiedException(submission, version)) return;
           activatedActions.push(target.id);
           continue;
         }
@@ -993,6 +992,7 @@ export class WorkflowEngine {
         }
         const first = ordered[0];
         if (first && first.kind === "session_action") {
+          if (first.action.completion.kind === "pull_request" && this.blockUnverifiedException(submission, version)) return;
           const previous = this.store.latestAttemptForNode(submission.id, first.id);
           const attempt = this.store.insertAttempt({
             id: randomUUID(),
@@ -1487,8 +1487,11 @@ export class WorkflowEngine {
     const reviewContext = { ...context.data, evidence: reviewEvidence };
     const citations = frozenPersonaCitations(reviewEvidence,
       new Set(images.map(image => image.id)));
-    const omissions = version.graph.nodes.filter(isVerdictNode).filter(member => disabledWorkflowMembers(run).includes(member.id))
-      .map(member => ({ id: member.id, name: verdictAuthor(member) }));
+    const coverage = submission.segment === 0
+      ? workflowCoverage({ version, submissions: [submission], attempts: this.store.listAttempts(submission.id) })
+      : workflowCoverage({ version, stageExceptions: this.store.stageExceptions(run.id),
+        submissions: this.store.listSubmissions(run.id), attempts: this.store.listAttemptsForRun(run.id) });
+    const omissions = coverage?.omitted.map(({ nodeId, name }) => ({ id: nodeId, name })) ?? [];
     const renderPrompt = (evidenceNotes: "full" | "brief") => buildPersonaPrompt(
       node.persona,
       reviewContext,

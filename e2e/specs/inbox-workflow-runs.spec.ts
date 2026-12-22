@@ -792,6 +792,7 @@ test("one scoped exception grants the disclosed round, preserves the sibling and
   const ledger = card(page).getByRole("region", { name: "Stage progress" });
   const skip = ledger.getByRole("button", { name: /^Skip .*build.* and rerun$/i });
   await expect(skip).toBeVisible();
+  await expect(skip).toHaveAccessibleDescription("Queue the disclosed rerun and skip this member for the rest of the run");
   await expect(ledger).toContainText("Starts round 3 and grants one repair round");
   await expect(ledger).toContainText("Reduced coverage");
   await capture(page, "stage-exception-offer");
@@ -847,6 +848,7 @@ test("Library publishes optional recovery policy without changing the run's pinn
   await page.goto(`${daemon.baseURL}/#/library/workflows/${before.version!.workflowId}`);
   const optional = page.getByRole("checkbox", { name: /Optional after execution error for .*build/i });
   await expect(optional).toBeVisible();
+  await expect(optional).toHaveAccessibleDescription("Let an operator skip this member after an eligible execution error");
   const description = page.getByText("Deterministic gate · passes when no command is configured here", { exact: true });
   const descriptionBox = await description.boundingBox();
   const optionBox = await optional.boundingBox();
@@ -867,4 +869,9 @@ test("Library publishes optional recovery policy without changing the run's pinn
   expect(pinned.version?.id).toBe(before.version?.id);
   expect(pinned.version?.graph.nodes.find(node => node.id === "build")).not.toHaveProperty("optionalForRecovery");
   await capture(page, "stage-exception-authoring");
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  await page.getByRole("article").filter({ hasText: /Command · build/i }).click();
+  const graphOptional = page.getByRole("checkbox", { name: "Allow skipping this member after an execution error" });
+  await expect(graphOptional).toBeChecked();
+  await expect(graphOptional).toHaveAccessibleDescription("Let an operator skip this member after an eligible execution error");
 });

@@ -109,8 +109,10 @@ function LedgerMember({ member, actions }: { member: WorkflowLedgerMember; actio
     </div>}
     {skip && <div className="workflow-ledger-failure">
       <p>{skip.explanation}</p>
-      <button type="button" className="btn" disabled={actions.disabled}
-        onClick={() => actions.execute(skip)}>{skip.label}</button>
+      <Tooltip label="Queue the disclosed rerun and skip this member for the rest of the run">
+        <button type="button" className="btn" disabled={actions.disabled}
+          onClick={() => actions.execute(skip)}>{skip.label}</button>
+      </Tooltip>
     </div>}
   </li>;
 }

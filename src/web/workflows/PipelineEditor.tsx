@@ -1204,19 +1204,21 @@ export function PipelineEditor({
                         panel={<>
                           {stageLedger && workflowCards && canAuthorStageException(member) && (
                             <div className="wf-node-review-policy">
-                              <label>
-                                <input type="checkbox" aria-label={`Optional after execution error for ${memberRef}`}
-                                  checked={member.optionalForRecovery === true} disabled={readOnly}
-                                  onChange={event => {
-                                    const checked = event.target.checked;
-                                    apply({ ...pipeline, stages: pipeline.stages.map((candidate, stageIndex) =>
-                                      stageIndex === index && candidate.kind === "evaluation"
-                                        ? { ...candidate, members: candidate.members.map((item, itemIndex) =>
-                                          itemIndex === memberIndex ? { ...item, optionalForRecovery: checked } : item) }
-                                        : candidate) }, checked ? `${label} is optional after an execution error` : `${label} is required`);
-                                  }} />
-                                <span>Optional after execution error</span>
-                              </label>
+                              <Tooltip label="Let an operator skip this member after an eligible execution error">
+                                <label>
+                                  <input type="checkbox" aria-label={`Optional after execution error for ${memberRef}`}
+                                    checked={member.optionalForRecovery === true} disabled={readOnly}
+                                    onChange={event => {
+                                      const checked = event.target.checked;
+                                      apply({ ...pipeline, stages: pipeline.stages.map((candidate, stageIndex) =>
+                                        stageIndex === index && candidate.kind === "evaluation"
+                                          ? { ...candidate, members: candidate.members.map((item, itemIndex) =>
+                                            itemIndex === memberIndex ? { ...item, optionalForRecovery: checked } : item) }
+                                          : candidate) }, checked ? `${label} is optional after an execution error` : `${label} is required`);
+                                    }} />
+                                  <span>Optional after execution error</span>
+                                </label>
+                              </Tooltip>
                             </div>
                           )}
                           {routingOpen && member.kind === "persona" && <>

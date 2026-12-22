@@ -587,11 +587,13 @@ export function WorkflowProperties({
           <h3>{nodeLabel(workflow.draft, selectedNode, personas, sessionActions)}</h3>
           {stageLedger && workflowCards && (selectedNode.kind === "persona" || selectedNode.kind === "check")
             && canAuthorStageException(selectedNode) && (
-            <label>
-              <input type="checkbox" disabled={readOnly} checked={selectedNode.optionalForRecovery === true}
-                onChange={event => replaceNode({ ...selectedNode, optionalForRecovery: event.target.checked })} />
-              Allow skipping this member after an execution error
-            </label>
+            <Tooltip label="Let an operator skip this member after an eligible execution error">
+              <label>
+                <input type="checkbox" disabled={readOnly} checked={selectedNode.optionalForRecovery === true}
+                  onChange={event => replaceNode({ ...selectedNode, optionalForRecovery: event.target.checked })} />
+                Allow skipping this member after an execution error
+              </label>
+            </Tooltip>
           )}
           {selectedNode.kind === "persona" && (
             <>

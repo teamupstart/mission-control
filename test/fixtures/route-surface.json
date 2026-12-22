@@ -525,6 +525,7 @@
   "POST /api/workflow-runs/:id/retry": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflow-runs/:id/set-nodes-disabled": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflow-runs/:id/set-persona-directive": "503 {\"error\":\"Workflow manager unavailable\"}",
+  "POST /api/workflow-runs/:id/skip-stage": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflow-runs/:id/submissions/:submissionId/evidence-readiness/override": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflow-runs/:id/submissions/:submissionId/evidence-readiness/retry": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflow-runs/:id/submissions/:submissionId/evidence-recovery": "503 {\"error\":\"Workflow manager unavailable\"}",

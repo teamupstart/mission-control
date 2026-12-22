@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { sniffRasterImageMimeType } from "@shared/images.ts";
+import { sniffRasterImageMimeType, type RasterImageMimeType } from "@shared/images.ts";
 import { STATE_DIR } from "./config.ts";
 
 /**
@@ -34,6 +34,15 @@ export const UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type ImageExt = "png" | "jpg" | "gif" | "webp";
 
+/** The one place a stored extension and its media type are paired. */
+const IMAGE_EXT_MEDIA_TYPE = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+} as const satisfies Record<ImageExt, RasterImageMimeType>;
+const IMAGE_EXTS = Object.keys(IMAGE_EXT_MEDIA_TYPE) as ImageExt[];
+
 export interface SavedUpload {
   /** Absolute path - the only form worth having, since this gets pasted into a prompt. */
   path: string;
@@ -53,13 +62,8 @@ export interface SavedUpload {
  * relabeling service for arbitrary bytes.
  */
 export function detectImageExt(buf: Uint8Array): ImageExt | null {
-  switch (sniffRasterImageMimeType(buf)) {
-    case "image/png": return "png";
-    case "image/jpeg": return "jpg";
-    case "image/gif": return "gif";
-    case "image/webp": return "webp";
-    case null: return null;
-  }
+  const type = sniffRasterImageMimeType(buf);
+  return type === null ? null : IMAGE_EXTS.find((ext) => IMAGE_EXT_MEDIA_TYPE[ext] === type) ?? null;
 }
 
 /**
@@ -147,13 +151,6 @@ export function sweepUploads(maxAgeMs: number = UPLOAD_TTL_MS, now: number = Dat
   return removed;
 }
 
-const EXT_MEDIA_TYPE: Record<string, "image/png" | "image/jpeg" | "image/gif" | "image/webp"> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-};
-
 /** An upload image as a driver takes it: the path it reads and the type its stored extension earned. */
 export interface ResolvedUploadImage {
   uploadId: string;
@@ -180,7 +177,7 @@ export function resolveUploadImages(uploadIds: readonly string[], now: number = 
     const upload = resolveImageUpload(uploadId, now);
     if (!upload) return { ok: false, error: "An attached image is unknown or has expired. Attach it again." };
     const ext = upload.name.slice(upload.name.lastIndexOf(".") + 1);
-    images.push({ uploadId, path: upload.path, mediaType: EXT_MEDIA_TYPE[ext] ?? null });
+    images.push({ uploadId, path: upload.path, mediaType: IMAGE_EXTS.includes(ext as ImageExt) ? IMAGE_EXT_MEDIA_TYPE[ext as ImageExt] : null });
   }
   return { ok: true, images };
 }

@@ -616,8 +616,8 @@ How an image reaches a session is one harness capability, `imageInput`, per runt
 | Value | Meaning | Used by |
 | --- | --- | --- |
 | `blocks` | The driver sends the pixels as native image content, so the agent needs no file access | Claude Code, Pi and Gemini sessions on the Agent SDK |
-| `path` | The image's absolute path goes into the prompt for the agent to open with its own file tools | Terminal sessions, and Codex and Factory Droid |
-| `none` | The harness takes neither, and the composer refuses the image with a visible reason instead of attaching it | No harness today; reserved for one that cannot see an image |
+| `path` | The image's absolute path goes into the prompt for the agent to open with its own file tools | Claude Code and Codex terminal sessions, Codex SDK sessions, Pi terminal sessions, and Factory Droid SDK sessions |
+| `none` | The harness takes neither, and the composer refuses the image with a visible reason instead of attaching it | Gemini and Factory Droid terminal sessions |
 
 Copilot's Codex fallback runs in a read-only sandbox that can read files, so it receives the path.
 

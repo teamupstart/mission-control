@@ -1,4 +1,5 @@
 import { liveRun, LiveRunDraining } from "./live-run.ts";
+import { PromptRefusedBeforeSubmit } from "./prompt-refusal.ts";
 import { transferForNote, transferHold } from "./session-transfers/store.ts";
 import { randomUUID } from "node:crypto";
 import type { MessageSendDisposition, PendingTurn, PendingTurnImage, ServerEvent, Session, SdkSendDisposition, SteeredTurn, DeliveredTurnOrigin } from "@shared/types.ts";
@@ -2268,10 +2269,10 @@ export class PendingTurnManager {
         );
         // Withdrawn only when the refusal came before the acceptance boundary (see above).
         if (!handoff.acceptanceBoundaryCrossed) withdrawPersonDelivery(personSend);
-      } else if (handoff.acceptanceBoundaryCrossed && !(err instanceof LiveRunDraining)) {
+      } else if (handoff.acceptanceBoundaryCrossed && !(err instanceof LiveRunDraining) && !(err instanceof PromptRefusedBeforeSubmit)) {
         // Once the supervisor crossed its serialized acceptance guard, a thrown
         // transport response is not proof of refusal: Codex may already have written
-        // `turn/start`. A typed drain refusal proves the driver never submitted the turn.
+        // `turn/start`. A typed drain or prompt refusal proves the driver never submitted the turn.
         // Keep fail-closed uncertainty for every other error instead of automatically replaying
         // the same text on the next idle transition. markBoundaryUncertain also carries
         // the row through a concurrent reset.
@@ -2315,6 +2316,9 @@ export class PendingTurnManager {
     let spokenEcho: HumanEchoTicket | null = null;
     const beforeWrite = (): string | null => {
       if (!boundaryCrossed && !liveRun.allowsStart()) return new LiveRunDraining().message;
+      // A terminal pastes text only. A message that moved here from an embedded session with its
+      // screenshots stays queued, with the reason, rather than reaching the agent without them.
+      if (turn.images?.length) return "This conversation is now in a terminal, which cannot take screenshots as image content. Edit the message to remove them.";
       if (this.staleConversation(session.id, turn)) return spokenRefusal = CONVERSATION_ENDED;
       const current = this.registry.getSession(session.id);
       if (

@@ -6968,6 +6968,9 @@ const GoalAmendmentEditSchema = z.object({
   replaces: z.string().min(1).max(INTENT_MAX),
   replacement: z.string().min(1).max(4000),
 }).strict();
+/** One screenshot a message carries: the daemon-issued upload id and the name its chip shows. */
+export const InjectImageSchema = z.object({ uploadId: z.string().min(1).max(200), name: z.string().min(1).max(200) });
+
 /** Most images one message can carry. */
 export const MAX_INJECT_IMAGES = 8;
 
@@ -6998,7 +7001,7 @@ export const InjectPromptSchema = z.object({
    * paths: the daemon resolves each to a file it issued, and refuses a session whose harness does
    * not take image blocks (`imageInputFor`). Other sessions get the path in `text` as before.
    */
-  images: z.array(z.object({ uploadId: z.string().min(1).max(200), name: z.string().min(1).max(200) })).max(MAX_INJECT_IMAGES).optional(),
+  images: z.array(InjectImageSchema).max(MAX_INJECT_IMAGES).optional(),
   /** Human conversation composers opt into the editable outbox by default. */
   buffer: z.boolean().optional().default(true),
   /**

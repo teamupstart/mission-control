@@ -294,8 +294,8 @@ test("a composer whose harness takes no images says so on paste and attaches not
     } });
     expect(task.ok(), await task.text()).toBe(true);
     await page.goto(dev.origin);
-    // The panel's own session, shown as a Gemini terminal: the one combination the shipped table
-    // maps to "none". Only the session's `agent` and `runtime` are overridden.
+    // The panel's own session, shown as a Gemini terminal, one of the combinations (with Factory
+    // Droid's terminal) the shipped table maps to "none". Only the session's `agent` and `runtime` are overridden.
     const fixture = fileURLToPath(new URL("../fixtures/transcript-composer-mount.tsx", import.meta.url));
     await page.evaluate(async (path) => (await import(/* @vite-ignore */ `/@fs${path}`)).mountComposer("gemini", "terminal"), fixture);
     const box = page.getByPlaceholder("Ask the fixture…");
@@ -325,6 +325,7 @@ test("a recalled screenshot whose check fails with a server error stays unavaila
   await pasteScreenshot(page, "Ask Copilot…");
   await expect(region.getByRole("button", { name: `Preview ${SHOT}` })).toBeVisible();
   await box.fill("Draft to keep");
+  await expect(region.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
   await box.press("Enter");
   await expect(region.getByRole("status").filter({ hasText: /^queued$/ })).toBeVisible();
 

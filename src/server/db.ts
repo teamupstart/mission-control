@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-rabbit-state.ts";
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
+import { InjectImageSchema } from "@shared/protocol.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type {
@@ -592,7 +593,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 181: Work streams (`work_streams` table, nullable `tasks.work_stream_id` with composite
 //      status index, and nullable `ensemble_runs.work_stream_id` launch context).
 // 182: Ordinary worktree cleanup requests and their ordered per-target receipts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 182;
+// 183: Screenshots on queued messages (`pending_turns.images_json`).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 183;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -20307,10 +20309,8 @@ function pendingTurnImages(json: string | null | undefined): PendingTurnImage[] 
     const parsed: unknown = JSON.parse(json);
     if (!Array.isArray(parsed)) return [];
     return parsed.flatMap((entry) => {
-      const image = entry as Partial<PendingTurnImage> | null;
-      return typeof image?.uploadId === "string" && typeof image.name === "string"
-        ? [{ uploadId: image.uploadId, name: image.name }]
-        : [];
+      const image = InjectImageSchema.safeParse(entry);
+      return image.success ? [image.data] : [];
     });
   } catch {
     return [];

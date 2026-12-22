@@ -513,7 +513,7 @@ test("reviewer retries a missing comparison once and requests restoration withou
   const input = preflight();
   let comparisons = 0;
   const result = await runCheck({ ...input, reserveRun: () => ({ granted: true, spent: 0, release() {} }),
-    localInspector: { ...input.localInspector!, automatic: true, reviewerEvidence: "", captured: true,
+    localInspector: { ...input.localInspector!, automatic: true, reviewer: { evidence: "" }, captured: true,
       compare: async () => {
         comparisons++;
         return { ...await input.localInspector!.compare(), mergeBase: null, error: "private diagnostic" };
@@ -531,7 +531,7 @@ test("reviewer dispatches only after comparison recovery and sends hard size lim
   const local = input.localInspector!;
   let comparisons = 0, calls = 0;
   const result = await runCheck({ ...input, reserveRun: () => ({ granted: true, spent: 0, release() {} }),
-    localInspector: { ...local, automatic: true, reviewerEvidence: "", captured: true, hasArtifact: () => true,
+    localInspector: { ...local, automatic: true, reviewer: { evidence: "" }, captured: true, hasArtifact: () => true,
       compare: async () => ({ ...await local.compare(), error: ++comparisons === 1 ? "missing" : null }),
       serial: async review => {
         calls++;
@@ -556,13 +556,15 @@ test("reviewer evidence separates skipped checks and inherited submissions, scru
     availability: "retained" as const, prunedAt: null, createdAt: 1,
   })) };
   const packet = reviewerEvidence(evidence, [{ nodeId: "check", attemptId: "test", attempt: 1, slot: "typecheck",
-    status: "budget_spent", command: ["echo", "disabled"], exitCode: null, outputTail: "", omittedBytes: 0,
+    status: "budget_spent", command: ["echo", "disabled"], exitCode: null,
+    outputTail: "-----BEGIN PRIVATE KEY-----\npartial-fixture", omittedBytes: 0,
     headSha: commit, note: "Skipped" }], 5);
   assert.match(packet, /budget_spent.*echo disabled/);
   assert.match(packet, /"round":3.*compatibility test passed/);
   assert.match(packet, /further evidence omitted/);
   assert.ok(Buffer.byteLength(packet) < 12100);
-  assert.doesNotMatch(packet, /unsafe/);
+  assert.match(packet, /"output":"\[withheld\]"/);
+  assert.doesNotMatch(packet, /unsafe|PRIVATE KEY|partial-fixture/);
 });
 
 test("automatic Local Inspector distinguishes internal quota, query_budget, unsplittable, and token_exhausted reasons", async () => {

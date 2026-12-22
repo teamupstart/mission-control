@@ -2199,8 +2199,8 @@ export class WorkflowEngine {
         slot: node.slot,
         localInspector: inspector ? {
           automatic,
-          reviewerEvidence: context.data.evidence.localInspectorPolicy === "reviewer-v1"
-            ? reviewerEvidence(context.data.evidence, claimed.checkEvidence ?? [], submission.round, reviewHead) : undefined,
+          reviewer: context.data.evidence.localInspectorPolicy === "reviewer-v1"
+            ? { evidence: reviewerEvidence(context.data.evidence, claimed.checkEvidence ?? [], submission.round, reviewHead) } : undefined,
           ...liveInspectorGrants(automatic, inspector),
           captured: context.data.evidence.localInspectorEnabled,
           hasArtifact: () => this.store.hasActiveRepositoryClaim(submission.id),

@@ -848,8 +848,8 @@ counts or the number of matches for a module name.
   paths receive explicit omission markers. Denied names remain opaque. MCP
   keeps its existing path, redaction and byte-read rules.
 - A verdict names every assignment and cites a successful lookup from the same
-  call and snapshot. Assignments may share a citation. Empty or refused optional
-  queries stay in the sealed audit. A refusal can explain a request for more
+  call and snapshot. Assignments may share a citation. A successful search with
+  no matches can be cited by operation ID. A refusal can explain a request for more
   evidence, never a pass. Lost audits and mismatched identities still block.
 - Large reviews pass immediate assessments and summaries to the next reviewer.
   The daemon retains the full source tree, findings and resolution proofs.
@@ -1003,6 +1003,13 @@ Only a published aggregate pass qualifies for a Shipping match on the same tree
 and base. An incomplete result never qualifies.
 
 ### Automatic recovery limits
+
+Both automatic policies share the outer call and time limits below.
+With [`reviewer-v1`](workflows.md#automatic-local-inspector-recovery), the reviewer
+can finish after an optional query hits its budget. A material gap returns a
+specific evidence request to the implementing session and holds publication.
+The daemon retries a failed Git comparison once before requesting restoration.
+Earlier `automatic-v1` submissions retain the focused checks described below.
 
 Schema 155 adds progress and retry records alongside the existing operation.
 For N admitted units, allow one binary subdivision each. Budget N refused

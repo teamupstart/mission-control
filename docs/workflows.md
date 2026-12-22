@@ -4392,9 +4392,10 @@ still running. A restart after the provider returned still spends the execution.
 allowance runs out with blocking findings still open or a review result that could not be
 processed, the stage pauses for operator action even when its exhaustion policy is **Skip**.
 
-Submission capture records whether local review is enabled. Under the original policy, when the preview, Inspector or
-local review is off, the stage skips with a note. An enabled stage blocks for operator action
-if the repository lacks Commands permission, the submitted worktree is unavailable, the
+Submission capture records whether local review is enabled. With no automatic policy
+recorded, the stage skips with a note if the preview, Inspector or local review is off.
+Under that original policy, an enabled stage blocks for operator action if the repository
+lacks Commands permission, the submitted worktree or comparison is unavailable, the
 provider fails, the diff is oversized, or findings cannot be retained. When the provider refuses
 the login the review copied, the stage reads the login again and retries the review once before
 it asks you to sign in; see [provider sign-in](repository-review-workloads.md#provider-sign-in).
@@ -4404,6 +4405,8 @@ it asks you to sign in; see [provider sign-in](repository-review-workloads.md#pr
 Turn on **Automatic Local Inspector recovery** under **Settings > Feature flags** in
 addition to the permissions above. New submissions pin the `reviewer-v1` policy.
 Earlier submissions keep their captured policy across restarts, including `automatic-v1`.
+With `automatic-v1`, the daemon requires specific caller checks and a missing Git
+comparison blocks for operator action. The following behavior applies to `reviewer-v1`.
 
 Inspector sees the frozen changes, upstream check results and bounded excerpts of
 submitted evidence. It uses read-only MCP to investigate the submission, including

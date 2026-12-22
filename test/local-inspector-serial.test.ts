@@ -708,7 +708,7 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
   const loginRefusal = id === "auth" || id === "auto-auth";
   if (automatic) applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
   await capture(store, submissionId, id === "base" ? { ...source, base: source.head } : source, true,
-    id.startsWith("auto-reviewer-") ? "reviewer-v1" : automatic, id === "auto-reviewer-hammock" ? [{
+    id.startsWith("auto-reviewer-") ? "reviewer-v1" : automatic ? "automatic-v1" : undefined, id === "auto-reviewer-hammock" ? [{
       id: "test-output", ordinal: 0, displayName: "check", caption: "Compatibility check", repositoryScope: "repo-01",
       mimeType: "text/plain", content: "safe test output", bytes: 16, sha256: createHash("sha256").update("safe test output").digest("hex"),
       availability: "retained", prunedAt: null, createdAt: 1,
@@ -861,7 +861,7 @@ test("automatic recovery restarts the same attempt after daemon death during pla
   const source = repository();
   const store = seed(id, source.repo, singleInspectorGraph());
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-  await capture(store, submissionId, source, true, true);
+  await capture(store, submissionId, source, true, "automatic-v1");
   const child = spawnSync(process.execPath, ["--import", "tsx", "test/helpers/local-inspector-automatic-crash.ts",
     submissionId, source.repo, "planning"], { env: { ...process.env }, encoding: "utf8", timeout: 40_000 });
   assert.equal(child.status, 77, child.stderr + child.stdout);
@@ -901,7 +901,7 @@ for (const mode of ["malformed", "assignment"]) {
     const source = submission(false, "auto-named-zero");
     const store = seed(id, source.repo, singleInspectorGraph());
     applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-    await capture(store, submissionId, source, true, true);
+    await capture(store, submissionId, source, true, "automatic-v1");
     const child = spawnSync(process.execPath, ["--import", "tsx", "test/helpers/local-inspector-automatic-crash.ts",
       submissionId, source.repo, mode], { env: { ...process.env }, encoding: "utf8", timeout: 40_000 });
     assert.equal(child.status, 78, child.stderr + child.stdout);
@@ -951,7 +951,7 @@ test("automatic recovery after daemon death cancels and replaces only the unseal
   const source = submission(true, id);
   const store = seed(id, source.repo, singleInspectorGraph());
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-  await capture(store, submissionId, source, true, true);
+  await capture(store, submissionId, source, true, "automatic-v1");
   const child = spawnSync(process.execPath, ["--import", "tsx", "test/helpers/local-inspector-automatic-crash.ts",
     submissionId, source.repo], { env: { ...process.env }, encoding: "utf8", timeout: 40_000 });
   assert.equal(child.status, 0, child.stderr + child.stdout);
@@ -2134,6 +2134,19 @@ test("serial Inspector blocks an exhausted skip allowance and dispatches with on
   assert.equal(available.store.checkRunsSpent(available.runId, "inspector", null), 1);
 });
 
+test("comparison retry freezes only the first successful result for the submission", () => {
+  const source = repository();
+  const store = seed("comparison-retry", source.repo);
+  const id = "submission-comparison-retry";
+  const comparison = { baseRef: "refs/remotes/origin/main", baseTip: source.base, mergeBase: source.base,
+    head: source.head, empty: false, error: null };
+  store.freezeLocalInspectorComparison(id, { ...comparison, mergeBase: null, error: "missing base" });
+  assert.equal(store.getLocalInspectorComparison(id), null);
+  store.freezeLocalInspectorComparison(id, comparison);
+  assert.deepEqual(store.getLocalInspectorComparison(id), comparison);
+  assert.deepEqual(store.freezeLocalInspectorComparison(id, { ...comparison, head: source.base }), comparison);
+});
+
 test("unreported cost stays unknown", async () => {
   const { calls } = await exercise("unknown");
   assert.equal(calls[0]!.cost_usd, null);
@@ -2468,6 +2481,17 @@ function deletionEvidence() {
   const verify = () => verifyInspectorUnit({ ...args, audits: [deleted], prior: [], raw: JSON.stringify(reply) });
   return { args, reply, audit, deleted, verify };
 }
+
+test("reviewer can cite a successful zero-match search for a removed caller", () => {
+  const { args, reply, audit } = deletionEvidence();
+  const search = { ...audit, operation: "search" as const, readLayer: undefined, items: 0 };
+  const input = { ...args, reviewer: true, prior: [], raw: JSON.stringify(reply) };
+  verifyInspectorUnit({ ...input, audits: [search] });
+  assert.throws(() => verifyInspectorUnit({ ...input, audits: [{ ...search, status: "failed", code: "timeout" }] }),
+    { code: "invalid_verdict" });
+  assert.throws(() => verifyInspectorUnit({ ...input, audits: [{ ...search, operationId: randomUUID() }] }),
+    { code: "invalid_verdict" });
+});
 
 test("reviewer accepts 129543 bytes followed by 20 optional refusals, with ownership and citation checks", () => {
   const { args, reply, deleted } = deletionEvidence();
@@ -3155,7 +3179,7 @@ test("automatic recovery restarts in persisted backoff and wakes one replacement
   const source = submission(true, id);
   const store = seed(id, source.repo, singleInspectorGraph());
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
-  await capture(store, submissionId, source, true, true);
+  await capture(store, submissionId, source, true, "automatic-v1");
   const launches: ProviderLaunch["request"][] = [];
   let clock = Date.now();
   const createEngine = () => new WorkflowEngine(store, undefined, {

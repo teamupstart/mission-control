@@ -36,7 +36,7 @@ export function localInspectorDenial(grants: InspectorGrants, policy: RunCheckIn
 }
 
 export interface LocalInspectorInput extends InspectorGrants {
-  reviewerEvidence?: string;
+  reviewer?: { evidence: string };
   serial?: (input: import("./local-inspector-serial.ts").SerialReviewInput) =>
     ReturnType<typeof import("./local-inspector-serial.ts").runSerialInspector>;
   automatic?: boolean;
@@ -223,14 +223,14 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
     }
     if (!input.repoRoot) return block("Local Inspector could not locate the submitted repository.");
     let comparison = await local.compare();
-    if (local.reviewerEvidence !== undefined && comparison.error) comparison = await local.compare();
+    if (local.reviewer && comparison.error) comparison = await local.compare();
     provenance.baseRef = comparison.baseRef;
     provenance.mergeBase = comparison.mergeBase;
     const submittedHead = input.headSha && !FULL_SHA.test(input.headSha) && !comparison.error
       ? await resolveCapturedCommit(input.repoRoot, input.headSha)
       : input.headSha;
     if (comparison.error || !comparison.head || comparison.head !== submittedHead || !comparison.mergeBase) {
-      if (local.reviewerEvidence !== undefined)
+      if (local.reviewer)
         return requestEvidence("Verify the captured head and the local origin/HEAD or stacked base resolve to commits with one merge base. Restore missing comparison inputs before the next capture.");
       return block("Local Inspector could not resolve the submitted comparison. Check the local origin/HEAD or stacked base and retry.");
     }
@@ -239,16 +239,16 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
     }
     let review: { plan: ReturnType<typeof planLocalReview>; artifacts: WorkflowCheckOutcome["artifacts"]; canPublish?: () => boolean; followUp?: string };
     if (local.serial) {
-      const goal = local.reviewerEvidence === undefined ? local.goal : excerpt(local.goal, 6000);
+      const goal = local.reviewer ? excerpt(local.goal, 6000) : local.goal;
       const result = await local.serial({ goal, previous, comparison, publicationTree: provenance.publicationTree,
-        threshold, timeoutMs, reviewerEvidence: local.reviewerEvidence });
+        threshold, timeoutMs, reviewerEvidence: local.reviewer?.evidence });
       if (result.kind === "inspector_wait_persisted") {
         keepReservation = true;
         return result;
       }
       if (result.kind === "incomplete" && local.automatic) {
         const gapTag = `Gap ${result.gapIds[0]?.slice(0, 12)}.`;
-        if (local.reviewerEvidence !== undefined) {
+        if (local.reviewer) {
           const request = capacityRequest(result.reason);
           if (request) return requestEvidence(request + " " + gapTag);
         }

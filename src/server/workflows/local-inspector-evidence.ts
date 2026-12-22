@@ -67,10 +67,10 @@ export function inspectorQueryEvidence(input: QueryJournal): Audit[] | ReviewGap
         ((audit.status === "cancelled" || audit.code === "cancelled") && audit.cancellationScope !== "call"))
       return new ReviewGap("audit", unit);
     const ok = audit.status === "ok" && !audit.code;
-    // The reviewer picks its own queries. Only usable results can support
-    // citations. Optional misses stay visible in the sealed audit trail.
+    // A successful lookup can establish that no callers matched. Its operation
+    // ID remains citable even though there are no individual result handles.
     if (input.reviewer) {
-      if (ok && (audit.items > 0 || audit.absentWorktreePath)) audits.push(audit);
+      if (ok) audits.push(audit);
       continue;
     }
     const paged = Boolean(audit.truncated || audit.hasNextPage || audit.continued);

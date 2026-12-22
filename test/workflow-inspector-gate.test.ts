@@ -6217,6 +6217,47 @@ function gateOf(seeded: Awaited<ReturnType<typeof seed>>): WorkflowInspectorGate
   return seeded.store.getRun(seeded.ids.run)!.gateState as unknown as WorkflowInspectorGateState;
 }
 
+for (const path of ["github", "local"] as const) {
+  test(`legacy Inspector holds ${path} completion when required evidence is blocked during readback`, async t => {
+    const seeded = path === "local" ? await seedLocal() : await seed();
+    const { manager, store, registry, ids, head, key } = seeded;
+    t.after(path === "local" ? localTeardown(seeded) : () => manager.stop());
+    if (path === "github") {
+      updateInspectorPr(key, {
+        headSha: head, cleanReviewHeadSha: head, lastAttemptSha: head,
+        reviewPosture: "live", round: 1, lastReviewedAt: Date.now(),
+      }, Date.now());
+    }
+    const read = manager.pullRequestWriting.readback;
+    let reads = 0;
+    t.mock.method(manager.pullRequestWriting, "readback", async (...args: Parameters<typeof read>) => {
+      const result = await read(...args);
+      if (++reads === 1) {
+        assert.ok(registry.reportBlocker(ids.session, {
+          kind: "dependency", reason: "Required attachment upload failed", waitingOn: "GitHub",
+          resumeWhen: "Rendered proof verified", referenceUrl: null, details: null,
+        }).ok);
+      }
+      return result;
+    });
+    signal(seeded, head);
+    await settleGate(seeded);
+    const cleanEvents = () => store.listEvents(ids.run).filter(event => event.kind === "inspector_gate_clean");
+    assert.ok(registry.getBlocker(ids.session));
+    assert.equal(store.getRun(ids.run)?.status, "waiting_for_inspector");
+    assert.equal(cleanEvents().length, 0);
+    assert.equal(await manager.mergeGate(key), "pending");
+
+    const heldReads = reads;
+    assert.ok(registry.clearBlocker(ids.session, "operator"));
+    await settleGate(seeded);
+    assert.ok(reads > heldReads, "clearing the blocker must trigger a fresh publication read");
+    assert.equal(store.getRun(ids.run)?.status, "completed");
+    assert.equal(cleanEvents().length, 1);
+    assert.equal(store.listSubmissions(ids.run).length, 1);
+  });
+}
+
 test("after snapshot cleanup a head whose tree matches the passed local review completes the gate with no GitHub review", async (t) => {
   const { repository } = await import("./helpers/local-inspector-accounting-fixture.ts");
   const source = repository();

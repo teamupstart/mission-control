@@ -6743,6 +6743,9 @@ export class WorkflowManager {
     if (status === "completed") {
       const current = this.store.getRun(run.id);
       const binding = current ? this.store.getBinding(current.bindingId) : null;
+      // Publication can become blocked during readback or the local tree lookup.
+      // Clearing the blocker emits a session update that schedules a fresh gate evaluation.
+      if (binding && this.registry.hasBlockerForKey(binding.noteKey)) return null;
       const latest = this.store.latestSubmission(run.id);
       const reviewed = latest?.mode === "inspector_only"
         ? this.store.listSubmissions(run.id).findLast(submission => submission.mode !== "inspector_only")

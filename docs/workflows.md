@@ -2145,7 +2145,9 @@ A workflow without that action, or a review after it, still requires publication
 classification is frozen with the run's criteria and reused across repair rounds.
 Personas still review proposed wording when the operator explicitly requests it at review time.
 If required proof cannot be published or verified, the publishing session uses `report_blocker`
-to hold the action. Verify the repaired evidence on the same PR before using `clear_blocker`.
+to hold the action. The same blocker holds legacy Inspector completion, even if it arrives
+during publication verification. Verify the repaired evidence on the same PR before using
+`clear_blocker`. Clearing it triggers a fresh Inspector evaluation without another review round.
 The session owns this evidence check. The daemon independently verifies the PR identity and content tree.
 
 Existing runs whose criteria predate the classification receive a bounded timing-only

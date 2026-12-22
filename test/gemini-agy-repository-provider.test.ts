@@ -65,7 +65,6 @@ const {
   runGeminiRepositoryWorkload,
 } = await import("../src/server/workflows/persona-workload/providers.ts");
 const {
-  localRepositoryExecutor,
   RepositoryReview,
   RepositoryWorkloadFailure,
   reportInspectorSpend,
@@ -125,7 +124,7 @@ interface ScriptedAgyScenario {
 }
 
 function writeScriptedAgyBinary(): void {
-  const source = `#!/usr/bin/env node
+  const source = `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -1611,32 +1610,32 @@ test("mid-turn abort sends session/cancel, cleans up child process tree, and bun
       now: Date.now(),
     });
     const ownership = new LocalRepositoryWorkloadOwnership(store, () => true);
-    const localExec = await localRepositoryExecutor(
-      {
-        materialize: async (identity: unknown) => ({
+    const localExec = new LocalPersonaWorkloadExecutor({
+      materializer: {
+        materialize: async (identity) => ({
           identity,
           descriptor: fixture.descriptor,
           objectDirectory: fixture.objectDirectory,
           release: async () => {},
         }),
-      } as never,
-      {
-        recordHome: () => {},
-        runProvider: (launch, node) =>
+      },
+      repositoryMcpBundle: realMcpBundle,
+      nodeBinary: process.execPath,
+      gitBinary: DEFAULT_GIT_BINARY,
+      providerBinary: async () => scriptedAgyBin,
+      providerEnvironment: async () => ({}),
+      providers: {
+        gemini: (launch) =>
           ownership.runProvider(
             {
               ...launch,
               env: { ...launch.env, MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1" },
             },
-            node,
+            { command: process.execPath, env: {} },
             realProviderBundle,
           ),
       },
-      {
-        binary: async (id) => (id === "git" ? DEFAULT_GIT_BINARY : scriptedAgyBin),
-        providerEnvironment: async () => ({}),
-      },
-    );
+    });
     const req = createHeadlessRequest({
       workloadId: "wl-bundled-headless",
       attemptId: bundledAttempt.id,
@@ -2448,11 +2447,15 @@ test("bundled provider.mjs failed-turn telemetry survives LocalRepositoryWorkloa
       const ownership = new LocalRepositoryWorkloadOwnership(store, () => true);
       let workerError: unknown;
       const service = WorkflowRepositoryArtifactService.forRoot(store);
-      const localExec = await localRepositoryExecutor(
-        service,
-        {
-          recordHome: () => {},
-          runProvider: async (launch, node) => {
+      const localExec = new LocalPersonaWorkloadExecutor({
+        materializer: service,
+        repositoryMcpBundle: realMcpBundle,
+        nodeBinary: process.execPath,
+        gitBinary: DEFAULT_GIT_BINARY,
+        providerBinary: async () => scriptedAgyBin,
+        providerEnvironment: async () => ({}),
+        providers: {
+          gemini: async (launch) => {
             openDb()
               .prepare(
                 `INSERT OR IGNORE INTO workflow_repository_local_owners (workload_id, lease_id, lease_nonce, lease_cleanup_claimed, lease_deleted)
@@ -2465,7 +2468,7 @@ test("bundled provider.mjs failed-turn telemetry survives LocalRepositoryWorkloa
                   ...launch,
                   env: { ...launch.env, MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1" },
                 },
-                node,
+                { command: process.execPath, env: {} },
                 realProviderBundle,
               );
             } catch (error) {
@@ -2478,11 +2481,7 @@ test("bundled provider.mjs failed-turn telemetry survives LocalRepositoryWorkloa
             }
           },
         },
-        {
-          binary: async (id) => (id === "git" ? DEFAULT_GIT_BINARY : scriptedAgyBin),
-          providerEnvironment: async () => ({}),
-        },
-      );
+      });
 
       const review = new RepositoryReview(store, localExec, () => ({
         ...DEFAULT_WORKFLOW_POLICY,
@@ -2901,32 +2900,32 @@ test("structured providerAuthFailure category survives bundled provider.mjs work
       const callId = `wl-${entry.id}`;
       const runId = `run-${entry.id}`;
       const ownership = new LocalRepositoryWorkloadOwnership(store, () => true);
-      const localExec = await localRepositoryExecutor(
-        {
-          materialize: async (identity: unknown) => ({
+      const localExec = new LocalPersonaWorkloadExecutor({
+        materializer: {
+          materialize: async (identity) => ({
             identity,
             descriptor: fixture.descriptor,
             objectDirectory: fixture.objectDirectory,
             release: async () => {},
           }),
-        } as never,
-        {
-          recordHome: () => {},
-          runProvider: (launch, node) =>
+        },
+        repositoryMcpBundle: realMcpBundle,
+        nodeBinary: process.execPath,
+        gitBinary: DEFAULT_GIT_BINARY,
+        providerBinary: async () => scriptedAgyBin,
+        providerEnvironment: async () => ({}),
+        providers: {
+          gemini: (launch) =>
             ownership.runProvider(
               {
                 ...launch,
                 env: { ...launch.env, MISSION_GEMINI_LOCAL_INSPECTOR_TEST: "1" },
               },
-              node,
+              { command: process.execPath, env: {} },
               realProviderBundle,
             ),
         },
-        {
-          binary: async (id) => (id === "git" ? DEFAULT_GIT_BINARY : scriptedAgyBin),
-          providerEnvironment: async () => ({}),
-        },
-      );
+      });
       const req = createHeadlessRequest({
         workloadId: callId,
         attemptId: attempt.id,

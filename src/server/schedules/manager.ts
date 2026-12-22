@@ -26,7 +26,7 @@ import type {
 } from "@shared/schedules.ts";
 import type { TaskRepoRoot } from "../repos.ts";
 import { resolveTaskRepoRoot } from "../repos.ts";
-import type { CreateTaskInput, InternalCreateOptions, TaskCreationPolicy, TaskWorkStreamSource, TaskWorkUnitSource } from "../tasks.ts";
+import type { CreateTaskInput, InternalCreateOptions, TaskWorkStreamSource } from "../tasks.ts";
 import { TaskIdCollisionError } from "../tasks.ts";
 import { getTask as getDurableTask } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -93,14 +93,12 @@ const NOOP_NOTIFIER: ScheduleNotifier = { upsert() {}, remove() {} };
  * enforcement, and `TaskManager` satisfies it structurally.
  */
 export interface ScheduleTaskCreator {
-  create(
+  createAutomatedTask(
     input: CreateTaskInput,
-    internal: InternalCreateOptions,
-    manualDispatch?: symbol,
-    creationPolicy?: TaskCreationPolicy,
-    workUnit?: TaskWorkUnitSource,
-    operatorRequest?: boolean,
-    workStream?: TaskWorkStreamSource,
+    options?: {
+      internal?: InternalCreateOptions;
+      workStream?: TaskWorkStreamSource;
+    },
   ): Task;
 }
 
@@ -343,10 +341,12 @@ export class ScheduleManager implements ScheduleService {
     input: SchedulePreviewDefinitionInput,
   ): Promise<SchedulePreviewResult> {
     const existing = input.excludeScheduleId ? store.getSchedule(input.excludeScheduleId, this.now()) : null;
-    const existingWorkStreamId = existing && scheduleIsRunnable(existing)
-      ? (existing.template.workStreamId ?? null)
-      : undefined;
-    const prepared = await this.prepareDefinition(input, this.now(), existingWorkStreamId);
+    const existingWorkStream: store.StoredScheduleWorkStreamState | undefined = !existing
+      ? undefined
+      : scheduleIsRunnable(existing)
+        ? { ok: true, workStreamId: existing.template.workStreamId ?? null }
+        : store.readCurrentScheduleWorkStream(existing.id);
+    const prepared = await this.prepareDefinition(input, this.now(), existingWorkStream);
     if (!prepared.ok) return { ok: false, error: prepared.error };
     const def = prepared.definition;
     return this.preview({
@@ -491,10 +491,10 @@ export class ScheduleManager implements ScheduleService {
     if (current.archivedAt !== null)
       return refuse("name", "this schedule is archived");
 
-    const existingWorkStreamId = scheduleIsRunnable(current)
-      ? (current.template.workStreamId ?? null)
-      : null;
-    const prepared = await this.prepareDefinition(input, at, existingWorkStreamId);
+    const existingWorkStream: store.StoredScheduleWorkStreamState = scheduleIsRunnable(current)
+      ? { ok: true, workStreamId: current.template.workStreamId ?? null }
+      : store.readCurrentScheduleWorkStream(id);
+    const prepared = await this.prepareDefinition(input, at, existingWorkStream);
     if (!prepared.ok) return prepared;
 
     const committedAt = this.now();
@@ -513,10 +513,9 @@ export class ScheduleManager implements ScheduleService {
         prepared.definition,
         nextRunAt,
         committedAt,
-        (d, currentTemplate) => {
-          const storedId = currentTemplate?.workStreamId ?? null;
+        (d, storedWorkStream) => {
           const rawRequested = input.template.workStreamId;
-          const resolvedId = this.resolveScheduleWorkStreamInTx(rawRequested, storedId, d);
+          const resolvedId = this.resolveScheduleWorkStreamInTx(rawRequested, storedWorkStream, d);
           if (resolvedId !== prepared.definition.template.workStreamId) {
             return {
               ...prepared.definition,
@@ -648,13 +647,20 @@ export class ScheduleManager implements ScheduleService {
    */
   private resolveScheduleWorkStreamInTx(
     requested: string | null | undefined,
-    existing: string | null | undefined,
+    existing: store.StoredScheduleWorkStreamState | undefined,
     db?: DatabaseSync,
   ): string | null {
     // Update: omitted preserves the stored selection (old clients and flag-off edits).
     if (existing !== undefined) {
-      if (requested === undefined) return existing;
-      if (requested === existing) return existing;
+      if (requested === undefined) {
+        if (!existing.ok) {
+          throw new ScheduleWorkStreamValidationError(
+            "Cannot preserve the saved work stream on an unreadable schedule; choose a work stream explicitly or repair the schedule.",
+          );
+        }
+        return existing.workStreamId;
+      }
+      if (existing.ok && requested === existing.workStreamId) return existing.workStreamId;
       if (!featureEnabled(WORK_STREAMS_FLAG_ID)) {
         throw new ScheduleWorkStreamValidationError("Work streams is disabled.");
       }
@@ -673,7 +679,7 @@ export class ScheduleManager implements ScheduleService {
   private async prepareDefinition(
     input: ScheduleDefinitionInput,
     at: number,
-    existingWorkStreamId?: string | null,
+    existingWorkStream?: store.StoredScheduleWorkStreamState,
   ): Promise<
     | { ok: true; definition: ScheduleDefinition }
     | { ok: false; error: ScheduleValidationError }
@@ -707,7 +713,7 @@ export class ScheduleManager implements ScheduleService {
 
     let workStreamId: string | null;
     try {
-      workStreamId = this.resolveScheduleWorkStreamInTx(input.template.workStreamId, existingWorkStreamId);
+      workStreamId = this.resolveScheduleWorkStreamInTx(input.template.workStreamId, existingWorkStream);
     } catch (error) {
       if (error instanceof ScheduleWorkStreamValidationError) {
         return refuse("workStreamId", error.message);
@@ -1277,9 +1283,10 @@ export class ScheduleManager implements ScheduleService {
           scheduledFor: occurrence.scheduledFor,
         },
       };
-      const task = workStreamSource
-        ? this.tasks.create(createInput, internalOptions, undefined, undefined, undefined, false, workStreamSource)
-        : this.tasks.create(createInput, internalOptions);
+      const task = this.tasks.createAutomatedTask(createInput, {
+        internal: internalOptions,
+        ...(workStreamSource ? { workStream: workStreamSource } : {}),
+      });
       return (
         store.finishOccurrence({
           id: occurrence.id,

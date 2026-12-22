@@ -1715,23 +1715,37 @@ export function TaskSourcesPanel({
     }
   }, [selectedId, sources]);
 
-  // Master-detail always has a detail: with sources configured and nothing selected, show
-  // the first one rather than an empty pane beside a full list.
-  useEffect(() => {
-    const first = sources[0];
-    if (selectedId === null && first) setSelectedId(first.id);
-  }, [selectedId, sources]);
-
-  // Honor deep-link jumps from Work stream Delete refusal (`task-sources/source:<id>`).
+  // Latch incoming deep-link jumps from Work stream Delete refusal (`task-sources/source:<id>`)
+  // so target selection survives SettingsPage consuming the jump request before `sources` loads.
+  const pendingSourceJumpRef = useRef<{ requestId: number | null; targetId: string } | null>(null);
   useEffect(() => {
     if (!jumpAnchor || !jumpAnchor.startsWith("task-sources/source:")) return;
     const targetId = jumpAnchor.slice("task-sources/source:".length);
     if (!targetId) return;
-    if (sources.some((s) => s.id === targetId)) {
+    pendingSourceJumpRef.current = { requestId: jumpRequestId ?? null, targetId };
+  }, [jumpAnchor, jumpRequestId]);
+
+  useEffect(() => {
+    const pending = pendingSourceJumpRef.current;
+    if (!pending) return;
+    if (sources.some((s) => s.id === pending.targetId)) {
+      pendingSourceJumpRef.current = null;
       setDirectoryFilters({ health: "all", query: "", kind: "all" });
-      setSelectedId(targetId);
+      setSelectedId(pending.targetId);
+    } else if (view) {
+      // Sources loaded and the target no longer exists; release the latch.
+      pendingSourceJumpRef.current = null;
     }
-  }, [jumpAnchor, jumpRequestId, sources]);
+  }, [jumpAnchor, jumpRequestId, sources, view]);
+
+  // Master-detail always has a detail: with sources configured and nothing selected, show
+  // the first one rather than an empty pane beside a full list.
+  useEffect(() => {
+    const pending = pendingSourceJumpRef.current;
+    if (pending && sources.some((s) => s.id === pending.targetId)) return;
+    const first = sources[0];
+    if (selectedId === null && first) setSelectedId(first.id);
+  }, [selectedId, sources]);
 
   const selected = selectedId ? sources.find((s) => s.id === selectedId) : undefined;
 

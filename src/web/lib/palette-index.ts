@@ -852,7 +852,7 @@ const workStreamProvider: PaletteProvider = {
         target: { kind: "filter-work-stream" as const, streamId: stream.id },
       };
     });
-    const defaultActive = workStreams.defaultCounts?.active ?? 0;
+    const defaultActive = workStreams.defaultCounts?.openSessions ?? 0;
     const defaultNeedsYou = workStreams.defaultCounts?.needsYou ?? 0;
     const defaultDetailParts = [
       ...(defaultNeedsYou > 0 ? [`${defaultNeedsYou} need you`] : []),

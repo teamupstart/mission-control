@@ -731,12 +731,57 @@ export function createSchedule(input: CreateScheduleRow): MissionSchedule {
  * two rows claiming the same number, and the PRIMARY KEY would reject the second - after
  * the schedule row had already been updated, if the two writes were not one unit.
  */
+export type StoredScheduleWorkStreamState =
+  | { ok: true; workStreamId: string | null }
+  | { ok: false };
+
+/**
+ * Extract the persisted `workStreamId` from raw revision JSON even when another field
+ * makes the full template unreadable. Fails closed (`{ ok: false }`) if the JSON is
+ * corrupt or its `workStreamId` value is malformed so edits never silently commit Default.
+ */
+export function extractRawTemplateWorkStream(rawJson: string): StoredScheduleWorkStreamState {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ok: false };
+  const value = (parsed as Record<string, unknown>).workStreamId;
+  if (value === undefined || value === null) return { ok: true, workStreamId: null };
+  if (typeof value === "string" && isWorkStreamId(value)) {
+    return { ok: true, workStreamId: value };
+  }
+  return { ok: false };
+}
+
+/** Read a schedule's current revision work stream state directly from SQLite. */
+export function readCurrentScheduleWorkStream(id: string): StoredScheduleWorkStreamState {
+  const row = openDb()
+    .prepare(
+      `SELECT r.template_json
+         FROM mission_schedules s
+         LEFT JOIN mission_schedule_revisions r
+           ON r.schedule_id = s.id AND r.revision = s.revision
+        WHERE s.id = ?`,
+    )
+    .get(id) as { template_json: string | null } | undefined;
+  if (!row || row.template_json === null) return { ok: false };
+  const parsed = parseTemplate(row.template_json);
+  if (parsed) return { ok: true, workStreamId: parsed.workStreamId ?? null };
+  return extractRawTemplateWorkStream(row.template_json);
+}
+
 export function updateSchedule(
   id: string,
   definition: ScheduleDefinition,
   nextRunAt: number | null,
   at: number,
-  beforeCommit?: (d: DatabaseSync, currentTemplate: ScheduleTemplate | null) => ScheduleDefinition | void,
+  beforeCommit?: (
+    d: DatabaseSync,
+    storedWorkStream: StoredScheduleWorkStreamState,
+  ) => ScheduleDefinition | void,
 ): MissionSchedule | null {
   const d = openDb();
   return inTransaction(d, () => {
@@ -751,7 +796,12 @@ export function updateSchedule(
       .get(id) as { revision: number; template_json: string | null } | undefined;
     if (!current) return null;
     const currentTemplate = current.template_json !== null ? parseTemplate(current.template_json) : null;
-    const finalDefinition = beforeCommit?.(d, currentTemplate) ?? definition;
+    const storedWorkStream: StoredScheduleWorkStreamState = currentTemplate
+      ? { ok: true, workStreamId: currentTemplate.workStreamId ?? null }
+      : current.template_json !== null
+        ? extractRawTemplateWorkStream(current.template_json)
+        : { ok: false };
+    const finalDefinition = beforeCommit?.(d, storedWorkStream) ?? definition;
     const revision = current.revision + 1;
     insertRevision(d, id, revision, finalDefinition, at);
     d.prepare(

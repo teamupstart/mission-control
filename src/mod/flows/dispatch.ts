@@ -412,7 +412,7 @@ export async function completeDraft(
 }
 
 /** The dialogs in the order they are asked. A step that does not apply is passed over, never asked. */
-const STEPS = ["start", "kind", "after", "repo", "repoText", "describe", "confirm"] as const;
+const STEPS = ["start", "kind", "after", "workStream", "repo", "repoText", "describe", "confirm"] as const;
 type Step = (typeof STEPS)[number];
 type Questions = HomeDispatchOptionsResponse["questions"];
 
@@ -454,11 +454,25 @@ async function runSteps(
   }
 
   let draft = options.resume;
-  const answers: { kind: TaskKind | undefined; workflowId: string | undefined; repo: string | undefined; words: string | undefined } = {
+  let workStreamsEnabled = draft?.workStreamName !== undefined;
+  const answers: {
+    kind: TaskKind | undefined;
+    workflowId: string | undefined;
+    repo: string | undefined;
+    words: string | undefined;
+    workStream: string | undefined;
+  } = {
     kind: draft?.kind ?? input.kind,
     workflowId: undefined,
     repo: draft && draft.repoRoot !== "" ? draft.repoRoot : input.repo,
     words: draft?.words ?? input.words,
+    workStream: draft?.workStreamName !== undefined ? (draft.workStreamId ?? "default") : undefined,
+  };
+  const syncDraftStream = (nextDraft: HomeDispatchDraftSummary): void => {
+    if (nextDraft.workStreamName !== undefined) {
+      workStreamsEnabled = true;
+      answers.workStream = nextDraft.workStreamId ?? "default";
+    }
   };
   const context = input.context ?? draft?.context ?? undefined;
   const trail: Step[] = [];
@@ -471,7 +485,7 @@ async function runSteps(
   let kindShown = false;
   let step: Step = draft ? "confirm" : first && pagesOf(first, "start").length > 0 ? "start" : "kind";
 
-  const next = (from: Step): Step => (changing && from === "after" ? "confirm" : STEPS[STEPS.indexOf(from) + 1]!);
+  const next = (from: Step): Step => (changing && from === "workStream" ? "confirm" : STEPS[STEPS.indexOf(from) + 1]!);
   const canBack = (): boolean => trail.length > 0;
   const dropDraft = async (): Promise<void> => {
     if (!draft) return;
@@ -575,6 +589,82 @@ async function runSteps(
       continue;
     }
 
+    if (step === "workStream") {
+      if (!changing || !workStreamsEnabled) { step = next(step); continue; }
+      const choices = await fetchLauncherChoices(host, {
+        sessionId: session.sessionId,
+        kind: answers.kind ?? draft?.kind ?? "ship",
+      });
+      if (gone(session)) return ended();
+      if (choices.kind !== "ok" || choices.value.workStreams === undefined) {
+        step = next(step);
+        continue;
+      }
+      const currentStream = answers.workStream ?? "default";
+      const candidates: Array<{ id: string; label: string; description: string }> = [
+        {
+          id: "default",
+          label: "Default",
+          description: currentStream === "default" ? "Current · no work stream" : "No work stream",
+        },
+        ...choices.value.workStreams.map((stream) => ({
+          id: stream.id,
+          label: stream.name,
+          description: `${currentStream === stream.id ? "Current · " : ""}${stream.active} active${stream.needsYou > 0 ? ` · ${stream.needsYou} need you` : ""}`,
+        })),
+      ];
+      let offset = 0;
+      let pickedId: string | null = null;
+      let wentBack = false;
+      while (pickedId === null) {
+        if (gone(session)) return ended();
+        const remaining = candidates.slice(offset);
+        const allowBack = canBack();
+        const maxSlots = allowBack ? 3 : 4;
+        const hasMore = remaining.length > maxSlots;
+        const pageItems = remaining.slice(0, hasMore ? maxSlots - 1 : maxSlots);
+        const pageLabels = new Set(pageItems.map((item) => item.label));
+        let moreLabel = "More streams…";
+        let suffix = 2;
+        while (pageLabels.has(moreLabel)) {
+          moreLabel = `More streams… (${suffix})`;
+          suffix += 1;
+        }
+        const options = [
+          ...pageItems.map((item) => ({ label: item.label, description: item.description })),
+          ...(hasMore ? [{ label: moreLabel, description: "Show more open work streams" }] : []),
+          ...(allowBack ? [CONFIRM_BACK] : []),
+        ];
+        const chosen = await host.ask({
+          header: "Work stream",
+          question: "Which work stream should this task use?",
+          options,
+        });
+        if (gone(session)) return ended();
+        if (chosen.kind !== "pick") return end();
+        if (allowBack && chosen.label === CONFIRM_BACK.label) {
+          wentBack = true;
+          break;
+        }
+        const matched = pageItems.find((item) => item.label === chosen.label);
+        if (matched) {
+          pickedId = matched.id;
+          break;
+        }
+        if (hasMore && chosen.label === moreLabel) {
+          offset += pageItems.length;
+          continue;
+        }
+        return end();
+      }
+      if (wentBack) { await goBack(step); continue; }
+      answers.workStream = pickedId!;
+      stale = true;
+      trail.push("workStream");
+      step = next(step);
+      continue;
+    }
+
     if (step === "repo") {
       const questions = answers.kind === undefined ? undefined : await questionsFor(answers.kind);
       if (questions && !questions.ok) return fail(host, questions);
@@ -664,6 +754,7 @@ async function runSteps(
           ...(answers.workflowId === undefined ? {} : { workflowId: answers.workflowId }),
           ...(answers.repo === undefined ? {} : { repo: answers.repo }),
           ...(answers.words === undefined ? {} : { words: answers.words }),
+          ...(answers.workStream === undefined ? {} : { workStream: answers.workStream }),
           ...(context === undefined ? {} : { context }),
           ...(input.intent === undefined ? {} : { intent: input.intent }),
         },
@@ -678,6 +769,7 @@ async function runSteps(
         return created.kind === "cancelled" ? end() : fail(host, created);
       }
       draft = created.value;
+      syncDraftStream(draft);
       stale = false;
     }
     // What the draft still needs, in the order the person is asked: a repository, then the words.
@@ -713,6 +805,7 @@ async function runSteps(
       const filed = await file(host, session, summary, answer.label === CONFIRM_START.label ? "start" : "backlog", quiet);
       if (filed.done) return filed.result;
       draft = filed.summary;
+      syncDraftStream(draft);
       continue;
     }
     // The answer may have arrived after the session ended: no notice or dialog follows it.

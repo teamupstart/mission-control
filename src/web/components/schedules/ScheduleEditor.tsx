@@ -169,7 +169,10 @@ function missionPresetWorkflowId(kind: TaskKind, configured: KindWorkflowDefault
   return taskDefaultWorkflowId(kind, configured) ?? "";
 }
 
-function draftToDefinition(draft: EditorDraft): ScheduleDefinitionPayload {
+function draftToDefinition(
+  draft: EditorDraft,
+  includeWorkStream: boolean,
+): ScheduleDefinitionPayload {
   return {
     name: draft.name.trim(),
     expression: presetToExpression(draft.cadence),
@@ -188,7 +191,7 @@ function draftToDefinition(draft: EditorDraft): ScheduleDefinitionPayload {
       model: draft.model || null,
       effort: draft.effort || null,
       workflowId: hasReviewableDiff(draft.kind) ? draft.workflowId || null : null,
-      workStreamId: draft.workStreamId,
+      ...(includeWorkStream ? { workStreamId: draft.workStreamId } : {}),
     },
   };
 }
@@ -382,7 +385,11 @@ export function ScheduleEditor({
     onDirtyChange?.(true);
   };
 
-  const definition = useMemo(() => draftToDefinition(draft), [draft]);
+  const [creatingWorkStream, setCreatingWorkStream] = useState(false);
+  const definition = useMemo(
+    () => draftToDefinition(draft, workStreamsEnabled),
+    [draft, workStreamsEnabled],
+  );
   const fingerprint = useMemo(() => scheduleDefinitionFingerprint(definition), [definition]);
   const expression = definition.expression;
   const previewFresh = previewedOk === fingerprint;
@@ -458,10 +465,11 @@ export function ScheduleEditor({
     const correct = settleGuesses(pending, fetched);
     setDraft(correct);
     const settled = correct(draft);
-    return settled === draft ? definition : draftToDefinition(settled);
+    return settled === draft ? definition : draftToDefinition(settled, workStreamsEnabled);
   }
 
   async function save(enable: boolean): Promise<void> {
+    if (creatingWorkStream) return;
     const local = localValidation();
     if (Object.keys(local).length > 0) {
       setFieldErrors(local);
@@ -595,6 +603,7 @@ export function ScheduleEditor({
                     openLoadError={workStreams.openLoadError}
                     disabled={busy}
                     focusOnMount={focusWorkStream}
+                    onCreatingChange={setCreatingWorkStream}
                     onLoadMoreOpen={workStreams.onLoadMoreOpen}
                     onChange={(streamId) => update({ workStreamId: streamId })}
                   />
@@ -1050,13 +1059,22 @@ export function ScheduleEditor({
           </button>
         </Tooltip>
         <Tooltip label="Store the configuration without starting the clock">
-          <button className="btn" onClick={() => void save(false)} disabled={busy}>
+          <button
+            className="btn"
+            onClick={() => void save(false)}
+            disabled={busy || creatingWorkStream}
+          >
             Save paused
           </button>
         </Tooltip>
         <Tooltip label="Preview the cadence, then create/update this mission enabled">
-          <button data-dialog-default className="btn btn-primary" onClick={() => void save(true)} disabled={busy}>
-            {busy ? "Saving…" : "Save & enable"}
+          <button
+            data-dialog-default
+            className="btn btn-primary"
+            onClick={() => void save(true)}
+            disabled={busy || creatingWorkStream}
+          >
+            {busy ? "Saving…" : creatingWorkStream ? "Creating stream…" : "Save & enable"}
           </button>
         </Tooltip>
       </footer>

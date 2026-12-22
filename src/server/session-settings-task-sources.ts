@@ -11,7 +11,7 @@ import { bindTypedSettings, field } from "./typed-settings.ts";
 import { controlMetadata, settingTargetId } from "./session-settings-specialized.ts";
 import { InvalidSettingValue, ProtectedSettingValue } from "./settings-dispatcher.ts";
 import { TaskSourceWorkStreamError } from "./task-sources/config.ts";
-import { listOpenWorkStreamsPage } from "./work-streams/store.ts";
+import { listAllOpenWorkStreams } from "./work-streams/store.ts";
 
 const commonFields = [
   "label", "intervalMs", "keepUpdated", "maxPerSweep",
@@ -31,20 +31,10 @@ const providerFields = {
 } as const satisfies Record<TaskSourceInstance["kind"], readonly string[]>;
 
 function openWorkStreamChoices(): readonly SettingsChoice[] {
-  const choices: SettingsChoice[] = [{ value: null, label: WORK_STREAM_DEFAULT_NAME }];
-  const d = openDb();
-  let cursor: { s: "open"; id: string } | undefined;
-  for (;;) {
-    const page = listOpenWorkStreamsPage(cursor, 50, d);
-    for (const record of page.records) {
-      choices.push({ value: record.id, label: record.name });
-    }
-    if (!page.nextCursor) break;
-    const last = page.records.at(-1);
-    if (!last) break;
-    cursor = { s: "open", id: last.id };
-  }
-  return choices;
+  return [
+    { value: null, label: WORK_STREAM_DEFAULT_NAME },
+    ...listAllOpenWorkStreams(openDb()).map((record) => ({ value: record.id, label: record.name })),
+  ];
 }
 
 function sourceField(source: TaskSourceInstance, path: string) {

@@ -190,9 +190,10 @@ export async function ingestSweep(
           ...(dependencies.length > 0 ? { dependencies } : {}),
           ...(sourceDependencies.length > 0 ? { sourceDependencies } : {}),
         };
-        const task = workStreamSource
-          ? tasks.create(createInput, undefined, undefined, undefined, undefined, false, workStreamSource)
-          : tasks.create(createInput);
+        const task = tasks.createAutomatedTask(
+          createInput,
+          workStreamSource ? { workStream: workStreamSource } : undefined,
+        );
         saveSourceSync(task.id, inst.id, {
           origin: "imported", externalId: c.ref.externalId,
           defaults: { priority: inst.defaults.priority, labels: inst.defaults.labels },

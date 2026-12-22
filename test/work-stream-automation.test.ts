@@ -1320,7 +1320,7 @@ test("Command palette workStreamProvider is pure, filters by kind, and hoists ne
         mkStream("ws_1", "Onboarding", 0, 2),
         mkStream("ws_2", "Payments v2", 2, 6),
       ],
-      defaultCounts: { backlog: 0, active: 5, hibernated: 0, done: 0, failed: 0, cancelled: 0, openSessions: 5, needsYou: 0 },
+      defaultCounts: { backlog: 0, active: 9, hibernated: 0, done: 0, failed: 0, cancelled: 0, openSessions: 5, needsYou: 0 },
       activeFilter: "ws_2",
     },
   };
@@ -1331,7 +1331,9 @@ test("Command palette workStreamProvider is pure, filters by kind, and hoists ne
   assert.equal(res.rows[0]?.attention, true);
   assert.equal(res.rows[0]?.attentionPrefix, "2 need you");
   assert.equal(res.rows[0]?.checked, true);
-  assert.ok(res.rows.some((r) => r.title === "Filter to Default" && r.swatchColor === null));
+  const defaultRow = res.rows.find((r) => r.title === "Filter to Default");
+  assert.ok(defaultRow && defaultRow.swatchColor === null);
+  assert.equal(defaultRow.detail, "5 sessions", "Default row labels openSessions, not task active count");
   assert.ok(res.rows.some((r) => r.title === "Filter to All streams"));
 
   // Flag off emits zero work-stream rows.
@@ -1406,4 +1408,200 @@ test("Work streams subsystem owns canonical selector resolution, open catalogue 
   );
   assert.equal(noResolverPlan.ok, false);
   if (!noResolverPlan.ok) assert.match(noResolverPlan.refusal.error, /resolver is unavailable/i);
+});
+
+test("Change something in Home draft confirmation edits and preserves work stream across draft rebuilds", async () => {
+  const { confirmLoop } = await import("../src/mod/flows/dispatch.ts");
+  let nextDraftSeq = 1;
+  const createdPayloads: Array<Record<string, unknown>> = [];
+  const askHeaders: string[] = [];
+  const pickAnswers = [
+    "Change something", // Confirm -> Change something
+    "Ship a change",    // Kind
+    "Docs",             // Work stream step picks Docs
+    "Start now",        // Confirm rebuilt draft
+  ];
+
+  const initialDraft = {
+    draftId: "d-init",
+    kind: "ship" as const,
+    kindLabel: "Ship a change",
+    repoRoot: repoA,
+    afterWork: "None",
+    afterWorkApplies: true,
+    words: "Update runbook",
+    brief: "Update runbook",
+    context: null,
+    workStreamId: "ws_pay",
+    workStreamName: "Payments v2",
+    workStreamColor: "indigo",
+    text: "Ship a change\nRepo: repo-a\nWork stream: Payments v2\nUpdate runbook",
+    needs: [] as Array<"repo" | "description">,
+  };
+
+  const host = {
+    notice() {},
+    toast() {},
+    async fillPrompt() {
+      return true;
+    },
+    async paneOpen() {
+      return { isPlaced: true };
+    },
+    paneState: { get: async () => undefined, set: async () => {}, update: async (_k: string, fn: (v: unknown) => unknown) => { fn(undefined); } },
+    async ask(q: { header: string; question: string; options: Array<{ label: string }> }) {
+      askHeaders.push(q.header);
+      const label = pickAnswers.shift();
+      assert.ok(label, `unexpected ask: ${q.header}`);
+      assert.ok(
+        q.options.some((o) => o.label === label),
+        `expected option "${label}" in ${q.header}: ${q.options.map((o) => o.label).join(", ")}`,
+      );
+      return { kind: "pick" as const, label };
+    },
+    async fetch(path: string, init?: { method?: string; body?: unknown }) {
+      const body = (init?.body ?? {}) as Record<string, unknown>;
+      if (path === "/dispatch/dispatch-options") {
+        if (!body.kind) {
+          return {
+            status: 200,
+            text: JSON.stringify({
+              questions: [{
+                id: "kind",
+                header: "Kind",
+                question: "What kind?",
+                options: [{ value: "ship", label: "Ship a change", description: "Ship" }],
+              }],
+            }),
+          };
+        }
+        return { status: 200, text: JSON.stringify({ questions: [] }) };
+      }
+      if (path.includes("/dispatch/launcher/choices")) {
+        return {
+          status: 200,
+          text: JSON.stringify({
+            kind: "ship",
+            kindLabel: "Ship a change",
+            afterWorkApplies: false,
+            afterWork: [],
+            agents: [],
+            liveEnabled: true,
+            workStreams: [
+              { id: "ws_pay", name: "Payments v2", color: "#7b7ef0", colorName: "Indigo", active: 2, needsYou: 0 },
+              { id: "ws_docs", name: "Docs", color: "#19b3b8", colorName: "Cyan", active: 1, needsYou: 0 },
+            ],
+          }),
+        };
+      }
+      if (path === "/dispatch/drafts") {
+        createdPayloads.push(body);
+        const wsId = body.workStream === "default" ? null : (body.workStream as string | undefined) ?? null;
+        return {
+          status: 200,
+          text: JSON.stringify({
+            ...initialDraft,
+            draftId: `d-${++nextDraftSeq}`,
+            workStreamId: wsId,
+            workStreamName: wsId === "ws_docs" ? "Docs" : wsId === "ws_pay" ? "Payments v2" : "Default",
+          }),
+        };
+      }
+      if (path.endsWith("/confirm")) {
+        return {
+          status: 200,
+          text: JSON.stringify({
+            choice: body.choice,
+            taskId: body.choice === "cancel" ? null : "task-rebuilt",
+            started: body.choice === "start",
+          }),
+        };
+      }
+      throw new Error(`unexpected daemon path ${path}`);
+    },
+  };
+
+  const res = await confirmLoop(host as never, { sessionId: "s-change", cwd: repoA }, initialDraft, undefined, false);
+  assert.equal(res.outcome, "started", res.line);
+  assert.deepEqual(askHeaders, ["Confirm", "Kind", "Work stream", "Confirm"]);
+  assert.equal(createdPayloads.length, 1);
+  assert.equal(createdPayloads[0]?.workStream, "ws_docs", "rebuilt draft carries the edited work stream");
+});
+
+test("Editing an unreadable schedule preserves readable workStreamId and fails closed on corrupt JSON", async () => {
+  setFlag(WORK_STREAMS_FLAG_ID, true);
+  const { ws, schedules } = setupRuntime();
+  const stream = ws.create({ name: "Protected Stream", color: "#7b7ef0" });
+  assert.equal(stream.ok, true);
+  if (!stream.ok) return;
+
+  const baseTemplate = {
+    title: "Audit",
+    intent: "Run audit",
+    repoRoot: repoA,
+    kind: "ship" as const,
+    agent: null,
+    priority: null,
+    labels: [] as string[],
+    model: null,
+    effort: null,
+    workflowId: null,
+  };
+  const created = await schedules.create({
+    name: "Future Build Mission",
+    expression: "0 9 * * *",
+    timezone: "UTC",
+    overlapPolicy: "skip-active",
+    missedPolicy: "skip",
+    completionPolicy: "manual",
+    enabled: false,
+    template: { ...baseTemplate, workStreamId: stream.stream.id },
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+
+  // Simulate a future-build template whose priority is unknown to this build, while workStreamId is intact.
+  const d = db.openDb();
+  d.prepare(
+    `UPDATE mission_schedule_revisions
+        SET template_json = json_set(template_json, '$.priority', 'ultra-future')
+      WHERE schedule_id = ? AND revision = ?`,
+  ).run(created.schedule.id, created.schedule.revision);
+
+  // Even with Work streams OFF, an unrelated edit omitting workStreamId preserves the stored stream id.
+  setFlag(WORK_STREAMS_FLAG_ID, false);
+  const updated = await schedules.update(created.schedule.id, {
+    name: "Future Build Mission Renamed",
+    expression: "0 10 * * *",
+    timezone: "UTC",
+    overlapPolicy: "skip-active",
+    missedPolicy: "skip",
+    completionPolicy: "manual",
+    template: baseTemplate,
+  });
+  assert.equal(updated.ok, true);
+  if (updated.ok) {
+    assert.equal(updated.schedule.template?.workStreamId, stream.stream.id);
+  }
+
+  // Corrupt JSON on the current revision must fail closed rather than silently committing Default.
+  d.prepare(
+    `UPDATE mission_schedule_revisions
+        SET template_json = '{not valid json'
+      WHERE schedule_id = ? AND revision = ?`,
+  ).run(created.schedule.id, updated.ok ? updated.schedule.revision : created.schedule.revision);
+
+  const corruptRefused = await schedules.update(created.schedule.id, {
+    name: "Should Fail Closed",
+    expression: "0 11 * * *",
+    timezone: "UTC",
+    overlapPolicy: "skip-active",
+    missedPolicy: "skip",
+    completionPolicy: "manual",
+    template: baseTemplate,
+  });
+  assert.equal(corruptRefused.ok, false);
+  if (!corruptRefused.ok) {
+    assert.equal(corruptRefused.error.field, "workStreamId");
+  }
 });

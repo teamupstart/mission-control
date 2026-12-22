@@ -1316,11 +1316,16 @@ export function App(): React.JSX.Element {
     setPaletteOpen(true);
     reportCopilotFeatureUse("palette-opened");
   }, []);
+  const {
+    hasMoreOpen: wsHasMoreOpen,
+    loadingMoreOpen: wsLoadingMoreOpen,
+    loadAllOpen: wsLoadAllOpen,
+  } = workStreamsCatalogue;
   useEffect(() => {
-    if (paletteOpen && workStreamsOn && workStreamsCatalogue.hasMoreOpen) {
-      void workStreamsCatalogue.loadAllOpen();
+    if (paletteOpen && workStreamsOn && wsHasMoreOpen && !wsLoadingMoreOpen) {
+      void wsLoadAllOpen();
     }
-  }, [paletteOpen, workStreamsOn, workStreamsCatalogue]);
+  }, [paletteOpen, workStreamsOn, wsHasMoreOpen, wsLoadingMoreOpen, wsLoadAllOpen]);
   /** The one Line drawer state is also part of the temporary tour's restoration snapshot. */
   const [lineDrawer, setLineDrawer] = useState<LineDrawerStage | null>(null);
   const tourTargets = useMemo(createTourTargetRegistry, []);

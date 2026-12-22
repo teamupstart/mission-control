@@ -1165,7 +1165,7 @@ server.registerTool(
   },
   async ({ cursor }) => {
     try {
-      const res = await http("/mcp/work-streams/list", "POST", cursor ? { cursor } : {});
+      const res = await http("/mcp/work-streams/list", "POST", cursor ? { cursor } : {}, false, AbortSignal.timeout(30_000));
       if (!res.ok) return textResult(`Could not list work streams (${res.status}): ${await res.text()}`, true);
       return textResult(JSON.stringify(await res.json(), null, 2));
     } catch (err) {

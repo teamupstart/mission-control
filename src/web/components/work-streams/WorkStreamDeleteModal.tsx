@@ -119,8 +119,8 @@ export function WorkStreamDeleteModal({
       <div className="modal-body ws-delete-body">
         {state.kind === "confirm" && (
           <p className="ws-modal-lead">
-            This stream has never held a task and is not used by any recurring mission or task
-            source. Deleting removes it permanently and frees its name.
+            This stream has never held a task. Deleting checks recurring missions and task sources
+            before removing it permanently and freeing its name.
           </p>
         )}
 

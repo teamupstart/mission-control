@@ -26,7 +26,7 @@ import {
 import {
   approvedPath,
   matchesGlob,
-  scrubRepositoryText as scrubSecrets,
+  scrubRepositoryText,
 } from "./policy.ts";
 import { repositoryGit } from "./git.ts";
 import { z } from "zod";
@@ -170,7 +170,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
     } catch {
       return { kind: "binary" };
     }
-    const clean = scrubSecrets(text);
+    const clean = scrubRepositoryText(text);
     return { text: clean, redacted: clean !== text };
   };
   const metadata = async (
@@ -198,7 +198,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
         revision,
         tree,
         parents,
-        message: scrubSecrets(text.slice(separator + 2)),
+        message: scrubRepositoryText(text.slice(separator + 2)),
       },
     };
   };
@@ -359,7 +359,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
           // Scrub the complete text before selecting a byte window, preventing split-token leaks.
           if (data.includes(0)) throw new Refusal("unavailable");
           const original = decoder.decode(data);
-          const scrubbed = scrubSecrets(original);
+          const scrubbed = scrubRepositoryText(original);
           if (scrubbed !== original) throw new Refusal("denied_path");
           const end = Math.min(data.length, r.start + r.length);
           if (end <= r.start) return;
@@ -391,7 +391,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
           return;
         }
         if (data.includes(0)) throw new Refusal("unavailable");
-        const lines = scrubSecrets(decoder.decode(data)).split("\n");
+        const lines = scrubRepositoryText(decoder.decode(data)).split("\n");
         if (lines.at(-1) === "") lines.pop();
         yield* lines.slice(r.start, r.start + r.length).map(
           (line, i): Item => ({
@@ -617,7 +617,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
             throw new Refusal("unavailable");
           yield {
             path: r.path,
-            text: scrubSecrets(block),
+            text: scrubRepositoryText(block),
             range: {
               kind: "line",
               startLine: line,

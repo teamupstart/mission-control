@@ -845,6 +845,10 @@ test("reviewer sends a material evidence gap back through the fail edge", async 
   const { attempt, match, store, runId } = await exercise("auto-reviewer-gap");
   assert.notEqual(match.kind, "passed");
   assert.equal(store.getRun(runId)?.status, "waiting_for_session");
+  const progress = store.runDetail(runId)!.inspectorProgress!;
+  assert.equal(progress.complete, false);
+  assert.equal(progress.gaps, 1);
+  assert.match(progress.stop ?? "", /needs more evidence/);
   assert.equal(attempt.state, "completed", attempt.error ?? "");
   const outcome = WorkflowCheckOutcomeSchema.parse(attempt.output);
   assert.equal(outcome.status, "failed");

@@ -346,7 +346,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
   }
   function progress(pending = 0) {
     if (!runtime.automatic) return;
-    ledger.progress(reviewed, synthesis, pending);
+    ledger.progress(reviewed, synthesis, pending + questions.length + omittedQuestions);
     runtime.changed?.();
   }
 

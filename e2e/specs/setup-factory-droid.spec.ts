@@ -1,12 +1,14 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SetupChecksSnapshot } from "../../src/shared/setup-catalog.ts";
+import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { expectRowStatus, setupRow } from "../fixtures/setup-panel.ts";
 
 test.use({ daemonEnv: { MISSION_DROID_BIN: "", FLEET_DROID_BIN: "", HARNESS_DROID_BIN: "" } });
 
-test("Factory Droid readiness follows its own switch in an open Setup panel", async ({ dashboard: page, daemon }) => {
+test("Factory Droid Setup guides optional key setup and re-checks readiness", async ({ dashboard: page, daemon }) => {
+  await page.context().route("https://github.com/**", (route) => route.abort());
   const droidBin = join(daemon.home, ".local", "bin");
   await mkdir(droidBin, { recursive: true });
   await writeFile(join(droidBin, "droid"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -39,12 +41,41 @@ test("Factory Droid readiness follows its own switch in an open Setup panel", as
   await expect(cli.getByText("~/.local/bin/droid", { exact: true })).toBeVisible();
   await expect(cli.getByText("Source: supported application location", { exact: true })).toBeVisible();
   await expectRowStatus(page, "dependency-factory-droid-key", "Missing");
-  await expect(page.getByText("Factory Droid API key", { exact: true })).toBeVisible();
+  const keyRow = setupRow(page, "dependency-factory-droid-key");
+  await expect(keyRow.getByText("Factory Droid API key", { exact: true })).toBeVisible();
+  await expect(keyRow.getByText("optional", { exact: true })).toBeVisible();
+  const guideLink = keyRow.getByRole("link", { name: "Open Factory Droid setup guide" });
+  await expect(guideLink).toBeVisible();
+  await expect(keyRow.getByRole("textbox")).toHaveCount(0);
+  const evidence = process.env.MC_E2E_EVIDENCE === "1" ? artifactsDir("setup-factory-droid") : null;
+  if (evidence) {
+    await mkdir(evidence, { recursive: true });
+    await keyRow.getByText("Factory Droid API key", { exact: true }).hover();
+    await page.screenshot({ path: join(evidence, "setup-sdk-guarantee-entry.png"), animations: "disabled" });
+  }
+  await guideLink.click();
+  const guide = page.getByRole("region", { name: "Factory Droid setup guide" });
+  await expect(guide).toHaveClass(/settings-flash/);
+  await expect(guide.getByRole("listitem")).toHaveText(["~/.mission-control", "~/.fleet-control", "~/.ai-harness"]);
+  await expect(guide).toContainText("$MISSION_HOME, $FLEET_HOME, and $HARNESS_HOME, in that order");
+  await expect(guide).toContainText("~/.mission-control/FACTORY_API_KEY");
+  await expect(guide).toContainText(
+    /create an empty regular file named\s+FACTORY_API_KEY with mode 0600.*Then save only the Factory key.*preserves the file's\s+ownership and permissions/s,
+  );
+  await expect(guide).toContainText("Press Re-check");
+  await expect(guide).toContainText("These checks run without loading the Factory SDK.");
+  if (evidence) {
+    await guide.screenshot({ path: join(evidence, "setup-sdk-guarantee-body.png"), animations: "disabled" });
+  }
   await checkDispatchRefused();
   const key = "factory-setup-fixture-not-a-credential";
-  await writeFile(join(daemon.home, "FACTORY_API_KEY"), key, { mode: 0o600 });
+  const keyPath = join(daemon.home, "FACTORY_API_KEY");
+  await writeFile(keyPath, "", { flag: "wx", mode: 0o600 });
+  await writeFile(keyPath, key, { flag: "r+" });
   await page.getByRole("button", { name: "Re-check", exact: true }).click();
   await expectRowStatus(page, "dependency-factory-droid-key", "Ready");
+  await expect(keyRow.getByText("Key file present (not validated)", { exact: true })).toBeVisible();
+  await expect(keyRow).not.toContainText(key);
   const checks = await page.request.get(`${daemon.baseURL}/api/setup/checks`);
   expect(checks.ok()).toBe(true);
   expect(await checks.text()).not.toContain(key);

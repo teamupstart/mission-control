@@ -1320,6 +1320,17 @@ test("the state home resolves through the one shared rule, whichever environment
   assert.equal(resolveStateDir({ MISSION_HOME: "/m", FLEET_HOME: "/f" }, "/home/u"), "/m");
   assert.equal(resolveStateDir({ HARNESS_HOME: "/h" }, "/home/u"), "/h");
   assert.equal(resolveStateDir({}, "/nonexistent-home-for-test"), "/nonexistent-home-for-test/.mission-control");
+
+  const home = tempDir("mission-legacy-state-home-");
+  const harness = join(home, ".ai-harness");
+  const fleet = join(home, ".fleet-control");
+  const mission = join(home, ".mission-control");
+  mkdirSync(harness);
+  assert.equal(resolveStateDir({}, home), harness);
+  mkdirSync(fleet);
+  assert.equal(resolveStateDir({}, home), fleet);
+  mkdirSync(mission);
+  assert.equal(resolveStateDir({}, home), mission);
 });
 
 test("a passing mod-calls check lists the daemon paths the bundle actually names", async () => {

@@ -450,6 +450,14 @@ export interface SetupDependencyInfo {
   flag?: FeatureFlagId;
 }
 
+export const FACTORY_DROID_SETUP_GUIDE_ANCHOR = "setup/factory-droid-guide";
+
+const FACTORY_DROID_SETUP_REMEDY: SetupRemedy = {
+  kind: "link",
+  url: `#/settings/setup?anchor=${encodeURIComponent(FACTORY_DROID_SETUP_GUIDE_ANCHOR)}`,
+  label: "Open Factory Droid setup guide",
+};
+
 /** Every reported dependency's pure metadata, exhaustively keyed by its active id. */
 export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDependencyInfo> = {
   "claude-cli": {
@@ -763,15 +771,15 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
     family: "factory-droid",
     requirement: "optional",
     enables: "Checks whether the daemon can resolve an executable named droid, without launching it.",
-    remedy: { kind: "link", url: "https://docs.factory.com/droid-cli/quickstart", label: "Install Droid on the daemon host" },
+    remedy: FACTORY_DROID_SETUP_REMEDY,
   },
   "factory-droid-key": {
     id: "factory-droid-key",
     label: "Factory Droid API key",
     family: "factory-droid",
     requirement: "optional",
-    enables: "Checks key presence only. Create a private FACTORY_API_KEY file in the daemon's Mission Control state directory (mode 0600), then press Re-check.",
-    remedy: { kind: "link", url: "https://docs.factory.com/sdk/typescript", label: "Factory API key guide" },
+    enables: "The setup guide shows where to save the private key file on the daemon host and how to re-check it.",
+    remedy: FACTORY_DROID_SETUP_REMEDY,
   },
   // Google's Antigravity CLI, where Mission Control's Gemini sessions run (`agy acp`): Google
   // refuses personal accounts in the Gemini CLI.

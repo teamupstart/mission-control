@@ -1,8 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+/// <reference types="vite/client" />
+
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ENTERPRISE_PACKAGES_FLAG, type RecommendedPackageView } from "@shared/enterprise-packages.ts";
 import { ENVIRONMENT_CHECK_IDS } from "@shared/environment-checks.ts";
 import {
   ENVIRONMENT_ROW_METADATA,
+  FACTORY_DROID_SETUP_GUIDE_ANCHOR,
   SETUP_FAMILY_IDS,
   SETUP_FAMILY_INFO,
   SETUP_REPOSITORY_ANCHORS,
@@ -68,6 +71,14 @@ import {
 import { Tooltip } from "./Tooltip.tsx";
 import { TrustedFoldersOfferCard } from "./TrustedFoldersOfferCard.tsx";
 import { CopyCommand, RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
+import { Markdown } from "./Markdown.tsx";
+
+const FactoryDroidSetupInstructions = lazy(async () => {
+  const { default: guide } = await import("../../../docs/factory-droid-setup.md?raw");
+  // The pane owns the heading level and jump target. The guide owns the instructions.
+  const instructions = guide.slice(guide.indexOf("\n") + 1).trim();
+  return { default: () => <Markdown textOnly>{instructions}</Markdown> };
+});
 
 function OwnedIntegrationRepair(): React.JSX.Element | null {
   const [busy, setBusy] = useState(false);
@@ -1059,6 +1070,7 @@ export function familyForAnchor(
   if ((Object.values(SETUP_REPOSITORY_ANCHORS) as string[]).includes(anchor)) return "repositories";
   // Likewise the Terminals family's outside-sessions switch, which is not a row either.
   if (anchor === SETUP_EXTERNAL_SESSIONS_ANCHOR) return "terminals";
+  if (anchor === FACTORY_DROID_SETUP_GUIDE_ANCHOR && setupFamilyFlagOn("factory-droid", flagOn)) return "factory-droid";
   if (anchor === OPERATOR_NAME_ANCHOR && setupFamilyFlagOn("voice", flagOn)) return "voice";
   const listed = rows.find((row) => setupRowAnchor(row.rowId) === anchor)?.family;
   if (listed) return listed;
@@ -1474,6 +1486,14 @@ export function SetupPanel({
                 </div>
               )
             : !activation && <p className="setup-loading">{state.error ? "No result" : "Checking this machine..."}</p>}
+          {active === "factory-droid" && (
+            <section className="setup-row markdown" data-anchor={FACTORY_DROID_SETUP_GUIDE_ANCHOR} aria-labelledby="factory-droid-setup-guide-title">
+              <h4 id="factory-droid-setup-guide-title">Factory Droid setup guide</h4>
+              <Suspense fallback={<p className="setup-loading">Loading the setup guide…</p>}>
+                <FactoryDroidSetupInstructions />
+              </Suspense>
+            </section>
+          )}
           {/* Outside the row list, so it is there before the machine check answers: it is a
               setting about what the dashboard shows, not a dependency of this machine. */}
           {active === "terminals" && <ExternalSessionsSetting terminals={terminals} />}

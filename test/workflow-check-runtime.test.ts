@@ -1162,7 +1162,7 @@ test("a supervised command timeout persists typed evidence through the engine an
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: { ship: null },
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({
       ...emptyWorkflowCommandView(slot),
@@ -1221,7 +1221,7 @@ test("engine shutdown refuses a check released after lease acquisition", { skip:
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [f.repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({ ...emptyWorkflowCommandView(slot),
       overrides: slot === "test" ? [{ repoRoot: f.repoRoot, command }] : [] }),
@@ -1304,7 +1304,7 @@ test("a second CodeRabbit hand-back probe timeout keeps the lease pinned while r
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 1 }),
     checkDeps: attempt => ({
@@ -1391,7 +1391,7 @@ test("reclaims a partially removed Git check worktree and resumes the same submi
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({ ...emptyWorkflowCommandView(slot),
       overrides: slot === "test" ? [{ repoRoot, command: PASSES }] : [] }),
@@ -1505,6 +1505,7 @@ test("an unresolved lease blocks the retry instead of taking a second tree", asy
       checksEnabled: true,
       skipPassedJudges: true,
       autoTrustRepos: false,
+      checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({
       ...emptyWorkflowCommandView(slot),
@@ -1637,7 +1638,7 @@ test("a half-removed check worktree is reclaimed and the blocked run completes o
       kindWorkflowDefaults: { ship: null },
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
       checksEnabled: true,
-      skipPassedJudges: true, autoTrustRepos: false,
+      skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({
       ...emptyWorkflowCommandView(slot),
@@ -1731,7 +1732,7 @@ test("a pre-upgrade lease that cannot be proven keeps the run blocked and tells 
       kindWorkflowDefaults: { ship: null },
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
       checksEnabled: true,
-      skipPassedJudges: true, autoTrustRepos: false,
+      skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: (slot) => ({
       ...emptyWorkflowCommandView(slot),
@@ -2151,7 +2152,7 @@ test("lease-owned slot state: the engine reports a proved run's verdict instead 
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [h.repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false, checkConcurrency: 2,
     }),
     workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 1, defaultCommand: PASSES }),
     checkDeps: attempt => ({ execute: h.runtime.executorFor(attempt) }),

@@ -393,6 +393,11 @@ export function RunPipeline({
                     ? checkStatus(
                         member.nodeId ? statuses[member.nodeId] : undefined,
                         member.nodeId ? checkOutcomeFor?.(member.nodeId) ?? null : null,
+                        false,
+                        member.slot ?? null,
+                        // The same clock the chip's stopwatch reads, so what the tooltip says
+                        // agrees with the number beside it and advances with it.
+                        span && span.finishedAt === null ? Math.max(0, now - span.startedAt) : null,
                       )
                     : reviewerStatus(member.nodeId ? statuses[member.nodeId] : undefined)),
           };

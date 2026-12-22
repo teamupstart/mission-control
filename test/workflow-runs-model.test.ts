@@ -586,6 +586,29 @@ test("a check uses deterministic status vocabulary", () => {
   assert.deepEqual(checkStatus("fail"), { tone: "failed", label: "Failed" });
 });
 
+test("a queued check says what it is waiting for, by slot", () => {
+  // A local Command waits for one of the daemon's shared check slots; the chip keeps its
+  // word and the tooltip names the wait and where its limit is set.
+  for (const slot of ["test", "lint", "typecheck"] as const) {
+    const status = checkStatus("queued", null, false, slot);
+    assert.equal(status.label, "Queued");
+    assert.match(status.tooltip ?? "", /Waiting for a free check slot/);
+    assert.match(status.tooltip ?? "", /Settings > Workflows > Check concurrency/);
+  }
+  // A CodeRabbit review never waits for a slot, so it must not claim to.
+  const review = checkStatus("queued", null, false, "coderabbit");
+  assert.equal(review.label, "Queued");
+  assert.match(review.tooltip ?? "", /other CodeRabbit review/);
+  assert.doesNotMatch(review.tooltip ?? "", /check slot\. The daemon/);
+  // The wait so far leads the sentence, so a reader gets how long as well as what for.
+  assert.match(checkStatus("queued", null, false, "test", 39 * 60_000 + 49_000).tooltip ?? "", /^Queued for 39m so far\. Waiting for a free check slot/);
+  assert.match(checkStatus("queued", null, false, "lint", 12_000).tooltip ?? "", /^Queued for 12s so far\. /);
+  assert.match(checkStatus("queued", null, false, "test", 3 * 3_600_000 + 5 * 60_000).tooltip ?? "", /^Queued for 3h 5m so far\. /);
+  assert.match(checkStatus("queued", null, false, "coderabbit", 90_000).tooltip ?? "", /^Queued for 1m so far\. Waiting for this run's other CodeRabbit review/);
+  // Without a slot there is nothing true to add.
+  assert.deepEqual(checkStatus("queued"), { tone: "waiting", label: "Queued" });
+});
+
 test("a check that never ran says so, and is never laundered into Passed", () => {
   // The defect this pins: three of the four check outcomes ADVANCE the graph, and only one
   // of them means the command ran and succeeded. A slot with no command configured is

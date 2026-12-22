@@ -474,6 +474,7 @@ test("damaged retention preserves workflow authorization before and after repair
   const preferences = {
     liveEnabled: true, checksEnabled: false, repoAllowlist: ["/trusted"],
     skipPassedJudges: false, autoTrustRepos: false, kindWorkflowDefaults: { ship: "saved-workflow" },
+    checkConcurrency: 4,
   };
   const retention = { rawEvidenceDays: 90, completedRunDays: 365, maxCompletedRuns: -1 };
   setAppConfig(APP_CONFIG_ENTRIES.workflows, { ...preferences, retention });
@@ -583,6 +584,57 @@ test("judge passes default on for old policies, preserve explicit off and reject
   assert.equal(WorkflowConfigSchema.safeParse({ skipPassedJudges: "yes" }).success, false);
   setWorkflowPolicy({ skipPassedJudges: true });
   assert.equal(getWorkflowPolicy().skipPassedJudges, true);
+});
+
+test("check concurrency defaults to two for old policies, accepts 1 to 16 and rejects the rest", async t => {
+  const previous = getAppConfig(APP_CONFIG_ENTRIES.workflows)!;
+  t.after(() => setAppConfig(APP_CONFIG_ENTRIES.workflows, previous));
+  // An upgrade changes nothing: a stored policy without the field runs the two it always ran.
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { liveEnabled: true, repoAllowlist: [] });
+  assert.equal(getWorkflowPolicy().checkConcurrency, 2);
+  assert.equal(DEFAULT_WORKFLOW_POLICY.checkConcurrency, 2);
+  const { Registry } = await import("../src/server/registry.ts");
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  const { TaskManager } = await import("../src/server/tasks.ts");
+  const { QueueManager } = await import("../src/server/queue.ts");
+  const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+  const { buildApp } = await import("../src/server/routes.ts");
+  const registry = new Registry();
+  const app = buildApp({
+    registry,
+    reviews: new ReviewManager(registry),
+    tasks: new TaskManager(registry),
+    queues: new QueueManager(registry),
+    workflows: new WorkflowManager(registry),
+  });
+  const patch = (body: object) => app.request("/api/workflows/config", {
+    method: "PATCH",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  for (const bad of [0, -1, 17, 1.5, "3", null]) {
+    assert.equal((await patch({ checkConcurrency: bad })).status, 400, `${JSON.stringify(bad)} is refused`);
+  }
+  for (const good of [1, 6, 16]) {
+    const res = await patch({ checkConcurrency: good });
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as { checkConcurrency: number }).checkConcurrency, good);
+    assert.equal(getWorkflowPolicy().checkConcurrency, good);
+  }
+});
+
+test("an unreadable stored check concurrency reads as the default and keeps the allowlist", () => {
+  const previous = getAppConfig(APP_CONFIG_ENTRIES.workflows)!;
+  try {
+    for (const bad of [0, 99, 2.5, "many"]) {
+      setAppConfig(APP_CONFIG_ENTRIES.workflows, { liveEnabled: true, repoAllowlist: ["/trusted"], checksEnabled: true, checkConcurrency: bad } as never);
+      const policy = getWorkflowPolicy();
+      assert.equal(policy.checkConcurrency, 2, `${JSON.stringify(bad)} falls back`);
+      assert.deepEqual(policy.repoAllowlist, ["/trusted"], "authorization survives a bad unrelated preference");
+    }
+  } finally {
+    setAppConfig(APP_CONFIG_ENTRIES.workflows, previous);
+  }
 });
 
 test("auto-trust is on for a fresh install, off for a stored policy that predates it, and an explicit choice sticks", () => {

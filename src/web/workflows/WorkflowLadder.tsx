@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useNow } from "../useNow.ts";
 import { Check, ChevronDown, Circle, CircleDot, Workflow, X } from "lucide-react";
 import type { Session } from "@shared/types.ts";
 import type { WorkflowRunDetail, WorkflowRunSummary } from "@shared/workflow.ts";
@@ -197,6 +198,10 @@ export function WorkflowLadder({
   const submission = selectedSubmission(detail, null);
   const attempts = latestAttemptsFor(detail, submission?.id ?? null);
   const statuses = nodeStatusesForSubmission(detail, submission?.id ?? null);
+  // A queued Command's tooltip says how long it has waited, so the ladder holds one ticking
+  // clock for as long as any member is queued and none otherwise. Without it the number would
+  // stay at whatever the last data update left, through a wait that can last half an hour.
+  const now = useNow(Object.values(statuses).includes("queued"));
   const pipeline = detail.version ? projectStages(detail.version.graph) : null;
 
   if (pipeline === null) {
@@ -324,7 +329,8 @@ export function WorkflowLadder({
                       actionState?.wait ?? null,
                     )
                   : member.kind === "check"
-                    ? checkStatus(nodeId ? statuses[nodeId] : undefined, outcome?.status ?? null, hasUnverifiedWarning(outcome))
+                    ? checkStatus(nodeId ? statuses[nodeId] : undefined, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null,
+                      attempt ? Math.max(0, now - attempt.createdAt) : null)
                     : reviewerStatus(nodeId ? statuses[nodeId] : undefined));
             const name = node
               ? nodeLabel(graph, node, personaNames, actionNames)

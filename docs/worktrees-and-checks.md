@@ -2008,10 +2008,18 @@ Command did not run. The comparison reads both trees from objects in the main ch
 from the worktree, and measures from the merge base rather than the default branch's tip, so a
 lockfile the default branch changed after the branch was cut is not blamed on the change.
 
-**The check slot while claiming.** The daemon runs two check commands at once. An attempt whose
+**How many checks run at once.** The daemon runs at most `checkConcurrency` check commands at
+once across every run (Settings > Workflows > Check concurrency, default 2, range 1 to 16). A check
+beyond the limit is admitted, in the order it asked, as soon as the limit allows another to start. The limit is read live: a raise admits waiting checks within a second, and a
+lowering lets running checks finish before it holds new ones. A CodeRabbit review is not counted
+and takes no slot, because its work runs on the vendor's side. It is decided, run and retried
+without waiting for a slot, so a review skipped for a missing `.coderabbit.yaml` settles at once
+instead of queuing behind another run's test suite.
+
+**The check slot while claiming.** A counted check holds one of those slots. An attempt whose
 claim runs gives its check slot up for as long as the claim runs, and takes one again before
 anything else runs in its tree. A claim that may run for hours therefore never keeps another
-check queued, and a third check runs while two claim. A claim skipped on a matching fingerprint
+check queued, and another check runs while the others claim. A claim skipped on a matching fingerprint
 keeps its slot throughout. The order of the checks and the run-budget reservation taken before
 the lease are unchanged. A CodeRabbit review installs and runs nothing from the tree, so it takes
 its tree without a claim at all.

@@ -9,13 +9,14 @@ import type {
   SessionActionWaitReason,
   SessionActionWarning,
   WorkflowCheckOutcome,
+  WorkflowCheckSlot,
   WorkflowCheckStatus,
   WorkflowNodeAttempt,
   WorkflowNodeAttemptState,
   WorkflowRunDetail,
   WorkflowSubmission,
 } from "./workflow.ts";
-import { disabledWorkflowMembers, sessionActionContinuationReachesOnlyEnd, wasWorkflowMemberDisabled, workflowRunIsOpen } from "./workflow.ts";
+import { checkTakesSlot, disabledWorkflowMembers, sessionActionContinuationReachesOnlyEnd, wasWorkflowMemberDisabled, workflowRunIsOpen } from "./workflow.ts";
 import {
   PersonaVerdictSchema,
   SessionActionAttemptStateSchema,
@@ -583,6 +584,31 @@ export function hasUnverifiedWarning(outcome: Pick<WorkflowCheckOutcome, "status
   return outcome?.status === "passed" && (outcome.review?.unverified ?? 0) > 0;
 }
 
+/**
+ * What a Command that has not started is waiting for.
+ *
+ * A local Command (typecheck, lint, test) starts when one of the daemon's check slots frees up -
+ * a number every run shares and the operator sets - so a long `test` in another run can hold it
+ * for minutes. A CodeRabbit review never waits for one: the only thing it can be queued behind
+ * is the same run's other CodeRabbit review.
+ */
+export function queuedCheckSentence(slot: WorkflowCheckSlot, waitedMs: number | null = null): string {
+  const waited = waitedMs === null ? "" : `Queued for ${queuedWaitLabel(waitedMs)} so far. `;
+  return waited + (checkTakesSlot(slot)
+    ? "Waiting for a free check slot. The daemon runs a limited number of checks at once across every run, and checks that asked earlier start first. Change the limit in Settings > Workflows > Check concurrency."
+    : "Waiting for this run's other CodeRabbit review to settle first. CodeRabbit reviews do not wait for check slots.");
+}
+
+/** How long a Command has been queued, in the two coarsest units that matter at this scale. */
+export function queuedWaitLabel(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1_000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
+}
+
 export function checkStatus(
   raw: string | undefined,
   outcome: WorkflowCheckStatus | null = null,
@@ -591,9 +617,14 @@ export function checkStatus(
    * stage fold counts it as one. The label says what the green alone would not.
    */
   unverifiedWarning = false,
+  /** The Command the chip is for, so a waiting one can say what it is waiting for. */
+  slot: WorkflowCheckSlot | null = null,
+  /** How long a queued Command has waited so far, when the caller knows its launch time. */
+  waitedMs: number | null = null,
 ): PipelineStatus {
   const degraded = outcome ? CHECK_OUTCOME_STATUSES[outcome] : null;
   if (degraded) return degraded;
+  if (raw === "queued" && slot) return { tone: "waiting", label: "Queued", tooltip: queuedCheckSentence(slot, waitedMs) };
   if (unverifiedWarning && outcome === "passed") {
     return { tone: "passed", label: "Passed with warning", warned: true,
       tooltip: "Passed on its verified findings. CodeRabbit could not verify some findings; open the run details to read them." };
@@ -903,7 +934,7 @@ export function stageMemberStatus(
 ): PipelineStatus {
   if (carried) return carriedStatus(carried.roundLabel);
   if (member.kind === "session_action") return sessionActionStatus(raw, actionState?.wait ?? null);
-  if (member.kind === "check") return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome));
+  if (member.kind === "check") return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null);
   return reviewerStatus(raw);
 }
 
@@ -1208,7 +1239,7 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
     const raw = verdictOf(attempt)?.verdict ?? attempt.state;
     const status = attempt.sessionAction || node?.kind === "session_action"
       ? sessionActionStatus(attempt.state, sessionActionProgress(attempt)?.wait ?? null)
-      : outcome || node?.kind === "check" ? checkStatus(raw, outcome?.status ?? null) : reviewerStatus(raw);
+      : outcome || node?.kind === "check" ? checkStatus(raw, outcome?.status ?? null, false, slot) : reviewerStatus(raw);
     return member(attempt.nodeId, attempt.persona?.name ?? attempt.sessionAction?.name
       ?? (slot ? checkLabel(slot) : "Recorded stage"), slot, {
       status, attempt, outcome, carried: null, prior: undefined, progress: memberProgress(status, outcome, attempt, false),

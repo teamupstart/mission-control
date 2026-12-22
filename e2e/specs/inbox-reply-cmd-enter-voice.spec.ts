@@ -1,6 +1,6 @@
 import { expect } from "../fixtures/test.ts";
 import { beSpeaker } from "../fixtures/voice.ts";
-import { enable, fileCuedTypedRequests, openInbox, prepare, repliesGroup, replyState, send, test } from "../fixtures/voice-replies.ts";
+import { api, enable, fileCuedTypedRequests, openInbox, prepare, repliesGroup, replyState, send, test } from "../fixtures/voice-replies.ts";
 
 /**
  * What is at stake: with a real voice listener behind the Inbox, Cmd+Enter (Meta+Enter) and
@@ -36,6 +36,15 @@ test("Meta+Enter and Ctrl+Enter mark a Reply read with Play focused, while it is
     const play = (id: string) => card(id).getByRole("button", { name: "Play this reply" });
     const stop = (id: string) => card(id).getByRole("button", { name: "Stop playing this reply" });
     const [first, second, third] = ids as [string, string, string];
+    // A Reply marked read leaves the inbox and the to read figure, and its agent's answer stays in the
+    // conversation: the transcript keeps every answer, and the conversation view still shows it.
+    const answers = async () => ((await api<{ messages?: { role: string; text: string }[] }>(daemon,
+      "/api/sessions/" + encodeURIComponent(session.id) + "/transcript")).messages ?? [])
+      .filter((message) => message.role === "assistant" && message.text.includes("The probe passed")).length;
+    const toReadFigure = page.locator("button.pulse-seg", { hasText: "to read" }).locator(".pulse-n");
+    await expect(toReadFigure).toHaveText("3");
+    const answersBefore = await answers();
+    expect(answersBefore).toBeGreaterThanOrEqual(3);
 
     // 1. The inbox opens on the oldest Reply. With Play focused and never pressed, Meta+Enter marks
     //    it read and the very next Reply opens, selected, with no manual reselection.
@@ -46,6 +55,8 @@ test("Meta+Enter and Ctrl+Enter mark a Reply read with Play focused, while it is
     await expect(play(first)).toBeFocused();
     await page.keyboard.press("Meta+Enter");
     await expect.poll(() => replyState(daemon, first)).toBe("handled");
+    await expect(toReadFigure).toHaveText("2");
+    expect(await answers(), "the marked Reply's answer is still in its conversation").toBe(answersBefore);
     await expect(card(second)).toBeVisible();
     await expect(list.getByRole("option", { selected: true })).toHaveCount(1);
     expect(replyState(daemon, second)).toBe("filed");
@@ -76,5 +87,10 @@ test("Meta+Enter and Ctrl+Enter mark a Reply read with Play focused, while it is
     await page.keyboard.press("Meta+Enter");
     await expect.poll(() => replyState(daemon, third)).toBe("handled");
     await expect(inbox).toBeHidden();
+    // Nothing is left to read, and the three answers are still in the agent's conversation.
+    await expect(page.locator("button.pulse-seg", { hasText: "to read" })).toHaveCount(0);
+    expect(await answers()).toBe(answersBefore);
+    await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
+    await expect(page.locator(".console-detail").getByText("The probe passed.").first()).toBeVisible({ timeout: 30_000 });
   } finally { await speaker.exit(); }
 });

@@ -13,6 +13,13 @@
 /** A dialog default: what Cmd+Enter presses when no focused field names a button of its own. */
 export const DIALOG_DEFAULT_SELECTOR = 'button[data-dialog-default], button[type="submit"]';
 
+/**
+ * For a button that is NOT the dialog's default right now but whose click is still a press the split
+ * inbox must see (a conversation card's Mark N read while one original owns Cmd+Enter): it says
+ * "keep-open", so its click clears the marker an earlier submit left and never closes the inbox.
+ */
+export const DIALOG_PRESS_ATTRIBUTE = "data-dialog-press";
+
 /** The attribute a field uses to name, by id, the button its own Cmd+Enter presses. */
 export const FIELD_DEFAULT_ATTRIBUTE = "data-dialog-default-button";
 
@@ -46,7 +53,7 @@ export function fieldDefaultButton(focused: Element | null): HTMLButtonElement |
 export function dialogSubmitButton(target: Element | null): HTMLButtonElement | null {
   const button = target?.closest("button");
   if (!button) return null;
-  if (button.matches(DIALOG_DEFAULT_SELECTOR)) return button;
+  if (button.matches(DIALOG_DEFAULT_SELECTOR) || button.hasAttribute(DIALOG_PRESS_ATTRIBUTE)) return button;
   if (button.id && document.querySelector(`[${FIELD_DEFAULT_ATTRIBUTE}="${CSS.escape(button.id)}"]`)) return button;
   return null;
 }
@@ -57,6 +64,7 @@ export function dialogSubmitButton(target: Element | null): HTMLButtonElement | 
  * so. The press is still counted and the selection still advances, as for any submit.
  */
 export function keepsInboxOpen(button: HTMLButtonElement): boolean {
+  if (button.getAttribute(DIALOG_PRESS_ATTRIBUTE) === DIALOG_DEFAULT_KEEP_OPEN) return true;
   if (button.matches(DIALOG_DEFAULT_SELECTOR)) return button.getAttribute("data-dialog-default") === DIALOG_DEFAULT_KEEP_OPEN;
   const field = button.id ? document.querySelector(`[${FIELD_DEFAULT_ATTRIBUTE}="${CSS.escape(button.id)}"]`) : null;
   return field?.hasAttribute(FIELD_KEEPS_INBOX_OPEN_ATTRIBUTE) ?? false;

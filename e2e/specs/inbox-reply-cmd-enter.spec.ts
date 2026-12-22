@@ -106,10 +106,14 @@ test("Cmd+Enter and Ctrl+Enter clear a run of Replies: from the row, the pane an
   await expect(selected).toContainText("Reply alpha text.");
   await expect(card("alpha").getByRole("button", { name: "Mark read" })).toHaveAttribute("data-dialog-default", "true");
   await capture(page, inbox, "01-reply-open");
+  // The dashboard's to read figure counts every unread Reply: each keyboard Mark read takes one off it.
+  const toReadFigure = page.locator("button.pulse-seg", { hasText: "to read" }).locator(".pulse-n");
+  await expect(toReadFigure).toHaveText("6");
 
   // Right after opening, the shortcut marks the open Reply read and the next one opens.
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect.poll(() => stateOf(daemon, "alpha")).toBe("handled");
+  await expect(toReadFigure).toHaveText("5");
   await expect(selected).toContainText("Reply bravo text.");
   await expect(pane.getByRole("status")).toHaveText("Done. Moved on to the next item.");
   await expect(card("bravo")).toBeVisible();
@@ -120,6 +124,7 @@ test("Cmd+Enter and Ctrl+Enter clear a run of Replies: from the row, the pane an
   await page.keyboard.press("Control+Enter");
   await expect.poll(() => stateOf(daemon, "bravo")).toBe("handled");
   await expect(selected).toContainText("Reply charlie text.");
+  await expect(toReadFigure).toHaveText("4");
 
   // From the empty reply box: the box names no button, so the card's default answers.
   const box = card("charlie").getByRole("textbox", { name: "Reply to Finch" });
@@ -447,7 +452,7 @@ test("a pending Mark N read press (a keep-open default) retires the last 'Moved 
   await expect(pane).toContainText("You are all clear.");
 });
 
-test("a keep-open Mark N read does not close the inbox through the marker an earlier submit left on the group", async ({ dashboard: page, daemon }) => {
+test("a keep-open Mark N read, clicked while another original owns Cmd+Enter, does not close the inbox through the marker an earlier submit left on the group", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1400, height: 900 });
   await setFlag(daemon, "focused-inbox", true);
@@ -465,7 +470,10 @@ test("a keep-open Mark N read does not close the inbox through the marker an ear
   await expect(markRest).toBeVisible();
   await expect(inbox).toBeVisible();
 
-  // The group's keep-open Mark N read clears the last of the inbox. It must not close it through the earlier marker.
+  // Another original is selected, so it owns Cmd+Enter and the group's Mark N read is no longer the
+  // default. Clicking it still clears the last of the inbox, and must not close it through the earlier marker.
+  await pane.getByRole("button", { name: /^Select reply 1 of 2/ }).click();
+  await expect(markRest).not.toHaveAttribute("data-dialog-default", /.*/);
   await markRest.click();
   await expect.poll(() => [stateOf(daemon, "bravo"), stateOf(daemon, "charlie")]).toEqual(["handled", "handled"]);
   await expect(inbox).toBeVisible();

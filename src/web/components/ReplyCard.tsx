@@ -900,6 +900,9 @@ export function ReplyGroupCard({
               // Its mouse behavior is what it was before it became a default: clearing the last
               // group leaves the inbox open on its all-clear line instead of closing it ("keep-open").
               dialogDefault={selectedOriginalId === null ? "keep-open" : false}
+              // While one original owns Cmd+Enter this is not the default, but its click is still a
+              // press that keeps the inbox open.
+              dialogPress={selectedOriginalId === null ? undefined : "keep-open"}
               tooltip={`Mark the ${replies.length} listed unread replies in this conversation read${selectedOriginalId === null ? " (Cmd+Enter)" : ""}. Replies arriving after this click stay unread`}
               onClick={() => { void runBatchMarkRead(replies); }}
             />

@@ -709,7 +709,8 @@ number from 5 to 240. Time the session spends working does not count toward a st
 **Workflow desktop alerts** in the same panel defaults to **Off**. **Hard blocks** alerts for
 blocked and failed runs with a live stop and waits that need your action.
 **Hard blocks and stalls** also alerts when a run stalls. The dashboard closes a workflow
-notification when its stop clears or changes. This preference applies while
+notification when its stop clears or changes. When an older daemon omits the verdict,
+workflow transitions and parked stalls use their legacy alerts. This preference applies while
 `workflow-inbox-cards` is on. The Away digest
 lists each open Workflow runs card with its workflow, session and cause, even with desktop
 alerts off. Hiding the category, dismissing a stop or snoozing it removes it from that list.

@@ -1,11 +1,12 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import type { ServerEvent } from "../../src/shared/types.ts";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { api, seedOwedRun } from "../fixtures/round-limited-run.ts";
+import { api, seedOwedRun, seedRoundLimitedRun } from "../fixtures/round-limited-run.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 type ToastWindow = Window & {
@@ -167,4 +168,29 @@ test("a workflow stop discovered on reconnect has its own notification and close
   await expect.poll(toasts).toEqual([
     { tag: firstTag, closed: true }, { tag: secondTag, closed: true }, { tag: hardTag, closed: true },
   ]);
+});
+
+test("a workflow run from an older daemon still raises a desktop alert when blocked", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.addInitScript(() => {
+    const NativeEventSource = window.EventSource;
+    window.EventSource = class extends NativeEventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        if (String(url) !== "/events") return;
+        this.addEventListener("message", event => {
+          const frame = JSON.parse(event.data) as ServerEvent;
+          if (frame.type !== "workflow_run_upsert" || frame.run.attention === undefined) return;
+          // Exercise the real alert consumer with the older daemon's summary shape.
+          event.stopImmediatePropagation();
+          delete frame.run.attention;
+          this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }));
+        });
+      }
+    };
+  });
+  await observeWorkflowToasts(page, daemon);
+  const { runId } = await seedRoundLimitedRun(page, daemon);
+  await expect.poll(() => page.evaluate(id => (window as ToastWindow).workflowToastProbe.toasts
+    .filter(toast => toast.tag === `workflow:${id}:blocked`).length, runId)).toBe(1);
 });

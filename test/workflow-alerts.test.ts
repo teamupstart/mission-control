@@ -91,6 +91,34 @@ test("live workflow alerts wait for the verdict when legacy transitions report a
   }
 });
 
+test("live workflow alerts keep the legacy fallback for runs without a verdict", () => {
+  const previous: AlertScope = {
+    ...scope(run()), liveWorkflowAttention: true,
+    sessions: [mkSession({ id: "session", state: "idle" })],
+  };
+  const alerts = detectAlerts(previous, {
+    ...previous,
+    workflowRuns: [
+      run({ status: "blocked", phase: "round_limit" }),
+      run({ id: "failed-run", status: "failed" }),
+      run({ id: "recovering-run", status: "blocked", attention: null }),
+    ],
+  });
+  assert.deepEqual(alerts.map(alert => alert.id), ["workflow:run-1:blocked", "workflow:failed-run:failed"]);
+
+  const parked = run({ status: "waiting_for_session" });
+  const before = { ...previous, workflowRuns: [parked] };
+  const stalled: AlertScope = {
+    ...before,
+    stalls: [{
+      sessionId: "session", workflowRunId: parked.id, kind: "workflow-parked",
+      forMs: 22 * 60_000, reason: "repair round did not reopen",
+    }],
+  };
+  assert.deepEqual(detectAlerts(before, stalled).map(alert => alert.id), ["stuck:session:workflow-parked"]);
+  assert.deepEqual(detectAlerts(before, { ...stalled, workflowRuns: [] }), []);
+});
+
 test("workflow attention transitions alert once with stable deep-link ids", () => {
   const previous = scope(run());
   const uncertain = scope(run({

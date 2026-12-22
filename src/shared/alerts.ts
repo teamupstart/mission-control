@@ -639,7 +639,11 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
   const before = stallKeys(prev);
   for (const st of next.stalls ?? []) {
     if (before.has(stallKey(st))) continue;
-    if (next.liveWorkflowAttention && st.workflowRunId) continue;
+    if (next.liveWorkflowAttention && st.workflowRunId) {
+      const run = next.workflowRuns?.find((candidate) => candidate.id === st.workflowRunId);
+      // Wait for the summary if the stall arrived first. A known legacy run still uses this alert.
+      if (!run || run.attention !== undefined) continue;
+    }
     // A parked stall can reach the browser before the run update that parked it.
     // Its sample time is quietSince + the elapsed time the daemon measured.
     const runs = st.kind === "workflow-parked"
@@ -720,7 +724,9 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
 
   if (next.liveWorkflowAttention) alerts.push(...liveWorkflowAlerts(prev, next));
   const previousRuns = new Map((prev.workflowRuns ?? []).map((run) => [run.id, run]));
-  for (const run of next.liveWorkflowAttention ? [] : next.workflowRuns ?? []) {
+  for (const run of next.workflowRuns ?? []) {
+    // An explicit null verdict is authoritative. Only an omitted verdict uses the legacy path.
+    if (next.liveWorkflowAttention && run.attention !== undefined) continue;
     const beforeRun = previousRuns.get(run.id);
     const attention = run.attention;
     if (attention && (attention.need === "owed" || attention.need === "stall")
